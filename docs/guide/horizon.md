@@ -342,7 +342,10 @@ worker last reported, and the memory, database and Redis queues check it
 (`AttemptReclaimableQueueDriver`): a job that left the worker just before
 it went down (released, or failed with tries left) and that another worker
 reserved since stays with that worker, and the master logs that it was no
-longer the killed worker's reservation. A queue driver of your own that
+longer the killed worker's reservation. On Redis the worker reports the identity of
+its reservation too (`ReservationReclaimableQueueDriver`), so the same holds
+for a job that was retried since and has as many attempts again. A queue driver
+of your own that
 implements only `ReclaimableQueueDriver` is reclaimed by id, as before.
 Laravel Horizon hands no job back: there a killed worker's job waits for
 `retry_after`. A job whose worker went down while Horizon stops does so too

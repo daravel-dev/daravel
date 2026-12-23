@@ -264,9 +264,7 @@ extension _TransportServing on ServerEngine {
 
     // The handler's turn is in the zone of its request, not in one of its
     // own.
-    final slot = gate == null || _controller == null
-        ? null
-        : ConnectionWaitsSlot();
+    final slot = exempt || !_watchesPools ? null : ConnectionWaitsSlot();
 
     unawaited(
       app.container
@@ -287,16 +285,20 @@ extension _TransportServing on ServerEngine {
                 try {
                   if (gate != null) {
                     final wait = gate.enter();
-                    if (wait != null) {
-                      await wait;
+                    holdsHandler = wait == null || await wait;
+                  }
+                  if (gate != null && !holdsHandler) {
+                    _countShed(request.method, request.path);
+                    response = ServerEngine._refusal();
+                  } else {
+                    if (slot != null) {
+                      slot.waits = turn = _turn(gate);
                     }
-                    holdsHandler = true;
+                    final answer = _respond(request);
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   }
-                  if (slot != null) {
-                    slot.waits = turn = _Turn(_pools, gate!);
-                  }
-                  final answer = _respond(request);
-                  response = answer is Future<Response> ? await answer : answer;
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(

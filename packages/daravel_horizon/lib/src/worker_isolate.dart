@@ -120,9 +120,10 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
     int? timeoutMs;
     String? jobName;
     int? attempt;
+    String? reservation;
     JobPayload? payload;
     void clear() {
-      jobId = jobUuid = queue = jobName = payload = null;
+      jobId = jobUuid = queue = jobName = reservation = payload = null;
       reservedAt = reservedUntil = retryAfterMs = timeoutMs = attempt = null;
     }
 
@@ -139,6 +140,7 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
         jobTimeoutMs: timeoutMs,
         jobName: jobName,
         attempt: attempt,
+        jobReservation: reservation,
         jobMaxTries: payload?.maxTries,
         jobRetryUntil: payload?.retryUntil,
         jobMaxExceptions: payload?.maxExceptions,
@@ -299,6 +301,7 @@ Future<void> horizonWorkerMain(HorizonWorkerStart start) async {
             timeoutMs = (start.timeout ?? job.payload.timeout).inMilliseconds;
             jobName = job.payload.displayName;
             attempt = job.attempts;
+            reservation = job.reservation;
             payload = job.payload;
             report();
           },

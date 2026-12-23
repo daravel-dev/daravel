@@ -326,8 +326,16 @@ void main() {
 
           await Future<void>.delayed(const Duration(milliseconds: 450));
           expect(await workOne(), isTrue);
-          expect((await failed()).single.exception, 'Bad state: boom');
-          expect(await Queue.manager.retryFailed(id), isNotNull);
+          final record = (await failed()).single;
+          expect(record.exception, 'Bad state: boom');
+          expect(
+            record.id,
+            isNot(id),
+            reason:
+                'whoever wrote it may take it '
+                'back by its id',
+          );
+          expect(await Queue.manager.retryFailed(job.payload.uuid), isNotNull);
           expect(await workOne(), isTrue);
           expect(_log, ['failed', 'ran', 'failed']);
         });

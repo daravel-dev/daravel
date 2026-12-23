@@ -83,6 +83,7 @@ final class Heartbeat implements WorkerReport {
     this.jobTimeoutMs,
     this.jobName,
     this.attempt,
+    this.jobReservation,
     this.jobMaxTries,
     this.jobRetryUntil,
     this.jobMaxExceptions,
@@ -130,6 +131,10 @@ final class Heartbeat implements WorkerReport {
 
   /// That job's attempt, from 1.
   final int? attempt;
+
+  /// What tells the worker's reservation of that job from every other one
+  /// (`QueuedJob.reservation`), or null when the driver does not say.
+  final String? jobReservation;
 
   // What the master decides the job's fate from after it killed this
   // worker past the timeout (`JobProcessor.failsAfterTimeout`): the job's

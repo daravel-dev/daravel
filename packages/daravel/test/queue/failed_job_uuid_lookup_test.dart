@@ -151,4 +151,41 @@ void failedJobLookup(ConnectionConfig Function() connection) {
     expect(await provider.forget('$decoyId'), isTrue);
     expect(await ids(), [targetId]);
   });
+  group('replace', () {
+    Future<Object> replace(Object id, {String uuid = targetUuid}) =>
+        provider.replace(
+          id,
+          connection: 'database',
+          queue: 'default',
+          payload: '{"uuid":"$uuid"}',
+          exception: 'later',
+        );
+
+    test('a record in the place of an earlier one has an id of its own, and '
+        'its reason', () async {
+      final id = await replace(targetId);
+      expect(id, isNot(targetId));
+      expect(await ids(), unorderedEquals([decoyId, id]));
+      expect((await provider.find(targetUuid))?.exception, 'later');
+    });
+
+    test('records also when the earlier one is not there any more', () async {
+      await provider.forget(targetUuid);
+      final id = await replace(targetId);
+      expect(await ids(), unorderedEquals([decoyId, id]));
+    });
+
+    test('refused for the record of the job under another id: nothing has '
+        'changed', () async {
+      await expectLater(
+        replace(decoyId),
+        throwsA(isA<UniqueConstraintViolationException>()),
+      );
+      expect(await ids(), [decoyId, targetId]);
+      expect(
+        (await provider.find(targetUuid))?.exception,
+        'StateError: TargetJob',
+      );
+    });
+  });
 }

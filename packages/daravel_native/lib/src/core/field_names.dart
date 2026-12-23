@@ -1,5 +1,24 @@
 import 'dart:typed_data';
 
+/// The name of a field as it goes out, `name: `, and the whole lines of it
+/// with a value that is a constant of the framework.
+final class FieldName {
+  FieldName(this.bytes, [this._own = const []]);
+
+  final Uint8List bytes;
+  final List<(String, Uint8List)> _own;
+
+  /// The line with [value], if that is one of those constants. Told by what
+  /// it is, not by what it says: a value from anywhere else is checked and
+  /// written, whatever it is.
+  Uint8List? line(String value) {
+    for (final (own, line) in _own) {
+      if (identical(own, value)) return line;
+    }
+    return null;
+  }
+}
+
 /// The names of answers' fields as they go out, `name: `, checked once.
 ///
 /// The usual ones are there from the start and stay. Others are kept as
@@ -8,7 +27,10 @@ import 'dart:typed_data';
 final class FieldNames {
   FieldNames() {
     for (final name in _usual) {
-      _lines[name] = _line(name);
+      _names[name] = FieldName(_line(name), [
+        for (final value in _constants[name] ?? const <String>[])
+          (value, _line(name, '$value\r\n')),
+      ]);
     }
   }
 
@@ -69,20 +91,33 @@ final class FieldNames {
     'x-xss-protection',
   ];
 
-  final Map<String, Uint8List> _lines = {};
+  /// What `package:daravel` sets by itself.
+  static const Map<String, List<String>> _constants = {
+    'cache-control': ['no-store'],
+    'content-type': [
+      'application/json',
+      'text/html; charset=utf-8',
+      'text/plain; charset=utf-8',
+    ],
+    'referrer-policy': ['strict-origin-when-cross-origin'],
+    'x-content-type-options': ['nosniff'],
+    'x-frame-options': ['DENY'],
+  };
 
-  int get length => _lines.length;
+  final Map<String, FieldName> _names = {};
 
-  /// The bytes of [name], if they are kept.
-  Uint8List? operator [](String name) => _lines[name];
+  int get length => _names.length;
+
+  /// [name], if it is kept.
+  FieldName? operator [](String name) => _names[name];
 
   /// Keeps [name], which was checked, while there is room for it.
   void keep(String name) {
-    if (_lines.length < most && name.length <= longest) {
-      _lines[name] = _line(name);
+    if (_names.length < most && name.length <= longest) {
+      _names[name] = FieldName(_line(name));
     }
   }
 
-  static Uint8List _line(String name) =>
-      Uint8List.fromList([...name.codeUnits, 0x3A, 0x20]);
+  static Uint8List _line(String name, [String rest = '']) =>
+      Uint8List.fromList('$name: $rest'.codeUnits);
 }

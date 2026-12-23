@@ -6,8 +6,9 @@ use std::sync::Mutex;
 
 use socket2::{Domain, Protocol, Socket, Type};
 
-/// The connections that may wait to be accepted.
-pub const BACKLOG: i32 = 1024;
+/// The connections that may wait to be accepted (the kernel caps it):
+/// `ServeOptions.listenBacklog` of Daravel.
+pub const BACKLOG: i32 = 4096;
 
 /// The ports that isolates of this process serve together. Where the kernel
 /// does not spread connections over the sockets of one port, they accept from

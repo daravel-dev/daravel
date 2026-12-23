@@ -280,6 +280,10 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   the work is done, an idempotency key in a unique column) or keep one
   dispatch at a time (`ShouldBeUnique`). SQLite with several workers makes
   busy errors, and so these retries, more likely.
+  The Redis queue promises the same, at least once and not exactly once, and
+  so does `queue:retry` there: a retry whose answer or commit is lost after
+  the push leaves the record in `failed_jobs`, and the next one runs the job
+  again.
 - A job that fails for good is written to `failed_jobs` first and then
   removed from its queue, in one transaction when the queue and
   `failed_jobs` are tables on the same connection; Laravel removes it first.
@@ -453,7 +457,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   either, sends no `JobProcessed` for it, and leaves its unique lock to the
   worker that has the job. When the other worker has finished by then, the job
   is not in the queue any more, as after a `queue:clear`, and both send
-  `JobProcessed`. Raise `retry_after` above the
+  `JobProcessed` (also when the other worker failed it). When the job of such a
+  worker fails, it announces nothing (`failed()`, `JobFailed`): that is for the
+  other worker. Raise `retry_after` above the
   longest job when you see it. Laravel's database queue checks only that
   the row exists.
 - The database queue reads past jobs a Laravel app pushed onto the same

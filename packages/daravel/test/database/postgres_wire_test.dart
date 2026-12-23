@@ -767,18 +767,23 @@ void main() {
 
   group('A kept statement', () {
     // The server knows it by name after two runs; then it answers a use of
-    // the name with [error], before it is bound.
-    Future<(PgWireConnection, List<String>)> failing(String error) async {
+    // the name with [error], before it is bound, and not before [when].
+    Future<(PgWireConnection, List<String>)> failing(
+      String error, {
+      Future<void>? when,
+    }) async {
       final batches = <String>[];
       final (connection, _) = await open((session, _) {
         final batch = session.messages.map((m) => m.$1).join();
         session.messages.clear();
         batches.add(batch);
-        session.send(
-          batch == 'BECS'
-              ? [...Reply.error(error, 'no'), ...Reply.ready()]
-              : reply,
-        );
+        if (batch != 'BECS') {
+          session.send(reply);
+          return;
+        }
+        void fail([void _]) =>
+            session.send([...Reply.error(error, 'no'), ...Reply.ready()]);
+        when == null ? fail() : unawaited(when.then(fail));
       }, keptStatements: 5);
       connection.backendIs(4711);
       for (var i = 0; i < 3; i++) {
@@ -796,6 +801,42 @@ void main() {
         expect(batches, ['BECS', 'CPBDECS']);
       });
     }
+
+    test('that is stale does not run again for a body on another connection '
+        'that was given up meanwhile, unless that must still do it', () async {
+      final other = DatabaseManager(
+        const DatabaseConfig(
+          defaultConnection: 'other',
+          connections: {
+            'other': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+          },
+        ),
+      );
+      addTearDown(other.closeAll);
+      for (final mustDo in [false, true]) {
+        final hold = Completer<void>();
+        final (connection, batches) = await failing('0A000', when: hold.future);
+        Future<Object?> run() => connection.select('select', const []);
+        late Future<Object?> given;
+        await expectLater(
+          other.transaction(() async {
+            given = mustDo ? CancellationToken.uncancellable(run) : run();
+            given.ignore();
+            await Completer<void>().future;
+          }, timeout: const Duration(milliseconds: 50)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        hold.complete();
+        if (mustDo) {
+          isTheReply(await given as List<Map<String, Object?>>);
+          expect(batches, ['BECS', 'CPBDECS']);
+        } else {
+          await expectLater(given, throwsA(isA<TransactionTimeoutException>()));
+          expect(batches, ['BECS']);
+          isTheReply(await connection.select('select', const []));
+        }
+      }
+    });
 
     test('whose value is refused (22003) runs once without its name, and is '
         'prepared again when that was why', () async {

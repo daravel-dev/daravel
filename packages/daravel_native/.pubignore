@@ -9,3 +9,4 @@ test/native_swap_test.dart
 test/fixtures/
 # Checks of the core for those who work on it.
 native/model/
+native/loom/
