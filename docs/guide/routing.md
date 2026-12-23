@@ -87,7 +87,11 @@ outside a request.
   `show`, `update` (PUT and PATCH) and `destroy` as `photos/{photo}`, named
   `photos.index` and so on, exactly like Laravel.
 - `router.url('posts.show', params: {'post': 1})` builds URLs from names;
-  signed URLs are available for the `signed` middleware.
+  signed URLs are available for the `signed` middleware. A required parameter
+  that is missing or empty is an `ArgumentError`, as in Laravel, and so is a
+  `.` or `..` segment, which a browser resolves to another path. The empty
+  segments of a wildcard's value are left out: `/a//b` for `/files/{path*}`
+  gives `/files/a/b`.
 - `dart run bin/dartisan.dart route:list` prints the table, and
   `route:explain GET /posts/42` why one request matches, misses or runs its
   middleware ([Explaining a request](#explaining-a-request)).
@@ -672,9 +676,18 @@ router.get('/health', health).domain('api.example.com');
 
 A parameter is one label and lands in `request.routeParams` before the path's,
 so a bound `{tenant}` scopes the models after it. Routes with a domain are tried
-first, and the host is matched without its port or case. `router.url()` answers
-an absolute URL on that host, with the scheme of the base URL. Behind a proxy,
-`TrustProxies` decides which host counts.
+first, and the host is matched without its port or case. An IPv6 address matches
+no domain. Behind a proxy, `TrustProxies` decides which host counts.
+
+`router.url()` answers an absolute URL on that host, with the scheme of the base
+URL. A host parameter has to be one the route answers: 1 to 63 letters, digits,
+`-` and `_`, without a dot, that satisfy its `where`. Any other is an
+`ArgumentError`, for `router.signedUrl()` too. Write an international name in
+its ASCII form (`xn--bcher-kva`). A parameter at the end of the domain may carry
+a port, as in `localhost:8000` for `{host}`.
+
+A `router.fallback()` in a group with a domain answers on the hosts of that
+domain only, and there before the one without a domain.
 
 ## Signed URLs
 
@@ -702,6 +715,12 @@ with the same `APP_KEY` accepts these URLs on routes with its
 Laravel signs. Laravel's default, absolute signatures cover the scheme and
 host and do not verify here; nor does a URL of a route with a domain, whose
 host Daravel signs in a form of its own.
+
+A signed URL holds for the route it was made for: with a domain, on that host
+only; without one, on every host. A path that begins with `//` is not one of
+them: it is neither signed nor accepted on a route without a domain. In
+`query:`, `signature` and `expires` are reserved, as in Laravel. Add a
+`#fragment` to the signed URL: a browser does not send it.
 
 After a key rotation, a URL signed with a key of `APP_PREVIOUS_KEYS` still
 verifies while that key is listed (and until the URL expires, if it has an

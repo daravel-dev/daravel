@@ -93,7 +93,10 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   dengan nama `photos.index` dan seterusnya, persis seperti Laravel.
 - `router.url('posts.show', params: {'post': 1})` membangun URL dari nama
   route; URL bertanda tangan (signed URL) tersedia untuk middleware
-  `signed`.
+  `signed`. Parameter wajib yang tidak diisi atau kosong menghasilkan
+  `ArgumentError`, seperti di Laravel. Begitu juga segmen `.` atau `..`, karena
+  browser mengubahnya menjadi path lain. Segmen kosong dalam nilai wildcard
+  dihilangkan: `/a//b` untuk `/files/{path*}` menjadi `/files/a/b`.
 - `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
   `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
   menjalankan middleware-nya
@@ -730,9 +733,18 @@ router.get('/health', health).domain('api.example.com');
 Parameter hanya satu label dan masuk ke `request.routeParams` sebelum parameter
 path, sehingga `{tenant}` yang di-bind menjadi cakupan model sesudahnya. Route
 dengan domain dicoba lebih dulu, dan host dicocokkan tanpa port serta tanpa
-membedakan huruf besar. `router.url()` menghasilkan URL absolut pada host itu,
-dengan skema dari base URL. Di belakang proxy, `TrustProxies` menentukan host
-yang dipakai.
+membedakan huruf besar. Alamat IPv6 tidak cocok dengan domain mana pun. Di
+belakang proxy, `TrustProxies` menentukan host yang dipakai.
+
+`router.url()` menghasilkan URL absolut pada host itu, dengan skema dari base
+URL. Parameter host harus berupa nilai yang memang dilayani route: 1 sampai 63
+huruf, angka, `-`, dan `_`, tanpa titik, dan memenuhi `where`-nya. Nilai lain
+menghasilkan `ArgumentError`, juga pada `router.signedUrl()`. Tulis nama
+internasional dalam bentuk ASCII-nya (`xn--bcher-kva`). Parameter di ujung
+domain boleh membawa port, misalnya `localhost:8000` untuk `{host}`.
+
+`router.fallback()` di dalam group dengan domain hanya menjawab pada host
+domain itu, dan di sana didahulukan dari fallback tanpa domain.
 
 ## Signed URL
 
@@ -760,6 +772,13 @@ middleware `signed:relative`-nya, dan Daravel menerima URL relatif yang
 ditandatangani Laravel. Tanda tangan absolut, bawaan Laravel, mencakup skema
 dan host sehingga tidak lolos di sini; begitu juga URL dari route dengan
 domain, yang host-nya ditandatangani Daravel dengan bentuknya sendiri.
+
+Signed URL berlaku untuk route yang dibuatkan URL itu: bila route-nya punya
+domain, hanya pada host tersebut; bila tidak, pada semua host. Path yang diawali
+`//` tidak termasuk: pada route tanpa domain, path seperti itu tidak
+ditandatangani dan tidak diterima. Di `query:`, nama `signature` dan `expires`
+sudah dipakai, seperti di Laravel. Tambahkan `#fragment` setelah URL
+ditandatangani, karena browser tidak mengirimkannya.
 
 Setelah rotasi kunci, URL yang ditandatangani dengan kunci di
 `APP_PREVIOUS_KEYS` tetap lolos selama kunci itu tercantum (dan sampai URL
