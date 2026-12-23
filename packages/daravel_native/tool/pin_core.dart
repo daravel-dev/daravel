@@ -13,7 +13,8 @@ import 'package:daravel_native/src/hook/core_pins.dart';
 /// the release `native-core-v<version>`, compare them with its SHA256SUMS,
 /// and let `gh attestation verify` say that each was built by
 /// .github/workflows/native-core.yml, on GitHub's own runners, from that
-/// tag. A file somebody built and uploaded by hand has no such attestation
+/// tag and from the commit it names now: a tag that was moved after the
+/// build is refused. A file somebody built and uploaded by hand has no such attestation
 /// and is refused. native/RELEASING.md says when to run it.
 Future<void> main(List<String> args) async {
   exitCode = await pinCore(args, pinned: corePins);
@@ -44,11 +45,25 @@ Future<int> pinCore(
   final tag = 'native-core-v$version';
   final directory = Directory.systemTemp.createTempSync('pin_core_');
   try {
-    Future<bool> run(List<String> arguments) async {
+    Future<String?> answer(List<String> arguments) async {
       final result = await gh(arguments);
-      if (result.exitCode == 0) return true;
+      if (result.exitCode == 0) return '${result.stdout}'.trim();
       stderr.writeln('gh ${arguments.join(' ')}\n${result.stderr}');
-      return false;
+      return null;
+    }
+
+    Future<bool> run(List<String> arguments) async =>
+        await answer(arguments) != null;
+
+    final commit = await answer([
+      'api',
+      'repos/$_repository/commits/tags/$tag',
+      '--jq=.sha',
+    ]);
+    if (commit == null) return 1;
+    if (!RegExp(r'^[0-9a-f]{40}$').hasMatch(commit)) {
+      stderr.writeln('GitHub names no commit for $tag: "$commit".');
+      return 1;
     }
 
     final names = {
@@ -90,13 +105,16 @@ Future<int> pinCore(
         '--repo=$_repository',
         '--signer-workflow=$_repository/.github/workflows/native-core.yml',
         '--source-ref=refs/tags/$tag',
+        '--source-digest=$commit',
         '--deny-self-hosted-runners',
       ])) {
-        stderr.writeln('$name was not built by CI from $tag: refused.');
+        stderr.writeln(
+          '$name was not built by CI from $tag at $commit: refused.',
+        );
         return 1;
       }
       sums[target] = sum;
-      stdout.writeln('$sum  $name: built by CI from $tag');
+      stdout.writeln('$sum  $name: built by CI from $tag at $commit');
     }
     final text = _render(version, sums);
     final file = File(pinsPath);

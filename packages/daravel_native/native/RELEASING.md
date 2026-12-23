@@ -13,13 +13,14 @@ same when the owner is away. Without both, the 48 hours below are a wish.
 
 | Target | Built | Loaded from Dart, one request served | Released |
 |---|---|---|---|
-| Linux x64, arm64 (glibc 2.28 or later) | yes | yes, also on glibc 2.28 itself | yes |
+| Linux x64, arm64 (glibc 2.28 or later) | yes | yes, also on glibc 2.28 itself and in an image `FROM scratch` with Dart's `/runtime` | yes |
 | macOS arm64, x64 | yes | yes | yes |
 | Linux x64, arm64 (musl) | yes | **no: there is no Dart SDK for musl** | no |
 | Windows x64 | yes | yes | **no: the idle helper is a stand-in** |
 
-The run of "Native core" shows a red job for each musl target. That is meant
-so, and does not fail the run. Where nothing is released, `core: true`
+In a run of "Native core" the job "Load … (NOT LOADED, no Dart SDK for
+musl)" fails for each musl target. That is meant so, and does not fail the
+run. The summary of the run lists what became of every target. Where nothing is released, `core: true`
 bundles nothing and the server says at its start that it uses `dart:io`.
 
 ## A release
@@ -27,8 +28,10 @@ bundles nothing and the server says at its start that it uses `dart:io`.
 1. **A pull request** with the change and a new `version` in
    `native/Cargo.toml`. Run `cargo check` in `native/` and in `native/fuzz/`:
    both `Cargo.lock` files name the version. "Native core" and "Native
-   crates" have to pass. A crate that moved needs its new section in
-   `THIRD_PARTY_NOTICES.md`; the check says which.
+   crates" have to pass. A crate that is new or moved needs its section in
+   `THIRD_PARTY_NOTICES.md`; the check says which. To run it yourself, in
+   the root of the repository: `dart run tool/native_notices.dart`, after
+   `cargo fetch --locked` in `native/`.
 2. **Tag the merged commit** and push the tag:
    `git tag -a native-core-v0.2.0 -m "Native core 0.2.0" <commit>`, then
    `git push origin native-core-v0.2.0`. CI builds, loads, signs, and makes
@@ -39,13 +42,18 @@ bundles nothing and the server says at its start that it uses `dart:io`.
    gets a new version.
 4. **Pin it.** In `packages/daravel_native`: `dart run tool/pin_core.dart
    0.2.0`. It fetches the files, compares the sums and lets `gh attestation
-   verify` say that CI built each from that tag. Open a pull request with the
+   verify` say that CI built each from that tag, at the commit the tag names
+   now. Open a pull request with the
    changed `core_pins.dart`; "Native pins" repeats the check and serves a
    request with the library the hook fetched.
 5. **Release Daravel** as CONTRIBUTING.md says. Before its tag, start "Native
    pins" by hand on that branch: it fails when the Dart code has moved on and
    the pinned library no longer fits. Applications get the new core with the
    new version of the package, not before.
+
+A Linux library needs nothing but glibc: `libgcc` is linked in, because the
+`/runtime` of Dart's image has no `libgcc_s.so.1`. `build.sh` fails when a
+library needs more, or a glibc after 2.28.
 
 To compare a Linux library with one of your own, run
 `native/release/build.sh linux-x64 <directory>` at the tag: it needs only
@@ -79,8 +87,9 @@ the `cron` line of the workflow. So the owner makes that change, in
 turns the schedule off after 60 days without a commit in the repository.
 
 Logs and artifacts of this repository are public. A finding of the fuzzers is
-therefore announced by its kind only, and the input is encrypted for the
-owner. For that, once:
+therefore announced by its kind only, and the input and the log are
+encrypted for the owner. The corpus is kept for the next night only after a
+run that found nothing. For the encryption, once:
 
 ```bash
 openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj /CN=daravel-fuzz \
@@ -88,7 +97,8 @@ openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj /CN=daravel-fuzz \
 ```
 
 Commit `report-to.crt`; the key never comes near the repository. Until the
-certificate is there, a finding is announced and its input is **not kept**.
+certificate is there, a finding is announced and its input is **not kept**:
+`native/fuzz/run.sh` on a machine of your own has to find it again.
 To read one, take the artifact of the run and:
 
 ```bash

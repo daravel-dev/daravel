@@ -8,9 +8,10 @@ name: Native core
 # publishes it (packages/daravel_native/native/RELEASING.md). Elsewhere the
 # same is built and thrown away.
 #
-# Not every target is released, and a job says so instead of being green:
+# Not every target is released, and the name of its job says so, whatever
+# colour GitHub gives a job that may fail:
 # - musl: there is no Dart SDK for it, so nothing can load the library from
-#   Dart. Its load job fails, in red, without failing the run.
+#   Dart. Its load job fails, without failing the run.
 # - Windows: the core's idle helper is a stand-in there. Built and loaded,
 #   so that it keeps compiling, and marked as not for release.
 on:
@@ -34,6 +35,11 @@ concurrency:
 
 # Only `publish` writes anything, and it runs nothing of this repository.
 permissions: {}
+
+# The tests that need the library of the core skip without one. Here there
+# is one, so they fail instead (test/support/backend.dart of the package).
+env:
+  DARAVEL_TEST_NATIVE_CORE: required
 
 defaults:
   run:
@@ -121,15 +127,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Of its own, on the file that `build` made and that is released: a
-  # library that builds and does not load is one job in red beside one in
-  # green.
+  # Of its own, on the file that `build` made and that is released: "it
+  # builds" and "it loads" are two answers.
   load:
-    name: Load ${{ matrix.target }} from Dart${{ matrix.note }}
+    name: Load ${{ matrix.target }} from Dart${{ endsWith(matrix.target, '-musl') && ' (NOT LOADED, no Dart SDK for musl)' || matrix.note }}
     needs: build
+    # Also when a target did not build: the others are loaded all the same.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    # The job itself is red all the same.
+    # What is not released does not hold a release back.
     continue-on-error: ${{ matrix.note != '' }}
     permissions:
       contents: read
