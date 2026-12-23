@@ -327,8 +327,54 @@ final class LocalDisk implements Disk {
     try {
       await source.rename(target.path);
     } on FileSystemException {
-      await source.copy(target.path);
-      await source.delete();
+      await _moveByCopy(source, target);
+    }
+  }
+
+  /// Moves [source] to [target] where a rename cannot: onto another file
+  /// system, or where one of the two is held open on Windows. On an error
+  /// both are as they were.
+  ///
+  /// The source gets another name before the target is touched: where that
+  /// works it can be deleted as well, and where it does not, nothing has
+  /// happened yet. The copy is made beside the target, since `File.copy`
+  /// deletes a file it was to replace when it fails half way.
+  static Future<void> _moveByCopy(File source, File target) async {
+    final copy = _temporary(target);
+    final aside = _temporary(source);
+    try {
+      var copied = true;
+      try {
+        await source.copy(copy.path);
+      } on PathAccessException {
+        // No new file may be made there; the target itself may be writable.
+        copied = false;
+      }
+      await source.rename(aside.path);
+      try {
+        if (!copied || !await _replaced(target, copy)) {
+          await aside.copy(target.path);
+        }
+      } on Object {
+        await aside.rename(source.path);
+        rethrow;
+      }
+    } on Object {
+      await _discard(copy);
+      rethrow;
+    }
+    await _discard(copy);
+    await _discard(aside);
+  }
+
+  /// Renames [copy] over [target]; false where access is denied, as on
+  /// Windows while somebody reads [target], which can still be written.
+  static Future<bool> _replaced(File target, File copy) async {
+    try {
+      await copy.rename(target.path);
+      return true;
+    } on PathAccessException {
+      return false;
     }
   }
 
