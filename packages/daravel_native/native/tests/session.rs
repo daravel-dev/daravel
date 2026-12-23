@@ -1779,3 +1779,39 @@ fn an_answer_before_the_end_of_a_long_body_arrives() {
     let (sent, end, got, took) = client.join().unwrap();
     assert!(sent.is_ok() && end.is_ok() && got.ends_with("\r\n\r\nno"), "{sent:?} {end:?} {got:?} {took:?}");
 }
+
+#[test]
+fn a_body_that_comes_leaves_the_answer_its_time() {
+    let mut lab = Lab::with(|l| (l.body, l.stall) = (Duration::from_millis(500), Duration::from_secs(30)));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 12 << 20];
+    // More than the client takes now; once the system takes no more either,
+    // it sends on.
+    lab.say = [answer(id, 4, body.len() as u64 + 4, &body), numbered(11, id, 0, None)].concat();
+    for _ in 0..3 {
+        c.write_all(b"more").unwrap();
+        pause(&mut lab, Duration::from_millis(1000));
+    }
+    assert_eq!(lab.core.open_connections(), 1);
+    lab.say = numbered(2, id, 1, Some(b"last"));
+    let got = lab.rest(&mut c);
+    assert!(is_whole(&got[..got.len() - 4], body.len()) && got.ends_with("last"), "{}", got.len());
+}
+
+#[test]
+fn a_client_that_takes_nothing_has_no_more_time_for_what_it_sends() {
+    let mut lab = Lab::with(|l| (l.body, l.stall) = (Duration::from_secs(30), Duration::from_millis(1000)));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = [answer(id, 4, 13 << 20, &vec![b'x'; 12 << 20]), numbered(11, id, 0, None)].concat();
+    let began = Instant::now();
+    while lab.core.open_connections() > 0 {
+        assert!(began.elapsed() < Duration::from_secs(4), "it stays as long as it sends");
+        let _ = c.write_all(b"x");
+        pause(&mut lab, Duration::from_millis(50));
+    }
+    assert!(began.elapsed() > Duration::from_millis(900));
+}
