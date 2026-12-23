@@ -399,6 +399,48 @@ void main() {
       expect(rest, isNot(contains('</stream>')));
     });
 
+    test('an event larger than the limit, or several at once, reach a client '
+        'that reads', () async {
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final (_, chunks) = await open(client, '/api/slow');
+      await readUntil(chunks, ':\n\n');
+      final slow = app.container.make<SlowClients>();
+      // The route's limit is 64 KiB. Each has room in the socket's buffer.
+      source.add('${'a' * 100000}-one');
+      await readUntil(chunks, '-one\n\n');
+      source
+        ..add('b' * 40000)
+        ..add('${'c' * 40000}-two');
+      await readUntil(chunks, '-two\n\n');
+      source.add('three');
+      await readUntil(chunks, 'three\n\n');
+      expect(slow.count(SlowClients.sse), 0);
+      expect(cancelled.isCompleted, isFalse);
+      await source.close();
+      expect(await readToEnd(chunks), 'event: update\ndata: </stream>\n\n');
+    });
+
+    test('a source that never lets the event loop turn is held at the limit '
+        'while a client is behind', () async {
+      var made = 0;
+      Stream<Object?> endless() async* {
+        while (made < 100000) {
+          made++;
+          yield 'x' * 1000;
+        }
+      }
+
+      final body = sseStream(
+        endless(),
+        heartbeat: null,
+        maxBufferedBytes: 10000,
+      ).listen((_) {})..pause();
+      await pumpEventQueue();
+      expect(made, lessThan(20));
+      await body.cancel();
+    });
+
     test('finished SSE streams leave no DrainSignal listener (#150)', () async {
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
