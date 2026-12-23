@@ -172,7 +172,11 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
 semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
-18 Januari 2038, mendekati batas kolom `expiration`-nya.
+18 Januari 2038, mendekati batas kolom `expiration`-nya. Id dengan panjang dan
+karakter apa pun diterima, juga dari token yang ditandatangani penerbit lain:
+satu pencabutan adalah dua baris di tabel `cache`, satu di bawah hash id-nya,
+dan satu di bawah id itu sendiri untuk server rilis sebelumnya selama
+deployment.
 
 > **`dartisan cache:clear` dan `Cache.flush()` juga menghapus id yang sudah
 > dicabut** bila `CACHE_STORE` adalah `file`, `database`, `redis`, atau

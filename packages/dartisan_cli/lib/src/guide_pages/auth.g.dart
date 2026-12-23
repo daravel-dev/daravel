@@ -162,7 +162,10 @@ the token lifetime times the logouts per second, or use `database` or
 Redis. The id of a token without `exp`, which passes only where
 `JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good, so such ids add up. The
 `database` store keeps an id until 18 January 2038 at the latest, near the end
-of its `expiration` column.
+of its `expiration` column. It takes ids of any length and any characters, also
+of tokens another issuer signed: a revocation is two rows in the `cache` table,
+one under a hash of the id, and one under the id itself for servers of an
+earlier release during a deployment.
 
 > **`dartisan cache:clear` and `Cache.flush()` delete the revoked ids too**
 > when `CACHE_STORE` is `file`, `database`, `redis` or `tiered`. After either,

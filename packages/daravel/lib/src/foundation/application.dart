@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
