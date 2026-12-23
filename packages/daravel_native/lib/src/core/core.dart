@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'bindings.dart';
+import 'field_names.dart';
 
 /// What a socket of the core hears.
 final class CoreSocketEvents {
@@ -177,6 +178,9 @@ final class NativeCore implements Finalizable {
     return table;
   }();
 
+  /// Of every core of the isolate.
+  static final FieldNames _names = FieldNames();
+
   void _name(String text) {
     _ensure(text.length);
     final out = _out;
@@ -266,8 +270,15 @@ final class NativeCore implements Finalizable {
     try {
       for (final MapEntry(key: name, value: values) in headers) {
         for (final value in values) {
-          _name(name);
-          _pair(0x3A, 0x20);
+          if (_names[name] case final line?) {
+            _ensure(line.length);
+            _out.setRange(_length, _length + line.length, line);
+            _length += line.length;
+          } else {
+            _name(name);
+            _pair(0x3A, 0x20);
+            _names.keep(name);
+          }
           _value(name, value);
           _pair(0x0D, 0x0A);
         }
