@@ -718,6 +718,9 @@ final class _Connection {
   /// went out; sent after it, as Pusher clients expect.
   final Map<String, List<_Frame>> _early = {};
 
+  /// Channels unsubscribed whose leave has not succeeded.
+  final Set<String> _leaving = {};
+
   /// The members of each presence channel this connection was told about:
   /// its `subscription_succeeded` snapshot, then `member_added` and
   /// `member_removed`. Across servers a member event can arrive after the
@@ -1084,7 +1087,11 @@ final class _Connection {
     }
     await subscription.cancel();
     _server.observer.unsubscribed(_app.id, channel);
+    // Until it is done: a leave that fails ends the connection, and [close]
+    // tries it again.
+    _leaving.add(channel);
     await _leave(channel);
+    _leaving.remove(channel);
   }
 
   /// Leaves [channel] in the shared state, then tells the others when the
@@ -1153,9 +1160,13 @@ final class _Connection {
   /// coordinator timed out) is tried once more and then reported, and
   /// never keeps the other channels subscribed.
   Future<void> close() async {
-    for (final channel in [..._subscriptions.keys]) {
+    for (final channel in {..._leaving, ..._subscriptions.keys}) {
       try {
-        await _unsubscribe(channel);
+        if (_subscriptions.containsKey(channel)) {
+          await _unsubscribe(channel);
+        } else {
+          await _leave(channel);
+        }
       } on Object {
         try {
           await _leave(channel);
