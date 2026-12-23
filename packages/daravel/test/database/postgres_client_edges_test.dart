@@ -298,6 +298,108 @@ void main() {
       expect(await pidOf(driver), pid);
     });
 
+    for (final (what, make) in [
+      ('a table', 'CREATE TEMP TABLE edges_items (name text);'),
+      (
+        'a query',
+        "CREATE TEMP TABLE edges_items AS SELECT 'mine'::text AS name;",
+      ),
+    ]) {
+      test('does not see a temporary table that a DO block made of '
+          '$what', () async {
+        final driver = await open();
+        await driver.execute(
+          'CREATE TABLE IF NOT EXISTS public.edges_items (name text)',
+        );
+        addTearDown(() => driver.execute('DROP TABLE public.edges_items'));
+        for (var i = 0; i < 4; i++) {
+          await driver.select('SELECT name FROM edges_items');
+        }
+        await driver.execute(
+          r'DO $$ BEGIN '
+          '$make'
+          r" INSERT INTO pg_temp.edges_items VALUES ('left'); END $$",
+        );
+        expect(await driver.select('SELECT name FROM edges_items'), isEmpty);
+      });
+    }
+
+    test('a transaction reads the temporary table that its DO block made, with '
+        'a statement that was kept before', () async {
+      final driver = await open();
+      await driver.execute(
+        'CREATE TABLE IF NOT EXISTS public.edges_items (name text)',
+      );
+      addTearDown(() => driver.execute('DROP TABLE public.edges_items'));
+      await driver.transaction((tx) async {
+        // The schema of temporary tables is there already.
+        await tx.execute(
+          'CREATE TEMP TABLE edges_first (n int) ON COMMIT DROP',
+        );
+        for (var i = 0; i < 4; i++) {
+          await tx.select('SELECT name FROM edges_items');
+        }
+        await tx.execute(
+          r'DO $$ BEGIN CREATE TEMP TABLE edges_items ON COMMIT DROP AS '
+          r"SELECT 'mine'::text AS name; END $$",
+        );
+        expect(await tx.select('SELECT name FROM edges_items'), hasLength(1));
+      });
+    });
+
+    for (final (how, change) in [
+      ('SET', 'SET search_path = pg_catalog;'),
+      ('set_config', "PERFORM set_config('search_path', 'pg_catalog', false);"),
+    ]) {
+      test('has the settings of the connection after a $how in a DO '
+          'block', () async {
+        final driver = await open(searchPath: ['edges_nowhere', 'public']);
+        await driver.execute(
+          r'DO $$ BEGIN '
+          '$change'
+          r' END $$',
+        );
+        expect(
+          (await driver.select("SELECT current_setting('search_path') AS path"))
+              .single['path'],
+          contains('edges_nowhere'),
+        );
+      });
+    }
+
+    test('and after a procedure that was called with a SET', () async {
+      final driver = await open(searchPath: ['edges_nowhere', 'public']);
+      await driver.unprepared(
+        'CREATE OR REPLACE PROCEDURE public.edges_run(command text) '
+        r'LANGUAGE plpgsql AS $$ BEGIN EXECUTE command; END $$',
+      );
+      addTearDown(
+        () => driver.unprepared('DROP PROCEDURE public.edges_run(text)'),
+      );
+      await driver.execute("CALL edges_run('SET search_path = pg_catalog')");
+      expect(
+        (await driver.select("SELECT current_setting('search_path') AS path"))
+            .single['path'],
+        contains('edges_nowhere'),
+      );
+    });
+
+    test('a DO block that hints at none of it costs no reset', () async {
+      final driver = await open();
+      const last =
+          "SELECT count(*)::int AS n FROM pg_prepared_statements WHERE name LIKE 'daravel_%'";
+      for (var i = 0; i < 4; i++) {
+        await driver.select(last);
+      }
+      final before = (await driver.select(last)).single['n']! as int;
+      expect(before, greaterThan(0));
+      await driver.execute(r'DO $$ BEGIN PERFORM 1; END $$');
+      expect(
+        (await driver.select(last)).single['n'],
+        greaterThanOrEqualTo(before),
+      );
+    });
+
     for (final reset in ['RESET ALL', 'RESET search_path', 'DISCARD ALL']) {
       test('has the settings of the connection after $reset', () async {
         final driver = await open(searchPath: ['edges_nowhere', 'public']);
