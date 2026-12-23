@@ -2079,7 +2079,7 @@ final class QueueManager {
       // dispatch of this id for `uniqueFor` (a year by default), and the
       // burst of a debounced one would be counted from this dispatch. The
       // transaction around this may have ended, and with it its queries.
-      await DatabaseManager.outsideClosedTransactions.run(
+      await DatabaseManager.afterwards(
         () => CancellationToken.uncancellable(locks.release),
       );
       rethrow;

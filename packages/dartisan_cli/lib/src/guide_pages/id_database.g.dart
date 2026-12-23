@@ -1477,7 +1477,10 @@ melihat job setelah transaksi luar di-commit, dan rollback transaksi luar
 membuang job itu lagi, walaupun transaksi dalam sudah di-commit. Lock milik
 unique job ikut dilepas. Jika saat itu transaksi luar sudah berakhir karena
 `timeout:`-nya terlampaui, pekerjaan berjalan di luar transaksi tersebut dan job
-tetap masuk queue.
+tetap masuk queue. Jika sebuah savepoint di transaksi luar gagal di-rollback
+(deadlock di MySQL, disk penuh di SQLite), transaksi luar hanya bisa di-rollback,
+tetapi body-nya masih berjalan: pekerjaan itu baru dijalankan setelah transaksi
+luar berakhir.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,

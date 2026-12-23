@@ -972,7 +972,9 @@ final class DatabaseManager {
     }
 
     void giveUp(Object error) => settle(() {
-      scope.close(error);
+      scope
+        ..givenUp = true
+        ..close(error);
       done.completeError(error, StackTrace.current);
     });
     scope.giveUp = giveUp;
@@ -1092,19 +1094,42 @@ final class DatabaseManager {
     return zone;
   }
 
-  /// The zone around the transactions of the current one whose body has ended,
-  /// or was given up: the first whose queries work. For what is still to be
-  /// done after the commit, or the failure, of work inside such a one.
+  /// Runs [callback], what is left to do after the commit or the failure of
+  /// work in this zone, where its queries work: outside the transactions
+  /// around it that are over ([_TransactionScope.isOver]).
+  ///
+  /// One that is broken (a savepoint of it could not roll back) runs no query
+  /// either, but its body goes on, holds the connection, and may wait for this
+  /// call: [callback] then runs when that transaction has ended, and this
+  /// returns before. [failure] is what the log says if it fails there.
   @internal
-  static Zone get outsideClosedTransactions {
+  static Future<void> afterwards(
+    FutureOr<void> Function() callback, {
+    String failure = _rollbackFailure,
+  }) async {
     var zone = Zone.current;
     var scope = zone[_scopeKey] as _TransactionScope?;
-    while (scope != null && !scope.isBaseline && scope.isClosed) {
-      zone = scope.calledIn;
+    while (scope != null && !scope.isBaseline && scope.isOver) {
+      zone = scope.endedIn ?? scope.calledIn;
       scope = zone[_scopeKey] as _TransactionScope?;
     }
-    return zone;
+    if (scope != null && !scope.isBaseline && scope.isClosed) {
+      return scope.handOver(callback, failure);
+    }
+    if (identical(zone, Zone.current)) {
+      return await callback();
+    }
+    // Its error is raised here: the zones may have handlers of their own.
+    final result = zone.run(
+      () => SharedResult<void>(
+        () => CancellationToken.uncancellable(() async => callback()),
+      ),
+    );
+    await result.value;
   }
+
+  static const String _rollbackFailure =
+      'A transaction rollback callback failed';
 
   /// Runs [work] of the framework that an application need not, or cannot,
   /// await (a dispatch, one insert of the database cache), so that the
@@ -1325,7 +1350,8 @@ final class DatabaseManager {
   /// The callback runs in the transaction around that one, if there is any
   /// (on another connection): what it registers or writes there follows that
   /// one. When that one is over by then (its timeout passed), it runs outside
-  /// it.
+  /// it; when that one is broken but its body goes on (a savepoint could not
+  /// roll back), once it has ended, and [transaction] does not wait for it.
   ///
   /// A released savepoint follows its parent. Await every child transaction:
   /// a parent whose body returns over an open one rolls back ([transaction]).
@@ -1356,21 +1382,9 @@ final class DatabaseManager {
   /// What the callbacks of [afterCommitTo] do.
   static final Expando<String> _tasks = Expando();
 
-  /// Runs a [callback] of a transaction that has ended: the one around it can
-  /// be over too (its timeout passed), and no query would work in its zone.
-  static Future<void> _afterwards(FutureOr<void> Function() callback) async {
-    final zone = outsideClosedTransactions;
-    if (identical(zone, Zone.current)) {
-      return await callback();
-    }
-    // Its error is raised here: the zones may have handlers of their own.
-    final result = zone.run(
-      () => SharedResult<void>(
-        () => CancellationToken.uncancellable(() async => callback()),
-      ),
-    );
-    await result.value;
-  }
+  /// What the log says when an after-commit callback that does [what] failed.
+  static String _commitFailure(String? what) =>
+      'An after-commit callback failed${what == null ? '' : ': $what'}';
 
   Future<void> _afterCommit(
     _TransactionScope? active,
@@ -1378,6 +1392,7 @@ final class DatabaseManager {
     String? what,
   ]) async {
     final scope = active?.callbackScope;
+    Future<void> run() => afterwards(callback, failure: _commitFailure(what));
     if (scope == null || (scope.isBaseline && !scope.isClosed)) {
       await callback();
     } else if (scope.outcome == _Outcome.committed && scope.endedIn != null) {
@@ -1385,12 +1400,9 @@ final class DatabaseManager {
       // transaction(), not to the expired executor of the body.
       // Settle the error in that zone too, then raise it in the
       // awaiter's zone (which may have its own runZonedGuarded).
-      final result = scope.endedIn!.run(
-        () => SharedResult<void>(() => _afterwards(callback)),
-      );
+      final result = scope.endedIn!.run(() => SharedResult<void>(run));
       await result.value;
     } else if (scope.outcome != _Outcome.rolledBack) {
-      Future<void> run() => _afterwards(callback);
       _tasks[run] = what;
       scope.commits.add(run);
     } else {
@@ -1415,8 +1427,10 @@ final class DatabaseManager {
   /// [rollbackAfter] it does nothing. Callback errors are logged and the
   /// remaining callbacks still run. The original rollback error is preserved.
   ///
-  /// When the transaction around this one, on another connection, is over by
-  /// then (its timeout passed), the callback runs outside it.
+  /// When the transaction around this one is over by then (its timeout
+  /// passed), the callback runs outside it. When it is broken (this savepoint
+  /// could not roll back), the callback runs once that one has ended: its body
+  /// goes on and holds the connection.
   ///
   /// A callback that waits for the next savepoint of the level never ends.
   /// A query of the level does not wait for callbacks, but it does wait for a
@@ -1483,13 +1497,9 @@ final class DatabaseManager {
   ) async {
     for (final callback in callbacks) {
       try {
-        await CancellationToken.uncancellable(() => _afterwards(callback));
+        await CancellationToken.uncancellable(() => afterwards(callback));
       } on Object catch (error, stackTrace) {
-        _logger?.error(
-          'A transaction rollback callback failed',
-          error: error,
-          stackTrace: stackTrace,
-        );
+        _logger?.error(_rollbackFailure, error: error, stackTrace: stackTrace);
       }
     }
     callbacks.clear();
@@ -1510,11 +1520,7 @@ final class DatabaseManager {
         await CancellationToken.uncancellable(callback);
       } on Object catch (error, stackTrace) {
         _logger?.error(
-          'An after-commit callback failed'
-          '${switch (_tasks[callback]) {
-            final what? => ': $what',
-            null => '',
-          }}',
+          _commitFailure(_tasks[callback]),
           error: error,
           stackTrace: stackTrace,
         );
@@ -1918,6 +1924,40 @@ final class _TransactionScope {
   /// on another connection or manager, if any.
   _TransactionScope? enclosing;
 
+  /// Whether the body was given up (its timeout, a cancel): nothing waits for
+  /// it, and the transaction ends without it.
+  bool givenUp = false;
+
+  /// Whether the level holds nothing up any more: it has ended, or was given
+  /// up. One that is only closed may be broken ([DatabaseManager._savepoint]),
+  /// and its body runs on.
+  bool get isOver => endedIn != null || givenUp || (_parent?.isOver ?? false);
+
+  /// What waits for this level to end ([handOver]).
+  final List<Future<void> Function()> _handedOver = [];
+
+  /// Runs [callback] once this level, which is closed, has ended; its error is
+  /// logged as [failure].
+  void handOver(FutureOr<void> Function() callback, String failure) {
+    // The body of a savepoint may never end when the level around it has.
+    var level = this;
+    while (level._parent?.isClosed == true) {
+      level = level._parent!;
+    }
+    final zone = Zone.current;
+    level._handedOver.add(
+      () => zone.run(() async {
+        try {
+          await CancellationToken.uncancellable(
+            () => DatabaseManager.afterwards(callback, failure: failure),
+          );
+        } on Object catch (error, stackTrace) {
+          owner._logger?.error(failure, error: error, stackTrace: stackTrace);
+        }
+      }),
+    );
+  }
+
   /// The zone `transaction()` was called in (not set for a test baseline).
   late final Zone calledIn;
   late final QueryExecutor executor;
@@ -1981,6 +2021,7 @@ final class _TransactionScope {
   /// another, which then belongs in their queue ([endedIn], from [finish]).
   bool get hasCallbacks =>
       _abandoned != null ||
+      _handedOver.isNotEmpty ||
       switch (outcome) {
         _Outcome.rolledBack => rollbacks.isNotEmpty,
         _Outcome.committed => commits.isNotEmpty,
@@ -1996,6 +2037,11 @@ final class _TransactionScope {
       _abandoned = null;
       await owner._runRollbackCallbacks(callbacks);
     }
+    // None is added any more: the level is over.
+    for (final run in _handedOver) {
+      await run();
+    }
+    _handedOver.clear();
     if (outcome == _Outcome.rolledBack && rollbacks.isNotEmpty) {
       await owner._runRollbackCallbacks(rollbacks);
     }
@@ -2051,6 +2097,8 @@ final class _TransactionScope {
       }
       abandoned.addAll(child.rollbacks);
       child.rollbacks.clear();
+      _handedOver.addAll(child._handedOver);
+      child._handedOver.clear();
     }
     _open.clear();
   }

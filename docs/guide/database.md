@@ -1401,7 +1401,9 @@ inside the outer one: with the `database` queue on the outer connection, workers
 see the job once the outer transaction commits, and its rollback takes the job
 away again, although the inner one has committed. A unique job then gives its
 lock back. When the outer one is over by then, because its `timeout:` passed,
-the work runs outside it and the job is queued.
+the work runs outside it and the job is queued. When a savepoint of the outer
+one could not roll back (a deadlock on MySQL, a full disk on SQLite), that one
+can only roll back, but its body goes on: the work then runs once it has ended.
 
 `DB.transactionLevel()` says how many levels are open (Laravel's
 `DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per

@@ -453,6 +453,34 @@ void main() {
       },
     );
 
+    test('by itself, in a savepoint, removes the files and does not wait for '
+        'itself', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        // As at a full disk: SQLite ends the whole transaction.
+        await DB.statement(
+          'CREATE TRIGGER gone BEFORE UPDATE ON albums '
+          "BEGIN SELECT RAISE(ROLLBACK, 'taken back'); END",
+        );
+        late Media media;
+        await expectLater(
+          DB.transaction(
+            () => DB.transaction(() async {
+              media = await album
+                  .addMediaFromBytes(utf8.encode('a'), fileName: 'a.txt')
+                  .toMediaCollection('photos');
+              expect(await tracked.exists(media.path()), isTrue);
+              await album.update({'title': 'B'});
+            }),
+          ),
+          throwsA(isA<QueryException>()),
+        );
+        expect(await tracked.exists(media.path()), isFalse);
+        expect(await Media.query().count(), 0);
+      });
+    }, timeout: const Timeout(Duration(seconds: 10)));
+
     test('leaves the files of a media that got its number since', () async {
       final app = await migrated();
       await app.run(() async {
