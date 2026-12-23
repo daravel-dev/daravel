@@ -1649,6 +1649,10 @@ final class DatabaseManager {
   /// class 22: PostgreSQL's, or a driver's [DataExceptionErrors]). Route
   /// model binding answers `404` for it.
   Future<bool> isDataException(Object error, {String? connection}) async {
+    if (error is DatabaseUnreachableException) {
+      // It read no value, and asking its driver may be one more try to connect.
+      return false;
+    }
     final cause = error is QueryException ? error.previous : error;
     return PostgresDriver.isDataException(cause) ||
         switch (await this.connection(connection)) {
@@ -1664,6 +1668,9 @@ final class DatabaseManager {
   /// error the query's own expressions raise on a row is none.
   /// `cursorPaginate()` reads a cursor refused this way as no cursor.
   Future<bool> isRefusedValue(Object error, {String? connection}) async {
+    if (error is DatabaseUnreachableException) {
+      return false; // As above.
+    }
     final cause = error is QueryException ? error.previous : error;
     return PostgresDriver.isRefusedValue(cause) ||
         switch (await this.connection(connection)) {

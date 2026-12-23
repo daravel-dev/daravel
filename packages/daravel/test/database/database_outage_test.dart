@@ -134,6 +134,26 @@ void databaseOutageTests(
     await outage.expectUnavailable('/transaction');
   });
 
+  test('a server that was never there: a rate limit kept in it counts here '
+      'meanwhile', () async {
+    final free = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = free.port;
+    await free.close();
+    final app = await server.boot(
+      env: {...env, ...server.at(port), 'CACHE_LIMITER': 'database'},
+      build: (builder) => builder.withRouting(
+        web: (router) => router.group((limited) {
+          limited.get('/limited', (_) => 'served');
+        }, middleware: [const ThrottleMiddleware(maxAttempts: 2)]),
+      ),
+    );
+    final client = TestClient(app);
+    expect(
+      [for (var i = 0; i < 3; i++) (await client.get('/limited')).status],
+      [200, 200, 429],
+    );
+  });
+
   test('a flood is one line a second with `suppressed`', () async {
     final proxy = await server.proxy();
     final outage = await _Outage.boot(server, proxy: proxy, env: env);
