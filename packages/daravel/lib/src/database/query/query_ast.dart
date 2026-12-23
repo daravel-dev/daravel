@@ -409,6 +409,13 @@ final class QueryAst {
   /// The alias of [table], when there is one.
   String? tableAlias;
 
+  static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
+
+  /// The name the query's columns are qualified with: the alias, which may
+  /// be in the table's name (`posts as p`), or the table.
+  @internal
+  String get tableName => tableAlias ?? table.split(_asAlias).last.trim();
+
   /// A subquery used as the table (`fromSub`), when there is one.
   QueryAst? fromSubQuery;
 

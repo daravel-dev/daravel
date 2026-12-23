@@ -1638,6 +1638,72 @@ lagi yang perlu diketahui:
 - `product.stock` masih berisi nilai yang dibaca sebelumnya; `await
   product.refresh()` membaca nilai yang baru.
 
+### Mengubah atau menghapus sebagian baris
+<!-- sha256:c06504b511b5 -->
+
+`update`, `increment`, `decrement`, dan `delete` pada sebuah query menulis
+baris dari tabelnya sendiri yang akan dikembalikan `get()`: `limit` beserta
+urutannya, `offset`, dan join ikut dihitung, pada `DB.table(...)`, pada query
+model (termasuk soft delete, `restore`, dan `forceDelete`), dan pada query
+relasi.
+
+<!-- include: packages/daravel/test/docs/database_examples_test.dart#some-of-the-rows -->
+```dart
+// The oldest draft, and no other.
+final deleted = await Post.query()
+    .where(Post.cols.published.eq(false))
+    .orderBy(Post.cols.id)
+    .limit(1)
+    .delete();
+// The posts of one author, found through another table.
+final published = await Post.query()
+    .join('users', 'users.id', '=', 'posts.user_id')
+    .where(User.cols.email.eq('budi@example.com'))
+    .update({'published': true});
+```
+<!-- /include -->
+
+| Database | Dengan limit | Dengan join |
+| :-- | :-- | :-- |
+| MySQL, MariaDB | `DELETE ... ORDER BY ... LIMIT` | `DELETE posts FROM posts INNER JOIN ...` |
+| SQLite | baris menurut `_rowid_`-nya, dari sebuah subquery | sama |
+| PostgreSQL | baris menurut `tableoid` dan `ctid`, dari subquery yang menguncinya | sama |
+
+Yang tidak bisa dipenuhi oleh pernyataan SQL-nya melempar `UnsupportedError`,
+dan tidak ada yang ditulis:
+
+- `groupBy`, `having`, `union`, `fromSub`, `distinct` dengan limit atau
+  offset, serta `lockForUpdate` atau `sharedLock` dengan join;
+- limit atau offset dengan urutan menurut nomor kolom yang di-select
+  (`orderByRaw('1')`), atau menurut alias yang di-select di samping sebuah
+  agregat;
+- pada join, nilai untuk kolom milik tabel lain
+  (`update({'users.name': 'x'})`): hanya tabel milik query itu sendiri yang
+  ditulis;
+- di MySQL dan MariaDB, `offset`, limit dengan join, dan limit dengan urutan
+  menurut alias yang di-select (`withCount`);
+- di PostgreSQL, `rightJoin`.
+
+Untuk kasus-kasus itu, baca dulu key-nya (`pluck('id')`), lalu tulis barisnya
+dengan `whereIn('id', keys)`. Tabel SQLite yang dibuat `WITHOUT ROWID` tidak
+punya `_rowid_`: limit atau join padanya menghasilkan `QueryException` yang
+menyebut kolom itu. Urutan tanpa limit atau offset diabaikan, dan kolom yang
+di-select hanya dibaca bila urutannya menyebut salah satunya.
+
+Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
+pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
+pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
+transaksi: yang pertama mengunci barisnya, yang kedua menulisnya. Di dalam
+`DB.transaction`, keduanya berjalan dalam sebuah savepoint.
+
+Tiga hal tidak terlihat oleh query builder. Tabel SQLite yang mendeklarasikan
+kolomnya sendiri bernama `_rowid_` menutupi alamat barisnya: limit atau join
+menulis semua baris yang nilainya sama di kolom itu. Foreign table PostgreSQL
+di atas tabel remote yang dipartisi punya alamat yang sama untuk baris dari
+partisi yang berbeda. Dan fungsi yang di-select dan mengembalikan beberapa
+baris (`unnest`) tidak dihitung: limit menghitung baris tabelnya. Dalam kasus
+ini pun, tulis barisnya menurut key.
+
 ## Mencocokkan pola
 <!-- sha256:1a7dfbba4330 -->
 
