@@ -997,16 +997,20 @@ With `DB_MYSQL_SHARED_READS=8`, short reads that wait for a connection go out
 together: the read that gets one takes up to seven others along, in one write.
 Their results are given out when all the answers are there. It is off by
 default, and helps only when more short reads come at once than the pool has
-connections. While a connection is free, nothing changes.
+connections. While a connection is free, nothing changes. In our test with 64
+requests at once, a pool of 10 and MySQL 8.4, an isolate used 27 to 32 % less
+CPU for one record with its author and served 37 to 48 % more requests, and 12
+to 15 % less for a page of 50 with 13 to 18 % more.
 
 As on PostgreSQL, only a single plain `SELECT` outside a transaction shares,
 without `FOR UPDATE`, `WITH` or a comment, with no call but of well-known
-functions, and only when it was short the last time. It must have bindings
-too, and its statement must already be prepared on that connection: an
-application with more distinct statements than `DB_STATEMENT_CACHE_SIZE` gains
-less. All others run as if the setting were off. Daravel does not see a
-function behind a view: leave the setting off when your queries reach one of
-your own that writes, takes a lock or changes a setting.
+functions, and only when it was short before: here a query runs alone when the
+server needs more than half a millisecond for it. It must have bindings too,
+and its statement must already be prepared on that connection: an application
+with more distinct statements than `DB_STATEMENT_CACHE_SIZE` gains less. All
+others run as if the setting were off. Daravel does not see a function behind a
+view: leave the setting off when your queries reach one of your own that
+writes, takes a lock or changes a setting.
 
 What it costs:
 
@@ -1017,6 +1021,11 @@ What it costs:
   each time. The connection is closed, and the next read opens another.
 - A short read waits for the slowest one that was sent with it, and the next
   ones wait too.
+- A database server that has no CPU to spare gets slower with it: leave it off
+  there. In our test on a server with two busy cores, beside five queries of
+  2 ms at a time, the slowest 5 % of the short reads came after 13 to 15 ms
+  instead of 6, and 12 % fewer were served. With cores to spare the slowest 5 %
+  came no later than without the setting.
 - A read that passes its deadline is stopped on the server only when it is
   alone. Otherwise its caller gets the error at the deadline, and the server
   finishes the query.

@@ -1062,24 +1062,29 @@ MySQL dan MariaDB punya setelan sendiri yang cara kerjanya berbeda:
 [Query baca pendek dalam satu write di MySQL dan MariaDB](#query-baca-pendek-dalam-satu-write-di-mysql-dan-mariadb).
 
 ### Query baca pendek dalam satu write di MySQL dan MariaDB
-<!-- sha256:8ff0c6322c7b -->
+<!-- sha256:9927a8283c07 -->
 
 Dengan `DB_MYSQL_SHARED_READS=8`, query baca pendek yang menunggu koneksi
 dikirim bersama: query yang mendapat koneksi membawa sampai tujuh query lain
 dalam satu write. Hasilnya dibagikan setelah semua jawaban tiba. Default-nya
 mati, dan setelan ini membantu hanya bila query baca pendek yang datang
 bersamaan lebih banyak dari koneksi di pool. Selama ada koneksi yang bebas,
-tidak ada yang berubah.
+tidak ada yang berubah. Dalam pengujian kami dengan 64 request sekaligus, pool
+berisi 10, dan MySQL 8.4, satu isolate memakai CPU 27 sampai 32 % lebih sedikit
+untuk satu record beserta penulisnya dan melayani 37 sampai 48 % lebih banyak
+request, dan 12 sampai 15 % lebih sedikit untuk satu halaman berisi 50 dengan
+13 sampai 18 % lebih banyak.
 
 Seperti di PostgreSQL, yang berbagi hanya satu `SELECT` biasa di luar
 transaksi, tanpa `FOR UPDATE`, `WITH`, atau komentar, tanpa memanggil fungsi
-selain fungsi yang sudah dikenal, dan hanya bila terakhir kali ia pendek. Query
-itu juga harus memakai binding, dan statement-nya harus sudah di-prepare di
-koneksi itu: aplikasi dengan statement berbeda yang lebih banyak dari
-`DB_STATEMENT_CACHE_SIZE` mendapat untung lebih sedikit. Yang lain berjalan
-seolah setelan ini mati. Daravel tidak melihat fungsi di balik view: biarkan
-setelan ini mati bila query Anda mencapai fungsi buatan sendiri yang menulis,
-mengambil lock, atau mengubah setelan.
+selain fungsi yang sudah dikenal, dan hanya bila sebelumnya ia pendek: di sini
+query berjalan sendiri bila server butuh lebih dari setengah milidetik
+untuknya. Query itu juga harus memakai binding, dan statement-nya harus sudah
+di-prepare di koneksi itu: aplikasi dengan statement berbeda yang lebih banyak
+dari `DB_STATEMENT_CACHE_SIZE` mendapat untung lebih sedikit. Yang lain
+berjalan seolah setelan ini mati. Daravel tidak melihat fungsi di balik view:
+biarkan setelan ini mati bila query Anda mencapai fungsi buatan sendiri yang
+menulis, mengambil lock, atau mengubah setelan.
 
 Harganya:
 
@@ -1092,6 +1097,12 @@ Harganya:
   membuka yang baru.
 - Query baca yang pendek menunggu yang paling lambat di antara yang dikirim
   bersamanya, dan yang berikutnya ikut menunggu.
+- Server database yang tidak punya sisa CPU menjadi lebih lambat karenanya:
+  biarkan setelan ini mati di sana. Dalam pengujian kami di server dengan dua
+  core yang sibuk, di samping lima query berdurasi 2 ms sekaligus, 5 % query
+  baca pendek yang paling lambat datang setelah 13 sampai 15 ms, bukan 6, dan
+  12 % lebih sedikit yang dilayani. Bila masih ada core yang bebas, 5 % yang
+  paling lambat tidak datang lebih lama daripada tanpa setelan ini.
 - Query baca yang melewati batas waktunya dihentikan di server hanya bila ia
   sendirian. Bila tidak, pemanggilnya mendapat error tepat pada batas waktunya,
   dan server menyelesaikan query itu.
