@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:typed_data';
 
 import '../foundation/exceptions.dart';
 
@@ -131,8 +132,23 @@ abstract final class Process {
 
   static ProcessFake? get _fake => Zone.current[_fakeKey] as ProcessFake?;
 
+  /// How long the output of a command that has ended may stay silent before
+  /// it counts as read to its end, though something the command left running
+  /// still holds it open.
+  static const Duration _silence = Duration(seconds: 1);
+
   /// Runs [command] with no shell, so its arguments need no escaping.
-  /// [timeout] kills it and throws a [ProcessTimedOutException].
+  ///
+  /// [timeout] is for all of it: writing [input], the run, and reading the
+  /// output. Past it the command is killed and a [ProcessTimedOutException]
+  /// thrown. An error [onOutput] throws ends the command too, and this call
+  /// with that error.
+  ///
+  /// Output is read as UTF-8; bytes that are not become U+FFFD. For binary
+  /// output let the command write a file, or use `dart:io`. A process the
+  /// command leaves running in the background does not hold this call up:
+  /// a second after the command has ended and the output gone silent, it is
+  /// not read any further.
   static Future<ProcessResultData> run(
     List<String> command, {
     String? workingDirectory,
@@ -140,6 +156,24 @@ abstract final class Process {
     Duration? timeout = const Duration(seconds: 60),
     String? input,
     void Function(ProcessOutputType type, String chunk)? onOutput,
+  }) => _run(
+    command,
+    workingDirectory: workingDirectory,
+    environment: environment,
+    timeout: timeout,
+    input: input == null ? null : utf8.encode(input),
+    onOutput: onOutput,
+  );
+
+  /// [run] with the bytes of the [input]; [bytes] gets those of stdout.
+  static Future<ProcessResultData> _run(
+    List<String> command, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+    List<int>? input,
+    void Function(ProcessOutputType type, String chunk)? onOutput,
+    BytesBuilder? bytes,
   }) async {
     final fake = _fake;
     if (fake != null) {
@@ -154,51 +188,115 @@ abstract final class Process {
       workingDirectory: workingDirectory,
       environment: environment,
     );
-    final output = StringBuffer();
-    final errorOutput = StringBuffer();
-    Future<void> collect(
+    // The exit code once the output is read, or the first error.
+    final over = Completer<int>();
+    void fail(Object error, StackTrace stackTrace) {
+      if (!over.isCompleted) {
+        over.completeError(error, stackTrace);
+      }
+    }
+
+    final deadline = timeout == null
+        ? null
+        : Timer(
+            timeout,
+            () => fail(
+              ProcessTimedOutException(command, timeout),
+              StackTrace.current,
+            ),
+          );
+    int? exitCode;
+    var open = 2;
+    Timer? silence;
+    // After the exit, each chunk, and the end of either stream.
+    void proceed() {
+      final code = exitCode;
+      if (code == null || over.isCompleted) {
+        return;
+      }
+      silence?.cancel();
+      if (open == 0) {
+        over.complete(code);
+      } else {
+        silence = Timer(_silence, () {
+          if (!over.isCompleted) {
+            over.complete(code);
+          }
+        });
+      }
+    }
+
+    StreamSubscription<String> collect(
       Stream<List<int>> stream,
       StringBuffer buffer,
       ProcessOutputType type,
-    ) => stream.transform(utf8.decoder).forEach((chunk) {
-      buffer.write(chunk);
-      onOutput?.call(type, chunk);
-    });
-    final reading = Future.wait([
-      collect(process.stdout, output, ProcessOutputType.stdout),
+    ) => stream
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(
+          (chunk) {
+            buffer.write(chunk);
+            try {
+              onOutput?.call(type, chunk);
+            } on Object catch (error, stackTrace) {
+              fail(error, stackTrace);
+            }
+            proceed();
+          },
+          onError: fail,
+          onDone: () {
+            open--;
+            proceed();
+          },
+        );
+    final output = StringBuffer();
+    final errorOutput = StringBuffer();
+    final reading = [
+      collect(
+        bytes == null
+            ? process.stdout
+            : process.stdout.map((chunk) {
+                bytes.add(chunk);
+                return chunk;
+              }),
+        output,
+        ProcessOutputType.stdout,
+      ),
       collect(process.stderr, errorOutput, ProcessOutputType.stderr),
-    ]);
-    // A command may exit without reading it all (`head -n 1`): a broken pipe
-    // is not a failure of this call.
+    ];
+    process.exitCode.then((code) {
+      exitCode = code;
+      proceed();
+    }).ignore();
+    // Not awaited: a command may read its input late, or exit without
+    // reading it all (`head -n 1`). A broken pipe is not a failure of this
+    // call, the exit code says how it went.
     process.stdin.done.ignore();
-    try {
-      if (input != null) {
-        process.stdin.write(input);
-      }
-      await process.stdin.close();
-    } on io.IOException {
-      // The exit code says how it went.
+    if (input != null) {
+      process.stdin.add(input);
     }
-    final int exitCode;
+    process.stdin.close().ignore();
     try {
-      exitCode = timeout == null
-          ? await process.exitCode
-          : await process.exitCode.timeout(timeout);
-    } on TimeoutException {
+      return ProcessResultData(
+        command: command,
+        exitCode: await over.future,
+        output: output.toString(),
+        errorOutput: errorOutput.toString(),
+      );
+    } on Object {
       process.kill(io.ProcessSignal.sigkill);
-      throw ProcessTimedOutException(command, timeout!);
+      rethrow;
+    } finally {
+      deadline?.cancel();
+      silence?.cancel();
+      for (final subscription in reading) {
+        subscription.cancel().ignore();
+      }
     }
-    await reading;
-    return ProcessResultData(
-      command: command,
-      exitCode: exitCode,
-      output: output.toString(),
-      errorOutput: errorOutput.toString(),
-    );
   }
 
   /// Runs the commands one after another, each reading the output of the
-  /// one before. It stops at the first failure and answers that result.
+  /// one before, byte for byte. It stops at the first failure and answers
+  /// that result. [timeout] is for each command, as in [run].
   static Future<ProcessResultData> pipe(
     List<List<String>> commands, {
     String? workingDirectory,
@@ -209,14 +307,18 @@ abstract final class Process {
       throw ArgumentError.value(commands, 'commands', 'Empty pipe');
     }
     ProcessResultData? previous;
+    List<int>? input;
     for (final command in commands) {
-      previous = await run(
+      final bytes = BytesBuilder(copy: false);
+      previous = await _run(
         command,
         workingDirectory: workingDirectory,
         environment: environment,
         timeout: timeout,
-        input: previous?.output,
+        input: input,
+        bytes: bytes,
       );
+      input = bytes.takeBytes();
       if (previous.failed) {
         break;
       }
@@ -225,7 +327,8 @@ abstract final class Process {
   }
 
   /// Runs [commands] at the same time, at most [concurrency] of them, and
-  /// answers their results in the order given.
+  /// answers their results in the order given. [timeout] is for each
+  /// command, as in [run].
   static Future<List<ProcessResultData>> pool(
     List<List<String>> commands, {
     String? workingDirectory,
