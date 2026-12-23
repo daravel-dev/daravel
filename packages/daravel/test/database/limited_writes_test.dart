@@ -587,6 +587,57 @@ void limitedWriteTests(DatabaseOpener open) {
     expect(await posts().orderBy('id').pluck('views'), [1, 1, 2, 2, 0, 0]);
   });
 
+  test('postgres: two claim while a third inserts, each row once', () async {
+    if (db.dialectOf() != SqlDialect.postgres) {
+      return; // Of the two statements PostgreSQL needs.
+    }
+    const added = 120;
+    final workers = [open(), open(), open()];
+    for (final worker in workers) {
+      addTearDown(worker.closeAll);
+    }
+    var inserting = true;
+    Future<void> insert() async {
+      for (var i = 0; i < added; i++) {
+        // Below the rows there are: each comes first in the order.
+        await workers[0].transaction(() async {
+          await workers[0].table('lw_posts').insert({
+            'id': -i - 1,
+            'user_id': 1,
+            'name': 'new',
+          });
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        });
+      }
+      inserting = false;
+    }
+
+    Future<int> claim(DatabaseManager on) async {
+      var claimed = 0;
+      while (true) {
+        final last = !inserting;
+        final count = await on
+            .table('lw_posts')
+            .where('views', 0)
+            .orderBy('id')
+            .limit(5)
+            .increment('views');
+        claimed += count;
+        if (last && count == 0) {
+          return claimed;
+        }
+      }
+    }
+
+    final (_, one, two) = await (
+      insert(),
+      claim(workers[1]),
+      claim(workers[2]),
+    ).wait;
+    expect(one + two, added + 6);
+    expect(await posts().where('views', 1).count(), added + 6);
+  });
+
   test('a row changed meanwhile that still matches is written', () async {
     if (db.dialectOf() == SqlDialect.sqlite) {
       return; // One writer at a time.
