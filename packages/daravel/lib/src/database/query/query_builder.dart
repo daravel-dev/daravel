@@ -2019,8 +2019,7 @@ final class QueryBuilder {
     final written = {...values};
     return _write(
       query,
-      (grammar, locked) =>
-          grammar.compileUpdate(query, written, locked: locked),
+      (grammar, locked) => grammar.compileUpdateOf(locked, query, written),
     );
   }
 
@@ -2118,7 +2117,7 @@ final class QueryBuilder {
     final query = q._ast;
     return _write(
       query,
-      (grammar, locked) => grammar.compileDelete(query, locked: locked),
+      (grammar, locked) => grammar.compileDeleteOf(locked, query),
       delete: true,
     );
   }

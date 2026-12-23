@@ -746,14 +746,18 @@ abstract class QueryGrammar {
   /// Over a join only the columns of the query's own table are written
   /// (MySQL could write another's): a bare name is one of its, and one of
   /// another table is an [UnsupportedError].
-  ///
-  /// [locked] is what [compileWriteLock]'s statement returned: the rows to
-  /// write, whatever [query] would pick by now.
-  CompiledQuery compileUpdate(
+  CompiledQuery compileUpdate(QueryAst query, Map<String, Object?> values) =>
+      compileUpdateOf(null, query, values);
+
+  /// [compileUpdate] of the rows [locked], what the statement of
+  /// [compileWriteLock] returned, whatever [query] would pick by now; of
+  /// [query]'s when null.
+  @internal
+  CompiledQuery compileUpdateOf(
+    List<Object?>? locked,
     QueryAst query,
-    Map<String, Object?> values, {
-    @internal List<Object?>? locked,
-  }) {
+    Map<String, Object?> values,
+  ) {
     _refuseUnwritable(query);
     final c = Compilation(this);
     final table = _writeTable(query, c);
@@ -800,11 +804,12 @@ abstract class QueryGrammar {
   /// The `DELETE` of [query]'s rows: those of its own table that a select
   /// with its wheres, joins, limit and offset returns. What it holds that
   /// changes these rows and that the statement cannot say is an
-  /// [UnsupportedError]. [locked] as in [compileUpdate].
-  CompiledQuery compileDelete(
-    QueryAst query, {
-    @internal List<Object?>? locked,
-  }) {
+  /// [UnsupportedError].
+  CompiledQuery compileDelete(QueryAst query) => compileDeleteOf(null, query);
+
+  /// [compileDelete] of the rows [locked], as [compileUpdateOf].
+  @internal
+  CompiledQuery compileDeleteOf(List<Object?>? locked, QueryAst query) {
     _refuseUnwritable(query);
     final c = Compilation(this);
     final own = dialect.isMySqlFamily && query.joins.isNotEmpty

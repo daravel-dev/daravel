@@ -859,10 +859,10 @@ void main() {
         ),
       );
       expect(lock.bindings, ['x', 3]);
-      final write = const PostgresQueryGrammar().compileUpdate(
+      final write = const PostgresQueryGrammar().compileUpdateOf(
+        ['{16384}', '{"(0,1)"}'],
         query,
         {'tries': 1},
-        locked: ['{16384}', '{"(0,1)"}'],
       );
       expect(
         write.sql,
