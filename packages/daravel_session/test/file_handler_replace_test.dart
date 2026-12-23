@@ -46,8 +46,12 @@ void main() {
   });
 
   File file(String name) => File(p.join(dir.path, name));
-  List<String> names() =>
-      [for (final entry in dir.listSync()) p.basename(entry.path)]..sort();
+  List<String> names() => [
+    for (final entry in dir.listSync())
+      // Stays on Windows, where the deletes of one session take turns.
+      if (p.basename(entry.path) != '.daravel-remove.lock')
+        p.basename(entry.path),
+  ]..sort();
 
   FileSystemException busy(int code) => FileSystemException(
     'Cannot rename file',
