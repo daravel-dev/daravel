@@ -10,4 +10,11 @@ pub mod http1;
 pub mod json;
 pub mod listener;
 pub mod pipe;
+mod sync;
 pub mod wire;
+
+/// The scenes of the two threads and the system they run on; see
+/// VERIFYING.md.
+#[cfg(all(loom, test))]
+#[path = "../loom/mod.rs"]
+mod idle;

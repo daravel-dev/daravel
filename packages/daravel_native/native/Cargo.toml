@@ -19,9 +19,14 @@ memchr = "=2.8.4"
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.192"
 
+# Only with `--cfg loom`, for the scenes of loom/ (VERIFYING.md): no build
+# and no other test takes it.
+[target.'cfg(loom)'.dev-dependencies]
+loom = "=0.7.3"
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)", "cfg(loom)"] }
 
 [profile.release]
 opt-level = 3
