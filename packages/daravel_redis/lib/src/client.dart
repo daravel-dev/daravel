@@ -757,7 +757,8 @@ final class RedisNodeClient extends RedisClient {
   }
 
   /// [pipeline]: behind each other on the shared connection, and apart from
-  /// it when one of [commands] is none for that ([ConnectionUse]). Each may take [timeout].
+  /// it when one of [commands] is none for that ([ConnectionUse]). Each may
+  /// take [timeout].
   Future<List<Object?>> _together(
     List<RedisArgs> commands, {
     Duration? timeout,
@@ -1073,7 +1074,11 @@ final class RedisClusterClient extends RedisClient {
           'AUTH' ||
           'SELECT':
         return const [];
-      case 'EVAL' ||
+      // The number of keys comes third: behind a script, a function or, for
+      // the two pops, a timeout.
+      case 'BLMPOP' ||
+          'BZMPOP' ||
+          'EVAL' ||
           'EVALSHA' ||
           'EVAL_RO' ||
           'EVALSHA_RO' ||
@@ -1081,8 +1086,7 @@ final class RedisClusterClient extends RedisClient {
           'FCALL_RO':
         final count = args.length > 2 ? int.tryParse(args.text(2)) ?? 0 : 0;
         return [for (var i = 3; i < 3 + count && i < args.length; i++) i];
-      case 'BLPOP' || 'BRPOP' || 'BZPOPMIN' || 'BZPOPMAX' || 'BLMPOP'
-          when args.length > 2:
+      case 'BLPOP' || 'BRPOP' || 'BZPOPMIN' || 'BZPOPMAX' when args.length > 2:
         return [for (var i = 1; i < args.length - 1; i++) i];
       case 'XREAD' || 'XREADGROUP':
         var streams = 1;

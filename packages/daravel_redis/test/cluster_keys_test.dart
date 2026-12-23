@@ -113,6 +113,34 @@ void main() {
     expectAtHome();
   });
 
+  test('a pop that waits on several keys has them behind its timeout and '
+      'their number', () {
+    expect(RedisClusterClient.keysOf(['BLMPOP', '0.5', 2, 'a', 'b', 'LEFT']), [
+      'a',
+      'b',
+    ]);
+    expect(
+      RedisClusterClient.keysOf(['bzmpop', 1, '1', 'z', 'MIN', 'COUNT', 2]),
+      ['z'],
+    );
+    // Nonsense is for the server to refuse.
+    expect(RedisClusterClient.keysOf(['BLMPOP', '1']), isEmpty);
+    expect(RedisClusterClient.keysOf(['BLMPOP', '1', 'x', 'a']), isEmpty);
+    expect(RedisClusterClient.keysOf(['BLMPOP', '1', '9', 'a']), ['a']);
+  });
+
+  for (final name in ['BLMPOP', 'BZMPOP']) {
+    test('$name goes to the server of its key at once', () async {
+      for (final key in ['a', 'b', 'c', 'd']) {
+        await client
+            .command([name, '0.1', 1, key, 'LEFT'])
+            .then((_) {}, onError: (Object _) {});
+        expect(heard.single.$1, redisHashSlot(key) % 2, reason: key);
+        heard.clear();
+      }
+    });
+  }
+
   test('keysOf gives the keys as text', () {
     expect(
       RedisClusterClient.keysOf([
