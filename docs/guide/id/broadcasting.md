@@ -534,7 +534,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:54163bafbb41 -->
+<!-- sha256:24c8071eaefb -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -561,6 +561,16 @@ private dan presence yang sudah diikuti pengirimnya, seperti yang
 disyaratkan Pusher Channels. Client event yang `data`-nya bersarang lebih
 dari 32 tingkat, atau memuat angka yang tidak bisa ditulis JSON (`1e999`),
 ditolak dengan `pusher:error` `4200`; koneksinya tetap terbuka.
+
+Subscription yang ditolak (karena batas di atas, atau tanda tangan yang salah)
+juga diberitahukan ke channel-nya: setelah `pusher:error`, yang tidak menyebut
+channel, menyusul `pusher:subscription_error` dengan `type` (`LimitReached`,
+`AuthError`, atau `SubscriptionError`), `error`, dan `status`, yaitu kodenya.
+Echo meneruskannya ke `.error()`:
+
+```js
+Echo.join('room').error((e) => { /* e.type === 'LimitReached' */ });
+```
 
 Saat sebuah worker isolate crash, anggota presence yang semua koneksinya
 ada di isolate itu diumumkan ke subscriber lain dengan

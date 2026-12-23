@@ -361,6 +361,9 @@ void main() {
       'code': 4009,
       'message': 'Connection is unauthorized',
     });
+    final told = await client.next();
+    expect(told['event'], 'pusher:subscription_error');
+    expect(told['channel'], 'private-orders.7');
     await client.close();
   });
 
@@ -916,6 +919,9 @@ void main() {
         'code': 4300,
         'message': 'Invalid channel name',
       });
+      final told = await client.next();
+      expect(told['event'], 'pusher:subscription_error');
+      expect(told['channel'], name);
     }
     await client.subscribe('App.Models.User-1_=@,.;${'y' * 140}');
     client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
@@ -939,6 +945,9 @@ void main() {
       'code': 4300,
       'message': 'Too many channels on this connection (at most 3)',
     });
+    final told = await client.next();
+    expect(told['event'], 'pusher:subscription_error');
+    expect(told['channel'], 'd');
     client.send({
       'event': 'pusher:unsubscribe',
       'data': {'channel': 'a'},
@@ -1029,6 +1038,7 @@ void main() {
         containsPair('code', 4200),
         reason: '$data',
       );
+      expect((await client.next())['event'], 'pusher:subscription_error');
     }
     client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
     expect((await client.next())['event'], 'pusher:pong');

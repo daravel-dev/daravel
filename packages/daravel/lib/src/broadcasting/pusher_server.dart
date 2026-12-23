@@ -844,6 +844,23 @@ final class _Connection {
   void _error(int code, String message) =>
       send(PusherServer._error(code, message));
 
+  /// Refuses a subscription to [channel]; the connection stays open.
+  ///
+  /// `pusher:error` names no channel, so a client could not tell which of
+  /// its channels waits for nothing. `pusher:subscription_error`, with what
+  /// pusher-js itself gives it (`type`, `error`, `status`), reaches the
+  /// `error` listeners of that channel in Laravel Echo.
+  void _refuse(String channel, String type, int code, String message) {
+    _error(code, message);
+    send(
+      jsonEncode({
+        'event': 'pusher:subscription_error',
+        'data': jsonEncode({'type': type, 'error': message, 'status': code}),
+        'channel': channel,
+      }),
+    );
+  }
+
   /// The client left, or this side closed the connection: nothing it sent
   /// subscribes any more.
   bool _over = false;
@@ -1067,14 +1084,21 @@ final class _Connection {
         if (PusherServer._scopedName(channel) ||
             (config.validateChannelNames &&
                 !PusherServer.isValidChannelName(channel))) {
-          return _error(4300, 'Invalid channel name');
+          return _refuse(
+            channel,
+            'SubscriptionError',
+            4300,
+            'Invalid channel name',
+          );
         }
         final most = config.maxChannelsPerConnection;
         if (most > 0 &&
             _subscriptions.length >= most &&
             !_subscriptions.containsKey(channel)) {
           _server._rejected('channel_limit', _app);
-          return _error(
+          return _refuse(
+            channel,
+            'LimitReached',
             4300,
             'Too many channels on this connection (at most $most)',
           );
@@ -1085,7 +1109,12 @@ final class _Connection {
         final channelData = data['channel_data'];
         if ((auth != null && auth is! String) ||
             (channelData != null && channelData is! String)) {
-          return _error(4200, 'Invalid message format');
+          return _refuse(
+            channel,
+            'SubscriptionError',
+            4200,
+            'Invalid message format',
+          );
         }
         final subscribing = _subscribing = _Subscribing(
           channel,
@@ -1192,7 +1221,7 @@ final class _Connection {
           auth: auth,
           channelData: channelData,
         )) {
-      return _error(4009, 'Connection is unauthorized');
+      return _refuse(channel, 'AuthError', 4009, 'Connection is unauthorized');
     }
     String? userId;
     Object? userInfo;
@@ -1207,7 +1236,9 @@ final class _Connection {
       final idLength = config.maxPresenceUserIdLength;
       if (idLength > 0 && userId != null && userId.length > idLength) {
         _server._rejected('presence_user', _app);
-        return _error(
+        return _refuse(
+          channel,
+          'LimitReached',
           4300,
           'Presence user_id is too long (at most $idLength characters)',
         );
@@ -1217,7 +1248,9 @@ final class _Connection {
           userInfo != null &&
           utf8.encode(jsonEncode(userInfo)).length > infoBytes) {
         _server._rejected('presence_user', _app);
-        return _error(
+        return _refuse(
+          channel,
+          'LimitReached',
           4300,
           'Presence user_info is too large (at most $infoBytes bytes)',
         );
@@ -1298,10 +1331,12 @@ final class _Connection {
         await created.cancel();
       }
       _server._rejected('presence_limit', _app);
-      return _error(
+      return _refuse(
+        channel,
+        'LimitReached',
         4300,
         'Presence channel is full (at most '
-        '${_server.config.maxPresenceMembers} members)',
+            '${_server.config.maxPresenceMembers} members)',
       );
     }
     if (_over) {

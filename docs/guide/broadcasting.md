@@ -542,6 +542,16 @@ One whose `data` nests more than 32 levels deep, or holds a number JSON
 cannot write (`1e999`), is refused with `pusher:error` `4200`; the
 connection stays open.
 
+A refused subscription (a limit above, a signature that is wrong) is told to
+its channel as well: after `pusher:error`, which names no channel, comes
+`pusher:subscription_error` with `type` (`LimitReached`, `AuthError` or
+`SubscriptionError`), `error` and `status`, the code. Echo hands it to
+`.error()`:
+
+```js
+Echo.join('room').error((e) => { /* e.type === 'LimitReached' */ });
+```
+
 When a worker isolate crashes, the presence members whose every connection
 it held are announced to the remaining subscribers with
 `pusher_internal:member_removed` (Echo's `leaving`), as if they had left.
