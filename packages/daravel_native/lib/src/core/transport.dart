@@ -4,12 +4,16 @@
 
 import 'dart:async';
 import 'dart:collection';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' as daravel;
+import 'package:meta/meta.dart';
 
+import '../hook/core_pins.dart';
+import '../hook/core_release.dart';
 import '../preflight.dart' show platformText;
 import '../version.dart';
 import 'core.dart';
@@ -48,9 +52,24 @@ final class CoreTransport implements daravel.ServerTransport {
   final int maxConnections;
   final Duration sendTimeout;
 
-  static const String _missing =
-      'this build has no library of the native core for the platform; build '
-      'the server with `dart build cli` on one that has.';
+  /// Why there is no library in this build: the platform has none ([pins]
+  /// says which have), or the application did not ask for it.
+  @visibleForTesting
+  static String missing({Abi? abi, CorePins? pins = corePins}) {
+    final target = '${abi ?? Abi.current()}'.replaceFirst('_', '-');
+    const place =
+        'under `hooks: user_defines: daravel_native:` in the pubspec.yaml of '
+        'the application (of the workspace, in one)';
+    return pins?.sums[target] == null
+        ? "Daravel's own native core (experimental) has no released library "
+              'for $target in this version of daravel_native, so `core: true` '
+              'adds nothing here; `core_lib:` $place names one of your own.'
+        : "this build has no library of Daravel's own native core "
+              '(experimental), which it gets only when the application asks '
+              'for it: write `core: true` $place, and build again with `dart '
+              'build cli`. A `core_lib:` there has to be a library of this '
+              'version of daravel_native.';
+  }
 
   /// Gives the plain sockets of this isolate's database clients to its
   /// core, where there is one, and the plain columns of its models' JSON.
@@ -74,7 +93,7 @@ final class CoreTransport implements daravel.ServerTransport {
     void Function(daravel.ServerTransportExchange exchange) onExchange,
   ) async {
     if (NativeCore.instance == null) {
-      throw const daravel.ServerTransportUnavailable(_missing);
+      throw daravel.ServerTransportUnavailable(missing());
     }
     final address =
         InternetAddress.tryParse(options.host) ??
@@ -131,7 +150,7 @@ final class CoreTransport implements daravel.ServerTransport {
 
   @override
   Future<String?> unavailableReason() async =>
-      NativeCore.instance == null ? _missing : null;
+      NativeCore.instance == null ? missing() : null;
 }
 
 final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {

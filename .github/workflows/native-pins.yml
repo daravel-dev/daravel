@@ -1,0 +1,53 @@
+name: Native pins
+
+# The SHA-256 sums that packages/daravel_native is published with: a pull
+# request that changes them passes only when CI built those files from their
+# tag, and when the build hook fetches this platform's from the release and
+# a Dart server runs on it. By hand before a release of Daravel, to see that
+# the pinned core still fits the Dart code.
+on:
+  pull_request:
+    paths:
+      - "packages/daravel_native/hook/**"
+      - "packages/daravel_native/lib/src/hook/**"
+      - "packages/daravel_native/tool/pin_core.dart"
+      - ".github/workflows/native-pins.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: native-pins-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  pins:
+    name: The pinned libraries come from CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+      - name: Sums and provenance
+        working-directory: packages/daravel_native
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dart run tool/pin_core.dart --check
+      - name: Fetch it as an application does, and serve one request
+        run: |
+          if grep -q 'corePins = null;' packages/daravel_native/lib/src/hook/core_pins.dart; then
+            echo "::notice::No release of the native core is pinned: nothing to fetch."
+            exit 0
+          fi
+          printf '\nhooks:\n  user_defines:\n    daravel_native:\n      core: true\n' >> pubspec.yaml
+          cd packages/daravel_native
+          dart run tool/core_smoke.dart

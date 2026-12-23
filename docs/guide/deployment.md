@@ -1285,7 +1285,34 @@ itself, in place of `relic_native` (`HTTP_NATIVE_BACKEND=relic`, the default).
 It reads and writes HTTP/1.1 and carries the plain TCP connections of the
 MySQL, MariaDB, PostgreSQL and Redis clients on the same event loop;
 connections with TLS and over unix sockets stay with `dart:io`. WebSockets
-work on it. A build without its library warns once and serves with `dart:io`.
+work on it.
+
+It is experimental, like the engine, and a build has its library only when the
+application asks for it, in the `pubspec.yaml` of the application (in a pub
+workspace, in that of its root: `dart` reads the setting nowhere else):
+
+```yaml
+# pubspec.yaml
+hooks:
+  user_defines:
+    daravel_native:
+      core: true
+```
+
+`dart build cli` and `dart run` then fetch the released library of the platform
+once, from Daravel's releases on GitHub, through the proxy that `HTTPS_PROXY`
+names if there is one. A file with another SHA-256 than the one in the package
+stops the build. So does a failed fetch; `core: false` builds without the
+library. **No library has been released yet**: until a version of
+`daravel_native` comes with one, `core: true` adds nothing. They will be for
+Linux with glibc 2.28 or newer and for macOS, on x64 and arm64.
+`core_lib: path/to/libdaravel_native.so` in the same place, instead of `core`,
+takes a library you built yourself from `packages/daravel_native/native`, and
+checks nothing.
+
+A server without the library warns once and serves with `dart:io`. The warning,
+and `dartisan doctor`, say whether the platform has no released library or the
+build did not ask for it.
 
 The sections above describe `relic`. The core is closer to `dart:io`:
 `Expect`, request bodies, unusual methods and the `HTTP_MAX_*` limits behave
