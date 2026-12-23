@@ -40,6 +40,11 @@ final class Album extends Model with InteractsWithMedia {
     // On the queue, which is `sync` here: the job saves its own instance
     // of the row.
     addMediaConversion('queued').width(5).performOnCollections(['cover']);
+    addMediaConversion('kept')
+        .format(ImageFormat.png)
+        .keepOriginalImageFormat()
+        .performOnCollections(['kept'])
+        .nonQueued();
   }
 }
 
@@ -221,6 +226,10 @@ void main() {
           'QUEUE_CONNECTION': 'sync',
           ...extra,
         })
+        .withDatabaseConnection(
+          'legacy',
+          (_) => const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        )
         .withMigrations(const [CreateAlbums(), CreateMediaTable()])
         .withModels([Album.definition])
         .create();
@@ -377,6 +386,101 @@ void main() {
       });
     });
 
+    test('on another connection than the media changes nothing', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        Future<Media> add(String name) => album
+            .addMediaFromBytes(utf8.encode(name), fileName: name)
+            .toMediaCollection('photos');
+        final gone = await add('gone.txt');
+        late Media kept;
+        await expectLater(
+          DB.transaction(() async {
+            await gone.delete();
+            kept = await add('kept.txt');
+            throw StateError('no');
+          }, connection: 'legacy'),
+          throwsStateError,
+        );
+        expect(await Media.query().builder.pluck('file_name'), ['kept.txt']);
+        expect(await tracked.exists(gone.path()), isFalse);
+        expect(await tracked.exists(kept.path()), isTrue);
+      });
+    });
+
+    test(
+      'its queued conversions follow the row of the media, not the innermost '
+      'transaction',
+      () async {
+        final app = await migrated({'QUEUE_CONNECTION': 'memory'});
+        await app.run(() async {
+          final album = await Album.definition.query().create({'title': 'A'});
+          final queue = Queue.connection('memory');
+          Future<Media> add() => album
+              .addMediaFromBytes(jpeg(64, 48), fileName: 'a.jpg')
+              .toMediaCollection('cover');
+          late Media media;
+          await expectLater(
+            DB.transaction(() async {
+              media = await add();
+              throw StateError('no');
+            }, connection: 'legacy'),
+            throwsStateError,
+          );
+          expect(await queue.size('default'), 1, reason: 'the row is there');
+          await QueueWorker(Queue.manager)
+              .runNextJob(queue, const WorkerOptions());
+          final disk = Storage.disk(media.conversionsDisk);
+          final thumb = img.decodeImage(
+            await disk.getBytes(media.path('queued')),
+          )!;
+          expect(thumb.width, 5);
+
+          // On the connection of the row it waits, and goes with the row.
+          await expectLater(
+            DB.transaction(() async {
+              await add();
+              expect(await queue.size('default'), 0);
+              throw StateError('no');
+            }),
+            throwsStateError,
+          );
+          expect(await queue.size('default'), 0);
+          await DB.transaction(add);
+          expect(await queue.size('default'), 1);
+        });
+      },
+    );
+
+    test('by itself, in a savepoint, removes the files and does not wait for '
+        'itself', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        // As at a full disk: SQLite ends the whole transaction.
+        await DB.statement(
+          'CREATE TRIGGER gone BEFORE UPDATE ON albums '
+          "BEGIN SELECT RAISE(ROLLBACK, 'taken back'); END",
+        );
+        late Media media;
+        await expectLater(
+          DB.transaction(
+            () => DB.transaction(() async {
+              media = await album
+                  .addMediaFromBytes(utf8.encode('a'), fileName: 'a.txt')
+                  .toMediaCollection('photos');
+              expect(await tracked.exists(media.path()), isTrue);
+              await album.update({'title': 'B'});
+            }),
+          ),
+          throwsA(isA<QueryException>()),
+        );
+        expect(await tracked.exists(media.path()), isFalse);
+        expect(await Media.query().count(), 0);
+      });
+    }, timeout: const Timeout(Duration(seconds: 10)));
+
     test('leaves the files of a media that got its number since', () async {
       final app = await migrated();
       await app.run(() async {
@@ -400,6 +504,32 @@ void main() {
       });
     });
   });
+
+  test(
+    'keepOriginalImageFormat writes the format the file is named for',
+    () async {
+      final app = await migrated();
+      await app.run(() async {
+        final album = await Album.definition.query().create({'title': 'A'});
+        final image = img.Image(width: 8, height: 8);
+        for (final (name, bytes, kept, type) in [
+          ('a.jpg', img.encodeJpg(image), 'a-kept.jpg', 'image/jpeg'),
+          ('a.png', img.encodePng(image), 'a-kept.png', 'image/png'),
+          ('a.gif', img.encodeGif(image), 'a-kept.gif', 'image/gif'),
+          // Not one of Spatie's formats to keep: the conversion's own.
+          ('a.bmp', img.encodeBmp(image), 'a-kept.png', 'image/png'),
+        ]) {
+          final media = await album
+              .addMediaFromBytes(bytes, fileName: name)
+              .toMediaCollection('kept');
+          expect(media.path('kept'), endsWith(kept));
+          final written = await Storage.disk(media.disk)
+              .getBytes(media.path('kept'));
+          expect(detectMimeType(written), type, reason: name);
+        }
+      });
+    },
+  );
 
   group('streaming', () {
     test('an upload is streamed to the disk, its type read from its '

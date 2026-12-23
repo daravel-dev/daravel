@@ -116,7 +116,13 @@ Coordinator createStandardCoordinator({
 /// Sent by a worker once its server is bound.
 final class WorkerReady {
   /// Worker [index] listens on [port] and takes orders on [control].
-  const WorkerReady(this.index, this.port, this.control, {this.transport});
+  const WorkerReady(
+    this.index,
+    this.port,
+    this.control, {
+    this.transport,
+    this.closesWithIsolate = false,
+  });
 
   /// The worker's index.
   final int index;
@@ -130,6 +136,13 @@ final class WorkerReady {
   /// The HTTP engine other than `dart:io` it serves through
   /// ([ServerEngine.engineName]), or null.
   final String? transport;
+
+  /// Whether that [transport] ends with the worker's isolate
+  /// ([ServerTransportInfo.closesWithIsolate]).
+  final bool closesWithIsolate;
+
+  /// The [transport], if it outlives the worker.
+  String? get _shared => closesWithIsolate ? null : transport;
 }
 
 /// Sent by a worker that serves through a [ServerTransport] once that has
@@ -257,8 +270,9 @@ final class _Worker {
   int? port;
   bool drained = false;
 
-  /// The [ServerTransport] it serves through, from its [WorkerReady] until
-  /// its [_TransportClosed]; null on `dart:io`.
+  /// The [ServerTransport] it serves through and shares with the others,
+  /// from its [WorkerReady] until its [_TransportClosed]; null on `dart:io`
+  /// and on one that ends with its isolate.
   String? transport;
 
   /// Whether it listens with `dart:io`. True until its [WorkerReady] tells:
@@ -686,8 +700,8 @@ final class Supervisor {
         if (worker == null || ready == null) {
           // Nobody is waiting: a worker killed after its ready timeout
           // whose message was already in flight. Its ports are dead, but a
-          // transport goes on with it.
-          final transport = message.transport;
+          // transport that isolates share goes on with it.
+          final transport = message._shared;
           if (worker != null && transport != null && !_stopping) {
             _lostTransport(worker, transport);
           }
@@ -695,7 +709,7 @@ final class Supervisor {
         }
         worker.control = message.control;
         worker.port = message.port;
-        worker.transport = message.transport;
+        worker.transport = message._shared;
         worker.sharesListener = message.transport == null;
         if (_unready) {
           message.control.send('unready');
@@ -853,6 +867,8 @@ final class Supervisor {
   /// replacement notwithstanding. `dart:io` hands them to the isolates
   /// left (on Windows with some help, [_onUnclosed]). Only the end of the
   /// process clears it, so the process manager starts the server again.
+  /// Not for a transport that ends with its isolate
+  /// ([ServerTransportInfo.closesWithIsolate]): that worker is replaced.
   void _lostTransport(_Worker worker, String transport) {
     logger.error(
       'Worker ${worker.index} ended without closing the $transport engine, '
@@ -1540,6 +1556,7 @@ final class Supervisor {
               engine.port ?? spawn.options.port,
               control.sendPort,
               transport: transport,
+              closesWithIsolate: engine.transportClosesWithIsolate,
             ),
           );
           if (transport != null) {

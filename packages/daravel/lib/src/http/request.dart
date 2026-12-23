@@ -23,12 +23,14 @@ import '../support/trace_context.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
 import 'body_limit_refusal.dart' show BodyLimitArrival;
+import 'body_type.dart';
 import 'cookies.dart';
 import 'csp.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import 'json_body.dart';
 import 'json_nesting.dart';
+import 'json_reader.dart';
 import 'multipart.dart';
 import 'request_uri.dart';
 import 'server_transport.dart';
@@ -49,7 +51,9 @@ typedef InputTransformer = Object? Function(String key, Object? value);
 final class Request {
   Request._({
     required String method,
-    required this.uri,
+    required this._origin,
+    required this._target,
+    this._uri,
     required this.headers,
     this._remoteAddress,
     this._connection,
@@ -86,15 +90,26 @@ final class Request {
     bool secure = false,
     String listenerAuthority = 'localhost',
   }) {
-    final Uri uri;
+    final target = httpRequest.uri;
+    final hosts = httpRequest.headers[HttpHeaders.hostHeader];
+    final Uri? origin;
+    Uri? uri;
     final Headers headers;
     try {
-      uri = requestUri(
-        httpRequest.uri,
-        httpRequest.headers[HttpHeaders.hostHeader],
+      origin = plainOrigin(
+        target,
+        hosts,
         secure: secure,
         listenerAuthority: listenerAuthority,
       );
+      if (origin == null) {
+        uri = requestUriInFull(
+          target,
+          hosts,
+          secure: secure,
+          listenerAuthority: listenerAuthority,
+        );
+      }
       headers = Headers.fromHttpHeaders(httpRequest.headers);
     } on FormatException {
       throw const BadRequestHttpException('Malformed request URI or Host.');
@@ -103,6 +118,8 @@ final class Request {
     }
     return Request._(
       method: _methodOf(httpRequest.method),
+      origin: origin ?? uri!,
+      target: uri ?? target,
       uri: uri,
       headers: headers,
       connection: httpRequest,
@@ -123,21 +140,34 @@ final class Request {
     required String id,
     String listenerAuthority = 'localhost',
   }) {
-    final Uri uri;
+    final target = exchange.target;
     final headers = exchange.headers;
+    final hosts = headers.valuesOf('host');
+    final Uri? origin;
+    Uri? uri;
     try {
-      uri = requestUri(
-        exchange.target,
-        headers.valuesOf('host'),
+      origin = plainOrigin(
+        target,
+        hosts,
         secure: false,
         listenerAuthority: listenerAuthority,
       );
+      if (origin == null) {
+        uri = requestUriInFull(
+          target,
+          hosts,
+          secure: false,
+          listenerAuthority: listenerAuthority,
+        );
+      }
     } on FormatException {
       throw const BadRequestHttpException('Malformed request URI or Host.');
     }
     final body = exchange.body;
     return Request._(
       method: _methodOf(exchange.method),
+      origin: origin ?? uri!,
+      target: uri ?? target,
       uri: uri,
       headers: headers,
       exchange: exchange,
@@ -209,6 +239,8 @@ final class Request {
     }
     return Request._(
       method: method.toUpperCase(),
+      origin: uri,
+      target: uri,
       uri: uri,
       headers: requestHeaders,
       remoteAddress: ip,
@@ -258,7 +290,14 @@ final class Request {
   void overrideMethod(String method) => _method = method.toUpperCase();
 
   /// Full request URI as received by the server.
-  final Uri uri;
+  Uri get uri => _uri ??= joinRequestUri(_origin, _target);
+  Uri? _uri;
+
+  /// The scheme, host and port of [uri].
+  final Uri _origin;
+
+  /// The path and query of [uri].
+  final Uri _target;
 
   /// Request headers.
   final Headers headers;
@@ -440,9 +479,10 @@ final class Request {
   /// This is PHP's count, checked against Laravel 13.40; it is not off by
   /// one.
   ///
-  /// The nesting is counted on the bytes before they are decoded, in one
-  /// pass without recursion. A body past it never reaches code that walks
-  /// the input by calling itself for every level. Measured on Dart 3.13
+  /// The nesting is counted on the bytes: while a plain body is read, which
+  /// stops before the first level too many, and for any other in one pass
+  /// without recursion before it is decoded. A body past it never reaches
+  /// code that walks the input by calling itself for every level. Measured on Dart 3.13
   /// with the limit off, when the rules that walk or compare whole values
   /// still did: the stack overflowed (a 500) from a few thousand nested
   /// levels, between about 2 000 and 20 000 in our runs, depending on the
@@ -454,10 +494,10 @@ final class Request {
   /// `same`, `confirmed` and `different` now keep to the pattern's depth
   /// or their own stack. That is said of those five rules only: other
   /// code that reads a whole value may still call itself for every level.
-  /// So `dartisan doctor` warns in production above 1 024. Counting costs
-  /// about 1 ms per MiB (AOT), a tenth of decoding a typical body; a body
-  /// shorter than the limit, which cannot nest that deep, and a request
-  /// with no limit are not counted.
+  /// So `dartisan doctor` warns in production above 1 024. The pass of its
+  /// own costs about 1 ms per MiB (AOT), a tenth of decoding a typical body;
+  /// a body shorter than the limit, which cannot nest that deep, and a
+  /// request with no limit go without it.
   ///
   /// The default, [defaultJsonMaxDepth], applies to every request, served
   /// or synthetic; the kernel sets the application's (`HTTP_JSON_MAX_DEPTH`,
@@ -517,7 +557,7 @@ final class Request {
       <FutureOr<void> Function()>[];
 
   /// Path component of the URI.
-  String get path => _path ??= uri.path;
+  String get path => _path ??= _target.path;
   String? _path;
 
   /// Single-valued query parameters: of a name given more than once, the
@@ -536,7 +576,7 @@ final class Request {
   /// Multi-valued query parameters, decoded as [query] decodes them.
   Map<String, List<String>> get queryMulti {
     _checkQueryCount();
-    return _queryAll ??= _queryPairs(uri.query);
+    return _queryAll ??= _queryPairs(_target.query);
   }
 
   Map<String, String>? _querySingle;
@@ -547,7 +587,7 @@ final class Request {
   /// plain key keeps its last value.
   Map<String, Object?> get queryInput {
     _checkQueryCount();
-    return _queryInput ??= parseQueryString(uri.query);
+    return _queryInput ??= parseQueryString(_target.query);
   }
 
   /// Whether the query was counted against [maxInputVars], and the error
@@ -562,7 +602,7 @@ final class Request {
       final limit = maxInputVars;
       if (limit != null) {
         _queryCountError = _overInputVars(
-          _countInputVars(uri.query.codeUnits, limit),
+          _countInputVars(_target.query.codeUnits, limit),
           limit,
         );
       }
@@ -581,7 +621,7 @@ final class Request {
       _forwardedIps.isEmpty ? <String>[remoteAddress] : _forwardedIps;
 
   /// Scheme as seen by the client (`X-Forwarded-Proto` when trusted).
-  String get scheme => _forwardedScheme ?? uri.scheme;
+  String get scheme => _forwardedScheme ?? _origin.scheme;
 
   /// Whether the client connection used HTTPS.
   bool get isSecure => scheme == 'https';
@@ -608,7 +648,7 @@ final class Request {
   /// Host as seen by the client, without a port (`X-Forwarded-Host` when
   /// trusted; Symfony's `getHost()`). An IPv6 address comes without its
   /// brackets.
-  String get host => _forwardedHost ?? uri.host;
+  String get host => _forwardedHost ?? _origin.host;
 
   /// Port as seen by the client (Symfony's `getPort()`): from a trusted
   /// proxy's `X-Forwarded-Port`, else the port of its `X-Forwarded-Host`,
@@ -619,8 +659,8 @@ final class Request {
       return forwarded;
     }
     // A forwarded host without a port says nothing about the Host's.
-    if (_forwardedHost == null && uri.hasPort) {
-      return uri.port;
+    if (_forwardedHost == null && _origin.hasPort) {
+      return _origin.port;
     }
     return scheme == 'https' ? 443 : 80;
   }
@@ -633,7 +673,7 @@ final class Request {
   /// Scheme, host (with a non-default port) and path, without the query
   /// string or trailing slash (Laravel `$request->url()`), e.g.
   /// `http://localhost/api/users`.
-  String get url => trimTrailingSlashes('$schemeAndHttpHost${uri.path}');
+  String get url => trimTrailingSlashes('$schemeAndHttpHost${_target.path}');
 
   /// Scheme and host, with a non-default port, as the client sees them
   /// (Laravel's `$request->schemeAndHttpHost()`): `https://example.com`,
@@ -680,7 +720,7 @@ final class Request {
   /// the escapes of characters that need none decoded, as [Uri] reads the
   /// request (`%7e` is `~`).
   String get fullUrl {
-    final query = uri.query;
+    final query = _target.query;
     return query.isEmpty ? url : '$url$_question$query';
   }
 
@@ -714,7 +754,8 @@ final class Request {
   }
 
   /// `/?` at the root (where [url] has no path), as Laravel.
-  String get _question => uri.path == '/' || uri.path.isEmpty ? '/?' : '?';
+  String get _question =>
+      _target.path == '/' || _target.path.isEmpty ? '/?' : '?';
 
   String _withQuery(Map<String, Object?> query) {
     final encoded = encodePhpQuery(query);
@@ -854,10 +895,7 @@ final class Request {
   }
 
   /// Whether the body is JSON.
-  bool get isJson => _mediaType.contains('json');
-
-  String get _mediaType =>
-      mediaTypeOf((headers.contentType ?? '').toLowerCase());
+  bool get isJson => BodyType.of(headers.contentType).isJson;
 
   /// Whether the client expects a JSON response.
   bool get expectsJson {
@@ -1213,12 +1251,16 @@ final class Request {
     if (_bodyParsed) {
       return _parsedBody;
     }
-    final boundary = multipartBoundary(headers.contentType);
+    final declared = headers.contentType;
+    final type = BodyType.of(declared);
+    final boundary = type.isMultipart ? multipartBoundary(declared) : null;
     if (boundary != null) {
       return _multipartBody(boundary);
     }
     final raw = _bytes();
-    return raw is Future<List<int>> ? raw.then(_parseBody) : _parseBody(raw);
+    return raw is Future<List<int>>
+        ? raw.then((raw) => _parseBody(raw, BodyType.of(headers.contentType)))
+        : _parseBody(raw, type);
   }
 
   Future<Object?> _multipartBody(String boundary) async {
@@ -1235,13 +1277,12 @@ final class Request {
     return _parsedBody = multipart.fields;
   }
 
-  Object? _parseBody(List<int> raw) {
+  Object? _parseBody(List<int> raw, BodyType type) {
     _bodyParsed = true;
     if (raw.isEmpty) {
       return _parsedBody = null;
     }
-    final contentType = _mediaType;
-    if (contentType.contains('json')) {
+    if (type.isJson) {
       final refuseAbove = maxJsonDepth;
       final emptyFrom = jsonMaxDepth;
       // The nesting at which a limit applies; each level takes a byte, so
@@ -1250,8 +1291,17 @@ final class Request {
       final lowest = refuseAt == null || emptyFrom == null
           ? refuseAt ?? emptyFrom
           : math.min(refuseAt, emptyFrom);
+      // The reader looks at the depth before each array and object it opens,
+      // and gives up at the lowest limit: what it has read is within both.
+      if (raw is Uint8List && (lowest == null || lowest > 0)) {
+        final reader = JsonReader(raw, below: lowest);
+        final value = reader.read();
+        if (!reader.gaveUp) {
+          return _parsedBody = value;
+        }
+      }
       if (lowest != null && raw.length >= lowest) {
-        // Counted on the bytes, before decoding: nothing that walks the
+        // Counted on the bytes, before the decoder: nothing that walks the
         // decoded value recursively ever sees a nesting past the limits.
         final nesting = jsonNesting(
           raw,
@@ -1274,7 +1324,7 @@ final class Request {
         throw BadRequestHttpException('Malformed JSON body: ${error.message}');
       }
     }
-    if (contentType.contains('application/x-www-form-urlencoded')) {
+    if (type.isForm) {
       // Counted on the bytes, before anything is decoded: `&` (0x26) is
       // never part of a multibyte UTF-8 sequence, so the pairs are the
       // same, and a body over the limit is refused without decoding it.
@@ -1662,14 +1712,15 @@ final class Request {
     Map<String, String> attributes = const <String, String>{},
   }) async {
     final input = _all();
-    return Validator(
+    final answer = Validator(
       input is Future<Map<String, Object?>> ? await input : input,
       rules,
       messages: messages,
       attributes: attributes,
       container: Container.currentOrNull,
       locale: this.attributes['locale'] as String? ?? currentLocale(),
-    ).validate();
+    ).validateNow();
+    return answer is Future<ValidatedData> ? await answer : answer;
   }
 
   /// Schedules [callback] to run after the response has been sent
@@ -1723,7 +1774,7 @@ final class Request {
   }
 
   @override
-  String toString() => 'Request($method ${uri.path})';
+  String toString() => 'Request($method ${_target.path})';
 }
 
 /// Parses a query string (or form body) the way PHP's `parse_str` fills
@@ -1755,6 +1806,9 @@ Map<String, Object?> parseQueryString(
         case final error?) {
       throw error;
     }
+  }
+  if (query.isEmpty) {
+    return <String, Object?>{};
   }
   final pairs = <(String, Object)>[];
   var start = 0;

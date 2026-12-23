@@ -1011,9 +1011,13 @@ final class TestResponse {
   TestResponse assertRedirect([String? location]) {
     _assertIsRedirect();
     if (location != null) {
-      final actual = headers.first('location') ?? '';
-      if (_absoluteUrl(actual) != _absoluteUrl(location)) {
-        fail('Expected a redirect to [$location] but it went to [$actual].');
+      // Without one the empty text would resolve to the page itself.
+      final actual = headers.first('location');
+      if (actual == null || _absoluteUrl(actual) != _absoluteUrl(location)) {
+        fail(
+          'Expected a redirect to [$location] but it '
+          '${actual == null ? 'has no Location' : 'went to [$actual]'}.',
+        );
       }
     }
     return this;

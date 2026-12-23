@@ -157,7 +157,8 @@ server or tests. `CreatePulseTables` makes the tables on
 `PULSE_DB_CONNECTION` (or on `CreatePulseTables(connection: ...)`), only
 those not there yet: with Pulse on a connection of its own,
 `migrate:fresh` empties the default connection and runs it again without
-error. The `instance` columns hold 160 characters, so their indexes fit
+error, and a rollback drops only the tables there that are empty: one with
+rows stays, and the log names the statement that drops it. The `instance` columns hold 160 characters, so their indexes fit
 InnoDB's 768-byte keys with 4 KB pages.
 
 Each isolate of each server writes what it recorded a few seconds after

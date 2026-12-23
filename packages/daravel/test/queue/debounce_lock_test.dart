@@ -34,7 +34,7 @@ void main() {
     );
   });
   test('with the cache table on a connection of its own, a transaction there '
-      'takes the name back when it fails', () async {
+      'gives the name once it commits', () async {
     _ran.clear();
     final app = Application.configure(basePath: '.')
         .withEnv({
@@ -68,23 +68,22 @@ void main() {
       expect(first, isNotNull);
       await DB.transaction(() async {
         await dispatch(2);
-        // The transaction of the default connection knows nothing of it.
-        expect(await owner(), isNot(first));
+        expect(await owner(), first);
       }, connection: 'locks');
       final second = await owner();
       expect(second, isNot(first));
       await expectLater(
         DB.transaction(() async {
           await dispatch(3);
-          expect(await owner(), isNot(second));
+          expect(await owner(), second);
           throw const FormatException('rolled back');
         }, connection: 'locks'),
         throwsFormatException,
       );
       expect(await owner(), second);
 
-      // The name cannot be written: the transaction hears of it, a dispatch
-      // outside one does not fail.
+      // The name cannot be written: the job is queued already, so a dispatch
+      // does not fail, in a transaction or outside one.
       final locks = await app.container.make<DatabaseManager>().executor(
         'locks',
       );
@@ -93,14 +92,78 @@ void main() {
         "WHEN NEW.key LIKE '%laravel_debounced_job:%' "
         "BEGIN SELECT RAISE(ABORT, 'refused'); END",
       );
-      await expectLater(
-        DB.transaction(() => dispatch(4), connection: 'locks'),
-        throwsA(isA<QueryException>()),
-      );
+      await DB.transaction(() => dispatch(4), connection: 'locks');
       await dispatch(5);
       expect(await owner(), second);
     });
   });
+
+  for (final outside in [true, false]) {
+    test('the newest runs although the COMMIT of its transaction had no '
+        'answer, and so does the one before (dispatched '
+        '${outside ? 'outside' : 'inside'} a transaction)', () async {
+      _ran.clear();
+      Clock.fake(DateTime.utc(2026, 12, 22, 8));
+      addTearDown(Clock.restore);
+      late _LosingSqlite driver;
+      final app = Application.configure(basePath: '.')
+          .withEnv({
+            'APP_ENV': 'testing',
+            'LOG_CHANNEL': 'null',
+            'DB_CONNECTION': 'sqlite',
+            'DB_DATABASE': ':memory:',
+            'QUEUE_CONNECTION': 'database',
+            'CACHE_STORE': 'database',
+          })
+          .withDatabaseDriver(
+            'sqlite',
+            (name, config) =>
+                driver = _LosingSqlite(SqliteDriver.fromConfig(name, config)),
+          )
+          .withJobs([
+            JobDefinition(
+              'sync',
+              (json) => Sync(json['number']! as int, json['of']! as String),
+            ),
+          ])
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      await app.run(() async {
+        await const CreateCacheTable().up(await Schema.builder());
+        await const CreateJobsTable().up(await Schema.builder());
+        Future<void> dispatch(int number) =>
+            Queue.manager.push(Sync(number, 'a'), afterCommit: false);
+        Future<String?> owner() => Queue.manager.processor.debounceStore!()!
+            .get<String>(JobProcessor.debounceKey(const Sync(0, 'a')));
+
+        outside ? await dispatch(1) : await DB.transaction(() => dispatch(1));
+        final first = await owner();
+        await expectLater(
+          DB.transaction(() async {
+            await dispatch(2);
+            driver.loses = true;
+          }),
+          throwsA(isA<UnknownCommitException>()),
+        );
+        expect(await DB.table('jobs').count(), 2);
+        // The older one keeps the name, and is not newer for that.
+        expect(await owner(), first);
+        Clock.travel(const Duration(minutes: 1));
+        await QueueWorker(Queue.manager)
+            .run(const WorkerOptions(stopWhenEmpty: true));
+        expect(_ran, [1, 2]);
+
+        // The next one goes on above it.
+        await dispatch(3);
+        await dispatch(4);
+        Clock.travel(const Duration(minutes: 1));
+        await QueueWorker(Queue.manager)
+            .run(const WorkerOptions(stopWhenEmpty: true));
+        expect(_ran, [1, 2, 4]);
+      });
+    });
+  }
 
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url != null && url.isNotEmpty) {
@@ -417,4 +480,55 @@ void debounceLockTests(
       expect(_ran, hasLength(1), reason: 'round $round');
     }
   });
+}
+
+final class _Lost implements UnknownCommitException {
+  const _Lost();
+
+  @override
+  Object get cause => 'the network';
+}
+
+/// SQLite whose next COMMIT is done and has no answer, once [loses] is set.
+final class _LosingSqlite implements DatabaseDriver {
+  _LosingSqlite(this._inner);
+
+  final SqliteDriver _inner;
+  bool loses = false;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) async {
+    final result = await _inner.transaction(body);
+    if (loses) {
+      loses = false;
+      throw const _Lost();
+    }
+    return result;
+  }
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  String get name => _inner.name;
+  @override
+  bool get isConnected => _inner.isConnected;
+  @override
+  Future<void> connect() => _inner.connect();
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.select(sql, bindings);
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.execute(sql, bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(sql, bindings);
 }

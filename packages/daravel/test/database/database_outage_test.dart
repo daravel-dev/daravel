@@ -44,6 +44,7 @@ void main() {
         sleep: 'SELECT pg_sleep(5)',
         slowWrite: "INSERT INTO orders (item) SELECT 'slow' FROM pg_sleep(5)",
         endsWithWord: true,
+        refusesAfterCommit: client == 'daravel',
         kill:
             'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
             "WHERE query LIKE '%pg_sleep(5)' "
@@ -100,7 +101,9 @@ void connectionLimitTests(
 }
 
 /// The suite, for each server; [kill] ends the session that runs [sleep] or
-/// [slowWrite], with an error of its own when it [endsWithWord].
+/// [slowWrite], with an error of its own when it [endsWithWord]. A client that
+/// [refusesAfterCommit] sends nothing more of a transaction whose body has
+/// ended it.
 /// `daravel_mysql/test/database_stores_test.dart` runs it on MySQL and
 /// MariaDB.
 void databaseOutageTests(
@@ -109,6 +112,7 @@ void databaseOutageTests(
   required String slowWrite,
   required String kill,
   bool endsWithWord = false,
+  bool refusesAfterCommit = false,
   Map<String, String> env = const {},
 }) {
   server.prepare(migrations: const [CreateCacheTable(), CreateJobsTable()]);
@@ -337,13 +341,18 @@ void databaseOutageTests(
     final proxy = await server.proxy();
     final outage = await _Outage.boot(server, proxy: proxy, env: env);
     for (final (path, item, saved) in [
-      ('/after-commit-sql', 'stool', 1),
+      ('/after-commit-sql', 'stool', refusesAfterCommit ? 0 : 1),
       ('/read-after-commit-sql', 'bench', 2),
     ]) {
       await outage.expectBack();
       proxy.cutAfter = item == 'stool' ? item : 'from orders';
       await outage.expectMayHaveRun(path);
-      expect(proxy.cutAfter, isNull, reason: path);
+      expect(
+        proxy.cutAfter,
+        refusesAfterCommit ? isNotNull : isNull,
+        reason: path,
+      );
+      proxy.cutAfter = null;
       expect(await outage.countOf(server, item), saved);
     }
     // The first statement of a transaction, and one after an error.

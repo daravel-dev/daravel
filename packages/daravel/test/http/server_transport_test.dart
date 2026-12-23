@@ -479,6 +479,8 @@ void main() {
         ('a length that is no number', {'content-length': '3 3'}),
         ('two different lengths in one field', {'content-length': '3, 4'}),
         ('an empty length', {'content-length': ''}),
+        ('a length of 17 digits', {'content-length': '00000000000000003'}),
+        ('a digit that is not ASCII', {'content-length': '٣'}),
       ]) {
         test(label, () async {
           final (_, fake) = await serve();
@@ -502,6 +504,9 @@ void main() {
           {'transfer-encoding': 'gzip, CHUNKED'},
           {'content-length': '3'},
           {'content-length': '3, 3'},
+          {'content-length': '999999999999999'},
+          {'content-length': '1000000000000000'},
+          {'content-length': ' 3 '},
           {'content-length': '9007199254740991'},
         ]) {
           reached = false;

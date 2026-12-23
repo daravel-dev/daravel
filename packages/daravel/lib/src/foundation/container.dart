@@ -332,6 +332,22 @@ final class Container {
     FutureOr<R> Function(Scope scope) body, {
     void Function(Object error, StackTrace stackTrace)? onUncaughtError,
     Future<void>? Function(R result)? holdOpen,
+  }) => runScopedWith(
+    const <Object?, Object?>{},
+    scopeName,
+    body,
+    onUncaughtError: onUncaughtError,
+    holdOpen: holdOpen,
+  );
+
+  /// [runScoped], in a zone that has [zoneValues] too.
+  @internal
+  Future<R> runScopedWith<R>(
+    Map<Object?, Object?> zoneValues,
+    String scopeName,
+    FutureOr<R> Function(Scope scope) body, {
+    void Function(Object error, StackTrace stackTrace)? onUncaughtError,
+    Future<void>? Function(R result)? holdOpen,
   }) {
     final scope = Scope._(scopeName, this);
     final completer = Completer<R>();
@@ -415,7 +431,11 @@ final class Container {
             reportUncaught(error, stackTrace);
           }
         },
-        zoneValues: <Object?, Object?>{_containerKey: this, _scopeKey: scope},
+        zoneValues: <Object?, Object?>{
+          _containerKey: this,
+          _scopeKey: scope,
+          ...zoneValues,
+        },
       ),
     );
 

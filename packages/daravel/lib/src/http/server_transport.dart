@@ -99,6 +99,7 @@ final class ServerTransportInfo {
     required this.backend,
     required this.backendVersion,
     required this.platform,
+    this.closesWithIsolate = false,
   });
 
   /// The package that registers the engine.
@@ -115,6 +116,15 @@ final class ServerTransportInfo {
 
   /// The machine it would run on, such as `linux_x64, glibc 2.39`.
   final String platform;
+
+  /// Whether an isolate that ends without closing its
+  /// [ServerTransportListener] (an [OutOfMemoryError], a kill) takes its
+  /// part of the server with it: its connections close, and it is handed
+  /// no new one. The supervisor then replaces that isolate alone, as on
+  /// `dart:io`. Where it is false (the default), the others share a server
+  /// that goes on handing the lost one connections, so the whole process
+  /// ends with exit code 1.
+  final bool closesWithIsolate;
 }
 
 /// Thrown by [ServerTransport.bind] when the transport cannot serve in
@@ -187,7 +197,15 @@ abstract interface class ServerTransportExchange {
   /// Writes [response]. Completes once it was handed to the connection
   /// whole (a streamed body to its end), and fails when it could not be
   /// (its source failed, or the peer went away while it streamed).
+  ///
+  /// What is handed over whole within the call may give [written], which
+  /// the engine does not wait for.
   Future<void> respond(ServerTransportResponse response);
+
+  /// What [respond] completes with when there is nothing left to wait for.
+  /// Of the root zone: a future keeps the zone it was made in, and that of
+  /// the first request would keep the request.
+  static final Future<void> written = Zone.root.run(Future<void>.value);
 
   /// Drops the connection without an answer, or in the middle of one.
   void abort();

@@ -22,6 +22,8 @@ import 'postgres/pg_auth.dart';
 import 'postgres/pg_client.dart';
 import 'postgres/pg_connection.dart';
 import 'postgres/pg_pool.dart';
+import 'postgres/pg_shared_reads.dart';
+import 'postgres/pg_writer.dart';
 import 'query_executor.dart';
 import 'savepoint_executor.dart';
 
@@ -73,11 +75,25 @@ final class PostgresDriver
         QueryErrors,
         UnreachableErrors,
         ColumnSelect,
+        MissingTableErrors,
+        PoolWaitTeller,
         UnpreparedExecutor {
   /// SQLSTATE 23505 (`unique_violation`), as Laravel checks it.
   @override
   bool isUniqueConstraintError(Object error) =>
       error is pg.ServerException && error.code == '23505';
+
+  /// SQLSTATE 42P01 (`undefined_table`) that names [table]. The words around
+  /// the name depend on the server's language. A query that names a table its
+  /// `FROM` does not have gets the same code from another routine.
+  @override
+  bool isMissingTableError(Object error, String table) =>
+      error is pg.ServerException &&
+      error.code == '42P01' &&
+      error.routineName != 'errorMissingRTE' &&
+      !table.contains('.') &&
+      RegExp('(?<![\\w.\$])${RegExp.escape(table)}(?![\\w.\$])')
+          .hasMatch(error.message);
 
   /// A pooled PostgreSQL connection; usually made by [PostgresDriver.fromConfig]
   /// from the `DB_*` settings.
@@ -98,6 +114,7 @@ final class PostgresDriver
     this.securityContext,
     PostgresClient? client,
     this.statementCacheSize = defaultStatementCacheSize,
+    this.sharedReads = 0,
     this.requireAuth,
   }) : client = client ?? clientOf(Platform.environment['DB_PGSQL_CLIENT']) {
     if (requireAuth != null && this.client == PostgresClient.package) {
@@ -182,6 +199,34 @@ final class PostgresDriver
     return size;
   }
 
+  /// How many short reads may use one connection at once
+  /// (`DB_PGSQL_SHARED_READS`), when every connection of the pool is taken.
+  /// Less than 2, the default, gives each query a connection to itself. Only
+  /// [PostgresClient.daravel] shares. A read then waits for those before it on
+  /// its connection, and one that is lost without a word fails all of them.
+  ///
+  /// Shared is only what looks harmless: one plain `SELECT` outside a
+  /// transaction, without a lock and with no call but of well-known functions
+  /// of PostgreSQL, that was short the last time it ran. Functions behind a
+  /// view, an operator, a cast or `row.function` are not seen, nor one of your
+  /// own with the name of a well-known one (`lower(integer)`): leave this off
+  /// when volatile ones are there.
+  final int sharedReads;
+
+  /// Reads `DB_PGSQL_SHARED_READS`: unset or empty is 0. What is not a whole
+  /// number from 0 on throws a [ConfigException].
+  static int sharedReadsOption(Object? value) {
+    final text = '${value ?? ''}'.trim();
+    final reads = text.isEmpty ? 0 : int.tryParse(text);
+    if (reads == null || reads < 0) {
+      throw ConfigException(
+        'DB_PGSQL_SHARED_READS "$value" is not a number of reads: use a whole '
+        'number, or 0 to give each query a connection to itself.',
+      );
+    }
+    return reads;
+  }
+
   /// Reads `DB_PGSQL_CLIENT`. Another value than the two throws a
   /// [ConfigException].
   static PostgresClient clientOf(Object? value) =>
@@ -216,6 +261,16 @@ final class PostgresDriver
   int _inFlight = 0;
   int _lent = 0;
 
+  /// Those of [_inFlight] that have a connection together with others.
+  int _sharing = 0;
+
+  /// Reads that shared a connection which the server ended before it came to
+  /// them, and that were sent once more.
+  int _sentAgain = 0;
+
+  @override
+  void Function(Duration waited)? queryWaited;
+
   /// Connections lent out and queries waiting; null without [poolWaits]
   /// (the pool's own `execute` shows neither) or while not connected. The
   /// pool does not say how many connections it holds open, so `idle` is
@@ -223,7 +278,16 @@ final class PostgresDriver
   @override
   PoolUsage? poolUsage() => poolWaits == null || _pool == null
       ? null
-      : PoolUsage(inUse: _lent, waiting: _inFlight - _lent);
+      : PoolUsage(
+          inUse:
+              _lent +
+              switch (_pool) {
+                final PgWirePool pool => pool.lines,
+                _ => 0,
+              },
+          waiting: _inFlight - _lent - _sharing,
+          readsSentAgain: sharedReads > 1 ? _sentAgain : null,
+        );
 
   /// The driver for a configured connection (`DB_HOST`, `DB_PORT`,
   /// `DB_POOL_SIZE`, `DB_SSLMODE`, ...), as a `DatabaseDriverFactory`:
@@ -284,6 +348,7 @@ final class PostgresDriver
         idleTransactionTimeout: idleTransactionTimeoutOption(
           connection.options['idle_transaction_timeout'],
         ),
+        sharedReads: sharedReadsOption(connection.options['shared_reads']),
         client: switch (connection.options['client']) {
           null => null,
           final value => clientOf(value),
@@ -714,10 +779,13 @@ final class PostgresDriver
     'Unable to send message: the connection to the server was closed ',
     'Attempting to execute query, but connection is not open',
     'Could not initialize SSL connection, connection closed during handshake',
+    'The connection was closed: a read that shared it was not answered in time',
   ];
 
   @override
   bool isUnreachable(Object error) => switch (error) {
+    // Whatever ended the connection, nobody may be invited to try again.
+    UnknownCommitException() => false,
     pg.ServerException(:final code) => unreachableCodes.contains(code),
     pg.PgException(:final message) => _lost.any(message.startsWith),
     // The login that did not end within the connect timeout.
@@ -926,6 +994,7 @@ final class PostgresDriver
       applicationName: applicationName,
       maxConnections: maxConnections,
       keptStatements: statementCacheSize,
+      sharedReads: sharedReads,
       requireAuth: requireAuth,
       onOpen: _configure,
     );
@@ -1192,7 +1261,9 @@ final class PostgresDriver
   ]) => _measured(
     sql,
     bindings,
-    (s, timeout, work) => s.select(sql, bindings, timeout: timeout, work: work),
+    (s, values, timeout, work) =>
+        s.select(sql, values, timeout: timeout, work: work),
+    isRead: true,
   );
 
   @internal
@@ -1203,8 +1274,9 @@ final class PostgresDriver
   ) => _measured(
     sql,
     bindings,
-    (s, timeout, work) =>
-        s.selectColumns(sql, bindings, timeout: timeout, work: work),
+    (s, values, timeout, work) =>
+        s.selectColumns(sql, values, timeout: timeout, work: work),
+    isRead: true,
   );
 
   @override
@@ -1212,8 +1284,8 @@ final class PostgresDriver
       _measured(
         sql,
         bindings,
-        (s, timeout, work) =>
-            s.execute(sql, bindings, timeout: timeout, work: work),
+        (s, values, timeout, work) =>
+            s.execute(sql, values, timeout: timeout, work: work),
       );
 
   @override
@@ -1223,7 +1295,8 @@ final class PostgresDriver
   ]) => _measured(
     sql,
     bindings,
-    (s, timeout, work) => s.value(sql, bindings, timeout: timeout, work: work),
+    (s, values, timeout, work) =>
+        s.value(sql, values, timeout: timeout, work: work),
   );
 
   /// Runs [sql] with the simple query protocol, several statements
@@ -1233,7 +1306,7 @@ final class PostgresDriver
   Future<void> unprepared(String sql) => _measured(
     sql,
     const <Object?>[],
-    (s, timeout, work) => s.script(sql, timeout: timeout, work: work),
+    (s, _, timeout, work) => s.script(sql, timeout: timeout, work: work),
     isScript: true,
   );
 
@@ -1326,13 +1399,161 @@ final class PostgresDriver
   Future<T> _measured<T>(
     String sql,
     List<Object?> bindings,
-    Future<T> Function(
-      PgSession session,
-      Duration? timeout,
-      CancellationToken? work,
-    )
-    run, {
+    _Query<T> run, {
     bool isScript = false,
+    bool isRead = false,
+  }) {
+    final pool = _pool;
+    if (pool is! PgWirePool) {
+      return _measuredLong(sql, bindings, run, isScript: isScript);
+    }
+    // Others may join a read that shares, also on a connection that was free.
+    final shares = isRead && sharedReads > 1 && pool.mayShare(sql);
+    if (!shares) {
+      if (pool.takeReady() case final connection?) {
+        return _onReady(
+          pool,
+          connection,
+          sql,
+          bindings,
+          run,
+          isScript ? null : queryTimeout,
+        );
+      }
+    }
+    return _measuredLong(
+      sql,
+      bindings,
+      run,
+      isScript: isScript,
+      shares: shares,
+    );
+  }
+
+  /// [run] on [connection], which was free: with one future, for this is most
+  /// queries of an application that has connections enough. An error takes a
+  /// longer way ([_failedOn]).
+  Future<T> _onReady<T>(
+    PgWirePool pool,
+    PgWireConnection connection,
+    String sql,
+    List<Object?> bindings,
+    _Query<T> run,
+    Duration? limit,
+  ) {
+    final since = pgNow();
+    void Function({required bool connected})? ended;
+    _inFlight++;
+    _lent++;
+    FutureOr<T> failed(Object error, StackTrace stack, Future<Object?>? told) =>
+        _failedOn(
+          pool,
+          connection,
+          since,
+          ended,
+          error,
+          _neverSent(error, sql, bindings) ?? error,
+          stack,
+          told,
+        );
+    final Future<T> running;
+    try {
+      ended = ConnectionWaits.current?.begin(pool, maxConnections);
+      _waitedFor(0, PoolWaitProbe.current, poolWaits);
+      ended?.call(connected: true);
+      running = _limited(
+        (timeout, work) => run(connection, bindings, timeout, work),
+        limit,
+      );
+    } catch (error, stack) {
+      return Future<T>.sync(() => failed(error, stack, null));
+    }
+    // Leads a trace taken in a callback on to who awaits the query.
+    @pragma('vm:awaiter-link')
+    late final Future<T> told;
+    return told = running.then((result) {
+      try {
+        _checkIdle(connection);
+      } catch (error, stack) {
+        return failed(error, stack, told);
+      }
+      _lent--;
+      final retiring = pool.giveBack(connection, since, null);
+      if (retiring != null) {
+        return _resultAfter(retiring, result);
+      }
+      _inFlight--;
+      queryWaited?.call(Duration.zero);
+      return result;
+    }, onError: (Object error, StackTrace stack) => failed(error, stack, told));
+  }
+
+  Future<T> _resultAfter<T>(Future<void> retiring, T result) async {
+    try {
+      await retiring;
+    } finally {
+      _inFlight--;
+    }
+    queryWaited?.call(Duration.zero);
+    return result;
+  }
+
+  /// Gives [connection] back after [cause], and then fails with [error], which
+  /// says the same to the caller, and the trace of the
+  /// code that ran the query: at once, unless the connection has to be reset
+  /// or closed. [told] is the future of that code: the closure that calls this
+  /// has to hold it, for the trace.
+  FutureOr<T> _failedOn<T>(
+    PgWirePool pool,
+    PgWireConnection connection,
+    int since,
+    void Function({required bool connected})? ended,
+    Object cause,
+    Object error,
+    StackTrace stack,
+    Future<Object?>? told,
+  ) {
+    _lent--;
+    final failure = cause is Exception ? cause : null;
+    final retiring = pool.giveBack(connection, since, failure);
+    if (retiring != null) {
+      return _failedAfter(retiring, ended, error, stack);
+    }
+    _inFlight--;
+    ended?.call(connected: false);
+    // Not thrown: a callback that throws the error it was given keeps the
+    // trace it came with. A future that has failed already is taken over as it
+    // is, without a turn in between.
+    final failed = Completer<T>.sync();
+    failed.future.ignore();
+    failed.completeError(error, failure == null ? stack : _withCaller(stack));
+    return failed.future;
+  }
+
+  Future<T> _failedAfter<T>(
+    Future<void> retiring,
+    void Function({required bool connected})? ended,
+    Object error,
+    StackTrace stack,
+  ) async {
+    try {
+      await retiring;
+    } finally {
+      _inFlight--;
+      ended?.call(connected: false);
+    }
+    Error.throwWithStackTrace(
+      error,
+      error is Exception ? _withCaller(stack) : stack,
+    );
+  }
+
+  Future<T> _measuredLong<T>(
+    String sql,
+    List<Object?> bindings,
+    _Query<T> run, {
+    required bool isScript,
+    bool shares = false,
   }) async {
     final pool = _session;
     final limit = isScript ? null : queryTimeout;
@@ -1340,19 +1561,25 @@ final class PostgresDriver
     final poolWait = poolWaits;
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
     final asked = pgNow();
+    // Whether [sql] may be with the server, and may write.
     var isLent = false;
+    int? waited;
     _inFlight++;
     try {
       if (pool is! PgWirePool) {
-        return await _acquiring(
+        // It asks for the connection first, and reads the values after that.
+        final values = List<Object?>.of(bindings, growable: false);
+        int? wait;
+        final result = await _acquiring(
           () => pool.withConnection((connection) async {
             isLent = true;
             ended?.call(connected: true);
             try {
-              _connected(pgNow() - asked, probe, poolWait);
+              wait = pgNow() - asked;
+              _connected(wait!, probe, poolWait);
               final result = await _traced(
                 () => _limited(
-                  (timeout, work) => run(connection, timeout, work),
+                  (timeout, work) => run(connection, values, timeout, work),
                   limit,
                 ),
               );
@@ -1365,10 +1592,24 @@ final class PostgresDriver
           sql: sql,
           bindings: bindings,
         );
+        waited = wait;
+        return result;
+      }
+      if (shares) {
+        int? wait;
+        final result = await _shared(pool, sql, bindings, run, asked, (time) {
+          wait = time;
+          _waitedFor(time, probe, poolWait);
+          ended?.call(connected: true);
+        });
+        waited = wait;
+        return result;
       }
       // The same without a future for every step: this is each query of an
       // application.
       final ready = pool.takeReady();
+      // Its caller may do anything with the list while it waits.
+      final values = ready != null ? bindings : PgWriter.frozen(bindings);
       final connection =
           ready ??
           await _acquiring<PgWireConnection>(
@@ -1383,10 +1624,11 @@ final class PostgresDriver
         _connected(since - asked, probe, poolWait);
         ended?.call(connected: true);
         final result = await _limited(
-          (timeout, work) => run(connection, timeout, work),
+          (timeout, work) => run(connection, values, timeout, work),
           limit,
         );
         _checkIdle(connection);
+        waited = since - asked;
         return result;
       } on Exception catch (error, stack) {
         failure = error;
@@ -1399,21 +1641,42 @@ final class PostgresDriver
         }
       }
     } on Exception catch (error, stack) {
-      if (error is QueryException ||
-          !isUnreachable(error) ||
-          isLent && !_isBeforeSending(error)) {
+      final unreachable = isLent
+          ? _neverSent(error, sql, bindings)
+          : _unreachable(error, sql, bindings);
+      if (unreachable == null) {
         rethrow;
       }
-      // Only here is it known that the server never got the statement.
-      Error.throwWithStackTrace(
-        DatabaseUnreachableException(name, error, sql: sql, bindings: bindings),
-        stack,
-      );
+      Error.throwWithStackTrace(unreachable, stack);
     } finally {
       _inFlight--;
       ended?.call(connected: false);
+      if (waited != null) {
+        queryWaited?.call(Duration(microseconds: waited));
+      }
     }
   }
+
+  /// What the caller of [sql] is told when [error] says that the server is
+  /// gone, and it is known that [sql] changed nothing: the server never got
+  /// it, which only the driver can know, or it is a read that shared its
+  /// connection. Null for every other error.
+  DatabaseUnreachableException? _unreachable(
+    Object error,
+    String sql,
+    List<Object?> bindings,
+  ) => error is QueryException || !isUnreachable(error)
+      ? null
+      : DatabaseUnreachableException(name, error, sql: sql, bindings: bindings);
+
+  /// The same for a statement that had its connection already.
+  DatabaseUnreachableException? _neverSent(
+    Object error,
+    String sql,
+    List<Object?> bindings,
+  ) => error is Exception && _isBeforeSending(error)
+      ? _unreachable(error, sql, bindings)
+      : null;
 
   /// Whether a client says with [error] that it found its connection closed
   /// when it was to send the statement.
@@ -1421,6 +1684,168 @@ final class PostgresDriver
       error is pg.PgException &&
       error is! pg.ServerException &&
       _notSent.any(error.message.startsWith);
+
+  /// [run], one short read, on a connection that others may use meanwhile
+  /// (`DB_PGSQL_SHARED_READS`). It asked at [asked] ([pgNow]); [connected] is
+  /// told once how many microseconds it waited for the connection.
+  Future<T> _shared<T>(
+    PgWirePool pool,
+    String sql,
+    List<Object?> bindings,
+    _Query<T> run,
+    int asked,
+    void Function(int waited) connected,
+  ) async {
+    // It may wait, and be sent more than once.
+    final values = PgWriter.frozen(bindings);
+    int? began;
+    Object? lastWord;
+    while (true) {
+      final ready = pool.takeLine();
+      final line =
+          ready ??
+          await _acquiring<PgLine>(
+            began == null
+                ? pool.waitForLine
+                : _lineWithin(pool, _leftOf(began, pgNow())),
+            sql: sql,
+            bindings: bindings,
+          );
+      _sharing++;
+      try {
+        final now = ready != null && began == null ? asked : pgNow();
+        if (began == null) {
+          connected(now - asked);
+        }
+        // Never sent, it tries as often as it takes, in the one time it has.
+        final left = began == null ? null : _leftOf(began, now);
+        began ??= now;
+        if (!line.connection.isOpen && (left == null || left > Duration.zero)) {
+          continue;
+        }
+        try {
+          final connection = line.connection;
+          return await _limited(
+            left == null
+                ? (timeout, work) => run(connection, values, timeout, work)
+                : _inTime(connection, run, values, now, left),
+            queryTimeout,
+          );
+        } on PgNotRun catch (error) {
+          if (error.wasSent) {
+            lastWord = error.cause;
+          }
+        }
+      } on Exception catch (error, stack) {
+        Error.throwWithStackTrace(error, _withCaller(stack));
+      } finally {
+        _sharing--;
+        pool.leave(line);
+      }
+      if (lastWord != null) {
+        return _sendAgain(pool, run, values, began, lastWord);
+      }
+    }
+  }
+
+  /// [run], a read whose connection the server ended with [cause] before it
+  /// came to it: once more, on a connection of its own, in what is left of the
+  /// time it has had since [began]. Without time, [cause] is its error.
+  Future<T> _sendAgain<T>(
+    PgWirePool pool,
+    _Query<T> run,
+    List<Object?> values,
+    int began,
+    Object cause,
+  ) async {
+    final PgWireConnection connection;
+    try {
+      connection = await _within(
+        pool.acquire(),
+        _leftOf(began, pgNow()),
+        (late) => pool.giveBack(late, pgNow(), null)?.ignore(),
+      );
+    } on TimeoutException {
+      Error.throwWithStackTrace(cause, _withCaller(StackTrace.current));
+    }
+    _lent++;
+    final since = pgNow();
+    Object? failure;
+    try {
+      final left = _leftOf(began, since);
+      if (left <= Duration.zero) {
+        throw cause;
+      }
+      _sentAgain++;
+      final result = await _limited(
+        _inTime(connection, run, values, since, left),
+        queryTimeout,
+      );
+      _checkIdle(connection);
+      return result;
+    } on Exception catch (error, stack) {
+      failure = identical(error, cause) ? null : error;
+      Error.throwWithStackTrace(error, _withCaller(stack));
+    } finally {
+      _lent--;
+      final retiring = pool.giveBack(connection, since, failure);
+      if (retiring != null) {
+        await retiring;
+      }
+    }
+  }
+
+  /// A line for a read that has [left] of its time, however long the pool may
+  /// be waited for.
+  static Future<PgLine> Function() _lineWithin(
+    PgWirePool pool,
+    Duration left,
+  ) =>
+      () => _within(pool.waitForLine(), left, pool.leave);
+
+  /// What [asking] gives, or a [TimeoutException] once [left] is over. What it
+  /// still gets then goes to [giveBack].
+  static Future<T> _within<T>(
+    Future<T> asking,
+    Duration left,
+    void Function(T late) giveBack,
+  ) async {
+    try {
+      return await asking.timeout(
+        left,
+        onTimeout: () => throw TimeoutException(
+          'Query timed out while waiting for the connection to become '
+          'available.',
+        ),
+      );
+    } on TimeoutException {
+      asking.then<void>(giveBack, onError: (_) {}).ignore();
+      rethrow;
+    }
+  }
+
+  /// What a query that began at [began] has left of [queryTimeout] at [now].
+  Duration _leftOf(int began, int now) =>
+      queryTimeout - Duration(microseconds: now - began);
+
+  /// [run] on [connection] for a read that has [left] of its time at [now].
+  /// Its work may leave it less, and that may change, but never more.
+  static _Statement<T> _inTime<T>(
+    PgWireConnection connection,
+    _Query<T> run,
+    List<Object?> values,
+    int now,
+    Duration left,
+  ) =>
+      (timeout, work) => connection.until(
+        now + left.inMicroseconds,
+        () => run(
+          connection,
+          values,
+          timeout != null && timeout < left ? timeout : left,
+          work,
+        ),
+      );
 
   /// As the pool's own `execute` does: a statement that leaves a transaction
   /// open is an error, not something to drop quietly (the pool then closes
@@ -1445,6 +1870,14 @@ final class PostgresDriver
     void Function(Duration waited)? poolWait,
   ) {
     _lent++;
+    _waitedFor(waited, probe, poolWait);
+  }
+
+  static void _waitedFor(
+    int waited,
+    PoolWaitProbe? probe,
+    void Function(Duration waited)? poolWait,
+  ) {
     if (probe != null || poolWait != null) {
       final time = Duration(microseconds: waited);
       probe?.waited = time;
@@ -1505,6 +1938,14 @@ final class PostgresDriver
     return outcome.unwrap();
   }
 }
+
+/// One statement on a session, with the values it was called with.
+typedef _Query<T> = Future<T> Function(
+  PgSession session,
+  List<Object?> values,
+  Duration? timeout,
+  CancellationToken? work,
+);
 
 /// One statement, with its `timeout` and `work` as [PgSession] has them.
 typedef _Statement<T> = Future<T> Function(
@@ -1640,7 +2081,9 @@ final class _PgExecutor
 
   @override
   Future<void> rollbackToSavepoint(String name) => switch (_session) {
-    final PgSavepoints session => _traced(() => session.rollbackTo(name)),
+    final PgSavepoints session => _traced(
+      () => session.rollbackTo(name, isDone: true),
+    ),
     _ => execute('ROLLBACK TO SAVEPOINT $name'),
   };
 }

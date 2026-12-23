@@ -234,7 +234,12 @@ final class PoolUsage {
   /// [inUse] connections lent out, [idle] ones open and free (null when
   /// the driver cannot see them) and [waiting] queries or transactions
   /// that asked for a connection and have none yet.
-  const PoolUsage({required this.inUse, required this.waiting, this.idle});
+  const PoolUsage({
+    required this.inUse,
+    required this.waiting,
+    this.idle,
+    this.readsSentAgain,
+  });
 
   /// Connections lent to a query or a transaction.
   final int inUse;
@@ -245,6 +250,11 @@ final class PoolUsage {
 
   /// Queries and transactions waiting for a connection.
   final int waiting;
+
+  /// How many reads that shared a connection were sent once more, on another,
+  /// since the driver exists: PostgreSQL had ended the first before it came to
+  /// them. Null when the driver shares none (`DB_PGSQL_SHARED_READS`).
+  final int? readsSentAgain;
 }
 
 /// Bound by the application while /metrics is enabled: the function a
@@ -259,6 +269,17 @@ final class PoolWaitMetrics {
   /// The function the driver of [connection] reports its waits to.
   final void Function(Duration waited) Function(String connection)
   forConnection;
+}
+
+/// A pooled driver that says itself how long each query waited for its
+/// connection. A server asks for that all the time (`HTTP_MAX_QUEUE_DELAY`);
+/// of a driver without this it learns it from an event of every query
+/// ([PoolWaitProbe]), which costs more.
+abstract interface class PoolWaitTeller {
+  /// Called after each query that succeeded outside a transaction, with the
+  /// time it waited, once its connection has been given back; null when nobody
+  /// asks.
+  abstract void Function(Duration waited)? queryWaited;
 }
 
 /// Filled by a pooled driver with the time a query waited for a connection.
@@ -294,6 +315,12 @@ final class PoolWaitProbe {
     _ran = true;
     return runZoned(body, zoneValues: {_key: this});
   }
+
+  /// Runs [body] where no query has a probe: a query that [body] starts would
+  /// else write its wait into that of the query around it.
+  @internal
+  static void outside(void Function() body) =>
+      current == null ? body() : runZoned(body, zoneValues: {_key: null});
 }
 
 /// Wraps an executor to report every query to [listeners]. Only used while
@@ -385,6 +412,18 @@ abstract interface class TransactionFailure implements Exception {
   Object get cause;
 }
 
+/// The connection was lost while the `COMMIT` of a transaction was on its way,
+/// before the server had answered: the database has all of the transaction or
+/// nothing of it, and nobody knows which. `DB.transaction` throws it as an
+/// error of the class the driver has for a lost connection, and does not run
+/// its body again. Look into the database before you do: a row that is there
+/// is final, one that is missing can still appear while the server is at its
+/// `COMMIT`.
+abstract interface class UnknownCommitException implements Exception {
+  /// What ended the connection.
+  Object get cause;
+}
+
 /// Internal: the error of a transaction that the database ended under its
 /// body. No application error implements it.
 @internal
@@ -473,6 +512,17 @@ abstract interface class RefusedValueErrors {
   /// null when it is not one of the database's errors. It is what a log
   /// line names instead of the error's message, which can quote a value.
   String? errorCode(Object error);
+}
+
+/// A driver that recognises its database reporting that a table is not
+/// there, so that a log line can say how to make it. The built-in drivers go
+/// by the database's own code, not by the wording of its message.
+abstract interface class MissingTableErrors {
+  /// Whether [error] says that [table] itself does not exist, and not a
+  /// column, a schema, or another table a view or a trigger uses. Always
+  /// false for a [table] of another schema or database (`audit.log`): some
+  /// databases report a schema that is not there with the same code.
+  bool isMissingTableError(Object error, String table);
 }
 
 /// An executor that runs SQL as it is, unprepared (`DB.unprepared`,
@@ -696,7 +746,22 @@ final class QueryExceptionExecutor
     this.errors, {
     this.unreachable,
     this._isInTransaction,
+  }) : manager = null;
+
+  /// The executor of a connection of [manager].
+  @internal
+  QueryExceptionExecutor.of(
+    this.manager,
+    this.inner,
+    this.connectionName,
+    this.errors, {
+    this.unreachable,
+    this._isInTransaction,
   });
+
+  /// The `DatabaseManager` whose connection this is, when one made it.
+  @internal
+  final Object? manager;
 
   /// The wrapped executor.
   final QueryExecutor inner;
@@ -753,39 +818,70 @@ final class QueryExceptionExecutor
                   SqlEffect.isAllOrNothing(sql, dialect),
       };
 
+  // One future for a query. An error is thrown on at once, never a turn later:
+  // of two queries that fail together, whoever awaits the first must be able
+  // to listen to the second in time.
   Future<T> _guarded<T>(
     String sql,
     List<Object?> bindings,
     Future<T> Function() run,
-  ) async {
-    // Work that was given up (a job past its timeout) starts nothing more.
-    CancellationToken.current?.throwIfCancelled();
-    final mark = WaitMark.enter(WaitKind.query, connectionName);
+  ) {
+    WaitMark? mark;
+    final Future<T> running;
     try {
-      return await run();
-    } on QueryException {
-      rethrow;
-    } on TransactionTimeoutException {
-      // Not the query's failure: the transaction it was part of timed out.
-      rethrow;
-    } on OperationCancelledException {
-      // Nor this: the work it was part of was given up.
-      rethrow;
-    } on Exception catch (error, stack) {
-      // Stopped by the driver because the work ran out of time, or failed
-      // in work given up meanwhile: whatever it says, nobody waits for it.
+      // Work that was given up (a job past its timeout) starts nothing more.
       CancellationToken.current?.throwIfCancelled();
+      mark = WaitMark.enter(WaitKind.query, connectionName);
+      running = run();
+    } catch (error, stack) {
+      return Future<T>.sync(
+        () => _failed(sql, bindings, mark, error, stack, null),
+      );
+    }
+    // Leads a trace taken in `onError` on to who awaits the query.
+    @pragma('vm:awaiter-link')
+    late final Future<T> told;
+    return told = running.then(
+      (result) {
+        mark?.leave();
+        return result;
+      },
+      onError: (Object error, StackTrace stack) =>
+          _failed(sql, bindings, mark, error, stack, told),
+    );
+  }
+
+  /// Throws what the caller of a query that failed with [error] is told.
+  /// [told] is the future of that caller: the closure that calls this has to
+  /// hold it, for the trace.
+  Never _failed(
+    String sql,
+    List<Object?> bindings,
+    WaitMark? mark,
+    Object error,
+    StackTrace stack,
+    Future<Object?>? told,
+  ) {
+    mark?.leave();
+    if (error is! Exception ||
+        error is QueryException ||
+        // Not the query's failure: the transaction it was part of timed out.
+        error is TransactionTimeoutException ||
+        // Nor this: the work it was part of was given up.
+        error is OperationCancelledException) {
+      Error.throwWithStackTrace(error, stack);
+    }
+    // Stopped by the driver because the work ran out of time, or failed
+    // in work given up meanwhile: whatever it says, nobody waits for it.
+    CancellationToken.current?.throwIfCancelled();
+    Error.throwWithStackTrace(
+      explain(sql, bindings, error),
       // A driver that completes a query from a socket callback may fail it
       // without a stack trace, and the exception would then say which SQL
       // failed but not which code ran it: the trace of this call, with the
       // callers awaiting it, stands in.
-      final trace = identical(stack, StackTrace.empty)
-          ? StackTrace.current
-          : stack;
-      Error.throwWithStackTrace(explain(sql, bindings, error), trace);
-    } finally {
-      mark?.leave();
-    }
+      identical(stack, StackTrace.empty) ? StackTrace.current : stack,
+    );
   }
 
   @override

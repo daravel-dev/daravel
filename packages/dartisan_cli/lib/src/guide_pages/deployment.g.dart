@@ -709,7 +709,9 @@ stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and that limit is
 off unless set: without it nothing does but the open connections, and
 outside production the delay limit is off as well. `HTTP_REQUEST_TIMEOUT`
 starts when the handler does, and a request waits for as long as the
-handlers before it take, also while the server drains. A handler the timeout cuts off gives its turn back while
+handlers before it take. With a number that also holds while the server
+drains; with `auto` the whole line starts then, for nothing is behind it. A
+handler the timeout cuts off gives its turn back while
 what it was doing goes on, so behind a service that does not answer more
 than N can be at work. A client that gives up while its request waits is
 not noticed: the handler still runs when its turn comes, as it would have
@@ -1098,13 +1100,14 @@ A fall back is a note: it does not fail `doctor --production`. Run it on the
 machine that serves, in the build bundle: the machine that builds can have
 another C library or CPU.
 
-`APP_ISOLATES` isolates (up to 1024) share one native server on the port. That
-server is not told when an isolate ends without closing (an
+With `relic`, `APP_ISOLATES` isolates (up to 1024) share one native server on
+the port. That server is not told when an isolate ends without closing (an
 `OutOfMemoryError`, a stack overflow, a worker killed because its loop hung):
 it goes on handing the lost worker its share of the new connections, which
-nobody answers. So a server that loses a worker on this engine says so at
-`error`, drains the others and ends with exit code 1, where on `dart:io` the
-supervisor replaces the worker. Run it under something that starts it again
+nobody answers. So a server that loses a worker on `relic` says so at `error`,
+drains the others and ends with exit code 1, where on `dart:io` and on
+[Daravel's own core](#daravels-own-core) the supervisor replaces the worker
+alone. Run it under something that starts it again
 after a failure: systemd's `Restart=on-failure` (or `always`, as in the units
 below), Docker's `--restart on-failure` or `unless-stopped` (`restart:` in
 Compose), Kubernetes' `restartPolicy: Always`, or `APP_PROCESSES`. Without
@@ -1311,14 +1314,43 @@ itself, in place of `relic_native` (`HTTP_NATIVE_BACKEND=relic`, the default).
 It reads and writes HTTP/1.1 and carries the plain TCP connections of the
 MySQL, MariaDB, PostgreSQL and Redis clients on the same event loop;
 connections with TLS and over unix sockets stay with `dart:io`. WebSockets
-work on it. A build without its library warns once and serves with `dart:io`.
+work on it.
+
+It is experimental, like the engine, and a build has its library only when the
+application asks for it, in the `pubspec.yaml` of the application (in a pub
+workspace, in that of its root: `dart` reads the setting nowhere else):
+
+```yaml
+# pubspec.yaml
+hooks:
+  user_defines:
+    daravel_native:
+      core: true
+```
+
+`dart build cli` and `dart run` then fetch the released library of the platform
+once, from Daravel's releases on GitHub, through the proxy that `HTTPS_PROXY`
+names if there is one. A file with another SHA-256 than the one in the package
+stops the build. So does a failed fetch; `core: false` builds without the
+library. **No library has been released yet**: until a version of
+`daravel_native` comes with one, `core: true` adds nothing. They will be for
+Linux with glibc 2.28 or newer and for macOS, on x64 and arm64.
+`core_lib: path/to/libdaravel_native.so` in the same place, instead of `core`,
+takes a library you built yourself from `packages/daravel_native/native`, and
+checks nothing.
+
+A server without the library warns once and serves with `dart:io`. The warning,
+and `dartisan doctor`, say whether the platform has no released library or the
+build did not ask for it.
 
 The sections above describe `relic`. The core is closer to `dart:io`:
 `Expect`, request bodies, unusual methods and the `HTTP_MAX_*` limits behave
 as there, and like `dart:io` it refuses a trailer after a chunked body and an
 empty line before a request. `HTTP_NATIVE_CHUNKED_BODIES` does not apply to
-it: it takes a chunked body as `dart:io` does. `HTTP_NATIVE_MAX_CONNECTIONS`
-counts WebSockets too. What it does otherwise, on purpose:
+it: it takes a chunked body as `dart:io` does. A worker isolate that is lost
+is replaced as there: its connections close, and the others serve on, on the
+same port. `HTTP_NATIVE_MAX_CONNECTIONS` counts WebSockets too. What it does
+otherwise, on purpose:
 
 - **It refuses more requests.** `400`, and the connection closes, where
   `dart:io` serves the request: no `Host` field on HTTP/1.1; a field continued
@@ -1353,6 +1385,10 @@ counts WebSockets too. What it does otherwise, on purpose:
   client that leaves before it read the answer is not a failed write.
 - **A burst that is read in one go is admitted together**, so
   `HTTP_MAX_QUEUE_DELAY` refuses only what comes after it.
+- **Two servers of one user can listen on one port** (Linux), and then share
+  its requests: that is for a handover to a new process. One started beside
+  another by mistake does not fail with `Address already in use`; it logs a
+  `warning` with the port.
 - **If the core itself fails**, its isolate loses the connections it had, logs
   that, and serves on; at the fourth time within a minute the process ends
   with exit code 70. Run it under something that starts it again (above).

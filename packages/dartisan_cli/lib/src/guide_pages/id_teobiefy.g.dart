@@ -481,6 +481,14 @@ teobiefy-laravel-api-response 0.3 mengganti session dengan profil per route.
 )
 ```
 
+Dengan `keys:`, `TEOBIEFY_ENCRYPTION_ACTIVE_KID` menyebut key yang dipakai
+menulis body baru, di sini `TEOBIEFY_ENCRYPTION_ACTIVE_KID=v1`; key lainnya
+tetap membaca yang pernah ditulisnya. Tanpa variabel itu response terenkripsi
+menjadi 500, dan pemeriksaan konfigurasi memperingatkannya. `signingKeys:` dan
+`TEOBIEFY_SIGNING_ACTIVE_KID` sama artinya untuk profil bertanda tangan. Satu
+key tanpa id ditulis di `TEOBIEFY_ENCRYPTION_KEY` (`TEOBIEFY_SIGNING_KEY`),
+tanpa `keys:`.
+
 Pola dicocokkan dengan nama atau path route, seperti `route_profiles` di
 `config/teobiefy.php`. `'teobiefy.profile:encrypted,plain'` pada route
 menetapkan profil response dan request, seperti attribute `ResponseProfile`

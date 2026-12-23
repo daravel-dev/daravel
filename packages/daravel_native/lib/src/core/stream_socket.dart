@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'core.dart';
+
 /// A [RawSocket] as the `Socket` that `dart:io` puts on one: for a WebSocket
 /// on a connection of the native core.
 final class StreamSocket extends Stream<Uint8List> implements Socket {
@@ -137,7 +139,7 @@ final class _Writer implements StreamConsumer<List<int>> {
   /// What the source delivered and the socket has not taken: one chunk, or
   /// more from a source that delivers before `listen` returns, when nothing
   /// can hold it back yet.
-  final ListQueue<List<int>> _waiting = ListQueue<List<int>>();
+  final ListQueue<Uint8List> _waiting = ListQueue<Uint8List>();
 
   /// What the socket took of the first.
   int _offset = 0;
@@ -160,7 +162,17 @@ final class _Writer implements StreamConsumer<List<int>> {
       final source = stream.listen(
         (bytes) {
           if (isPast()) return;
-          _waiting.add(bytes);
+          final Uint8List own;
+          try {
+            own = NativeCore.own(bytes);
+          } on Object catch (error, stackTrace) {
+            // A chunk that is no bytes.
+            if (!isPast()) fail(error, stackTrace);
+            return;
+          }
+          // A list of an application's making may have ended it meanwhile.
+          if (isPast()) return;
+          _waiting.add(own);
           ready();
         },
         onError: (Object error, StackTrace stackTrace) {
@@ -192,23 +204,18 @@ final class _Writer implements StreamConsumer<List<int>> {
   void ready() {
     if (_waiting.isEmpty || _hasEnded) return;
     final source = _source;
-    try {
-      while (_waiting.isNotEmpty) {
-        final bytes = _waiting.first;
-        final before = _offset;
-        _offset += _raw.write(bytes, _offset);
-        if (_offset > before) _hasWritten = true;
-        if (_offset < bytes.length) {
-          if (source != null && !source.isPaused) source.pause();
-          _raw.writeEventsEnabled = true;
-          return;
-        }
-        _waiting.removeFirst();
-        _offset = 0;
+    while (_waiting.isNotEmpty) {
+      final bytes = _waiting.first;
+      final before = _offset;
+      _offset += _raw.write(bytes, _offset);
+      if (_offset > before) _hasWritten = true;
+      if (_offset < bytes.length) {
+        if (source != null && !source.isPaused) source.pause();
+        _raw.writeEventsEnabled = true;
+        return;
       }
-    } on Object catch (error, stackTrace) {
-      // A chunk that is no bytes.
-      return fail(error, stackTrace);
+      _waiting.removeFirst();
+      _offset = 0;
     }
     if (_isAtEnd) {
       _finish();

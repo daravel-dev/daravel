@@ -192,6 +192,9 @@ void main() {
       'data-y="',
       'a-b',
       'url="u"',
+      "url='u'",
+      "x='",
+      "'",
       'color="c" ',
       '"',
       '>',
@@ -233,8 +236,10 @@ void main() {
           (
             'attributePairs',
             (t) => [
-              for (final m in RegExp(r'([\w-]+)="([^"]*)"').allMatches(t))
-                pair(m),
+              for (final m in RegExp(
+                '([\\w-]+)=(?:"([^"]*)"|\'([^\']*)\')',
+              ).allMatches(t))
+                '{${m[1]}|${m[2] ?? m[3]}}',
             ].join(),
             (t) => [for (final (a, b) in attributePairs(t)) '{$a|$b}'].join(),
           ),

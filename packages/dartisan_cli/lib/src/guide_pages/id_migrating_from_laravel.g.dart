@@ -216,8 +216,13 @@ berikutnya, tanpa konfigurasi proxy yang perlu diubah. `GET /api/orders` di
 Daravel tidak membuat `POST /api/orders` menjadi 405: request itu tetap
 diteruskan ke Laravel. Body di-stream ke dua arah (upload dan download tidak
 ditahan di memori), redirect, cookie (setiap `Set-Cookie`), dan body yang
-terkompresi diteruskan apa adanya, dan `X-Powered-By` dihapus. Laravel
-menerima alamat klien di `X-Forwarded-For`, `-Proto`, `-Host`, dan `-Port`,
+terkompresi diteruskan apa adanya, dan `X-Powered-By` dihapus. Satu jenis
+body ditahan di memori: `POST` form atau multipart ke path yang punya route
+`PUT`, `PATCH`, atau `DELETE` di Daravel dibaca seluruhnya untuk
+mencari `_method`-nya, juga bila kemudian diteruskan ke Laravel. `bodyLimit`
+route itu berlaku untuknya (yang terbesar), jadi upload ke Laravel di atasnya
+mendapat `413`. Dengan `middleware.methodOverride = false` body itu juga
+di-stream, sampai `HTTP_MAX_BODY`, dan `_method` tidak lagi dibaca. Laravel menerima alamat klien di `X-Forwarded-For`, `-Proto`, `-Host`, dan `-Port`,
 jadi percayai Daravel di middleware `TrustProxies` Laravel
 (`$middleware->trustProxies(at: '127.0.0.1')`). Jika Laravel tidak
 menjawab, klien menerima 502; jika terlalu lambat (`timeout:`, 60 detik),

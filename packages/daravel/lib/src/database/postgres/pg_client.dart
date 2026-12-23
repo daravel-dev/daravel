@@ -9,6 +9,7 @@ import '../../foundation/clock.dart';
 import '../column_rows.dart';
 import '../postgres_infinity.dart';
 import '../statement_cache.dart';
+import 'pg_errors.dart' show unknownCommit;
 
 /// Runs statements on one PostgreSQL session: what the driver needs of a
 /// client. [PackagePool] gives it over `package:postgres`, `PgWirePool` over
@@ -64,8 +65,9 @@ abstract interface class PgSavepoints {
   /// `RELEASE SAVEPOINT` [name].
   Future<void> release(String name);
 
-  /// `ROLLBACK TO SAVEPOINT` [name], which is there as well after it.
-  Future<void> rollbackTo(String name);
+  /// `ROLLBACK TO SAVEPOINT` [name], which is there as well after it; with
+  /// [isDone] it need not be, and is not sent for that.
+  Future<void> rollbackTo(String name, {bool isDone = false});
 }
 
 /// One connection.
@@ -121,6 +123,7 @@ final class PgSettings {
     required this.maxConnections,
     required this.onOpen,
     this.keptStatements = 0,
+    this.sharedReads = 0,
     this.requireAuth,
   });
 
@@ -135,6 +138,10 @@ final class PgSettings {
   /// How many statements a connection prepares by name and keeps; 0 for none.
   /// Only `PgWirePool` does.
   final int keptStatements;
+
+  /// How many short reads may use one connection at once; less than 2 for one
+  /// at a time. Only `PgWirePool` shares.
+  final int sharedReads;
 
   /// How the server may ask for the password (`PgAuthPolicy.accepted`). Only
   /// `PgWirePool` asks.
@@ -510,8 +517,28 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   bool get keepsStatements => false;
 
   @override
-  Future<T> transaction<T>(Future<T> Function(PgSession tx) body) => _connection
-      .runTx((session) => body(_PackageSession(session, _dateText, _columns)));
+  Future<T> transaction<T>(Future<T> Function(PgSession tx) body) async {
+    var commits = false;
+    try {
+      return await _connection.runTx((session) async {
+        final result = await body(
+          _PackageSession(session, _dateText, _columns),
+        );
+        // One that has failed is sent a ROLLBACK.
+        commits =
+            isOpen &&
+            _connection.transactionStatus != pg.TransactionStatus.error;
+        return result;
+      });
+    } catch (error) {
+      final isRefusal =
+          error is pg.ServerException && error.severity == pg.Severity.error;
+      if (commits && !isOpen && !isRefusal) {
+        throw unknownCommit(error);
+      }
+      rethrow;
+    }
+  }
 
   @override
   bool operator ==(Object other) =>

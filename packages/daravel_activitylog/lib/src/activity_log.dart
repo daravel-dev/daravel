@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'activity.dart';
 import 'config.dart';
 import 'logs_activity.dart';
+import 'migration.dart';
 
 const Object _disabledKey = #daravelActivityLogDisabled;
 const Object _causerKey = #daravelActivityLogCauser;
@@ -282,8 +283,31 @@ final class ActivityLogger {
     if (_subject case final LogsActivity subject) {
       subject.tapActivity(activity, _event ?? '');
     }
-    await activity.save();
+    try {
+      await activity.save();
+    } on QueryException catch (error) {
+      _sayMissingTable(error);
+      rethrow;
+    }
     return activity;
+  }
+
+  /// Logs what to do when [error] is the table missing on a connection of
+  /// its own.
+  static void _sayMissingTable(QueryException error) {
+    final container = Container.current;
+    final db = container.tryMake<DatabaseManager>();
+    final advice = db == null
+        ? null
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        : const CreateActivityLogTable().whenMissing(
+            error,
+            db,
+            ActivityLog.config.connection,
+          );
+    if (advice != null) {
+      container.tryMake<Logger>()?.error(advice);
+    }
   }
 
   /// `:subject.name`, `:causer.email`, `:properties.ip`: Spatie's pattern,

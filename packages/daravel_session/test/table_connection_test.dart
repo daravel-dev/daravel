@@ -1,0 +1,136 @@
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_session/daravel_session.dart';
+import 'package:test/test.dart';
+
+void main() {
+  late Directory dir;
+
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('session_connection_');
+  });
+
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  Future<void> within(
+    Map<String, String> env,
+    Future<void> Function(MemoryHandler logs) body,
+  ) async {
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'APP_KEY': 'base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
+          'DB_CONNECTION': 'sqlite',
+          'DB_DATABASE': '${dir.path}/app.sqlite',
+          'LOG_CHANNEL': 'null',
+          'SESSION_DRIVER': 'database',
+          ...env,
+        })
+        .withDatabaseConnection(
+          'visitors',
+          (env) => ConnectionConfig(
+            driver: 'sqlite',
+            database: '${dir.path}/visitors.sqlite',
+          ),
+        )
+        .withSession()
+        .withMigrations(const [CreateSessionsTable()])
+        .create();
+    await app.boot();
+    try {
+      await app.run(() async => body(Log.spy()));
+    } finally {
+      await app.shutdown();
+    }
+  }
+
+  Future<bool> tableOn(String? connection) async =>
+      SchemaBuilder(await App.make<DatabaseManager>().executor(connection))
+          .hasTable('sessions');
+
+  SessionHandler handler() => App.make<SessionManager>().handler;
+
+  const second = {'SESSION_CONNECTION': 'visitors'};
+
+  test('the migration makes the table on SESSION_CONNECTION, where the '
+      'sessions are, and takes it back there', () async {
+    await within(second, (logs) async {
+      await App.make<Migrator>().run();
+      expect(await tableOn('visitors'), isTrue);
+      expect(await tableOn(null), isFalse);
+      await handler().write('one', 'payload');
+      expect(await handler().read('one'), 'payload');
+      await handler().destroy('one');
+      await App.make<Migrator>().rollback();
+      expect(await tableOn('visitors'), isFalse);
+    });
+  });
+
+  test('a table an earlier release made on the default connection stays, and '
+      'the log says once what to run', () async {
+    await within(const {}, (_) => App.make<Migrator>().run());
+    await within(second, (logs) async {
+      expect(await App.make<Migrator>().run(), isEmpty);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          handler().read('one'),
+          throwsA(isA<QueryException>()),
+        );
+      }
+      final said = logs.matching(LogLevel.error, 'connection [visitors]');
+      expect(said, hasLength(1));
+      final sql = RegExp('`(delete from migrations [^`]*)`')
+          .firstMatch(said.single.message);
+      expect(sql, isNotNull, reason: said.single.message);
+
+      await DB.statement(sql![1]!);
+      await App.make<Migrator>().run();
+      expect(await tableOn(null), isTrue);
+      expect(await handler().read('one'), isNull);
+    });
+  });
+
+  test(
+    'SESSION_CONNECTION of another driver is no database connection',
+    () async {
+      await within({'SESSION_DRIVER': 'array', 'SESSION_CONNECTION': 'cache'}, (
+        logs,
+      ) async {
+        await App.make<Migrator>().run();
+        expect(await tableOn(null), isTrue);
+      });
+    },
+  );
+
+  test(
+    'without an application the migration runs on the schema it is given',
+    () async {
+      final db = DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'sqlite',
+          connections: {
+            'sqlite': ConnectionConfig(
+              driver: 'sqlite',
+              database: '${dir.path}/plain.sqlite',
+            ),
+          },
+        ),
+      );
+      addTearDown(db.closeAll);
+      final schema = SchemaBuilder(await db.executor());
+      await const CreateSessionsTable().up(schema);
+      expect(await schema.hasTable('sessions'), isTrue);
+      await const CreateSessionsTable().down(schema);
+      expect(await schema.hasTable('sessions'), isFalse);
+    },
+  );
+
+  test('SESSION_CONNECTION= is the default connection', () async {
+    await within({'SESSION_CONNECTION': ''}, (logs) async {
+      await App.make<Migrator>().run();
+      await handler().write('one', 'payload');
+      expect(await handler().read('one'), 'payload');
+    });
+  });
+}

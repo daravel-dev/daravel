@@ -479,6 +479,17 @@ Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
 `withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
 ([Beberapa aplikasi](#beberapa-aplikasi)).
 
+`CreateBroadcastingTables` membuat tabelnya di `REVERB_SCALING_CONNECTION`;
+tabel `migrations` tetap di koneksi default. Di sana rollback hanya menghapus
+tabel yang kosong. Tabel yang berisi baris dibiarkan, dan log menyebut nama
+tabel, koneksinya, dan perintah untuk menghapusnya. Aplikasi yang menjalankan
+migrasi ini sebelum memilih koneksi tersebut punya tabelnya di koneksi default
+dan migrasinya sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun,
+dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from migrations
+where migration = '0001_01_01_000003_create_broadcasting_tables'` di koneksi
+default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
+menghapusnya.
+
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per
 user, di server mana pun tab user itu berada), serta `channels`, `channel`,
@@ -606,6 +617,11 @@ Setiap entri atau baris dibaca dengan aturan yang tersirat dari pengaturan
 Reverb. Angka berupa bilangan bulat (`60`, atau `60.0` seperti PHP menulis
 float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
 minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
+`max_message_size` sebuah aplikasi boleh melebihi
+`REVERB_APP_MAX_MESSAGE_SIZE`. Pesan di atas batas aplikasinya dijawab
+dengan `pusher:error` `4200`; yang juga melebihi pengaturan itu menutup
+koneksi dengan `1009` (dengan `REVERB_APPS`: yang melebihi batas terbesar
+dari semua aplikasi).
 `rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
 boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
 `"off"`), begitu pula `terminate_on_limit`; bila menyala, `max_attempts` dan
@@ -614,7 +630,10 @@ berupa objek, atau tidak ada (tidak ditulis, `null`, `false`, `0`,
 teks kosong, atau `[]`): `true` atau angka lain melanggar aturan, bukannya membiarkan
 aplikasi itu tanpa batas laju. `encryption_master_key` berupa base64;
 pemeriksaan konfigurasi memperingatkan key di `REVERB_APPS` yang bukan 32
-byte (`openssl rand -base64 32`). Membaca entri `REVERB_APPS` yang melanggar
+byte (`openssl rand -base64 32`). Key itu hanya disimpan bersama aplikasinya:
+broadcast Daravel sendiri dan `/broadcasting/auth` memakai
+`REVERB_ENCRYPTION_MASTER_KEY_BASE64`, dan backend aplikasi itu mengenkripsi
+dengan key di konfigurasinya sendiri. Membaca entri `REVERB_APPS` yang melanggar
 aturan menghentikan boot dengan `ConfigException` yang menyebutkannya.
 
 Baris `reverb_apps` yang melanggar aturan, atau yang `allowed_origins` atau

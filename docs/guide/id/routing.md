@@ -457,7 +457,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:f0ffe520c4d1 -->
+<!-- sha256:dd61a11e669f -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -491,6 +491,7 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama setelah 4xx (termasuk error validasi atau otorisasi yang dirender sebagai redirect), atau setelah 5xx yang muncul sebelum handler (maintenance, `throttle`, validasi yang dideklarasikan) | dijalankan lagi |
 | key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
 | key yang sama setelah transaksi yang dibuka middleware di sekeliling route di-rollback | dijalankan lagi |
+| key yang sama setelah transaksi seperti itu, bila [tidak ada yang tahu apakah sudah di-commit](database.md#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit) | `409` dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`; handler tidak dijalankan |
 | cache store tidak bisa dihubungi, terlalu lambat untuk menjaga key tetap terkunci, atau kehilangan transaksi yang membungkus route sebelum handler mulai | `503` dengan `Retry-After`; handler tidak dijalankan |
 | key yang sama, tetapi catatan jawabannya rusak | `409` dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`; handler tidak dijalankan |
 

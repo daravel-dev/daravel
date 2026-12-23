@@ -33,11 +33,28 @@ void main() {
   });
 
   group('the array store (Laravel), daravel-feedback 021', () {
-    test('CACHE_STORE=array reads as memory', () {
-      final config = CacheConfig.fromEnv(
-        Env.fromMap(const {'CACHE_STORE': 'array'}),
-      );
-      expect(config.defaultStore, 'memory');
+    test('CACHE_STORE=array is the memory store, or one registered as '
+        'array', () async {
+      final own = MemoryStore();
+      for (final registered in [false, true]) {
+        final builder = Application.configure(basePath: '.').withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'CACHE_STORE': 'array',
+        });
+        if (registered) {
+          builder.withCacheStore(CacheManager.arrayStore, (_) => own);
+        }
+        final app = builder.create();
+        await app.boot();
+        addTearDown(app.shutdown);
+        final cache = app.container.make<CacheManager>();
+        expect(cache.store(), same(cache.store(CacheManager.arrayStore)));
+        expect(
+          cache.store().store,
+          same(registered ? own : cache.store('memory').store),
+        );
+      }
     });
 
     test('Cache.store(array) is the memory store', () async {

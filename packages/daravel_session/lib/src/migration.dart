@@ -1,19 +1,46 @@
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
+
+import 'config.dart';
 
 /// Laravel's `sessions` table (laravel/laravel
 /// `0001_01_01_000000_create_users_table`, which creates it next to
 /// `users`): `id`, `user_id`, `ip_address`, `user_agent`, `payload`,
 /// `last_activity`. It creates nothing when the table exists already,
 /// since a Laravel application's own migration then owns it.
-final class CreateSessionsTable extends Migration {
+///
+/// With the `database` driver the table is made on `SESSION_CONNECTION`,
+/// where the sessions are, else on the connection of the migrations.
+// ignore: invalid_use_of_internal_member (the framework's own)
+final class CreateSessionsTable extends Migration with ConnectionTables {
   /// The migration creating `sessions`, as Laravel's.
   const CreateSessionsTable();
 
   @override
   String get name => '2026_10_29_000000_create_sessions_table';
 
+  @internal
   @override
-  Future<void> up(SchemaBuilder schema) async {
+  String get connectionSetting => 'SESSION_CONNECTION';
+
+  /// That of another driver is no database connection.
+  @internal
+  @override
+  String? configuredConnection(ConfigRepository config) {
+    if (!config.hasSection<SessionConfig>()) {
+      return null;
+    }
+    final session = config.section<SessionConfig>();
+    return session.driver == 'database' ? session.connection : null;
+  }
+
+  @internal
+  @override
+  List<String> get connectionTables => const ['sessions'];
+
+  @internal
+  @override
+  Future<void> createTables(SchemaBuilder schema) async {
     if (await schema.hasTable('sessions')) {
       return;
     }
@@ -26,7 +53,4 @@ final class CreateSessionsTable extends Migration {
       table.integer('last_activity').index();
     });
   }
-
-  @override
-  Future<void> down(SchemaBuilder schema) => schema.dropIfExists('sessions');
 }

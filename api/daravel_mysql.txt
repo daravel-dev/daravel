@@ -92,6 +92,9 @@ member MySqlDriver.isDataException(0) required Object
 member MySqlDriver.isMariaDb static method -> bool
 member MySqlDriver.isMariaDb(0) required String?
 member MySqlDriver.isMariaDb(1) required SqlDialect
+member MySqlDriver.isMissingTableError method -> bool
+member MySqlDriver.isMissingTableError(0) required Object
+member MySqlDriver.isMissingTableError(1) required String
 member MySqlDriver.isRefusedValue method -> bool
 member MySqlDriver.isRefusedValue(0) required Object
 member MySqlDriver.isRetryableError method -> bool
@@ -120,6 +123,7 @@ member MySqlDriver.poolUsage method -> PoolUsage?
 member MySqlDriver.port field final int
 member MySqlDriver.probeGrace field static const Duration
 member MySqlDriver.queryTimeout field final Duration?
+member MySqlDriver.queryWaited field var void Function(Duration)?
 member MySqlDriver.retrievesServerPublicKey getter -> bool
 member MySqlDriver.secure field final bool
 member MySqlDriver.securityContext field final SecurityContext?
@@ -201,6 +205,6 @@ type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor, UnreachableErrors
+type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, MissingTableErrors, PoolReportingDriver, PoolWaitTeller, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor, UnreachableErrors
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum

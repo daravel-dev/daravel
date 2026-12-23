@@ -80,8 +80,8 @@ member NativeCore.abort(0) required int
 member NativeCore.answer method -> void
 member NativeCore.answer(0) required int
 member NativeCore.answer(1) required int
-member NativeCore.answer(2) required Iterable<MapEntry<String, List<String>>>
-member NativeCore.answer(3) required List<int>
+member NativeCore.answer(2) required CoreFields
+member NativeCore.answer(3) required Uint8List
 member NativeCore.answer(close:) required bool
 member NativeCore.answer(contentLength:) required int?
 member NativeCore.answer(inParts:) optional bool = false
@@ -99,12 +99,13 @@ member NativeCore.deafenSocket method -> void
 member NativeCore.deafenSocket(0) required int
 member NativeCore.detach method -> int
 member NativeCore.detach(0) required int
-member NativeCore.detach(1) required List<int>
+member NativeCore.detach(1) required Uint8List
 member NativeCore.detach(2) required CoreSocketEvents
 member NativeCore.end method -> void
 member NativeCore.forServer static method -> NativeCore?
 member NativeCore.http field var CoreHttpEvents?
 member NativeCore.instance static getter -> NativeCore?
+member NativeCore.isBeside getter -> bool
 member NativeCore.isClosed getter -> bool
 member NativeCore.isShared getter -> bool
 member NativeCore.listen method -> int
@@ -120,10 +121,15 @@ member NativeCore.listen(maxConnections:) required int
 member NativeCore.listen(shared:) required bool
 member NativeCore.listen(stall:) required Duration
 member NativeCore.log field var void Function(String)
+member NativeCore.none field static final Uint8List
 member NativeCore.openRequests field var int
+member NativeCore.own static method -> Uint8List
+member NativeCore.own(0) required List<int>
+member NativeCore.own(1) optional int = 0
+member NativeCore.own(2) optional int?
 member NativeCore.part method -> void
 member NativeCore.part(0) required int
-member NativeCore.part(1) required List<int>
+member NativeCore.part(1) required Uint8List
 member NativeCore.part(last:) optional bool = false
 member NativeCore.part(tell:) optional bool = false
 member NativeCore.pauseSocket method -> void
@@ -139,7 +145,7 @@ member NativeCore.took(0) required int
 member NativeCore.took(1) required int
 member NativeCore.writeSocket method -> void
 member NativeCore.writeSocket(0) required int
-member NativeCore.writeSocket(1) required List<int>
+member NativeCore.writeSocket(1) required Uint8List
 member NativeCore.writeSocket(2) required int
 member NativeCore.writeSocket(3) required int
 member NativeEngineApplicationBuilder.withNativeEngine method -> ApplicationBuilder

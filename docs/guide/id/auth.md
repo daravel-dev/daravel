@@ -440,7 +440,7 @@ guard: codec seperti itu hanya mendapat penolakan dari `HmacJwtKey`, yang
 melempar error untuk secret yang kosong atau seluruhnya byte nol.
 
 ### Token dari identity provider (RS256, JWKS)
-<!-- sha256:48d263fd5765 -->
+<!-- sha256:fdad3cd92773 -->
 
 Google, Firebase Authentication, Auth0, Okta, Keycloak dan sejenisnya
 menandatangani token dengan RS256 dan menerbitkan kunci publiknya sebagai
@@ -481,6 +481,14 @@ yang diterbitkan untuk aplikasi orang lain pun bertanda tangan sah, dan hanya
 yang diterima secara default; kedua preset hanya menerima RS256. `validate:`
 adalah tempat memeriksa klaim lainnya: boleh asinkron, dan melempar
 `JwtException` untuk menolak.
+
+`aud` yang berupa daftar diterima bila `audience` Anda ada di dalamnya (kedua
+preset menolak daftar). Token seperti itu juga ditujukan untuk pihak lain, dan
+`azp`, bila provider menulisnya, menyebut client yang menerima token itu.
+`verify` tidak memeriksa `azp`, karena client lain di sana bisa saja benar:
+saat aplikasi mobile login dengan Google, `aud` berisi client id server Anda
+dan `azp` client id aplikasinya. Bila hanya client tertentu yang boleh
+memanggil Anda, bandingkan `azp` di `validate:` dengan id semua client itu.
 
 **Jenis tokennya.** ID token memberi tahu aplikasi siapa yang login, dan
 `aud`-nya adalah OAuth client. Access token membuka sebuah API, dan `aud`-nya

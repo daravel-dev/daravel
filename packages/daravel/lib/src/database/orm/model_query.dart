@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import '../../foundation/clock.dart';
 
 import '../../foundation/container.dart';
+import '../column_rows.dart';
 import '../database_manager.dart';
 import '../query/group_limit.dart';
 import '../query/paginator.dart';
@@ -1269,9 +1270,72 @@ final class ModelQuery<T extends Model> {
   /// The SQL this query runs, with `?` placeholders, for debugging.
   String toSql() => prepared().toSql();
 
-  Future<ModelCollection<T>> _hydrateAll(
-    List<Map<String, Object?>> rows,
-  ) async {
+  /// The value of the primary key when the row of one key is all this query
+  /// asks for (`find`, a route's model), and no scope has a say in it.
+  Object? get _onlyKey {
+    if (_withTrashed ||
+        _onlyTrashed ||
+        _withoutTrashed ||
+        _withoutGlobalScopes ||
+        _only != null ||
+        _tableAlias != null ||
+        _aggregates.isNotEmpty ||
+        definition.globalScopes.isNotEmpty ||
+        definition.namedGlobalScopes.isNotEmpty) {
+      return null;
+    }
+    final where = builder.ast.onlyWhere;
+    if (where == null ||
+        where.operator != '=' ||
+        where.boolean != 'AND' ||
+        where.escaped ||
+        builder.ast.table != definition.table) {
+      return null;
+    }
+    final value = where.value;
+    return (value is int || value is String) &&
+            where.column == _qualify(definition.primaryKey)
+        ? value
+        : null;
+  }
+
+  /// The SQL that reads the row of one key of a model, for each dialect and
+  /// each of the two kinds of key: the query compiles to the same each time.
+  static final Expando<List<String?>> _keySql = Expando('SQL of a key');
+
+  /// The row whose key is [key], for a query that asks for nothing else.
+  Future<List<Map<String, Object?>>> _rowOf(Object key) {
+    final executor = _db.readyExecutor(definition.connection);
+    return executor != null
+        ? _rowFrom(executor, key)
+        : _db
+              .executor(definition.connection)
+              .then((executor) => _rowFrom(executor, key));
+  }
+
+  Future<List<Map<String, Object?>>> _rowFrom(
+    QueryExecutor executor,
+    Object key,
+  ) {
+    final kept = _keySql[definition] ??= List.filled(
+      SqlDialect.values.length * 2,
+      null,
+    );
+    // The values are the key and the limit.
+    final at = executor.dialect.index * 2 + (key is int ? 0 : 1);
+    if (kept[at] case final sql?) {
+      return ColumnSelect.run(executor, sql, <Object?>[key, 1]);
+    }
+    final query = ModelQuery<T>(definition, db: _db).whereKey(key);
+    final compiled = QueryGrammar.forDialect(executor.dialect)
+        .compileSelect(query._applyScopes()._compiled().limit(1).ast);
+    if (compiled.bindings case [final first, 1] when identical(first, key)) {
+      kept[at] = compiled.sql;
+    }
+    return ColumnSelect.run(executor, compiled.sql, compiled.bindings);
+  }
+
+  Future<ModelCollection<T>> _hydrateAll(List<Map<String, Object?>> rows) {
     // `withExists` columns read as bool, as Laravel casts them.
     final exists = [
       for (final (_, function, _, alias, _) in _aggregates)
@@ -1292,7 +1356,15 @@ final class ModelQuery<T extends Model> {
           },
       ];
     }
-    final autoload = _autoload || Model.automaticallyEagerLoad;
+    return _modelsOf(rows, _with, _autoload);
+  }
+
+  Future<ModelCollection<T>> _modelsOf(
+    List<Map<String, Object?>> rows,
+    Map<String, RelationConstraint?> wants,
+    bool groups,
+  ) async {
+    final autoload = groups || Model.automaticallyEagerLoad;
     final models = ModelCollection<T>(definition.hydrateAll(rows, db: _db));
     if (Model.anyHearsRetrieved(models)) {
       final allowed = Future<bool>.value(true);
@@ -1303,8 +1375,8 @@ final class ModelQuery<T extends Model> {
         }
       }
     }
-    if (_with.isNotEmpty && models.isNotEmpty) {
-      await loadRelationsOn(models, _with, autoload: autoload);
+    if (wants.isNotEmpty && models.isNotEmpty) {
+      await loadRelationsOn(models, wants, autoload: autoload);
     }
     if (autoload) {
       Model.groupForAutoloading(models);
@@ -1459,6 +1531,15 @@ final class ModelQuery<T extends Model> {
 
   /// The first model, or null.
   Future<T?> first() async {
+    if (_onlyKey case final key?) {
+      // Of this moment: the query may change while it waits.
+      final wants = _with.isEmpty
+          ? const <String, RelationConstraint?>{}
+          : {..._with};
+      final groups = _autoload;
+      final rows = await _rowOf(key);
+      return rows.isEmpty ? null : (await _modelsOf(rows, wants, groups)).first;
+    }
     final scoped = _applyScopes();
     final rows = await scoped._compiled().limit(1).getRows();
     if (rows.isEmpty) {

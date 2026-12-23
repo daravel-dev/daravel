@@ -123,6 +123,41 @@ void main() {
     expect((await v.verify(k2)).subject, 'user-1');
   });
 
+  test('with keys held, an unknown kid does not wait for a provider that '
+      'hangs', () async {
+    final v = verifier();
+    await v.verify(lasting);
+    final k2 = tokenOf(
+      header: {'alg': 'RS256', 'kid': 'k2'},
+      claims: claimsOf({'exp': secondsAt(const Duration(days: 30))}),
+    );
+    answer = down;
+    elapsed += const Duration(hours: 1);
+    await expectLater(v.verify(k2), unavailable);
+    expect(fetches, 2);
+
+    final hangs = Completer<ClientResponse>();
+    answer = () => hangs.future;
+    elapsed += const Duration(minutes: 1);
+    for (var i = 0; i < 3; i++) {
+      final verified = v.verify(k2);
+      expect(await atOnce(verified), isTrue, reason: 'request $i');
+      await expectLater(verified, unavailable);
+    }
+    expect(await atOnce(v.verify(lasting)), isTrue);
+    expect(fetches, 3, reason: 'one retry, in the background');
+
+    // What it brings in the end is there for the requests after it.
+    hangs.complete(
+      ClientResponse.fake({
+        'keys': [rsaJwk(), rsaJwk(kid: 'k2')],
+      }),
+    );
+    await pumpEventQueue();
+    expect((await v.verify(k2)).subject, 'user-1');
+    expect(fetches, 3);
+  });
+
   test('without an application the log says so, and what to do', () async {
     expect(Container.currentOrNull, isNull);
     // Not runZoned: the fetch runs in a zone of its own.

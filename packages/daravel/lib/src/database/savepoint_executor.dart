@@ -12,7 +12,7 @@ abstract interface class SavepointExecutor {
   /// `RELEASE SAVEPOINT` [name].
   Future<void> releaseSavepoint(String name);
 
-  /// `ROLLBACK TO SAVEPOINT` [name].
+  /// `ROLLBACK TO SAVEPOINT` [name], which nobody uses after it.
   Future<void> rollbackToSavepoint(String name);
 
   /// Sets [name] on [executor], as a statement where it has no other way.

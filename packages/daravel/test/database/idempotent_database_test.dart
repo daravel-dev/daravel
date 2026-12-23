@@ -53,24 +53,30 @@ void idempotentDatabaseTests(StoreServer server) {
   }) => server.boot(
     env: env,
     proxy: proxy,
-    build: (builder) => builder.withRouting(
-      apiPrefix: '',
-      api: (r) => r
-          .post('/orders', (_) async {
-            runs++;
-            if (writes) {
-              await DB.table('orders').insertGetId({'item': 'tea'});
-            }
-            return answer();
-          })
-          .middleware([
-            FunctionalMiddleware(
-              (request, next) => around(() => next(request)),
-            ),
-          ])
-          .timeout(const Duration(seconds: 20))
-          .idempotent(ttl: ttl, lockFor: lockFor),
-    ),
+    build: (builder) => builder
+        .withDatabaseDriver('losing', (_, _) => const _LosingDriver())
+        .withDatabaseConnection(
+          'other',
+          (_) => const ConnectionConfig(driver: 'losing', database: ''),
+        )
+        .withRouting(
+          apiPrefix: '',
+          api: (r) => r
+              .post('/orders', (_) async {
+                runs++;
+                if (writes) {
+                  await DB.table('orders').insertGetId({'item': 'tea'});
+                }
+                return answer();
+              })
+              .middleware([
+                FunctionalMiddleware(
+                  (request, next) => around(() => next(request)),
+                ),
+              ])
+              .timeout(const Duration(seconds: 20))
+              .idempotent(ttl: ttl, lockFor: lockFor),
+        ),
   );
 
   Future<Response> send(
@@ -150,6 +156,30 @@ void idempotentDatabaseTests(StoreServer server) {
     expect((await send(app)).status, 201);
     await expectReplay(app, run: 2);
   });
+
+  for (final commits in [true, false]) {
+    test('a transaction around one of another connection whose COMMIT had no '
+        'answer ${commits ? 'commits' : 'rolls back'}: a repeat gets a 409 '
+        'all the same', () async {
+      final app = await boot(writes: false);
+      around = (route) => DB.transaction(() async {
+        try {
+          return await DB.transaction(route, connection: 'other');
+        } on UnknownCommitException {
+          if (!commits) {
+            rethrow;
+          }
+          return Response.json(const {}, status: 500);
+        }
+      });
+      expect((await send(app)).status, 500);
+      around = (route) => route();
+      final repeat = await send(app);
+      expect((repeat.status, replayed(repeat)), (409, true));
+      expect(await repeat.bodyText(), contains('not known'));
+      expect(runs, 1);
+    });
+  }
 
   test('of many requests at once to two processes one runs', () async {
     final apps = [await boot(), await boot()];
@@ -829,4 +859,35 @@ void idempotentDatabaseTests(StoreServer server) {
 
 final class _Undo implements Exception {
   const _Undo();
+}
+
+final class _Lost implements UnknownCommitException {
+  const _Lost();
+
+  @override
+  Object get cause => 'the network';
+}
+
+/// Has transactions only, and no answer to any COMMIT.
+final class _LosingDriver implements DatabaseDriver {
+  const _LosingDriver();
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) async {
+    await body(this);
+    throw const _Lost();
+  }
+
+  @override
+  Future<void> connect() async {}
+  @override
+  Future<void> close() async {}
+  @override
+  bool get isConnected => true;
+  @override
+  SqlDialect get dialect => SqlDialect.sqlite;
+  @override
+  String get name => 'losing';
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

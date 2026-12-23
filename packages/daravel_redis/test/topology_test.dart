@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -182,6 +183,18 @@ void _cluster() {
             .whereType<String>(),
         hasLength(30),
       );
+    });
+
+    test('keys given as bytes are the keys with that text', () async {
+      final keys = [for (var i = 0; i < 9; i++) '$prefix$i'];
+      final bytes = [for (final key in keys) utf8.encode(key)];
+      await Future.wait([
+        for (final k in bytes) client.command(['SET', k, k]),
+      ]);
+      expect(await client.command(['MGET', ...keys]), keys);
+      expect(await client.command(['MGET', ...bytes]), keys);
+      expect(await client.command(['DEL', ...bytes]), keys.length);
+      expect(await client.command(['EXISTS', ...keys]), 0);
     });
 
     test('a script whose keys share a hash tag runs on their master', () async {

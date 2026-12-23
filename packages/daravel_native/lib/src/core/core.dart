@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'bindings.dart';
+import 'field_names.dart';
 
 /// What a socket of the core hears.
 final class CoreSocketEvents {
@@ -53,6 +54,18 @@ abstract interface class CoreHttpEvents {
 
   /// The core lost everything on it, this server too, and works again.
   void lost();
+}
+
+/// The header fields of an answer. A class of this library, since a list of
+/// an application's making may do anything while it is read (see
+/// [NativeCore.own]).
+final class CoreFields {
+  /// Names and values, in turn.
+  final List<String> _all = <String>[];
+
+  void add(String name, String value) => _all
+    ..add(name)
+    ..add(value);
 }
 
 /// The native event loop of this isolate: HTTP and the plain sockets of its
@@ -177,6 +190,9 @@ final class NativeCore implements Finalizable {
     return table;
   }();
 
+  /// Of every core of the isolate.
+  static final FieldNames _names = FieldNames();
+
   void _name(String text) {
     _ensure(text.length);
     final out = _out;
@@ -207,23 +223,37 @@ final class NativeCore implements Finalizable {
     _length = at;
   }
 
-  /// Adds [count] of [bytes] to the record that began at [at]: how many. They
-  /// may be a list of an application's making, which throws when it is asked
-  /// for its length, or at the first element that is no `int`: then there is
-  /// no record.
-  int _bytes(int at, List<int> bytes, [int offset = 0, int? count]) {
-    final int length;
+  // Nothing of an application runs between [_begin] and [_end]. It could say
+  // something else to the core, whose record then lies within the one that is
+  // open, or have that one handed over half written ([_say]). So what goes
+  // into a record is of a type that nobody can implement: a number, a
+  // [String], a [Uint8List], [CoreFields]. A list, an iterable, a [Duration]
+  // or an address that an application may have made is read before.
+
+  /// [count] of [list] from [offset] on, for a record: [list] itself is of an
+  /// application's making, unless it is a [Uint8List]. It throws when that
+  /// does, and for an element that is no `int`.
+  static Uint8List own(List<int> list, [int offset = 0, int? count]) {
+    if (list is Uint8List && offset == 0 && count == null) return list;
+    final length = count ?? list.length - offset;
+    if (length > _mostRecord) throw _tooLong();
+    return Uint8List(length)..setRange(0, length, list, offset);
+  }
+
+  static final Uint8List none = Uint8List(0);
+
+  /// Adds [length] of [bytes] to the record that began at [at], or leaves no
+  /// record.
+  void _bytes(int at, Uint8List bytes, int offset, int length) {
     try {
-      length = count ?? bytes.length;
       if (_length - at + length > _mostRecord) throw _tooLong();
       _ensure(length);
-      _out.setRange(_length, _length + length, bytes, offset);
     } catch (_) {
       _length = at;
       rethrow;
     }
+    _out.setRange(_length, _length + length, bytes, offset);
     _length += length;
-    return length;
   }
 
   /// A record says its length in 32 bits.
@@ -255,8 +285,8 @@ final class NativeCore implements Finalizable {
   void answer(
     int id,
     int status,
-    Iterable<MapEntry<String, List<String>>> headers,
-    List<int> body, {
+    CoreFields fields,
+    Uint8List body, {
     required int? contentLength,
     required bool close,
     bool inParts = false,
@@ -264,20 +294,28 @@ final class NativeCore implements Finalizable {
     if (status < 100 || status > 999) throw ArgumentError.value(status);
     final at = _begin(1, 40);
     try {
-      for (final MapEntry(key: name, value: values) in headers) {
-        for (final value in values) {
+      final all = fields._all;
+      for (var i = 0; i < all.length; i += 2) {
+        final name = all[i];
+        if (_names[name] case final line?) {
+          _ensure(line.length);
+          _out.setRange(_length, _length + line.length, line);
+          _length += line.length;
+        } else {
           _name(name);
           _pair(0x3A, 0x20);
-          _value(name, value);
-          _pair(0x0D, 0x0A);
+          _names.keep(name);
         }
+        _value(name, all[i + 1]);
+        _pair(0x0D, 0x0A);
       }
     } catch (_) {
       _length = at;
       rethrow;
     }
     final lines = _length - at - 40;
-    final length = _bytes(at, body);
+    final length = body.length;
+    _bytes(at, body, 0, length);
     _outData
       ..setUint64(at + 8, id, Endian.little)
       ..setUint16(at + 16, status, Endian.little)
@@ -301,9 +339,10 @@ final class NativeCore implements Finalizable {
 
   /// The next part of the answer to [id]; [tell] asks for
   /// [CoreHttpEvents.flushed].
-  void part(int id, List<int> bytes, {bool last = false, bool tell = false}) {
+  void part(int id, Uint8List bytes, {bool last = false, bool tell = false}) {
+    final length = bytes.length;
     final at = _begin(2, 24);
-    final length = _bytes(at, bytes);
+    _bytes(at, bytes, 0, length);
     _outData
       ..setUint64(at + 8, id, Endian.little)
       ..setUint32(at + 16, (last ? 1 : 0) | (tell ? 2 : 0), Endian.little)
@@ -364,39 +403,41 @@ final class NativeCore implements Finalizable {
   ) {
     _core; // Of a closed one nobody would hear.
     final id = _nextSocket++;
-    final raw = address.rawAddress;
+    final raw = own(address.rawAddress);
+    final ms = min(timeout.inMilliseconds, 1 << 31);
     final at = _begin(5, 24);
     _outData
       ..setUint64(at + 8, id, Endian.little)
-      ..setUint32(at + 16, min(timeout.inMilliseconds, 1 << 31), Endian.little)
+      ..setUint32(at + 16, ms, Endian.little)
       ..setUint16(at + 20, port, Endian.little)
       ..setUint8(at + 22, raw.length)
       ..setUint8(at + 23, 0);
-    _bytes(at, raw);
+    _bytes(at, raw, 0, raw.length);
+    _end(at);
     _sockets[id] = events;
     _keepAlive();
-    _end(at);
     return id;
   }
 
   /// Takes the connection of [request] out of HTTP, after [bytes] in place
   /// of an answer: a socket with [events], whose id this returns.
-  int detach(int request, List<int> bytes, CoreSocketEvents events) {
+  int detach(int request, Uint8List bytes, CoreSocketEvents events) {
     final id = _nextSocket++;
+    final length = bytes.length;
     final at = _begin(13, 32);
-    final length = _bytes(at, bytes);
+    _bytes(at, bytes, 0, length);
     _outData
       ..setUint64(at + 8, request, Endian.little)
       ..setUint64(at + 16, id, Endian.little)
       ..setUint32(at + 24, length, Endian.little)
       ..setUint32(at + 28, 0, Endian.little);
+    _end(at);
     _sockets[id] = events.._isOpen = true;
     _keepAlive();
-    _end(at);
     return id;
   }
 
-  void writeSocket(int id, List<int> bytes, int offset, int count) {
+  void writeSocket(int id, Uint8List bytes, int offset, int count) {
     final events = _sockets[id];
     if (events == null) return;
     final at = _begin(6, 24);
@@ -524,8 +565,15 @@ final class NativeCore implements Finalizable {
     _listening = true;
     _keepAlive();
     _schedule();
-    return n;
+    _isBeside = n >> 16 != 0;
+    return n & 0xFFFF;
   }
+
+  /// Whether another process listened on the port of [listen] before, and
+  /// has its part of the new connections since. True for the first isolate
+  /// of this process on that port only.
+  bool get isBeside => _isBeside;
+  bool _isBeside = false;
 
   /// Connections of the server that are not idle.
   int get connections => _connections & 0xFFFFFFFF;

@@ -586,7 +586,11 @@ final class FileAdder {
   /// What follows a stored file: the collection's size limit, the
   /// conversions, and the row as they left it.
   Future<Media> _stored(Media media, MediaCollection collection) async {
-    DB.afterRollback(() => _forgetFiles(media));
+    // ignore: invalid_use_of_internal_member (asked for these files)
+    DB.manager.afterRollbackOn(
+      Media.definition.connection,
+      () => _forgetFiles(media),
+    );
     rememberLoadedMedia(_subject, media);
     await _applyCollectionSizeLimit(collection, media);
     await performUploadConversions(media, _subject);
@@ -598,10 +602,13 @@ final class FileAdder {
   }
 
   /// Deletes the files of [media], whose row a rollback took away, unless
-  /// its number belongs to a row. SQLite gives a number again: there it
+  /// nobody knows that it did, or its number belongs to a row. SQLite gives a number again: there it
   /// happens in a transaction, so that no other row gets it while the files
   /// go. The other databases do not, and a slow disk would hold a connection.
   static Future<void> _forgetFiles(Media media) async {
+    if (filesStayOf(media)) {
+      return;
+    }
     final db = DB.manager;
     final connection = Media.definition.connection;
     Future<void> forget(Future<void> Function() remove) async {
@@ -737,7 +744,8 @@ final class FileAdder {
     }
     return CancellationToken.uncancellable(() async {
       // Not before the commit: a rollback takes the media away again.
-      await DB.manager.afterCommit(() async {
+      // ignore: invalid_use_of_internal_member (asked for these files)
+      await DB.manager.afterCommitOn(Media.definition.connection, () async {
         try {
           await target.delete(claim.path);
         } on Object {

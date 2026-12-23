@@ -693,7 +693,7 @@ bukan `LocalDisk` dianggap dibagi. `APP_CLUSTERED=false` dan
 `APP_PROCESSES_ALLOW_UNSHARED_STATE=true` membungkam peringatannya.
 
 ## Konkurensi handler
-<!-- sha256:937fd1e3e412 -->
+<!-- sha256:187b98ffb22e -->
 
 Tanpa batas, worker memulai handler setiap request begitu `dart:io`
 menyerahkannya.
@@ -766,8 +766,10 @@ antrean bergerak selambat itu; peringatannya lalu menyebut
 sana: hanya `HTTP_MAX_IN_FLIGHT` yang membatasi panjangnya, dan batas itu
 mati kecuali diset: tanpanya tidak ada yang membatasinya selain koneksi
 yang terbuka, dan di luar production batas delay pun mati.
-`HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah request menunggu selama handler
-di depannya berjalan, juga selagi server melakukan drain. Handler yang
+`HTTP_REQUEST_TIMEOUT` mulai dihitung ketika handler mulai, dan sebuah
+request menunggu selama handler di depannya berjalan. Dengan sebuah angka,
+itu juga berlaku selagi server melakukan drain; dengan `auto`, seluruh
+antrean dimulai saat itu, karena tidak ada lagi yang menyusul. Handler yang
 dihentikan timeout mengembalikan gilirannya sementara pekerjaannya masih
 berlanjut, sehingga di belakang layanan yang tidak menjawab, lebih dari N
 bisa sedang bekerja. Klien yang menyerah selagi request-nya menunggu tidak
@@ -1102,7 +1104,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:27864ca27000 -->
+<!-- sha256:71c48c43db3a -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1186,14 +1188,15 @@ Peralihan itu hanya catatan: `doctor --production` tidak gagal karenanya.
 Jalankan di mesin yang melayani, di dalam build bundle: mesin yang mem-build
 bisa punya library C atau CPU yang berbeda.
 
-Isolate dari `APP_ISOLATES` (sampai 1024) berbagi satu server native di port
-itu. Server itu tidak diberi tahu ketika sebuah isolate berakhir tanpa
+Dengan `relic`, isolate dari `APP_ISOLATES` (sampai 1024) berbagi satu server
+native di port itu. Server itu tidak diberi tahu ketika sebuah isolate berakhir tanpa
 menutupnya (`OutOfMemoryError`, stack overflow, worker yang dimatikan karena
 event loop-nya macet): ia terus memberi worker yang hilang itu jatah koneksi
 baru, yang tidak dijawab siapa pun. Karena itu server yang kehilangan worker
-di engine ini mencatatnya di level `error`, men-drain worker lainnya, lalu
-berakhir dengan exit code 1, padahal di `dart:io` supervisor mengganti worker
-itu. Jalankan di bawah sesuatu yang menyalakannya lagi setelah gagal:
+di `relic` mencatatnya di level `error`, men-drain worker lainnya, lalu
+berakhir dengan exit code 1, sedangkan di `dart:io` dan di
+[core milik Daravel sendiri](#core-milik-daravel-sendiri) supervisor hanya
+mengganti worker itu. Jalankan di bawah sesuatu yang menyalakannya lagi setelah gagal:
 `Restart=on-failure` di systemd (atau `always`, seperti di unit-unit di
 bawah), `--restart on-failure` atau `unless-stopped` di Docker (`restart:` di
 Compose), `restartPolicy: Always` di Kubernetes, atau `APP_PROCESSES`. Tanpa
@@ -1406,23 +1409,52 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:3cc154e898d8 -->
+<!-- sha256:6401a3127642 -->
 
 `HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
 sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
 Core ini membaca dan menulis HTTP/1.1, dan membawa koneksi TCP biasa milik
 klien MySQL, MariaDB, PostgreSQL, dan Redis di event loop yang sama; koneksi
 dengan TLS dan lewat unix socket tetap di `dart:io`. WebSocket berjalan di
-atasnya. Build tanpa library-nya memberi satu peringatan lalu melayani dengan
-`dart:io`.
+atasnya.
+
+Core ini eksperimental, sama seperti engine-nya, dan library-nya baru masuk ke
+build kalau aplikasi memintanya, di `pubspec.yaml` milik aplikasi (dalam pub
+workspace, di `pubspec.yaml` root-nya: `dart` tidak membaca setelan ini di
+tempat lain):
+
+```yaml
+# pubspec.yaml
+hooks:
+  user_defines:
+    daravel_native:
+      core: true
+```
+
+Setelah itu `dart build cli` dan `dart run` mengambil library rilis untuk
+platform tersebut satu kali, dari rilis Daravel di GitHub, lewat proxy yang
+disebut `HTTPS_PROXY` kalau ada. File dengan SHA-256 yang berbeda dari yang
+tercatat di package menghentikan build. Pengambilan yang gagal juga
+menghentikannya; dengan `core: false` build berjalan tanpa library itu.
+**Belum ada library yang dirilis**: sampai ada versi `daravel_native` yang
+membawanya, `core: true` tidak menambahkan apa pun. Library itu nantinya
+tersedia untuk Linux dengan glibc 2.28 atau yang lebih baru dan untuk macOS, di
+x64 dan arm64. `core_lib: path/to/libdaravel_native.so` di tempat yang sama,
+sebagai ganti `core`, memakai library yang Anda build sendiri dari
+`packages/daravel_native/native`, tanpa pemeriksaan apa pun.
+
+Server tanpa library itu memberi satu peringatan lalu melayani dengan
+`dart:io`. Peringatan itu, juga `dartisan doctor`, menyebutkan apakah
+platformnya memang belum punya library rilis atau build-nya tidak memintanya.
 
 Bagian-bagian di atas menjelaskan `relic`. Core ini lebih dekat ke `dart:io`:
 `Expect`, body request, method yang tidak umum, dan batas `HTTP_MAX_*`
 berlaku seperti di sana, dan seperti `dart:io` ia menolak trailer setelah body
 chunked serta baris kosong sebelum sebuah request.
 `HTTP_NATIVE_CHUNKED_BODIES` tidak berlaku baginya: body chunked diterima
-seperti di `dart:io`. `HTTP_NATIVE_MAX_CONNECTIONS` juga menghitung WebSocket.
-Yang sengaja berbeda:
+seperti di `dart:io`. Worker isolate yang hilang diganti seperti di sana:
+koneksinya ditutup, dan yang lain terus melayani di port yang sama.
+`HTTP_NATIVE_MAX_CONNECTIONS` juga menghitung WebSocket. Yang sengaja berbeda:
 
 - **Lebih banyak request ditolak.** `400` dan koneksinya ditutup, sedangkan
   `dart:io` melayaninya: tidak ada field `Host` di HTTP/1.1; field yang
@@ -1459,6 +1491,10 @@ Yang sengaja berbeda:
   jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
 - **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi
   `HTTP_MAX_QUEUE_DELAY` hanya menolak yang datang sesudahnya.
+- **Dua server milik satu user bisa mendengarkan di satu port** (Linux), lalu
+  berbagi request-nya: itu untuk serah terima ke proses baru. Server yang tidak
+  sengaja dijalankan di samping yang lain tidak gagal dengan `Address already
+  in use`; ia mencatat `warning` dengan port itu.
 - **Jika core itu sendiri gagal**, isolate-nya kehilangan koneksi yang ada,
   mencatatnya di log, dan terus melayani; pada kali keempat dalam satu menit
   prosesnya berakhir dengan exit code 70. Jalankan di bawah sesuatu yang

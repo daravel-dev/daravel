@@ -35,6 +35,42 @@ void main() {
     reason: '$target of $hosts, secure: $secure',
   );
 
+  // How many targets went out in two parts.
+  var plain = 0;
+  setUp(() => plain = 0);
+  void inParts(Uri target, List<String>? hosts, {bool secure = false}) {
+    final Uri? origin;
+    try {
+      origin = plainOrigin(
+        target,
+        hosts,
+        secure: secure,
+        listenerAuthority: '127.0.0.1:8080',
+      );
+    } on FormatException {
+      return; // As [same] checks.
+    }
+    if (origin == null) return;
+    plain++;
+    final whole = requestUriInFull(
+      target,
+      hosts,
+      secure: secure,
+      listenerAuthority: '127.0.0.1:8080',
+    );
+    expect(
+      (origin.scheme, origin.host, origin.hasPort, origin.port),
+      (whole.scheme, whole.host, whole.hasPort, whole.port),
+      reason: '$target of $hosts',
+    );
+    expect(
+      (target.path, target.hasQuery, target.query, target.hasFragment),
+      (whole.path, whole.hasQuery, whole.query, whole.hasFragment),
+      reason: '$target of $hosts',
+    );
+    expect(target.pathSegments, whole.pathSegments);
+  }
+
   const hosts = [
     null, <String>[], ['example.com'], ['EXAMPLE.com:80'], //
     ['example.com:443'], ['example.com:8080'], ['[::1]:9'], ['[::1]'],
@@ -56,8 +92,10 @@ void main() {
           continue;
         }
         same(target, const ['example.com:81']);
+        inParts(target, const ['example.com:81']);
       }
     }
+    expect(plain, greaterThan(300));
   });
 
   test('random targets and hosts', () {
@@ -79,11 +117,11 @@ void main() {
       } on FormatException {
         continue;
       }
-      same(
-        target,
-        hosts[random.nextInt(hosts.length)],
-        secure: random.nextInt(4) == 0,
-      );
+      final host = hosts[random.nextInt(hosts.length)];
+      final secure = random.nextInt(4) == 0;
+      same(target, host, secure: secure);
+      inParts(target, host, secure: secure);
     }
+    expect(plain, greaterThan(5000));
   });
 }

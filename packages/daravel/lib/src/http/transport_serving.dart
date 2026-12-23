@@ -37,6 +37,7 @@ extension _TransportServing on ServerEngine {
     }
     _listener = listener;
     _transportName = name;
+    _transportClosesWithIsolate = transport.info.closesWithIsolate;
     kernel.defaultTimeout = options.requestTimeout;
     // dartisan doctor --live: measured while the server runs.
     app.startLiveDoctor();
@@ -152,6 +153,7 @@ extension _TransportServing on ServerEngine {
 
   /// [ServerEngine._handle] for a request a transport read.
   void _handleExchange(ServerTransportExchange exchange) {
+    final arrived = ServeClock.read();
     final Uri target;
     final Headers headers;
     try {
@@ -195,7 +197,7 @@ extension _TransportServing on ServerEngine {
         _neverShed.contains(path) ||
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
-    if (!exempt && _overloaded) {
+    if (!exempt && _overloadedAt(arrived)) {
       _countShed(exchange.method, path);
       _answerEarly(
         exchange,
@@ -206,11 +208,17 @@ extension _TransportServing on ServerEngine {
       );
       return;
     }
-    if (_headersOverLimit(
-          exchange.method.length + targetText.length,
-          headers.forEachList,
+    final requestLine = exchange.method.length + targetText.length;
+    final reason =
+        headers.isUnreadWithin(
+          requestLine: requestLine,
+          total: options.maxHeaderBytes,
+          line: options.maxHeaderLineBytes,
+          count: options.maxHeaders,
         )
-        case final reason?) {
+        ? null
+        : _headersOverLimit(requestLine, headers.forEachList);
+    if (reason != null) {
       _countHeaderRefusal(exchange.method, path, reason);
       _answerEarly(
         exchange,
@@ -220,8 +228,8 @@ extension _TransportServing on ServerEngine {
       return;
     }
     _inFlight++;
-    _startLagTimer();
-    _markLagBusy();
+    _startLagTimer(arrived);
+    _lagBusyUs = arrived;
     var released = false;
     Zone? zone;
     void release() {
@@ -229,7 +237,7 @@ extension _TransportServing on ServerEngine {
         released = true;
         _requestZones.remove(zone);
         _inFlight--;
-        _markLagBusy();
+        _lagReleased = true;
         if (_inFlight == 0) {
           _idle?.complete();
           _idle = null;
@@ -237,7 +245,6 @@ extension _TransportServing on ServerEngine {
       }
     }
 
-    final stopwatch = Stopwatch()..start();
     final id = RequestId.generate();
     final Request request;
     try {
@@ -255,9 +262,16 @@ extension _TransportServing on ServerEngine {
     final head = exchange.method == 'HEAD';
     final gate = exempt ? null : _gate;
 
+    // The handler's turn is in the zone of its request, not in one of its
+    // own.
+    final slot = gate == null || _controller == null
+        ? null
+        : ConnectionWaitsSlot();
+
     unawaited(
       app.container
-          .runScoped<void>(
+          .runScopedWith<void>(
+            {ConnectionWaitsSlot.key: ?slot},
             'request',
             (scope) async {
               if (!released) {
@@ -278,21 +292,11 @@ extension _TransportServing on ServerEngine {
                     }
                     holdsHandler = true;
                   }
-                  if (gate != null && _controller != null) {
-                    turn = _Turn(_pools, gate);
-                    final answer = ConnectionWaits.run(
-                      turn,
-                      () => _respond(request),
-                    );
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
-                  } else {
-                    final answer = _respond(request);
-                    response = answer is Future<Response>
-                        ? await answer
-                        : answer;
+                  if (slot != null) {
+                    slot.waits = turn = _Turn(_pools, gate!);
                   }
+                  final answer = _respond(request);
+                  response = answer is Future<Response> ? await answer : answer;
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
                   logger.error(
@@ -308,6 +312,8 @@ extension _TransportServing on ServerEngine {
                 } finally {
                   if (turn != null) {
                     turn.end();
+                    // A body or a session may keep the rest for hours.
+                    slot!.waits = turn = null;
                   } else if (holdsHandler) {
                     gate?.leave();
                   }
@@ -358,9 +364,12 @@ extension _TransportServing on ServerEngine {
                 // coming, so answer, then close.
                 final refused = request.bodyRefusedWhileReading;
                 try {
-                  await exchange.respond(
+                  final written = exchange.respond(
                     response.toTransport(head: head, close: close || refused),
                   );
+                  if (!identical(written, ServerTransportExchange.written)) {
+                    await written;
+                  }
                   if (refused) {
                     await request.releaseRefusedBody();
                   }
@@ -377,11 +386,14 @@ extension _TransportServing on ServerEngine {
                   exchange.abort();
                 }
                 // Time to response, without terminate() and deferred work.
-                final elapsed = stopwatch.elapsedMicroseconds / 1000;
+                int? answered;
                 if (kernel.needsTerminate(request)) {
+                  answered = ServeClock.read();
                   await kernel.terminate(request, response);
                 }
-                if (options.accessLog) {
+                if (options.accessLog && logger.writes(.info)) {
+                  answered ??= ServeClock.read();
+                  final elapsed = (answered - arrived) / 1000;
                   logger.info(
                     '${request.methodText} ${request.path} '
                     '${response.status} '
@@ -483,7 +495,7 @@ extension _TransportServing on ServerEngine {
         return false;
       }
     }
-    if (lengths == null) {
+    if (lengths == null || (lengths.length == 1 && _isShort(lengths[0]))) {
       return true;
     }
     int? length;
@@ -498,6 +510,21 @@ extension _TransportServing on ServerEngine {
           return false;
         }
         length = parsed;
+      }
+    }
+    return true;
+  }
+
+  /// Whether [length] is 1 to 15 digits, as good as every one is: below
+  /// [_maxLength] whatever they are.
+  static bool _isShort(String length) {
+    if (length.isEmpty || length.length > 15) {
+      return false;
+    }
+    for (var i = 0; i < length.length; i++) {
+      final unit = length.codeUnitAt(i);
+      if (unit < 0x30 || unit > 0x39) {
+        return false;
       }
     }
     return true;
