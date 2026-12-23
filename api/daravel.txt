@@ -388,6 +388,7 @@ ctor ClientResponse.new(1) required String
 ctor ClientResponse.new(bodyBytes:) optional Uint8List?
 ctor ClientResponse.new(bytesWritten:) optional int?
 ctor ClientResponse.new(headers:) optional Headers?
+ctor ClientSockets.new generative
 ctor Clock.new generative
 ctor ClosureGuard.new generative
 ctor ClosureGuard.new(name:) required String
@@ -2416,6 +2417,7 @@ ctor ServerTransportResponse.new(status:) required int
 ctor ServerTransportResponse.new(stream:) optional Stream<List<int>>?
 ctor ServerTransportUnavailable.new const generative
 ctor ServerTransportUnavailable.new(0) required String
+ctor ServerTransportUpgradable.new generative
 ctor ServiceProvider.new const generative
 ctor ServiceUnavailableHttpException.new const generative
 ctor ServiceUnavailableHttpException.new(0) optional String = 'Service Unavailable'
@@ -3041,6 +3043,7 @@ lib daravel.dart ClientDisconnectedException
 lib daravel.dart ClientPart
 lib daravel.dart ClientRequest
 lib daravel.dart ClientResponse
+lib daravel.dart ClientSockets
 lib daravel.dart Clock
 lib daravel.dart ClosureGuard
 lib daravel.dart ClosureRule
@@ -3554,6 +3557,7 @@ lib daravel.dart RateLimitedJob
 lib daravel.dart RateLimiter
 lib daravel.dart Raw
 lib daravel.dart RawExpression
+lib daravel.dart RawSocketOpener
 lib daravel.dart RawWhere
 lib daravel.dart ReadThroughDisk
 lib daravel.dart RecentErrors
@@ -3659,6 +3663,7 @@ lib daravel.dart ServerTransportInfo
 lib daravel.dart ServerTransportListener
 lib daravel.dart ServerTransportResponse
 lib daravel.dart ServerTransportUnavailable
+lib daravel.dart ServerTransportUpgradable
 lib daravel.dart ServiceProvider
 lib daravel.dart ServiceUnavailableHttpException
 lib daravel.dart SessionReassignedException
@@ -4392,6 +4397,7 @@ lib http.dart ServerTransportInfo
 lib http.dart ServerTransportListener
 lib http.dart ServerTransportResponse
 lib http.dart ServerTransportUnavailable
+lib http.dart ServerTransportUpgradable
 lib http.dart ServiceUnavailableHttpException
 lib http.dart SessionStore
 lib http.dart SetLocaleMiddleware
@@ -6142,6 +6148,19 @@ member ClientResponse.successful getter -> bool
 member ClientResponse.throwIfClientError method -> ClientResponse
 member ClientResponse.throwIfFailed method -> ClientResponse
 member ClientResponse.throwIfServerError method -> ClientResponse
+member ClientSockets.connect static method -> Future<RawSocket>
+member ClientSockets.connect(0) required Object
+member ClientSockets.connect(1) required int
+member ClientSockets.connect(client:) required String
+member ClientSockets.connect(secure:) optional bool = false
+member ClientSockets.connect(timeout:) optional Duration?
+member ClientSockets.openerFor static method -> Future<RawSocket> Function(Object, int, {Duration? timeout})?
+member ClientSockets.openerFor(0) required Object
+member ClientSockets.openerFor(client:) required String
+member ClientSockets.openerFor(secure:) optional bool = false
+member ClientSockets.use static method -> void
+member ClientSockets.use(0) required Future<RawSocket> Function(Object, int, {Duration? timeout})?
+member ClientSockets.use(log:) optional void Function(String)?
 member Clock.at static method <T> -> Future<T>
 member Clock.at(0) required DateTime
 member Clock.at(1) required Future<T> Function()
@@ -15116,6 +15135,8 @@ member ServerTransportResponse.status field final int
 member ServerTransportResponse.stream field final Stream<List<int>>?
 member ServerTransportUnavailable.reason field final String
 member ServerTransportUnavailable.toString method -> String
+member ServerTransportUpgradable.detach abstract method -> Socket
+member ServerTransportUpgradable.detach(0) required List<int>
 member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
@@ -17035,6 +17056,7 @@ type ClientDisconnectedException final class extends HttpException
 type ClientPart final class
 type ClientRequest final class
 type ClientResponse final class
+type ClientSockets abstract final class [experimental]
 type Clock abstract final class
 type ClosureGuard <T extends Authenticatable> final class extends RequestGuard<T>
 type ClosureRule final class extends Rule
@@ -17560,6 +17582,7 @@ type RateLimiter final class
 type Raw typedef RawExpression
 type RawExpression final class
 type RawHtml final class extends HtmlNode
+type RawSocketOpener typedef Future<RawSocket> Function(Object, int, {Duration? timeout}) [experimental]
 type RawTextNode final class extends HtmlNode
 type RawWhere final class extends WhereClause
 type ReadThroughDisk final class implements WriteOptionsDisk
@@ -17666,6 +17689,7 @@ type ServerTransportInfo final class [experimental]
 type ServerTransportListener abstract interface class [experimental]
 type ServerTransportResponse final class [experimental]
 type ServerTransportUnavailable final class implements Exception [experimental]
+type ServerTransportUpgradable abstract interface class implements ServerTransportExchange [experimental]
 type ServiceProvider abstract class
 type ServiceUnavailableHttpException final class extends HttpException
 type SessionReassignedException final class implements Exception

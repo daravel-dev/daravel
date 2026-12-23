@@ -140,7 +140,6 @@ void main() {
 
   test('a core that keeps failing ends the process', () async {
     final result = await Process.run(Platform.resolvedExecutable, [
-      'run',
       'test/fixtures/failing_core.dart',
     ]);
     expect(result.exitCode, 70, reason: '${result.stderr}');

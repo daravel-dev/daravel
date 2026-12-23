@@ -7,14 +7,12 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
 import 'package:test/test.dart';
 
-/// Runs [main] of a test file of [package] with the plain sockets of the
-/// database drivers on the native core, or on `dart:io`'s with
+/// Runs [main] of a test file with the plain sockets of the database
+/// drivers on the native core, or on `dart:io`'s with
 /// `DARAVEL_TEST_SOCKETS=io`, which tells a failure of the socket from one
-/// of the test. The process works in the directory of [package], where the
-/// tests look for their fixtures. What a test starts in an isolate or a
-/// process of its own has `dart:io`'s sockets.
-void onNativeSockets(String package, FutureOr<void> Function() main) {
-  Directory.current = Directory('../$package');
+/// of the test. What a test starts in an isolate or a process of its own
+/// has `dart:io`'s sockets.
+void onNativeSockets(FutureOr<void> Function() main) {
   if (Platform.environment['DARAVEL_TEST_SOCKETS'] != 'io') {
     final core = NativeCore.instance;
     if (core == null) {

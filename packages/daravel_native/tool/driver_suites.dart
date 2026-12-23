@@ -43,12 +43,19 @@ Future<void> main(List<String> args) async {
 $annotations
 library;
 
+import 'dart:io';
+
 import 'package:test/test.dart';
 
 import '../../$path' as file;
 import '../support/native_sockets.dart';
 
-void main() => onNativeSockets('$package', file.main);
+void main() {
+  // Where the tests look for their fixtures. All files here are of one
+  // package, and nothing runs beside them.
+  Directory.current = Directory('../$package');
+  onNativeSockets(file.main);
+}
 ''');
   }
   final tests = await Process.start(
@@ -58,4 +65,5 @@ void main() => onNativeSockets('$package', file.main);
     mode: ProcessStartMode.inheritStdio,
   );
   exitCode = await tests.exitCode;
+  to.deleteSync(recursive: true);
 }

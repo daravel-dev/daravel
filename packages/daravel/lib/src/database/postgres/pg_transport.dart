@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:postgres/postgres.dart' as pg;
 
-import '../../support/client_sockets.dart';
+import '../../foundation/client_sockets.dart';
 
 /// Opens the socket to [endpoint], with TLS as [sslMode] asks, without a
 /// listener. [opened] is told of the raw socket as soon as there is one:

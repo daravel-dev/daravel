@@ -531,6 +531,10 @@ const Map<String, (int, String)> _knownLongLived = {
     6,
     'the engine at start (lag sampler, sockets), and per connection',
   ),
+  'http/transport_handshake.dart': (
+    1,
+    'the empty body of a WebSocket handshake, never listened to',
+  ),
   'mail/smtp.dart': (1, 'per SMTP connection, closed after the send'),
   'observability/live_doctor.dart': (
     2,
