@@ -1658,9 +1658,7 @@ di-select hanya dibaca bila urutannya menyebut salah satunya.
 Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
 pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
 pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
-transaksi: yang pertama mengunci barisnya. Baris yang diubah transaksi lain
-tepat di antara keduanya bisa terlewat, jadi baris yang ditulis bisa lebih
-sedikit dari limit, tetapi tidak pernah baris yang lain.
+transaksi: yang pertama mengunci barisnya, yang kedua menulisnya.
 
 ## Mencocokkan pola
 

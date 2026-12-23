@@ -2010,30 +2010,33 @@ final class QueryBuilder {
   /// alias.
   ///
   /// On PostgreSQL such a write is two statements in a transaction (the open
-  /// one, if any): the first locks the rows.
-  Future<int> update(Map<String, Object?> values) =>
-      _write(_ast, (grammar) => grammar.compileUpdate(_ast, values));
+  /// one, if any): the first locks the rows, the second writes them.
+  Future<int> update(Map<String, Object?> values) => _write(
+    _ast,
+    (grammar, locked) => grammar.compileUpdate(_ast, values, locked: locked),
+  );
 
   /// Runs the write of [query] that [compile] gives, after the statement
   /// that locks its rows where there is one.
   Future<int> _write(
     QueryAst query,
-    CompiledQuery Function(QueryGrammar grammar) compile, {
+    CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
+    compile, {
     bool delete = false,
   }) async {
     final executor = await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
-    final write = compile(grammar);
     final lock = grammar.compileWriteLock(query, delete: delete);
     if (lock == null) {
+      final write = compile(grammar, null);
       return executor.execute(write.sql, write.bindings);
     }
     Future<int> lockAndWrite() async {
       final executor = await _db.executor(_connection);
       final rows = await executor.select(lock.sql, lock.bindings);
-      return rows.first['picked'] == 0
-          ? 0
-          : executor.execute(write.sql, write.bindings);
+      // Sent without a row too: a mistake in it is told as ever.
+      final write = compile(grammar, [...rows.single.values]);
+      return executor.execute(write.sql, write.bindings);
     }
 
     return _db.inTransactionOn(_connection)
@@ -2100,7 +2103,7 @@ final class QueryBuilder {
     final query = (id == null ? this : clone().where(_own('id'), id))._ast;
     return _write(
       query,
-      (grammar) => grammar.compileDelete(query),
+      (grammar, locked) => grammar.compileDelete(query, locked: locked),
       delete: true,
     );
   }

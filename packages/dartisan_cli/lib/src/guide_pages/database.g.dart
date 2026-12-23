@@ -1579,9 +1579,8 @@ read when the order names one.
 
 Workers that claim rows with `where(...).limit(10).update(...)` at the same
 time take different rows. PostgreSQL needs two statements for a write with a
-limit, an offset or a join, in one transaction: the first locks the rows. A row
-that another transaction changes just between the two can be left out, so fewer
-rows are written than the limit, never others.
+limit, an offset or a join, in one transaction: the first locks the rows, the
+second writes them.
 
 ## Matching a pattern
 

@@ -479,6 +479,30 @@ void limitedWriteTests(DatabaseOpener open) {
       expect(await ids(), [1, 4, 5, 6]);
     });
 
+    test('a mistake is told also when no row matches', () async {
+      await expectLater(
+        () => posts().where('id', 99).limit(1).update({'veiws': 1}),
+        throwsA(isA<QueryException>()),
+      );
+      expect(await posts().where('id', 99).limit(1).update({'views': 1}), 0);
+    });
+
+    test('an aggregate in a selected subquery may order the rows', () async {
+      Future<int> delete() => posts()
+          .selectRaw(
+            '(select count(*) from lw_comments '
+            'where lw_comments.post_id = lw_posts.id) as n',
+          )
+          .orderBy('n', 'desc')
+          .limit(1)
+          .delete();
+      if (mysql) {
+        return refused(delete, 'an order by a selected alias');
+      }
+      expect(await delete(), 1);
+      expect(await ids(), [1, 2, 4, 5, 6]);
+    });
+
     test('a selected aggregate that no order reads is left out', () async {
       final query = posts().selectRaw('count(*) as total').orderBy('id');
       expect(await query.limit(2).delete(), 2);
@@ -670,11 +694,26 @@ void main() {
       expect(
         lock.sql,
         endsWith(
-          r'LIMIT $2 FOR UPDATE OF "jobs") '
-          'SELECT count(*) AS "picked" FROM "__daravel_picked"',
+          r'LIMIT $2 FOR UPDATE OF "jobs") SELECT '
+          'coalesce(array_agg("__daravel_row_0")::text, \'{}\') AS '
+          '"__daravel_row_0", '
+          'coalesce(array_agg("__daravel_row_1")::text, \'{}\') AS '
+          '"__daravel_row_1" FROM "__daravel_picked"',
         ),
       );
       expect(lock.bindings, ['x', 3]);
+      final write = const PostgresQueryGrammar().compileUpdate(
+        query,
+        {'tries': 1},
+        locked: ['{16384}', '{"(0,1)"}'],
+      );
+      expect(
+        write.sql,
+        r'UPDATE "jobs" SET "tries" = $1 WHERE ("jobs"."tableoid", '
+        r'"jobs"."ctid") IN (SELECT * FROM unnest($2::text::oid[], '
+        r'$3::text::tid[]))',
+      );
+      expect(write.bindings, [1, '{16384}', '{"(0,1)"}']);
       expect(
         mysql.sql,
         'DELETE FROM `jobs` WHERE `status` = ? ORDER BY `id` ASC LIMIT ?',

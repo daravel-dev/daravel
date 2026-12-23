@@ -745,7 +745,14 @@ abstract class QueryGrammar {
   ///
   /// Over a join MySQL could write a column of another table: a bare name
   /// is one of the query's own table there too.
-  CompiledQuery compileUpdate(QueryAst query, Map<String, Object?> values) {
+  ///
+  /// [locked] is what [compileWriteLock]'s statement returned: the rows to
+  /// write, whatever [query] would pick by now.
+  CompiledQuery compileUpdate(
+    QueryAst query,
+    Map<String, Object?> values, {
+    @internal List<Object?>? locked,
+  }) {
     _refuseUnwritable(query);
     final c = Compilation(this);
     final table = _writeTable(query, c);
@@ -769,7 +776,7 @@ abstract class QueryGrammar {
     }
     return CompiledQuery(
       'UPDATE $table SET ${sets.join(', ')}'
-      '${_writeWhere(query, c, 'NO KEY UPDATE')}',
+      '${_writeWhere(query, c, 'NO KEY UPDATE', locked)}',
       c.bindings,
     );
   }
@@ -777,8 +784,11 @@ abstract class QueryGrammar {
   /// The `DELETE` of [query]'s rows: those of its own table that a select
   /// with its wheres, joins, limit and offset returns. What it holds that
   /// changes these rows and that the statement cannot say is an
-  /// [UnsupportedError].
-  CompiledQuery compileDelete(QueryAst query) {
+  /// [UnsupportedError]. [locked] as in [compileUpdate].
+  CompiledQuery compileDelete(
+    QueryAst query, {
+    @internal List<Object?>? locked,
+  }) {
     _refuseUnwritable(query);
     final c = Compilation(this);
     final own = dialect.isMySqlFamily && query.joins.isNotEmpty
@@ -786,29 +796,39 @@ abstract class QueryGrammar {
         : '';
     return CompiledQuery(
       'DELETE ${own}FROM ${_writeTable(query, c)}'
-      '${_writeWhere(query, c, 'UPDATE')}',
+      '${_writeWhere(query, c, 'UPDATE', locked)}',
       c.bindings,
     );
   }
 
   /// On PostgreSQL the statement to run before an update (a [delete] when
   /// so) of a [query] with a join, a limit or an offset, in the same
-  /// transaction: it locks the rows and counts them, as `picked`. Null where
-  /// the write needs none.
+  /// transaction: it locks the rows and returns their addresses in one row,
+  /// an array for each column of [_address]. Null where the write needs none.
   ///
   /// The write finds a row by its `ctid`, which changes with each version.
   /// Alone, it would pass over a row that another transaction changed while
   /// it waited: `where('id', 1).limit(1).increment('n')`, run twice at once,
-  /// would count once. A statement after the wait sees the new version.
+  /// would count once. A statement after the wait sees the new version, and
+  /// the lock keeps its address until the transaction ends.
   @internal
   CompiledQuery? compileWriteLock(QueryAst query, {required bool delete}) {
     if (dialect != SqlDialect.postgres || !_narrowed(query)) {
       return null;
     }
+    _refuseUnwritable(query);
     final c = Compilation(this);
-    final (rows, _) = _picked(query, c, delete ? 'UPDATE' : 'NO KEY UPDATE');
+    final (rows, names) = _picked(
+      query,
+      c,
+      delete ? 'UPDATE' : 'NO KEY UPDATE',
+    );
+    final arrays = [
+      for (final name in names)
+        "coalesce(array_agg($name)::text, '{}') AS $name",
+    ];
     return CompiledQuery(
-      'WITH $rows SELECT count(*) AS ${_quote('picked')} FROM $_pickedName',
+      'WITH $rows SELECT ${arrays.join(', ')} FROM $_pickedName',
       c.bindings,
     );
   }
@@ -861,9 +881,14 @@ abstract class QueryGrammar {
     caseSensitive: false,
   );
 
-  /// Whether [column] may make one row of all, which has no address.
+  static final RegExp _subquery = RegExp(r'\bselect\b', caseSensitive: false);
+
+  /// Whether [column] may make one row of all, which has no address; an
+  /// aggregate in a subquery does not.
   static bool _isAggregate(Object column) =>
-      column is RawExpression && _aggregate.hasMatch(column.sql);
+      column is RawExpression &&
+      _aggregate.hasMatch(column.sql) &&
+      !_subquery.hasMatch(column.sql);
 
   static final RegExp _ordinal = RegExp(r'^\s*\d+\s*(\s\w.*)?$');
 
@@ -894,12 +919,21 @@ abstract class QueryGrammar {
   }
 
   /// What follows the table, or the values, of an update or a delete, which
-  /// takes the row lock [lock] on PostgreSQL.
-  String _writeWhere(QueryAst query, Compilation c, String lock) {
+  /// takes the row lock [lock] on PostgreSQL, or writes the [locked] rows.
+  String _writeWhere(
+    QueryAst query,
+    Compilation c,
+    String lock,
+    List<Object?>? locked,
+  ) {
     if (_narrowed(query) && !dialect.isMySqlFamily) {
-      final (rows, columns) = _picked(query, c, lock);
       final address = _address(query).map(wrap).join(', ');
-      return ' WHERE ($address) IN (WITH $rows SELECT $columns '
+      if (locked case [final tables, final rows]) {
+        return ' WHERE ($address) IN (SELECT * FROM unnest('
+            '${c.bind(tables)}::text::oid[], ${c.bind(rows)}::text::tid[]))';
+      }
+      final (rows, names) = _picked(query, c, lock);
+      return ' WHERE ($address) IN (WITH $rows SELECT ${names.join(', ')} '
           'FROM $_pickedName)';
     }
     final where = _wheres(query.wheres, c);
@@ -950,7 +984,7 @@ abstract class QueryGrammar {
   /// A `WITH` is computed once: from a plain subquery the rows of a random
   /// order or of a locking select could be picked again for each row of the
   /// table, more than the limit in all.
-  (String, String) _picked(QueryAst query, Compilation c, String lock) {
+  (String, List<String>) _picked(QueryAst query, Compilation c, String lock) {
     final sqlite = dialect == SqlDialect.sqlite;
     final address = _address(query);
     final names = [
@@ -978,7 +1012,7 @@ abstract class QueryGrammar {
         : ' FOR $lock OF ${_quote(query.tableName.split('.').last)}';
     return (
       '$_pickedName AS (${_select(pick, c)}$locked)',
-      names.map(_quote).join(', '),
+      [...names.map(_quote)],
     );
   }
 
