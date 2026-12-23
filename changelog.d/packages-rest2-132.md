@@ -6,8 +6,10 @@
 - `daravel_s3`: a `readStream` that goes quiet for the client's `timeout` ends after its error, and its connection is closed. With a plain `listen`, which goes on after an error, `onDone` never came and the connection stayed open; `getBytes`, `await for` and a streamed response were not affected.
 - `daravel_s3`: URLs of the S3 disk leave out user info of `AWS_ENDPOINT` (`http://user:password@host`): `url`, `temporaryUrl`, `temporaryUploadUrl` and `temporaryUploadForm`. With the bucket in the host name, the requests of such a disk went to a wrong host.
 - `daravel_livekit`: `RoomServiceClient` with 40 or more `retries` waits its 5 seconds at most before each. Past that the doubled wait overflowed: calls were sent again without a pause, or ended with a `RangeError`.
+- `daravel_reverb`: a `rate_limiting` of a `REVERB_APPS` entry or a `reverb_apps` row that cannot be read is refused by name, where the application was served without a limit before: `true`, a number, a list, or the object as text (JSON encoded twice). `terminate_on_limit` takes what `enabled` takes (`1`, `"true"`, `"on"`), and refuses the rest.
 
 ### Upgrade notes
 
 - `daravel_reverb_client`: `Echo.connectionState` is `disconnected` as soon as `disconnect()` is called, and `onConnectionStateChange` says so then; both waited for the WebSocket to close. The future of `disconnect()` still ends when it is closed.
 - Breaking: `daravel_s3` does not use user info in `AWS_ENDPOINT`, and `S3Client.endpoint` has none. Requests are signed with the access key and never sent it; only the URLs the disk makes carried it. For a public URL that needs it, set `AWS_URL`, which is used as it is.
+- Breaking: `daravel_reverb` refuses a `rate_limiting` that is not an object: an entry of `REVERB_APPS` stops the boot with a `ConfigException`, and a `reverb_apps` row is refused (its clients are closed with `4100`, the HTTP API answers `403`). Such an application had no rate limit. Write `{"enabled": true, "max_attempts": 60}`, or leave it out; `null`, `false`, an empty text, `[]` and `{}` still mean none. `"terminate_on_limit": "true"` or `1` now closes a client past the limit, and was ignored before.
