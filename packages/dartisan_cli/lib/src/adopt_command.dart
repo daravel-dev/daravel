@@ -239,7 +239,16 @@ final class AdoptCommand extends Command<int> {
       return;
     }
     try {
-      Encrypter.fromAppKey(key);
+      if (Encrypter.fromAppKey(key).key.toSet().length == 1) {
+        report.fail(
+          'APP_KEY is one byte repeated 32 times, a placeholder',
+          'Daravel does not boot with it. Give both applications a new key '
+              '(`dartisan key:generate --show`) and list this one in '
+              'APP_PREVIOUS_KEYS until the data encrypted with it is '
+              'encrypted again.',
+        );
+        return;
+      }
       report.ok('APP_KEY is a valid AES-256 key (shared with Laravel)');
     } on EncryptException catch (error) {
       report.fail('APP_KEY cannot be used', error.message);

@@ -744,7 +744,7 @@ void main() {
       await boot({
         'APP_ENV': 'production',
         'APP_DEBUG': 'false',
-        'APP_KEY': 'base64:${base64Encode(List.filled(32, 7))}',
+        'APP_KEY': 'base64:${base64Encode(List.generate(32, (i) => i + 7))}',
         'MCP_ALLOWED_ORIGINS': '',
       });
       expect(Config.section<AppConfig>().env, 'production');

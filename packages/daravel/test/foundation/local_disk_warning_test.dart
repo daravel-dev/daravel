@@ -29,7 +29,7 @@ void main() {
   }) async {
     final builder = Application.configure(basePath: base.path)
         .withEnv({
-          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
           'DB_CONNECTION': 'sqlite',
           'DB_DATABASE': ':memory:',
           'LOG_CHANNEL': 'null',
@@ -213,7 +213,7 @@ void main() {
     final served = Application.serveWith(
       () => probe = Application.configure(basePath: base.path)
           .withEnv({
-            'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+            'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
             'DB_CONNECTION': 'sqlite',
             'DB_DATABASE': ':memory:',
             'LOG_CHANNEL': 'null',

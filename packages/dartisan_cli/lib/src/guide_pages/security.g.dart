@@ -16,7 +16,7 @@ Daravel is built with a **secure-by-default, defense-in-depth architecture**. Ra
 | # | Security Feature | Default Behavior | Enforcing Component |
 | :-- | :-- | :-- | :-- |
 | 1 | **Production Debug Guard** | `APP_DEBUG=true` combined with `APP_ENV=production` halts boot immediately | `ConfigValidator` |
-| 2 | **Cryptographic Key Strength** | `APP_KEY` must be exactly 32 bytes (AES-256); weak/short keys are rejected | `Encrypter` |
+| 2 | **Cryptographic Key Strength** | `APP_KEY` must be exactly 32 bytes (AES-256); a key of another length stops the boot. So does one byte repeated 32 times, which only `APP_ENV=testing` accepts, with a warning | `ConfigValidator`, `Encrypter` |
 | 3 | **CORS Lockdown** | Rejects all origins by default until explicitly whitelisted; wildcard `*` with credentials is refused | `CorsMiddleware` |
 | 4 | **HTTP Security Headers** | Injects `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (HTML only), HSTS on HTTPS, and a [Content-Security-Policy](#content-security-policy) with per-request nonces when configured | `SecurityHeadersMiddleware` |
 | 5 | **Strict Header Isolation (v1.4.1)** | Clears `dart:io` default headers and replaces values per response to prevent cross-request header accumulation | `ServerEngine`, `Response` |

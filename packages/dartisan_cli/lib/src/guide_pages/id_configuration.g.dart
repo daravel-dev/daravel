@@ -27,6 +27,13 @@ melayani request, seperti `migrate`, `db:seed` atau `doctor`, tetap
 berjalan dan mencatat peringatan, dan `key:generate` tidak pernah
 mem-boot aplikasi.
 
+`APP_KEY` yang berisi satu byte diulang 32 kali (`base64:AAAA...A=`) adalah
+placeholder, bukan rahasia: aplikasi tidak mau boot dengannya di environment
+mana pun, kecuali dengan `APP_ENV=testing`, yang hanya mencatat peringatan.
+Di `APP_PREVIOUS_KEYS`, kunci seperti itu mencatat peringatan dan tetap
+mendekripsi, jadi salin dulu ke sana bila ada data tersimpan yang dienkripsi
+dengannya; setelah itu `dartisan key:generate --force` menggantinya.
+
 ## File environment terenkripsi
 
 `dartisan env:encrypt` menulis `.env.encrypted` dalam format

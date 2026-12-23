@@ -1292,7 +1292,7 @@ void main() {
       await onApp(createLiveUsers);
       appEnv = const {
         'APP_ENV': 'production',
-        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
       };
       final (refused, _, err) = await run(['schema:diff']);
       expect(refused, 2);

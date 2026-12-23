@@ -46,7 +46,7 @@ Future<void> main(List<String> args) async {
   final env = <String, String>{
     'APP_ENV': 'production',
     'APP_DEBUG': 'false',
-    'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+    'APP_KEY': 'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
     'APP_HOST': '127.0.0.1',
     'APP_PORT': '$port',
     'APP_ISOLATES': isolates,

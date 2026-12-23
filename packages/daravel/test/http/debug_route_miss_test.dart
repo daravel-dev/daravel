@@ -334,7 +334,7 @@ void main() {
         env: {
           'APP_ENV': 'production',
           'APP_ALLOW_DEBUG_IN_PRODUCTION': 'true',
-          'APP_KEY': 'base64:${base64.encode(List.filled(32, 7))}',
+          'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 7))}',
         },
       );
       for (final (method, path) in [
@@ -355,7 +355,7 @@ void main() {
         debug: false,
         env: {
           'APP_ENV': 'production',
-          'APP_KEY': 'base64:${base64.encode(List.filled(32, 7))}',
+          'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 7))}',
         },
         exceptions: (handler) => handler.debug = true,
       );

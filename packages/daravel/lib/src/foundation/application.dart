@@ -1668,7 +1668,8 @@ final class Application {
         onSkippedPreviousKey: (position) => logger.warning(
           'Config: APP_PREVIOUS_KEYS: key $position is neither "base64:" '
           'with 32 bytes nor 32 bytes as written, or is mostly zero bytes, '
-          'so signed URLs do not accept it. Remove it, or correct it.',
+          'so signed URLs do not accept it. Correct it, or remove it once no '
+          'data encrypted with it is left.',
         ),
       );
       if (_allZeroBytes(appKey)) {
