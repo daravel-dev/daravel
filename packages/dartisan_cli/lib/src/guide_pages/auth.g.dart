@@ -156,10 +156,14 @@ the cache store is `process` or one that each isolate keeps (`memory`, or one
 of your own whose scope is the isolate), the revoked ids get
 a store of their own on the coordinator, so every worker isolate refuses
 the token and keys the application caches cannot evict it. That store
-keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000): expired ones go first,
-and if a live one must go, the server logs a warning once. Size it from
-the token lifetime times the logouts per second, or use `database` or
-Redis. The id of a token without `exp`, which passes only where
+keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000). When it is full it removes the
+expired ones, at most once per sixteenth of that number of new ids; when that
+makes no room, or was done a short while ago, the id goes that was revoked or last
+sent the longest ago. If that token has not expired, **it is accepted again**
+until it does, and the server logs a warning
+the first time. Size it from
+the token lifetime times the logouts per second, or use `CACHE_STORE=database`
+or `redis`, which have no such bound. The id of a token without `exp`, which passes only where
 `JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good, so such ids add up. The
 `database` store keeps an id until 18 January 2038 at the latest, near the end
 of its `expiration` column. It takes ids of any length and any characters, also

@@ -5,26 +5,42 @@ library;
 
 /// The text of every `<tag>…</tag>` in [xml], in order and unescaped.
 List<String> xmlValues(String xml, String tag) => [
-  for (final match in RegExp(
-    '<$tag(?:\\s[^>]*)?>([\\s\\S]*?)</$tag>',
-  ).allMatches(xml))
-    xmlUnescape(match.group(1)!),
+  for (final block in _blocks(xml, tag)) xmlUnescape(block),
 ];
 
 /// The first `<tag>` of [xml], or `null`.
 String? xmlValue(String xml, String tag) {
-  final values = xmlValues(xml, tag);
-  return values.isEmpty ? null : values.first;
+  final block = _blocks(xml, tag).firstOrNull;
+  return block == null ? null : xmlUnescape(block);
 }
 
 /// The raw inner XML of every `<tag>…</tag>` block (for repeated groups
 /// such as `<Contents>` or `<Error>`), not unescaped.
-List<String> xmlBlocks(String xml, String tag) => [
-  for (final match in RegExp(
-    '<$tag(?:\\s[^>]*)?>([\\s\\S]*?)</$tag>',
-  ).allMatches(xml))
-    match.group(1)!,
-];
+List<String> xmlBlocks(String xml, String tag) => _blocks(xml, tag).toList();
+
+final RegExp _nameEnd = RegExp(r'[\s>]');
+
+/// Goes through [xml] once: when a tag has no end, no later one has.
+Iterable<String> _blocks(String xml, String tag) sync* {
+  final open = '<$tag';
+  final close = '</$tag>';
+  var at = xml.indexOf(open);
+  while (at >= 0) {
+    final name = at + open.length;
+    // Not the beginning of a longer name.
+    if (xml.startsWith(_nameEnd, name)) {
+      final start = xml.indexOf('>', name) + 1;
+      final end = start == 0 ? -1 : xml.indexOf(close, start);
+      if (end < 0) {
+        return;
+      }
+      yield xml.substring(start, end);
+      at = xml.indexOf(open, end + close.length);
+    } else {
+      at = xml.indexOf(open, name);
+    }
+  }
+}
 
 /// Escapes text for an element body.
 String xmlEscape(String text) => text

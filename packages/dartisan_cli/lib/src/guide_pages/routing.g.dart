@@ -368,6 +368,15 @@ a key again at once; for at most 200 ms the other workers may still spend what
 they had leased of it before (never more than one limit between them) or answer
 `429` from memory.
 
+The coordinator keeps the counts of about 100,000 keys. Every 6,250 keys past
+that, it drops the windows that are over. Only if more than 100,000 are left does
+it drop open ones too, down to that number: about those with the fewest hits
+first (it tells apart 1 hit, 2 to 3, 4 to 7 and so on), the least recently used of
+them before the others. So a flood of keys with one hit each does not drive out a
+login that has failed several times. A key whose count is dropped starts at zero,
+and the server logs a warning the first time that happens before the end of a
+window. `CACHE_LIMITER=database` or `redis` has no such bound.
+
 A fixed window lets up to twice the limit through around a reset.
 `Limit.perMinute(60).slidingWindow()` also weighs the previous window, and
 `.gcra()` spreads the limit evenly (one attempt every decay / limit, the
