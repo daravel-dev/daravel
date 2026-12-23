@@ -2255,6 +2255,50 @@ try {
 ```
 <!-- /include -->
 
+## Saat server database mati
+
+Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
+Query, atau awal sebuah transaksi, saat itu melempar
+`DatabaseUnreachableException`, sebuah `QueryException` dengan error dari driver
+di `previous`:
+
+| Server | Yang termasuk |
+|---|---|
+| semuanya | koneksi yang ditolak, di-reset, atau terputus, tidak ada rute ke host, login yang tidak selesai dalam `DB_CONNECT_TIMEOUT` |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (sedang berhenti, crash, sedang mulai), `53300` (terlalu banyak koneksi) |
+| MySQL, MariaDB | 1040, 1203, dan 1226 untuk `max_user_connections` (terlalu banyak koneksi), 1053 (sedang berhenti), 1927, 3169, dan 4031 (sesinya diakhiri), serta koneksi yang terputus, yang di klien C bernomor 2006 dan 2013 |
+| SQLite | tidak ada: SQLite tidak punya server. Database yang busy atau locked berarti ada transaksi lain (`attempts:`), dan file yang tidak bisa dibuka adalah kesalahan konfigurasi |
+
+Request yang tidak menangkapnya dijawab `503` dengan `Retry-After` dan
+`{"message": "Service Unavailable"}`, sama seperti saat pool penuh atau Redis
+mati, dan log mendapat satu baris per detik untuk setiap koneksi, dengan jumlah
+sisanya di `suppressed`. Selama gangguan berlangsung, stack trace-nya hanya ikut
+sekali per menit.
+
+Kesalahan konfigurasi tetap `500`, dengan pesan asli dari server di log, karena
+menunggu tidak akan memperbaikinya: password yang salah, database yang tidak
+dikenal, user tanpa hak akses, nama host yang tidak ada. Nama host yang berhenti
+dikenali setelah aplikasi pernah terhubung dianggap mati: container yang
+dihentikan ikut membawa namanya.
+
+- **Di luar transaksi, penulisan yang koneksinya terputus bisa saja sudah
+  tersimpan.** Server mungkin sudah menjalankannya sebelum jawabannya hilang, dan
+  klien yang mengulang `503` menulisnya sekali lagi. Taruh penulisan di dalam
+  transaksi, yang akan di-rollback saat itu, dan beri
+  [`.idempotent()`](routing.md#percobaan-ulang-yang-aman) pada route yang diulang oleh
+  klien.
+- **`COMMIT` tanpa jawaban bukan `503`.** Tidak ada yang tahu apakah commit itu
+  terjadi, jadi klien tidak diajak mencoba lagi: error asli dari driver keluar
+  dari `DB.transaction`, dan request itu menjadi `500`. Hal yang sama berlaku
+  untuk `COMMIT` di SQL yang Anda tulis sendiri.
+- **Job** yang mengalaminya gagal pada percobaan itu, seperti dengan error lain.
+  Worker yang tidak bisa mengambil job akan menunggu dan tidak menghitung apa pun.
+
+`on QueryException` juga menangkapnya. Sebutkan lebih dulu bila perlu
+penanganan lain, misalnya menampilkan isi cache yang masih ada. Driver buatan
+sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
+yang berarti demikian.
+
 ## Mengulang transaksi
 
 ```dart

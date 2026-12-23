@@ -47,6 +47,7 @@ final class MySqlDriver
         AdvisoryLockingDriver,
         RetryableErrors,
         QueryErrors,
+        UnreachableErrors,
         DataExceptionErrors,
         RefusedValueErrors,
         ColumnSelect,
@@ -1159,6 +1160,31 @@ final class MySqlDriver
   bool isRetryableError(Object error) =>
       error is MySQLServerException &&
       const {1213, 1205, 1020}.contains(error.errorCode);
+
+  /// The errors of a server that is going or full: 1040 (too many
+  /// connections), 1053 (shutdown in progress), 1203 (the server's
+  /// `max_user_connections`), 1927 (MariaDB: connection was killed), 3169
+  /// (MySQL: session was killed) and 4031 (MySQL: disconnected for
+  /// inactivity).
+  static const Set<int> unreachableCodes = {1040, 1053, 1203, 1927, 3169, 4031};
+
+  /// Also a connection that is lost (the C client's 2006 and 2013, which this
+  /// client words `Connection closed`), refused, or not logged in within the
+  /// connect timeout.
+  @override
+  bool isUnreachable(Object error) => switch (error) {
+    // 1226 is any limit of the account; the others count per hour.
+    MySQLServerException(:final errorCode, :final message) =>
+      unreachableCodes.contains(errorCode) ||
+          errorCode == 1226 && message.contains('max_user_connections'),
+    // A statement that ran too long.
+    MySQLTimeoutException() => false,
+    MySQLClientException(:final message) =>
+      message == 'Connection closed' || message.endsWith(': connection closed'),
+    TransactionTimeoutException() => false,
+    TimeoutException() => true,
+    _ => UnreachableErrors.ofSocket(error, wasReached: _pool != null),
+  };
 
   /// `ER_DUP_ENTRY` (1062), as Laravel matches "Integrity constraint
   /// violation: 1062".

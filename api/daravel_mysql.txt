@@ -98,6 +98,8 @@ member MySqlDriver.isTimeoutCode static method -> bool
 member MySqlDriver.isTimeoutCode(0) required int
 member MySqlDriver.isUniqueConstraintError method -> bool
 member MySqlDriver.isUniqueConstraintError(0) required Object
+member MySqlDriver.isUnreachable method -> bool
+member MySqlDriver.isUnreachable(0) required Object
 member MySqlDriver.isolationLevel field final String?
 member MySqlDriver.lockWaitStatement static method -> String
 member MySqlDriver.lockWaitStatement(0) required Duration
@@ -172,6 +174,7 @@ member MySqlDriver.transaction method <T> -> Future<T>
 member MySqlDriver.transaction(0) required Future<T> Function(QueryExecutor)
 member MySqlDriver.unprepared method -> Future<void>
 member MySqlDriver.unprepared(0) required String
+member MySqlDriver.unreachableCodes field static const Set<int>
 member MySqlDriver.username field final String?
 member MySqlDriver.verifyServerCertificate field final bool
 member MySqlDriver.warnOfSessionOffset static method -> Future<void>
@@ -196,6 +199,6 @@ type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
+type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor, UnreachableErrors
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum

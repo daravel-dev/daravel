@@ -226,7 +226,14 @@ final class DatabaseManager {
         () => Future<DatabaseDriver>.microtask(() async {
           try {
             final driver = _createDriver(connectionName);
-            await driver.connect();
+            try {
+              await driver.connect();
+            } catch (error, stack) {
+              Error.throwWithStackTrace(
+                _explained(driver, connectionName, error),
+                stack,
+              );
+            }
             if (closes != _closes) {
               // closeAll came meanwhile and did not know of it: nothing
               // would close it any more. Listed until it is closed.
@@ -480,6 +487,15 @@ final class DatabaseManager {
         : _guarded(_observed(executor, connectionName), connectionName);
   }
 
+  /// [error] of [driver] on the way to a connection, before anything was sent
+  /// on it: a [DatabaseUnreachableException] when the server is gone.
+  static Object _explained(DatabaseDriver driver, String name, Object error) =>
+      error is! QueryException &&
+          driver is UnreachableErrors &&
+          (driver as UnreachableErrors).isUnreachable(error)
+      ? DatabaseUnreachableException(name, error)
+      : error;
+
   /// [executor] turning driver errors into [QueryException]s.
   QueryExceptionExecutor _guarded(
     QueryExecutor executor,
@@ -491,6 +507,10 @@ final class DatabaseManager {
           connectionName,
           switch (_connections[connectionName]) {
             final QueryErrors errors => errors,
+            _ => null,
+          },
+          unreachable: switch (_connections[connectionName]) {
+            final UnreachableErrors errors => errors,
             _ => null,
           },
         );
@@ -841,7 +861,9 @@ final class DatabaseManager {
       final watch = Stopwatch();
       final watched = _transactionListeners.isNotEmpty;
       var begun = false;
+      var reached = false;
       Future<T> begin() => driver.transaction<T>((tx) {
+        reached = true;
         if (watched) {
           begun = true;
           _notifyTransaction(
@@ -884,7 +906,7 @@ final class DatabaseManager {
         } finally {
           mark?.leave();
         }
-      } catch (error) {
+      } catch (error, stack) {
         // Rolled back: what the body did for this attempt is undone (a
         // unique lock taken at dispatch), before any retry runs the body
         // again. Their errors are logged; the transaction's is the one the
@@ -905,7 +927,15 @@ final class DatabaseManager {
           );
         }
         if (!again) {
-          rethrow;
+          if (reached) {
+            // Also the COMMIT whose answer never came: it may have happened,
+            // so it is no outage that a caller tries again after.
+            rethrow;
+          }
+          Error.throwWithStackTrace(
+            _explained(driver, connectionName, error),
+            stack,
+          );
         }
         _logger?.warning(
           'Transaction attempt $attempt failed with a retryable error; retrying.',
@@ -1348,7 +1378,11 @@ final class DatabaseManager {
               _TransactionGone(
                 'The transaction can no longer be used: rolling back '
                 'savepoint $name failed ($rollbackError) after: $error',
-                rollbackError,
+                guarded.explain(
+                  'ROLLBACK TO SAVEPOINT $name',
+                  const [],
+                  rollbackError,
+                ),
               ),
             );
           }
@@ -1859,6 +1893,7 @@ final class DatabaseManager {
 final class _TransactionGone extends StateError implements LostTransaction {
   _TransactionGone(super.message, this.cause);
 
+  @override
   final Object cause;
 }
 

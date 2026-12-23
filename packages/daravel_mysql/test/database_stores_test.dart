@@ -9,6 +9,8 @@ import 'package:test/test.dart';
 // The suites of the framework's `database` cache store, as orm_matrix_test.dart
 // runs others. Not published (.pubignore): the imports reach into the
 // workspace.
+import '../../daravel/test/database/database_outage_test.dart'
+    show connectionLimitTests, databaseOutageTests, limitedUser;
 import '../../daravel/test/database/idempotent_database_test.dart'
     show idempotentDatabaseTests;
 import '../../daravel/test/database/jwt_denylist_database_test.dart'
@@ -28,8 +30,8 @@ void main() {
     test('database stores (DARAVEL_TEST_MYSQL not set)', () {}, skip: true);
     return;
   }
-  StoreServer server() => StoreServer(
-    () async => url,
+  StoreServer server([String? as]) => StoreServer(
+    () async => as ?? url,
     connection: 'mysql',
     otherZone: const {'DB_TIMEZONE': '+07:00'},
     configure: (builder) =>
@@ -40,4 +42,34 @@ void main() {
   group('JWT denylist', () => jwtDenylistDatabaseTests(server()));
   group('maintenance mode', () => maintenanceDatabaseTests(server()));
   group('a release that is lost', () => lostReleaseDatabaseTests(server()));
+  group(
+    'a server that is gone',
+    () => databaseOutageTests(
+      server(),
+      sleep: 'SELECT SLEEP(5)',
+      // KILL takes no subquery, and a prepared one no user variable.
+      kill:
+          "SET @id = (SELECT id FROM information_schema.processlist "
+          "WHERE info = 'SELECT SLEEP(5)' LIMIT 1); "
+          "SET @kill = IF(@id IS NULL, 'DO 0', CONCAT('KILL ', @id)); "
+          'PREPARE stop FROM @kill; EXECUTE stop; DEALLOCATE PREPARE stop',
+    ),
+  );
+
+  final root = Platform.environment['DARAVEL_TEST_MYSQL_ROOT'];
+  group(
+    'too many connections (1226)',
+    () => connectionLimitTests(
+      server(root),
+      create: [
+        'DROP USER IF EXISTS $limitedUser',
+        "CREATE USER $limitedUser IDENTIFIED BY 'secret' "
+            'WITH MAX_USER_CONNECTIONS 1',
+        'GRANT ALL ON `${Uri.parse(url).pathSegments.first}`.* '
+            'TO $limitedUser',
+      ],
+      drop: 'DROP USER $limitedUser',
+    ),
+    skip: root == null ? 'DARAVEL_TEST_MYSQL_ROOT is not set' : null,
+  );
 }

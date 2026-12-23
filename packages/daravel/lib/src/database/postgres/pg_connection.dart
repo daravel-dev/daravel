@@ -348,10 +348,7 @@ final class PgWireConnection implements PgConnection {
                 'Connection timed out, host: ${_settings.endpoint.host}, '
                 'port: ${_settings.endpoint.port}',
               )
-            : TimeoutException(
-                'Failed to acquire connection.',
-                _settings.connectTimeout,
-              ),
+            : TimeoutException(pgConnectTimeout, _settings.connectTimeout),
       ),
     );
     final loggedIn = _loggingIn = Completer<void>();

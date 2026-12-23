@@ -1,0 +1,368 @@
+@Tags(['integration', 'resilience'])
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_test/daravel_test.dart';
+import 'package:test/test.dart';
+
+import 'support/store_server.dart';
+
+/// Counts what ran, for a worker whose database goes away.
+final class Quiet extends Job {
+  const Quiet();
+
+  static int handled = 0;
+
+  @override
+  String get jobName => 'quiet';
+  @override
+  int get tries => 1;
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async => handled++;
+}
+
+/// What an application answers and logs while its database server is gone, on
+/// PostgreSQL with each client. A mistake of the configuration stays a `500`.
+void main() {
+  final url = Platform.environment['DARAVEL_TEST_PG'];
+  if (url == null || url.isEmpty) {
+    test('database outage (DARAVEL_TEST_PG not set)', () {}, skip: true);
+    return;
+  }
+  for (final client in ['daravel', 'package']) {
+    group(
+      'PostgreSQL, client $client',
+      () => databaseOutageTests(
+        StoreServer.postgres(url, 'outage_$client'),
+        env: {'DB_PGSQL_CLIENT': client},
+        sleep: 'SELECT pg_sleep(5)',
+        kill:
+            'SELECT pg_terminate_backend(pid) FROM pg_stat_activity '
+            "WHERE query LIKE 'SELECT pg_sleep%' "
+            'AND datname = current_database()',
+      ),
+    );
+  }
+
+  group(
+    'PostgreSQL, too many connections (53300)',
+    () => connectionLimitTests(
+      StoreServer.postgres(url, 'outage_limit'),
+      create: const [
+        'DROP ROLE IF EXISTS $limitedUser',
+        "CREATE ROLE $limitedUser LOGIN PASSWORD 'secret' CONNECTION LIMIT 1",
+      ],
+      drop: 'DROP ROLE $limitedUser',
+    ),
+  );
+}
+
+/// The account of [connectionLimitTests], with the password `secret`.
+const String limitedUser = 'daravel_outage_limited';
+
+/// A server that takes no more connections, on [server] as a user who may
+/// [create] an account that may have one.
+void connectionLimitTests(
+  StoreServer server, {
+  required List<String> create,
+  required String drop,
+}) {
+  server.prepare();
+
+  test('too many connections: 503 until one is free', () async {
+    final admin = await server.boot();
+    await admin.run(() async {
+      for (final sql in create) {
+        await DB.unprepared(sql);
+      }
+    });
+    addTearDown(() => admin.run(() => DB.unprepared(drop)));
+    final address = Uri.parse(server.address);
+    final env = {
+      'DB_URL': '${address.replace(userInfo: '$limitedUser:secret')}',
+    };
+    final holder = await server.boot(env: env);
+    await holder.run(() => DB.select('SELECT 1'));
+    final outage = await _Outage.boot(server, env: env);
+    await outage.expectUnavailable('/read');
+    await outage.expectUnavailable('/transaction');
+    await holder.shutdown();
+    await outage.expectBack();
+  });
+}
+
+/// The suite, for each server; [kill] ends the session that runs [sleep].
+/// `daravel_mysql/test/database_stores_test.dart` runs it on MySQL and
+/// MariaDB.
+void databaseOutageTests(
+  StoreServer server, {
+  required String sleep,
+  required String kill,
+  Map<String, String> env = const {},
+}) {
+  server.prepare(migrations: const [CreateCacheTable(), CreateJobsTable()]);
+
+  test('a server that goes away: 503 with Retry-After for a statement and a '
+      'transaction, and 200 when it is back', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    await outage.expectBack();
+    proxy.away();
+    for (var i = 0; i < 6; i++) {
+      await outage.expectUnavailable('/read');
+      await outage.expectUnavailable('/transaction');
+    }
+    proxy.back();
+    await outage.expectBack();
+  });
+
+  test('a server that was never there: refused, 503', () async {
+    final free = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = free.port;
+    await free.close();
+    final outage = await _Outage.boot(
+      server,
+      env: {...env, ...server.at(port)},
+    );
+    await outage.expectUnavailable('/read');
+    await outage.expectUnavailable('/transaction');
+  });
+
+  test('a flood is one line a second with `suppressed`', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    await outage.expectBack();
+    proxy.away();
+    final watch = Stopwatch()..start();
+    var sent = 0;
+    while (watch.elapsedMilliseconds < 2200) {
+      await outage.expectUnavailable(sent.isEven ? '/read' : '/transaction');
+      sent++;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final lines = outage.log.records;
+    expect(lines.length, inInclusiveRange(2, 4), reason: '$sent requests');
+    expect(lines.last.context['suppressed'], greaterThan(5));
+    expect('${lines.first.error}', contains(server.connection));
+  });
+
+  test('a session the server ends under its statement: 503', () async {
+    final outage = await _Outage.boot(server, env: env, sleep: sleep);
+    final admin = await server.boot();
+    final answer = outage.client.get('/sleep');
+    var ended = false;
+    unawaited(answer.then((_) => ended = true));
+    while (!ended) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await admin.run(() => DB.unprepared(kill));
+    }
+    expect((await answer).status, 503);
+  });
+
+  test('a loss in a transaction: 503, also when its body goes on', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(
+      server,
+      proxy: proxy,
+      env: env,
+      cut: () {
+        proxy.away();
+        Timer(const Duration(milliseconds: 50), proxy.back);
+      },
+    );
+    for (final path in ['/lost', '/lost-nested', '/lost-caught']) {
+      await outage.expectBack();
+      await outage.expectUnavailable(path);
+    }
+  });
+
+  test('a COMMIT without an answer is no 503: it may have happened', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    await outage.expectBack();
+    proxy.cutAfter = 'commit';
+    final answer = await outage.client.get('/write');
+    expect(answer.status, 500);
+    expect(answer.headers['retry-after'], isNull);
+    proxy.cutAfter = 'commit';
+    // The same written by hand.
+    final own = await outage.client.get('/own-commit');
+    expect(own.status, 500);
+    expect(own.headers['retry-after'], isNull);
+  });
+
+  group('a mistake of the configuration stays a 500 that the log names:', () {
+    for (final (what, change, named) in [
+      (
+        'a wrong password',
+        (Uri uri) => uri.replace(userInfo: '${uri.userInfo}-wrong'),
+        RegExp('password|Access denied', caseSensitive: false),
+      ),
+      (
+        'an unknown database',
+        (Uri uri) => uri.replace(path: '/daravel_no_such'),
+        RegExp('daravel_no_such'),
+      ),
+      (
+        'a wrong host',
+        (Uri uri) => uri.replace(host: 'no-such-host.invalid'),
+        RegExp(r'no-such-host\.invalid'),
+      ),
+    ]) {
+      test(what, () async {
+        final outage = await _Outage.boot(
+          server,
+          env: {...env, 'DB_URL': '${change(Uri.parse(server.address))}'},
+        );
+        for (var i = 0; i < 20; i++) {
+          final answer = await outage.client.get('/read');
+          expect(answer.status, 500);
+          expect(answer.headers['retry-after'], isNull);
+        }
+        final lines = outage.log.records;
+        expect('${lines.first.error}', matches(named));
+        expect(lines.first.stackTrace, isNotNull);
+        expect(lines.length, lessThan(15), reason: 'it may not fill the disk');
+      });
+    }
+  });
+
+  test(
+    'a queue worker counts no attempt for a database that is gone',
+    () async {
+      final proxy = await server.proxy();
+      final app = await server.boot(
+        proxy: proxy,
+        env: {...env, 'QUEUE_CONNECTION': 'database'},
+        build: (builder) =>
+            builder.withJobs([JobDefinition('quiet', (_) => const Quiet())]),
+      );
+      Quiet.handled = 0;
+      await app.run(() async {
+        await Queue.push(const Quiet());
+        final worker = QueueWorker(Queue.manager);
+        proxy.away();
+        for (var i = 0; i < 3; i++) {
+          expect(
+            await worker.runNextJob(Queue.connection(), const WorkerOptions()),
+            isFalse,
+          );
+        }
+        proxy.back();
+        final row = (await DB.table('jobs').get()).single;
+        expect(row['attempts'], 0);
+        expect(await DB.table('failed_jobs').count(), 0);
+        expect(
+          await worker.runNextJob(Queue.connection(), const WorkerOptions()),
+          isTrue,
+        );
+        expect(Quiet.handled, 1);
+      });
+    },
+  );
+}
+
+/// An application on the server, with what it logs.
+final class _Outage {
+  _Outage._(this.client, this.log);
+
+  final TestClient client;
+  final MemoryHandler log;
+
+  static Future<_Outage> boot(
+    StoreServer server, {
+    ServerProxy? proxy,
+    Map<String, String> env = const {},
+    String sleep = 'SELECT 1',
+    void Function()? cut,
+  }) async {
+    final app = await server.boot(
+      proxy: proxy,
+      env: env,
+      build: (builder) => builder.withRouting(
+        web: (router) => router
+          ..get('/read', (_) => DB.select('SELECT 1 AS one'))
+          ..get('/sleep', (_) => DB.select(sleep))
+          ..get(
+            '/transaction',
+            (_) => DB.transaction(() => DB.select('SELECT 1 AS one')),
+          )
+          ..get('/lost', (_) {
+            return DB.transaction(() async {
+              await DB.select('SELECT 1');
+              cut!();
+              return DB.select('SELECT 2');
+            });
+          })
+          ..get('/lost-nested', (_) {
+            return DB.transaction(() async {
+              await DB.select('SELECT 1');
+              return DB.transaction(() async {
+                cut!();
+                return DB.select('SELECT 2');
+              });
+            });
+          })
+          ..get('/lost-caught', (_) {
+            return DB.transaction(() async {
+              await DB.select('SELECT 1');
+              try {
+                await DB.transaction(() async {
+                  cut!();
+                  await DB.select('SELECT 2');
+                });
+              } on Exception {
+                // The body goes on without it.
+              }
+              return DB.select('SELECT 3');
+            });
+          })
+          ..get(
+            '/write',
+            (_) => DB.transaction(
+              () => DB.table('orders').insert({'item': 'book'}),
+            ),
+          )
+          ..get('/own-commit', (_) async {
+            await DB.unprepared(
+              "BEGIN; INSERT INTO orders (item) VALUES ('pen'); COMMIT",
+            );
+            return 'done';
+          }),
+      ),
+    );
+    final log = MemoryHandler();
+    app.container.make<ExceptionHandler>().logger = Logger(handlers: [log]);
+    return _Outage._(TestClient(app), log);
+  }
+
+  Future<void> expectUnavailable(String path) async {
+    final answer = await client.get(path);
+    expect(
+      answer.status,
+      503,
+      reason: '$path ${log.records.lastOrNull?.error}',
+    );
+    expect(jsonDecode(answer.body), {'message': 'Service Unavailable'});
+    expect(answer.headers['retry-after'], anyOf('1', '2', '3'));
+    expect(answer.headers['cache-control'], contains('no-store'));
+  }
+
+  /// Within a few requests: connections that are gone leave the pool.
+  Future<void> expectBack() async {
+    var status = 0;
+    for (var i = 0; i < 20 && status != 200; i++) {
+      status = (await client.get('/transaction')).status;
+      if (status != 200) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+    expect(status, 200);
+  }
+}

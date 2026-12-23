@@ -28,6 +28,13 @@ void main() {
             ..get('/account', (request) => request.session.get<String>('name'))
             ..get('/post', (_) => throw const NotFoundHttpException())
             ..get('/cache', (_) => Cache.store('gone').put('k', 1))
+            ..get(
+              '/database',
+              (_) => throw DatabaseUnreachableException(
+                'main',
+                const SocketException('Connection refused'),
+              ),
+            )
             ..get('/bug', (_) => throw const FormatException('the bug')),
         )
         .create();
@@ -63,7 +70,7 @@ void main() {
     "the guide's page is shown, with the Retry-After of the error",
     () async {
       final client = await boot(_exceptions);
-      for (final path in ['/account', '/cache']) {
+      for (final path in ['/account', '/cache', '/database']) {
         final lost = await client.get(path, headers: browser);
         expect((lost.status, lost.body), (503, '<h1>503</h1>'), reason: path);
         expect(lost.headers['retry-after'], anyOf('1', '2', '3'));
@@ -101,6 +108,7 @@ void _exceptions(ExceptionHandler e) {
       HttpException() => (error.status, error.headers),
       // Busy or gone, not broken.
       PoolExhaustedException() ||
+      DatabaseUnreachableException() ||
       CacheUnreachableException() => (503, {'retry-after': '2'}),
       _ => (500, {}),
     };

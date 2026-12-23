@@ -2140,6 +2140,48 @@ try {
 ```
 <!-- /include -->
 
+## When the server is gone
+
+A database server that cannot be reached is an outage, not a bug of the
+application. A query, or the start of a transaction, then throws
+`DatabaseUnreachableException`, a `QueryException` with the driver's error in
+`previous`:
+
+| Server | What counts |
+|---|---|
+| every one | a refused, reset or lost connection, no route to the host, a login that did not end within `DB_CONNECT_TIMEOUT` |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts), `53300` (too many connections) |
+| MySQL, MariaDB | 1040, 1203 and 1226 for `max_user_connections` (too many connections), 1053 (it stops), 1927, 3169 and 4031 (the session was ended), and a lost connection, which the C client numbers 2006 and 2013 |
+| SQLite | nothing: it has no server. A busy or locked database is another transaction (`attempts:`), and a file that does not open is a mistake |
+
+A request that does not catch it is answered `503` with `Retry-After` and
+`{"message": "Service Unavailable"}`, as for a full pool or a Redis that is
+down, and the log gets one line a second for each connection, with the number of
+the others as `suppressed`. While it lasts, the stack trace is in it once a
+minute.
+
+A mistake of the configuration stays a `500` with the server's own words in the
+log, for no wait repairs it: a wrong password, an unknown database, a user
+without rights, a host name that does not exist. A host name that stops
+resolving after the application was connected counts as gone: a stopped container
+takes its name with it.
+
+- **Outside a transaction, a write whose connection was lost may be there.** The
+  server can have run it before the answer was lost, and a client that repeats
+  the `503` writes it again. Put writes into a transaction, which is rolled back
+  then, and give a route that clients repeat
+  [`.idempotent()`](routing.md#safe-retries).
+- **A `COMMIT` without an answer is no `503`.** Nobody knows whether it
+  happened, so nothing invites the client to try again: the driver's own error
+  comes out of `DB.transaction`, and the request is a `500`. The same holds for a
+  `COMMIT` in SQL of your own.
+- **A job** that meets it fails its attempt like with any other error. A worker
+  that cannot fetch a job waits and counts nothing.
+
+`on QueryException` catches it too. Name it first to do something else, such as
+show what a cache still holds. A driver of your own implements
+`UnreachableErrors` to say which of its errors mean this.
+
 ## Retrying transactions
 
 ```dart

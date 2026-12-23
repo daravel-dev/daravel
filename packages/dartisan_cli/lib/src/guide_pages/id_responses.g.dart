@@ -860,6 +860,13 @@ e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.
 Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
 
+Error yang menjadi `500` dicatat di log beserta stack trace-nya. Bila error yang
+sama (tipe, teks, dan tempatnya) datang lebih dari lima kali per detik, sisanya
+hanya dihitung: satu baris per detik lalu menyebutkan berapa yang dilewati
+(`suppressed`) dan membawa stack trace sekali per menit, supaya halaman yang gagal
+untuk semua orang tidak memenuhi disk. Reporter (`e.report`) tetap menerima
+semuanya.
+
 ### Halaman error buatan sendiri
 
 Renderer untuk `Object` menerima semua error, jadi renderer itu harus menentukan
@@ -879,6 +886,7 @@ e.render<Object>((error, request) {
     HttpException() => (error.status, error.headers),
     // Busy or gone, not broken.
     PoolExhaustedException() ||
+    DatabaseUnreachableException() ||
     CacheUnreachableException() => (503, {'retry-after': '2'}),
     _ => (500, {}),
   };
@@ -903,8 +911,8 @@ e.render<Object>((error, request) {
   ([Saat penyimpanannya mati](sessions.md#saat-penyimpanannya-mati)).
 - **Teruskan `error.headers`.** Isinya `Retry-After` dari session atau denylist
   yang mati, `Allow` dari `405`, dan apa yang diberikan ke `abort`. Pool database
-  yang penuh dan cache yang mati bukan `HttpException`: beri `503` dan
-  `Retry-After` sendiri.
+  yang penuh, server database yang mati, dan cache yang mati bukan
+  `HttpException`: beri `503` dan `Retry-After` sendiri.
 
 Bila renderer gagal, atau halaman yang direndernya, klien tetap mendapat jawaban
 untuk error semula: status dan header-nya, sebagai JSON atau, untuk browser,

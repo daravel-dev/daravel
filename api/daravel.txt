@@ -666,6 +666,11 @@ ctor DatabaseStore.new(lockTable:) optional String = 'cache_locks'
 ctor DatabaseStore.new(pruneLottery:) optional (int, int) = (2, 100)
 ctor DatabaseStore.new(random:) optional Random?
 ctor DatabaseStore.new(table:) optional String = 'cache'
+ctor DatabaseUnreachableException.new generative
+ctor DatabaseUnreachableException.new(0) required String
+ctor DatabaseUnreachableException.new(1) required Object
+ctor DatabaseUnreachableException.new(bindings:) optional List<Object?> = const <Object?>[]
+ctor DatabaseUnreachableException.new(sql:) optional String = ''
 ctor DateCast.new const generative
 ctor DateCompareRule.new const generative
 ctor DateCompareRule.new(0) required String
@@ -1883,6 +1888,7 @@ ctor QueryExceptionExecutor.new generative
 ctor QueryExceptionExecutor.new(0) required QueryExecutor
 ctor QueryExceptionExecutor.new(1) required String
 ctor QueryExceptionExecutor.new(2) required QueryErrors?
+ctor QueryExceptionExecutor.new(unreachable:) optional UnreachableErrors?
 ctor QueryExecuted.new const generative
 ctor QueryExecuted.new(bindings:) required List<Object?>
 ctor QueryExecuted.new(connectionName:) required String
@@ -2730,6 +2736,7 @@ ctor UniqueRule.new(ignoreFrom:) optional String?
 ctor UnknownJobException.new generative
 ctor UnknownJobException.new(0) required String
 ctor UnpreparedExecutor.new generative
+ctor UnreachableErrors.new generative
 ctor UploadedFile.fromBytes factory
 ctor UploadedFile.fromBytes(0) required List<int>
 ctor UploadedFile.fromBytes(mimeType:) optional String?
@@ -3175,6 +3182,7 @@ lib daravel.dart DatabaseNotification
 lib daravel.dart DatabaseObstacle
 lib daravel.dart DatabaseQueue
 lib daravel.dart DatabaseStore
+lib daravel.dart DatabaseUnreachableException
 lib daravel.dart DateCast
 lib daravel.dart DateCompareRule
 lib daravel.dart DateFormatRule
@@ -3797,6 +3805,7 @@ lib daravel.dart UniqueConstraintViolationException
 lib daravel.dart UniqueRule
 lib daravel.dart UnknownJobException
 lib daravel.dart UnpreparedExecutor
+lib daravel.dart UnreachableErrors
 lib daravel.dart UploadedFile
 lib daravel.dart UploadedFileFactory
 lib daravel.dart UppercaseRule
@@ -3999,6 +4008,7 @@ lib database.dart DatabaseDriver
 lib database.dart DatabaseDriverFactory
 lib database.dart DatabaseManager
 lib database.dart DatabaseObstacle
+lib database.dart DatabaseUnreachableException
 lib database.dart DateCast
 lib database.dart DatePartWhere
 lib database.dart DateTimeCast
@@ -4129,6 +4139,7 @@ lib database.dart TransactionTimeoutException
 lib database.dart UnionClause
 lib database.dart UniqueConstraintViolationException
 lib database.dart UnpreparedExecutor
+lib database.dart UnreachableErrors
 lib database.dart VectorCast
 lib database.dart WhereClause
 lib database.dart ZonedDateCast
@@ -7467,6 +7478,7 @@ member DatabaseStore.table field final String
 member DatabaseStore.touch method -> Future<bool>
 member DatabaseStore.touch(0) required String
 member DatabaseStore.touch(1) required Duration
+member DatabaseUnreachableException.message getter -> String
 member DateCast.get method -> Object?
 member DateCast.get(0) required Object?
 member DateCast.set method -> Object?
@@ -11560,6 +11572,8 @@ member PostgresDriver.isRetryable static method -> bool
 member PostgresDriver.isRetryable(0) required Object
 member PostgresDriver.isUniqueConstraintError method -> bool
 member PostgresDriver.isUniqueConstraintError(0) required Object
+member PostgresDriver.isUnreachable method -> bool
+member PostgresDriver.isUnreachable(0) required Object
 member PostgresDriver.listen method -> Stream<String>
 member PostgresDriver.listen(0) required String
 member PostgresDriver.maxConnections field final int
@@ -11607,6 +11621,7 @@ member PostgresDriver.transaction(0) required Future<T> Function(QueryExecutor)
 member PostgresDriver.unixSocketPath getter -> String?
 member PostgresDriver.unprepared method -> Future<void>
 member PostgresDriver.unprepared(0) required String
+member PostgresDriver.unreachableCodes field static const Set<String>
 member PostgresDriver.username field final String?
 member PostgresQueryGrammar.compileInsert method -> CompiledQuery
 member PostgresQueryGrammar.compileInsert(0) required String
@@ -12523,6 +12538,7 @@ member QueryExceptionExecutor.select(0) required String
 member QueryExceptionExecutor.select(1) optional List<Object?> = const <Object?>[]
 member QueryExceptionExecutor.unprepared method -> Future<void>
 member QueryExceptionExecutor.unprepared(0) required String
+member QueryExceptionExecutor.unreachable field final UnreachableErrors?
 member QueryExecuted.bindings field final List<Object?>
 member QueryExecuted.connectionName field final String
 member QueryExecuted.poolWait field final Duration
@@ -16197,6 +16213,11 @@ member UnpreparedExecutor.run(0) required QueryExecutor
 member UnpreparedExecutor.run(1) required String
 member UnpreparedExecutor.unprepared abstract method -> Future<void>
 member UnpreparedExecutor.unprepared(0) required String
+member UnreachableErrors.isUnreachable abstract method -> bool
+member UnreachableErrors.isUnreachable(0) required Object
+member UnreachableErrors.ofSocket static method -> bool
+member UnreachableErrors.ofSocket(0) required Object
+member UnreachableErrors.ofSocket(wasReached:) required bool
 member UploadedFile.bytes method -> Future<Uint8List>
 member UploadedFile.clientExtension getter -> String
 member UploadedFile.clientMimeType field final String
@@ -17351,6 +17372,7 @@ type DatabaseNotification final class
 type DatabaseObstacle typedef Future<void> Function(String, {required bool holdsConnection})
 type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
 type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, TouchableCacheStore, WindowCounterStore
+type DatabaseUnreachableException final class extends QueryException
 type DateCast final class extends Cast
 type DateCompareRule final class extends Rule
 type DateFormatRule final class extends Rule
@@ -17710,7 +17732,7 @@ type PoolReportingDriver abstract interface class implements DatabaseDriver
 type PoolUsage final class
 type PoolWaitProbe final class
 type PostgresClient enum
-type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
+type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor, UnreachableErrors
 type PostgresQueryGrammar final class extends QueryGrammar
 type PostgresSchemaGrammar final class extends SchemaGrammar
 type PostgresSslMode enum
@@ -17992,6 +18014,7 @@ type UniqueConstraintViolationException final class extends QueryException
 type UniqueRule final class extends Rule
 type UnknownJobException final class extends DaravelException
 type UnpreparedExecutor abstract interface class
+type UnreachableErrors abstract interface class
 type UploadedFile final class
 type UploadedFileFactory final class
 type UppercaseRule final class extends Rule

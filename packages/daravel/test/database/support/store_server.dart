@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -109,6 +110,15 @@ final class StoreServer {
     return app;
   }
 
+  /// The URL of the server, once the tests run.
+  String get address => _address;
+
+  /// The environment of an application that looks for the server at [port] of
+  /// this machine.
+  Map<String, String> at(int port) => {
+    'DB_URL': '${Uri.parse(_address).replace(host: '127.0.0.1', port: port)}',
+  };
+
   /// A way to the server that a test can cut.
   Future<ServerProxy> proxy() {
     final uri = Uri.parse(_address);
@@ -139,7 +149,7 @@ final class ServerProxy {
       final upstream = await Socket.connect(host, port);
       proxy
         .._open.addAll([client, upstream])
-        .._forward(client, upstream)
+        .._forward(client, upstream, toServer: true)
         .._forward(upstream, client);
     });
     return proxy;
@@ -151,6 +161,10 @@ final class ServerProxy {
 
   /// Nothing passes, and nothing is closed: a host that vanished.
   bool silent = false;
+
+  /// Ends every connection once a client has sent this text (in any case):
+  /// the server gets it, and its answer never arrives.
+  String? cutAfter;
 
   int get port => _server.port;
 
@@ -169,10 +183,19 @@ final class ServerProxy {
     _open.clear();
   }
 
-  void _forward(Socket from, Socket to) => from.listen(
+  void _forward(Socket from, Socket to, {bool toServer = false}) => from.listen(
     (bytes) {
-      if (!silent) {
-        to.add(bytes);
+      if (silent) {
+        return;
+      }
+      to.add(bytes);
+      final text = cutAfter;
+      if (toServer &&
+          text != null &&
+          latin1.decode(bytes).toLowerCase().contains(text.toLowerCase())) {
+        cutAfter = null;
+        // Not `destroy` at once, which drops what the server is still to get.
+        unawaited(to.flush().whenComplete(_cut));
       }
     },
     onError: (_) {},

@@ -71,6 +71,7 @@ final class PostgresDriver
         SessionTerminatingDriver,
         AdvisoryLockingDriver,
         QueryErrors,
+        UnreachableErrors,
         ColumnSelect,
         UnpreparedExecutor {
   /// SQLSTATE 23505 (`unique_violation`), as Laravel checks it.
@@ -691,6 +692,38 @@ final class PostgresDriver
   /// Whether [error] is a deadlock / serialization failure.
   static bool isRetryable(Object error) =>
       error is pg.ServerException && retryableCodes.contains(error.code);
+
+  /// The SQLSTATE codes of a server that is going, coming or full: `57P01`
+  /// admin_shutdown (also `pg_terminate_backend`), `57P02` crash_shutdown,
+  /// `57P03` cannot_connect_now (it starts, or recovers) and `53300`
+  /// too_many_connections (the server's limit, a role's or a database's).
+  static const Set<String> unreachableCodes = {
+    '57P01',
+    '57P02',
+    '57P03',
+    '53300',
+  };
+
+  /// What the clients say of a connection that is gone, both of them: neither
+  /// has a type or a code for it.
+  static const List<String> _lost = [
+    'The underlying socket to Postgres has been closed unexpectedly',
+    'Socket error: ',
+    'Connection is closing down',
+    'Unable to send message: the connection is closing or already closed',
+    'Unable to send message: connection was closed unexpectedly',
+    'Attempting to execute query, but connection is not open',
+    'Could not initialize SSL connection, connection closed during handshake',
+  ];
+
+  @override
+  bool isUnreachable(Object error) => switch (error) {
+    pg.ServerException(:final code) => unreachableCodes.contains(code),
+    pg.PgException(:final message) => _lost.any(message.startsWith),
+    // The login that did not end within the connect timeout.
+    TimeoutException(:final message) => message == pgConnectTimeout,
+    _ => UnreachableErrors.ofSocket(error, wasReached: _pool != null),
+  };
 
   /// Whether [error] is a data exception (SQLSTATE class 22): a value the
   /// server could not read as its column's type (`'abc'` for a uuid, a

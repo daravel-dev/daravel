@@ -66,8 +66,9 @@ final class _SolutionProvider<T extends Object> {
 /// Default rendering produces Laravel-compatible JSON:
 /// `{"message": "..."}` for [HttpException]s and
 /// `{"message": "Server Error"}` for everything else, but for a
-/// [PoolExhaustedException] (no database connection became free in time) and
-/// the errors named with [unavailable] (the application names the cache's
+/// [PoolExhaustedException] (no database connection became free in time), a
+/// [DatabaseUnreachableException] (the database server is gone) and the errors
+/// named with [unavailable] (the application names the cache's
 /// `CacheUnreachableException`): something is busy or gone, and nothing is
 /// wrong with the request. They are answered as load shedding answers,
 /// `503` with `Retry-After` and `{"message": "Service Unavailable"}`.
@@ -96,6 +97,13 @@ final class _SolutionProvider<T extends Object> {
 /// browser as a short HTML page, and the second error is reported too. One
 /// that throws an [HttpException] on purpose (`abort(404)`) or a
 /// [ValidationException] has chosen another answer, and gets it.
+///
+/// The log is not written once for each request of a flood, which fills the
+/// disk of a small server within hours. An error answered `503` is one line a
+/// second. Any other is a line each up to five times a second (the same type
+/// and text from the same place), and beyond that one line a second as well.
+/// The line after some that were left out says how many (`suppressed`), and
+/// carries the stack trace once a minute. A reporter hears of each.
 final class ExceptionHandler {
   /// Request attribute that makes [handle] rethrow instead of rendering
   /// (`withoutExceptionHandling()` in tests).
@@ -113,7 +121,9 @@ final class ExceptionHandler {
   final List<_Renderer<Object>> _renderers = <_Renderer<Object>>[];
   final List<_Reporter<Object>> _reporters = <_Reporter<Object>>[];
   final List<bool Function(Object error)> _unavailable = [
-    (error) => error is PoolExhaustedException,
+    (error) =>
+        error is PoolExhaustedException ||
+        error is DatabaseUnreachableException,
   ];
   final List<bool Function(Object error)> _dontReport =
       <bool Function(Object)>[];
@@ -157,7 +167,8 @@ final class ExceptionHandler {
   /// `Retry-After` instead of `500`: what the application needs (a search
   /// server, an API) is gone for now. A renderer registered with [render]
   /// comes first. They are logged once a second per type, with the number
-  /// of the others (`suppressed`); a reporter hears of each.
+  /// of the others (`suppressed`) and, while they keep coming, the stack trace
+  /// once a minute; a reporter hears of each.
   void unavailable<T extends Object>() =>
       _unavailable.add((error) => error is T);
 
@@ -265,16 +276,16 @@ final class ExceptionHandler {
     try {
       if (!_dontReport.any((predicate) => predicate(failure))) {
         // Once a second: a broken page fails for every 404 there is.
-        if (_admit((failure.runtimeType, 'renderer')) case final suppressed?) {
+        if (_admit((failure.runtimeType, 'renderer')) case final line?) {
           _logger?.error(
             'The renderer of ${error.runtimeType} failed while handling '
             '${request.methodText} ${request.path}; the default answer was '
             'sent',
             error: failure,
-            stackTrace: trace,
+            stackTrace: line.traced ? trace : null,
             context: <String, Object?>{
               'request_id': request.id,
-              if (suppressed > 0) 'suppressed': suppressed,
+              if (line.suppressed > 0) 'suppressed': line.suppressed,
             },
           );
         }
@@ -322,44 +333,95 @@ final class ExceptionHandler {
         (error.status < 500 || maintenanceAnswers[error] == true)) {
       return;
     }
-    // One line a second for a full pool or a cache that is gone, as for load
-    // shedding: every request of the spike fails alike, and a log line with a
-    // trace for each is work the worker does not have to spare.
-    var suppressed = 0;
-    if (_unavailableCause(error) case final cause?) {
-      final admitted = _admit(cause.runtimeType);
-      if (admitted == null) {
-        return;
-      }
-      suppressed = admitted;
+    // Every request of a spike or an outage fails alike, and a log line with a
+    // trace for each is work the worker does not have to spare, and hundreds
+    // of megabytes in minutes.
+    final cause = _unavailableCause(error);
+    final line = cause == null
+        ? _admit(_placeOf(error, stackTrace), atOnce: _atOnce)
+        : _admit((
+            cause.runtimeType,
+            // Two databases that are gone are two lines.
+            cause is QueryException ? cause.connectionName : null,
+          ));
+    if (line == null) {
+      return;
     }
     _logger?.error(
       'Unhandled exception while handling ${request.methodText} '
       '${request.path}',
       error: error,
-      stackTrace: stackTrace,
+      stackTrace: line.traced ? stackTrace : null,
       context: <String, Object?>{
         'request_id': request.id,
-        if (suppressed > 0) 'suppressed': suppressed,
+        if (line.suppressed > 0) 'suppressed': line.suppressed,
       },
     );
   }
 
-  /// When a kind of error that is logged once a second was logged last, and
-  /// how many came since.
-  final Map<Object, ({int ms, int since})> _logged = {};
+  /// How often a second an error that is no outage is logged before the rest
+  /// is only counted.
+  static const int _atOnce = 5;
 
-  /// Whether the error of [kind] is logged now: how many were not since the
-  /// last one, or null when that was less than a second ago.
-  int? _admit(Object kind) {
+  /// How many kinds of errors are remembered: their texts can hold what a
+  /// request sent.
+  static const int _kinds = 256;
+
+  /// The errors logged of late, the longest silent first.
+  final Map<Object, _Repeats> _logged = {};
+
+  /// Whether the error of [kind] is logged now, and how: null when it is only
+  /// counted. A kind is logged [atOnce] times a second, and once a second
+  /// while more of it come than that.
+  ({int suppressed, bool traced})? _admit(Object kind, {int atOnce = 1}) {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final last = _logged[kind];
-    if (last != null && (now - last.ms).abs() < 1000) {
-      _logged[kind] = (ms: last.ms, since: last.since + 1);
-      return null;
+    final known = _logged.remove(kind);
+    final repeats = _logged[kind] = known ?? _Repeats();
+    if (_logged.length > _kinds) {
+      _logged.remove(_logged.keys.first);
     }
-    _logged[kind] = (ms: now, since: 0);
-    return last?.since ?? 0;
+    final passed = (now - repeats.second).abs();
+    if (known != null && passed < 1000) {
+      if (repeats.left == 0) {
+        repeats.suppressed++;
+        return null;
+      }
+      repeats
+        ..left -= 1
+        ..tracedAt = now;
+      return (suppressed: 0, traced: true);
+    }
+    final suppressed = repeats.suppressed;
+    final isFlood = suppressed > 0 && passed < 10000;
+    final traced = !isFlood || (now - repeats.tracedAt).abs() >= 60000;
+    repeats
+      ..second = now
+      ..left = isFlood ? 0 : atOnce - 1
+      ..suppressed = 0;
+    if (traced) {
+      repeats.tracedAt = now;
+    }
+    return (suppressed: suppressed, traced: traced);
+  }
+
+  /// What makes two errors the same for the log: type, text and place. Numbers
+  /// do not count, for a port or an id differs each time.
+  static Object _placeOf(Object error, StackTrace stackTrace) {
+    String text;
+    try {
+      text = '$error'.split('\n').first;
+    } on Object {
+      // One that cannot say what it is.
+      text = '';
+    }
+    if (text.length > 300) {
+      text = text.substring(0, 300);
+    }
+    return (
+      error.runtimeType,
+      text.replaceAll(RegExp(r'\d+'), '0'),
+      '$stackTrace'.split('\n').take(3).join('\n'),
+    );
   }
 
   /// The error that means [unavailable]: [error], or what a package's error
@@ -368,6 +430,8 @@ final class ExceptionHandler {
     final cause = switch (error) {
       TransactionFailure(:final cause) => cause,
       ServiceUnavailableHttpException(:final cause?) => cause,
+      // A body went on after its transaction was lost.
+      LostTransaction(:final cause) => cause,
       _ => error,
     };
     return _unavailable.any((means) => means(cause)) ? cause : null;
@@ -522,6 +586,21 @@ Response laravelErrorResponse(
     }),
     body: BytesBody(utf8.encode(encoded)),
   );
+}
+
+/// How often an error came lately ([ExceptionHandler._admit]).
+final class _Repeats {
+  /// When the second it is counted in began, in milliseconds.
+  int second = 0;
+
+  /// How many more of it that second logs.
+  int left = 0;
+
+  /// How many were not logged since the last one that was.
+  int suppressed = 0;
+
+  /// When it was last logged with its stack trace.
+  int tracedAt = 0;
 }
 
 /// The sources of no file: the JSON body shows none.

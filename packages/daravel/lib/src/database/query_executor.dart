@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:meta/meta.dart';
 
@@ -386,7 +387,10 @@ abstract interface class TransactionFailure implements Exception {
 /// Internal: the error of a transaction that the database ended under its
 /// body. No application error implements it.
 @internal
-abstract interface class LostTransaction {}
+abstract interface class LostTransaction {
+  /// What the database ended it with: a [QueryException] or a driver error.
+  Object get cause;
+}
 
 /// A driver that recognises its own transient errors (deadlocks, lock
 /// timeouts), so `DB.transaction(attempts: n)` retries them.
@@ -394,6 +398,45 @@ abstract interface class RetryableErrors {
   /// Whether [error] is transient (a deadlock or lock timeout) and the
   /// transaction may be retried.
   bool isRetryableError(Object error);
+}
+
+/// A driver that recognises its database server being out of reach among its
+/// errors, so they surface as [DatabaseUnreachableException] and a request
+/// that meets one is answered `503`: refused, reset or lost connections, a
+/// server that is starting or stopping, one that takes no more connections.
+///
+/// Not a mistake of the configuration, which no wait repairs: a password the
+/// server refuses, a database it does not know, a host name nobody knows.
+abstract interface class UnreachableErrors {
+  /// Whether [error], of a statement or of opening the connection, says that
+  /// the server cannot be reached.
+  bool isUnreachable(Object error);
+
+  /// [isUnreachable] for what the socket says, the same for every server.
+  ///
+  /// [wasReached] says whether this driver has been connected before. A name
+  /// that does not resolve and a socket file that is not there are mistakes
+  /// of the configuration until then; after it they were right, and a
+  /// stopped container takes its name with it. The process having no file
+  /// descriptor left, or not being allowed to connect, never says anything
+  /// about the server.
+  static bool ofSocket(Object error, {required bool wasReached}) {
+    switch (error) {
+      case SocketException(:final message, :final osError):
+        // EPERM, EACCES, ENFILE, EMFILE; WSAEACCES, WSAEMFILE.
+        const ownFault = {1, 13, 23, 24, 10013, 10024};
+        final code = osError?.errorCode;
+        if (message.startsWith('Failed host lookup') || code == 2) {
+          return wasReached;
+        }
+        return !ownFault.contains(code);
+      case HandshakeException(:final message):
+        // It had agreed to TLS. Any other failure is about a certificate.
+        return message.startsWith('Connection terminated during handshake');
+      default:
+        return false;
+    }
+  }
 }
 
 /// A driver that recognises a value its database refused to read as the
@@ -566,15 +609,52 @@ final class PoolExhaustedException extends QueryException {
   final Duration waited;
 }
 
+/// The database server cannot be reached: it refused the connection, closed
+/// it under the statement, is starting or stopping, or takes no more
+/// connections. [previous] is the driver's error, and [sql] is empty when the
+/// connection was wanted for a transaction. A request that does not catch it
+/// is answered `503` with `Retry-After`.
+///
+/// A statement whose connection was lost may have run: outside a transaction
+/// its write may be there. The `COMMIT` of `DB.transaction` whose answer never
+/// came does not throw this, but the driver's own error: nobody can say
+/// whether the transaction happened, so nothing may invite to try it again.
+///
+/// Not for a mistake of the configuration (a wrong password, an unknown
+/// database, a host name that does not exist); SQLite has no server and never
+/// throws it.
+final class DatabaseUnreachableException extends QueryException {
+  /// The server of [connectionName] could not be reached for [sql].
+  DatabaseUnreachableException(
+    String connectionName,
+    Object previous, {
+    String sql = '',
+    List<Object?> bindings = const <Object?>[],
+  }) : super(connectionName, sql, bindings, previous);
+
+  @override
+  String get message => sql.isEmpty
+      ? '${'$previous'.split('\n').first.trim()} '
+            '(Connection: $connectionName)'
+      : super.message;
+}
+
 /// Wraps an executor so a failing query throws [QueryException], or
 /// [UniqueConstraintViolationException] when [errors] recognises one, as
-/// Laravel's `runQueryCallback` does. The exception is thrown with the
+/// Laravel's `runQueryCallback` does, or [DatabaseUnreachableException] when
+/// [unreachable] says that the server is gone. The exception is thrown with the
 /// driver's stack trace, or, when the driver failed without one, with the
 /// trace of the call that ran the query.
 final class QueryExceptionExecutor
     implements ColumnSelect, UnpreparedExecutor, SavepointExecutor {
-  /// Wraps [inner], recognising unique violations through [errors].
-  QueryExceptionExecutor(this.inner, this.connectionName, this.errors);
+  /// Wraps [inner], recognising unique violations through [errors] and a
+  /// server that is gone through [unreachable].
+  QueryExceptionExecutor(
+    this.inner,
+    this.connectionName,
+    this.errors, {
+    this.unreachable,
+  });
 
   /// The wrapped executor.
   final QueryExecutor inner;
@@ -585,8 +665,19 @@ final class QueryExceptionExecutor
   /// The driver's error classifier, when it has one.
   final QueryErrors? errors;
 
+  /// The driver, when it recognises a server that is out of reach.
+  final UnreachableErrors? unreachable;
+
   @override
   SqlDialect get dialect => inner.dialect;
+
+  /// SQL that may commit (`COMMIT`, PostgreSQL's `END`), alone or in a script:
+  /// without an answer nobody knows whether it did. It may find one too many
+  /// (a column named `commit`), which costs the `503` and nothing else.
+  static final RegExp _commits = RegExp(
+    r'\bcommit\b|(^|;)\s*end\b',
+    caseSensitive: false,
+  );
 
   /// The error of [sql] as its caller gets it: [error], when it is none of the
   /// query itself.
@@ -599,6 +690,13 @@ final class QueryExceptionExecutor
       ? error
       : errors?.isUniqueConstraintError(error) ?? false
       ? UniqueConstraintViolationException(connectionName, sql, bindings, error)
+      : (unreachable?.isUnreachable(error) ?? false) && !_commits.hasMatch(sql)
+      ? DatabaseUnreachableException(
+          connectionName,
+          error,
+          sql: sql,
+          bindings: bindings,
+        )
       : QueryException(connectionName, sql, bindings, error);
 
   Future<T> _guarded<T>(

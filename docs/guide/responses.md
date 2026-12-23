@@ -816,6 +816,12 @@ Register custom renderers with `withExceptions((e) => e.render<MyError>((error,
 request) => Response.json({...}, status: 409)))`. A renderer may be
 `async`: it can write an audit row or read a translation before it answers.
 
+An error that is a `500` is logged with its stack trace. When the same one (type,
+text and place) comes more than five times a second, the rest is counted: one line
+a second then says how many were left out (`suppressed`) and has the stack trace
+once a minute, so that a page that fails for everybody does not fill the disk. A
+reporter (`e.report`) hears of each.
+
 ### An error page of your own
 
 A renderer for `Object` sees every error, so it has to say what is a `503`:
@@ -834,6 +840,7 @@ e.render<Object>((error, request) {
     HttpException() => (error.status, error.headers),
     // Busy or gone, not broken.
     PoolExhaustedException() ||
+    DatabaseUnreachableException() ||
     CacheUnreachableException() => (503, {'retry-after': '2'}),
     _ => (500, {}),
   };
@@ -857,8 +864,8 @@ e.render<Object>((error, request) {
   ([When the store is gone](sessions.md#when-the-store-is-gone)).
 - **Pass `error.headers` on.** They hold the `Retry-After` of a session or a
   denylist that is down, the `Allow` of a `405` and what `abort` was given. A full
-  database pool and a cache that is down are no `HttpException`: give them `503`
-  and a `Retry-After` of your own.
+  database pool, a database server and a cache that are down are no
+  `HttpException`: give them `503` and a `Retry-After` of your own.
 
 When a renderer fails, or the page it renders, the client still gets the answer to
 the error it was for: its status and its headers, as JSON or, for a browser, as a

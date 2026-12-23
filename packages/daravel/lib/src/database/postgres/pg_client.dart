@@ -144,6 +144,10 @@ final class PgSettings {
 /// within the connect timeout, in both clients.
 const String pgPoolTimeout = 'Failed to acquire pool lock.';
 
+/// The message of the [TimeoutException] when a connection was not logged in
+/// within the connect timeout, in both clients.
+const String pgConnectTimeout = 'Failed to acquire connection.';
+
 /// PostgreSQL's types that arrive as something else than what PDO gives.
 abstract final class PgOid {
   static const int date = 1082, timestamp = 1114, timestamptz = 1184;
