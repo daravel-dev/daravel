@@ -75,7 +75,9 @@ Redis Cluster, or with one database for both connections, locks and values
 lie side by side and are told apart by what they hold. There, a lock whose
 owner you chose yourself and that reads like a value (`owner: '42'`) is
 stored as `owner:42`: Laravel sees that it is held, but cannot release it by
-its owner.
+its owner. With an empty `CACHE_PREFIX` every key under `REDIS_PREFIX` on
+those connections counts as the cache's, so `cache:clear --locks` deletes
+other text there too: keep a prefix when they hold keys of your own.
 
 Laravel's own `php artisan cache:clear` is not as careful: its Redis store
 flushes the whole cache database (`RedisStore::flush()` is

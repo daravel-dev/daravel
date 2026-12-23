@@ -104,11 +104,13 @@ menolaknya.
 Client hanya bisa mencapai kolom relasi yang Anda daftar, per path relasi:
 `withs[]=author:name` memuat satu kolom itu, `withs[]=author` memuat semua
 kolom di daftar, begitu pula `withs[]=author.country` untuk `author` yang
-dilewatinya. Relasi tanpa daftar dimuat utuh, dan permintaan kolom untuknya
+dilewatinya. Relasi tanpa daftar, atau dengan daftar kosong, dimuat utuh, dan permintaan kolom untuknya
 ditolak, begitu pula kolom lain (dilewati, atau dalam mode strict `Column
 [password] of relation [author] is not in the allowed with columns list.`).
 Key yang dipakai relasi untuk mencocokkan ditambahkan, sehingga
-`author:name` tetap menemukan author-nya.
+`author:name` tetap menemukan author-nya. Tulis nama kolom biasa:
+`users.name` tidak membuka apa pun, dan relasi yang daftarnya tidak berisi
+nama lain tidak dimuat.
 
 ```dart
 @override
