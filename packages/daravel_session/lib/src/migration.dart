@@ -36,7 +36,7 @@ final class CreateSessionsTable extends Migration with ConnectionTables {
 
   @internal
   @override
-  List<String> get tables => const ['sessions'];
+  List<String> get connectionTables => const ['sessions'];
 
   @internal
   @override

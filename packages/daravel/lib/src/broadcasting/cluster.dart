@@ -586,7 +586,7 @@ final class CreateBroadcastingTables extends Migration with ConnectionTables {
 
   @internal
   @override
-  List<String> get tables => const [
+  List<String> get connectionTables => const [
     'broadcast_messages',
     'broadcast_members',
     'broadcast_servers',

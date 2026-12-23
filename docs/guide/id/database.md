@@ -596,7 +596,7 @@ meskipun transaksinya di-rollback. `DB.transaction(..., connection:
 'legacy')` memulai transaksinya sendiri di koneksi itu.
 
 ### Membandingkan migrasi dengan database
-<!-- sha256:2cd7e1ab9ec3 -->
+<!-- sha256:409b3c0cf127 -->
 
 `dartisan schema:diff` menjalankan migrasi aplikasi di database scratch
 yang kosong, lalu membandingkan hasilnya dengan database yang sedang
@@ -692,7 +692,7 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   listener-nya menulis, menulis ke database scratch, tidak pernah ke
   database yang dibandingkan. Migrasi yang menyebut koneksi lain
   (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2. Tabel
-  Horizon, activity log, session, dan broadcasting, yang dibuat di koneksi
+  Horizon, activity log, session, broadcasting, dan Pulse, yang dibuat di koneksi
   dari pengaturannya (`HORIZON_STORE_CONNECTION`), juga dibuat di database
   scratch. Bila koneksi itu database lain dari yang dibandingkan, satu baris
   menyebut setiap tabel yang tidak ada di database yang dibandingkan, dan itu

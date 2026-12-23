@@ -1036,7 +1036,7 @@ final class SchemaDiffCommand extends DaravelCommand {
             if (connections[name] case final own?
                 when !sameDatabase(own, compared))
               // ignore: invalid_use_of_internal_member (the framework's own)
-              for (final table in migration.tables)
+              for (final table in migration.connectionTables)
                 // ignore: invalid_use_of_internal_member (the framework's own)
                 table: '[$name] (${migration.connectionSetting})',
     };

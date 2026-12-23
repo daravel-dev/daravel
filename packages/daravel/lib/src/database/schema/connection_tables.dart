@@ -28,9 +28,9 @@ mixin ConnectionTables on Migration {
   String? configuredConnection(ConfigRepository config);
 
   /// The tables, those that refer to others last.
-  List<String> get tables;
+  List<String> get connectionTables;
 
-  /// Makes [tables] on [schema], only those not there yet: on a connection of
+  /// Makes [connectionTables] on [schema], only those not there yet: on a connection of
   /// their own, `migrate:fresh` (which empties the default connection) leaves
   /// them, and runs this again.
   Future<void> createTables(SchemaBuilder schema);
@@ -52,13 +52,13 @@ mixin ConnectionTables on Migration {
   Future<void> up(SchemaBuilder schema) async =>
       createTables(await _schema(schema));
 
-  /// Drops [tables]. On a connection of their own only those that are empty:
+  /// Drops [connectionTables]. On a connection of their own only those that are empty:
   /// that database may be another application's too (Laravel's audit log),
   /// and `up` keeps a table it finds, so the rows need not be this one's.
   @override
   Future<void> down(SchemaBuilder schema) async {
     final on = await _schema(schema);
-    for (final table in tables.reversed) {
+    for (final table in connectionTables.reversed) {
       if (identical(on, schema) || await _isEmpty(on, table)) {
         await on.dropIfExists(table);
       }
@@ -90,7 +90,7 @@ mixin ConnectionTables on Migration {
   }
 
   /// What to do when [error], of a query of [db] on [connection], is one of
-  /// [tables] missing there; null when it is anything else, or when that is
+  /// [connectionTables] missing there; null when it is anything else, or when that is
   /// the default connection. `migrate` leaves out a migration it has
   /// recorded, also one that made the tables on the default connection, as
   /// these once did.
@@ -99,7 +99,7 @@ mixin ConnectionTables on Migration {
     if (connection == null || connection == db.config.defaultConnection) {
       return null;
     }
-    final table = db.missingTable(error, tables);
+    final table = db.missingTable(error, connectionTables);
     return table == null
         ? null
         : 'The table [$table] is missing on the connection [$connection] '
@@ -111,11 +111,24 @@ mixin ConnectionTables on Migration {
               'until you drop it.';
   }
 
+  /// [name], or null (the default connection) where [db] stands in for the
+  /// application's own manager, with other connections, and does not have
+  /// this one (`dartisan schema:diff`). The application's own keeps a name it
+  /// does not know, and refuses it when it is used.
+  static String? connectionOf(
+    DatabaseManager db,
+    ConfigRepository config,
+    String? name,
+  ) =>
+      db.config.connections.containsKey(name) ||
+          !config.hasSection<DatabaseConfig>() ||
+          identical(db.config, config.section<DatabaseConfig>())
+      ? name
+      : null;
+
   /// The configured connection when it is not the default one of the
-  /// application's [DatabaseManager]. Null without an application (a tool, a
-  /// test), and where a manager of other connections stands in for the
-  /// application's own and does not have this one; the application's own
-  /// refuses a name it does not know.
+  /// application's [DatabaseManager]; null without an application (a tool, a
+  /// test).
   String? get _elsewhere {
     final container = Container.currentOrNull;
     final config = container?.tryMake<ConfigRepository>();
@@ -123,12 +136,8 @@ mixin ConnectionTables on Migration {
     if (config == null || db == null) {
       return null;
     }
-    final name = configuredConnection(config);
-    final known =
-        db.config.connections.containsKey(name) ||
-        !config.hasSection<DatabaseConfig>() ||
-        identical(db.config, config.section<DatabaseConfig>());
-    return !known || name == db.config.defaultConnection ? null : name;
+    final name = connectionOf(db, config, configuredConnection(config));
+    return name == db.config.defaultConnection ? null : name;
   }
 
   Future<SchemaBuilder> _schema(SchemaBuilder given) async {

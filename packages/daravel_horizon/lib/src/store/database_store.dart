@@ -46,7 +46,7 @@ final class CreateHorizonTables extends Migration with ConnectionTables {
 
   @internal
   @override
-  List<String> get tables => const [
+  List<String> get connectionTables => const [
     'horizon_jobs',
     'horizon_job_counts',
     'horizon_job_tags',

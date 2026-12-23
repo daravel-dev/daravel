@@ -649,8 +649,8 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   whose listener writes, writes into the scratch database, never into the
   database compared. A migration that names another connection
   (`DB.connection('mysql')`) fails, and the command exits 2. The tables of
-  Horizon, the activity log, the sessions and broadcasting, which are made on
-  the connection of their setting (`HORIZON_STORE_CONNECTION`), are made in
+  Horizon, the activity log, the sessions, broadcasting and Pulse, which are
+  made on the connection of their setting (`HORIZON_STORE_CONNECTION`), are made in
   the scratch database too. When that connection is another database than the
   one compared, a line names each table the latter lacks, and it is no
   difference; `--connection=<that connection>` compares them, with `--tables`

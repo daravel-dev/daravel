@@ -81,7 +81,15 @@ final class _PulseProvider extends ServiceProvider {
     container.instance<PulseRecorder>(recorder);
     if (database && !own) {
       final db = container.make<DatabaseManager>();
-      if (_onSqlite(db, config.storageConnection) &&
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      final connection = ConnectionTables.connectionOf(
+        db,
+        container.make<ConfigRepository>(),
+        config.storageConnection,
+      );
+      // Not where another database stands in for the one of the setting.
+      if (connection == config.storageConnection &&
+          _onSqlite(db, connection) &&
           !config.storageAllowSqlite) {
         throw ConfigException(
           'PULSE_STORAGE_DRIVER=database needs a database server '
@@ -94,10 +102,7 @@ final class _PulseProvider extends ServiceProvider {
         );
       }
       container.instance<PulseStorage>(
-        DatabasePulseStorage(
-          container.make<DatabaseManager>(),
-          connection: config.storageConnection,
-        ),
+        DatabasePulseStorage(db, connection: connection),
       );
     }
     if (config.enabled) {

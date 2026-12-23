@@ -32,7 +32,7 @@ final class CreateActivityLogTable extends Migration with ConnectionTables {
 
   @internal
   @override
-  List<String> get tables => [ActivityLog.config.tableName];
+  List<String> get connectionTables => [ActivityLog.config.tableName];
 
   @internal
   @override
