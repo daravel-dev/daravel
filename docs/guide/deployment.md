@@ -278,6 +278,12 @@ exit within a minute is a crash loop: the server shuts down, and
 `Application.serveWith` returns exit code 1, which the generated
 `bin/server.dart` sets as the exit code of the process.
 
+On Windows, run several processes of one isolate each (`APP_PROCESSES` with
+`APP_ISOLATES=1`, [below](#several-processes)). With several isolates in one
+process, restart the server after a worker crashed there, or after a rolling
+restart had to kill one that was blocked: some new connections are never
+answered from then on, although the worker was replaced.
+
 ### Isolates that run at the same time
 
 The isolates of one process are one group for the Dart VM: the main
@@ -1087,6 +1093,23 @@ Not served on this engine yet:
   says.
 - `ServerEngine.acceptedConnections` stays 0.
 
+The native library writes lines of its own to stderr, as plain text and not
+through Daravel's log: `warning(zio): unexpected error: .PIPE (32) - please
+file a bug report: ...` for some of the clients that break off their
+connection. They are no fault of the application, and no setting turns them
+off. In a run where 12 clients a second broke off it wrote about 3,000 an
+hour, so limit that log. Under systemd 253 or newer,
+`LogFilterPatterns=~^warning[(]zio[)]:` in the unit's `[Service]` section
+drops only these lines; on an older one, `SystemMaxUse=` in `journald.conf`
+bounds the whole journal. With Docker's `json-file` driver, which keeps
+everything by default, set `--log-opt max-size=10m --log-opt max-file=3`
+(`logging:` in Compose).
+
+On this engine the Dart heap of a server under steady load can climb for about
+half an hour after the start, until its first full collection, and then stays
+level: that is not a leak. In a run of two hours with two isolates per process
+it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
+
 ### What it saves
 
 The CPU time of the server process per request, for the same AOT build on
@@ -1412,8 +1435,8 @@ dart run bin/dartisan.dart env:decrypt --key=base64:...   # back to .env
 At runtime, set `DARAVEL_ENV_ENCRYPTION_KEY` (or `LARAVEL_ENV_ENCRYPTION_KEY`)
 and the application decrypts `.env.encrypted` and `.env.{APP_ENV}.encrypted`
 in memory at boot; no plain `.env` is written to disk. The generated
-`.dockerignore` lets encrypted files into the image. A wrong key stops the
-boot with a clear error, and `dartisan doctor` warns when an encrypted file
+`.dockerignore` lets encrypted files into the image. A wrong key or a
+damaged file, an empty one too, stops the boot with a clear error, and `dartisan doctor` warns when an encrypted file
 has no key.
 
 `dartisan env:obfuscate --only=API_TOKEN` writes a Dart class whose values are

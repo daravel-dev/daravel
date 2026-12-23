@@ -167,7 +167,8 @@ List<(String, String)> lineEdits(List<String> a, List<String> b) {
 /// Writes [content] to [path] so the file is never half written: into a
 /// file next to it first, then renamed over it (a rename on one volume
 /// replaces the file at once). A process killed in between leaves the old
-/// file and a stray `*.lint-fix.tmp`, never a cut-off one. On Linux and
+/// file and a stray `*.lint-fix.tmp`, never a cut-off one; a write that
+/// fails leaves the old file alone. On Linux and
 /// macOS the new file gets the permissions of the old one (a script in
 /// `bin/` stays executable); Windows has no such bits. Through a symbolic
 /// link the file behind it is written, and the link stays.
@@ -175,24 +176,32 @@ void writeFileAtomically(String path, String content) {
   if (FileSystemEntity.isLinkSync(path)) {
     path = File(path).resolveSymbolicLinksSync();
   }
-  final temp = File('$path.lint-fix.tmp')
-    ..writeAsStringSync(content, flush: true);
-  final target = File(path);
-  if (!Platform.isWindows && target.existsSync()) {
-    final permissions = target.statSync().mode & 0xFFF;
-    final chmod = Process.runSync('chmod', [
-      permissions.toRadixString(8),
-      temp.path,
-    ]);
-    if (chmod.exitCode != 0) {
-      temp.deleteSync();
-      throw FileSystemException(
-        'could not keep the permissions: ${chmod.stderr}'.trim(),
-        path,
-      );
+  final temp = File('$path.lint-fix.tmp');
+  try {
+    temp.writeAsStringSync(content, flush: true);
+    final target = File(path);
+    if (!Platform.isWindows && target.existsSync()) {
+      final permissions = target.statSync().mode & 0xFFF;
+      final chmod = Process.runSync('chmod', [
+        permissions.toRadixString(8),
+        temp.path,
+      ]);
+      if (chmod.exitCode != 0) {
+        throw FileSystemException(
+          'could not keep the permissions: ${chmod.stderr}'.trim(),
+          path,
+        );
+      }
     }
+    temp.renameSync(path);
+  } on Object {
+    try {
+      temp.deleteSync();
+    } on FileSystemException {
+      // It was never made, or cannot go: the first error says more.
+    }
+    rethrow;
   }
-  temp.renameSync(path);
 }
 
 /// Deletes the `*.lint-fix.tmp` files a killed `lint --fix` left in the

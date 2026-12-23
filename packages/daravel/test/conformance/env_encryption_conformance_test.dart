@@ -63,6 +63,54 @@ void main() {
     );
   });
 
+  group('a damaged file is refused', () {
+    final whole = (fixture['default']! as String).trim();
+    final readable = fixture['readable']! as String;
+
+    test('the whole-file format, wherever it was cut', () async {
+      for (var length = 0; length < whole.length; length++) {
+        await expectLater(
+          encrypter.decrypt(whole.substring(0, length)),
+          throwsA(isA<DecryptException>()),
+          reason: 'the first $length characters',
+        );
+      }
+    });
+
+    test('a file without a variable', () async {
+      for (final contents in ['', ' \n\n', '# a comment\n', 'text\n']) {
+        await expectLater(
+          encrypter.decrypt(contents),
+          throwsA(isA<DecryptException>()),
+          reason: contents,
+        );
+      }
+    });
+
+    test('a line of the readable format without its payload', () async {
+      final lines = readable.trim().split('\n');
+      for (final damaged in [
+        [...lines, 'EXTRA'],
+        [...lines, 'EXTRA='],
+        [lines.first.split('=').first, ...lines.skip(1)],
+      ]) {
+        await expectLater(
+          encrypter.decrypt(damaged.join('\n')),
+          throwsA(isA<DecryptException>()),
+        );
+      }
+      // Comments and blank lines are no damage, as in Laravel.
+      expect(
+        await encrypter.decrypt('# ours\n\n$readable\n'),
+        await encrypter.decrypt(readable),
+      );
+    });
+
+    test('an environment that is empty stays readable', () async {
+      expect(await encrypter.decrypt(await encrypter.encrypt('')), '');
+    });
+  });
+
   group('Env.load decrypts in memory', () {
     late Directory dir;
     setUp(() => dir = Directory.systemTemp.createTempSync('daravel_env_enc'));
@@ -104,6 +152,17 @@ void main() {
       File(p.join(dir.path, '.env.encrypted'))
           .writeAsStringSync(fixture['default']! as String);
       expect((await load(const {})).maybeString('APP_NAME'), isNull);
+    });
+
+    test('a damaged file stops the boot too', () async {
+      File(p.join(dir.path, '.env')).writeAsStringSync('A=plain\n');
+      for (final contents in ['', 'eyJpdiI6I']) {
+        File(p.join(dir.path, '.env.encrypted')).writeAsStringSync(contents);
+        await expectLater(
+          load({'DARAVEL_ENV_ENCRYPTION_KEY': laravelKey}),
+          throwsA(isA<EnvException>()),
+        );
+      }
     });
 
     test('a wrong key stops the boot with a clear error', () async {

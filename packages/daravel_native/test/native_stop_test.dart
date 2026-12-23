@@ -32,6 +32,7 @@ void main() {
     boot_stop.stopWhileBooting(
       p.join('test', 'fixtures', 'boot_stop_server.dart'),
       environment: native,
+      compiled: false,
     );
   });
 }

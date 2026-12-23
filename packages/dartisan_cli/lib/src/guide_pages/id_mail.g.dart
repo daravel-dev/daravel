@@ -35,8 +35,11 @@ MAIL_FROM_NAME="${APP_NAME}"
   setiap langkah SMTP (30s).
 
 SMTP sudah tertanam (Dart murni): EHLO, STARTTLS, `AUTH PLAIN`/`LOGIN`,
-satu koneksi per pesan. Untuk API HTTP milik penyedia layanan, daftarkan
-sebuah transport:
+satu koneksi per pesan. Seperti di Laravel, login hanya dilakukan kalau
+server menawarkan `AUTH`; server yang tidak menawarkannya menerima pesan
+tanpa login, juga saat `MAIL_USERNAME` diisi, dan server yang
+mewajibkannya menolak pesan itu. Untuk API HTTP milik penyedia layanan,
+daftarkan sebuah transport:
 
 ```dart
 .withMailTransport('postmark', (config) => PostmarkTransport(apiKey))
@@ -98,8 +101,8 @@ Pesannya berupa MIME standar: teks dan HTML sebagai
 `multipart/alternative`, body quoted-printable, lampiran base64, dan encoding
 RFC 2047 / 2231 untuk subjek, nama, dan nama file non-ASCII. Penerima Bcc
 menerima pesan tanpa tercantum di dalamnya. Subjek, nama, alamat, dan header
-yang mengandung pemisah baris ditolak dengan `ArgumentError`, karena tanpa
-itu input user di sebuah header bisa dipakai untuk menambahkan penerima.
+yang mengandung pemisah baris, dan alamat dengan karakter kontrol apa pun,
+ditolak dengan `ArgumentError`, karena tanpa itu input user di sebuah header bisa dipakai untuk menambahkan penerima.
 
 ### Markdown mail dan tema
 

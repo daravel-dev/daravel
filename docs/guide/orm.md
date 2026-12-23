@@ -297,8 +297,9 @@ the names and the value's type checked by the compiler, and a getter and a
 loader per relation: `user.posts` (Laravel's `$user->posts`) is the loaded
 `ModelCollection<Post>`, and `user.loadPosts()` loads it. The strings stay
 accepted. Some methods take the relation's name only as a string:
-`related`, `relatedQuery`, `loadMissing`, `relationLoaded` and the pivot
-methods (`attach`, `sync`, `detach`, `toggle`, `syncWithoutDetaching`,
+`related`, `relatedQuery`, `loadMissing` and `relationLoaded` of a model,
+`withWhereHas`, `whereHasMorph` with its `orWhere*` and `whereDoesntHave*` forms,
+and the pivot methods (`attach`, `sync`, `detach`, `toggle`, `syncWithoutDetaching`,
 `updateExistingPivot`).
 
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->

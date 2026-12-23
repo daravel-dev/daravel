@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
@@ -53,6 +55,8 @@ final class Post extends Model {
       // Laravel-style scopes given values: `scopeTitled($query, $term)`.
       'titled': (ModelQuery<Post> q, List<Object?> args) =>
           q.where('title', 'like', '%${args.first}%'),
+      'shuffled': (ModelQuery<Post> q, List<Object?> args) =>
+          q.builder.orderByRaw('views * 7 % 5'),
       'sortBy': (ModelQuery<Post> q, List<Object?> args) {
         sortCalls.add(args);
         q.orderBy(args[0]! as String, args[1]! as String);
@@ -152,6 +156,63 @@ final class PostQueryFilter extends QueryFilter<Post> {
   List<String> get defaultSort => ['-id'];
 }
 
+/// Sorts that a cursor can and cannot follow.
+final class CursorPostFilter extends QueryFilter<Post> {
+  CursorPostFilter({this.defaultSort = const []});
+
+  @override
+  Map<String, Filter> get filters => const {};
+
+  @override
+  List<String> get allowedScopes => ['shuffled'];
+
+  @override
+  List<String> get allowedWithCounts => ['comments'];
+
+  @override
+  List<String> get allowedSorts => [
+    ...['id', 'title', 'body', 'is_active', 'views', 'created_at'],
+    ...[
+      'deleted_at',
+      'digest',
+      'comments_count',
+      'length',
+      'author',
+      'shown',
+      'half',
+    ],
+  ];
+
+  @override
+  final List<String> defaultSort;
+
+  @override
+  Map<String, void Function(ModelQuery<Post> query, String direction)>
+  get customSorts => {
+    'length': (query, direction) =>
+        query.builder.orderByRaw('LENGTH(title) $direction'),
+    // Of a relation: the rows do not hold what they are ordered by...
+    'author': (query, direction) => _byAuthor(query, ['posts.*'], direction),
+    // ... or do.
+    'shown': (query, direction) =>
+        _byAuthor(query, ['posts.*', 'authors.name'], direction),
+    'half': (query, direction) => query
+      ..builder.select(['posts.*'])
+      ..builder.selectRaw('views / 2 AS half')
+      ..orderBy('half', direction),
+  };
+
+  static void _byAuthor(
+    ModelQuery<Post> query,
+    List<Object> columns,
+    String direction,
+  ) => query
+    ..builder.select(columns)
+    ..builder.join('authors', 'authors.id', '=', 'posts.author_id')
+    ..orderBy('authors.name', direction)
+    ..orderBy('posts.id');
+}
+
 /// A multi-column search over no column: its group is empty.
 final class NoColumnsPostFilter extends QueryFilter<Post> {
   @override
@@ -185,6 +246,7 @@ final class CreateTables extends Migration {
       t.boolean('is_active');
       t.integer('views');
       t.unsignedBigInteger('author_id');
+      t.binary('digest').nullable();
       t.timestamps();
       t.softDeletes();
     });
@@ -214,9 +276,22 @@ void main() {
   }
 }
 
+/// A `?cursor=` as a person reads it.
+String _shown(String cursor) {
+  try {
+    final text = utf8.decode(base64Url.decode(base64Url.normalize(cursor)));
+    return text.length > 300 ? '${text.substring(0, 300)}...' : text;
+  } on FormatException {
+    return cursor;
+  }
+}
+
 void teorionTests({String? databaseUrl}) {
   late Directory dir;
   late Application app;
+
+  /// The filter of `GET /listing`.
+  QueryFilter<Post>? listing;
   Map<String, String> database() => databaseUrl == null
       ? {'DB_DATABASE': '${dir.path}/app.sqlite'}
       : {'DB_URL': databaseUrl};
@@ -232,6 +307,13 @@ void teorionTests({String? databaseUrl}) {
           'TEORION_STRICT': 'false',
         })
         .withMigrations(const [CreateTables()])
+        .withRouting(
+          web: (router) => router.get(
+            '/listing',
+            (request) =>
+                Post.definition.query().filterAndPaginate(request, listing),
+          ),
+        )
         .create();
     await app.boot();
     await app.run(() async {
@@ -610,6 +692,184 @@ void teorionTests({String? databaseUrl}) {
         await list('pagination=cursor&per_page=2') as CursorPaginator<Post>;
     expect(cursor.items, hasLength(2));
     expect(cursor.nextCursor, isNotNull);
+  });
+
+  group('pagination=cursor:', () {
+    /// The JSON of `GET /listing`, as a client gets it.
+    Future<(int, Map<String, Object?>)> get(String query) async {
+      final response = await app.handle(
+        Request.fake(path: '/listing?pagination=cursor&$query'),
+      );
+      final body = jsonDecode(await response.bodyText());
+      return (response.status, body as Map<String, Object?>);
+    }
+
+    setUp(() => listing = CursorPostFilter());
+
+    /// The titles of every page from the first, two a page, each read with
+    /// the `next_cursor` of the one before; or the message of a 400.
+    Future<Object> walk(String query) async {
+      final seen = <Object?>[];
+      Object? cursor;
+      for (var page = 0; page < 6; page++) {
+        final (status, json) = await get(
+          '$query&per_page=2${cursor == null ? '' : '&cursor=$cursor'}',
+        );
+        if (status == 400) {
+          expect(page, 0, reason: 'refused at once, not at a later page');
+          return json['message']!;
+        }
+        expect(status, 200, reason: '$query, page $page: $json');
+        for (final post in json['data']! as List<Object?>) {
+          seen.add((post! as Map)['title']);
+        }
+        cursor = json['next_cursor'];
+        if (cursor == null) {
+          return seen;
+        }
+      }
+      fail('no end: $seen');
+    }
+
+    const tips = 'Dart tips';
+    const notes = 'Laravel notes';
+    const launch = 'Daravel launch';
+    const old = 'Old post';
+
+    test('a sort by columns of the rows reaches every row', () async {
+      expect(await walk('sort=-views'), [launch, tips, notes]);
+      expect(await walk('sort=is_active,id'), [launch, tips, notes]);
+      expect(await walk('sort=-created_at,id'), [tips, notes, launch]);
+      expect(await walk('sort=shown'), [tips, notes, launch]);
+      expect(await walk('sort=title&withCounts[]=comments'), [
+        launch,
+        tips,
+        notes,
+      ]);
+    });
+
+    test('without any sort: by the key', () async {
+      expect(await walk(''), [tips, notes, launch]);
+      expect(await walk('with_trashed=1'), [tips, notes, launch, old]);
+    });
+
+    test('a sort by a nullable column is a page, whatever it holds', () async {
+      for (final sort in ['deleted_at,id', '-deleted_at,id']) {
+        expect(
+          await walk('with_trashed=1&sort=$sort'),
+          containsAll([tips, notes, launch]),
+        );
+      }
+    });
+
+    test('order_null_bottoms[] is refused, with any sort', () async {
+      const refused =
+          'Parameter [order_null_bottoms] cannot be used with cursor '
+          'pagination.';
+      expect(await walk('order_null_bottoms[]=views'), refused);
+      expect(await walk('order_null_bottoms[]=views&sort=views'), refused);
+      expect(await walk('order_null_bottoms[0]=id&sort=-views,id'), refused);
+      expect(
+        await walk('order_null_bottoms[]=password'),
+        'Sort column [password] is not in the allowed sorts list.',
+      );
+      expect(await walk('order_null_bottoms=views'), [tips, notes, launch]);
+    });
+
+    test('a sort that no cursor can follow is refused by its name', () async {
+      String refused(String column) =>
+          'Sort column [$column] cannot be used with cursor pagination.';
+      expect(await walk('sort=length'), refused('length'));
+      expect(await walk('sort=-id,length'), refused('length'));
+      expect(await walk('order_by=length'), refused('length'));
+      expect(await walk('order[0][by]=length'), refused('length'));
+      expect(await walk('sort=author'), refused('author'));
+      expect(
+        await walk('sort=half'),
+        databaseUrl == null ? [notes, tips, launch] : refused('half'),
+      );
+      expect(
+        await walk('sort=-comments_count,id&withCounts[]=comments'),
+        databaseUrl == null ? [tips, notes, launch] : refused('comments_count'),
+      );
+    });
+
+    test('a sort by bytes, which no cursor holds, is refused', () async {
+      await app.run(
+        () => DB.table('posts').update({
+          'digest': Uint8List.fromList([1, 2, 255]),
+        }),
+      );
+      expect(
+        await walk('sort=digest,id'),
+        'Sort column [digest] cannot be used with cursor pagination.',
+      );
+    });
+
+    test('an order that is not of the client is refused by '
+        'pagination', () async {
+      const refused =
+          'Parameter [pagination] cannot be [cursor] for this list: a cursor '
+          'cannot follow its order.';
+      expect(await walk('scopes[]=shuffled'), refused);
+      listing = CursorPostFilter(defaultSort: ['length']);
+      expect(await walk(''), refused);
+      expect(await walk('sort=id'), [tips, notes, launch]);
+    });
+
+    test('a cursor that is none of the query gives a page', () async {
+      String encoded(Object? json) =>
+          base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
+      final values = <Object?>[
+        ...[null, true, false, 0, -1, 1.5, 1e300, 9223372036854775807],
+        ...['', 'x', '\u0000', '\ud800', '😀', "'", '1e999', '9' * 40],
+        ...['2026-13-45', 'infinity', 'NaN', 'x' * 5000],
+        <Object?>[],
+        [1],
+        {'a': 1},
+      ];
+      final cursors = [
+        ...['x', '%00', '====', 'bnVsbA', '%F0%9F%98%80', 'e30'],
+        base64Url.encode([0xff, 0xfe]),
+        encoded([1, 2]),
+        encoded('x'),
+        encoded({'_pointsToNextItems': true}),
+        base64Url.encode(utf8.encode('{"id":1e999,"_pointsToNextItems":1}')),
+        base64Url.encode(
+          utf8.encode('{"id":${'9' * 30},"_pointsToNextItems":1}'),
+        ),
+      ];
+      const columns = [
+        ...['id', 'title', 'body', 'is_active', 'views', 'created_at'],
+        ...['deleted_at', 'authors.name'],
+      ];
+      for (final column in columns) {
+        for (final value in values) {
+          cursors.add(
+            encoded({
+              for (final other in columns) other: 1,
+              'posts.id': 1,
+              column: value,
+              '_pointsToNextItems': value != null,
+            }),
+          );
+        }
+      }
+      for (final sort in [
+        ...['', 'id', 'title', 'body', 'is_active,id', '-views,id'],
+        ...['created_at,id', '-deleted_at', 'shown'],
+      ]) {
+        for (final cursor in cursors) {
+          final (status, json) = await get('sort=$sort&cursor=$cursor');
+          expect(
+            status,
+            200,
+            reason: 'sort=$sort, ${_shown(cursor)}: ${json['message']}',
+          );
+        }
+      }
+      expect((await get('cursor[]=x')).$1, 200);
+    });
   });
 
   test(

@@ -184,24 +184,27 @@ final class SendQueuedMail extends Job {
 
 /// `Mail.to(...).cc(...).bcc(...).send(mailable)`.
 final class PendingMail {
-  /// A message on its way to the recipients given to `Mail.to`.
-  PendingMail(this._mailer, this._to);
+  /// A message on its way to the recipients given to `Mail.to`; [addresses]
+  /// reads those of [cc] and [bcc] ([Mailer.addresses] by default, which
+  /// takes no models).
+  PendingMail(this._mailer, this._to, {this._addresses = Mailer.addresses});
 
   final Mailer _mailer;
+  final List<MailAddress> Function(Object recipients) _addresses;
   final List<MailAddress> _to;
   final List<MailAddress> _cc = [];
   final List<MailAddress> _bcc = [];
 
-  /// Adds carbon copy recipients: an address, a model with `email`, or a
-  /// list.
+  /// Adds carbon copy recipients: an address, a model with `email` (from
+  /// `Mail.to`), or a list.
   PendingMail cc(Object recipients) {
-    _cc.addAll(Mailer.addresses(recipients));
+    _cc.addAll(_addresses(recipients));
     return this;
   }
 
-  /// Adds blind carbon copy recipients.
+  /// Adds blind carbon copy recipients, as [cc].
   PendingMail bcc(Object recipients) {
-    _bcc.addAll(Mailer.addresses(recipients));
+    _bcc.addAll(_addresses(recipients));
     return this;
   }
 

@@ -22,7 +22,8 @@ abstract final class Mail {
 
   /// [recipients]: an address, a `Name <address>` string, a model with an
   /// `email` (and `name`) attribute, or a list of those.
-  static PendingMail to(Object recipients) => mailer.to(addresses(recipients));
+  static PendingMail to(Object recipients) =>
+      PendingMail(mailer, addresses(recipients), addresses: addresses);
 
   /// Sends [mailable] to the recipients its envelope names.
   /// A [ShouldQueue] mailable is queued (and `null` returned).

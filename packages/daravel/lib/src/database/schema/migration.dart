@@ -105,10 +105,14 @@ final class Migrator {
   /// connection outside the pool; with a driver that has none, [body] runs
   /// without. It ends with that connection, so a killed process leaves none
   /// behind, and one whose connection broke stops with a
-  /// [MigrationLockException] before its next migration.
+  /// [MigrationLockException] before its next migration. The migration it was
+  /// in goes on to its end. A process that has the lock meanwhile waits for
+  /// that end, when it is in a transaction ([Migration.withinTransaction]),
+  /// and then leaves the migration out: [onSkipped] is called with its name.
   Future<T> locked<T>(
     Future<T> Function() body, {
     void Function()? onWait,
+    void Function(String migration)? onSkipped,
   }) async {
     if (_heldLock() != null) {
       return body();
@@ -118,9 +122,19 @@ final class Migrator {
     if (wait == null || driver is! AdvisoryLockingDriver) {
       return body();
     }
+    // It may wait for the lock, and then for the migration of a process that
+    // lost it.
+    var said = false;
+    void waits() {
+      if (!said) {
+        said = true;
+        onWait?.call();
+      }
+    }
+
     final AdvisoryLock? lock;
     try {
-      lock = await driver.advisoryLock('migrate', wait: wait, onWait: onWait);
+      lock = await driver.advisoryLock('migrate', wait: wait, onWait: waits);
     } on Object catch (error, stack) {
       // A pooler in session mode with one connection: the pool has it.
       Error.throwWithStackTrace(_withoutConnection(error) ?? error, stack);
@@ -139,7 +153,14 @@ final class Migrator {
       return await runZoned(
         body,
         zoneValues: <Object?, Object?>{
-          _lockKey: (_db, _db.config.defaultConnection, lock),
+          _lockKey: _Held(
+            _db,
+            _db.config.defaultConnection,
+            lock,
+            wait: wait,
+            onWait: waits,
+            onSkipped: onSkipped,
+          ),
         },
       );
     } finally {
@@ -178,25 +199,27 @@ final class Migrator {
     return MigrationLockException(
       'The migration lock needs a connection of the server beside the one the '
       'migrations use, and only one of them came in time; nothing was '
-      'migrated here. A pooler such as PgBouncer needs two server connections '
-      'to give (default_pool_size): raise it, migrate past the pooler, or set '
-      'DB_MIGRATION_LOCK_TIMEOUT=off to migrate without the lock. The wait '
+      'migrated here. The server may be slow to answer. If a pooler such as '
+      'PgBouncer stands between, it needs two server connections to give '
+      '(default_pool_size): raise it, or migrate past the pooler. '
+      'DB_MIGRATION_LOCK_TIMEOUT=off migrates without the lock. The wait '
       'ended with: $cause',
     );
   }
 
   /// The lock a [locked] around this call holds on this database, if any.
-  AdvisoryLock? _heldLock() => switch (Zone.current[_lockKey]) {
-    (final DatabaseManager db, final String connection, final AdvisoryLock lock)
-        when identical(db, _db) && connection == _db.config.defaultConnection =>
-      lock,
+  _Held? _heldLock() => switch (Zone.current[_lockKey]) {
+    final _Held held
+        when identical(held.db, _db) &&
+            held.connection == _db.config.defaultConnection =>
+      held,
     _ => null,
   };
 
   /// Before each migration: a lock lost meanwhile (its connection was
   /// closed) may already be another process's.
   Future<void> _ensureLocked() async {
-    final lock = _heldLock();
+    final lock = _heldLock()?.lock;
     if (lock != null && !await lock.isHeld()) {
       throw const MigrationLockException(
         'The connection that held the migration lock was lost, so another '
@@ -244,14 +267,16 @@ final class Migrator {
     final migrated = <String>[];
     for (final migration in pending) {
       await _ensureLocked();
-      await _inTransactionIf(migration.withinTransaction, () async {
+      final applied = await _apply(migration, whenRecorded: false, () async {
         await migration.up(SchemaBuilder(await _db.executor()));
         // It is done: unrecorded, the next run would do it again.
         await CancellationToken.uncancellable(
           () => _ledger().insert({'migration': migration.name, 'batch': batch}),
         );
       });
-      migrated.add(migration.name);
+      if (applied) {
+        migrated.add(migration.name);
+      }
     }
     return migrated;
   }
@@ -335,23 +360,75 @@ final class Migrator {
         );
       }
       await _ensureLocked();
-      await _inTransactionIf(migration.withinTransaction, () async {
+      final applied = await _apply(migration, whenRecorded: true, () async {
         await migration.down(SchemaBuilder(await _db.executor()));
         await CancellationToken.uncancellable(
           _ledger().where('migration', name).delete,
         );
       });
-      rolledBack.add(name);
+      if (applied) {
+        rolledBack.add(name);
+      }
     }
     return rolledBack;
   }
 
-  /// Runs [body] in a transaction, or on its own for a migration that is
+  /// Runs [body] in a transaction, or on its own for a [migration] that is
   /// not [Migration.withinTransaction] (as Laravel's Migrator does).
-  Future<void> _inTransactionIf(
-    bool transaction,
-    Future<void> Function() body,
-  ) => transaction ? _db.transaction(body) : body();
+  ///
+  /// Behind the lock, a transaction first waits for the one of a process that
+  /// lost the lock in the middle of a migration ([AdvisoryLock.join]). False
+  /// when that process did this [migration], so that it is no longer
+  /// [whenRecorded], and [body] did not run.
+  Future<bool> _apply(
+    Migration migration,
+    Future<void> Function() body, {
+    required bool whenRecorded,
+  }) async {
+    final held = _heldLock();
+    if (!migration.withinTransaction) {
+      await body();
+      return true;
+    }
+    if (held == null) {
+      await _db.transaction(body);
+      return true;
+    }
+    var skipped = false;
+    // A transaction for each try: one at REPEATABLE READ would go on seeing
+    // the `migrations` table as it was before the wait.
+    final joined = await AdvisoryLock.poll(
+      () => _db.transaction(() async {
+        if (!await held.lock.join(await _db.executor())) {
+          return false;
+        }
+        // Compared here, as what is pending: a collation of the database may
+        // take two names for one.
+        final recorded = (await _ranNames()).contains(migration.name);
+        if (recorded == whenRecorded) {
+          await body();
+        } else {
+          skipped = true;
+        }
+        return true;
+      }),
+      wait: held.wait,
+      onWait: held.onWait,
+    );
+    if (!joined) {
+      throw MigrationLockException(
+        'Another process lost the migration lock while it runs a migration, '
+        'and has not finished that one within ${held.wait.inSeconds} '
+        'seconds. Stopped before [${migration.name}]; the ones before it are '
+        'done. Try again once it has finished, or wait longer with '
+        'DB_MIGRATION_LOCK_TIMEOUT (seconds).',
+      );
+    }
+    if (skipped) {
+      held.onSkipped?.call(migration.name);
+    }
+    return !skipped;
+  }
 
   /// The `migrations` table, quoted by the connection's grammar.
   QueryBuilder _ledger() => _db.table(table);
@@ -365,4 +442,24 @@ final class Migrator {
     final value = await _ledger().max('batch');
     return value is num ? value.toInt() : 0;
   }
+}
+
+/// The lock [Migrator.locked] holds, on which database, and what its caller
+/// asked for.
+final class _Held {
+  _Held(
+    this.db,
+    this.connection,
+    this.lock, {
+    required this.wait,
+    required this.onWait,
+    required this.onSkipped,
+  });
+
+  final DatabaseManager db;
+  final String connection;
+  final AdvisoryLock lock;
+  final Duration wait;
+  final void Function() onWait;
+  final void Function(String migration)? onSkipped;
 }

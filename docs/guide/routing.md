@@ -3,7 +3,7 @@
 Routes are registered in `routes/api.dart` (mounted under `/api`) and
 `routes/web.dart`. A handler receives the `Request` and returns a value:
 a `Response`, a resource, a model, a map or list (JSON), a string (text) or
-`null` (204).
+`null` (200 with an empty body, as in Laravel; `Response.noContent()` answers 204).
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#routing -->
 ```dart
@@ -87,7 +87,11 @@ outside a request.
   `show`, `update` (PUT and PATCH) and `destroy` as `photos/{photo}`, named
   `photos.index` and so on, exactly like Laravel.
 - `router.url('posts.show', params: {'post': 1})` builds URLs from names;
-  signed URLs are available for the `signed` middleware.
+  signed URLs are available for the `signed` middleware. A required parameter
+  that is missing or empty is an `ArgumentError`, as in Laravel, and so is a
+  `.` or `..` segment, which a browser resolves to another path. The empty
+  segments of a wildcard's value are left out: `/a//b` for `/files/{path*}`
+  gives `/files/a/b`.
 - `dart run bin/dartisan.dart route:list` prints the table, and
   `route:explain GET /posts/42` why one request matches, misses or runs its
   middleware ([Explaining a request](#explaining-a-request)).
@@ -370,7 +374,14 @@ coordinator does not answer in time (an overloaded process, say), it is each
 isolate. Each process has a coordinator of its own: with `APP_PROCESSES=4`
 the limit of 5 is up to 20 per minute on that server during the outage. A
 warning is logged, at most once a second, with the number of those
-it skipped. The shared counts go on where they were once the store is back.
+it skipped. The shared counts go on where they were once the store is back. A
+single counter that is no number (another program wrote under its key) is
+counted on the server in the same way until its entry ends, also for
+`limiter.tooManyAttempts` and `limiter.availableIn`; on SQLite the next attempt
+starts it over. During an outage those two read what the server has counted by
+itself, so a login that asks before it counts is stopped as well.
+`limiter.clear` clears that count; the one in the store stays until its window
+ends.
 
 A limit that must hold over all servers whatever happens can fail closed:
 while its store cannot count, every request gets the `429` with
@@ -385,7 +396,10 @@ limiter.define(
 
 `ThrottleMiddleware(failClosed: true)` does the same for every limit of one
 middleware, and `ProcessRateLimitStore(failClosed: true)` for the whole
-store.
+store. With such a store `limiter.tooManyAttempts`, `limiter.availableIn` and
+`limiter.clear` throw during an outage. They do not know the `failsClosed()` of
+a limit: `limiter.attempt(..., failClosed: true)` refuses for one that is
+counted by hand.
 
 A key often holds what the client sent (`Limit.by('$email|${request.ip}')`),
 so its length is the client's choice, and the limiter never stores it as it
@@ -672,9 +686,18 @@ router.get('/health', health).domain('api.example.com');
 
 A parameter is one label and lands in `request.routeParams` before the path's,
 so a bound `{tenant}` scopes the models after it. Routes with a domain are tried
-first, and the host is matched without its port or case. `router.url()` answers
-an absolute URL on that host, with the scheme of the base URL. Behind a proxy,
-`TrustProxies` decides which host counts.
+first, and the host is matched without its port or case. An IPv6 address matches
+no domain. Behind a proxy, `TrustProxies` decides which host counts.
+
+`router.url()` answers an absolute URL on that host, with the scheme of the base
+URL. A host parameter has to be one the route answers: 1 to 63 letters, digits,
+`-` and `_`, without a dot, that satisfy its `where`. Any other is an
+`ArgumentError`, for `router.signedUrl()` too. Write an international name in
+its ASCII form (`xn--bcher-kva`). A parameter at the end of the domain may carry
+a port, as in `localhost:8000` for `{host}`.
+
+A `router.fallback()` in a group with a domain answers on the hosts of that
+domain only, and there before the one without a domain.
 
 ## Signed URLs
 
@@ -702,6 +725,12 @@ with the same `APP_KEY` accepts these URLs on routes with its
 Laravel signs. Laravel's default, absolute signatures cover the scheme and
 host and do not verify here; nor does a URL of a route with a domain, whose
 host Daravel signs in a form of its own.
+
+A signed URL holds for the path and query it was made for: of a route with a
+domain on that host only, of one without on every host. A path that begins with `//` is not one of
+them: it is neither signed nor accepted on a route without a domain. In
+`query:`, `signature` and `expires` are reserved, as in Laravel. Add a
+`#fragment` to the signed URL: a browser does not send it.
 
 After a key rotation, a URL signed with a key of `APP_PREVIOUS_KEYS` still
 verifies while that key is listed (and until the URL expires, if it has an

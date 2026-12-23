@@ -30,7 +30,8 @@ final class ReadThroughDisk implements WriteOptionsDisk {
   /// Whether files read from the fallback are copied to the primary.
   final bool promote;
 
-  /// Whether a failed copy throws instead of being logged.
+  /// Whether a failed copy throws; otherwise the read goes on without it, and
+  /// the next read tries again.
   final bool throwOnPromotionFailure;
 
   @override
@@ -228,7 +229,7 @@ final class ReadThroughDisk implements WriteOptionsDisk {
 
   @override
   Future<bool> deleteDirectory(String path) async {
-    await fallback.deleteDirectory(path);
-    return primary.deleteDirectory(path);
+    final onFallback = await fallback.deleteDirectory(path);
+    return await primary.deleteDirectory(path) || onFallback;
   }
 }

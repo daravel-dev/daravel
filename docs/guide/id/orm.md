@@ -297,7 +297,7 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
-<!-- sha256:8632d6f550df -->
+<!-- sha256:b2758e5fa6ea -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi
@@ -319,7 +319,8 @@ loader per relasi: `user.posts` (`$user->posts` di Laravel) adalah
 `ModelCollection<Post>` yang sudah dimuat, dan `user.loadPosts()`
 memuatnya. String tetap diterima. Beberapa method hanya menerima nama
 relasi sebagai string: `related`, `relatedQuery`, `loadMissing`,
-`relationLoaded`, dan method pivot (`attach`, `sync`, `detach`, `toggle`,
+dan `relationLoaded` pada model, `withWhereHas`, `whereHasMorph` beserta bentuk
+`orWhere*` dan `whereDoesntHave*`-nya, dan method pivot (`attach`, `sync`, `detach`, `toggle`,
 `syncWithoutDetaching`, `updateExistingPivot`).
 
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->
