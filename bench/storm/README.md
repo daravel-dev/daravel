@@ -219,6 +219,21 @@ Every `503` had its `Retry-After`. The log names the server's own error
 (`57P01`, then the refused connection), one line a second for each isolate with the
 number of the others.
 
+**With the rule that a write that may have happened is a `500`** (commit
+8653ce0d1, native, cores 27 to 35 % busy with other work before the start):
+
+| Database stopped for 20 s | good | `503` | `500` | writes answered with an error | of them in the database |
+|---|---|---|---|---|---|
+| PostgreSQL, 2,000 a second | 37,526 | 42,474 | **0** | 8,691 | 0 |
+| MySQL, 400 a second | 5,964 | 10,036 | **0** | 2,064 | 0 |
+
+A server that is stopped in order ends each statement with an error of its own
+(`57P01`, 1053), so none was in doubt, though the load writes outside a
+transaction too (`/uploads`). A `500` is left for a write whose connection goes
+without a word: a crash, a killed session of MySQL, a cut network. The storm has
+no such fault; `database_outage_test.dart` cuts the connection under the
+statement. The log was 22 KB for each. All seven promises held on both.
+
 Two promises broke once each on `dart:io` with PostgreSQL:
 
 - In the run of the table, p99 5 s after the load was 211 ms against 80 ms before
