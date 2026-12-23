@@ -364,7 +364,7 @@ final class Request {
     final previous = _id;
     _id = values.single;
     try {
-      final context = Container.current.currentScope?.get<LogContext>();
+      final context = Container.current.currentScope?.record<LogContext>();
       if (context != null && context.values['request_id'] == previous) {
         context.values['request_id'] = _id;
       }

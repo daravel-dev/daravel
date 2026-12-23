@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:f6ffe793467e -->
+<!-- sha256:2d353fa35647 -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -165,6 +165,35 @@ service-nya. `maybeInject<T>()` mengembalikan `null` bila tidak ada yang
 di-bind. Container ini bukan `get_it`: service scoped hidup di zone milik
 request, sehingga request yang berjalan bersamaan tidak pernah melihat
 instance milik yang lain.
+
+Singleton dibuat oleh request pertama yang membutuhkannya, dan semua request
+berikutnya mendapat instance yang sama. Karena itu factory-nya tidak bisa
+mengambil apa pun yang menjadi milik request pertama tadi: service scoped,
+`Request.current`, user, session, nilai `Context`, atau locale yang dipilih
+request itu. Factory tersebut mendapat `ScopeRequiredException` yang menyebut
+keduanya. Apa yang dibuat factory lewat `bind` dihitung sebagai bagian dari
+singleton. Ada dua jalan keluar: daftarkan service itu dengan `scoped` juga,
+atau biarkan ia menyimpan container dan bertanya saat dipakai:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-scope -->
+```dart
+/// A singleton: it keeps the container, not this request's audit.
+final class Invoices {
+  Invoices(this._container);
+  final Container _container;
+
+  String paidBy() => _container.make<RequestAudit>().request.ip;
+}
+
+// .withBindings((c) => c.singleton(Invoices.new))
+```
+<!-- /include -->
+
+`singleton(factory, keepsScoped: true)` mengizinkannya untuk satu binding:
+semua request berikutnya lalu mendapat apa yang dimiliki request pertama. Yang
+diperiksa hanya factory itu sendiri. Pekerjaan yang ia mulai dan tinggalkan
+berjalan, misalnya isi fungsi `async` setelah `await` pertamanya, tetap berjalan
+di scope request pertama: pakai `runDetached` untuk itu.
 
 ## Zone sebagai pengganti state global
 <!-- sha256:e6f492dd5121 -->

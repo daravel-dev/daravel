@@ -119,10 +119,10 @@ final class DebugQueryLog {
     if (scope == null) {
       return;
     }
-    var log = scope.get<DebugQueryLog>();
+    var log = scope.record<DebugQueryLog>();
     if (log == null) {
       log = DebugQueryLog._();
-      scope.put<DebugQueryLog>(log);
+      scope.putRecord<DebugQueryLog>(log);
     }
     if (log.queries.length < limit) {
       log.queries.add(event);
@@ -133,7 +133,7 @@ final class DebugQueryLog {
 
   /// The log of the current scope, if it ran any query.
   static DebugQueryLog? current() =>
-      Container.currentOrNull?.currentScope?.get<DebugQueryLog>();
+      Container.currentOrNull?.currentScope?.record<DebugQueryLog>();
 }
 
 /// One frame of the stack trace on the error page.

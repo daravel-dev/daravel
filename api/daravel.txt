@@ -2347,6 +2347,8 @@ ctor ScopeDisposeException.new(0) required String
 ctor ScopeDisposeException.new(1) required List<Object>
 ctor ScopeRequiredException.new generative
 ctor ScopeRequiredException.new(0) required BindingKey
+ctor ScopeRequiredException.new(path:) optional List<BindingKey> = const <BindingKey>[]
+ctor ScopeRequiredException.new(singleton:) optional BindingKey?
 ctor SecurityHeadersMiddleware.new const generative
 ctor SecurityHeadersMiddleware.new(contentSecurityPolicy:) optional Csp?
 ctor SecurityHeadersMiddleware.new(frameOptions:) optional String = 'DENY'
@@ -6590,6 +6592,7 @@ member Container.setRoot static method -> void
 member Container.setRoot(0) required Container?
 member Container.singleton method <T extends Object> -> void
 member Container.singleton(0) required T Function(Container)
+member Container.singleton(keepsScoped:) optional bool = false
 member Container.singleton(name:) optional String?
 member Container.tag method <T extends Object> -> void
 member Container.tag(0) required String
@@ -15213,6 +15216,8 @@ member Scope.put(name:) optional String?
 member ScopeDisposeException.errors field final List<Object>
 member ScopeDisposeException.scopeName field final String
 member ScopeRequiredException.key field final BindingKey
+member ScopeRequiredException.path field final List<BindingKey>
+member ScopeRequiredException.singleton field final BindingKey?
 member ScopedFeatures.activate method -> Future<void>
 member ScopedFeatures.activate(0) required String
 member ScopedFeatures.activate(1) optional Object? = true

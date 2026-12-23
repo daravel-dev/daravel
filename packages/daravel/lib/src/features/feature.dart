@@ -305,12 +305,12 @@ final class FeatureManager {
     if (scope == null) {
       return null;
     }
-    final existing = scope.get<_FeatureCache>();
+    final existing = scope.record<_FeatureCache>();
     if (existing != null) {
       return existing;
     }
     final created = _FeatureCache();
-    scope.put<_FeatureCache>(created);
+    scope.putRecord<_FeatureCache>(created);
     return created;
   }
 

@@ -467,12 +467,12 @@ final class DatabaseManager {
     if (scope.disposed) {
       return _lateQueryTimes[scope] ??= _QueryTime();
     }
-    final existing = scope.get<_QueryTime>();
+    final existing = scope.record<_QueryTime>();
     if (existing != null) {
       return existing;
     }
     final time = _QueryTime();
-    scope.put<_QueryTime>(time);
+    scope.putRecord<_QueryTime>(time);
     return time;
   }
 
@@ -2263,9 +2263,7 @@ final class _TransactionScope implements TransactionLevel {
     }
     final zone = Zone.current;
     final work = Scope.current;
-    final context = work == null || work.disposed
-        ? null
-        : Context.current.dehydrate();
+    final context = work == null || work.disposed ? null : Context.carried;
     Future<void> run() => CancellationToken.uncancellable(
       () => DatabaseManager.afterwards(
         callback,

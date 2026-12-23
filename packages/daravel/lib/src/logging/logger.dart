@@ -975,15 +975,15 @@ final class Logger {
       shareContext(context);
       return;
     }
-    (scope.get<LogContext>() ??
-            (scope..put<LogContext>(LogContext())).get<LogContext>()!)
+    (scope.record<LogContext>() ??
+            (scope..putRecord<LogContext>(LogContext())).record<LogContext>()!)
         .values
         .addAll(context);
   }
 
   /// Context of the current scope (empty outside a scope).
   Map<String, Object?> get scopeContext =>
-      _scope()?.get<LogContext>()?.values ?? const <String, Object?>{};
+      _scope()?.record<LogContext>()?.values ?? const <String, Object?>{};
 
   /// Logs [message] at debug level.
   void debug(String message, [Map<String, Object?>? context]) =>

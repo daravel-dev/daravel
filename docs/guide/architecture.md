@@ -158,6 +158,33 @@ one, and before the providers register, so they can use its services.
 not `get_it`: scoped services live in the request's zone, so concurrent
 requests never see each other's instances.
 
+The first request that needs a singleton builds it, and every later one gets
+the same instance. So its factory cannot take anything that belongs to that
+first request: a scoped service, `Request.current`, the user, the session, a
+`Context` value or a locale the request chose. It gets a
+`ScopeRequiredException` that names both. What the factory builds from a
+`bind` counts as the singleton. There are two ways out: register the service
+with `scoped` too, or let it keep the container and ask when it is used:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-scope -->
+```dart
+/// A singleton: it keeps the container, not this request's audit.
+final class Invoices {
+  Invoices(this._container);
+  final Container _container;
+
+  String paidBy() => _container.make<RequestAudit>().request.ip;
+}
+
+// .withBindings((c) => c.singleton(Invoices.new))
+```
+<!-- /include -->
+
+`singleton(factory, keepsScoped: true)` allows it for one binding: every later
+request then gets what the first one had. The check covers the factory itself.
+What it starts and leaves running, such as an `async` body after its first
+`await`, still runs in the first request's scope: use `runDetached` for that.
+
 ## Zones instead of global state
 
 A PHP request starts from an empty process; a Dart server handles many
