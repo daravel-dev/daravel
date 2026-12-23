@@ -166,8 +166,15 @@ final class UrlSigner {
   ///
   /// Throws an [ArgumentError] for a path that begins with `//` without a
   /// [host], and with one for a [host] that holds a `/` or a path that does
-  /// not begin with one: [verify] accepts none of them.
+  /// not begin with one: [verify] accepts none of them. A `#fragment`, which
+  /// a client does not send, is refused too: add it to the signed URL.
   String sign(String pathAndQuery, {DateTime? expires, String? host}) {
+    if (pathAndQuery.contains('#')) {
+      throw ArgumentError(
+        'A fragment is no part of what is signed: add it to the signed URL',
+        'pathAndQuery',
+      );
+    }
     if (_bound(pathAndQuery, host) == null) {
       throw host == null
           ? ArgumentError(

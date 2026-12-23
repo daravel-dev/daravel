@@ -1043,7 +1043,9 @@ final class Router {
   /// Generates a signed URL (absolute by default) that
   /// `ValidateSignatureMiddleware` can verify; [expires] adds expiry.
   ///
-  /// Refuses what [url] refuses, before anything is signed.
+  /// Refuses what [url] refuses, before anything is signed. `signature` and
+  /// `expires` are reserved, as in Laravel: a [query] that holds one of them
+  /// is an [ArgumentError].
   String signedUrl(
     String name, {
     Map<String, Object?> params = const <String, Object?>{},
@@ -1056,6 +1058,18 @@ final class Router {
       throw StateError(
         'Signed URLs require APP_KEY (run `dartisan key:generate`).',
       );
+    }
+    for (final reserved in const [
+      UrlSigner.signatureParam,
+      UrlSigner.expiresParam,
+    ]) {
+      if (query.containsKey(reserved)) {
+        throw ArgumentError(
+          '"$reserved" is reserved in the query of a signed URL (how long it '
+              'is valid is `expires:`)',
+          'query',
+        );
+      }
     }
     final (:host, :path) = _target(name, params, query);
     final signed = signer.sign(

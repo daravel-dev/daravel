@@ -181,4 +181,35 @@ void main() {
       isFalse,
     );
   });
+
+  test('signature and expires are reserved in the query', () {
+    for (final name in ['signature', 'expires']) {
+      expect(
+        () => router().signedUrl(
+          'files',
+          params: {'path': 'a'},
+          query: {name: '1'},
+        ),
+        throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'query')),
+      );
+      // An unsigned URL may have them.
+      expect(
+        router().url('files', params: {'path': 'a'}, query: {name: '1'}),
+        '/files/a?$name=1',
+      );
+    }
+  });
+
+  test('a fragment is added to a signed URL, not signed', () async {
+    final signer = router().signer!;
+    expect(() => signer.sign('/files/a#page=2'), throwsArgumentError);
+    // A value with the character in it is escaped, and signed.
+    final signed = router().signedUrl(
+      'files',
+      params: {'path': 'a#1'},
+      query: {'q': '#2'},
+      absolute: false,
+    );
+    expect(await get(signed, host: 'plain.test'), answers(200, 'file a#1'));
+  });
 }
