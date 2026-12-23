@@ -1687,8 +1687,11 @@ class MySQLConnection {
   static final _beginOfTransaction = RegExp(
       '^$_betweenWords(?:begin|start\\s+transaction)\\b',
       caseSensitive: false);
+
+  /// One blank at a time: a `\s+` in here could split a run of them in 2^n
+  /// ways, and 25 in front of an UPDATE held up the isolate for seconds.
   static const _betweenWords =
-      r'(?:\s+|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|#[^\n]*\n|--\s[^\n]*\n)*';
+      r'(?:\s|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|#[^\n]*\n|--\s[^\n]*\n)*';
 
   Future<T> _runTransaction<T>(
       FutureOr<T> Function(MySQLConnection conn) callback) async {
