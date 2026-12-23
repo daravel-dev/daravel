@@ -60,6 +60,17 @@ void main() {
     expect(html, isNot(contains('<x-mail')));
   });
 
+  test('the attributes of a button may stand in single quotes', () {
+    const markdown =
+        "<x-mail::button color='success' :url='https://x.test/?a=\"1\"'>"
+        'Pay</x-mail::button>';
+    final html = theme.render(markdown);
+    expect(html, contains('href="https://x.test/?a=&quot;1&quot;"'));
+    expect(html, contains('class="button button-success"'));
+    expect(markdownToText(markdown), 'Pay: https://x.test/?a="1"');
+    expect(markdownToText('<x-mail::button>Pay</x-mail::button>'), 'Pay');
+  });
+
   test('a markdown link or image keeps the addresses Laravel keeps', () {
     for (final address in [
       'javascript:a(1)',
