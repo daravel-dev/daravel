@@ -218,6 +218,19 @@ void main() {
       },
     );
 
+    test('at the end of a transaction in rollbackAfter: its callbacks run, '
+        'as without the wrapper', () async {
+      failOn<DbTransactionCommitted>(2);
+      var ran = 0;
+      await db.rollbackAfter(() async {
+        await expectLater(
+          db.transaction(() => db.afterCommit(() => ran++)),
+          fromListener,
+        );
+      });
+      expect(ran, 1);
+    });
+
     test('after a rollback: the caller sees the error of the body', () async {
       failOn<DbTransactionRolledBack>(1);
       await expectLater(

@@ -1265,9 +1265,10 @@ final class DatabaseManager {
           parent.traffic.rollbacks.remove(undone);
           undone.complete();
         }
-      }
-      if (child?.outcome == _Outcome.committed && child!.commits.isNotEmpty) {
-        await callbacks(() => _runAfterCommitCallbacks(child!.commits));
+        // Also when a listener of the commit threw.
+        if (child?.outcome == _Outcome.committed && child!.commits.isNotEmpty) {
+          await callbacks(() => _runAfterCommitCallbacks(child!.commits));
+        }
       }
       return result;
     }, held: identical(Zone.current[_heldKey], parent));
