@@ -519,6 +519,22 @@ void main() {
       expect(url.queryParameters['X-Amz-Expires'], '1800');
     });
 
+    test('are valid until the second given, whatever the moment', () {
+      // Signed a moment after `30.minutes.fromNow` was read.
+      Clock.fake(DateTime.utc(2030, 1, 2, 3, 4, 5, 0, 250));
+      addTearDown(Clock.restore);
+      final expiration = DateTime.utc(2030, 1, 2, 3, 34, 5, 0, 200);
+      for (final url in [
+        disk.temporaryUrl('a.txt', expiration: expiration),
+        disk.temporaryUploadUrl('a.txt', expiration: expiration).url,
+      ]) {
+        expect(Uri.parse(url).queryParameters['X-Amz-Expires'], '1800');
+      }
+      final form = disk.temporaryUploadForm('a.txt', expiration: expiration);
+      final policy = utf8.decode(base64.decode(form.fields['policy']!));
+      expect(policy, contains('"expiration":"2030-01-02T03:34:05Z"'));
+    });
+
     test('S3 errors carry S3 codes', () async {
       final wrongKey = S3Disk.fromConfig(
         's3',
