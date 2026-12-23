@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- `/up/ready` fails while a Redis server of its own that holds the sessions, or the denylist of a JWT guard (a `RedisConfig` made in code), is down. It asked the `default` connection only, and answered 200 while every request with a session got a 503.
 - `Cache.remember`, `rememberForever` and `flexible` threw while Redis was down, though the guide promises that a read is a miss then: the lock, the write or its release failed. They now compute without the lock and without a write, and a store lost while they compute does not lose the value.
 - On the `tiered` store, a read through `Cache.tags` threw while Redis was down, and a tag whose id could not be read was given a new one when the write after it got through, which forgot everything the tag held. Such a read is a miss now, and the tag keeps its id.
 - A page of the `web` group that never touches the session is served to a visitor without a session cookie too while Redis (or the store of the `cache` driver) cannot be read; before, the save of the new session failed it with a 500.
