@@ -376,31 +376,168 @@ void idempotentDatabaseTests(StoreServer server) {
       expect(await apps.first.run(() => DB.table('cache_locks').count()), 0);
     });
 
-    test('of many requests at once one runs there too', () async {
-      final apps = [await boot(), await boot()];
-      // As a middleware that finds the user or the tenant first.
-      around = (route) => DB.transaction(() async {
-        await DB.table('orders').where('id', 1).first();
-        return route();
-      });
-      for (var i = 1; i <= 40; i++) {
-        final answers = await Future.wait([
-          for (var j = 0; j < 8; j++)
-            Future<void>.delayed(Duration(milliseconds: 2 * j))
-                .then((_) => send(apps[j % 2], key: 'order-$i')),
-        ]);
-        expect(runs, i);
-        for (final a in answers) {
-          // A 503 where the database gave the transaction up (a deadlock).
-          expect(a.status, anyOf(201, 409, 503), reason: '${a.exception}');
-          if (a.status != 201) {
-            expect(a.headers.has('retry-after'), isTrue);
+    /// A transaction at [level], the server's own when null, that has read
+    /// something before the route: as a middleware that finds the user or the
+    /// tenant first. MySQL and MariaDB take the level from the environment.
+    Future<Response> Function(Future<Response> Function()) readsFirst(
+      String? level, {
+      Future<void> Function()? then,
+    }) =>
+        (route) => DB.transaction(() async {
+          final pg = server.connection == 'pgsql';
+          if (level != null && pg) {
+            await DB.statement('SET TRANSACTION ISOLATION LEVEL $level');
           }
+          await DB.table('orders').where('id', 1).first();
+          if (level != null) {
+            final now = await DB.select(
+              pg
+                  ? "SELECT current_setting('transaction_isolation') AS level"
+                  : 'SELECT @@transaction_isolation AS level',
+            );
+            expect(
+              '${now.single['level']}'.toUpperCase().replaceAll('-', ' '),
+              level,
+            );
+          }
+          await then?.call();
+          return route();
+        });
+
+    for (final (level, rounds) in [
+      (null, 40),
+      ('REPEATABLE READ', 10),
+      ('SERIALIZABLE', 10),
+    ]) {
+      final at = level == null ? '' : ' at $level';
+      final env = {'DB_ISOLATION_LEVEL': ?level};
+
+      // One that is there: at SERIALIZABLE MySQL and MariaDB lock what a read
+      // touches, and where there is no row, the place of the next one.
+      Future<void> seed(Application app) =>
+          app.run(() => DB.table('orders').insert({'item': 'seen'}));
+
+      test('a repeat whose transaction began before the first one ended does '
+          'not run$at', () async {
+        final apps = [await boot(env: env), await boot(env: env)];
+        await seed(apps.first);
+        final began = Completer<void>();
+        final ended = Completer<void>();
+        around = readsFirst(
+          level,
+          then: () async {
+            began.complete();
+            await ended.future;
+          },
+        );
+        final repeat = send(apps.last);
+        await began.future;
+        around = (route) => DB.transaction(route);
+        expect((await send(apps.first)).status, 201);
+        ended.complete();
+        final answer = await repeat;
+        expect(runs, 1);
+        // A 503 where that transaction cannot see the answer.
+        expect((
+          answer.status,
+          replayed(answer),
+        ), anyOf((201, true), (503, false)));
+        if (answer.status == 503) {
+          expect(answer.headers.has('retry-after'), isTrue);
         }
-        expect(replayed(await send(apps.first, key: 'order-$i')), isTrue);
-      }
-      expect(await orders(apps.first), 40);
+        around = readsFirst(level);
+        await expectReplay(apps.last);
+        expect(await orders(apps.first), 1 + 1);
+      });
+
+      test('of many requests at once one runs there too$at', () async {
+        final apps = [await boot(env: env), await boot(env: env)];
+        await seed(apps.first);
+        around = readsFirst(level);
+        for (var i = 1; i <= rounds; i++) {
+          final answers = await Future.wait([
+            for (var j = 0; j < 8; j++)
+              Future<void>.delayed(Duration(milliseconds: 2 * j))
+                  .then((_) => send(apps[j % 2], key: 'order-$i')),
+          ]);
+          expect(runs, i);
+          for (final a in answers) {
+            // A 503 where the database gave the transaction up (a deadlock).
+            expect(a.status, anyOf(201, 409, 503), reason: '${a.exception}');
+            if (a.status != 201) {
+              expect(a.headers.has('retry-after'), isTrue);
+            }
+          }
+          expect(replayed(await send(apps.first, key: 'order-$i')), isTrue);
+        }
+        expect(await orders(apps.first), 1 + rounds);
+      });
+    }
+
+    test('nothing but the answer is ever in the table: a process that dies '
+        'leaves no row that a server of 1.31 would read', () async {
+      final app = await boot();
+      late int rows;
+      answer = () async {
+        rows = await DB.table('cache').count();
+        return Response.created({'run': runs});
+      };
+      expect(((await send(app)).status, rows), (201, 0));
+      await expectReplay(app);
     });
+
+    // Two connections that wait for each other. PostgreSQL ends the one that
+    // finds out, MySQL and MariaDB the one that wrote less.
+    // PostgreSQL loses the savepoint alone, so nothing is left to try again.
+    for (final (attempts, status, ran) in [
+      (1, 503, 0),
+      if (server.connection == 'pgsql') (3, 503, 0) else (3, 201, 1),
+    ]) {
+      test('a deadlock before the handler, with $attempts attempts: '
+          '$status', () async {
+        final apps = [await boot(), await boot()];
+        await apps.first.run(() => DB.table('orders').insert({'item': 'x'}));
+        final locked = Completer<void>();
+        final updated = Completer<void>();
+        final other = apps.last.run(
+          () => DB.transaction(() async {
+            await DB.table('orders').insert([
+              for (var i = 0; i < 200; i++) {'item': 'heavy'},
+            ]);
+            await (server.connection == 'pgsql'
+                ? DB.statement('LOCK TABLE cache_locks IN EXCLUSIVE MODE')
+                : DB.select('SELECT * FROM cache_locks FOR UPDATE'));
+            locked.complete();
+            await updated.future;
+            // The request waits for `cache_locks` by then.
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+            await DB.table('orders').where('item', 'x').update({'item': 'y'});
+            throw const _Undo();
+          }),
+        );
+        final undone = expectLater(other, throwsA(isA<_Undo>()));
+        await locked.future;
+        var tries = 0;
+        around = (route) => DB.transaction(() async {
+          tries++;
+          await DB.table('orders').where('id', 1).update({'item': 'z'});
+          if (!updated.isCompleted) {
+            updated.complete();
+          }
+          return route();
+        }, attempts: attempts);
+        final response = await send(apps.first);
+        await undone;
+        expect((response.status, runs), (status, ran));
+        expect(response.headers.has('retry-after'), status == 503);
+        if (server.connection != 'pgsql') {
+          expect(tries, attempts == 1 ? 1 : 2);
+        }
+        around = (route) => DB.transaction(route);
+        expect((await send(apps.first)).status, 201);
+        expect(runs, 1);
+      });
+    }
 
     test('a refusal gives the key back and leaves nothing', () async {
       final app = await boot();
@@ -414,8 +551,7 @@ void idempotentDatabaseTests(StoreServer server) {
       await expectReplay(app, run: 2);
     });
 
-    test('a store that fails refuses, also when the transaction is lost with '
-        'it', () async {
+    test('a store that fails refuses', () async {
       final app = await boot();
       around = (route) => DB.transaction(() async {
         await DB.statement('ALTER TABLE cache_locks RENAME TO locks_away');
@@ -516,4 +652,8 @@ void idempotentDatabaseTests(StoreServer server) {
       expect(await orders(apps.first), 1);
     });
   });
+}
+
+final class _Undo implements Exception {
+  const _Undo();
 }

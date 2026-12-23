@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- Idempotency on a `database` store: inside a transaction on the same connection, the second look for a finished request reads the rows as they are now.
+- Idempotency on a `database` store: inside a transaction on the same connection, the second look for a finished request reads the rows as they are now, and where that transaction cannot see them (PostgreSQL at `REPEATABLE READ`) the answer is a `503` with `Retry-After`.
