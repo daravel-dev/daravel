@@ -148,14 +148,21 @@ final class PgWirePool implements PgPool {
     }
   }
 
-  /// Takes out the one that has waited longest.
+  /// How many connections that become free are for [_waiters], because reads
+  /// were kept away from them for that.
+  int _promised = 0;
+
+  /// Takes out the one whose turn it is: the one that has waited longest,
+  /// unless the place is [_promised].
   _Waiter? _nextWaiter() {
-    if (_readers.isEmpty && _waiters.isEmpty) {
-      return null;
+    if (_waiters.isEmpty) {
+      _promised = 0;
+      return _readers.isEmpty ? null : _readers.removeFirst();
     }
-    if (_waiters.isEmpty ||
-        _readers.isNotEmpty &&
-            _readers.first.deadline < _waiters.first.deadline) {
+    if (_promised > 0) {
+      _promised--;
+    } else if (_readers.isNotEmpty &&
+        _readers.first.deadline < _waiters.first.deadline) {
       return _readers.removeFirst();
     }
     final waiter = _waiters.removeFirst();
@@ -341,6 +348,9 @@ final class PgWirePool implements PgPool {
   }
 
   void _end(PgLine line) {
+    if (line._isReserved) {
+      _promised++;
+    }
     line.connection.endSharing();
     giveBack(line.connection, line._since, null)?.ignore();
   }
@@ -348,8 +358,10 @@ final class PgWirePool implements PgPool {
   PgLine _begin(PgWireConnection connection) {
     final line = PgLine._(connection..beginSharing(), pgNow());
     _lines.add(line);
-    _reserve();
+    // Reads first: those that need it alone have had their turn, or get it
+    // once these are done.
     _fill();
+    _reserve();
     return line;
   }
 

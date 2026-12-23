@@ -1,0 +1,338 @@
+@Tags(['integration'])
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:postgres/postgres.dart' as pg;
+import 'package:test/test.dart';
+
+/// Short reads that share a connection (`DB_PGSQL_SHARED_READS`) on a real
+/// server, with more of them at once than connections. Every read asks for a
+/// value of its own and looks at what it got. Runs when `DARAVEL_TEST_PG` is
+/// set.
+void main() {
+  final url = Platform.environment['DARAVEL_TEST_PG'];
+  if (url == null || url.isEmpty) {
+    test(
+      'postgres shared reads (skipped: DARAVEL_TEST_PG not set)',
+      () {},
+      skip: true,
+    );
+    return;
+  }
+  final uri = Uri.parse(url);
+  final [username, secret] = uri.userInfo.split(':');
+  const table = 'shared_reads_rows';
+  const read = 'SELECT id, tenant, body FROM $table WHERE id = \$1';
+
+  Future<PostgresDriver> open({
+    int pool = 2,
+    int shared = 8,
+    String? as,
+    Duration queryTimeout = const Duration(seconds: 10),
+  }) async {
+    final driver = PostgresDriver(
+      host: uri.host,
+      port: uri.port,
+      database: uri.path.substring(1),
+      username: as ?? username,
+      password: Uri.decodeComponent(secret),
+      maxConnections: pool,
+      sharedReads: shared,
+      queryTimeout: queryTimeout,
+      client: PostgresClient.daravel,
+    );
+    await driver.connect();
+    addTearDown(driver.close);
+    return driver;
+  }
+
+  late PostgresDriver admin;
+  setUpAll(() async {
+    admin = PostgresDriver(
+      host: uri.host,
+      port: uri.port,
+      database: uri.path.substring(1),
+      username: username,
+      password: Uri.decodeComponent(secret),
+      maxConnections: 2,
+    );
+    await admin.connect();
+    await admin.unprepared(
+      'DROP TABLE IF EXISTS $table; '
+      'CREATE TABLE $table (id bigint PRIMARY KEY, tenant text, body text); '
+      "INSERT INTO $table SELECT n, 't' || n % 2, 'row ' || n "
+      'FROM generate_series(1, 1000) n; '
+      "INSERT INTO $table VALUES (5000, 't0', repeat('x', 1000000));",
+    );
+  });
+  tearDownAll(() async {
+    await admin.unprepared('DROP TABLE IF EXISTS $table');
+    await admin.close();
+  });
+
+  /// Reads row [n] of its own; what it gives is an error or true.
+  Future<Object> own(QueryExecutor on, int n, [String sql = read]) async {
+    try {
+      final rows = await on.select(sql, [n]);
+      if (rows.length != 1 || rows.single['id'] != n) {
+        fail('Read $n got $rows');
+      }
+      return true;
+    } on TestFailure {
+      rethrow;
+    } catch (error) {
+      return error;
+    }
+  }
+
+  Future<List<Object>> many(QueryExecutor on, int count, {int from = 1}) =>
+      Future.wait([for (var i = 0; i < count; i++) own(on, from + i)]);
+
+  Future<Set<Object?>> backends(PostgresDriver on) async => {
+    for (final row in await admin.select(
+      'SELECT pid FROM pg_stat_activity WHERE query LIKE \$1',
+      ['SELECT id, tenant%'],
+    ))
+      row['pid'],
+  };
+
+  test('64 readers at a time each get their own rows, with statements that '
+      'come for the first time among them', () async {
+    final driver = await open();
+    for (var round = 0; round < 40; round++) {
+      final got = await Future.wait([
+        for (var i = 0; i < 64; i++)
+          own(
+            driver,
+            1 + (round * 64 + i) % 1000,
+            i % 8 == 0 ? '$read AND $round = $round' : read,
+          ),
+      ]);
+      expect(got, everyElement(true));
+    }
+  });
+
+  test('An error is that of its own read', () async {
+    final driver = await open();
+    const divide = r'SELECT 10 / $1::int8 AS id';
+    await driver.select(divide, [1]);
+    await many(driver, 4);
+    for (var round = 0; round < 20; round++) {
+      final got = await Future.wait([
+        for (var i = 0; i < 48; i++)
+          if (i % 5 == 2)
+            driver
+                .select(divide, [0])
+                .then<Object>((rows) => rows, onError: (Object e) => e)
+          else
+            own(driver, i + 1),
+      ]);
+      for (final (i, value) in got.indexed) {
+        expect(
+          value,
+          i % 5 == 2
+              ? isA<pg.ServerException>().having((e) => e.code, 'code', '22012')
+              : isTrue,
+        );
+      }
+    }
+  });
+
+  test(
+    'A table that changes while its reads share: all are answered',
+    () async {
+      final driver = await open();
+      const sql = 'SELECT * FROM $table WHERE id = \$1';
+      for (var i = 0; i < 6; i++) {
+        await Future.wait([for (var n = 1; n < 30; n++) own(driver, n, sql)]);
+      }
+      addTearDown(
+        () => admin.unprepared('ALTER TABLE $table DROP COLUMN IF EXISTS more'),
+      );
+      final reads = <Future<Object>>[];
+      for (var i = 0; i < 6; i++) {
+        reads.addAll([for (var n = 1; n < 60; n++) own(driver, n, sql)]);
+        await admin.unprepared(
+          i.isEven
+              ? 'ALTER TABLE $table ADD COLUMN more int'
+              : 'ALTER TABLE $table DROP COLUMN more',
+        );
+        reads.addAll([for (var n = 1; n < 60; n++) own(driver, n, sql)]);
+      }
+      expect(await Future.wait(reads), everyElement(true));
+    },
+  );
+
+  test('A killed backend fails at most the reads that were with it, and the '
+      'next ones work', () async {
+    final driver = await open(pool: 3);
+    await many(driver, 60);
+    var failed = 0;
+    for (var round = 0; round < 10; round++) {
+      final reads = [
+        for (var i = 0; i < 40; i++)
+          Future<void>.delayed(Duration(microseconds: 100 * i))
+              .then((_) => own(driver, 1 + round * 40 + i)),
+      ];
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      final killed = (await backends(driver)).take(1).toList();
+      for (final pid in killed) {
+        await admin.select('SELECT pg_terminate_backend(\$1::int)', [pid]);
+      }
+      // The server has only sent the signal: the backend may end now, or with
+      // the reads that come next. One line of reads at most, all in all.
+      final got = [...await Future.wait(reads), ...await many(driver, 30)];
+      final errors = got.where((value) => value != true).toList();
+      expect(errors.length, lessThanOrEqualTo(8), reason: '$errors');
+      failed += errors.length;
+      final watch = Stopwatch()..start();
+      while ((await backends(driver)).intersection({...killed}).isNotEmpty) {
+        if (watch.elapsed > const Duration(seconds: 5)) {
+          fail('The backend does not end.');
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(await many(driver, 30), everyElement(true));
+    }
+    print('$failed reads failed with 10 backends');
+  });
+
+  test('What a request sets for its session or transaction reaches no shared '
+      'read: row-level security', () async {
+    const role = 'shared_reads_tenant';
+    await admin.unprepared(
+      'DROP ROLE IF EXISTS $role; '
+      "CREATE ROLE $role LOGIN PASSWORD '${Uri.decodeComponent(secret)}'; "
+      'GRANT SELECT ON $table TO $role; '
+      'ALTER TABLE $table ENABLE ROW LEVEL SECURITY; '
+      'CREATE POLICY of_tenant ON $table TO $role '
+      "USING (tenant = current_setting('app.tenant', true));",
+    );
+    addTearDown(
+      () => admin.unprepared(
+        'DROP POLICY of_tenant ON $table; '
+        'ALTER TABLE $table DISABLE ROW LEVEL SECURITY; '
+        'REVOKE ALL ON $table FROM $role; DROP ROLE $role;',
+      ),
+    );
+    final driver = await open(pool: 3, as: role);
+    const count = 'SELECT count(*) AS n FROM $table';
+    // Proved short, so that it shares.
+    await driver.select(count);
+    var ofTenants = 0;
+    Future<void> tenant(int number) async {
+      final sees = await driver.transaction((tx) async {
+        await tx.select("SELECT set_config('app.tenant', \$1, true)", [
+          't$number',
+        ]);
+        return tx.select('SELECT DISTINCT tenant FROM $table');
+      });
+      expect(sees, [
+        {'tenant': 't$number'},
+      ]);
+      ofTenants++;
+    }
+
+    Future<void> session(int number) => driver.select(
+      "SELECT set_config('app.tenant', \$1, false)",
+      ['t$number'],
+    );
+    for (var round = 0; round < 30; round++) {
+      final nobody = [for (var i = 0; i < 20; i++) driver.select(count)];
+      final work = [
+        tenant(round % 2),
+        session(round % 2),
+        tenant(1 - round % 2),
+      ];
+      nobody.addAll([for (var i = 0; i < 20; i++) driver.select(count)]);
+      for (final rows in await Future.wait(nobody)) {
+        expect(rows.single['n'], 0, reason: 'round $round');
+      }
+      await Future.wait(work);
+    }
+    expect(ofTenants, 60);
+  });
+
+  test('A big answer that nobody looks at holds up no other read', () async {
+    final driver = await open(pool: 1);
+    await many(driver, 20);
+    final reads = [
+      own(driver, 1),
+      // A megabyte, dropped by its caller.
+      driver.select(read, [5000]),
+      for (var i = 2; i < 8; i++) own(driver, i),
+    ];
+    unawaited(reads[1]);
+    final watch = Stopwatch()..start();
+    expect(await Future.wait([reads[0], ...reads.skip(2)]), everyElement(true));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+    expect(await many(driver, 20), everyElement(true));
+  });
+
+  test('A transaction behind 200 reads waits for those of one connection, '
+      'though more keep coming', () async {
+    final driver = await open(pool: 4);
+    // A statement rests for a second when this process, still cold, holds it
+    // up.
+    final watch = Stopwatch()..start();
+    while (watch.elapsed < const Duration(milliseconds: 2500)) {
+      await many(driver, 200);
+    }
+    final waits = <int>[];
+    for (var round = 0; round < 20; round++) {
+      var goesOn = true;
+      var answered = 0;
+      final readers = [
+        for (var i = 0; i < 200; i++)
+          () async {
+            while (goesOn) {
+              expect(await own(driver, 1 + i), isTrue);
+              answered++;
+            }
+          }(),
+      ];
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final before = answered;
+      late int during;
+      await driver.transaction((tx) async {
+        during = answered - before;
+        expect(await own(tx, 7), isTrue);
+      });
+      goesOn = false;
+      await Future.wait(readers);
+      waits.add(during);
+    }
+    waits.sort();
+    print('reads answered while a transaction waited: $waits');
+    // Four connections with eight reads each: with the batch before it, that
+    // is 64 at most; the median, for a busy machine may hold one up.
+    expect(waits[waits.length ~/ 2], lessThan(120));
+  });
+
+  test('Transactions without an end do not keep the reads waiting for ever, '
+      'on one connection', () async {
+    final driver = await open(pool: 1);
+    await many(driver, 10);
+    var goesOn = true;
+    var written = 0;
+    final writers = [
+      for (var i = 0; i < 20; i++)
+        () async {
+          while (goesOn) {
+            await driver.transaction((tx) => own(tx, 1 + i));
+            written++;
+          }
+        }(),
+    ];
+    for (var round = 0; round < 10; round++) {
+      final before = written;
+      expect(await many(driver, 40), everyElement(true));
+      expect(written - before, lessThan(400));
+    }
+    goesOn = false;
+    await Future.wait(writers);
+  });
+}
