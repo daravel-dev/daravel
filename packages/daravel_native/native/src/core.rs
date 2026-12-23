@@ -162,6 +162,8 @@ pub struct Pool {
     shared: Mutex<Lent>,
     /// Cores that want a connection and got none.
     hungry: AtomicUsize,
+    /// Logins begun, for their nonces.
+    logins: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -196,6 +198,7 @@ impl Pool {
             nonce,
             shared: Mutex::default(),
             hungry: AtomicUsize::new(0),
+            logins: AtomicUsize::new(0),
         }
     }
     fn lent(&self) -> std::sync::MutexGuard<'_, Lent> {
@@ -1001,7 +1004,8 @@ impl Core {
                     database: pool.database.clone(),
                 })),
                 Kind::Postgres { cached } => {
-                    let nonce = format!("{}{}", pool.nonce, lent.open);
+                    // Never the same twice.
+                    let nonce = format!("{}{}", pool.nonce, pool.logins.fetch_add(1, Ordering::Relaxed));
                     let s = postgres::Session::new(
                         postgres::Login {
                             user: pool.user.clone(),

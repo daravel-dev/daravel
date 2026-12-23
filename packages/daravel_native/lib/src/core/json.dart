@@ -254,33 +254,88 @@ final class _Writer {
   }
 
   void _other(CoreResult source, int form, int start, int end) {
-    final kind = switch (form) {
-      2 => CellKind.int64Le,
-      3 => CellKind.int64Be,
-      4 => CellKind.int32Le,
-      5 => CellKind.int32Be,
-      7 => CellKind.mysqlDateTime,
-      _ => CellKind.timestamp,
-    };
-    final value = source.value(kind, start, end);
-    if (value is int) return _int(value);
-    // The text of the driver, then as above.
-    final text = value is String ? value : '$value';
+    switch (form) {
+      case 7:
+        final d = source.bytes;
+        final n = end - start;
+        if (n < 4) return _null();
+        _date(
+          d[start] | d[start + 1] << 8,
+          d[start + 2],
+          d[start + 3],
+          n > 4 ? d[start + 4] * 3600 + d[start + 5] * 60 + d[start + 6] : 0,
+          n > 7 ? source.value(CellKind.int32Le, start + 7, end)! as int : 0,
+        );
+      case 8:
+        // Days since 1 March 0000 and the rest of the day.
+        final us = source.value(CellKind.int64Be, start, end)! as int;
+        final day = (us - us % 86400000000) ~/ 86400000000;
+        final rest = us - day * 86400000000;
+        final z = day + 730425;
+        final era = (z - z % 146097) ~/ 146097;
+        final doe = z - era * 146097;
+        final yoe = (doe - doe ~/ 1460 + doe ~/ 36524 - doe ~/ 146096) ~/ 365;
+        final doy = doe - (365 * yoe + yoe ~/ 4 - yoe ~/ 100);
+        final mp = (5 * doy + 2) ~/ 153;
+        final month = mp < 10 ? mp + 3 : mp - 9;
+        final seconds = rest ~/ 1000000;
+        _date(
+          yoe + era * 400 + (month <= 2 ? 1 : 0),
+          month,
+          doy - (153 * mp + 2) ~/ 5 + 1,
+          seconds,
+          rest - seconds * 1000000,
+        );
+      default:
+        _int(
+          source.value(
+                switch (form) {
+                  2 => CellKind.int64Le,
+                  3 => CellKind.int64Be,
+                  4 => CellKind.int32Le,
+                  _ => CellKind.int32Be,
+                },
+                start,
+                end,
+              )!
+              as int,
+        );
+    }
+  }
+
+  void _two(int at, int v) {
+    final tens = v ~/ 10;
+    out[at] = 0x30 + tens;
+    out[at + 1] = 0x30 + v - tens * 10;
+  }
+
+  /// `"2026-01-02T03:04:05.000000Z"`.
+  void _date(int year, int month, int day, int seconds, int micros) {
     ensure(29);
     final o = out;
-    var at = length;
-    o[at++] = 0x22;
-    for (var k = 0; k < text.length; k++) {
-      o[at++] = k == 10 ? 0x54 : text.codeUnitAt(k);
-    }
-    if (text.length == 19) o[at++] = 0x2E;
-    final stop = length + 27;
-    while (at < stop) {
-      o[at++] = 0x30;
-    }
-    o[at++] = 0x5A;
-    o[at++] = 0x22;
-    length = at;
+    final at = length;
+    final hours = seconds ~/ 3600;
+    final minutes = seconds ~/ 60 - hours * 60;
+    o[at] = 0x22;
+    _two(at + 1, year ~/ 100);
+    _two(at + 3, year % 100);
+    o[at + 5] = 0x2D;
+    _two(at + 6, month);
+    o[at + 8] = 0x2D;
+    _two(at + 9, day);
+    o[at + 11] = 0x54;
+    _two(at + 12, hours);
+    o[at + 14] = 0x3A;
+    _two(at + 15, minutes);
+    o[at + 17] = 0x3A;
+    _two(at + 18, seconds % 60);
+    o[at + 20] = 0x2E;
+    _two(at + 21, micros ~/ 10000);
+    _two(at + 23, micros ~/ 100 % 100);
+    _two(at + 25, micros % 100);
+    o[at + 27] = 0x5A;
+    o[at + 28] = 0x22;
+    length = at + 29;
   }
 
   void _int(int value) {
