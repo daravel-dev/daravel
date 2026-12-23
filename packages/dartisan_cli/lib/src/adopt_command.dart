@@ -332,26 +332,36 @@ final class AdoptCommand extends Command<int> {
     Map<String, String> own,
     _Report report,
   ) {
+    // What a URL says of whom to trust stands in settings of its own from
+    // here on, which the URL of the other application cannot replace.
+    final ownUrl = splitTrustOfUrl(own['DB_URL'] ?? '');
+    final ownTls = settingsOfTls(ownUrl.tls);
     var query = const <String, String>{};
     if (connection.url.text case final url? when serverOfUrl(url) != null) {
-      final split = splitTlsOfUrl(url);
-      query = split.parameters;
+      final split = splitTrustOfUrl(url);
+      query = split.tls;
       adopted['DB_CONNECTION'] = driver;
       adopted['DB_URL'] = split.url;
+      for (final MapEntry(:key, :value) in split.others.entries) {
+        if ((own[key] ?? '').isEmpty) {
+          adopted[key] = value;
+        }
+      }
     } else {
       adopted.putIfAbsent('DB_DATABASE', () => 'laravel');
     }
-    // A mode in the URL is a setting of this project as DB_SSLMODE is, and
-    // stands there from now on: the URL may be Laravel's.
-    final ownUrl = splitTlsOfUrl(own['DB_URL'] ?? '');
-    final mine = {
-      for (final key in {...LaravelDatabaseTls.keys, 'MYSQL_ATTR_SSL_CA'})
-        if ((ownUrl.settings[key] ?? own[key] ?? '').isNotEmpty)
-          key: ownUrl.settings[key] ?? own[key]!,
-    };
-    if (ownUrl.settings.isNotEmpty) {
+    if (ownTls.isNotEmpty || ownUrl.others.isNotEmpty) {
       adopted.putIfAbsent('DB_URL', () => ownUrl.url);
     }
+    for (final MapEntry(:key, :value) in ownUrl.others.entries) {
+      adopted[key] = value;
+      report.note('$key=$value: moved here from the DB_URL of this .env.');
+    }
+    final mine = {
+      for (final key in {...LaravelDatabaseTls.keys, 'MYSQL_ATTR_SSL_CA'})
+        if ((ownTls[key] ?? own[key] ?? '').isNotEmpty)
+          key: ownTls[key] ?? own[key]!,
+    };
     final tls = LaravelDatabaseTls(connection, driver, query: query, own: mine);
     final strictness = LaravelDatabaseTls.strictnessOf(mine, driver);
     final laravel = tls.prefers
@@ -366,8 +376,8 @@ final class AdoptCommand extends Command<int> {
         report.warn(title, detail);
       }
     }
-    if (ownUrl.parameters.isNotEmpty) {
-      final what = ownUrl.parameters.entries
+    if (ownUrl.tls.isNotEmpty) {
+      final what = ownUrl.tls.entries
           .map((e) => '${e.key}=${e.value}')
           .join(', ');
       report.note(
@@ -378,10 +388,14 @@ final class AdoptCommand extends Command<int> {
       );
     }
     if (stays) {
-      adopted.addAll(ownUrl.settings);
+      adopted.addAll(ownTls);
+      final what = mine.entries
+          .where((e) => e.key != 'DB_SSLCERT' && e.key != 'DB_SSLKEY')
+          .map((e) => '${e.key}=${e.value}')
+          .join(', ');
       report.note(
-        'TLS to the database: DB_SSLMODE=${mine['DB_SSLMODE'] ?? ''} of this '
-        '.env stays${tls.isKnown ? ', it is stricter than Laravel' : ''}.',
+        'TLS to the database: $what of this .env '
+        'stays${tls.isKnown ? ', it is stricter than Laravel' : ''}.',
       );
       return false;
     }

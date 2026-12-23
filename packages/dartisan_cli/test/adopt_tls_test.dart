@@ -350,6 +350,77 @@ return [
     });
   });
 
+  test("the options as Laravel's own files write them", () async {
+    const value = r'fn ($value) => $value !== null';
+    for (final (version, options) in [
+      (
+        '12',
+        '(PHP_VERSION_ID >= 80500 ? Mysql::ATTR_SSL_CA : '
+            'PDO::MYSQL_ATTR_SSL_CA) => '
+            "env('MYSQL_ATTR_SSL_CA'),\n], $value",
+      ),
+      (
+        '13',
+        "Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),\n"
+            "] + (defined(Mysql::class.'::ATTR_SSL_VERIFY_SERVER_CERT') ? [\n"
+            'Mysql::ATTR_SSL_VERIFY_SERVER_CERT => '
+            "env('MYSQL_ATTR_SSL_VERIFY_SERVER_CERT'),\n] : []), $value",
+      ),
+    ]) {
+      config(
+        'mysql',
+        "'options' => extension_loaded('pdo_mysql') ? array_filter([\n"
+            '$options) : [],',
+      );
+      const verify = 'MYSQL_ATTR_SSL_VERIFY_SERVER_CERT';
+      for (final (env, tls) in [
+        ('', 'none'),
+        ('MYSQL_ATTR_SSL_CA=$ca\n', 'verified against $ca'),
+        ('MYSQL_ATTR_SSL_CA=$ca\n$verify=null\n', 'verified against $ca'),
+        ('MYSQL_ATTR_SSL_CA=$ca\n$verify=true\n', 'verified against $ca'),
+        // The filter drops null alone, so false reaches PDO.
+        (
+          'MYSQL_ATTR_SSL_CA=$ca\n$verify=false\n',
+          version == '13' ? 'encrypted' : 'verified against $ca',
+        ),
+      ]) {
+        final result = await adopt('$mysql$env');
+        expect(mysqlTls(result.db), tls, reason: '$version $env');
+        expect(result.out, isNot(contains('does not read')));
+      }
+    }
+  });
+
+  test('a config/database.php that is not UTF-8 is not read', () async {
+    config('pgsql', '// x');
+    final file = File(p.join(laravel.path, 'config', 'database.php'));
+    file.writeAsBytesSync([...file.readAsBytesSync(), 0x2f, 0x2f, 0xfc]);
+    final result = await adopt(pgsql);
+    expect(result.db.options['sslmode'], 'verify-full');
+    expect(result.out, contains('does not read'));
+  });
+
+  test(
+    'how the DB_URL of this project treats the key of a MySQL server stays',
+    () async {
+      for (final laravelEnv in [
+        mysql,
+        'DB_CONNECTION=mysql\nDB_URL=mysql://app@db.internal/shop\n',
+      ]) {
+        final result = await adopt(
+          laravelEnv,
+          own:
+              'DB_URL=mysql://app@x/y?public_key_retrieval=false'
+              '&server_public_key=/pin.pem\n',
+        );
+        expect(result.db.host, 'db.internal');
+        expect(result.db.options['server_public_key'], '/pin.pem');
+        expect('${result.db.options['public_key_retrieval']}', 'false');
+        expect(result.out, contains('DB_MYSQL_SERVER_PUBLIC_KEY'));
+      }
+    },
+  );
+
   group('PHP that is not read is named, and never taken for none', () {
     /// Neither weaker than `verify-full` nor silent.
     void expectAsked(
@@ -526,6 +597,10 @@ return [
       expect(result.db.options['sslmode'], 'require');
       expect(result.out, contains('does not read'));
       expect(result.out, contains('DB_SSLMODE=require'));
+
+      final byCa = await adopt(pgsql, own: 'DB_SSLROOTCERT=$ca\n');
+      expect(byCa.db.options, containsPair('sslrootcert', ca));
+      expect(byCa.out, contains('DB_SSLROOTCERT=$ca of this .env'));
     });
   });
 

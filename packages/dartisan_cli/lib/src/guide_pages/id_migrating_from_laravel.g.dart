@@ -45,7 +45,8 @@ CA, `sslmode`, dan `DB_URL`, juga dari `config/database.php`. PHP tidak
 dijalankan: yang dibaca di sana hanya nilai biasa, `env('KEY')`, dan
 `env('KEY', 'default')`. Apa yang tidak bisa diambil disebutkan, beserta
 pengaturan yang perlu Anda isi; jika hal itu menentukan apakah server
-diperiksa, yang ditulis adalah `DB_SSLMODE=verify-full`:
+diperiksa, yang ditulis adalah `DB_SSLMODE=verify-full`, kecuali proyek ini
+sudah menetapkan mode sendiri:
 
 ```bash
 dart run bin/dartisan.dart adopt ../shop --check   # hanya laporan
