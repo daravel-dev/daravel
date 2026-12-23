@@ -1206,6 +1206,34 @@ void nestedConnectionTests(TwoConnections open) {
       expect(await ids('a'), [1, 3]);
     }, timeout: const Timeout(Duration(seconds: 20)));
 
+    for (final fails in [false, true]) {
+      test('as soon as the savepoint on a begins, '
+          '${fails ? 'by an error' : 'by returning'}', () async {
+        Object? told;
+        await on('a', () async {
+          await insert('a', 1);
+          late Future<void> left;
+          final b = on('b', () {
+            // Sync: the body of b is through while that of the savepoint is
+            // still being called.
+            final through = Completer<void>.sync();
+            left = on('a', () {
+              fails
+                  ? through.completeError(const FormatException('b'))
+                  : through.complete();
+              return Completer<void>().future;
+            }).then((_) {}, onError: (Object error) => told = error);
+            return through.future;
+          });
+          await (fails ? expectLater(b, throwsFormatException) : b);
+          await left;
+          await insert('a', 3);
+        });
+        expect(told, isStateError);
+        expect(await ids('a'), [1, 3]);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+    }
+
     test('by returning: late work on a throws', () async {
       await on('a', () async {
         final wait = Completer<void>();

@@ -890,7 +890,7 @@ final class DatabaseManager {
           ..calledIn = caller;
         attemptScope = scope;
         return _bounded(
-          runZoned<Future<T>>(
+          () => runZoned<Future<T>>(
             _checkedBody(body, scope),
             zoneValues: <Object?, Object?>{
               transactionKey: scope.executor,
@@ -1043,10 +1043,11 @@ final class DatabaseManager {
   /// A savepoint under the current level. Savepoints on one connection form
   /// a stack, so siblings started together (`Future.wait`) run one after
   /// another; each gets its own scope for its own children.
-  /// [work] (a transaction's body), or [TransactionTimeoutException] once
-  /// [timeout] passes without it: [scope] is then closed first, so the
-  /// body's later queries fail rather than run on a connection that has
-  /// rolled back and gone back to the pool. The error thrown inside the
+  /// What [work] (a transaction's body) gives, which this calls, or
+  /// [TransactionTimeoutException] once [timeout] passes without it: [scope]
+  /// is then closed first, so the body's later queries fail rather than run
+  /// on a connection that has rolled back and gone back to the pool. The
+  /// error thrown inside the
   /// driver's transaction (or the savepoint) is what rolls it back. The
   /// cancel of the zone's [CancellationToken] does the same: a body that
   /// waits on something else than a query must not keep its connection and
@@ -1055,7 +1056,7 @@ final class DatabaseManager {
   /// Nobody waits for the body then. An error it still throws is logged,
   /// unless it only says that the transaction was given up.
   Future<T> _bounded<T>(
-    Future<T> work,
+    Future<T> Function() work,
     Duration? timeout,
     _TransactionScope scope,
   ) {
@@ -1064,7 +1065,7 @@ final class DatabaseManager {
         token == null &&
         !scope.inCallback &&
         scope.call == null) {
-      return work;
+      return work();
     }
     final done = Completer<T>();
     Timer? timer;
@@ -1094,7 +1095,9 @@ final class DatabaseManager {
     cancelled = token?.onCancel(
       () => giveUp(OperationCancelledException(token.reason)),
     );
-    work.then(
+    // Last: the body may end the one that called it, and so itself, before it
+    // gives a future (a `Completer.sync`).
+    work().then(
       (value) => settle(() => done.complete(value)),
       onError: (Object error, StackTrace stack) {
         final givenUp = done.isCompleted;
@@ -1482,7 +1485,7 @@ final class DatabaseManager {
           DbTransactionBeginning(parent.connectionName, depth),
         );
         result = await _bounded(
-          runZoned<Future<T>>(
+          () => runZoned<Future<T>>(
             _checkedBody(body, scope),
             zoneValues: <Object?, Object?>{
               transactionKey: scope.executor,
