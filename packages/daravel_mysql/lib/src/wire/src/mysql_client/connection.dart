@@ -483,8 +483,9 @@ class MySQLConnection {
     }
   }
 
-  /// The server's status flags in the answer that ended the last command
-  /// which did not fail: an ERR packet carries none.
+  /// The server's status flags in its last answer: that of the last command,
+  /// or of the last statement of a script that did not fail. An ERR packet
+  /// carries none.
   int _statusFlags = mysqlServerFlagAutocommit;
 
   /// Daravel: see [transactionInDoubt].
@@ -1139,6 +1140,9 @@ class MySQLConnection {
     }
 
     final plan = _buildExecutePlan(query, params);
+    if (_inOwnTransaction) {
+      _checkEndByCallback(query);
+    }
 
     if (send != null && plan.usePrepared) {
       throw ArgumentError.value(query, 'query', 'executeIf sends text only');
@@ -1284,11 +1288,11 @@ class MySQLConnection {
                   addResult(EmptyResultSet(okPacket: ok));
                 }
               }
+              _noteStatus(ok.statusFlags);
               if (ok.statusFlags & mysqlServerFlagMoreResultsExists != 0) {
                 // Another result follows (`INSERT ...; SELECT ...`, CALL).
                 return;
               }
-              _noteStatus(ok.statusFlags);
               _markConnectionEstablished();
               if (iterable) {
                 closeStream();
@@ -1380,6 +1384,7 @@ class MySQLConnection {
                 discardResults = true;
                 final eofPayload = MySQLPacket.decodeGenericPacket(data).payload
                     as MySQLPacketEOF;
+                _noteStatus(eofPayload.statusFlags);
                 if (eofPayload.statusFlags & mysqlServerFlagMoreResultsExists !=
                     0) {
                   state = 0;
@@ -1389,7 +1394,6 @@ class MySQLConnection {
                 }
                 state = 4;
 
-                _noteStatus(eofPayload.statusFlags);
                 _markConnectionEstablished();
                 closeStream();
                 return;
@@ -1438,6 +1442,7 @@ class MySQLConnection {
                 final eofPacket = MySQLPacket.decodeGenericPacket(data);
                 final eofPayload = eofPacket.payload as MySQLPacketEOF;
 
+                _noteStatus(eofPayload.statusFlags);
                 if (eofPayload.statusFlags & mysqlServerFlagMoreResultsExists !=
                     0) {
                   state = 0;
@@ -1448,7 +1453,6 @@ class MySQLConnection {
                 } else {
                   // there is no more results, just return
                   state = 4;
-                  _noteStatus(eofPayload.statusFlags);
                   _markConnectionEstablished();
                   completer.complete(firstResultSet);
                   return;
@@ -1648,8 +1652,47 @@ class MySQLConnection {
     turn.complete();
   }
 
+  /// Daravel: whether the callback has sent a statement that ends the
+  /// transaction ([_endOfTransaction]). Whether that ended it, and no other
+  /// has begun, the server says: [transactionOpen].
+  bool _hasCallbackSentEnd = false;
+
+  /// Daravel: throws when the callback has ended the transaction itself and
+  /// [query], which it sends now, does not begin another. With autocommit off
+  /// there always is one. A migration goes on, as after a `CREATE TABLE`: it
+  /// must be recorded once it has run.
+  void _checkEndByCallback(String query) {
+    if (transactionOpen) {
+      // It ended nothing (a text with a COMMIT in it), or another has begun.
+      _hasCallbackSentEnd = false;
+    }
+    if (_endOfTransaction.hasMatch(query)) {
+      _hasCallbackSentEnd = true;
+    } else if (_hasCallbackSentEnd &&
+        autocommit &&
+        !_beginOfTransaction.hasMatch(query) &&
+        Zone.current[#daravelMigration] == null) {
+      throw const MySQLClientException(
+          "The transaction was ended by a COMMIT or ROLLBACK of its own body, "
+          "and this statement of it was not sent: it would have been committed "
+          "at once, whatever becomes of the rest.");
+    }
+  }
+
+  /// A `COMMIT` or a `ROLLBACK`, or a script with one, but no `ROLLBACK TO` a
+  /// savepoint. What commits by itself, such as `CREATE TABLE`, is not meant.
+  static final _endOfTransaction = RegExp(
+      '(?:^|;)$_betweenWords(?:commit|rollback(?!\\s+(?:work\\s+)?to\\b))\\b',
+      caseSensitive: false);
+  static final _beginOfTransaction = RegExp(
+      '^$_betweenWords(?:begin|start\\s+transaction)\\b',
+      caseSensitive: false);
+  static const _betweenWords =
+      r'(?:\s+|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|#[^\n]*\n|--\s[^\n]*\n)*';
+
   Future<T> _runTransaction<T>(
       FutureOr<T> Function(MySQLConnection conn) callback) async {
+    _hasCallbackSentEnd = false;
     // A failing START or ROLLBACK leaves no transaction state behind.
     _transactionEndedBy = null;
     await execute("START TRANSACTION");
@@ -1950,7 +1993,14 @@ class MySQLConnection {
       // Daravel: the server may still answer with the error that ends the
       // transaction. The caller gets the timeout then, and
       // [_inTransactionOf] does not see that error.
-      final answered = future.then<void>((_) {}, onError: (Object error) {
+      T? confirmed;
+      final answered = future.then<void>((value) {
+        // Daravel: an OK, of a write for one. Not rows, which can be those of
+        // a statement that was stopped (`SELECT SLEEP(5)`).
+        if (value is IResultSet && _hasNoRows(value)) {
+          confirmed = value;
+        }
+      }, onError: (Object error) {
         if (transactionOpen) _failedWhileOpen = true;
         if (error is MySQLServerException &&
             _endsTransaction(error.errorCode) &&
@@ -1974,8 +2024,21 @@ class MySQLConnection {
       } catch (_) {
         _forceClose();
       }
+      if (confirmed case final result?) {
+        return result;
+      }
       throw MySQLTimeoutException("Query timed out after $queryTimeout");
     }
+  }
+
+  /// Daravel: whether [result], and with a script each one after it, is an OK.
+  static bool _hasNoRows(IResultSet result) {
+    for (IResultSet? each = result; each != null; each = each.next) {
+      if (each.cols.isNotEmpty) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// `KILL QUERY <thread id>` through a short-lived second connection (the
