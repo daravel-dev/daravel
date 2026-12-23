@@ -2505,13 +2505,20 @@ final class DatabaseStore
       if (db.inTransactionOn(connection)) {
         // One statement: a transaction whose body returns without awaiting
         // it (a dispatch taking its lock) waits for it.
-        await db.holdOpen(
-          () => db.transaction(insert, connection: connection),
+        return await db.holdOpen(
+          () async {
+            try {
+              await db.transaction(insert, connection: connection);
+              return true;
+            } on UniqueConstraintViolationException {
+              return false; // An answer, no failure of the transaction.
+            }
+          },
           connection: connection,
+          isPart: true,
         );
-      } else {
-        await insert();
       }
+      await insert();
       return true;
     } on UniqueConstraintViolationException {
       return false;

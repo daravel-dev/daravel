@@ -1486,13 +1486,20 @@ final class PgWireConnection implements PgConnection {
     }
     final active = _active;
     _active = null;
-    _transaction?.failure ??= cause;
+    // The server says that it has committed, and then that it is ready: all is
+    // kept, though the second did not arrive.
+    final hasCommitted =
+        active != null &&
+        !active.cancellable &&
+        active.error == null &&
+        active.tag == 'COMMIT';
+    if (!hasCommitted) {
+      _transaction?.failure ??= cause;
+      active?.error ??= cause;
+    }
     final waiting = _queue.toList();
     _queue.clear();
-    if (active != null) {
-      active.error ??= cause;
-      active.complete();
-    }
+    active?.complete();
     for (final call in waiting) {
       call.error = cause;
       call.complete();

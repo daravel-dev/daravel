@@ -65,6 +65,37 @@ void cacheLockInsertTests(DatabaseOpener open) {
     expect(await store.get('key'), 1, reason: 'committed');
   });
 
+  test('an add left behind that fails rolls the transaction back, and one '
+      'whose key is taken does not', () async {
+    const minute = Duration(minutes: 1);
+    await store.add('taken', 1, ttl: minute);
+    await db.transaction(() async {
+      await db.table(locks).insert({'key': 'a', 'owner': 'o', 'expiration': 1});
+      store.add('taken', 2, ttl: minute).ignore();
+    });
+    expect(await db.table(locks).count(), 1);
+    expect(await store.get('taken'), 1);
+
+    final broken = DatabaseStore(
+      db,
+      table: 'lk1_no_such_table',
+      lockTable: locks,
+      pruneLottery: (0, 1),
+    );
+    await expectLater(
+      db.transaction(() async {
+        await db.table(locks).insert({
+          'key': 'b',
+          'owner': 'o',
+          'expiration': 1,
+        });
+        broken.add('key', 1, ttl: minute).ignore();
+      }),
+      throwsA(isA<QueryException>()),
+    );
+    expect(await db.table(locks).count(), 1);
+  });
+
   test('the owner takes its lock again within the same second (#881): '
       'MySQL and MariaDB count the rows an UPDATE changed, and this one '
       'writes the values the row has', () async {

@@ -1224,6 +1224,15 @@ final class DatabaseManager {
     });
   }
 
+  /// Keeps the transaction of this zone open until the next event: for work
+  /// that only code of the application stands before, which may take no time.
+  @internal
+  void holdForNextEvent() {
+    if (inTransaction) {
+      unawaited(holdOpen(_nextEvent));
+    }
+  }
+
   /// Runs [work] that is not a query and ends by itself (files deleted on a
   /// disk), as work of the transaction around it: that one is not idle
   /// meanwhile ([callbackWaitLimit]).

@@ -127,6 +127,23 @@ void main() {
       expect(server.committed, [1]);
       expect(connection.isOpen, isFalse);
 
+      // Nor does it need the word that the server is ready again.
+      final cut = await open(
+        before: (session) {
+          if (session.messages.last.$1 != 'Q') {
+            return true;
+          }
+          session
+            ..send(Reply.done('COMMIT'))
+            ..socket.close().ignore();
+          return false;
+        },
+      );
+      expect(
+        await cut.transaction((tx) => tx.execute('INSERT 1', const [])),
+        isA<int>(),
+      );
+
       // An answer before it is no COMMIT.
       final other = await open();
       server.after['INSERT 1'] = Reply.error(

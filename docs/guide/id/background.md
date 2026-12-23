@@ -296,7 +296,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:b2c61cf5eeca -->
+<!-- sha256:b597452e8f19 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -501,9 +501,11 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   job-nya tidak ada. Jika transaksi boleh di-commit tanpa job itu, nyatakan
   dengan `Queue.dispatch(job).ignore()` atau `catchError` Anda sendiri. `then` atau
   `whenComplete` pada dispatch juga dianggap sudah menanganinya, jadi await-lah.
-  Push yang
-  gagal setelah commit tidak bisa membatalkannya: `DB.transaction` melempar
-  error-nya, dan event `JobPushFailedAfterCommit` dikirim.
+  `Queue.push`, mail, atau notification tidak bisa menyatakannya: yang masih
+  berjalan saat body selesai, lalu gagal sebelum commit, me-rollback
+  transaksinya, apa pun yang menangani future-nya. Push yang gagal setelah
+  commit tidak bisa membatalkannya: `DB.transaction` melempar error-nya, dan
+  event `JobPushFailedAfterCommit` dikirim.
 
 Worker yang menganggur menunggu paling lama `--sleep` (3 detik, seperti
 Laravel) di antara polling yang kosong, tetapi push langsung

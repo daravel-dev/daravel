@@ -1692,6 +1692,8 @@ final class Application {
     events.afterCommitHook = (callback) =>
         container.make<DatabaseManager>().afterCommit(callback);
     events.queuePusher = (Job job) => container.make<QueueManager>().push(job);
+    events.beforeQueued = () =>
+        container.make<DatabaseManager>().holdForNextEvent();
     events.broadcastHook = (event) async {
       if (event is ShouldBroadcast) {
         await container.make<BroadcastManager>().broadcast(event);

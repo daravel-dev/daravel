@@ -47,6 +47,21 @@ final class Warehouse extends QueuedListener<OrderPlaced> {
       OrderPlaced(json['id']! as int);
 }
 
+final class OrderPaid {
+  const OrderPaid();
+}
+
+/// Behind plain listeners.
+final class Bookkeeping extends QueuedListener<OrderPaid> {
+  const Bookkeeping();
+  @override
+  Future<void> handle(OrderPaid event) async {}
+  @override
+  Map<String, Object?> eventToJson(OrderPaid event) => const {};
+  @override
+  OrderPaid eventFromJson(Map<String, Object?> json) => const OrderPaid();
+}
+
 final class Moved with ShouldBroadcast {
   @override
   List<String> broadcastOn() => ['orders'];
@@ -78,6 +93,10 @@ void main() {
       1,
       () => Event.dispatch(const OrderPlaced(1)),
     ),
+    'an event with a queued listener behind plain ones': (
+      1,
+      () => Event.dispatch(const OrderPaid()),
+    ),
   };
 
   for (final afterCommit in [true, false]) {
@@ -97,9 +116,12 @@ void main() {
             .create();
         await app.boot();
         await app.container.make<Migrator>().run();
-        app.container.make<EventDispatcher>().listenQueued<OrderPlaced>(
-          const Warehouse(),
-        );
+        app.container.make<EventDispatcher>()
+          ..listenQueued<OrderPlaced>(const Warehouse())
+          ..listenQueued<OrderPaid>(const Bookkeeping())
+          ..listen<OrderPaid>((_) {})
+          ..listen<OrderPaid>((_) => DB.select('SELECT 1 AS x'))
+          ..listen<OrderPaid>((_) async {});
       });
 
       tearDown(() => app.shutdown());

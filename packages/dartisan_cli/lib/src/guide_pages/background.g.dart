@@ -457,9 +457,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   the exception of the dispatch does in Laravel: otherwise the change would
   commit and its job would be missing. To commit without the job, say so:
   `Queue.dispatch(job).ignore()`, or a `catchError` of your own. A `then` or
-  `whenComplete` on the dispatch counts as handled too, so await it. A push that
-  fails after the commit cannot undo it: `DB.transaction` throws its error, and
-  the event `JobPushFailedAfterCommit` is sent.
+  `whenComplete` on the dispatch counts as handled too, so await it. A
+  `Queue.push`, a mail or a notification cannot say so: one that is still on its
+  way when the body returns, and then fails before the commit, rolls the
+  transaction back whatever handles its future. A push that fails after the
+  commit cannot undo it: `DB.transaction` throws its error, and the event
+  `JobPushFailedAfterCommit` is sent.
 
 An idle worker waits up to `--sleep` (3 seconds, as Laravel's) between
 empty polls, but a push wakes it at once: on PostgreSQL the database queue
