@@ -129,7 +129,7 @@ what it names.
   the next query, and nothing fails then: each query commits by itself.
 - **MySQL and MariaDB with `HTTP_CANCEL_ON_TIMEOUT=enforce`: do not leave a
   query behind in a handler.** One that the handler starts and answers without
-  waiting for is now stopped at the request's timeout; it ran to its end. The lint
+  waiting for can now be stopped at the request's timeout; it ran to its end. The lint
   `unawaited_futures` finds those in an `async` handler. Await the query, or start
   it in `request.defer`, a queued job or `CancellationToken.uncancellable`
   ([Operations](operations.md#requests-past-their-timeout)).
@@ -436,8 +436,8 @@ new, such as `authenticateSessions:`, does not compile with 1.31.
 
 1.32 has no migration of its own, so there is none to roll back. Sessions,
 remember cookies, queued jobs, values in the cache table, signed links and
-maintenance mode that 1.32 made go on working with 1.31. These do not go back by
-themselves:
+maintenance mode kept in a file (`APP_MAINTENANCE_DRIVER=file`, the default) that
+1.32 made go on working with 1.31. These do not go back by themselves:
 
 - **`.env`.** If you have set a new `APP_KEY`, keep it, with
   `APP_PREVIOUS_KEYS`: with the old key back, whoever has logged in since logs in
