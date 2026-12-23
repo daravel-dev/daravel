@@ -2587,8 +2587,12 @@ final class DatabaseStore
     if (row == null) {
       return null;
     }
+    final hits = int.tryParse('${row['value']}');
+    if (hits == null) {
+      throw DamagedCacheEntryException('in the table [$table]');
+    }
     return (
-      hits: (int.tryParse('${row['value']}') ?? 0).abs(),
+      hits: hits.abs(),
       resetAt: _time((row['expiration']! as num).toInt()),
     );
   }

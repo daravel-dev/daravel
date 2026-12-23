@@ -124,6 +124,46 @@ void cacheCounterValueTests(DatabaseOpener open) {
     expect(errors, hasLength(3), reason: 'not a conversion: every time');
   });
 
+  test('a rate limit whose counter is no number is asked where it is '
+      'counted', () async {
+    const minute = Duration(minutes: 1);
+    const entry = 'rate_limiter:login:window';
+    Future<void> damage() async {
+      await db.table(cache).where('key', entry).delete();
+      await db.table(cache).insert({
+        'key': entry,
+        'value': 'i:5;',
+        'expiration': DatabaseStore.foreverExpiration,
+      });
+    }
+
+    final limiter = CacheRateLimitStore(() => store);
+    await damage();
+    expect(await limiter.attempts('login', minute), 0);
+    for (var used = 1; used <= 3; used++) {
+      await limiter.attempt('login', 3, minute);
+      expect(await limiter.attempts('login', minute), used);
+    }
+    expect((await limiter.attempt('login', 3, minute)).allowed, isFalse);
+    expect(
+      await limiter.availableIn('login', 3, minute),
+      greaterThan(Duration.zero),
+    );
+    // Another key is another counter.
+    expect(await limiter.attempts('other', minute), 0);
+    await limiter.clear('login');
+    expect(await limiter.attempts('login', minute), 0);
+
+    await damage();
+    final closed = CacheRateLimitStore(() => store, failClosed: true);
+    for (final ask in [
+      () => closed.attempts('login', minute),
+      () => closed.availableIn('login', 3, minute),
+    ]) {
+      await expectLater(ask(), throwsA(isA<DamagedCacheEntryException>()));
+    }
+  });
+
   test('a key too long for the column is reported every time; a counter '
       'that was repaired and broke again is reported again', () async {
     final errors = <Object>[];

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:daravel/daravel.dart' show CacheRateLimitStore;
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
@@ -72,6 +73,25 @@ void main() {
         inInclusiveRange(25, 30),
       );
       expect((await store.currentWindow('w'))!.hits, 2);
+    });
+
+    test('a rate limit whose counter is no number is asked where it is '
+        'counted', () async {
+      const minute = Duration(minutes: 1);
+      final limiter = CacheRateLimitStore(() => store);
+      await store.put('rate_limiter:login:window', 'five', ttl: minute);
+      expect(await limiter.attempts('login', minute), 0);
+      for (var used = 1; used <= 3; used++) {
+        await limiter.attempt('login', 3, minute);
+        expect(await limiter.attempts('login', minute), used);
+      }
+      expect((await limiter.attempt('login', 3, minute)).allowed, isFalse);
+      expect(
+        await limiter.availableIn('login', 3, minute),
+        greaterThan(Duration.zero),
+      );
+      await limiter.clear('login');
+      expect(await limiter.attempts('login', minute), 0);
     });
 
     test('flush takes the keys of its prefix only', () async {

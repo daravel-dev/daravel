@@ -373,10 +373,11 @@ return {1, hits, redis.call('PTTL', KEYS[1])}''');
     if (raw == null) {
       return null;
     }
-    return (
-      hits: int.tryParse(raw) ?? 0,
-      resetAt: _resetAt(ttl! as int, Duration.zero),
-    );
+    final hits = int.tryParse(raw);
+    if (hits == null) {
+      throw const DamagedCacheEntryException('in Redis');
+    }
+    return (hits: hits, resetAt: _resetAt(ttl! as int, Duration.zero));
   }
 
   /// A sliding window in one hash: a field per window, the previous one

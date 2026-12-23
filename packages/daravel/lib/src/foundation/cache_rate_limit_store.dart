@@ -19,7 +19,9 @@ part of 'application.dart';
 /// this server alone, and [onError] is told: an outage neither takes a page
 /// down nor lifts a limit. [failClosed], or the limit's own
 /// [Limit.failClosed], refuses them instead. Either way the result is
-/// [RateLimitResult.degraded].
+/// [RateLimitResult.degraded]. A counter that is there and is no number is
+/// counted there too, until its entry ends, and [attempts] and [availableIn]
+/// ask there; with [failClosed] they throw, as while the store cannot be read.
 final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// [store] is resolved on first use (the cache is built after the
   /// limiter at boot).
@@ -290,7 +292,14 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   Future<int> attempts(String key, Duration decay) async {
     final store = this.store;
     if (store is WindowCounterStore) {
-      return (await store.currentWindow(_windowKey(key)))?.hits ?? 0;
+      try {
+        return (await store.currentWindow(_windowKey(key)))?.hits ?? 0;
+      } on DamagedCacheEntryException {
+        if (failClosed) {
+          rethrow;
+        }
+        return fallback.attempts(key, decay); // Where [_guard] counts it.
+      }
     }
     return _int(await _read(store, '$prefix$key'));
   }
@@ -303,10 +312,17 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   ) async {
     final store = this.store;
     if (store is WindowCounterStore) {
-      final window = await store.currentWindow(_windowKey(key));
-      return window == null || window.hits < maxAttempts
-          ? Duration.zero
-          : _until(window.resetAt);
+      try {
+        final window = await store.currentWindow(_windowKey(key));
+        return window == null || window.hits < maxAttempts
+            ? Duration.zero
+            : _until(window.resetAt);
+      } on DamagedCacheEntryException {
+        if (failClosed) {
+          rethrow;
+        }
+        return fallback.availableIn(key, maxAttempts, decay);
+      }
     }
     if (await attempts(key, decay) < maxAttempts) {
       return Duration.zero;
