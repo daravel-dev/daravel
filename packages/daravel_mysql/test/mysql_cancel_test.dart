@@ -349,6 +349,73 @@ void main() {
       );
     });
 
+    test('what a request leaves running when it has answered in time has no '
+        'limit of the request any more', () async {
+      final left = <Future<Object?>>[];
+      final sleep = List.filled(2, 0.9);
+      app = await start(
+        pool: 2,
+        routes: (router) {
+          router
+              .get('/leaves', (_) async {
+                // As text and prepared: both are with the server before the
+                // answer is.
+                left
+                  ..add(
+                    DB.statement(
+                      "INSERT INTO cancel_notes (body) SELECT 'text' FROM DUAL "
+                      'WHERE SLEEP(${sleep[0]}) = 0',
+                    ),
+                  )
+                  ..add(
+                    DB.statement(
+                      "INSERT INTO cancel_notes (body) SELECT 'bound' FROM DUAL "
+                      'WHERE SLEEP(?) = 0',
+                      [sleep[1]],
+                    ),
+                  );
+                await Future<void>.delayed(const Duration(milliseconds: 100));
+                return 'answered';
+              })
+              .timeout(const Duration(milliseconds: 400));
+        },
+      );
+      expect(await status('/leaves'), 200);
+      await Future.wait(left);
+      expect(await notes(), unorderedEquals(['text', 'bound']));
+      expect(overruns(), 0);
+    });
+
+    for (final mode in ['client', 'server']) {
+      test('and the query timeout still ends it, no earlier and no later: '
+          '$mode', () async {
+        late Future<Object?> left;
+        app = await start(
+          queryTimeout: 1,
+          timeoutMode: mode,
+          routes: (router) {
+            router
+                .get('/leaves', (_) async {
+                  // Caught here: an error does not leave the request's zone.
+                  left = _sleep(10).then<Object?>(
+                    (_) => null,
+                    onError: (Object error) => error,
+                  );
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  return 'answered';
+                })
+                .timeout(const Duration(milliseconds: 400));
+          },
+        );
+        final watch = Stopwatch()..start();
+        expect(await status('/leaves'), 200);
+        // MySQL's own limit makes SLEEP return early, without an error.
+        expect(await left, mode == 'client' ? isA<QueryException>() : anything);
+        expect(watch.elapsedMilliseconds, inInclusiveRange(900, 2500));
+        expect(await other.run(_busy), 0);
+      });
+    }
+
     test('a wait for a row lock ends, and does not write once the row is '
         'free', () async {
       app = await start(

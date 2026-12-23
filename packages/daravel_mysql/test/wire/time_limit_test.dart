@@ -51,6 +51,32 @@ void main() {
     await done.future.timeout(const Duration(seconds: 20));
   });
 
+  test('asked first, it may take longer, as often as it says so', () async {
+    final limit = make();
+    final watch = Stopwatch()..start();
+    final asked = <int>[];
+    final done = Completer<int>();
+    limit.begin(
+      const Duration(milliseconds: 40),
+      () => done.complete(watch.elapsedMilliseconds),
+      () {
+        asked.add(watch.elapsedMilliseconds);
+        return asked.length < 3
+            ? const Duration(milliseconds: 50)
+            : Duration.zero;
+      },
+    );
+    expect(await done.future, greaterThanOrEqualTo(140));
+    expect(asked, hasLength(3));
+    expect(limit.isRunning, isFalse);
+
+    // Not asked for the next command, which has none.
+    final next = Completer<void>();
+    limit.begin(const Duration(milliseconds: 5), next.complete);
+    await next.future;
+    expect(asked, hasLength(3));
+  });
+
   test('it is called in the zone of its command', () async {
     final limit = make();
     final done = Completer<Object?>();

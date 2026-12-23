@@ -1143,20 +1143,30 @@ class MySQLConnection {
   /// The limit covers the prepare too. Past it the command is stopped with
   /// `KILL QUERY` when [mayKill] says so of the connection that would send
   /// it, given this one's thread id; otherwise, or when the server does not
-  /// answer within [_stopGrace], this connection is closed. [numbers] and
+  /// answer within [_stopGrace], this connection is closed. [more] is asked
+  /// before that, for how much longer it may take after all. [numbers] and
   /// [rows] as in [execute].
   Future<IResultSet> executeWithin(
     String query,
     Object? params,
     Duration? Function() limit,
     MayKill mayKill, {
+    Duration Function()? more,
     bool numbers = false,
     RowsWanted? rows,
   }) =>
       _atOnce(query, params,
-          numbers: numbers, rows: rows, limit: limit, mayKill: mayKill) ??
+          numbers: numbers,
+          rows: rows,
+          limit: limit,
+          mayKill: mayKill,
+          more: more) ??
       _serialized(() => _execute(query, params, false, null,
-          limit: limit, mayKill: mayKill, numbers: numbers, rows: rows));
+          limit: limit,
+          mayKill: mayKill,
+          more: more,
+          numbers: numbers,
+          rows: rows));
 
   /// Daravel: sends a command with a buffered result when nothing is to be
   /// waited for before: the connection is free, and the statement is
@@ -1173,6 +1183,7 @@ class MySQLConnection {
     required RowsWanted? rows,
     Duration? Function()? limit,
     MayKill? mayKill,
+    Duration Function()? more,
     Duration? closeAfter,
     Object Function()? late,
   }) {
@@ -1224,7 +1235,7 @@ class MySQLConnection {
         turn: shares ? null : _commandTail = _Turn(),
       );
       if (time != null) {
-        reply.limit(time, mayKill, late);
+        reply.limit(time, mayKill, late, more);
       }
       _await(reply, packet);
       return reply.future;
@@ -1328,6 +1339,7 @@ class MySQLConnection {
     bool numbers = false,
     Duration? Function()? limit,
     MayKill? mayKill,
+    Duration Function()? more,
     RowsWanted? rows,
   }) async {
     if (!_connected) {
@@ -1353,7 +1365,7 @@ class MySQLConnection {
           plan.query, iterable, plan.positionalParams);
       final (stmt, values) = limit == null
           ? await preparing
-          : await _applyQueryTimeout(preparing, prepareTimeout, mayKill);
+          : await _applyQueryTimeout(preparing, prepareTimeout, mayKill, more);
       // As in PreparedStmt.execute: extra parameters were silently ignored,
       // missing ones sent a malformed packet.
       if (stmt.numOfParams != plan.positionalParams.length) {
@@ -1364,7 +1376,7 @@ class MySQLConnection {
       final timeout = limit == null ? queryTimeout : limit();
       final futureResult =
           _executePreparedStmt(stmt, values, iterable, numbers, rows);
-      return _applyQueryTimeout(futureResult, timeout, mayKill);
+      return _applyQueryTimeout(futureResult, timeout, mayKill, more);
     }
 
     query = plan.query;
@@ -1395,11 +1407,11 @@ class MySQLConnection {
       final reply =
           _BufferedReply(this, binary: false, numbers: numbers, wanted: rows);
       _await(reply, encodedPacket);
-      return _applyQueryTimeout(reply.future, queryTimeout, mayKill);
+      return _applyQueryTimeout(reply.future, queryTimeout, mayKill, more);
     }
 
     return _applyQueryTimeout(
-        _stream(encodedPacket, binary: false), queryTimeout, mayKill);
+        _stream(encodedPacket, binary: false), queryTimeout, mayKill, more);
   }
 
   /// Sends [packet], a command, and streams the rows of its first result.
@@ -2048,21 +2060,31 @@ class MySQLConnection {
     Future<T> future,
     Duration? queryTimeout, [
     MayKill? mayKill,
-  ]) =>
-      queryTimeout == null
-          ? future
-          : _limited(
-              future,
-              queryTimeout,
-              () => _stopCommand(future, queryTimeout, mayKill),
-            );
+    Duration Function()? more,
+  ]) {
+    if (queryTimeout == null) return future;
+    var given = queryTimeout;
+    return _limited(
+      future,
+      queryTimeout,
+      () => _stopCommand(future, given, mayKill),
+      more == null
+          ? null
+          : () {
+              final longer = more();
+              given += longer;
+              return longer;
+            },
+    );
+  }
 
   /// [running], or what [stop] throws once [limit] has passed.
   Future<T> _limited<T>(
     Future<T> running,
     Duration limit,
-    Future<Never> Function() stop,
-  ) {
+    Future<Never> Function() stop, [
+    Duration Function()? more,
+  ]) {
     final result = Completer<T>();
     var late = false;
     void passed() {
@@ -2070,7 +2092,7 @@ class MySQLConnection {
       stop().then<void>((_) {}, onError: result.completeError);
     }
 
-    _timeLimit.begin(limit, passed);
+    _timeLimit.begin(limit, passed, more);
     running.then<void>((value) {
       if (!late) {
         _timeLimit.end(passed);
@@ -3323,8 +3345,14 @@ final class _BufferedReply {
 
   /// Gives the command [time]. Past it, the socket is closed and the command
   /// fails with what [late] gives, or without [late] it is stopped, as
-  /// [mayKill] allows.
-  void limit(Duration time, MayKill? mayKill, Object Function()? late) {
+  /// [mayKill] allows. [more] as in [TimeLimit.begin].
+  void limit(
+    Duration time,
+    MayKill? mayKill,
+    Object Function()? late,
+    Duration Function()? more,
+  ) {
+    var given = time;
     void passed() {
       if (late != null) {
         fail(late(), StackTrace.current);
@@ -3333,7 +3361,7 @@ final class _BufferedReply {
       }
       final answered = _answeredLate = Completer<void>();
       _connection
-          ._stopCommand(answered.future, time, mayKill)
+          ._stopCommand(answered.future, given, mayKill)
           .then<void>((_) {}, onError: (Object error, StackTrace stackTrace) {
         if (inTransaction && turn != null) {
           _connection._noteAfterCallback(error, stackTrace);
@@ -3343,7 +3371,17 @@ final class _BufferedReply {
       });
     }
 
-    _connection._timeLimit.begin(time, _passed = passed);
+    _connection._timeLimit.begin(
+      time,
+      _passed = passed,
+      more == null
+          ? null
+          : () {
+              final longer = more();
+              given += longer;
+              return longer;
+            },
+    );
   }
 
   void _endLimit() {

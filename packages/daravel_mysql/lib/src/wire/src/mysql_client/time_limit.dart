@@ -32,6 +32,7 @@ final class TimeLimit {
   /// When the time of the running command is up; its action is [_passed].
   int _deadline = 0;
   void Function()? _passed;
+  Duration Function()? _more;
   Zone _zone = Zone.root;
   bool _looked = false;
 
@@ -42,10 +43,18 @@ final class TimeLimit {
   /// [end] is called with it before. One limit at a time, the last: a command
   /// has the connection to itself, so one that begins has seen the one before
   /// answered.
-  void begin(Duration limit, void Function() passed) {
+  ///
+  /// [more] is asked first when the time is up, and gives the command that
+  /// much longer; nothing, or less, ends it.
+  void begin(
+    Duration limit,
+    void Function() passed, [
+    Duration Function()? more,
+  ]) {
     final now = _clock.elapsedMicroseconds;
     _deadline = now + limit.inMicroseconds;
     _passed = passed;
+    _more = more;
     _zone = Zone.current;
     _looked = false;
     if (_timer == null || _deadline < _wakeAt) {
@@ -57,6 +66,7 @@ final class TimeLimit {
   void end(void Function() passed) {
     if (identical(_passed, passed)) {
       _passed = null;
+      _more = null;
     }
   }
 
@@ -99,7 +109,15 @@ final class TimeLimit {
       _timer = Zone.root.createTimer(decrypting(), _rang);
       return;
     }
+    final longer = _more?.call() ?? Duration.zero;
+    if (longer > Duration.zero) {
+      _deadline = now + longer.inMicroseconds;
+      _looked = false;
+      _wake(now);
+      return;
+    }
     _passed = null;
+    _more = null;
     _zone.runGuarded(passed);
   }
 }

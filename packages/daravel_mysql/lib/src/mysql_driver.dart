@@ -2345,15 +2345,35 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
       // KILL QUERY and hands the connection on when the statement has
       // answered. Asked again at its turn: statements started together wait
       // for each other.
+      final work = CancellationToken.current;
+      var given = Duration.zero;
       running = _connection.executeWithin(
         sql,
         mysqlBindings(bindings),
         () {
           final left = _limit();
           ofWork = left != null;
+          given = left ?? Duration.zero;
           return left ?? timeout;
         },
         mayKill,
+        // What a request leaves behind when it has answered in time is not
+        // bound by the request's limit any more.
+        more: () {
+          if (!ofWork || work == null || work.isCancelled) {
+            return Duration.zero;
+          }
+          final left = work.remaining;
+          if (left != null) {
+            given += left;
+            return left;
+          }
+          ofWork = false;
+          return timeout == null || (serverSide && inTransaction)
+              // No limit of the client's.
+              ? const Duration(days: 3650)
+              : timeout - given;
+        },
         numbers: true,
         rows: rows,
       );
