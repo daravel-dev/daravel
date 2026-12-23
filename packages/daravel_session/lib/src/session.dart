@@ -172,9 +172,19 @@ final class Session implements SessionStore {
 
   /// 40 alphanumeric characters (Laravel's `isValidId`).
   static bool isValidId(String id) =>
-      id.length == idLength && _alphanumeric.hasMatch(id);
+      id.length == idLength && _isAlphanumeric(id);
 
-  static final RegExp _alphanumeric = RegExp(r'^[A-Za-z0-9]+$');
+  static bool _isAlphanumeric(String text) {
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (!((unit >= 0x61 && unit <= 0x7a) ||
+          (unit >= 0x41 && unit <= 0x5a) ||
+          (unit >= 0x30 && unit <= 0x39))) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// A new random session id.
   static String generateId() => Str.random(idLength);

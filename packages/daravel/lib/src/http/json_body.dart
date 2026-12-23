@@ -1,5 +1,6 @@
 import 'dart:convert';
-import 'dart:typed_data';
+
+import '../foundation/utf8_json.dart';
 
 /// The JSON value in the UTF-8 [bytes] of a request body.
 ///
@@ -8,22 +9,24 @@ import 'dart:typed_data';
 /// it, and a response or a stored row holding one could no longer be
 /// encoded as JSON (a lasting 500).
 Object? decodeJsonBody(List<int> bytes) {
-  // The parser reads the bytes as they are, with no text of the whole body
-  // in between. What it refuses, the text says why, as it always did.
-  if (bytes is Uint8List) {
-    try {
-      final value = _decoder.convert(bytes);
-      if (_isFinite(value)) {
-        return value;
-      }
-    } on FormatException {
-      // Below.
+  try {
+    final value = decodeUtf8Json(bytes);
+    if (_isFinite(value)) {
+      return value;
     }
+  } on FormatException {
+    // Below, which names the first thing wrong with the body, the number or
+    // the text.
   }
   return jsonDecode(utf8.decode(bytes), reviver: _finiteNumbers);
 }
 
-final Converter<List<int>, Object?> _decoder = utf8.decoder.fuse(json.decoder);
+Object? _finiteNumbers(Object? key, Object? value) {
+  if (value is double && !value.isFinite) {
+    throw const FormatException('Number out of range');
+  }
+  return value;
+}
 
 /// Whether every number in [root] is finite. Without recursion: a body may
 /// nest as deep as the application's limit allows.
@@ -54,11 +57,4 @@ bool _isFinite(Object? root) {
     }
     current = open.removeLast();
   }
-}
-
-Object? _finiteNumbers(Object? key, Object? value) {
-  if (value is double && !value.isFinite) {
-    throw const FormatException('Number out of range');
-  }
-  return value;
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -11,6 +12,7 @@ import 'package:cryptography/cryptography.dart' as cg;
 import '../foundation/exceptions.dart';
 import '../foundation/hmac_keys.dart';
 import '../foundation/hmac_sha256.dart';
+import '../foundation/utf8_json.dart';
 import '../http/request.dart';
 import 'contracts.dart';
 import 'ed25519_key_pairs.dart';
@@ -624,7 +626,8 @@ final class JwtCodec {
     final input = utf8.encode('${parts[0]}.${parts[1]}');
     var valid = false;
     for (final key in candidates) {
-      if (await _verify(key, input, signature)) {
+      final verified = _verify(key, input, signature);
+      if (verified is Future<bool> ? await verified : verified) {
         valid = true;
         break;
       }
@@ -742,31 +745,27 @@ final class JwtCodec {
     }
   }
 
-  Future<bool> _verify(JwtKey key, Uint8List input, List<int> signature) {
+  FutureOr<bool> _verify(JwtKey key, Uint8List input, List<int> signature) {
     switch (key) {
       case HmacJwtKey():
         final expected = key._mac.convert(input);
-        return Future<bool>.value(constantTimeBytesEquals(expected, signature));
+        return constantTimeBytesEquals(expected, signature);
       case Ed25519JwtKey():
         if (signature.length != 64) {
-          return Future<bool>.value(false);
+          return false;
         }
         return verifyEd25519(key.publicKey, input, signature);
       case Es256JwtKey():
-        return Future<bool>.value(
-          es256Verify(key._publicKey, input, signature),
-        );
+        return es256Verify(key._publicKey, input, signature);
       case RsaJwtKey():
-        return Future<bool>.value(
-          rs256Verify(key.modulus, key.exponent, input, signature),
-        );
+        return rs256Verify(key.modulus, key.exponent, input, signature);
     }
   }
 
   static final _LastHeader _headers = _LastHeader();
 
   static Map<String, Object?> _json(String segment) {
-    final decoded = jsonDecode(utf8.decode(_segment(segment)));
+    final decoded = decodeUtf8Json(_segment(segment));
     if (decoded is! Map<String, Object?>) {
       throw const FormatException('JWT segment is not a JSON object.');
     }
