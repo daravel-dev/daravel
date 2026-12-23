@@ -301,7 +301,7 @@ void cells(Target Function() target) {
     test('the request line "$line", whose method is no token, gets no answer '
         'and its connection is closed', () async {
       if (dartIoOnly(
-            'relic_native answers a request it cannot parse with its own empty 400',
+            'the native engine answers a request it cannot parse with a 400 of its own',
           )
           case final why?) {
         markTestSkipped(why);

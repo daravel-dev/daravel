@@ -448,7 +448,7 @@ const Map<String, String> onlyDartIo = {
   'a short stream answering a request whose body nothing read': 'relic_native reads a body up to 1 MiB before the request reaches the route',
   'HEAD of bytes, to a request that owes a body': 'relic_native reads a body up to 1 MiB before the request reaches the route',
   'bytes to a client that resets the connection':
-      'relic_native takes a response held in memory whole: its request is '
+      'the native engine takes a response held in memory whole: its request is '
       'over before its client has read it',
 };
 

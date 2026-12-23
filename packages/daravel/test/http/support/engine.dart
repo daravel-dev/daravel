@@ -12,5 +12,12 @@ final String testEngine = switch (Platform.environment['DARAVEL_ENGINE']) {
 /// The reason to skip a test that checks what only `dart:io` does, on
 /// another engine; `null` on `dart:io`. [why] names the difference, which
 /// the deployment guide lists ("Native HTTP engine (experimental)").
+///
+/// The native engine on its own core (`HTTP_NATIVE_BACKEND=core`) is held to
+/// what only relic_native, its other backend, does otherwise.
 String? dartIoOnly(String why) =>
-    testEngine == 'io' ? null : 'dart:io only ($testEngine engine): $why';
+    testEngine == 'io' ||
+        (why.startsWith('relic_native') &&
+            Platform.environment['HTTP_NATIVE_BACKEND'] == 'core')
+    ? null
+    : 'dart:io only ($testEngine engine): $why';

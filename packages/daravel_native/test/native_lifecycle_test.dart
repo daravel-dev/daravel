@@ -11,11 +11,11 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/server/exit_backstop.dart';
 import 'package:daravel/src/server/memory_watch.dart';
 import 'package:daravel_native/daravel_native.dart';
-import 'package:daravel_native/src/preflight.dart';
 import 'package:test/test.dart';
 
 import '../../daravel/test/server/support/free_port.dart';
 import '../../daravel/test/server/support/memory_probe.dart';
+import 'support/backend.dart';
 
 /// One directory per test process, which the worker isolates find again:
 /// they are given nothing but a top-level factory.
@@ -91,7 +91,7 @@ Application _plain() => _app(const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'});
 /// application sees it: through a socket of the native engine (#762). The
 /// swap by `SIGHUP` has a file of its own.
 void main() {
-  if (nativeUnavailableReason() case final reason?) {
+  if (backendUnavailable() case final reason?) {
     test('native lifecycle', () {}, skip: 'Not on this machine: $reason');
     return;
   }

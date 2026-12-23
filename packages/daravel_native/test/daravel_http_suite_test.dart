@@ -18,7 +18,6 @@ library;
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
-import 'package:daravel_native/src/preflight.dart';
 import 'package:daravel_native/src/native_transport.dart';
 import 'package:test/test.dart';
 
@@ -221,6 +220,7 @@ import '../../daravel_session/test/user_id_outage_test.dart'
 import '../../daravel_session/test/validation_redirect_test.dart'
     as session_validation_redirect;
 import '../../daravel_session/test/web_routes_test.dart' as session_web_routes;
+import 'support/backend.dart';
 
 void main() {
   final env = Platform.environment;
@@ -235,7 +235,7 @@ void main() {
     );
     return;
   }
-  if (nativeUnavailableReason() case final reason?) {
+  if (backendUnavailable() case final reason?) {
     test("Daravel's HTTP tests on the native engine", () {}, skip: reason);
     return;
   }
@@ -245,13 +245,7 @@ void main() {
   // tests the default, which refuses them.
   ServerTransport.registerForTests(
     NativeTransport.engineName,
-    (env) => NativeTransport(
-      chunkedBodies: true,
-      inlineBody: env.integer(
-        'HTTP_NATIVE_INLINE_BODY',
-        NativeTransport.defaultInlineBody,
-      ),
-    ),
+    chunkedTransport,
   );
   group(
     'http/body_default_limit_socket_test.dart',

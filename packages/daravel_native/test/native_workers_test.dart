@@ -5,12 +5,12 @@ import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/daravel_native.dart';
-import 'package:daravel_native/src/preflight.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../../daravel/test/foundation/server_sizing_boot_test.dart' as sizing;
 import '../../daravel/test/server/support/free_port.dart';
+import 'support/backend.dart';
 
 /// Top-level factory: sendable to worker isolates.
 Application _app() =>
@@ -32,7 +32,7 @@ Application _app() =>
 /// The isolates of `APP_ISOLATES` on relic_native (#762): one native
 /// server on the port, and what happens when one of them is lost.
 void main() {
-  final unavailable = nativeUnavailableReason();
+  final unavailable = backendUnavailable();
   if (unavailable != null) {
     test('native workers', () {}, skip: 'Not on this machine: $unavailable');
     return;

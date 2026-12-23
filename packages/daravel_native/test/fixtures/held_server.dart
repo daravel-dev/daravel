@@ -2,12 +2,13 @@
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/src/native_transport.dart';
+import 'package:daravel_native/src/setup.dart' show nativeTransport;
 
 import '../../../daravel/test/server/fixtures/held_server.dart' as held;
 
 void _register() => ServerTransport.registerForTests(
   NativeTransport.engineName,
-  NativeTransport.fromEnv,
+  nativeTransport,
 );
 
 /// Daravel's server that something still holds when it stops, with this
