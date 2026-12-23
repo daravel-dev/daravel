@@ -1563,6 +1563,8 @@ written:
   offset, and `lockForUpdate` or `sharedLock` with a join;
 - a limit or an offset with an order by the number of a selected column
   (`orderByRaw('1')`), or by a selected alias beside an aggregate;
+- over a join, a value for a column of another table
+  (`update({'users.name': 'x'})`): only the query's own table is written;
 - on MySQL and MariaDB, `offset`, a limit with a join, and a limit with an
   order by a selected alias (`withCount`);
 - on PostgreSQL, `rightJoin`.
@@ -1576,7 +1578,15 @@ read when the order names one.
 Workers that claim rows with `where(...).limit(10).update(...)` at the same
 time take different rows. PostgreSQL needs two statements for a write with a
 limit, an offset or a join, in one transaction: the first locks the rows, the
-second writes them.
+second writes them. Inside `DB.transaction` they run in a savepoint.
+
+Three things the query builder cannot see. A SQLite table that declares a
+column of its own named `_rowid_` hides the row's address: a limit or a join
+writes every row with the same value there. A PostgreSQL foreign table over a
+partitioned remote table has the same address for rows of different
+partitions. And a selected function that returns several rows (`unnest`) does
+not count: a limit counts the rows of the table. Write by key in these cases
+too.
 
 ## Matching a pattern
 

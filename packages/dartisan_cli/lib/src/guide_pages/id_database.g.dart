@@ -1645,6 +1645,9 @@ dan tidak ada yang ditulis:
 - limit atau offset dengan urutan menurut nomor kolom yang di-select
   (`orderByRaw('1')`), atau menurut alias yang di-select di samping sebuah
   agregat;
+- pada join, nilai untuk kolom milik tabel lain
+  (`update({'users.name': 'x'})`): hanya tabel milik query itu sendiri yang
+  ditulis;
 - di MySQL dan MariaDB, `offset`, limit dengan join, dan limit dengan urutan
   menurut alias yang di-select (`withCount`);
 - di PostgreSQL, `rightJoin`.
@@ -1658,7 +1661,16 @@ di-select hanya dibaca bila urutannya menyebut salah satunya.
 Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
 pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
 pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
-transaksi: yang pertama mengunci barisnya, yang kedua menulisnya.
+transaksi: yang pertama mengunci barisnya, yang kedua menulisnya. Di dalam
+`DB.transaction`, keduanya berjalan dalam sebuah savepoint.
+
+Tiga hal tidak terlihat oleh query builder. Tabel SQLite yang mendeklarasikan
+kolomnya sendiri bernama `_rowid_` menutupi alamat barisnya: limit atau join
+menulis semua baris yang nilainya sama di kolom itu. Foreign table PostgreSQL
+di atas tabel remote yang dipartisi punya alamat yang sama untuk baris dari
+partisi yang berbeda. Dan fungsi yang di-select dan mengembalikan beberapa
+baris (`unnest`) tidak dihitung: limit menghitung baris tabelnya. Dalam kasus
+ini pun, tulis barisnya menurut key.
 
 ## Mencocokkan pola
 

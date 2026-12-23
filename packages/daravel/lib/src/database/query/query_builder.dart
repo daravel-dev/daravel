@@ -2009,15 +2009,24 @@ final class QueryBuilder {
   /// MariaDB, [offset], a limit with a join and an order by a selected
   /// alias.
   ///
-  /// On PostgreSQL such a write is two statements in a transaction (the open
-  /// one, if any): the first locks the rows, the second writes them.
-  Future<int> update(Map<String, Object?> values) => _write(
-    _ast,
-    (grammar, locked) => grammar.compileUpdate(_ast, values, locked: locked),
-  );
+  /// Over a join a value for a column of another table is one too.
+  ///
+  /// On PostgreSQL such a write is two statements in a transaction (inside
+  /// an open one, a savepoint): the first locks the rows, the second writes
+  /// them.
+  Future<int> update(Map<String, Object?> values) {
+    final query = _ast.clone();
+    final written = {...values};
+    return _write(
+      query,
+      (grammar, locked) =>
+          grammar.compileUpdate(query, written, locked: locked),
+    );
+  }
 
   /// Runs the write of [query] that [compile] gives, after the statement
-  /// that locks its rows where there is one.
+  /// that locks its rows where there is one. [query] is a copy: the caller's
+  /// may change while this waits.
   Future<int> _write(
     QueryAst query,
     CompiledQuery Function(QueryGrammar grammar, List<Object?>? locked)
@@ -2026,22 +2035,21 @@ final class QueryBuilder {
   }) async {
     final executor = await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
+    // Compiled first: what it refuses is refused before a row is locked.
+    final write = compile(grammar, null);
     final lock = grammar.compileWriteLock(query, delete: delete);
     if (lock == null) {
-      final write = compile(grammar, null);
       return executor.execute(write.sql, write.bindings);
     }
-    Future<int> lockAndWrite() async {
+    // In an open transaction too, as a savepoint: the other queries of its
+    // level wait for one, so none moves the rows between the statements.
+    return _db.transaction(() async {
       final executor = await _db.executor(_connection);
       final rows = await executor.select(lock.sql, lock.bindings);
       // Sent without a row too: a mistake in it is told as ever.
       final write = compile(grammar, [...rows.single.values]);
       return executor.execute(write.sql, write.bindings);
-    }
-
-    return _db.inTransactionOn(_connection)
-        ? lockAndWrite()
-        : _db.transaction(lockAndWrite, connection: _connection);
+    }, connection: _connection);
   }
 
   /// [column] as one of the query's own table: over a join a bare name may
@@ -2097,10 +2105,17 @@ final class QueryBuilder {
     });
   }
 
-  /// Deletes the matching rows, or the row with `id` [id], and returns how
-  /// many were deleted. Which rows match, and what is refused: as [update].
+  /// Deletes the matching rows, or of these the row with `id` [id], and
+  /// returns how many were deleted. Which rows match, and what is refused:
+  /// as [update].
   Future<int> delete([Object? id]) async {
-    final query = (id == null ? this : clone().where(_own('id'), id))._ast;
+    final q = clone();
+    if (id != null) {
+      q
+        .._nestWheresHoldingOr()
+        ..where(_own('id'), id);
+    }
+    final query = q._ast;
     return _write(
       query,
       (grammar, locked) => grammar.compileDelete(query, locked: locked),

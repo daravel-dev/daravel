@@ -353,6 +353,67 @@ void limitedWriteTests(DatabaseOpener open) {
       expect(await ids(), [1, 2, 4, 5, 6]);
     });
 
+    test('delete(id) deletes that row alone after an orWhere()', () async {
+      expect(
+        await posts().where('user_id', 1).orWhere('user_id', 2).delete(3),
+        1,
+      );
+      expect(await ids(), [1, 2, 4, 5, 6]);
+      expect(
+        await posts()
+            .join('lw_users', 'lw_users.id', '=', 'lw_posts.user_id')
+            .where('banned', true)
+            .orWhere('views', 0)
+            .delete(4),
+        1,
+      );
+      expect(await ids(), [1, 2, 5, 6]);
+    });
+
+    test('a column of another table is refused, one of its own is '
+        'written', () async {
+      QueryBuilder joined([String table = 'lw_posts']) => db
+          .table(table)
+          .join(
+            'lw_users',
+            'lw_users.id',
+            '=',
+            '${table.split(' ').last}.user_id',
+          )
+          .where('lw_users.banned', true);
+      for (final write in [
+        () => joined().update({'views': 1, 'lw_users.name': 'x'}),
+        () => joined().update({'lw_users.meta->a': 1}),
+        () => joined().increment('views', 1, {'lw_users.version': 1}),
+        () => joined().increment('lw_users.version'),
+        () => joined().decrement('views', 1, {'lw_users.version': 1}),
+        // Not the name its columns go by.
+        () => joined('lw_posts as p').update({'lw_posts.views': 1}),
+      ]) {
+        await refused(write, 'its own table');
+      }
+      await refused(
+        () => models()
+            .join('lw_users', 'lw_users.id', '=', 'lw_posts.user_id')
+            .update({'lw_users.name': 'x'}),
+        'its own table',
+      );
+      expect(await db.table('lw_users').orderBy('id').pluck('name'), [
+        'ana',
+        'bo',
+      ]);
+      expect(await db.table('lw_users').sum('version'), 0);
+
+      expect(await joined().increment('lw_posts.views'), 3);
+      expect(
+        await joined('lw_posts as p').update({'p.name': 'x', 'p.meta->a': 1}),
+        3,
+      );
+      expect(await viewed(), [1, 3, 5]);
+      expect(await ids((q) => q.where('name', 'x')), [1, 3, 5]);
+      expect(await ids((q) => q.where('meta->a', 1)), [1, 3, 5]);
+    });
+
     test('with a limit it counts the rows get() returns, or is refused '
         'on MySQL', () async {
       QueryBuilder query() => posts()
@@ -392,6 +453,51 @@ void limitedWriteTests(DatabaseOpener open) {
       2,
     );
     expect(await viewed(), [4, 5]);
+  });
+
+  test('a write is of the query as it was when called', () async {
+    final query = posts().orderBy('id').limit(1);
+    final values = <String, Object?>{'views': 1};
+    final update = query.update(values);
+    values['views'] = 9;
+    query.limit(-1);
+    expect(await update, 1);
+    expect(await posts().sum('views'), 1);
+    query.limit(1);
+    final delete = query.delete();
+    query.limit(-1);
+    expect(await delete, 1);
+    query.limit(1);
+    // A listener runs between the two statements of PostgreSQL.
+    db.listen((_) => query.limit(-1));
+    expect(await query.delete(), 1);
+    expect(await ids(), [3, 4, 5, 6]);
+  });
+
+  test('writes at once inside one transaction all count', () async {
+    await db.transaction(() async {
+      QueryBuilder one() => posts().where('id', 1);
+      final counts = await Future.wait([
+        one().limit(1).increment('views'),
+        one().limit(1).increment('views'),
+        one().increment('views'),
+        one().limit(1).increment('views'),
+      ]);
+      expect(counts, [1, 1, 1, 1]);
+    });
+    expect(await posts().where('id', 1).value<int>('views'), 4);
+  });
+
+  test('a limited write that fails leaves the transaction usable', () async {
+    await db.transaction(() async {
+      await posts().where('id', 1).limit(1).update({'views': 1});
+      await expectLater(
+        () => posts().where('id', 2).limit(1).update({'nowhere': 1}),
+        throwsA(isA<QueryException>()),
+      );
+      await posts().where('id', 3).limit(1).update({'views': 1});
+    });
+    expect(await viewed(), [1, 3]);
   });
 
   test('what the statement cannot honour is refused', () async {

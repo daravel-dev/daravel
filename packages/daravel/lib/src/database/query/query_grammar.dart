@@ -743,8 +743,9 @@ abstract class QueryGrammar {
   /// The `UPDATE` of [query]'s rows with [values]: the rows the query
   /// describes, as [compileDelete].
   ///
-  /// Over a join MySQL could write a column of another table: a bare name
-  /// is one of the query's own table there too.
+  /// Over a join only the columns of the query's own table are written
+  /// (MySQL could write another's): a bare name is one of its, and one of
+  /// another table is an [UnsupportedError].
   ///
   /// [locked] is what [compileWriteLock]'s statement returned: the rows to
   /// write, whatever [query] would pick by now.
@@ -756,13 +757,10 @@ abstract class QueryGrammar {
     _refuseUnwritable(query);
     final c = Compilation(this);
     final table = _writeTable(query, c);
-    final own = dialect.isMySqlFamily && query.joins.isNotEmpty;
     final json = <String, List<(List<String>, Object?)>>{};
     final sets = <String>[];
     for (final MapEntry(key: name, :value) in values.entries) {
-      final key = own && !name.contains('.')
-          ? '${query.tableName}.$name'
-          : name;
+      final key = query.joins.isEmpty ? name : _ownColumn(query, name);
       if (key.contains('->')) {
         final (column, path) = _jsonParts(key);
         (json[column] ??= []).add((path, value));
@@ -779,6 +777,24 @@ abstract class QueryGrammar {
       '${_writeWhere(query, c, 'NO KEY UPDATE', locked)}',
       c.bindings,
     );
+  }
+
+  /// [name], a column (or a JSON path) that an update of [query] over a join
+  /// writes: with its table on MySQL, where a bare one may be ambiguous,
+  /// and without it on the others, which take none.
+  String _ownColumn(QueryAst query, String name) {
+    final arrow = name.indexOf('->');
+    final column = arrow < 0 ? name : name.substring(0, arrow);
+    final dot = column.lastIndexOf('.');
+    final table = query.tableName;
+    if (dot >= 0 && column.substring(0, dot).trim() != table) {
+      throw UnsupportedError(
+        'An update over a join writes the columns of its own table ($table), '
+        'not [$name], and nothing was written.',
+      );
+    }
+    final bare = name.substring(dot + 1);
+    return dialect.isMySqlFamily ? '$table.$bare' : bare;
   }
 
   /// The `DELETE` of [query]'s rows: those of its own table that a select
