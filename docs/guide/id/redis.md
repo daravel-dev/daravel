@@ -43,7 +43,7 @@ terhubung sampai sesuatu memakai Redis, jadi tidak ada biayanya selama
 `.env` tidak memintanya.
 
 ## Memilihnya di `.env`
-<!-- sha256:46e53cdb3244 -->
+<!-- sha256:99734e584a1d -->
 
 ```dotenv
 REDIS_HOST=10.0.0.15
@@ -77,6 +77,9 @@ kedua koneksi memakai satu database, lock dan nilai berdampingan dan
 dibedakan dari isinya. Di sana, lock dengan owner pilihan Anda sendiri yang
 terbaca seperti nilai (`owner: '42'`) disimpan sebagai `owner:42`: Laravel
 melihat bahwa lock itu dipegang, tetapi tidak bisa melepasnya lewat owner-nya.
+Dengan `CACHE_PREFIX` kosong, setiap key di bawah `REDIS_PREFIX` pada kedua
+koneksi itu dianggap milik cache, sehingga `cache:clear --locks` juga menghapus
+teks lain di sana: pakailah prefix bila Anda menyimpan key sendiri di situ.
 
 `php artisan cache:clear` milik Laravel tidak sehati-hati itu: store Redis-nya
 mengosongkan seluruh database cache (`RedisStore::flush()` adalah
