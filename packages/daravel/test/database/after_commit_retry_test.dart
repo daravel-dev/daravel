@@ -1,3 +1,5 @@
+// ignore_for_file: invalid_use_of_internal_member (the limit of a wait)
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -79,6 +81,49 @@ void main() {
     } on FileSystemException {
       // Windows may still hold a file.
     }
+  });
+
+  group('a savepoint the failed body did not wait for:', () {
+    /// Two attempts; the first ends while [callback] runs, for a savepoint
+    /// that rolled back.
+    Future<void> run(
+      Future<void> Function() callback,
+      void Function() second,
+    ) {
+      var runs = 0;
+      return db.transaction(attempts: 2, () async {
+        if (++runs == 2) {
+          return second();
+        }
+        final child = db.transaction<void>(() async {
+          db.afterRollback(callback);
+          throw const FormatException();
+        });
+        final query = db
+            .statement("INSERT INTO items VALUES ('row')")
+            .then<void>((_) => throw StateError('deadlock'));
+        await Future.wait([child, query], eagerError: true);
+      });
+    }
+
+    test('the next attempt begins after its rollback callbacks', () async {
+      final order = <String>[];
+      await run(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        order.add('given back');
+      }, () => order.add('second attempt'));
+      expect(order, ['given back', 'second attempt']);
+    });
+
+    test('but does not wait for ever', () async {
+      final limit = DatabaseManager.callbackWaitLimit;
+      addTearDown(() => DatabaseManager.callbackWaitLimit = limit);
+      DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 100);
+      final second = Completer<void>();
+      await run(() => second.future, second.complete)
+          .timeout(const Duration(seconds: 4));
+      expect(second.isCompleted, isTrue);
+    });
   });
 
   test('a retryable error in the body retries it', () async {
