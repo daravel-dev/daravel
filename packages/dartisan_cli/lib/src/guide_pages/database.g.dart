@@ -844,6 +844,41 @@ misses while `Prepared_stmt_count` stays well below the limit says a
 larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
 both when you build the driver yourself.
 
+### The PostgreSQL client
+
+Queries and transactions reach PostgreSQL through a client that is part of
+Daravel. It sends a whole query in one write and reads the reply in one
+pass, which costs about half the CPU of `package:postgres`, the client of
+1.32 and before. Values, errors (`ServerException` and its subclasses) and
+the rules of the pool are the same. `package:postgres` still serves
+`LISTEN` and the migration lock.
+
+`DB_PGSQL_CLIENT=package` goes back to `package:postgres` for everything
+(`client` in a connection's options). Use it if you find a difference, and
+please report it.
+
+A connection prepares a statement by name once it has run a few times, and
+the server then neither parses nor describes it again. Each connection
+keeps up to `DB_STATEMENT_CACHE_SIZE` of them (100 by default); past that
+many the least recently used one is closed. `0` keeps none: every query is
+then parsed as it comes, as before 1.33. You need not think of these cases:
+
+- **PgBouncer and other poolers.** The next query may reach another
+  server process, so nothing is kept there. Daravel finds out by itself: the
+  process that answers is not the one the connection was opened with.
+- **A migration that changes a table while the application runs.** The
+  first query that meets the change is prepared again and answered. Inside a
+  transaction that is impossible, so a `*` query (most ORM queries have
+  one) is not run by name there. A column that changes its *type* can still fail
+  one transaction for each connection, with `0A000` or an error about the
+  type; the next one works.
+- **`DISCARD ALL`, `DEALLOCATE ALL`.** The connection prepares again.
+
+PostgreSQL may plan a statement that is kept for all values at once instead
+of for those at hand (a *generic plan*), when it expects that to be no
+worse. If a query is slow only after it has run some times, set
+`plan_cache_mode` to `force_custom_plan` for the role or the database.
+
 ## Migrations
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->

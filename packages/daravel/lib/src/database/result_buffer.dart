@@ -184,68 +184,9 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
   void operator []=(int index, Map<String, Object?> value) =>
       throw UnsupportedError('Read-only rows');
 
-  Object? _value(int kind, int start, int end) {
-    switch (kind) {
-      case CellKind.text:
-        return _utf8.convert(bytes, start, end);
-      case CellKind.int64Be:
-        return _data.getInt64(start);
-      case CellKind.int64Le:
-        return _data.getInt64(start, Endian.little);
-      case CellKind.int32Be:
-        return _data.getInt32(start);
-      case CellKind.int32Le:
-        return _data.getInt32(start, Endian.little);
-      case CellKind.digits:
-        return _digits(start, end);
-      case CellKind.pgDate:
-      case CellKind.pgTimestamp:
-      case CellKind.pgTimestampTz:
-        return _pgDate(kind, start);
-      case CellKind.mysqlDate:
-      case CellKind.mysqlDateTime:
-        return String.fromCharCodes(
-          _scratch,
-          0,
-          _putMysqlDate(kind, start, end, _scratch, 0),
-        );
-      case CellKind.boxed:
-        return boxed[start];
-      case CellKind.bytes:
-        return Uint8List.fromList(Uint8List.sublistView(bytes, start, end));
-      case CellKind.boolean:
-        return bytes[start] != 0;
-      case CellKind.flag:
-        return _data.getInt8(start) > 0 ? 1 : 0;
-      case CellKind.flagDigits:
-        final number = _digits(start, end);
-        return number is int && number > 0 ? 1 : 0;
-      case CellKind.int8:
-        return _data.getInt8(start);
-      case CellKind.uint8:
-        return bytes[start];
-      case CellKind.int16Be:
-        return _data.getInt16(start);
-      case CellKind.int16Le:
-        return _data.getInt16(start, Endian.little);
-      case CellKind.uint16Le:
-        return _data.getUint16(start, Endian.little);
-      case CellKind.uint32Le:
-        return _data.getUint32(start, Endian.little);
-      case CellKind.uint64Le:
-        final number = _data.getInt64(start, Endian.little);
-        return number < 0 ? BigInt.from(number).toUnsigned(64) : number;
-      case CellKind.float64Be:
-        return _data.getFloat64(start);
-      case CellKind.float64Le:
-        return _data.getFloat64(start, Endian.little);
-      case CellKind.float32Be:
-        return _data.getFloat32(start);
-      case CellKind.float32Le:
-        return _data.getFloat32(start, Endian.little);
-    }
-    throw StateError('Unknown cell kind $kind');
-  }
+  Object? _value(int kind, int start, int end) => kind == CellKind.boxed
+      ? boxed[start]
+      : readCell(kind, bytes, _data, start, end);
 
   /// The room [putAscii] needs.
   static const int asciiRoom = 32;
@@ -287,7 +228,15 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
       case CellKind.pgTimestampTz:
         return _putPgTimestamp(_data.getInt64(start), true, out, at);
       case final kind && (CellKind.mysqlDate || CellKind.mysqlDateTime):
-        return _putMysqlDate(kind, start, cells[cell + 1], out, at);
+        return _putMysqlDate(
+          kind,
+          bytes,
+          _data,
+          start,
+          cells[cell + 1],
+          out,
+          at,
+        );
       case CellKind.flag:
         number = _data.getInt8(start) > 0 ? 1 : 0;
       case CellKind.int8:
@@ -332,83 +281,154 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
     }
     return at;
   }
+}
 
-  /// The integer the cell spells: an `int` when it fits one.
-  Object _digits(int start, int end) {
-    final negative = end > start && bytes[start] == _minus;
-    var i = negative ? start + 1 : start;
-    if (i < end && end - i <= 18) {
-      var number = 0;
-      for (; i < end; i++) {
-        final digit = bytes[i] - _zero;
-        if (digit < 0 || digit > 9) {
-          break;
-        }
-        number = number * 10 + digit;
-      }
-      if (i == end) {
-        return negative ? -number : number;
-      }
-    }
-    final text = _utf8.convert(bytes, start, end);
-    return int.tryParse(text) ?? BigInt.parse(text);
-  }
-
-  Object _pgDate(int kind, int start) {
-    final isDate = kind == CellKind.pgDate;
-    final value = isDate ? _data.getInt32(start) : _data.getInt64(start);
-    final int end;
-    if (isDate) {
-      end = value < _firstDay || value > _lastDay
-          ? -1
-          : _putDay(value, _scratch, 0);
-    } else {
-      end = _putPgTimestamp(value, kind == CellKind.pgTimestampTz, _scratch, 0);
-    }
-    if (end < 0) {
-      return farDate(
-        value,
-        isDate: isDate,
-        zoned: kind == CellKind.pgTimestampTz,
+/// The value of the cell `bytes[start..end)` of the [CellKind] [kind], which
+/// is not [CellKind.boxed]. [data] is a view of [bytes] from its start.
+Object? readCell(int kind, Uint8List bytes, ByteData data, int start, int end) {
+  switch (kind) {
+    case CellKind.text:
+      return _utf8.convert(bytes, start, end);
+    case CellKind.int64Be:
+      return data.getInt64(start);
+    case CellKind.int64Le:
+      return data.getInt64(start, Endian.little);
+    case CellKind.int32Be:
+      return data.getInt32(start);
+    case CellKind.int32Le:
+      return data.getInt32(start, Endian.little);
+    case CellKind.digits:
+      return _digits(bytes, start, end);
+    case CellKind.pgDate:
+    case CellKind.pgTimestamp:
+    case CellKind.pgTimestampTz:
+      return _pgDate(kind, data, start);
+    case CellKind.mysqlDate:
+    case CellKind.mysqlDateTime:
+      return String.fromCharCodes(
+        _scratch,
+        0,
+        _putMysqlDate(kind, bytes, data, start, end, _scratch, 0),
       );
+    case CellKind.bytes:
+      return Uint8List.fromList(Uint8List.sublistView(bytes, start, end));
+    case CellKind.boolean:
+      return bytes[start] != 0;
+    case CellKind.flag:
+      return data.getInt8(start) > 0 ? 1 : 0;
+    case CellKind.flagDigits:
+      final number = _digits(bytes, start, end);
+      return number is int && number > 0 ? 1 : 0;
+    case CellKind.int8:
+      return data.getInt8(start);
+    case CellKind.uint8:
+      return bytes[start];
+    case CellKind.int16Be:
+      return data.getInt16(start);
+    case CellKind.int16Le:
+      return data.getInt16(start, Endian.little);
+    case CellKind.uint16Le:
+      return data.getUint16(start, Endian.little);
+    case CellKind.uint32Le:
+      return data.getUint32(start, Endian.little);
+    case CellKind.uint64Le:
+      final number = data.getInt64(start, Endian.little);
+      return number < 0 ? BigInt.from(number).toUnsigned(64) : number;
+    case CellKind.float64Be:
+      return data.getFloat64(start);
+    case CellKind.float64Le:
+      return data.getFloat64(start, Endian.little);
+    case CellKind.float32Be:
+      return data.getFloat32(start);
+    case CellKind.float32Le:
+      return data.getFloat32(start, Endian.little);
+  }
+  throw StateError('Unknown cell kind $kind');
+}
+
+/// The integer the cell spells: an `int` when it fits one.
+Object _digits(Uint8List bytes, int start, int end) {
+  final negative = end > start && bytes[start] == _minus;
+  var i = negative ? start + 1 : start;
+  if (i < end && end - i <= 18) {
+    var number = 0;
+    for (; i < end; i++) {
+      final digit = bytes[i] - _zero;
+      if (digit < 0 || digit > 9) {
+        break;
+      }
+      number = number * 10 + digit;
     }
-    return DatabaseDateTime(
-      DateTime.fromMicrosecondsSinceEpoch(
-        _epochMicros + (isDate ? value * _microsPerDay : value),
-        isUtc: true,
-      ),
-      String.fromCharCodes(_scratch, 0, end),
+    if (i == end) {
+      return negative ? -number : number;
+    }
+  }
+  final text = _utf8.convert(bytes, start, end);
+  return int.tryParse(text) ?? BigInt.parse(text);
+}
+
+Object _pgDate(int kind, ByteData data, int start) {
+  final isDate = kind == CellKind.pgDate;
+  final value = isDate ? data.getInt32(start) : data.getInt64(start);
+  final int end;
+  if (isDate) {
+    end = value < _firstDay || value > _lastDay
+        ? -1
+        : _putDay(value, _scratch, 0);
+  } else {
+    end = _putPgTimestamp(value, kind == CellKind.pgTimestampTz, _scratch, 0);
+  }
+  if (end < 0) {
+    return farDate(
+      value,
+      isDate: isDate,
+      zoned: kind == CellKind.pgTimestampTz,
     );
   }
+  return DatabaseDateTime(
+    DateTime.fromMicrosecondsSinceEpoch(
+      _epochMicros + (isDate ? value * _microsPerDay : value),
+      isUtc: true,
+    ),
+    String.fromCharCodes(_scratch, 0, end),
+  );
+}
 
-  int _putMysqlDate(int kind, int start, int end, Uint8List out, int at) {
-    final year = _data.getUint16(start, Endian.little);
-    _putTwo(out, at, year ~/ 100);
-    _putTwo(out, at + 2, year % 100);
-    out[at + 4] = _minus;
-    _putTwo(out, at + 5, bytes[start + 2]);
-    out[at + 7] = _minus;
-    _putTwo(out, at + 8, bytes[start + 3]);
-    if (kind == CellKind.mysqlDate) {
-      return at + 10;
-    }
-    final timed = end - start >= 7;
-    out[at + 10] = _space;
-    _putTwo(out, at + 11, timed ? bytes[start + 4] : 0);
-    out[at + 13] = _colon;
-    _putTwo(out, at + 14, timed ? bytes[start + 5] : 0);
-    out[at + 16] = _colon;
-    _putTwo(out, at + 17, timed ? bytes[start + 6] : 0);
-    if (end - start < 11) {
-      return at + 19;
-    }
-    final micros = _data.getUint32(start + 7, Endian.little);
-    out[at + 19] = _dot;
-    _putTwo(out, at + 20, micros ~/ 10000);
-    _putTwo(out, at + 22, micros ~/ 100 % 100);
-    _putTwo(out, at + 24, micros % 100);
-    return at + 26;
+int _putMysqlDate(
+  int kind,
+  Uint8List bytes,
+  ByteData data,
+  int start,
+  int end,
+  Uint8List out,
+  int at,
+) {
+  final year = data.getUint16(start, Endian.little);
+  _putTwo(out, at, year ~/ 100);
+  _putTwo(out, at + 2, year % 100);
+  out[at + 4] = _minus;
+  _putTwo(out, at + 5, bytes[start + 2]);
+  out[at + 7] = _minus;
+  _putTwo(out, at + 8, bytes[start + 3]);
+  if (kind == CellKind.mysqlDate) {
+    return at + 10;
   }
+  final timed = end - start >= 7;
+  out[at + 10] = _space;
+  _putTwo(out, at + 11, timed ? bytes[start + 4] : 0);
+  out[at + 13] = _colon;
+  _putTwo(out, at + 14, timed ? bytes[start + 5] : 0);
+  out[at + 16] = _colon;
+  _putTwo(out, at + 17, timed ? bytes[start + 6] : 0);
+  if (end - start < 11) {
+    return at + 19;
+  }
+  final micros = data.getUint32(start + 7, Endian.little);
+  out[at + 19] = _dot;
+  _putTwo(out, at + 20, micros ~/ 10000);
+  _putTwo(out, at + 22, micros ~/ 100 % 100);
+  _putTwo(out, at + 24, micros % 100);
+  return at + 26;
 }
 
 const _utf8 = Utf8Decoder(allowMalformed: true);
