@@ -570,6 +570,7 @@ void main() {
       'and one behind it that takes long too: neither keeps the rest',
       () async {
         final (server, driver, batch) = await run(pool: 3, slow: 2);
+        server.cancelTakes = const Duration(milliseconds: 20);
         final watch = Stopwatch()..start();
         expect(
           await all([
@@ -1449,6 +1450,9 @@ final class _Server {
   int cancels = 0;
   bool heedsCancel = true;
 
+  /// From the end of a cancel request to the error of what it hit.
+  Duration cancelTakes = Duration.zero;
+
   /// Whether a cancel hits all that wait, and not only the first.
   bool cancelsAll = false;
 
@@ -1628,6 +1632,7 @@ final class _Server {
         last[session] = turn.then((_) async {
           while (_isHeld(value)) {
             if (cancelled.remove(value)) {
+              await Future<void>.delayed(cancelTakes);
               session.send([
                 // What it closes comes before anything can be cancelled.
                 for (final _ in messages.takeWhile((m) => m.$1 == 'C'))

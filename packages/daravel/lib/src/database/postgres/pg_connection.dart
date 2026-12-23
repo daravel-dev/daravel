@@ -2054,11 +2054,13 @@ final class PgWireConnection implements PgConnection {
     if (!reads.hasRoom(now)) {
       return now + PgReadHistory.longPatience;
     }
+    if (identical(active, reads.stopped)) {
+      // Its last answer is still to come, and then the next one's turn.
+      return now + PgReadHistory.doubtfulTime;
+    }
     active.statement.history.wasLong(now);
     _takeNoMore(reads, 'a read before it takes long');
-    if (reads.sent.isNotEmpty &&
-        identical(active, _active) &&
-        !identical(active, reads.stopped)) {
+    if (reads.sent.isNotEmpty && identical(active, _active)) {
       reads
         ..stopped = active
         ..isStopping = true;
