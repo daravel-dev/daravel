@@ -44,6 +44,9 @@ nomornya merujuk ke butir daftar periksa di bawah.
 - Server dengan beberapa isolate membuka satu koneksi tambahan ke database
   saat mengakhiri sesi worker yang dimatikan (butir 12).
 - Konversi gambar yang di-upload berhenti setelah dua menit (butir 13).
+- Selama Redis atau database yang menyimpan cache mati, request yang
+  membawa JWT dijawab `503`
+  ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui)).
 
 ## Daftar periksa
 
@@ -391,8 +394,9 @@ antara nama di `package:daravel` ada `Solution`, `SourceLocator`,
 `LiveDoctor`, `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`,
 `CacheStats`, `PoolUsage`, `MetricSeries`, `RouteOutcome`,
 `RouteCandidate`, `TransactionFailure`, `ServerSizing`, `Swapped`,
-`WorkerSessions`, dan `redactUrl`; di `package:daravel_excel` ada
-`CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment`, dan
+`WorkerSessions`, `StrictReadCacheStore`, `ReplacingCacheStore`, dan
+`redactUrl`; di `package:daravel_session` ada `ReplacingSessionHandler`; di
+`package:daravel_excel` ada `CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment`, dan
 `XlsReader`; dan di `package:daravel_test` ada `dartisan` dan
 `CommandResult`. File yang memakai salah satu nama ini, dan mengimpor paket
 itu sekaligus library lain yang mendeklarasikannya, tidak lagi bisa
@@ -403,6 +407,28 @@ nama baru di bawah "Upgrading can change what an application sees"
 
 ## Yang juga perlu diketahui
 
+- Selama cache store yang menyimpan denylist JWT tidak bisa dibaca, request
+  yang membawa JWT yang sah dijawab `503 Service Unavailable` di tempat
+  user-nya ditanyakan, dengan store mana pun. Cache store buatan Anda yang
+  membungkus store `redis`, `tiered`, atau `file` harus mengimplementasikan
+  `StrictReadCacheStore` dan meneruskan `getStrict` dan `manyStrict`
+  ([Autentikasi](auth.md#jwt)).
+- `daravel_session` dengan `SESSION_DRIVER=database` langsung melakukan insert
+  tanpa mengecek dulu, dan mengubah baris yang sudah memakai id itu: dengan
+  satu `INSERT ... ON CONFLICT` di PostgreSQL dan SQLite, dengan `INSERT` lalu
+  `UPDATE` di MySQL dan MariaDB. `sessions.id` harus primary key atau unik,
+  seperti di migration Laravel.
+- `guard.logout()` mengganti `session.id`: apa pun yang Anda simpan di tempat
+  lain dengan id itu harus ikut dipindahkan.
+- `Response.back(previous:)` hanya mengikuti path di situs ini, dengan `/` di
+  depannya, atau URL dari origin yang sama.
+- Request dengan lebih dari satu baris `Host`, meski isinya sama, dijawab
+  `400`.
+- Di MySQL dan MariaDB, `DB.transaction` yang callback-nya menangkap deadlock
+  lalu melanjutkan kini gagal dengan error itu, atau dijalankan ulang dengan
+  `attempts:`. Dulu ia selesai seperti biasa, padahal server sudah membatalkan
+  semua yang ditulis sebelum deadlock. Tangkap error-nya di luar
+  `DB.transaction`, bukan di dalamnya.
 - `Schema.getColumns` di PostgreSQL memberi tipe kolom time atau timestamp
   beserta presisinya: `timestamp(0) without time zone`. Kode yang
   membandingkan tipenya sebaiknya membandingkan awalnya.

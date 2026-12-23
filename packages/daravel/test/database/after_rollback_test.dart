@@ -99,6 +99,18 @@ void main() {
     return (identical(Zone.current, caller), rows);
   }
 
+  // The callbacks of a savepoint have a zone of their own right inside the
+  // caller's, in the same transaction level: their queue in the parent.
+  Future<(bool, int)> observeInTurn(Zone caller) async {
+    final zone = Zone.current;
+    final (_, rows) = await observe(caller);
+    const level = DatabaseManager.transactionKey;
+    return (
+      identical(zone.parent, caller) && identical(zone[level], caller[level]),
+      rows,
+    );
+  }
+
   for (final timeout in [false, true]) {
     test('a savepoint that ${timeout ? 'times out' : 'fails'} lets its '
         'rollback callback query the parent', () async {
@@ -112,7 +124,7 @@ void main() {
               db.transaction<void>(() async {
                 await db.statement("INSERT INTO items VALUES ('lost')");
                 db.afterRollback(() async {
-                  seen.add(await observe(caller));
+                  seen.add(await observeInTurn(caller));
                 });
                 if (timeout) await resume.future;
                 throw failure;
@@ -144,7 +156,7 @@ void main() {
               child = db.transaction(() async {
                 await db.statement("INSERT INTO items VALUES ('child')");
                 db.afterRollback(() async {
-                  seen.add(await observe(caller));
+                  seen.add(await observeInTurn(caller));
                 });
                 await db.afterCommit(() => fail('abandoned child dispatched'));
                 ready.complete();
@@ -270,6 +282,32 @@ void main() {
       expect(await lateQuery.future.timeout(limit), 0);
     },
     timeout: const Timeout(Duration(seconds: 6)),
+  );
+
+  test(
+    'a commit callback of a savepoint can await late work that queries',
+    () async {
+      final counts = <int>[];
+      await db
+          .rollbackAfter(() async {
+            final resume = Completer<void>();
+            late Future<void> lateWork;
+            await db.transaction(() async {
+              await db.statement("INSERT INTO items VALUES ('kept')");
+              lateWork = resume.future.then(
+                (_) => db.afterCommit(() async {
+                  counts.add(await db.table('items').count());
+                }),
+              );
+              await db.afterCommit(() async {
+                resume.complete();
+                await lateWork.timeout(limit, onTimeout: () => counts.add(-1));
+              });
+            });
+          })
+          .timeout(const Duration(seconds: 4));
+      expect(counts, [1]);
+    },
   );
 
   test('late rollback callbacks can query after rollback', () async {
@@ -431,5 +469,105 @@ void main() {
       });
     });
     expect(ran, isEmpty);
+  });
+
+  // The callbacks ran while the level around still waited for the savepoint,
+  // so a query of theirs waited for itself. The limit turns that into a
+  // failure.
+  Future<void> limited(Future<void> Function() body) =>
+      body().timeout(const Duration(seconds: 5));
+
+  Future<List<Object?>> items() async => [
+    for (final row in await db.select('SELECT name FROM items ORDER BY rowid'))
+      row['name'],
+  ];
+
+  test('an after-commit callback inside a test baseline can query and open a '
+      'transaction', () async {
+    await limited(
+      () => db.rollbackAfter(() async {
+        await db.transaction(() async {
+          await db.statement("INSERT INTO items VALUES ('body')");
+          await db.afterCommit(() async {
+            expect(db.inApplicationTransaction, isFalse);
+            await db.statement("INSERT INTO items VALUES ('query')");
+            await db.transaction(
+              () => db.statement("INSERT INTO items VALUES ('transaction')"),
+            );
+          });
+        });
+        // The caller has the transaction back once they have run.
+        expect(await items(), ['body', 'query', 'transaction']);
+      }),
+    );
+    expect(await items(), isEmpty);
+  });
+
+  test('an after-commit callback that throws inside a test baseline leaves '
+      'the committed rows and the baseline usable', () async {
+    await limited(
+      () => db.rollbackAfter(() async {
+        await expectLater(
+          db.transaction(() async {
+            await db.statement("INSERT INTO items VALUES ('body')");
+            await db.afterCommit(() => throw StateError('push fails'));
+          }),
+          throwsA(
+            isA<StateError>().having((e) => e.message, 'message', 'push fails'),
+          ),
+        );
+        expect(await items(), ['body']);
+      }),
+    );
+  });
+
+  test('a rollback callback of a savepoint can query', () async {
+    await limited(
+      () => db.transaction(() async {
+        await expectLater(
+          db.transaction(() async {
+            await db.statement("INSERT INTO items VALUES ('undone')");
+            db.afterRollback(
+              () => db.statement("INSERT INTO items VALUES ('undo')"),
+            );
+            throw ArgumentError('the cause');
+          }),
+          throwsArgumentError,
+        );
+        expect(await items(), ['undo']);
+      }),
+    );
+    expect(await items(), ['undo']);
+  });
+
+  test('a retried transaction runs the callbacks of its savepoints for each attempt, '
+      'before the next savepoint', () async {
+    final events = <String>[];
+    var attempt = 0;
+    await limited(
+      () => db.transaction(() async {
+        attempt++;
+        final a = db
+            .transaction<void>(() async {
+              db.afterRollback(() async {
+                await db.statement(
+                  "INSERT INTO items VALUES ('undo $attempt')",
+                );
+                events.add('undo $attempt');
+              });
+              throw ArgumentError('no');
+            })
+            .onError<ArgumentError>((_, _) {});
+        await Future.wait([
+          a,
+          db.transaction(() async => events.add('sibling $attempt')),
+        ]);
+        if (attempt == 1) {
+          throw StateError('deadlock');
+        }
+      }, attempts: 2),
+    );
+    expect(events, ['undo 1', 'sibling 1', 'undo 2', 'sibling 2']);
+    expect(await items(), ['undo 2']);
   });
 }

@@ -16,6 +16,7 @@ import '../database/query_executor.dart';
 import '../server/coordinator.dart';
 import '../server/coordinator_ops.dart';
 import 'cache.dart';
+import 'file_mutex.dart';
 import 'tags.dart';
 
 final class _Entry {
@@ -32,6 +33,7 @@ final class _Entry {
 final class MemoryStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         TaggableCacheStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
@@ -162,6 +164,15 @@ final class MemoryStore
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
     if (_live(key) != null) {
+      return false;
+    }
+    _store(key, value, ttl);
+    return true;
+  }
+
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (_live(key) == null) {
       return false;
     }
     _store(key, value, ttl);
@@ -361,6 +372,8 @@ final class ProcessCacheService
         return null;
       case CacheAdd(:final key, :final value, :final ttlMs):
         return store.add(key, value, ttl: _duration(ttlMs));
+      case CacheReplace(:final key, :final value, :final ttlMs):
+        return store.replace(key, value, ttl: _duration(ttlMs));
       case CacheIncrement(:final key, :final by):
         return store.increment(key, by);
       case CacheTouch(:final key, :final ttlMs):
@@ -491,6 +504,7 @@ final class ProcessStore
     implements
         TaggableCacheStore,
         TouchableCacheStore,
+        ReplacingCacheStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
         PrunableCacheStore {
@@ -839,6 +853,16 @@ final class ProcessStore
       ) as bool;
 
   @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async =>
+      await _keyed(
+        key,
+        () => _call(
+          CacheReplace(key, encodeWire(value), ttlMs: ttl?.inMilliseconds),
+        ),
+        write: true,
+      ) as bool;
+
+  @override
   Future<int> increment(String key, [int by = 1]) async =>
       await _keyed(key, () => _call(CacheIncrement(key, by)), write: true)
           as int;
@@ -952,8 +976,10 @@ final class ProcessStore
 
 /// JSON files under a directory (scope `cluster` on a shared disk, otherwise
 /// `process`). Writes go to a temp file then `rename` (atomic on POSIX and
-/// NTFS). A lock is a file in `locks/`, taken and released under the same
-/// per-name OS mutex as `increment`, so two processes never both hold it.
+/// NTFS). `add`, `increment`, `decrement` and `touch` hold an OS lock per key,
+/// so one caller at a time reads and writes it, whichever isolate or process
+/// it is in. A lock is a file in `locks/`, taken and released under the same
+/// kind of mutex, so two of them never both hold it.
 ///
 /// An expired entry is deleted when read, by [pruneExpired]
 /// (`dartisan cache:prune-expired`), and by a background prune that a write
@@ -961,9 +987,11 @@ final class ProcessStore
 final class FileStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
-        PrunableCacheStore {
+        PrunableCacheStore,
+        StrictReadCacheStore {
   /// A store of one file per key in [directory].
   FileStore(
     this.directory, {
@@ -976,13 +1004,10 @@ final class FileStore
 
   /// Where a lock is held between the isolates of this process (the
   /// `process` store, through the coordinator), before its lock file is
-  /// taken for other processes: the OS lock that guards a lock file is the
-  /// process's on POSIX (`fcntl`), so two isolates of one process could
-  /// both pass it. A lock is held only when both layers took it, with the
-  /// same owner and time to live; when the lock file refuses or fails, the
-  /// first layer is released again. Without it (a [FileStore] made by
-  /// hand) only the lock file guards, which on POSIX does not keep apart
-  /// two isolates of one process.
+  /// taken for other processes. A lock is held only when both layers took it,
+  /// with the same owner and time to live; when the lock file refuses or
+  /// fails, the first layer is released again. Without it (a [FileStore] made
+  /// by hand) the lock file alone guards, between isolates too.
   final CacheStore? isolateLocks;
 
   /// How often a write starts a background [pruneExpired] (measured with
@@ -1024,33 +1049,73 @@ final class FileStore
   static const String _locksName = 'locks';
   static const String _mutexName = 'mutex';
 
+  /// The lock file of [_deleteInTurn], beside the mutexes of the keys.
+  static const String _forgetName = 'forget.lock';
+
   /// Runs [body] holding the OS mutex of the lock [name] (apart from the
   /// mutex of a key of the same name).
-  Future<T> _lockExclusive<T>(String name, Future<T> Function() body) =>
-      _exclusiveHash('l${_hash(name)}', body);
+  Future<T> _lockExclusive<T>(String name, Future<T> Function() body) async =>
+      (await _exclusiveHash('l${_hash(name)}', body)) as T;
 
   static int get _now => Clock.now().toUtc().millisecondsSinceEpoch;
 
-  Future<Map<String, Object?>?> _read(String key) async {
+  /// The live entry of [key]; null for none and for one that cannot be read.
+  /// [exclusive]: the caller holds the mutex of [key].
+  Future<Map<String, Object?>?> _read(
+    String key, {
+    bool exclusive = false,
+  }) async {
     final file = File(_path(key));
     if (!await file.exists()) {
       return null;
     }
     try {
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map<String, Object?>) {
-        return null;
-      }
-      final exp = decoded['e'] as int?;
-      if (exp != null && exp <= _now) {
-        await _delete(file);
-        return null;
-      }
-      return decoded;
-    } on FormatException {
-      return null;
+      return await _entry(file, exclusive: exclusive);
     } on FileSystemException {
       return null;
+    }
+  }
+
+  /// The live entry in [file]; null for one that expired or that is not one
+  /// this store wrote. An expired one is deleted here, unless the caller holds
+  /// the mutex of its key ([exclusive]): it writes the key anew, or leaves the
+  /// file to the next read or prune.
+  Future<Map<String, Object?>?> _entry(
+    File file, {
+    bool exclusive = false,
+  }) async {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(await file.readAsString());
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map<String, Object?>) {
+      return null;
+    }
+    final exp = decoded['e'] as int?;
+    if (exp != null && exp <= _now) {
+      if (!exclusive) {
+        await _dropExpired(file);
+      }
+      return null;
+    }
+    return decoded;
+  }
+
+  /// Deletes the entry in [file] if it is still an expired one: since it was
+  /// read, an `add` or an `increment` may have put a new one there. A key in
+  /// use at this moment is left alone, so a read never waits for a writer.
+  Future<void> _dropExpired(File file) async {
+    final hash = p.basenameWithoutExtension(file.path);
+    try {
+      if (!await File(_mutexPath(hash)).exists()) {
+        await _pruneEntry(file, unlessMutex: hash);
+      } else if (!_queued.containsKey(hash)) {
+        await _exclusiveHash(hash, () => _pruneEntry(file), wait: false);
+      }
+    } on FileSystemException {
+      // Expired all the same; the next prune takes it.
     }
   }
 
@@ -1069,8 +1134,14 @@ final class FileStore
   /// processes are still met by the retry in [_replace]. The temporary file
   /// is not flushed to disk first: a cache entry may be lost to a power
   /// failure, as with Laravel's `file_put_contents`, and an fsync per write
-  /// made every write several times slower on Windows.
-  Future<void> _write(String key, Object? value, Duration? ttl) {
+  /// made every write several times slower on Windows. With [durable]
+  /// (a revocation, see [FileStoreRevocations]) it is.
+  Future<void> _write(
+    String key,
+    Object? value,
+    Duration? ttl, {
+    bool durable = false,
+  }) {
     final payload = jsonEncode(<String, Object?>{
       'e': ttl == null ? null : _now + ttl.inMilliseconds,
       'v': value,
@@ -1078,26 +1149,37 @@ final class FileStore
     _maybePrune();
     final state = _writing[key];
     if (state == null) {
-      return _startWrite(key, payload, _KeyWrites());
+      return _startWrite(key, payload, _KeyWrites(), durable: durable);
     }
-    state.nextPayload = payload;
+    state
+      ..nextPayload = payload
+      // The newest payload completes the writes it replaced, a durable one
+      // among them.
+      ..nextDurable = state.nextDurable || durable;
     return (state.next ??= Completer<void>()).future;
   }
 
-  Future<void> _startWrite(String key, String payload, _KeyWrites state) {
+  Future<void> _startWrite(
+    String key,
+    String payload,
+    _KeyWrites state, {
+    required bool durable,
+  }) {
     _writing[key] = state;
-    final write = _writePayload(key, payload);
+    final write = _writePayload(key, payload, durable: durable);
     write.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
       final next = state.next;
       final nextPayload = state.nextPayload;
+      final nextDurable = state.nextDurable;
       state
         ..next = null
-        ..nextPayload = null;
+        ..nextPayload = null
+        ..nextDurable = false;
       if (next == null || nextPayload == null) {
         _writing.remove(key);
         return;
       }
-      next.complete(_startWrite(key, nextPayload, state));
+      next.complete(_startWrite(key, nextPayload, state, durable: nextDurable));
     }).ignore();
     return write;
   }
@@ -1133,14 +1215,21 @@ final class FileStore
   /// The write running per key in this isolate (see [_write]).
   final Map<String, _KeyWrites> _writing = <String, _KeyWrites>{};
 
-  Future<void> _writePayload(String key, String payload) async {
+  Future<void> _writePayload(
+    String key,
+    String payload, {
+    required bool durable,
+  }) async {
     final file = File(_path(key));
     for (var attempt = 1; ; attempt++) {
       final temp = File('${file.path}.${_tempSuffix()}.tmp');
       try {
         await file.parent.create(recursive: true);
-        await temp.writeAsString(payload);
+        await temp.writeAsString(payload, flush: durable);
         await _replace(temp, file);
+        if (durable) {
+          await _flushRename(file);
+        }
         return;
       } on FileSystemException {
         await _delete(temp);
@@ -1148,6 +1237,28 @@ final class FileStore
           rethrow;
         }
       }
+    }
+  }
+
+  /// Has the rename that made [file] reach the disk: the file is synced once
+  /// more, which writes the journal of the file system up to the rename
+  /// (Dart cannot sync a directory). Windows syncs only a file that is open
+  /// for writing, which another process would find in its way, and NTFS
+  /// keeps the rename in its own log.
+  static Future<void> _flushRename(File file) async {
+    if (Platform.isWindows) {
+      return;
+    }
+    final RandomAccessFile handle;
+    try {
+      handle = await file.open();
+    } on PathNotFoundException {
+      return; // Forgotten meanwhile.
+    }
+    try {
+      await handle.flush();
+    } finally {
+      await handle.close();
     }
   }
 
@@ -1188,155 +1299,77 @@ final class FileStore
       '${_tempSequence++}';
 
   /// The last read-modify-write update queued per mutex in this isolate.
-  final Map<String, Completer<void>> _queued = <String, Completer<void>>{};
+  final Map<String, _MutexCall> _queued = <String, _MutexCall>{};
 
   /// Runs [body] holding the key's mutex: an exclusive OS lock on a file in
-  /// `<directory>/mutex` keeps other processes out, and a queue keeps the
-  /// other calls of this isolate out (an OS lock belongs to the process).
-  Future<T> _exclusive<T>(String key, Future<T> Function() body) =>
-      _exclusiveHash(_hash(key), body);
+  /// `<directory>/mutex` keeps the other isolates of this process and other
+  /// processes out, with or without a coordinator, and the system gives it up
+  /// when its holder dies. The calls of this isolate queue before it, so one
+  /// of them at a time polls for the lock.
+  Future<T> _exclusive<T>(String key, Future<T> Function() body) async =>
+      (await _exclusiveHash(_hash(key), body)) as T;
 
   /// [_exclusive] by the mutex name: the sha1 of a key, or `l` and the sha1
-  /// of a lock name.
-  Future<T> _exclusiveHash<T>(String hash, Future<T> Function() body) async {
+  /// of a lock name. Without [wait], null and [body] not run when somebody
+  /// else holds the OS lock.
+  Future<T?> _exclusiveHash<T>(
+    String hash,
+    Future<T> Function() body, {
+    bool wait = true,
+  }) async {
     final previous = _queued[hash];
-    final done = Completer<void>();
-    _queued[hash] = done;
+    final call = _MutexCall(previous?.turn ?? Stopwatch());
+    _queued[hash] = call;
     try {
       if (previous != null) {
-        await previous.future;
+        await previous.done.future;
       }
-      return await _locked(hash, body);
+      return await _locked(hash, body, wait: wait, turn: call.turn);
     } finally {
-      done.complete();
-      if (identical(_queued[hash], done)) {
+      call.done.complete();
+      if (identical(_queued[hash], call)) {
         _queued.remove(hash);
       }
     }
   }
 
-  /// Takes the exclusive OS lock on [handle]: POSIX polls ([_lockPolled]),
-  /// Windows takes turns ([_lockInTurn]).
-  static Future<void> _lock(RandomAccessFile handle) =>
-      Platform.isWindows ? _lockInTurn(handle) : _lockPolled(handle);
-
-  /// Releases what [_lock] took.
-  static Future<void> _unlock(RandomAccessFile handle) => Platform.isWindows
-      ? handle.unlock(_mutexByte, _mutexByte + 1)
-      : handle.unlock();
-
-  /// POSIX: polls a non-blocking lock: a blocking one parks a thread per
-  /// waiting key, and the kernel reports a deadlock (EDEADLK) when two
-  /// processes each wait for a key the other holds, although each call
-  /// holds only one.
-  static Future<void> _lockPolled(RandomAccessFile handle) async {
-    // A Stopwatch, not Clock.now(): a test that freezes the clock still
-    // gives up.
-    final waited = Stopwatch()..start();
-    for (var wait = 1; ; wait = min(wait * 2, 20)) {
-      try {
-        await handle.lock(FileLock.exclusive);
-        return;
-      } on FileSystemException {
-        if (waited.elapsed > _lockTimeout) {
-          rethrow;
-        }
-      }
-      await Future<void>.delayed(Duration(milliseconds: wait));
-    }
-  }
-
-  /// Windows: polls too, but in turn with the processes already waiting.
-  /// A plain poll starves a waiter there: a timer fires on the 15.6 ms
-  /// system tick at the earliest, while a holder that unlocks takes the
-  /// lock back at once, so under load one process lost every poll for 30 s.
-  /// A blocking request would queue fairly but parks an I/O thread, and
-  /// some 32 parked requests stall every file operation of the process,
-  /// the holder's too.
-  ///
-  /// The mutex is byte [_mutexByte]; a waiter holds a shared lock on byte
-  /// [_queueByte]. A caller takes the mutex at once only when it can lock
-  /// the queue byte exclusively, i.e. nobody waits; otherwise it joins the
-  /// waiters, and all of them try the mutex on the same tick, so each
-  /// handover goes to one of them. The mutex alone keeps the processes
-  /// apart, so a race on the queue byte costs a turn, never exclusivity.
-  static Future<void> _lockInTurn(RandomAccessFile handle) async {
-    if (await _tryLock(handle, FileLock.exclusive, _queueByte)) {
-      await handle.unlock(_queueByte, _queueByte + 1);
-      if (await _tryLock(handle, FileLock.exclusive, _mutexByte)) {
-        return;
-      }
-    }
-    // A Stopwatch, not Clock.now(): a test that freezes the clock still
-    // gives up.
-    final waited = Stopwatch()..start();
-    var queued = false;
-    try {
-      while (true) {
-        queued = queued || await _tryLock(handle, FileLock.shared, _queueByte);
-        // Windows rounds the wait up to the next system tick.
-        await Future<void>.delayed(const Duration(milliseconds: 1));
-        try {
-          await handle.lock(FileLock.exclusive, _mutexByte, _mutexByte + 1);
-          return;
-        } on FileSystemException {
-          if (waited.elapsed > _lockTimeout) {
-            rethrow;
-          }
-        }
-      }
-    } finally {
-      if (queued) {
-        try {
-          await handle.unlock(_queueByte, _queueByte + 1);
-        } on FileSystemException {
-          // Closing the handle releases the lock as well.
-        }
-      }
-    }
-  }
-
-  static Future<bool> _tryLock(
-    RandomAccessFile handle,
-    FileLock mode,
-    int byte,
-  ) async {
-    try {
-      await handle.lock(mode, byte, byte + 1);
-      return true;
-    } on FileSystemException {
-      return false;
-    }
-  }
-
-  static const int _mutexByte = 0;
-  static const int _queueByte = 1;
-
   static const Duration _lockTimeout = Duration(seconds: 30);
 
-  Future<T> _locked<T>(String hash, Future<T> Function() body) async {
-    final file = File(p.join(directory, 'mutex', '$hash.lock'));
-    RandomAccessFile? handle;
-    for (var attempt = 1; handle == null; attempt++) {
-      try {
-        await file.parent.create(recursive: true);
-        handle = await file.open(mode: FileMode.append);
-      } on FileSystemException {
-        if (attempt >= _attempts) {
-          rethrow;
-        }
-      }
-    }
+  /// How long the calls queued in one isolate hold a mutex one after the
+  /// other before they let those of other isolates and processes have it.
+  static const Duration _turn = Duration(milliseconds: 5);
+
+  String _mutexPath(String hash) => p.join(directory, _mutexName, '$hash.lock');
+
+  Future<T?> _locked<T>(
+    String hash,
+    Future<T> Function() body, {
+    required bool wait,
+    required Stopwatch turn,
+  }) async {
+    final file = File(_mutexPath(hash));
+    final mutex = await FileMutex.open(file);
     try {
-      await _lock(handle);
+      if (!wait) {
+        if (!await mutex.tryLock()) {
+          return null;
+        }
+      } else if (!turn.isRunning ||
+          turn.elapsed > _turn ||
+          !await mutex.tryLock()) {
+        if (!await mutex.lock(_lockTimeout)) {
+          throw FileSystemException(
+            'The lock file was held for ${_lockTimeout.inSeconds} seconds',
+            file.path,
+          );
+        }
+        turn
+          ..reset()
+          ..start();
+      }
       return await body();
     } finally {
-      try {
-        await _unlock(handle);
-      } on FileSystemException {
-        // Closing the handle releases the lock as well.
-      }
-      await handle.close();
+      await mutex.close();
     }
   }
 
@@ -1356,16 +1389,20 @@ final class FileStore
   /// cannot be deleted for that moment: the delete is tried again, as
   /// [_replace] does, and an error past [_replaceTimeout]. Taken for "already
   /// gone", it let `forget` answer true and leave the entry (#617).
-  static Future<void> _delete(File file) async {
+  ///
+  /// Whether this call deleted [file]: of several at once, one alone did,
+  /// except on Windows ([_deleteInTurn]) and on macOS, where two deletes at
+  /// the same moment can both succeed.
+  static Future<bool> _delete(File file) async {
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
       try {
         await debugDeleteFile(file);
-        return;
+        return true;
       } on FileSystemException catch (error) {
         if (!_busy(error)) {
           // Already gone, or an error that waiting does not change.
-          return;
+          return false;
         }
         if (waited.elapsed > _replaceTimeout) {
           rethrow;
@@ -1384,12 +1421,109 @@ final class FileStore
         (code == 5 || code == 32);
   }
 
+  /// [_delete] on Windows, where two deletes of one file at the same moment
+  /// can both succeed: they go one after the other, also from other isolates
+  /// and processes, so one alone answers true.
+  ///
+  /// Each holds the byte of its key ([hash]) in one lock file for all keys: a
+  /// file per key would stay for every key ever forgotten. Windows locks bytes
+  /// past the end of a file, per handle, and releases them when a process
+  /// ends. The turn is not the key's mutex ([_exclusive]), and nothing else is
+  /// locked while it is held.
+  ///
+  /// A file that a reader has open cannot be deleted for that moment. That is
+  /// tried again; it is not "already gone", which would leave the entry. The
+  /// whole call gives up after [_replaceTimeout].
+  Future<bool> _deleteInTurn(File file, String hash) async {
+    final turns = File(p.join(directory, _mutexName, _forgetName));
+    final byte = int.parse(hash.substring(0, 8), radix: 16);
+    RandomAccessFile? handle;
+    for (var attempt = 1; handle == null; attempt++) {
+      try {
+        await turns.parent.create(recursive: true);
+        handle = await turns.open(mode: FileMode.append);
+      } on FileSystemException {
+        if (attempt >= _attempts) {
+          rethrow;
+        }
+      }
+    }
+    try {
+      // A Stopwatch, not Clock.now(): a test that freezes the clock still
+      // gives up.
+      final waited = Stopwatch()..start();
+      while (true) {
+        try {
+          await handle.lock(FileLock.exclusive, byte, byte + 1);
+          break;
+        } on FileSystemException {
+          if (!await file.exists()) {
+            return false; // The one before deleted it.
+          }
+          if (waited.elapsed > _replaceTimeout) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      for (var wait = 1; ; wait = min(wait * 2, 20)) {
+        try {
+          await debugDeleteFile(file);
+          return true;
+        } on FileSystemException catch (error) {
+          if (!_busy(error)) {
+            return false; // Already gone.
+          }
+          if (waited.elapsed > _replaceTimeout) {
+            rethrow;
+          }
+        }
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+
   @override
   Future<Object?> get(String key) async => (await _read(key))?['v'];
 
+  /// [get], but a file that is there and cannot be read (no permission, no
+  /// file descriptor left, a share that is gone) is an error. One that
+  /// Windows refuses for the moment another process replaces it is tried
+  /// again, as [_delete] does.
+  @override
+  Future<Object?> getStrict(String key) async => (await _readStrict(key))?['v'];
+
+  /// The entry of [key]: null only when it has none, and the error of a file
+  /// that cannot be read, where [_read] is null too.
+  Future<Map<String, Object?>?> _readStrict(String key) async {
+    final file = File(_path(key));
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        return await _entry(file);
+      } on PathNotFoundException {
+        return null;
+      } on FileSystemException catch (error) {
+        if (error.osError == null) {
+          return null; // Read, but not text: not an entry of this store.
+        }
+        if (!_busy(error) || waited.elapsed > _replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async =>
+      <String, Object?>{for (final k in keys) k: await getStrict(k)};
+
   @override
   Future<bool> touch(String key, Duration ttl) => _exclusive(key, () async {
-    final entry = await _read(key);
+    final entry = await _read(key, exclusive: true);
     if (entry == null) {
       return false;
     }
@@ -1412,23 +1546,36 @@ final class FileStore
     }
   }
 
-  /// Atomic across processes and the calls of this isolate, like Laravel's
+  /// Atomic across processes and the isolates of each, like Laravel's
   /// `FileStore::add` under an exclusive lock.
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) =>
       _exclusive(key, () async {
-        if (await _read(key) != null) {
+        if (await _read(key, exclusive: true) != null) {
           return false;
         }
         await _write(key, value, ttl);
         return true;
       });
 
-  /// Atomic across processes and the calls of this isolate: no increment is
+  /// Without the key's lock, whose file would stay for every key ever
+  /// replaced (one per session): it is a [put] after a look. A [forget]
+  /// between the two is undone, and as with [put] a [touch] or an [increment]
+  /// at the same moment may write the value it read before.
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (await _readStrict(key) == null) {
+      return false;
+    }
+    await _write(key, value, ttl);
+    return true;
+  }
+
+  /// Atomic across processes and the isolates of each: no increment is
   /// lost to one made at the same time.
   @override
   Future<int> increment(String key, [int by = 1]) => _exclusive(key, () async {
-    final current = await _read(key);
+    final current = await _read(key, exclusive: true);
     final value = current?['v'];
     final next = (value is num ? value.toInt() : 0) + by;
     final exp = current?['e'] as int?;
@@ -1452,8 +1599,7 @@ final class FileStore
     if (!await file.exists()) {
       return false;
     }
-    await _delete(file);
-    return true;
+    return Platform.isWindows ? _deleteInTurn(file, _hash(key)) : _delete(file);
   }
 
   /// Removes every value; the locks stay (see [flushLocks]), and so do the
@@ -1569,17 +1715,15 @@ final class FileStore
             }
           } else if (locks && base.endsWith('.lock')) {
             final mutex = 'l${p.basenameWithoutExtension(base)}';
-            if (await _exclusiveHash(mutex, () => _pruneLock(file))) {
+            if (await _exclusiveHash(mutex, () => _pruneLock(file)) ?? false) {
               pruned++;
             }
           } else if (!locks && base.endsWith('.json')) {
             final hash = p.basenameWithoutExtension(base);
-            final hasMutex = await File(
-              p.join(directory, _mutexName, '$hash.lock'),
-            ).exists();
+            final hasMutex = await File(_mutexPath(hash)).exists();
             if (hasMutex
-                ? await _exclusiveHash(hash, () => _pruneEntry(file))
-                : await _pruneEntry(file)) {
+                ? await _exclusiveHash(hash, () => _pruneEntry(file)) ?? false
+                : await _pruneEntry(file, unlessMutex: hash)) {
               pruned++;
             }
           }
@@ -1591,7 +1735,11 @@ final class FileStore
     return pruned;
   }
 
-  Future<bool> _pruneEntry(File file) async {
+  /// Deletes the entry in [file] if it expired; whether it did. The caller
+  /// holds the mutex of its key, or the key has none: with [unlessMutex], the
+  /// name of that mutex, nothing is deleted once there is one, since an `add`
+  /// or an `increment` made it and writes the entry.
+  Future<bool> _pruneEntry(File file, {String? unlessMutex}) async {
     final Object? decoded;
     try {
       decoded = jsonDecode(await file.readAsString());
@@ -1603,6 +1751,9 @@ final class FileStore
     }
     final exp = decoded['e'];
     if (exp is! int || exp > _now) {
+      return false;
+    }
+    if (unlessMutex != null && File(_mutexPath(unlessMutex)).existsSync()) {
       return false;
     }
     await _delete(file);
@@ -1843,6 +1994,7 @@ final class FileStore
 final class DatabaseStore
     implements
         TouchableCacheStore,
+        ReplacingCacheStore,
         WindowCounterStore,
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
@@ -2066,6 +2218,21 @@ final class DatabaseStore
         });
     return updated > 0;
   }
+
+  /// One UPDATE. MySQL counts the rows it changed, so the same value in the
+  /// same second counts none: then the row is looked up.
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async =>
+      await db
+              .table(table, connection: connection)
+              .where('key', key)
+              .where('expiration', '>', _now)
+              .update(<String, Object?>{
+                'value': _encode(value),
+                'expiration': _expiration(ttl),
+              }) >
+          0 ||
+      await _row(key) != null;
 
   /// The longest key the `cache` and `cache_locks` tables hold (Laravel's
   /// `string('key')`, 255 characters).
@@ -2364,10 +2531,60 @@ final class DatabaseStore
   }
 }
 
+/// What `CacheJwtDenylist` needs of a [FileStore] and `CacheStore` does not
+/// have. Not exported by the package.
+extension FileStoreRevocations on FileStore {
+  /// [FileStore.put], on the disk when it returns.
+  Future<void> putRevocation(String key, Duration ttl) =>
+      _write(key, true, ttl, durable: true);
+
+  /// Whether [key] is revoked. A file that is damaged says yes: only a
+  /// revocation writes it. One that is there and cannot be read is a
+  /// [FileSystemException].
+  Future<bool> isRevoked(String key) async {
+    final file = File(_path(key));
+    final waited = Stopwatch()..start();
+    for (var wait = 1; ; wait = min(wait * 2, 20)) {
+      try {
+        final entry = jsonDecode(utf8.decode(await file.readAsBytes()));
+        final end = entry is Map<String, Object?> ? entry['e'] : null;
+        return end is! int || end > FileStore._now;
+      } on FormatException {
+        return true;
+      } on PathNotFoundException {
+        return false;
+      } on FileSystemException catch (error) {
+        // Windows refuses a file for the moment it is being replaced.
+        final code = error.osError?.errorCode;
+        if (!Platform.isWindows ||
+            (code != 5 && code != 32) ||
+            waited.elapsed > FileStore._replaceTimeout) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(Duration(milliseconds: wait));
+    }
+  }
+}
+
+/// A call that has, or waits for, the mutex of a key in one [FileStore].
+final class _MutexCall {
+  _MutexCall(this.turn);
+
+  /// How long the calls queued one after the other have had the mutex.
+  final Stopwatch turn;
+
+  /// Completes when the call has given the mutex up.
+  final Completer<void> done = Completer<void>();
+}
+
 /// The writes of one key waiting in a [FileStore] (see `FileStore._write`).
 final class _KeyWrites {
   /// The newest payload queued behind the running write.
   String? nextPayload;
+
+  /// Whether it, or a write it replaced, must be on the disk when it is done.
+  bool nextDurable = false;
 
   /// Completes every caller whose write [nextPayload] replaced.
   Completer<void>? next;

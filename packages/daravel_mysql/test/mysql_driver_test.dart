@@ -365,8 +365,12 @@ void main() {
     });
   });
 
-  test('deadlocks and lock wait timeouts are retryable', () {
+  test('deadlocks, lock wait timeouts and changed rows are retryable', () {
     final driver = MySqlDriver(host: 'x', database: 'y');
+    expect(
+      driver.isRetryableError(const MySQLServerException('Changed', 1020)),
+      isTrue,
+    );
     expect(
       driver.isRetryableError(const MySQLServerException('Deadlock', 1213)),
       isTrue,

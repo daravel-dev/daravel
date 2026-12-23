@@ -127,7 +127,7 @@ membandingkan waktu modifikasi berkas dengan `Clock.now()`, jadi `travel()`
 di uji membuat berkas menua.
 
 ### Driver redis dan cache
-<!-- sha256:a02cfde71e08 -->
+<!-- sha256:85f667c9d049 -->
 
 `SESSION_DRIVER=redis` membutuhkan `daravel_redis` dan `withRedis()` di
 samping `withSession()`, dengan urutan mana pun. Driver ini sama dengan driver
@@ -168,6 +168,21 @@ driver `cache` di penyimpanan `process`, yang disimpan tiap proses
 ([Operasional](operations.md#app_isolatesauto)). Laravel menyediakan
 handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
+
+Selama store `redis`, `tiered`, atau `file` tidak bisa dibaca, pengunjung yang
+mengirim cookie session tidak dianggap sebagai tamu. Request yang menanyakan
+user ke guard session (`auth`, `Auth.user()`, feature flag, request MCP,
+`throttle` tanpa key sendiri), yang logout, atau yang mengubah session-nya
+dijawab `503 Service Unavailable`. Halaman lain tetap disajikan tanpa user,
+tidak menulis apa pun, dan tidak mengubah cookie di browser, sehingga
+pengunjungnya masih login setelah penyimpanan itu kembali. `POST` di balik
+pemeriksaan CSRF ditolak dengan `419`, karena token-nya tidak bisa
+dibandingkan. Login membuat session baru, seperti biasa: cookie-nya
+menggantikan cookie milik session yang tidak bisa dibaca, juga bila store
+sudah kembali sebelum response dikirim, atau bila request itu kemudian
+berakhir dengan error. Dengan `SESSION_DRIVER=database`, dan dengan `cache` di
+store `database`, setiap request yang memulai session gagal dengan `500`
+selama database tidak bisa dibaca.
 
 ## Session
 <!-- sha256:8fcd8cfb108d -->
@@ -213,15 +228,45 @@ bisa Anda bungkus dengan 512 tingkat buatan Anda. PHP sendiri membaca 4096
 tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
+### Session yang berakhir selagi request berjalan
+<!-- sha256:50ec6af291db -->
+
+Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
+dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
+menghidupkannya lagi: perubahannya tidak disimpan, responsnya tidak memasang
+cookie session maupun `XSRF-TOKEN`, dan `request.session.isGone` bernilai true
+setelah penyimpanan. Hal yang sama berlaku untuk session yang dihapus dari
+store, atau yang masa berlakunya habis di Redis selagi request berjalan.
+`regenerate()` di request itu juga tidak mempertahankan user-nya; login di
+request itu tetap berlaku. Pada id baru, yang diperiksa hanya user milik guard
+session, bukan login buatan Anda sendiri yang disimpan di session.
+
+Jika dua request bersamaan sama-sama memberi session id baru (form yang
+terkirim dua kali), biasanya keduanya tetap mempertahankan user. Untuk itu, session yang berganti id selagi ada user yang login
+meninggalkan entri di tempat id lama yang menunjuk ke id baru; logout yang
+mendapati session-nya sudah tidak ada juga meninggalkan entri. Entri itu tidak
+bisa dipakai pengunjung sebagai session, dan di tabel `sessions` ia berupa baris
+tanpa `user_id`.
+
+Id di cookie hanya berlaku selama store mengenalnya. Untuk id lain, pengunjung
+mendapat session dengan id baru.
+
+Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
+Redis, `UPDATE` di database), kecuali driver `file` dan cache store `file`:
+di sana tersisa jeda singkat antara pemeriksaan dan penulisan.
+`SessionHandler` buatan Anda melakukannya dengan mengimplementasikan
+`ReplacingSessionHandler`; tanpa itu, session dibaca lagi sebelum ditulis.
+
 ### Session read-only untuk route polling
-<!-- sha256:1bdd5f03b3b4 -->
+<!-- sha256:8317f47b7e8b -->
 
 Setiap request menulis kembali session-nya setelah respons, dan yang
 terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
 SSE, hitung mundur) bisa membatalkan apa yang baru dilakukan sebuah form:
-poll yang memuat session sebelum logout menyimpannya lagi dengan id lama dan
-memasang cookie itu, sehingga browser login kembali. Beri route seperti itu
-session read-only dengan `session.read`:
+poll yang memuat session sebelum suatu barang masuk ke keranjang menyimpan
+keranjang tanpa barang itu, dan poll yang datang sebelum halaman berikutnya
+menghabiskan pesan flash. Beri route seperti itu session read-only dengan
+`session.read`:
 
 ```dart
 router.get('/status', (request) => {
@@ -293,7 +338,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
-<!-- sha256:99f2d87d4b9c -->
+<!-- sha256:126ea57cf528 -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu
@@ -339,6 +384,10 @@ final class LoginController {
 }
 ```
 <!-- /include -->
+
+Lakukan logout sebelum pekerjaan yang lambat di route itu. Bila request
+mencapai batas waktunya sebelum `logout()` dipanggil, client menerima `503`
+dan masih login, jadi harus mencoba lagi.
 
 `guard.login(user)` me-login-kan user yang sudah Anda pegang (misalnya
 setelah registrasi), dengan id session dan token baru yang sama.

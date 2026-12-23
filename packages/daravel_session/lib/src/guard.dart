@@ -77,9 +77,12 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
       request.attributes[_viaRememberAttribute] = true;
       // A read-only session (a polling route) keeps its id: the user is
       // known for this request, and the next page logs them in.
-      if (!session.isReadOnly) {
+      if (!session.isReadOnly && !session.isLeftAlone) {
         await _updateSession(session, remembered);
       }
+    } else if (id == null && session.outage != null) {
+      // Whether the session has a user is not known.
+      throw session.outage!;
     }
     return remembered;
   }
@@ -182,8 +185,11 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     return token;
   }
 
-  /// Forgets the user. Like Laravel's guard this keeps the session itself:
-  /// call `session.invalidate()` too on a logout route.
+  /// Forgets the user and gives the session a new id, so that a request that
+  /// is still running with the old one cannot save the user back. The rest of
+  /// the session stays, as with Laravel's guard: call `session.invalidate()`
+  /// too on a logout route. A session that could not be read cannot be ended:
+  /// a [ServiceUnavailableHttpException].
   ///
   /// On a read-only session (`session.read`) it is a write like any other:
   /// refused in debug mode, otherwise logged, and the user is forgotten
@@ -191,7 +197,7 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
   /// the database are left as they are.
   @override
   Future<void> logout() async {
-    final session = _session;
+    final session = _session..checkEnds();
     final current = await user();
     session.forget(sessionKey);
     AuthScope.request()?.attributes[_loggedOutAttribute] = true;
@@ -206,6 +212,9 @@ final class SessionGuard<T extends Authenticatable> extends RequestGuard<T>
     if (current != null && token != null && token.isNotEmpty) {
       await _cycleRememberToken(current);
     }
+    // After the remember token: a request that finds the session gone would
+    // log in again with the old one.
+    await session.migrate(destroy: true);
     forgetUser();
   }
 

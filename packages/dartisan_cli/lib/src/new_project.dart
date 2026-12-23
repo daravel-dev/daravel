@@ -697,7 +697,9 @@ Application createApp({String? basePath, Map<String, String>? env}) =>
             // Lowercased, as in Breeze's LoginRequest; an array or an
             // object sent as the email reads as ''.
             final email = (await request.string('email')).toLowerCase();
-            return Limit.perMinute(5).by('$email|${request.ip}');
+            // While the limits cannot be counted (Redis is down, say), a
+            // login is refused rather than tried without limit.
+            return Limit.perMinute(5).by('$email|${request.ip}').failsClosed();
           });
           limiter.define(
             'register',

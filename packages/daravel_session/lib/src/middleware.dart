@@ -39,6 +39,18 @@ import 'session.dart';
 /// first, a refused body). A session middleware nested inside it (the
 /// `web` group's) makes it read-only as soon as it runs, so that the CSRF
 /// middleware after it sets no `XSRF-TOKEN` cookie either.
+///
+/// A session that ended while a slow request ran (a logout, or a login, in
+/// another request) stays ended: that request's session is not saved, and
+/// its response sets neither the session's cookie nor `XSRF-TOKEN`
+/// ([Session.isGone]). An id the store does not know is never taken from the
+/// cookie: the visitor gets a session with a new one.
+///
+/// While the store of the sessions cannot be read, a page runs without a
+/// user, and the guard throws a 503 where the user is asked for. The stored
+/// session and the browser's cookies stay as they are; a page that changed
+/// its session gets the 503 too, since the change is lost.
+///
 /// A change to a read-only session stays in the request; in debug mode
 /// (`APP_DEBUG`) it throws a [StateError], so a route is not marked
 /// read-only by mistake, and otherwise the first one is logged as a
@@ -88,6 +100,10 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     }
     request.attributes[RequestSession.sessionAttribute] = session;
     Container.current.currentScope?.put<Session>(session);
+    // A guard asked before there was a session (by a global middleware)
+    // knew of no user. It is asked again; a user it has stays.
+    final auth = AuthScope.state();
+    auth.resolved.removeWhere((guard) => auth.users[guard] == null);
     if (_readsOnly(request)) {
       session.makeReadOnly(onWrite: (change) => _onWrite(request, change));
       return next(request);
@@ -105,14 +121,19 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     }
     await _collectGarbage(manager, config);
 
-    if (request.method == 'GET' &&
+    if (!session.isLeftAlone &&
+        request.method == 'GET' &&
         request.route != null &&
         !_isAjax(request) &&
         request.header('purpose') != 'prefetch') {
       session.previousUrl = request.url;
     }
     await session.save(request: request);
-    var result = response;
+    // The session ended while this request ran: its cookies are of no use,
+    // and would put out those of the request that ended it. The CSRF
+    // middleware could not know.
+    final keepsCookies = session.isGone || session.isLeftAlone;
+    var result = keepsCookies ? _withoutXsrfCookie(response) : response;
     for (final MapEntry(key: name, value: (value, maxAge))
         in session.queuedCookies.entries) {
       result = value == null
@@ -129,6 +150,9 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
               partitioned: config.partitioned,
             );
     }
+    if (keepsCookies) {
+      return result;
+    }
     return result.withCookie(
       config.cookie,
       session.id,
@@ -140,6 +164,17 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       sameSite: config.sameSite,
       partitioned: config.partitioned,
     );
+  }
+
+  static Response _withoutXsrfCookie(Response response) {
+    final lines = response.headers.all('set-cookie');
+    final kept = [
+      for (final line in lines)
+        if (!line.startsWith('XSRF-TOKEN=')) line,
+    ];
+    return kept.length == lines.length
+        ? response
+        : response.withHeaderList('set-cookie', kept);
   }
 
   /// Sweeps for a request that wins the lottery: a handler that

@@ -16,7 +16,11 @@ import 'store.dart';
 /// A flush deletes every key its tags list and takes them off the lists;
 /// [flushStale] drops the expired ones from the lists.
 final class RedisTaggedCacheStore
-    implements TaggedCacheStore, LockRefreshingCacheStore {
+    implements
+        TaggedCacheStore,
+        ReplacingCacheStore,
+        LockRefreshingCacheStore,
+        StrictReadCacheStore {
   /// The values of [store] tagged with every one of [names].
   RedisTaggedCacheStore(this.store, this.names, {this.prefix = ''})
     : _namespace = sha1
@@ -69,10 +73,20 @@ final class RedisTaggedCacheStore
   Future<Object?> get(String key) => store.get(_value(key));
 
   @override
-  Future<Map<String, Object?>> many(List<String> keys) async {
-    final found = await store.many([for (final key in keys) _value(key)]);
-    return {for (final key in keys) key: found[_value(key)]};
-  }
+  Future<Map<String, Object?>> many(List<String> keys) async =>
+      _named(keys, await store.many([for (final key in keys) _value(key)]));
+
+  @override
+  Future<Object?> getStrict(String key) => store.getStrict(_value(key));
+
+  @override
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async => _named(
+    keys,
+    await store.manyStrict([for (final key in keys) _value(key)]),
+  );
+
+  Map<String, Object?> _named(List<String> keys, Map<String, Object?> found) =>
+      {for (final key in keys) key: found[_value(key)]};
 
   /// Without [ttl], forever; with one of zero or less, a forget (Laravel's
   /// `put`).
@@ -102,6 +116,17 @@ final class RedisTaggedCacheStore
       await _addEntry(key, ttl: ttl);
     }
     return store.add(_value(key), value, ttl: ttl);
+  }
+
+  /// A key that is there is on the tags' lists already; its expiry there
+  /// follows. One that is not leaves nothing.
+  @override
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    if (!await store.replace(_value(key), value, ttl: ttl)) {
+      return false;
+    }
+    await _addEntry(key, ttl: ttl);
+    return true;
   }
 
   @override

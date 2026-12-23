@@ -180,7 +180,7 @@ application, so agents see the application as it is, not a guess:
 | `models` | The registered models and their relations, or one model's attributes, keys and relations |
 | `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds; `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
 | `read_logs`, `last_error` | The newest records of the daily log files (`LOG_STACK` with `daily`), or the newest error |
-| `conventions` | Registries, generators, the model pattern, time, locked Laravel formats, lint rules |
+| `conventions` | Registries and generators, models, queries, validation, time, locked Laravel formats, tests and checks; its code is compiled and tested with the framework |
 | `docs_search` | The best sections of this guide, for the installed version. When no section has every word of the query, the closest sections, each with the words it lacks under `missing`. A long section is cut where the query matches |
 | `run_command` | Runs a dartisan command (`--allow-write` only) |
 
@@ -467,7 +467,8 @@ the command exits with 1. A later release may give a forced drain a code of
 its own, shared with the server's. A command with `trapStopSignals` then
 ends its process, since abandoned work can hold a timer or a socket that
 would keep it alive. It does not when the scheduler runs it in its own
-process (`schedule.command`, `DartisanRunner.runNamed`): there it returns 1.
+process (`schedule.command`, `DartisanRunner.runNamed`), nor in an isolate
+your program started: there it returns 1.
 A second signal abandons the work at once. Set `SHUTDOWN_TIMEOUT` below the
 stop timeout of your service manager: Docker waits 10s by default,
 Kubernetes 30s and systemd 90s.

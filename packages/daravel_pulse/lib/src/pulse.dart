@@ -77,7 +77,7 @@ final class _PulseProvider extends ServiceProvider {
     container.instance<PulseRecorder>(recorder);
     if (database && !own) {
       final db = container.make<DatabaseManager>();
-      if (db.dialectOf(config.storageConnection) == .sqlite &&
+      if (_onSqlite(db, config.storageConnection) &&
           !config.storageAllowSqlite) {
         throw ConfigException(
           'PULSE_STORAGE_DRIVER=database needs a database server '
@@ -106,6 +106,16 @@ final class _PulseProvider extends ServiceProvider {
       authHint: 'Pulse.auth',
     );
     Pulse.routes(container.make<Router>(), path: base, middleware: middleware);
+  }
+
+  /// False for a driver under a name of the application's own
+  /// (`withDatabaseDriver`): what it is shows only once it is connected.
+  static bool _onSqlite(DatabaseManager db, String? connection) {
+    try {
+      return db.dialectOf(connection) == .sqlite;
+    } on UnsupportedError {
+      return false;
+    }
   }
 
   static String _trim(String path) => path.length > 1 && path.endsWith('/')

@@ -813,12 +813,8 @@ extension FilterableQuery<T extends Model> on ModelQuery<T> {
                 rate)) {
       return;
     }
-    Authenticatable? user;
-    try {
-      user = await Auth.user<Authenticatable>();
-    } on StateError {
-      user = null; // no auth guard in this application
-    }
+    // Null without an auth guard in this application.
+    final user = await Container.current.tryMake<AuthManager>()?.optionalUser();
     final record = {
       'fingerprint': {
         'hash': fingerprint.hash,

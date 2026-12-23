@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:yaml/yaml.dart';
 
+import 'conventions.dart';
 import 'guide_pages.dart';
 import 'includes.dart';
 import 'landing.dart';
@@ -22,7 +23,9 @@ import 'site.dart';
 ///    block of the guide and of the READMEs ([includeReadmes]) with that
 ///    region of a compiled test file, so their snippets are the code the
 ///    test suite runs.
-/// 3. Builds the site into `build/site`: the landing pages, and the guide
+/// 3. Bundles the guide, and docs/conventions.md, into `dartisan_cli` for
+///    `mcp:serve`, AGENTS.md and mcp.daravel.dev.
+/// 4. Builds the site into `build/site`: the landing pages, and the guide
 ///    of this checkout as `docs/<version>/` (sidebar from
 ///    `docs/guide/navigation.yaml`, versions from `docs/versions.yaml`).
 ///    `--keep` adds to an existing build, so the docs workflow can build
@@ -118,6 +121,10 @@ void main(List<String> args) {
       ).replaceAll(releaseMarker, '<!-- release -->$release<!-- /release -->'),
     );
   }
+  // What agents read before they write code (`conventions`, AGENTS.md).
+  final conventions = File(conventionsSource);
+  final conventionsText = expanded(conventions);
+  write(conventions, conventionsText);
   if (broken.isNotEmpty) {
     stderr.writeln(
       'Include blocks that cannot be filled:\n  ${broken.join('\n  ')}',
@@ -147,6 +154,7 @@ void main(List<String> args) {
     }
   }
   write(File(guidePagesIndex), renderGuidePagesIndex(guidePages.keys));
+  write(File(conventionsFile), renderConventions(conventionsText));
   // Translations: a stale or unstamped one fails the check; pages without
   // one are listed (the site shows them in English with a notice).
   final translations = checkTranslations(guide);

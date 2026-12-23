@@ -32,6 +32,9 @@ final class _CommitGate implements DatabaseDriver {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+// A version is a random number of at least this, never a count from 1.
+final Matcher _newVersion = greaterThanOrEqualTo(1 << 52);
+
 void main() {
   test(
     'a standalone registrar can still invalidate its shared cache',
@@ -42,7 +45,7 @@ void main() {
         () => shared,
       );
       await registrar.forgetCachedPermissions();
-      expect(await shared.get<int>('daravel_permission:version'), 1);
+      expect(await shared.get<int>('daravel_permission:version'), _newVersion);
     },
   );
 
@@ -85,7 +88,7 @@ void main() {
         }
         expect(rolledBack, fail);
         expect(before, isNull, reason: 'other isolates still see old rows');
-        expect(await shared.get<int>(key), fail ? isNull : 1);
+        expect(await shared.get<int>(key), fail ? isNull : _newVersion);
       });
     }, timeout: const Timeout(Duration(seconds: 5)));
   }

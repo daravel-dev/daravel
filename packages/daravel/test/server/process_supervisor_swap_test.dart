@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import '../support/temp_directory.dart';
@@ -153,22 +154,24 @@ void main() {
     onSwap: onSwap,
     readinessPath: '/up/ready',
     nextExecutable: nextExecutable,
-    startProcess: (executable, arguments, {environment}) async {
-      if (environment!['DARAVEL_PROCESS_GENERATION'] == '0' &&
-          holdFirstGeneration != null) {
-        held++;
-        await holdFirstGeneration?.future;
-      }
-      final child = _FakeChild(
-        1000 + children.length,
-        executable: executable,
-        environment: environment,
-        stubborn: stubborn,
-      );
-      children.add(child);
-      await serve(child);
-      return child;
-    },
+    startProcess:
+        (executable, arguments, {workingDirectory, environment}) async {
+          if (environment!['DARAVEL_PROCESS_GENERATION'] == '0' &&
+              holdFirstGeneration != null) {
+            held++;
+            await holdFirstGeneration?.future;
+          }
+          final child = _FakeChild(
+            1000 + children.length,
+            executable: executable,
+            directory: workingDirectory,
+            environment: environment,
+            stubborn: stubborn,
+          );
+          children.add(child);
+          await serve(child);
+          return child;
+        },
   );
 
   Future<ProcessSupervisor> started({
@@ -312,6 +315,126 @@ void main() {
     expect(outcomes, [isA<Swapped>()]);
   });
 
+  test('a crash loop of one child leaves the other one serving; that of the '
+      'last one stops with exit code 1', () async {
+    final log = MemoryHandler();
+    final manager = await started(
+      maxCrashesPerMinute: 0,
+      logger: Logger(handlers: [log]),
+    );
+    children[1].exit(255);
+    await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
+    expect(
+      log.hasLogged(LogLevel.error, 'process 0 serves on, trying again in 32s'),
+      isTrue,
+    );
+    expect(children[0].signals, isEmpty);
+    expect(manager.exitCode, 0);
+    children[0].exit(255);
+    await manager.done.timeout(const Duration(seconds: 10));
+    expect(manager.exitCode, 1);
+  });
+
+  test('a child in a crash loop comes back when it can start again', () async {
+    await runZoned(
+      () async {
+        await started(maxCrashesPerMinute: 0);
+        children[1].exit(255);
+        await pumpUntil(() => children.length == 3);
+        expect(children[2].environment['APP_PORT'], '${port + 1}');
+        expect(children[0].signals, isEmpty);
+      },
+      zoneSpecification: ZoneSpecification(
+        // The half minute until the next try, in no time.
+        createTimer: (self, parent, zone, duration, callback) =>
+            parent.createTimer(
+              zone,
+              duration == const Duration(seconds: 32)
+                  ? Duration.zero
+                  : duration,
+              callback,
+            ),
+      ),
+    );
+  });
+
+  test('a child that accepts connections and answers nothing does not hold '
+      'the server up in a crash loop', () async {
+    final manager = await started(maxCrashesPerMinute: 0);
+    ready[port] = -1;
+    children[1].exit(255);
+    await manager.done.timeout(const Duration(seconds: 20));
+    expect(manager.exitCode, 1);
+  });
+
+  group('the directory of a child', () {
+    late Directory root;
+
+    /// The path of the program of release [name], which exists.
+    String release(String name) => (File(
+      p.join(root.path, name, 'bin', 'server'),
+    )..createSync(recursive: true)).path;
+
+    setUp(() {
+      final temporary = Directory.systemTemp.createTempSync('daravel_child');
+      addTearDown(() => deleteTempDirectory(temporary));
+      root = Directory(temporary.resolveSymbolicLinksSync());
+    });
+
+    Future<ProcessSupervisor> startedIn(
+      String directory, {
+      required String executable,
+      required String Function() nextExecutable,
+      Logger? logger,
+    }) => IOOverrides.runZoned(
+      () => started(
+        executable: executable,
+        nextExecutable: nextExecutable,
+        logger: logger,
+      ),
+      getCurrentDirectory: () => Directory(directory),
+    );
+
+    test('is the one of its release, from the start on', () async {
+      final one = release('one');
+      final two = release('two');
+      final manager = await startedIn(
+        p.join(root.path, 'one'),
+        executable: one,
+        nextExecutable: () => two,
+      );
+      expect(await manager.swap(), isA<Swapped>());
+      expect(children.map((child) => child.directory), [
+        p.join(root.path, 'one'),
+        p.join(root.path, 'one'),
+        p.join(root.path, 'two'),
+        p.join(root.path, 'two'),
+      ]);
+    });
+
+    test('is the one the server was started in when that holds no release, '
+        'and the bundle, with an error logged, once it is gone', () async {
+      final data = Directory(p.join(root.path, 'data'))..createSync();
+      final two = release('two');
+      final log = MemoryHandler();
+      final manager = await startedIn(
+        data.path,
+        executable: release('one'),
+        nextExecutable: () => two,
+        logger: Logger(handlers: [log]),
+      );
+      expect(children[0].directory, data.path);
+      expect(log.hasLogged(LogLevel.error, 'is gone'), isFalse);
+      data.deleteSync();
+      expect(await manager.swap(), isA<Swapped>());
+      expect(children[2].directory, p.join(root.path, 'two'));
+      expect(
+        log.hasLogged(LogLevel.error, 'working directory ${data.path} is gone'),
+        isTrue,
+      );
+    });
+  });
+
   test('after a swap an old child that exits is not restarted, and a new '
       'child that crashes is restarted from the new executable on its '
       'bank; the crashes count from the swap', () async {
@@ -407,7 +530,9 @@ void main() {
   test('another server answering 200 on the port of a new child that did '
       'not bind it does not make it ready', () async {
     final manager = await started(
-      readyTimeout: const Duration(milliseconds: 800),
+      // Past the first probe, which can take its whole second where a refused
+      // connection is tried again (Windows).
+      readyTimeout: const Duration(seconds: 3),
     );
     // The new child of index 1 fails to bind: something else took the port
     // after the check.
@@ -586,6 +711,7 @@ final class _FakeChild implements Process {
   _FakeChild(
     this.pid, {
     required this.executable,
+    required this.directory,
     required this.environment,
     this.stubborn = false,
   });
@@ -597,6 +723,8 @@ final class _FakeChild implements Process {
   final int pid;
 
   final String executable;
+
+  final String? directory;
 
   final Map<String, String> environment;
 

@@ -1,5 +1,5 @@
 <!-- source: testing.md -->
-<!-- sha256:e29b9a8a19a6 -->
+<!-- sha256:cce5eadfc6f7 -->
 # Testing
 
 `package:daravel_test` menjalankan aplikasi Anda tanpa membuka socket:
@@ -29,9 +29,10 @@
   `assertJsonValidationErrors`, header, cookie, `assertRedirect`, session
   (`assertSessionHas`, `assertSessionHasErrors`), dan guard
   (`assertAuthenticated`, `assertGuest`).
-- `refreshDatabase(() => createApp(...))` menjalankan setiap test di dalam
-  transaksi yang di-rollback (`RefreshDatabase` dari Laravel); `assertDatabaseHas` /
-  `assertDatabaseMissing` / `assertDatabaseCount`. `DB.inTransaction` dan
+- `refreshDatabase(() => createApp(env: testEnv()))` menjalankan setiap
+  `db.test` di dalam transaksi yang di-rollback (`RefreshDatabase` dari
+  Laravel); `assertDatabaseHas` / `assertDatabaseMissing` /
+  `assertDatabaseCount`. `DB.inTransaction` dan
   `DB.transactionLevel()` menghitung transaksi itu, seperti di Laravel;
   `DB.inApplicationTransaction` dan `DB.applicationTransactionLevel()`
   tidak ([Database](database.md#query)).

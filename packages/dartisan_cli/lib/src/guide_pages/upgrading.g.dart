@@ -42,6 +42,8 @@ those of the checklist below.
 - A server with several isolates opens one more connection to a database
   when it ends the sessions of a killed worker (item 12).
 - The conversions of an uploaded image stop after two minutes (item 13).
+- While Redis or the database that holds the cache is down, a request with
+  a JWT gets `503` ([Also worth knowing](#also-worth-knowing)).
 
 ## Checklist
 
@@ -361,9 +363,10 @@ These compile but behave differently:
 those of `package:daravel` are `Solution`, `SourceLocator`, `LiveDoctor`,
 `RecentErrors`, `CacheEvent`, `CacheHit`, `CacheMissed`, `CacheStats`,
 `PoolUsage`, `MetricSeries`, `RouteOutcome`, `RouteCandidate`,
-`TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions` and
-`redactUrl`; in `package:daravel_excel` `CellStyle`, `BorderStyle`,
-`HorizontalAlignment`, `VerticalAlignment` and `XlsReader`; and in
+`TransactionFailure`, `ServerSizing`, `Swapped`, `WorkerSessions`,
+`StrictReadCacheStore`, `ReplacingCacheStore` and `redactUrl`; in
+`package:daravel_session` `ReplacingSessionHandler`; in
+`package:daravel_excel` `CellStyle`, `BorderStyle`, `HorizontalAlignment`, `VerticalAlignment` and `XlsReader`; and in
 `package:daravel_test` `dartisan` and `CommandResult`. A file that uses one
 of these names, and imports both the package and another library that
 declares it, no longer compiles there (`ambiguous_import`): hide the
@@ -373,6 +376,26 @@ name under "Upgrading can change what an application sees"
 
 ## Also worth knowing
 
+- While the cache store that holds the JWT denylist cannot be read, a
+  request with a valid JWT gets `503 Service Unavailable` where its user is
+  asked for, with every store. A cache store of your own that wraps a
+  `redis`, `tiered` or `file` store must implement `StrictReadCacheStore`
+  and pass `getStrict` and `manyStrict` on
+  ([Authentication](auth.md#jwt)).
+- `daravel_session` with `SESSION_DRIVER=database` inserts a session without
+  looking first, and updates the row that has its id already: with one
+  `INSERT ... ON CONFLICT` on PostgreSQL and SQLite, with an `INSERT` and
+  then an `UPDATE` on MySQL and MariaDB. `sessions.id` must be the primary
+  key or unique, as in Laravel's migration.
+- `guard.logout()` changes `session.id`: what you keep under that id
+  elsewhere must move with it.
+- `Response.back(previous:)` follows only a path of this site, with its
+  leading `/`, or a URL of its origin.
+- A request with more than one `Host` line, equal ones too, gets `400`.
+- On MySQL and MariaDB, a `DB.transaction` whose body catches a deadlock and
+  goes on now fails with that error, or runs again with `attempts:`. It
+  returned normally, although the server had undone what was written before
+  the deadlock. Catch the error around `DB.transaction`, not inside it.
 - `Schema.getColumns` on PostgreSQL gives the type of a time or timestamp
   column with its precision: `timestamp(0) without time zone`. Code that
   compares the type should compare its beginning.

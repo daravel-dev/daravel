@@ -50,6 +50,12 @@ final class TokenController {
 against the stored hash, and answers `null` when either fails; Laravel's
 provider method of that name only looks the user up.
 
+Put a limiter on every route that checks a password or a code: a project from
+`dartisan new` has `Mw.throttle('login')`, 5 attempts a minute for an e-mail
+address and a client. End it with `.failsClosed()`, as new projects do: while
+the limits cannot be counted a login is then
+[refused, not let through](routing.md#rate-limiting).
+
 Tokens use Sanctum 4's format and table: the client receives
 `{id}|{40 random characters}{crc32b checksum}`, the `personal_access_tokens`
 row stores the SHA-256 of everything after the `|`, and `tokenable_type` is
@@ -140,6 +146,18 @@ keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000): expired ones go first,
 and if a live one must go, the server logs a warning once. Size it from
 the token lifetime times the logouts per second, or use `database` or
 Redis.
+
+While that store cannot be read (Redis or the database is down), a request
+with a valid token gets `503 Service Unavailable` where its user is asked
+for: behind `auth`, by `request.user()`, a feature flag or an MCP session, or
+by a `throttle` limit without a key of its own, which counts by user. Whether the token was revoked is not
+known, so it is not admitted, and it is not a `401`, on which a client would
+throw a good token away. A request without a token, and a route that never
+asks for the user, go on.
+
+Call `invalidate()` before any slow work in the logout route. When the request
+runs into its timeout before that call, the client gets a `503` and the token
+is still valid: it has to try again.
 
 On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty

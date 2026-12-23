@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import '../dartisan_cli.dart';
 import 'runner_environment.dart';
 
+export 'conventions.g.dart';
+
 /// MCP protocol versions this server speaks, newest first.
 const List<String> mcpProtocolVersions = [
   '2025-11-25',
@@ -1483,64 +1485,6 @@ String _excerpt(String text, Map<String, int> counts) {
 }
 
 const int _excerptLength = 4000;
-
-/// The `conventions` tool: what an agent must know before writing code.
-const String daravelConventions = '''
-# Daravel conventions
-
-Daravel is a Laravel-style backend framework for Dart, compiled ahead of
-time to a native bundle (one folder). Laravel and Daravel can share a
-database, so wire and storage formats (422 and error JSON, paginator and
-resource JSON, personal_access_tokens, bcrypt \$2y\$, Crypt payloads,
-migrations/cache/jobs tables) are Laravel's on purpose: do not change them.
-
-## No reflection, no build_runner
-Everything Laravel discovers automatically is an explicit list in
-bootstrap/: migrations.dart, seeders.dart, jobs.dart (JobDefinition(name,
-fromJson)), policies.dart, listeners.dart, commands.dart. Use the
-generators (dartisan make:model, make:migration, make:controller,
-make:request, make:job, ...): they write the file and add it to the
-registry between the // <dartisan:imports> and // <dartisan:entries>
-markers. A file left out of a registry is reported by `dartisan lint`
-(registry_entry_missing).
-
-## Models
-final class Post extends Model {
-  static final ModelDefinition<Post> definition = ModelDefinition<Post>(
-    table: 'posts', factory: Post.new,
-    relations: {'user': () => BelongsTo<User>(() => User.definition)});
-  @override
-  ModelDefinition<Post> get modelDefinition => Post.definition;
-}
-Keep the explicit ModelDefinition<T> type and relation thunks (inference
-cycles). Every model is listed in bootstrap/models.dart (make:model adds
-it; the "models" tool and `dartisan model:show` read it). Typed accessors live between // <dartisan:accessors> markers and
-are rewritten by `dartisan model:sync` from the database schema.
-
-## Routes and validation
-routes/api.dart registers routes: router.post('/posts', controller.store)
-.validates(StorePostRequest.new).returns(...).action('PostController@store').
-Rules use the Laravel string DSL ('required|email|max:255') or
-Rules.required().email(). Invalid input answers 422 in Laravel's format.
-
-## Time
-Domain time (timestamps, token expiry, cache TTL, schedules, signed URLs)
-uses Clock.now(), so tests can freezeTime()/travel(). Wall-clock concerns
-(timeouts, log timestamps) use DateTime.now().
-
-## Facades and scopes
-DB, Auth, Cache, Queue, Event, Log, Storage, Hash, Crypt, Gate, Schema,
-Config resolve the current request, job or command scope. DB.transaction
-nests as savepoints; queue dispatch and Event.dispatchAfterCommit wait for
-the outer commit.
-
-## Checks
-dart analyze --fatal-infos (strict casts, inference and raw types), dart
-format, `dartisan lint` (daravel_lints rules such as
-no_sql_string_interpolation and invalid_validation_rule; suppress with
-// daravel-lint-ignore: <rule>) and `dartisan test`. Tests use
-package:daravel_test: TestClient, refreshDatabase, assertions, time travel.
-''';
 
 /// `mcp:serve [--allow-write]`: a Model Context Protocol server on stdio
 /// for AI coding agents (Claude Code, Cursor, ...), bound to this project.

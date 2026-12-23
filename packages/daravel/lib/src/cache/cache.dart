@@ -75,6 +75,34 @@ abstract interface class TouchableCacheStore implements CacheStore {
   Future<bool> touch(String key, Duration ttl);
 }
 
+/// A store that can write a value only where it still holds one, in one step
+/// (Redis `SET ... XX`), so that a [CacheStore.forget] at the same moment is
+/// not undone. [CacheRepository.replace] of a store without it asks first
+/// and writes then.
+abstract interface class ReplacingCacheStore implements CacheStore {
+  /// Stores [value] under [key] for [ttl], or forever, if [key] holds a
+  /// value; `false`, and nothing stored, when it is missing or expired.
+  Future<bool> replace(String key, Object? value, {Duration? ttl});
+}
+
+/// A store that can say that it could not be read. `get` and `many` of a
+/// store may take an error for a miss, so that a page is computed rather
+/// than refused while the cache is gone (daravel_redis's stores, the `file`
+/// store); a caller for whom a miss decides something (a revoked token, a
+/// session) must not. A store whose `get` and `many` throw such an error
+/// need not implement this: [CacheRepository.getStrict] reads it as it is.
+///
+/// A store that wraps another passes these on to the store it wraps, or a
+/// strict read through it is no stricter than [CacheStore.get].
+abstract interface class StrictReadCacheStore implements CacheStore {
+  /// [get], throwing when the store could not be read: null only when it
+  /// holds no value for [key].
+  Future<Object?> getStrict(String key);
+
+  /// [many], throwing when the store could not be read.
+  Future<Map<String, Object?>> manyStrict(List<String> keys);
+}
+
 /// A store whose locks live apart from its values, so `flush()` keeps them
 /// (Laravel's `ArrayStore` and `DatabaseStore` flush keep their locks):
 /// [flushLocks] releases every lock, whoever holds it.
@@ -690,8 +718,14 @@ final class CacheRepository {
   Future<bool> missing(String key) async => !(await has(key));
 
   /// The values of [keys], null for the missing ones.
-  Future<Map<String, Object?>> many(List<String> keys) async {
-    final raw = await store.many(keys.map(_key).toList());
+  Future<Map<String, Object?>> many(List<String> keys) async =>
+      _found(keys, await store.many(keys.map(_key).toList()));
+
+  /// What the store answered for [keys], under their own names, counted.
+  Future<Map<String, Object?>> _found(
+    List<String> keys,
+    Map<String, Object?> raw,
+  ) async {
     final values = <String, Object?>{for (final k in keys) k: raw[_key(k)]};
     for (final MapEntry(:key, :value) in values.entries) {
       if (_counted(value)) {
@@ -699,6 +733,34 @@ final class CacheRepository {
       }
     }
     return values;
+  }
+
+  /// [get] for a caller that must not take a cache that is gone for a
+  /// missing key (a revocation, a session): an error of the store is thrown
+  /// where [get] of a store that fails open (Redis, files) is a miss. Null
+  /// or [fallback] only when the store holds no value of type [T]. See
+  /// [StrictReadCacheStore].
+  Future<T?> getStrict<T>(String key, [T? fallback]) async {
+    final store = this.store;
+    final value = store is StrictReadCacheStore
+        ? await store.getStrict(_key(key))
+        : await store.get(_key(key));
+    if (_counted(value)) {
+      await _dispatchRead(key, value);
+    }
+    return value is T ? value : fallback;
+  }
+
+  /// [many], as strict as [getStrict].
+  Future<Map<String, Object?>> manyStrict(List<String> keys) async {
+    final store = this.store;
+    final full = keys.map(_key).toList();
+    return _found(
+      keys,
+      store is StrictReadCacheStore
+          ? await store.manyStrict(full)
+          : await store.many(full),
+    );
   }
 
   /// Stores [value] under [key], for [ttl] or forever.
@@ -722,6 +784,31 @@ final class CacheRepository {
       stats._writes++;
     }
     return added;
+  }
+
+  /// Stores [value] only when [key] holds one already, the opposite of
+  /// [add]; returns whether it did. What was forgotten meanwhile stays
+  /// forgotten: see [ReplacingCacheStore].
+  Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
+    final target = store;
+    final bool replaced;
+    if (target is ReplacingCacheStore) {
+      replaced = await target.replace(_key(key), value, ttl: ttl);
+    } else {
+      // Not in one step: a forget can slip in between. Read strictly: a
+      // store that is gone has not lost the key.
+      final held = target is StrictReadCacheStore
+          ? await target.getStrict(_key(key))
+          : await target.get(_key(key));
+      replaced = held != null;
+      if (replaced) {
+        await target.put(_key(key), value, ttl: ttl);
+      }
+    }
+    if (replaced) {
+      stats._writes++;
+    }
+    return replaced;
   }
 
   /// Adds [by] to the integer under [key].

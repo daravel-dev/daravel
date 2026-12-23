@@ -153,6 +153,20 @@ isolate, and a server of several warns of them; with `APP_PROCESSES` above
 each process keeps ([Operations](operations.md#app_isolatesauto)). Laravel offers the same handler (`CacheBasedSessionHandler`) through
 its `apc`, `memcached`, `dynamodb` and `redis` drivers.
 
+While a `redis`, `tiered` or `file` store cannot be read, a visitor who sent a
+session cookie is not taken for a guest. A request that asks a session guard
+for the user (`auth`, `Auth.user()`, a feature flag, an MCP request,
+`throttle` without a key of its own), logs out, or changed its session gets
+`503 Service Unavailable`. Any other page is served without a user, writes
+nothing and leaves the browser's cookies alone, so its visitor is still logged
+in once the store is back. A `POST` behind the CSRF check is refused with a
+`419`, since the token cannot be compared. A login makes a new session, as
+always: its cookie takes the place of the one whose session could not be read,
+also when the store is back before the response, or when the request then ends
+with an error. With `SESSION_DRIVER=database`, and with `cache` on the
+`database` store, every request that starts a session fails with a `500` while
+the database cannot be read.
+
 ## The session
 
 ```dart
@@ -195,14 +209,41 @@ inside 512 levels of your own. PHP itself reads 4096 levels by default
 (`unserialize_max_depth`): a session a Laravel application wrote with 1025
 to 4096 levels is not read here.
 
+### A session that ends while a request runs
+
+A logout (`guard.logout()`, `session.invalidate()`) and a login end the
+session under its old id. A slower request that loaded it before does not
+bring it back: its changes are not saved, its response sets no session or
+`XSRF-TOKEN` cookie, and `request.session.isGone` is true after the save. The
+same holds for a session deleted from the store, or one whose lifetime ran out
+in Redis while the request ran. A `regenerate()` in that request does not keep
+the user either; a login in it does. A new id is checked for the users of the
+session guards only, not for a login of your own kept in the session.
+
+Of two requests at once that both give the session a new id (a form sent
+twice), both keep the user as a rule. For that, a session
+that changes its id while somebody is logged in leaves an entry at the place of
+the old one that points to the new one; a logout that finds its session gone
+leaves one too. No visitor can use it as a session, and in the `sessions` table
+it is a row without a `user_id`.
+
+The id in the cookie counts only while the store knows it. For any other the
+visitor gets a session with a new id.
+
+Every driver of the framework does this in one step (`SET ... XX` in Redis, an
+`UPDATE` in the database), except the `file` driver and the `file` cache store:
+there a moment is left between the look and the write. A `SessionHandler` of
+your own does it by implementing `ReplacingSessionHandler`; for one that does
+not, the session is read again before it is written.
+
 ### Read-only sessions for polling routes
 
 Every request writes its session back after the response, the last one to
 end winning. A route that polls (htmx, an SSE fallback, a countdown) can
-undo what a form did meanwhile: a poll that loaded the session before a
-logout saves it again under the old id and sets that cookie, and the
-browser is signed in again. Give such a route a read-only session with
-`session.read`:
+undo what a form did meanwhile: a poll that loaded the session before an
+item went into the cart saves the cart without it, and one that comes
+before the next page uses up the flash message. Give such a route a
+read-only session with `session.read`:
 
 ```dart
 router.get('/status', (request) => {
@@ -314,6 +355,10 @@ final class LoginController {
 }
 ```
 <!-- /include -->
+
+Log out before any slow work in that route. When the request runs into its
+timeout before `logout()` is called, the client gets a `503` and is still
+logged in: it has to try again.
 
 `guard.login(user)` logs in a user you already hold (after a registration,
 say), with the same new session id and token.

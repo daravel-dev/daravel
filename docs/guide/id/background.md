@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:087d2d9ea2bc -->
+<!-- sha256:a67ffcb756da -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -26,7 +26,17 @@ dan `lock` (atomic lock, gagal tertutup) mengikuti Laravel.
 Lock pada store `file` berlaku antar-proses yang berbagi direktorinya
 (berkas lock) dan antar-isolate di setiap proses (coordinator), diambil dan
 dilepas di keduanya sekaligus; biayanya beberapa milidetik per acquire dan
-release (sekitar 2,5 ms di Linux, 5,5 ms di Windows). `increment` pada store
+release (sekitar 2,5 ms di Linux, 5,5 ms di Windows).
+`add`, `increment`, `decrement`, dan `touch` pada store `file` berjalan
+sebagai satu langkah bagi semua pemanggil di mesin itu: isolate sebuah
+server, proses-prosesnya, queue worker, dan perintah `dartisan`. Pemanggil
+key yang sama bergiliran, key lain tidak ikut menunggu, dan pemanggil yang
+mati tidak meninggalkan lock. Satu giliran makan waktu kurang dari satu
+milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
+milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
+`process` atau Redis. `put`, `replace`, dan `forget` tidak menunggu giliran:
+`increment` atau `touch` pada saat yang sama bisa menimpanya dengan nilai
+yang sudah dibacanya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
 galat, sedangkan Laravel menjawab `false`; store `memory` dan `file`
@@ -211,7 +221,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:d6e15d2bba4e -->
+<!-- sha256:33132ec68e2b -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -260,8 +270,12 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   `CancellationToken.current`: `DB.transaction` yang masih dijalankannya
   di-rollback dengan `OperationCancelledException` alih-alih di-commit, dan
   `WithoutOverlapping` menahan lock-nya sampai `expiresAfter`. Worker yang
-  job-nya timeout lalu di-release berhenti dengan exit code 1 (`queue:work`
-  mengakhiri prosesnya), sehingga process manager menjalankan worker baru.
+  job-nya timeout lalu di-release berhenti dengan exit code 1, sehingga
+  process manager menjalankan worker baru. Worker yang berakhir karena alasan
+  lain (`--max-time`, sinyal stop) juga tidak menunggu handler seperti itu:
+  setelah aplikasinya ditutup, prosesnya berakhir, beserta apa pun yang masih
+  dikerjakan handler itu. Hal yang sama berlaku untuk setiap command yang
+  job-nya melewati timeout.
 - Handler yang mengerjakan kerja sinkron panjang (membuat PDF, meng-encode
   JSON besar) memblok isolate-nya: timeout-nya sendiri tidak bisa terpicu
   sampai handler selesai. Di `daravel_horizon`, master menilai worker yang
@@ -654,7 +668,7 @@ melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
 
 ### Task sub-menit
-<!-- sha256:75281ee39cef -->
+<!-- sha256:7a38267eb903 -->
 
 Seperti di Laravel 10.x ke atas, sebuah task bisa berjalan lebih dari sekali
 per menit: `everySecond()`, `everyTwoSeconds()`, `everyFiveSeconds()`,
@@ -774,6 +788,15 @@ ditambahkan ke runner setelah runner dibuat (`addCommand`) tidak bisa
 dibuat ulang: run-nya bergiliran di runner itu. Berikan sebagai factory
 (`DartisanRunner(createApp, commands: [ReportsCommand.new])`) agar run-nya
 bisa bertumpuk.
+
+Jalankan `queue:work` sebagai proses tersendiri bila job-nya bisa timeout:
+bila yang terjadwal me-release job yang handler-nya masih berjalan, ia
+langsung mengakhiri proses `schedule:work` atau `schedule:run` dengan exit
+code 1, termasuk task lainnya, dan scheduler tertanam
+(`serve --embed-scheduler`) hanya mencatat peringatan di log, karena
+percobaan ulangnya bisa berjalan di samping handler pertama. Lock overlap
+(`withoutOverlapping`) milik task yang berakhir dengan cara itu dilepas
+lebih dulu.
 
 Di test, bekukan jam: dengan `Clock.fake(...)` dan tanpa `clock:` yang
 diberikan ke `Scheduler`, `run()` memajukan waktu beku dari tick ke tick

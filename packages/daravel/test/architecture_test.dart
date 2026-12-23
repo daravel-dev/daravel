@@ -431,6 +431,10 @@ const Map<String, (int, String)> _knownLongLived = {
     'the relay loop\'s notifications; the loop starts detached',
   ),
   'broadcasting/pusher_server.dart': (1, 'per WebSocket connection'),
+  'concurrency/kept_timer.dart': (
+    1,
+    'at the entry of an isolate, where no request runs',
+  ),
   'database/database_manager.dart': (1, 'NotifyingDriver.listen, a call'),
   'database/postgres_driver.dart': (
     1,
@@ -527,11 +531,11 @@ const Map<String, String> _knownFutureFields = {
   'cache/stores.dart:_lastRun':
       'background prune: never fails (catchError), awaited by tests only',
   'cache/stores.dart:_pruning': 'background prune: never fails (catchError)',
-  'cache/stores.dart:_queued': 'completed with no error',
+  'cache/stores.dart:done': 'completed with no error',
   'cache/stores.dart:next': 'completed with no error',
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
-  'database/database_manager.dart:_children': 'a chain that never fails',
+  'database/database_manager.dart:last': 'a chain that never fails',
   'database/orm/model.dart:future': 'per object, one owner',
   'database/orphaned_session_ender.dart:_running':
       'endings under way: each tracked future catches its error, never fails',
