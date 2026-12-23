@@ -768,7 +768,7 @@ void main() {
       await boot(
         (r) => r
             .post('/orders', create)
-            .timeout(const Duration(milliseconds: 100))
+            .timeout(const Duration(seconds: 2))
             .idempotent(),
       );
       gate = Completer();
@@ -790,7 +790,7 @@ void main() {
       await boot(
         (r) => r
             .post('/orders', create)
-            .timeout(const Duration(milliseconds: 100))
+            .timeout(const Duration(seconds: 2))
             .idempotent(store: 'database', lockFor: const Duration(seconds: 2)),
         env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
       );

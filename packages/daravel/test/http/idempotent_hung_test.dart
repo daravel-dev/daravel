@@ -74,11 +74,11 @@ void main() {
   test(
     'gives its key back after 30 times lockFor, and says so',
     () => whileLocked(() async {
-      await boot(const Duration(milliseconds: 200));
+      await boot(const Duration(seconds: 1));
       expect(await send(), 503, reason: 'the request timed out');
-      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      await Future<void>.delayed(const Duration(milliseconds: 700));
       expect(await send(), 409, reason: 'the handler still runs');
-      await Future<void>.delayed(const Duration(milliseconds: 2000));
+      await Future<void>.delayed(const Duration(milliseconds: 2800));
       expect(await send(), 201);
       expect(runs, 2);
       expect(
