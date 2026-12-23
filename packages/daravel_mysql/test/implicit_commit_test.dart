@@ -93,6 +93,26 @@ void main() {
         expect(await migrate(() => fail('it ran')), isEmpty);
       });
 
+      test('with a COMMIT of its own goes on, and is recorded', () async {
+        // What `mysqldump` and phpMyAdmin write.
+        const dump =
+            'START TRANSACTION; CREATE TABLE ic_rows (n INT); '
+            'INSERT INTO ic_rows VALUES (1); COMMIT;';
+        for (final up in <Future<void> Function()>[
+          () => db.unprepared(dump),
+          () async {
+            await create('ic_rows');
+            await db.statement('COMMIT');
+            await add(1);
+          },
+        ]) {
+          expect(await migrate(up), ['create_ic_rows']);
+          expect(await rows(), [1]);
+          expect(await db.table('migrations').count(), 1);
+          await clean();
+        }
+      });
+
       test('that reads a union after the table', () async {
         await migrate(() async {
           await create('ic_rows');
@@ -377,7 +397,7 @@ void main() {
       });
     });
 
-    test('a COMMIT of the application is no such statement', () async {
+    test('a ROLLBACK of the application is no such statement', () async {
       await create('ic_rows');
       await expectLater(
         db.transaction(() async {
@@ -386,7 +406,12 @@ void main() {
             await db.statement('ROLLBACK');
           });
         }),
-        throwsA(predicate<Object>((e) => '$e'.contains('1305'), 'error 1305')),
+        throwsA(
+          predicate<Object>(
+            (e) => '$e'.contains('ended by a COMMIT or ROLLBACK of its own'),
+            'refused',
+          ),
+        ),
       );
       expect(await rows(), isEmpty);
     });
