@@ -112,8 +112,29 @@ final class Validator {
     for (final entry in _failed.entries) entry.key: List.of(entry.value),
   };
 
+  bool _running = false;
+
   /// Runs validation and returns the errors (empty when valid).
+  ///
+  /// The answer is held by this validator ([errors], [failed],
+  /// [validated]), so a run begun while another is under way is a
+  /// [StateError]: make a validator for each.
   Future<Map<String, List<String>>> run() async {
+    if (_running) {
+      throw StateError(
+        'This validator is still running. Its errors and validated data are '
+        'those of one run: await it first, or make another Validator.',
+      );
+    }
+    _running = true;
+    try {
+      return await _run();
+    } finally {
+      _running = false;
+    }
+  }
+
+  Future<Map<String, List<String>>> _run() async {
     _errors = {};
     _failed.clear();
     _excluded.clear();
