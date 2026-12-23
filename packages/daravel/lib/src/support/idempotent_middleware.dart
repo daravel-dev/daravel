@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../cache/cache.dart';
+import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
@@ -150,13 +151,16 @@ final class IdempotentMiddleware implements Middleware {
       request.attributes[_bodyAttribute] = body;
 
   /// Takes the place of a damaged record that has ended: nothing has run
-  /// under the key since. A reader takes it for no record, and [_write]
-  /// replaces it, so it never stands for a run nor hides one. Not an empty
-  /// text: a record that was cut off can be that.
+  /// under the key since. A
+  /// reader takes it for no record, and [_write] replaces it, so it never
+  /// stands for a run nor hides one. Not an empty text: a record that was
+  /// cut off can be that.
   static const String _ended = 'ended';
 
   @override
   Future<Response> handle(Request request, Next next) async {
+    // Of the try before, in a transaction with `attempts:`.
+    request.refusedInTransaction = false;
     if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
       return next(request);
     }
@@ -181,6 +185,11 @@ final class IdempotentMiddleware implements Middleware {
     final id = await _identify(request, key, container);
     final fingerprint = await _fingerprint(request);
     final record = 'idempotency:$id';
+    // Now: one that is lost counts as none.
+    final within = switch (cache.store) {
+      final DatabaseStore store => store.db.inTransactionOn(store.connection),
+      _ => false,
+    };
 
     Future<T> reach<T>(Future<T> Function() call) async {
       try {
@@ -194,6 +203,9 @@ final class IdempotentMiddleware implements Middleware {
           error: error,
           stackTrace: stackTrace,
         );
+        if (within) {
+          request.refusedInTransaction = true;
+        }
         throw const HttpException(
           503,
           'Service Unavailable',
@@ -204,23 +216,25 @@ final class IdempotentMiddleware implements Middleware {
 
     // Strictly, both times: a store may take an error for a miss (Redis
     // does), and here a miss runs the handler. What is there and is no
-    // record is `damage`: it was written after a run.
-    Future<({Map<String, Object?>? stored, String? damage})> look() =>
-        reach(() async {
-          final Object? value;
-          try {
-            value = await cache.getIntact(record);
-          } on DamagedCacheEntryException catch (error) {
-            return (stored: null, damage: '$error');
-          }
-          final stored = _decode(value);
-          return (
-            stored: stored,
-            damage: value != null && value != _ended && stored == null
-                ? 'it is no record of an answer'
-                : null,
-          );
-        });
+    // record is `damage`: it was written after a run. `empty`: no row.
+    Future<({Map<String, Object?>? stored, String? damage, bool empty})> look({
+      bool lock = false,
+    }) => reach(() async {
+      final Object? value;
+      try {
+        value = await cache.getIntact(record, lock: lock);
+      } on DamagedCacheEntryException catch (error) {
+        return (stored: null, damage: '$error', empty: false);
+      }
+      final stored = _decode(value);
+      return (
+        stored: stored,
+        damage: value != null && value != _ended && stored == null
+            ? 'it is no record of an answer'
+            : null,
+        empty: value == null,
+      );
+    });
 
     if ((await look()).stored case final known?) {
       return _replay(request, known, fingerprint);
@@ -261,10 +275,34 @@ final class IdempotentMiddleware implements Middleware {
     }
 
     try {
-      // The holder before this one may have finished since the first look.
-      final (:stored, :damage) = await look();
+      // The holder before this one may have finished since the first look. A
+      // read in a transaction may not see that; an insert does. It is taken
+      // out again at once: a server of 1.31 would read it as a record. Not
+      // written as one that has ended instead: MySQL lets each prune wait
+      // for such a row until this transaction is over.
+      final free =
+          within &&
+          await reach(() async {
+            final free = await cache.add(record, _ended, ttl: ttl);
+            if (free) {
+              await cache.forget(record);
+            }
+            return free;
+          });
+      final (:stored, :damage, :empty) = free
+          ? (stored: null, damage: null, empty: true)
+          : await look(lock: within);
       if (stored != null) {
         return await _replay(request, stored, fingerprint);
+      }
+      if (within && !free && empty) {
+        // There is a record, and this transaction cannot see it (PostgreSQL
+        // at REPEATABLE READ). The next one does.
+        throw const HttpException(
+          503,
+          'Service Unavailable',
+          headers: {'retry-after': '1'},
+        );
       }
       if (damage != null) {
         // A file that was cut off may not tell when it ends. `add` goes by

@@ -394,7 +394,11 @@ final class ExceptionHandler {
         return response;
       }
     }
-    final busy = _unavailableCause(error) != null;
+    final busy =
+        _unavailableCause(error) != null ||
+        // The transaction around it failed after a refusal for now: that is
+        // still the answer.
+        error is! HttpException && request.refusedInTransaction;
     if (error is HttpException && !(busy && debug)) {
       final body = <String, Object?>{'message': error.message};
       final headers = busy

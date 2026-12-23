@@ -99,6 +99,12 @@ void cacheLockInsertTests(DatabaseOpener open) {
       throwsA(isA<ArgumentError>()),
     );
     await expectLater(store.increment(long), throwsA(isA<ArgumentError>()));
+    await expectLater(store.put(long, 1), throwsA(isA<ArgumentError>()));
+    await expectLater(store.forever(long, 1), throwsA(isA<ArgumentError>()));
+    await expectLater(
+      store.putMany({'short': 1, long: 2}),
+      throwsA(isA<ArgumentError>()),
+    );
     expect(await db.table(cache).count(), 0, reason: 'nothing cut and kept');
     expect(await db.table(locks).count(), 0);
     final fits = 'k' * 255;
@@ -107,6 +113,8 @@ void cacheLockInsertTests(DatabaseOpener open) {
       isTrue,
     );
     expect(await store.increment(fits), 1);
+    await store.put(fits, 7);
+    expect(await store.get(fits), 7);
   });
 
   test('an error other than a unique violation is thrown, not read as '

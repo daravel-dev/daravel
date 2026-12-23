@@ -2215,8 +2215,9 @@ final class DatabaseStore
   Future<Object?> getIntact(
     String key, {
     Object? Function(String text)? foreign,
+    bool lock = false,
   }) async {
-    final row = await _row(key);
+    final row = await _row(key, lock: lock);
     if (row == null) {
       return null;
     }
@@ -2277,6 +2278,7 @@ final class DatabaseStore
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    _checkKey(key, table);
     await db
         .table(table, connection: connection)
         .upsert(
@@ -2292,9 +2294,70 @@ final class DatabaseStore
 
   @override
   Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) async {
+    // All of them or none: before the first is written.
+    for (final key in values.keys) {
+      _checkKey(key, table);
+    }
     for (final e in values.entries) {
       await put(e.key, e.value, ttl: ttl);
     }
+  }
+
+  /// Whether the `key` column takes [key] as it is. SQLite goes by no length;
+  /// PostgreSQL has no text with U+0000.
+  @internal
+  bool canHold(String key) => switch (db.dialectOf(connection)) {
+    .sqlite => true,
+    .postgres => key.runes.length <= _maxKeyLength && !key.contains('\u0000'),
+    _ => key.runes.length <= _maxKeyLength,
+  };
+
+  /// [put] that keeps the end of the row it finds when that is the later one,
+  /// for a [key] that [canHold] admits.
+  @internal
+  Future<void> putAtLeast(
+    String key,
+    Object? value, {
+    required Duration? ttl,
+  }) async {
+    final executor = await db.executor(connection);
+    final grammar = QueryGrammar.forDialect(executor.dialect);
+    final insert = grammar.compileUpsert(
+      table,
+      [
+        {'key': key, 'value': _encode(value), 'expiration': _expiration(ttl)},
+      ],
+      const ['key'],
+      const ['value'],
+    );
+    final end = grammar.wrap('expiration');
+    final later = executor.dialect == .sqlite ? 'MAX' : 'GREATEST';
+    await executor.execute(
+      '${insert.sql}, $end = $later(${grammar.wrap('$table.expiration')}, '
+      '${grammar.excludedValue('expiration')})',
+      insert.bindings,
+    );
+    await _lotteryPrune(table);
+  }
+
+  /// Whether there is a row that has not ended under one of [keys], whatever
+  /// its value: one that is damaged was written as well.
+  @internal
+  Future<bool> hasAny(List<String> keys) async {
+    // The question for a key that PostgreSQL cannot have is an error. One
+    // that is only long is asked for: the column may have been widened.
+    final possible = db.dialectOf(connection) == .postgres
+        ? [
+            for (final key in keys)
+              if (!key.contains('\u0000')) key,
+          ]
+        : keys;
+    return possible.isNotEmpty &&
+        await db
+            .table(table, connection: connection)
+            .whereIn('key', possible)
+            .where('expiration', '>', _now)
+            .exists();
   }
 
   @override
@@ -2396,9 +2459,9 @@ final class DatabaseStore
   }
 
   /// Refuses a [key] longer than the column of [into] holds: PostgreSQL
-  /// would refuse it with an error read as "taken" before, and MySQL's
-  /// `INSERT IGNORE` (`insertOrIgnore`) would cut it to 255 characters and
-  /// store it under another key.
+  /// would refuse it with an error read as "taken" before, and MySQL without
+  /// a strict mode, or with `INSERT IGNORE` (`insertOrIgnore`), would cut it
+  /// to 255 characters and store it under another key.
   static void _checkKey(String key, String into) {
     if (key.runes.length > _maxKeyLength) {
       throw ArgumentError.value(
