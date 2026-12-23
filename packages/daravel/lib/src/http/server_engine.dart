@@ -948,6 +948,15 @@ final class ServerEngine {
   /// authenticate socket requests (`actingAs`).
   final FutureOr<void> Function(Request request)? prepare;
 
+  /// The kernel's response to [request], after [prepare]: at once when
+  /// nothing on its way waited.
+  FutureOr<Response> _respond(Request request) {
+    final prepared = prepare?.call(request);
+    return prepared is Future<void>
+        ? prepared.then((_) => kernel.respond(request))
+        : kernel.respond(request);
+  }
+
   /// Called for every request refused by load shedding (the application
   /// counts them in `http_requests_shed_total`).
   final void Function()? onShed;
@@ -2628,13 +2637,18 @@ final class ServerEngine {
                   }
                   if (gate != null && _controller != null) {
                     turn = _Turn(_pools, gate);
-                    response = await ConnectionWaits.run(turn, () async {
-                      await prepare?.call(request);
-                      return kernel.handle(request);
-                    });
+                    final answer = ConnectionWaits.run(
+                      turn,
+                      () => _respond(request),
+                    );
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   } else {
-                    await prepare?.call(request);
-                    response = await kernel.handle(request);
+                    final answer = _respond(request);
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   }
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {

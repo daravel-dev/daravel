@@ -1,6 +1,9 @@
+import 'package:meta/meta.dart';
+
 import '../../foundation/env.dart';
 import '../body_limit_refusal.dart';
 import '../middleware.dart';
+import '../middleware_chain.dart';
 import '../multipart.dart';
 import '../request.dart';
 import '../response.dart';
@@ -91,7 +94,7 @@ abstract final class BodyLimits {
 /// handler, and instead of a `404` or `405`), unless the route's
 /// `bodyLimit` allows it. On a route or a route group it answers the `413`
 /// itself.
-final class BodyLimitsMiddleware implements Middleware {
+final class BodyLimitsMiddleware implements MiddlewareStep {
   /// Limits by body type; the defaults are 1 MiB for JSON and forms.
   const BodyLimitsMiddleware({
     this.json = BodyLimits.json,
@@ -123,7 +126,12 @@ final class BodyLimitsMiddleware implements Middleware {
       other;
 
   @override
-  Future<Response> handle(Request request, Next next) {
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @internal
+  @override
+  Response? before(Request request) {
     final route = request.route;
     var limit = limitFor(request);
     if (route?.bodyLimitBytes == null) {
@@ -143,12 +151,16 @@ final class BodyLimitsMiddleware implements Middleware {
     if ((declared != null && declared > limit) ||
         request.bodyBytesRead > limit) {
       if (route != null) {
-        return Future<Response>.value(payloadTooLargeResponse());
+        return payloadTooLargeResponse();
       }
       // Global middleware: the route is not known yet and its bodyLimit may
       // allow this body. The kernel refuses once it has looked the route up.
       deferBodyRefusal(request);
     }
-    return next(request);
+    return null;
   }
+
+  @internal
+  @override
+  Response after(Request request, Response response) => response;
 }

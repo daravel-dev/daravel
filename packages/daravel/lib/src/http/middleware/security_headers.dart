@@ -1,11 +1,14 @@
+import 'package:meta/meta.dart';
+
 import '../csp.dart';
 import '../middleware.dart';
+import '../middleware_chain.dart';
 import '../request.dart';
 import '../response.dart';
 
 /// Conservative security headers for API responses (BLUEPRINT_V2 §9.2).
 /// Headers already set by the handler are preserved.
-final class SecurityHeadersMiddleware implements Middleware {
+final class SecurityHeadersMiddleware implements MiddlewareStep {
   /// Adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`
   /// and, over HTTPS, `Strict-Transport-Security`; with
   /// [contentSecurityPolicy], also `Content-Security-Policy` on HTML
@@ -39,8 +42,16 @@ final class SecurityHeadersMiddleware implements Middleware {
   final Csp? contentSecurityPolicy;
 
   @override
-  Future<Response> handle(Request request, Next next) async {
-    final response = await next(request);
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @internal
+  @override
+  Response? before(Request request) => null;
+
+  @internal
+  @override
+  Response after(Request request, Response response) {
     final headers = <String, String>{};
     void setIfAbsent(String name, String value) {
       if (!response.headers.has(name)) {

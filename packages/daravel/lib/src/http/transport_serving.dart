@@ -282,13 +282,18 @@ extension _TransportServing on ServerEngine {
                   }
                   if (gate != null && _controller != null) {
                     turn = _Turn(_pools, gate);
-                    response = await ConnectionWaits.run(turn, () async {
-                      await prepare?.call(request);
-                      return kernel.handle(request);
-                    });
+                    final answer = ConnectionWaits.run(
+                      turn,
+                      () => _respond(request),
+                    );
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   } else {
-                    await prepare?.call(request);
-                    response = await kernel.handle(request);
+                    final answer = _respond(request);
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   }
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
