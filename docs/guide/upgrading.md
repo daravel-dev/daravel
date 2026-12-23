@@ -16,72 +16,143 @@ not concern you, unless the item says otherwise.
 ## Upgrading to 1.32
 
 This part is for an application that runs on Daravel 1.31.x. One still on
-1.30 does the rest of this page first.
+1.30 does the rest of this page first. It names every breaking change of
+1.32. Each item begins with what to do, and concerns you only when you use
+what it names.
 
-### What to change or check
+### What can stop the start
 
-The most common first. Each concerns you only when you use what it names.
+- **Replace an `APP_KEY` of one repeated byte**, such as `base64:AAAA...A=`, in
+  every environment ([below](#an-app_key-of-one-repeated-byte-does-not-boot)).
+- **PostgreSQL: check `DB_SSLROOTCERT` without `DB_SSLMODE`**, also
+  `?sslrootcert=` without `sslmode` in a URL. It now means `verify-full`; the
+  connection had no TLS. If it fails, the server has no TLS, or its certificate is
+  not from that CA or does not name `DB_HOST`. Correct that, or keep what you had
+  with `DB_SSLMODE=disable`
+  ([Database](database.md#tls-to-the-database-server)).
+- **MySQL and MariaDB: look for `MYSQL_ATTR_SSL_CA` beside an empty
+  `DB_SSLROOTCERT=`** and no `DB_SSLMODE`. The CA now counts: the connection uses
+  TLS and checks the certificate and the host name. For a server without TLS,
+  remove it or set `DB_SSLMODE=disable`.
+- **Share the state of a cache store of your own**, with `APP_PROCESSES` above 1
+  or `APP_CLUSTERED=true` (`git grep -nE "withCacheStore|extend\("`). The server
+  does not start when `CACHE_STORE`, `CACHE_LIMITER`, `QUEUE_UNIQUE_LOCK_STORE`
+  or `idempotent(store:)` names one whose values or locks the processes do not
+  share. Name `database` or `redis`, or accept it with
+  `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`. A store that writes to the disk
+  implements `MachineCacheStore` as well, which is enough for `APP_PROCESSES`
+  but not for `APP_CLUSTERED`. `dartisan doctor` fails for it before the deploy
+  ([Several processes](deployment.md#several-processes)).
+- **Rename a session guard with a dot in its name**, such as `my.app`
+  ([below](#a-session-guards-name-cannot-hold-a-dot)).
+- **Delete a `.env.encrypted` that is empty or holds only comments**, also
+  `.env.<APP_ENV>.encrypted`. Where the key to decrypt it is set, the application
+  does not boot.
+- **Reverb: write `rate_limiting` as an object**,
+  `{"enabled": true, "max_attempts": 60}`, or leave it out. Look into
+  `REVERB_APPS` and the table `reverb_apps`. Another value, such as `true` or
+  `60`, was no limit; now it stops the boot, or closes the clients of that row
+  with `4100`. `"terminate_on_limit": "true"` or `1` now counts, and closes a
+  client past the limit.
+- **List each application once in `ListAppProvider`**
+  (`git grep -n ListAppProvider`): two with one id or one key stop the boot.
+- **Reverb on several servers: run `dartisan migrate`.** With
+  `REVERB_SCALING_ENABLED=true`, applications that come from `REVERB_APPS`,
+  `reverb_apps` or `withBroadcasting(apps:)` alone now need the tables of
+  `CreateBroadcastingTables` too, or the driver that `REVERB_SCALING_DRIVER`
+  names. The server starts without them, but `Broadcast.send` throws, and a client
+  that subscribes is closed with `4100`.
+- **Take out `QueueConfig.check`** (`git grep -n "QueueConfig.check"`): it is
+  gone, and the server does this check by itself.
+- **With `APP_PROCESSES` above 1, let systemd or a restart policy start the
+  server again**: it ends with exit code 1 when none of its processes serves and
+  five starts in a row failed.
+
+### What fails while it runs
 
 - **Do not use `DB`, a model or `Redis` after `app.shutdown()`**
-  (`git grep -n "shutdown()" -- test`): it is a `StateError` now, where a new
+  (`git grep -n "shutdown()" -- test`): it is a `StateError`, where a new
   connection opened. In a test, query first. A `withShutdown` hook that uses
-  Redis belongs in `ShutdownPhase.flush`, the default.
+  Redis belongs in `ShutdownPhase.flush`, the default; a log handler that writes
+  to Redis needs such a hook for its last lines.
 - **Call `Payment.checkout` after the transaction, not inside it**
-  (`git grep -n "Payment.checkout"`): inside a `DB.transaction`, on any
-  connection, it is a `StateError` now, before the gateway is asked. Move it
-  behind the `await DB.transaction(...)`, or into `DB.afterCommit`
+  (`git grep -n "Payment.checkout"`): inside, on any connection, it is a
+  `StateError` before the gateway is asked. Move it behind the
+  `await DB.transaction(...)`, or into `DB.afterCommit`
   ([Payments](payments.md#taking-a-payment)).
+- **Schedule `payment:check --starting` every hour** if you call
+  `Payment.checkout`:
+  `schedule.command('payment:check', ['--starting']).hourly()`. A checkout whose
+  gateway did not answer leaves a `pending` row, which this brings up to date or
+  ends. The command needs `...paymentCommands`, from
+  `package:daravel_payments/commands.dart`, in `bootstrap/commands.dart`
+  ([Reconciling](payments.md#reconciling)).
+- **Check the values you make URLs of**
+  (`git grep -nE "signedUrl\(|routeUrl\(|\.url\(|Routes\."`). These are an
+  `ArgumentError` now, where the URL led to another route or to none:
+  - an empty text for a required parameter, or a `.` or `..`;
+  - for a parameter of a domain (`{tenant}.example.com`), anything but 1 to 63
+    letters, digits, `-` and `_`, or a value its `where` does not allow. An
+    international name goes in as `xn--…`;
+  - `signature` or `expires` in the `query:` of `signedUrl`. For a link that
+    ends, use its `expires:`.
+- **Send signed links anew whose path begins with `//`**: they no longer verify.
+  `signedUrl` made them for a route such as `/{path*}` with a value that begins
+  with `/`.
+- **Register a `router.fallback()` outside of the domain group too**
+  (`git grep -n "fallback("`) when it should answer on every host, for example
+  for a health check by IP address. In a group with a `domain` it now answers on
+  the hosts of that domain only.
+- **SMTP: check the port and the scheme of a server that wants a login.** The
+  login is sent only when the server offers `AUTH`, with TLS after `STARTTLS`.
+  One that wants it and does not say so now refuses the message, often with `530`.
+- **Extend an `HttpClient` you wrote by hand** for
+  `HttpClientFactory(clientFactory:)`, as in a test: its requests need the setter
+  `followRedirects` and `headers.set`, its responses `isRedirect`. Without them
+  every request is a `NoSuchMethodError`, since `Http` follows redirects itself.
 - **Await each `Queue.dispatch` of a unique job inside a transaction.** When the
   lock store is down, the transaction now rolls back also when nothing awaits the
   dispatch. To commit without the job, write `Queue.dispatch(job).ignore()`.
 - **Do not start a transaction in a database listener**
   (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|Transaction(Beginning|Committed|RolledBack)"`)
   unless it has ended when the body around it returns: that body now always
-  rolls back. Nor make a slow call inside a transaction that `DB.afterRollback`
-  starts: after ten seconds without a query it rolls back when other work waits
-  for it.
-- **Add `RestartSec=2` to your systemd units** for `queue:work` and
-  `schedule:work`. A worker with a job past its timeout now ends in more cases,
-  and with systemd's default five ends within 10 seconds are the last.
-- **PostgreSQL: correct stored dates** in arrays and text columns, [as
-  below](#postgresql-dates-in-arrays-and-in-text-columns), and write a day in a
-  list as `DateTime.utc(2024, 7, 2)`.
-- **PostgreSQL: check code that reads raw values**
-  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`): `numeric[]`, `oid`, `regclass`
-  and a range with the bound `infinity` or `-infinity` are no longer
-  `UndecodedBytes`, and a `numeric` reads `-0.50`, not `-.50`.
-- **Schedule `payment:check --starting` every hour** if you call
-  `Payment.checkout`:
-  `schedule.command('payment:check', ['--starting']).hourly()`. A checkout whose
-  gateway did not answer now leaves a `pending` row, which this brings up to
-  date or ends ([Payments](payments.md)).
-- **Extend an `HttpClient` you wrote by hand** for
-  `HttpClientFactory(clientFactory:)`, as in a test. `Http` follows redirects
-  itself, so its requests need the setter `followRedirects` and `headers.set`,
-  its responses `isRedirect`; without them every request is a
-  `NoSuchMethodError`.
-- **With `APP_PROCESSES` above 1, let systemd or a restart policy start the
-  server again**: it now ends with exit code 1 when none of its processes serves
-  and five starts in a row failed.
-- **PostgreSQL: `DB_SSLROOTCERT` without `DB_SSLMODE` now checks the server**,
-  as `verify-full` does (also `?sslrootcert=` without `sslmode` in a URL). The
-  connection had no TLS. When it fails now, the server has no TLS, or its
-  certificate is not from that CA or does not name `DB_HOST`: correct that, or
-  set `DB_SSLMODE=disable` for the connection you had
-  ([Database](database.md#tls-to-the-database-server)).
+  rolls back.
+- **Make no slow call inside a transaction that `DB.afterRollback` starts**
+  (`git grep -n "afterRollback"`): after ten seconds without a query it rolls
+  back when other work waits for it. Await a nested transaction before a query
+  that needs what its callbacks did.
 - **MySQL and MariaDB: use `DB.transaction`** in place of `START TRANSACTION`,
   `BEGIN` or `SET autocommit = 0` in a call of its own
   (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
   finds more than these). A call that leaves a transaction open, a procedure
-  too, is now a `QueryException`; `autocommit` no longer reaches the next query.
+  too, is a `QueryException` and is rolled back. `autocommit` no longer reaches
+  the next query, and nothing fails then: each query commits by itself.
 - **MySQL and MariaDB with `HTTP_CANCEL_ON_TIMEOUT=enforce`: do not leave a
-  query behind in a handler.** One that the handler starts, does not await and
-  answers without waiting for is now stopped at the request's timeout: it is
-  sent before the answer, where it was sent just after it and ran to its end.
-  The lint `unawaited_futures` finds those in an `async` handler. Await the
-  query, or start it in `request.defer`, a queued job or
-  `CancellationToken.uncancellable`
+  query behind in a handler.** One that the handler starts and answers without
+  waiting for is now stopped at the request's timeout; it ran to its end. The lint
+  `unawaited_futures` finds those in an `async` handler. Await the query, or start
+  it in `request.defer`, a queued job or `CancellationToken.uncancellable`
   ([Operations](operations.md#requests-past-their-timeout)).
+- **PostgreSQL: a migration that begins with `SET TRANSACTION`**
+  (`git grep -ni "set transaction"`) fails, since `migrate` asks for its lock
+  first in the same transaction. Give the migration
+  `bool get withinTransaction => false` and open the transaction in it.
+- **PostgreSQL: read a date from the year 275760 on as text.** A date cast throws
+  a `FormatException` for it, where it gave null.
+- **PostgreSQL: bind the words of a `tsquery` as text.** A `DateTime` bound there
+  was read as a quoted word and is refused now.
+- **`Cache.flushLocks()` on a store of another package** is an
+  `UnsupportedError` when the store has no `LockFlushingCacheStore`. It released
+  nothing before.
+- **`daravel_mysql` in `client` timeout mode: catch `StatementTimeoutException`**
+  (`git grep -n MySQLClientException`). It is the `previous` of the
+  `QueryException` now, as in the other mode.
+- **Tests: `assertJsonStructure(structure, path)`** fails when nothing is at
+  `path`, also for an empty structure.
+- **Name the column of a raw aggregate** on a query with `having`: with a join,
+  `sum(DB.raw('id'))` is refused as ambiguous when two tables have the column.
+  Say which one is meant with `select(['orders.id'])`. With `distinct()` it now
+  reads the distinct values of the column, not of the rows.
 - **Teobiefy: let `encryptResponse` decide on the route**, not on what the
   handler sets: it is asked before the handler too. A write without an object as
   its body and with an unknown `X-Session-Id` now gets its `409` before the
@@ -92,85 +163,150 @@ The most common first. Each concerns you only when you use what it names.
   (`APP_MAINTENANCE_DRIVER=cache`, the same `CACHE_PREFIX`): Daravel is now down
   when Laravel is. If Laravel was left down for good, delete the row with the
   key `<CACHE_PREFIX>illuminate:foundation:down`, or run `dartisan up` after the
-  upgrade: on 1.31 that command does not see the row
-  ([Several servers](deployment.md#several-servers)).
-- **Select the column of a raw aggregate** on a query with `having` and a join:
-  `sum(DB.raw('id'))` is refused as ambiguous when two tables have the column.
-  Say which one is meant with `select(['orders.id'])`. With `distinct()` it
-  reads the distinct values.
-- **Rename or hide a class of yours** called `PaymentFound`, `PaymentLookup`,
-  `PaymentPaidTwice` or `AuthenticateSessionMiddleware`, where `dart analyze` reports a clash.
+  upgrade ([Several servers](deployment.md#several-servers)).
+- **Add `RestartSec=2` to your systemd units** for `queue:work` and
+  `schedule:work`. A worker with a job past its timeout now ends in more cases,
+  and with systemd's default five ends within 10 seconds are the last.
+
+### What gives another result, without an error
+
+- **JSON of a model on SQLite, MySQL and MariaDB: its timestamps are ISO 8601**,
+  also without a cast. If a client parses `2024-01-02 10:20:30`, change it, or give
+  the columns `Cast.dateTimeFormat('Y-m-d H:i:s')`.
+- **`relatedQuery` on a model without a key finds nothing**
+  (`git grep -n "relatedQuery"`). It found the rows whose foreign key is `NULL`. To
+  list those, ask for them: `Category.query().whereNull('parent_id')`.
+- **Check a `firstOrCreate` after an `orWhere`**, also `firstOrNew`,
+  `createOrFirst`, `updateOrCreate` and `updateOrInsert`
+  (`git grep -nE "(updateOrInsert|firstOrNew|firstOrCreate|createOrFirst|updateOrCreate)\("`).
+  They look for a row that meets the conditions and the attributes; before, one
+  that met the first condition alone was enough. To keep that, find the row with
+  `first()` and write it yourself.
+- **SQLite: `whereJsonContains` compares as the other databases do**
+  (`git grep -n "whereJsonContains("`). A plain value is looked for in a list, or as
+  the whole JSON value, no longer among the values of an object, and `1` is not
+  `true`. Name the key: `where('settings->theme', 'dark')`. With `not: true` the rows
+  where the column or the path is `NULL` are left out: to keep them, group it with
+  `orWhereNull`.
+- **`Cache.flush()` and `cache:clear` keep the locks** where locks and values share
+  one Redis database. To release them, use `Cache.flushLocks()` or
+  `cache:clear --locks`. While servers of both versions run, an older one does not
+  release a newer one's lock whose owner is a number or JSON.
+- **`mailPanel` shows HTML as text**, also a `mailButton` given to it
+  (`git grep -n "mailPanel("`). Write `<x-mail::panel>…</x-mail::panel>` around it.
+- **`daravel_teorion`: list every column a client may read** in
+  `allowedWithColumns`. `?withs[]=author` now returns only the columns listed for
+  `author`; without an entry it returns all, as before. Write plain names: a
+  relation whose entry has only names such as `users.name` is not loaded, and is
+  refused in strict mode.
+- **`latestOfMany`, `oldestOfMany` and `ofMany` hold one row in every query**, a
+  `delete()` too ([below](#latestofmany-holds-one-row-in-every-query)).
+- **PostgreSQL: correct stored dates** in arrays and text columns
+  ([below](#postgresql-dates-in-arrays-and-in-text-columns)), and write a day in a
+  list as `DateTime.utc(2024, 7, 2)`.
+- **PostgreSQL: check code that reads raw values**
+  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`). A range with the bound `infinity`
+  or `-infinity` is its text, `[2024-01-01,infinity)`; `numeric[]` is a list of
+  texts, `oid` and `regclass` are an `int`. None is `UndecodedBytes` any more. A
+  `numeric` reads `-0.50`, not `-.50`.
+- **Check the dates you compute in a zone** (`git grep -nE "nowIn\(|TZDateTime"`).
+  `startOfDay`, `endOfMonth`, `addMonths` and the others like them now count in
+  the zone of the date, so a total for "today" can cover other hours. Take out a
+  correction of your own that moves the result by the offset. A `Cast.date` column
+  stores the day in UTC, which for `Clock.nowIn('Asia/Jakarta').startOfDay` is the
+  day before: use `Cast.dateIn('Asia/Jakarta')`. In `daravel_google`, an
+  `EventTime` in another zone than the calendar's is now the instant it names.
+- **Refuse by yourself when the store of a rate limit is down**, if you relied on
+  an exception for that (`git grep -nE "tooManyAttempts|availableIn|\.remaining\("`).
+  These now read what the server counts by itself meanwhile. To refuse, use
+  `attempt` with `failClosed: true`, or a limit with `failsClosed()`
+  ([Rate limiting](routing.md#rate-limiting)).
+- **`COMPAT_LARAVEL_VERSION` 8 to 11: an old password counts no more**
+  ([below](#beside-laravel-8-to-11-an-old-password-counts-no-more)).
+- **`Process.run`, `pipe` and `pool`: send the output of a process that stays in
+  the background to a file** (`git grep -nE "Process\.(run|pipe|pool)"`). They
+  return a second after the command has ended and its output gone silent, and read
+  no further.
+- **`Str.trimChars`: name each character** (`git grep -n "trimChars("`). `'0-9'`
+  is the three characters `0`, `-` and `9`, as in PHP's `trim`, not the digits.
+- **S3: set `AWS_URL`** when `AWS_ENDPOINT` holds a user and a password and your
+  public URLs need them. The URLs the disk makes no longer carry them.
+- **A migration that writes the name of another one into the `migrations` table**:
+  that one is now left out when it comes later in the same run.
+- **`daravel_reverb_client`: `connectionState` is `disconnected` as soon as
+  `disconnect()` is called**, not when the WebSocket has closed.
+
+### New names
+
+Rename yours, or hide the package's name in the import, where `dart analyze`
+reports a clash:
+
+- `package:daravel`: `CounterForgettingCacheStore`, `CursorOrderError` and
+  `MachineCacheStore`
+- `package:daravel_payments`: `PaymentFound`, `PaymentLookup` and
+  `PaymentPaidTwice`
+- `package:daravel_session`: `AuthenticateSessionMiddleware`
+- `package:daravel_teorion`: `CursorPaginationException`
+
+`withSession()` also registers the middleware alias `auth.session`. If you have an
+alias with that name (`git grep -n "auth\.session'"`), register it after
+`withSession()`, or give it another name.
 
 ### Beside Laravel 8 to 11: an old password counts no more
 
 Concerns you only when `COMPAT_LARAVEL_VERSION` is 8, 9, 10 or 11
-(`git grep -n COMPAT_LARAVEL_VERSION`; `dartisan adopt` writes it to `.env`,
-which git does not track). From 12 on, the default, both held already. The
-setting now says how a password hash is written, not whether it is compared:
+(`git grep -n COMPAT_LARAVEL_VERSION`; look into `.env` too, which git does not
+track). From 12 on, the default, both held already.
 
 - A remember cookie made with an old password logs nobody in. Who ticked
   "remember me" on two devices and changes the password on one gets the login
-  page on the other once its session is over, as with Laravel 12. In Laravel 11
-  the cookie kept working on every route without `AuthenticateSession`.
-- A login puts `password_hash_<guard>` into the session. It is the bare password
-  hash, the form in which `AuthenticateSession` of Laravel 8 to 11 writes and
-  compares it, so a Laravel application on the same sessions takes it for its
-  own. If it runs that middleware and the password has changed since the login,
-  it now ends the session at its first request; before, it wrote the new hash
-  into it and let the user on.
+  page on the other once its session is over.
+- A login puts `password_hash_<guard>` into the session, as `AuthenticateSession`
+  of Laravel 8 to 11 does. If a Laravel application on the same sessions runs that
+  middleware and the password has changed since the login, it ends the session at
+  its first request. Before, it let the user on.
 
 There is no setting to go back.
 
 ### A new password can log the user's other devices out
 
-Concerns you when users log in with a session:
-`git grep -n "withSession("` finds the call.
-
-Nothing changes until you turn it on. Today a new password ends no session:
-whoever holds one stays logged in until they log out or it runs out. To end
-them, as Laravel's `AuthenticateSession` does:
+Concerns you when users log in with a session, and changes nothing until you turn
+it on. Today a new password ends no session: whoever holds one stays logged in
+until they log out or it runs out. To end them, as Laravel's
+`AuthenticateSession` does:
 
 ```dart
 .withSession(authenticateSessions: true)
 ```
 
-A new project has this from `dartisan install session`. From then on:
+Before you do:
 
-- Every web request with a logged-in session reads its user, also for a page
-  that does not ask for them. While the users cannot be read, it gets a `503`.
-- A session from before the deploy goes on. Only a user who changed the
-  password since their last login has to log in once more.
-- A route that stores a new password keeps the device it runs for logged in when
-  it saves the user that `guard.user()` gave it. Any other way ends that session
-  too: see [After a password change](sessions.md#after-a-password-change).
+- Every web request with a logged-in session then reads its user. While the users
+  cannot be read, it gets a `503`.
+- A route that stores a new password saves the user that `guard.user()` gave it,
+  or the device it runs for is logged out too
+  ([After a password change](sessions.md#after-a-password-change)).
 - Take `auth.session` off web routes that name it themselves: the `web` group
   has it.
 - A Laravel application that shares the sessions needs
   `$middleware->authenticateSessions()` too. Set `COMPAT_LARAVEL_VERSION` here to
   its version, and to 11 when it is 12 before 12.45.
 
-The way back is to take the argument out again.
+A user who changed the password since their last login then logs in once more. The
+way back is to take the argument out again.
 
-These three reach you without it, with every version:
-
-- `withSession()` registers the middleware alias `auth.session`. If you have an
-  alias with that name (`git grep -n "auth\.session'"`), register it after
-  `withSession()`, or give it another name.
-- A remember cookie made with a key that is now in `APP_PREVIOUS_KEYS` still logs
-  its user in. To end them all, take the old key out of that list.
-- A login with "remember me" that a logout of the same browser overtakes sends no
-  remember cookie any more. The cookie logged the user in again.
+With or without it, a remember cookie made with a key that is now in
+`APP_PREVIOUS_KEYS` still logs its user in. To end them all, take the old key out
+of that list.
 
 ### A session guard's name cannot hold a dot
 
 Concerns you only when `withAuth` registers a session guard with a dot in its
 name, such as `my.app`: `git grep -nE "\.session(<.*>)?\(|SessionGuard(<.*>)?\("` finds
-them. The session takes the dot for a path and kept the user of such a guard in
-another place than those of the others. The boot now stops with a
-`ConfigException` that names the guard.
+them. The boot stops with a `ConfigException` that names the guard.
 
 Give it a name without a dot, everywhere at once. `git grep -nF "my.app"` finds
-the places; look into `.env` too, which git does not track:
+the places; look into `.env` too:
 
 - `withAuth`, `AUTH_GUARD`, `ACTIVITY_LOGGER_AUTH_GUARD`.
 - The middleware that take a guard: `auth:`, `role:`, `permission:`,
@@ -181,9 +317,8 @@ the places; look into `.env` too, which git does not track:
   its `guard_name` columns hold the name as well. `PERMISSION_GUARD` here follows
   those rows, not the name in `withAuth`.
 
-The users of that guard log in once more, also those with "remember me", since
-both are kept under its name. The way back to 1.31 is the old name: what was kept
-under it, sessions and cookies, then counts again.
+The users of that guard log in once more, also those with "remember me". The way
+back to 1.31 is the old name.
 
 ### An `APP_KEY` of one repeated byte does not boot
 
@@ -249,7 +384,10 @@ COMMIT;
 - `starts` is a `timestamp[]` of a process that did not run in UTC: put its own
   zone in place of `Europe/Berlin`, and repeat the statement for each such
   column. Leave it out for a process in UTC, and leave out the rows whose list
-  was in UTC already.
+  was in UTC already. An old value does not say how it was written: compare a row
+  with a time you know, such as its `created_at`. The hour that comes twice in
+  autumn is taken as the second one, since the old value does not tell the two
+  apart.
 - `notes` is a `text[]` or `varchar[]`, `note` a text column: again one statement
   for each. They find a date by the form in which the old version wrote it. In a
   list that is ISO 8601 with an offset, so a text of your own in that very form
