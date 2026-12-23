@@ -68,8 +68,8 @@ void main() {
     });
     print(
       'seed $seed: $ran requests in ${watch.elapsed.inSeconds} s, $served '
-      'served alike by both, ${Side.connections} connections; known '
-      'differences:\n'
+      'served alike by both, ${Side.connections} connections, '
+      '${pair.stalls} alike only when asked a third time; known differences:\n'
       '${(known.entries.toList()..sort((a, b) => b.value - a.value)).map((entry) => '  ${entry.value} ${entry.key}').join('\n')}',
     );
     // A generator whose requests are all refused would show nothing.

@@ -168,6 +168,40 @@ void main() {
     expect(seen.got.single.headers.keys, names);
   });
 
+  // Two layers refuse: the parser in Rust, before anything reaches Dart, and
+  // the engine, once it has the request (transport_serving.dart). All other
+  // cases that are refused with 400 are the parser's.
+  test('what the parser of the core leaves to the engine to refuse', () {
+    expect(
+      {
+        for (final MapEntry(:key, :value) in asked.entries)
+          if (value.any((verdict) => verdict.isEngineRefusal)) key,
+      },
+      {
+        'length "9007199254740992"',
+        'length "9999999999999999"',
+        r'coding " \xa0chunked, chunked"',
+        'host ":80"',
+        'host "a:x"',
+        'host "a:99999"',
+        'host "a/b"',
+        'host "a?b"',
+        'host "a#b"',
+        'host "a@b"',
+        'host "a b"',
+        'host "a,b"',
+        'host "[::1"',
+        'host "1.2.3.256"',
+        'host "a..b"',
+        r'host "\xe9"',
+        r'host "a\\b"',
+        'target http://u@b/first',
+        'target http://u:p@b/first',
+        'length 9007199254740992, not read',
+      },
+    );
+  });
+
   test('every intended difference is one that a case shows', () {
     // Only where all of them ran, not with `--name`.
     if (ran < cases.where((one) => skipped(one.name) == null).length) return;

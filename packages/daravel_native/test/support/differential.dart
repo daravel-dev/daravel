@@ -76,6 +76,11 @@ final class Answer {
 
   bool get closes => headers['connection']?.contains('close') ?? false;
 
+  /// Whether the engine in Dart refused what the parser of the core had let
+  /// through: it says what was wrong, the parser only `Bad Request`.
+  bool get isEngineRefusal =>
+      status == 400 && body.contains('"message":"Malformed request');
+
   @override
   String toString() =>
       '$status $version${closes ? ' (close)' : ''}'
@@ -387,15 +392,16 @@ String? differentialUnavailable() {
 /// machine use the network too.
 const int _mostOnSharedNetwork = 2500;
 
-final bool _hasOwnNetwork = File('/proc/net/dev')
+/// Whether no way leads out of the network these tests see.
+final bool _hasOwnNetwork = !File('/proc/net/route')
     .readAsLinesSync()
-    .skip(2)
-    .every((line) => line.trimLeft().startsWith('lo:'));
+    .skip(1)
+    .any((line) => line.split('\t').elementAtOrNull(1) == '00000000');
 
-/// Throws unless the loopback is the only network here. A long run opens
-/// connections by the hundred thousand; the kernel keeps each for minutes
-/// in a table (nf_conntrack) that all programs of the machine share, and
-/// drops the packets of the others once it is full.
+/// Throws where the network has a way out. A long run opens connections by
+/// the hundred thousand; the kernel keeps each for minutes in a table
+/// (nf_conntrack) that all programs of the machine share, and drops the
+/// packets of the others once it is full.
 void needsOwnNetwork() {
   if (_hasOwnNetwork) return;
   throw StateError(

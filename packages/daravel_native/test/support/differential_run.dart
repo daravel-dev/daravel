@@ -13,6 +13,7 @@ final class Verdict {
     this.unknown,
     this.story, {
     required this.isServedAlike,
+    required this.isEngineRefusal,
   });
 
   /// What the tables know of the differences.
@@ -23,6 +24,9 @@ final class Verdict {
 
   /// Whether both gave the application every request, and the same ones.
   final bool isServedAlike;
+
+  /// Whether the engine behind the core refused, not its parser.
+  final bool isEngineRefusal;
 
   /// Bytes and both sides, for a message.
   final String story;
@@ -35,6 +39,11 @@ final class Pair {
   Pair._(this.io, this.core);
 
   final Side io, core;
+
+  /// How many differed also when they were asked with 1.5 seconds of
+  /// patience, and no longer with 6: a side that stood still for a moment,
+  /// or a difference that comes and goes. To be printed, not hidden.
+  int stalls = 0;
 
   /// With the low limits of [Side.start], or with none.
   static Future<Pair> start({bool limits = true}) async {
@@ -84,10 +93,14 @@ final class Pair {
       }
       // A busy machine is late: what no table knows is asked again, with
       // more patience, before it counts.
-      if (unknown.isNotEmpty && wait < _patience) {
-        wait = _patience;
-        continue;
+      if (unknown.isNotEmpty) {
+        if (_patience.where((longer) => longer > wait).firstOrNull
+            case final longer?) {
+          wait = longer;
+          continue;
+        }
       }
+      if (unknown.isEmpty && wait == _patience.last) stalls++;
       return Verdict(
         reasons,
         unknown,
@@ -101,11 +114,15 @@ final class Pair {
             unknown.isEmpty &&
             b.got.length == one.before.length + 2 &&
             b.got.every((got) => got.isWhole),
+        isEngineRefusal: b.answers.any((answer) => answer.isEngineRefusal),
       );
     }
   }
 
-  static const Duration _patience = Duration(milliseconds: 1500);
+  static const List<Duration> _patience = [
+    Duration(milliseconds: 1500),
+    Duration(seconds: 6),
+  ];
 }
 
 String _clipped(String text) =>
