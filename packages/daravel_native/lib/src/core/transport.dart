@@ -341,17 +341,8 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     p += methodLength;
     final target = _uri(String.fromCharCodes(b, p, p + targetLength));
     p += targetLength;
-    final headers = daravel.Headers();
-    for (var i = 0; i < count; i++) {
-      final name = d.getUint32(p, Endian.little);
-      final value = d.getUint32(p + 4, Endian.little);
-      p += 8;
-      headers.add(
-        String.fromCharCodes(b, p, p + name),
-        String.fromCharCodes(b, p + name, p + name + value),
-      );
-      p += name + value;
-    }
+    final headers = daravel.Headers.unread(b, from: p, count: count);
+    p += headers.unreadLength;
     return _Exchange._(
       server,
       id,
