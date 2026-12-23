@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:daravel/daravel.dart' show FileStore;
 import 'package:ffi/ffi.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
@@ -131,6 +132,44 @@ const int _sharingViolation = 32;
 /// Treats this system as Windows in [whileBusy], in tests.
 @visibleForTesting
 bool debugTreatAsWindows = false;
+
+/// Deletes [file]; whether this call did, and not one before it or another at
+/// the same moment. [turns] is the lock file they wait for each other with
+/// where the system does not tell.
+Future<bool> deleteOnce(File file, {required File turns}) async {
+  Future<bool> delete() async {
+    try {
+      await whileBusy(() => debugDelete(file));
+      return true;
+    } on PathNotFoundException {
+      return false;
+    }
+  }
+
+  if (!debugDeletesInTurn) {
+    return delete();
+  }
+  try {
+    await file.lastModified(); // Nothing to wait for when it is missing.
+  } on PathNotFoundException {
+    return false;
+  }
+  // ignore: invalid_use_of_internal_member (as the file cache store does)
+  return FileStore.oneAtATime(turns, delete);
+}
+
+/// Whether several deletes of one file at the same moment can all succeed
+/// here, as on macOS, so that they have to go one after the other.
+@visibleForTesting
+bool debugDeletesInTurn = Platform.isMacOS;
+
+/// Deletes a file; replaced in tests by one that does as macOS.
+@visibleForTesting
+Future<void> Function(File file) debugDelete = deleteNow;
+
+/// What [debugDelete] is outside tests.
+@visibleForTesting
+Future<void> deleteNow(File file) => file.delete();
 
 /// Renames a file; replaced in tests by one that fails as Windows does.
 @visibleForTesting
