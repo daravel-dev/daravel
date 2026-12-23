@@ -219,6 +219,13 @@ the other servers do not know of it yet. They do once the store is back and
 a role or permission is checked on the server that made the change. After a
 command that failed this way, run `dartisan permission:cache-reset`.
 
+A change inside a transaction is told to the others once that has committed,
+and a rollback tells nobody. When
+[nobody knows whether it committed](database.md#when-nobody-knows-whether-it-committed),
+they read again too, at once and eight more times in the next four minutes,
+since the change may appear only then. These reads end with the process that
+made the change.
+
 ## Teams
 
 With `PERMISSION_TEAMS=true` (Spatie's `permission.teams`), roles and their
