@@ -535,10 +535,8 @@ final class ProcessSupervisor {
   }
 
   /// Waits until child [index] listens; a [StateError] when the supervisor
-  /// stops. With [generation], on the ports of that generation, and a swap
-  /// that replaces it ends the wait too.
-  Future<void> _waitReady(int index, {int? generation}) async {
-    final bank = (generation ?? 0) % 2;
+  /// stops.
+  Future<void> _waitReady(int index) async {
     final watch = Stopwatch()..start();
     Duration left() => options.readyTimeout - watch.elapsed;
     while (true) {
@@ -548,14 +546,11 @@ final class ProcessSupervisor {
           '${_exitCode == 0 ? '' : ' (crash loop)'}.',
         );
       }
-      if (generation != null && _generation != generation) {
-        throw StateError('Process $index was replaced by a swap.');
-      }
       // A child missing here exited and is being respawned: keep waiting.
       try {
         final socket = await Socket.connect(
           options.host,
-          portOf(index, bank: bank),
+          portOf(index, bank: 0),
           timeout: _atMost(const Duration(seconds: 1), left()),
         );
         // Linux can connect a socket to itself when it dials a free port
@@ -571,7 +566,7 @@ final class ProcessSupervisor {
         if (left() <= Duration.zero) {
           throw TimeoutException(
             'Process $index did not listen on port '
-            '${portOf(index, bank: bank)} within '
+            '${portOf(index, bank: 0)} within '
             '${readyTimeoutText(options.readyTimeout)}. Set '
             'SERVER_READY_TIMEOUT to a longer time when its boot needs it.',
           );
@@ -700,12 +695,14 @@ final class ProcessSupervisor {
     logger.warning('Replacing process $index (pid ${process.pid}).');
     _recycled = process;
     await _end(process);
-    try {
-      await _waitReady(index, generation: generation);
-    } on TimeoutException {
-      // Logged where it is ended.
-    } on StateError {
-      // Stopping, or a swap took over.
+    // [_endUnlessListening] tells: a connection made here could come first, and
+    // the next reading would find the process still in [_down].
+    final watch = Stopwatch()..start();
+    while (_down.containsKey(index) &&
+        !_stopping &&
+        _generation == generation &&
+        watch.elapsed < options.readyTimeout) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     }
   }
 

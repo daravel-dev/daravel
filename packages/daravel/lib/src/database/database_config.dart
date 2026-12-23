@@ -275,8 +275,9 @@ final class ConnectionConfig {
         'pool': query.containsKey('pool')
             ? int.tryParse(query['pool']!) ?? query['pool']
             : 10,
+        // Absent stays null: with a CA and no mode, the drivers verify.
         'sslmode': switch (query['sslmode']) {
-          null => 'disable',
+          null => null,
           final mode => _urlSecurityOption('sslmode', mode),
         },
         // The CA, and a client certificate with its key (PEM paths).
@@ -625,7 +626,8 @@ final class DatabaseConfig implements ConfigSection {
         password: env.maybeString('DB_PASSWORD'),
         options: <String, Object?>{
           'pool': env.integer('DB_POOL_SIZE', 10),
-          'sslmode': env.string('DB_SSLMODE', 'disable'),
+          // Unset stays null: with a CA and no mode, the driver verifies.
+          'sslmode': env.maybeString('DB_SSLMODE'),
           // As Laravel's PostgresConnector passes them to libpq: the CA
           // that signed the server's certificate, and a client certificate
           // with its key (PEM paths).

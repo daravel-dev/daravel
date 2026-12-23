@@ -1,7 +1,23 @@
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+/// A CA whose key was thrown away.
+const String _ca = '''
+-----BEGIN CERTIFICATE-----
+MIIBijCCATGgAwIBAgIUc/AgtWYF0diBtfiFHRiIpG0s8KEwCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPZGFyYXZlbCB0ZXN0IENBMCAXDTI2MTIyMzAyNDc1OFoYDzIx
+MjYxMTI5MDI0NzU4WjAaMRgwFgYDVQQDDA9kYXJhdmVsIHRlc3QgQ0EwWTATBgcq
+hkjOPQIBBggqhkjOPQMBBwNCAARIBAsAzABCSP8DpT80z0jYn8IeYTstV2I/17fD
+lNv6gamZ0fimqCowlfUS/j45Vd8yqmfbVJVFpIakoylTff4yo1MwUTAdBgNVHQ4E
+FgQUzsWUCBupmGjXapBDmqslmlG+cxgwHwYDVR0jBBgwFoAUzsWUCBupmGjXapBD
+mqslmlG+cxgwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBina4i
+Zoxa02M9tdCh09vsMBTqh/RA8yBgVvr3m1f/EwIgThx5Y71Pec22rLljFMJ9vqOk
+PzFr2lC2B0doT/IgEhE=
+-----END CERTIFICATE-----
+''';
 
 void main() {
   timeoutOptionTests();
@@ -119,6 +135,91 @@ void main() {
           reason: '$env',
         );
       }
+    });
+
+    test('a CA without a mode means verify-full, as on MySQL; disable, said '
+        'openly, stays none', () {
+      ConnectionConfig env(Map<String, String> values) =>
+          DatabaseConfig.fromEnv(
+            Env.fromMap({'DB_CONNECTION': 'pgsql', ...values}),
+            basePath: '/srv',
+          ).connections['pgsql']!;
+      const ca = {'DB_SSLROOTCERT': '/ca.pem'};
+      const url = {'DB_URL': 'pgsql://u:p@h/db?sslrootcert=/ca.pem'};
+      const off = {'DB_SSLMODE': 'disable'};
+      for (final (connection, mode) in [
+        (env(ca), PostgresSslMode.verifyFull),
+        (env({...ca, 'DB_SSLMODE': ''}), PostgresSslMode.verifyFull),
+        (env(url), PostgresSslMode.verifyFull),
+        (ConnectionConfig.fromUrl(url['DB_URL']!), PostgresSslMode.verifyFull),
+        (env({...ca, ...off}), PostgresSslMode.disable),
+        (env({...url, ...off}), PostgresSslMode.disable),
+        (
+          ConnectionConfig.fromUrl('${url['DB_URL']}&sslmode=disable'),
+          PostgresSslMode.disable,
+        ),
+        (env({}), PostgresSslMode.disable),
+        (env({'DB_SSLROOTCERT': ''}), PostgresSslMode.disable),
+        (ConnectionConfig.fromUrl('pgsql://h/db'), PostgresSslMode.disable),
+      ]) {
+        expect(PostgresDriver.sslModeFor(connection), (
+          mode: mode,
+          warning: null,
+        ), reason: '${connection.options}');
+      }
+    });
+
+    test('a CA without a mode asks no TLS of a Unix socket', () {
+      const socket = ConnectionConfig(
+        driver: 'pgsql',
+        database: 'app',
+        host: '/var/run/postgresql',
+        options: {'sslrootcert': '/ca.pem'},
+      );
+      expect(PostgresDriver.sslModeFor(socket).mode, PostgresSslMode.disable);
+    });
+
+    test('a server without TLS: the error names the CA that asked for it and '
+        'the way back', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      // PostgreSQL's answer to an SSLRequest when it has no TLS.
+      server.listen((socket) {
+        socket.listen((_) => socket.add([0x4e]), onError: (_) {});
+        socket.done.ignore();
+      });
+      final ca = File(
+        p.join(Directory.systemTemp.createTempSync('pg_ca').path, 'ca.pem'),
+      )..writeAsStringSync(_ca);
+      addTearDown(() => ca.parent.deleteSync(recursive: true));
+      Future<String> refused(Map<String, Object?> options) async {
+        final db = PostgresDriver.fromConfig(
+          'main',
+          ConnectionConfig(
+            driver: 'pgsql',
+            database: 'app',
+            host: '127.0.0.1',
+            port: server.port,
+            options: options,
+          ),
+        );
+        addTearDown(db.close);
+        try {
+          await db.connect();
+        } on Object catch (error) {
+          return '$error';
+        }
+        return 'connected';
+      }
+
+      expect(
+        await refused({'sslrootcert': ca.path}),
+        allOf(contains('DB_SSLROOTCERT'), contains('DB_SSLMODE=disable')),
+      );
+      expect(
+        await refused({'sslrootcert': ca.path, 'sslmode': 'verify-full'}),
+        allOf(contains('SSL'), isNot(contains('DB_SSLROOTCERT'))),
+      );
     });
 
     test('DB_SSLROOTCERT, DB_SSLCERT and DB_SSLKEY reach the options, from '

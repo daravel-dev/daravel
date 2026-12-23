@@ -509,6 +509,10 @@ class MySQLConnection {
     if (transactionOpen) _failedWhileOpen = false;
   }
 
+  /// Daravel: whether the pool closes this connection when its user returns
+  /// it, instead of lending it again: its session is not as it was opened.
+  bool closeOnRelease = false;
+
   void _markConnectionEstablished() {
     _abortCommand = null;
     _resumeSocketForResultSet();

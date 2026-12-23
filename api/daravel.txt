@@ -11845,6 +11845,7 @@ member PusherServer.channels method -> Future<Response>
 member PusherServer.channels(0) required Request
 member PusherServer.channels(1) required String
 member PusherServer.close method -> Future<void>
+member PusherServer.close(within:) optional Duration = Duration.zero
 member PusherServer.config field final BroadcastConfig
 member PusherServer.connect method -> Future<void>
 member PusherServer.connect(0) required WebSocket

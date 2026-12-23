@@ -389,6 +389,10 @@ class MySQLConnectionPool {
       {bool hadError = false}) {
     pooled.markReleased();
 
+    if (pooled.connection.closeOnRelease) {
+      return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
+    }
+
     if (hadError) {
       pooled.errorCount++;
       return _releaseAfterError(pooled);

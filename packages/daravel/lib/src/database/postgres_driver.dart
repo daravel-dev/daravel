@@ -78,6 +78,8 @@ final class PostgresDriver
     this.securityContext,
   });
 
+  bool _caAlone = false;
+
   /// Receives each wait for a pooled connection (`db_pool_wait_seconds`),
   /// and makes [poolUsage] count the connections (#689);
   /// [PostgresDriver.fromConfig] sets the application's (`PoolWaitMetrics`,
@@ -168,6 +170,7 @@ final class PostgresDriver
         ),
       )
       .._warn = warn
+      .._caAlone = _checksForCaAlone(connection)
       ..poolWaits = Container.currentOrNull
           ?.tryMake<PoolWaitMetrics>()
           ?.forConnection(name);
@@ -179,12 +182,19 @@ final class PostgresDriver
   /// without the host name. Rather than check less than asked, or more
   /// (a host the certificate does not name would stop connecting), it is
   /// a [ConfigException] naming both ways out.
+  ///
+  /// A CA without a mode is [PostgresSslMode.verifyFull], as on MySQL: who
+  /// names one wants the server checked. `disable` said openly stays none,
+  /// and so does a Unix socket, which has no TLS.
   static ({PostgresSslMode mode, String? warning}) sslModeFor(
     ConnectionConfig connection,
   ) {
     final ssl = sslModeOf(connection.options['sslmode']);
-    if (ssl.mode == PostgresSslMode.require &&
-        _path(connection.options['sslrootcert']) != null) {
+    final hasCa = _path(connection.options['sslrootcert']) != null;
+    if (_checksForCaAlone(connection)) {
+      return (mode: PostgresSslMode.verifyFull, warning: null);
+    }
+    if (ssl.mode == PostgresSslMode.require && hasCa) {
       throw const ConfigException(
         'DB_SSLMODE=require with DB_SSLROOTCERT: libpq would check the server '
         'certificate against that CA, and this driver cannot check it '
@@ -193,6 +203,34 @@ final class PostgresDriver
       );
     }
     return ssl;
+  }
+
+  /// Whether the CA of [connection] is all that asks for TLS.
+  static bool _checksForCaAlone(ConnectionConfig connection) =>
+      _path(connection.options['sslrootcert']) != null &&
+      _path(connection.options['sslmode']) == null &&
+      !(connection.host ?? '').startsWith('/');
+
+  /// [error] of a connection that has TLS for its CA alone
+  /// ([_checksForCaAlone]), saying so when the TLS is what failed: until
+  /// 1.31 such a connection had none.
+  static Object _explained(Object error) {
+    const why =
+        ' TLS is on because DB_SSLROOTCERT is set without DB_SSLMODE, which '
+        'checks the server as verify-full. DB_SSLMODE=disable connects '
+        'without TLS.';
+    return switch (error) {
+      HandshakeException(:final message, :final osError) => HandshakeException(
+        '$message$why',
+        osError,
+      ),
+      pg.PgException(:final message, :final severity)
+          when error is pg.BadCertificateException ||
+              (error is! pg.ServerException &&
+                  message.contains('does not support SSL')) =>
+        pg.PgException('$message$why', severity: severity),
+      _ => error,
+    };
   }
 
   static String? _path(Object? value) {
@@ -252,7 +290,8 @@ final class PostgresDriver
   /// How `DB_SSLMODE` (any case, `-` or `_`) maps to a [PostgresSslMode],
   /// with libpq's names:
   ///
-  /// - unset, `disable`: no TLS.
+  /// - unset, `disable`: no TLS ([sslModeFor] reads unset with a CA as
+  ///   `verify-full`).
   /// - `require`: TLS without checking the certificate.
   /// - `verify-full` and `verify-ca`: TLS with the certificate and host
   ///   name checked. The `postgres` package has no chain-only check, so
@@ -704,12 +743,15 @@ final class PostgresDriver
           'PostgreSQL connection [$name]: Connection closed during connect().',
         );
       }
-    } catch (_) {
+    } catch (error, stack) {
       // A probe that fails after the connection opened (a query timeout on
       // an overloaded server) would leave a live backend in a pool nothing
       // references, and the manager connects again on the next query.
       await pool.close(force: true);
-      rethrow;
+      if (!_caAlone) {
+        rethrow;
+      }
+      Error.throwWithStackTrace(_explained(error), stack);
     } finally {
       if (identical(_opening, pool)) _opening = null;
     }
