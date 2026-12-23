@@ -2,6 +2,7 @@
 
 - `daravel_mysql`: a write that ran past its time limit, but that the server confirms before the client has stopped it, is a success.
 - `daravel_mysql`: when the body of `DB.transaction` sends a `COMMIT` or `ROLLBACK` itself, its later statements fail and are not sent, until it sends `START TRANSACTION` or `BEGIN`. A statement that commits by itself, such as `CREATE TABLE`, is as before, and so is a migration.
+- `daravel_mysql`: the first statements of a new connection, `init_commands` included, have `DB_CONNECT_TIMEOUT` as their limit. Past it the connection is closed, and its place in the pool is free.
 
 ### Upgrade notes
 
