@@ -65,6 +65,21 @@ final class _NoPages implements FailedJobProvider {
   Future<int> prune(Duration olderThan) => _inner.prune(olderThan);
 }
 
+/// A queue that has the job still, as Redis answers for one its worker has not
+/// removed yet.
+final class _Still implements QueueDriver {
+  @override
+  Future<Object> push(
+    JobPayload payload, {
+    required String queue,
+    Duration? delay,
+  }) async => throw JobStillQueuedException(payload.uuid, queue);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
 /// `queue:retry` before and after it moved onto `QueueManager.retryFailed`
 /// (Blueprint #134 H4a): the same lines, the same jobs pushed back.
 void main() {
@@ -79,6 +94,7 @@ void main() {
       })
       .withLogLevel(LogLevel.critical)
       .withMigrations(const [CreateJobsTable()])
+      .withQueueDriver('still', (_) => _Still())
       .withJobs([JobDefinition('note', (_) => const Note())])
       .create();
 
@@ -177,6 +193,47 @@ void main() {
       'The failed job [uuid-c] has been pushed back onto the queue.\n',
     );
     expect(await counts(), (1, 3), reason: 'the unreadable one stays');
+  });
+
+  test('a job that is in its queue still is told, stays in failed_jobs and '
+      'does not keep the others: exit 1', () async {
+    final app = retryApp();
+    await app.boot();
+    await app.run(
+      () => App.make<QueueManager>().processor.failedJobs.log(
+        connection: 'still',
+        queue: 'mail',
+        payload: JobPayload.forJob(const Note(), uuid: 'uuid-0').encode(),
+        exception: 'StateError: boom',
+      ),
+    );
+    await app.shutdown();
+    // ignore: close_sinks (stderr of the zone, never opened)
+    final errors = _Capture();
+    final (code, text) = await IOOverrides.runZoned(
+      () => retry(['uuid-0', 'uuid-a']),
+      stderr: () => errors,
+    );
+    expect(code, 1);
+    expect(
+      text,
+      'The failed job [uuid-a] has been pushed back onto the queue.\n',
+    );
+    expect('${errors.buffer}', contains('[uuid-0] is still in the queue'));
+    errors.buffer.clear();
+
+    final (all, allText) = await IOOverrides.runZoned(
+      () => retry(['all']),
+      stderr: () => errors,
+    );
+    expect(all, 1);
+    expect(
+      allText,
+      'The failed job [uuid-b] has been pushed back onto the queue.\n',
+    );
+    expect('${errors.buffer}', contains('[uuid-0] is still in the queue'));
+    expect('${errors.buffer}', isNot(contains('cannot be read')));
+    expect(await counts(), (1, 2));
   });
 
   test('--queue retries every failed job of that queue', () async {

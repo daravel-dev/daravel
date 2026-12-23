@@ -195,6 +195,8 @@ void main() {
       expect(await dartisan(['redis:stats']), 0);
       expect(await dartisan(['redis:keys-audit']), 0);
       expect(await dartisan(['redis:cli', 'GET', '${prefix}c_forever']), 0);
+      // Nothing for a connection that others share: said, not thrown.
+      expect(await dartisan(['redis:cli', '--write', 'SELECT', '1']), 1);
       // Writes need --write.
       expect(await dartisan(['redis:cli', 'SET', '${prefix}w', '1']), 1);
       expect(await client.get('${prefix}w'), isNull);

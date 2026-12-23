@@ -422,7 +422,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   @override
   Stream<List<int>>? get bodyStream => _incoming?.stream;
 
-  static final Future<void> _done = Future<void>.value();
+  static final Future<void> _done = daravel.ServerTransportExchange.written;
 
   @override
   Future<void> respond(daravel.ServerTransportResponse response) {

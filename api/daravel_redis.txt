@@ -276,7 +276,7 @@ member RedisCliCommand.run method -> Future<int>
 member RedisClient.blockingTimeout static method -> Duration?
 member RedisClient.blockingTimeout(0) required List<Object?>
 member RedisClient.close abstract method -> Future<void>
-member RedisClient.command abstract method -> Future<Object?>
+member RedisClient.command method -> Future<Object?>
 member RedisClient.command(0) required List<Object?>
 member RedisClient.command(timeout:) optional Duration?
 member RedisClient.command(undo:) optional List<Object?> Function(Duration)?
@@ -317,10 +317,6 @@ member RedisClient.subscribe(0) required List<String>
 member RedisClient.subscribe(pattern:) optional bool = false
 member RedisClient.subscribe(sharded:) optional bool = false
 member RedisClusterClient.close method -> Future<void>
-member RedisClusterClient.command method -> Future<Object?>
-member RedisClusterClient.command(0) required List<Object?>
-member RedisClusterClient.command(timeout:) optional Duration?
-member RedisClusterClient.command(undo:) optional List<Object?> Function(Duration)?
 member RedisClusterClient.dedicated method -> Future<RedisConnection>
 member RedisClusterClient.dedicated(key:) optional String?
 member RedisClusterClient.dedicated(onMessage:) optional void Function(List<Object?>)?
@@ -529,10 +525,6 @@ member RedisMode.cluster value
 member RedisMode.sentinel value
 member RedisMode.standalone value
 member RedisNodeClient.close method -> Future<void>
-member RedisNodeClient.command method -> Future<Object?>
-member RedisNodeClient.command(0) required List<Object?>
-member RedisNodeClient.command(timeout:) optional Duration?
-member RedisNodeClient.command(undo:) optional List<Object?> Function(Duration)?
 member RedisNodeClient.connect method -> Future<RedisConnection>
 member RedisNodeClient.connect(onMessage:) optional void Function(List<Object?>)?
 member RedisNodeClient.dedicated method -> Future<RedisConnection>
@@ -595,6 +587,8 @@ member RedisQueue.reclaimReservation(attempts:) required int
 member RedisQueue.release method -> Future<void>
 member RedisQueue.release(0) required QueuedJob
 member RedisQueue.release(1) required Duration
+member RedisQueue.reservationOf method -> Future<ReservationState>
+member RedisQueue.reservationOf(0) required QueuedJob
 member RedisQueue.retryAfter field final Duration
 member RedisQueue.scope getter -> StateScope
 member RedisQueue.size method -> Future<int>
@@ -929,7 +923,7 @@ type RedisNode typedef ({String host, int port})
 type RedisNodeClient final class extends RedisClient
 type RedisOverloadedException final class extends RedisConnectionException
 type RedisPingCommand final class extends DaravelCommand
-type RedisQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, NonDatabaseQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
+type RedisQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, NonDatabaseQueueDriver, ReservationQueueDriver, WakeableQueueDriver
 type RedisQueueEngine enum
 type RedisScript final class
 type RedisSerializer enum

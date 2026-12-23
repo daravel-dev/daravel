@@ -519,7 +519,7 @@ yang sama, dan htmx memuatnya sebagai halaman utuh alih-alih menukarnya ke
 halaman itu.
 
 ### JSON API
-<!-- sha256:5697e33dc802 -->
+<!-- sha256:60a2922a8046 -->
 
 Route-nya memakai nama Laravel Horizon (`horizon.stats.index`, ...);
 `stream` dan `retry-all` adalah tambahan, begitu pula `horizon.view`,
@@ -536,7 +536,7 @@ route sebuah tab dashboard. Path berada di bawah
 | `GET /metrics/jobs`, `/metrics/jobs/{name}`, `/metrics/queues`, `/metrics/queues/{queue}` | Nama yang punya snapshot, dan snapshot milik satu nama |
 | `GET /jobs/pending`, `/jobs/completed`, `/jobs/silenced`, `/jobs/failed` | Daftar, dengan paging `limit` (50, paling banyak 500) dan `starting_at` |
 | `GET /jobs/{uuid}`, `GET /jobs/failed/{uuid}` | Satu job yang tercatat; job gagal beserta payload dan exception-nya |
-| `POST /jobs/retry/{uuid}` | Mem-push job gagal kembali ke queue-nya |
+| `POST /jobs/retry/{uuid}` | Mem-push job gagal kembali ke queue-nya. 409 selama job itu masih ada di sana (Redis): worker-nya belum menghapusnya |
 | `POST /jobs/retry-all` | Mem-push kembali paling banyak 1.000 job gagal, atau sebanyak yang sempat dalam 10 detik, per request. Jawabannya menyebut berapa yang `remaining`; panggil lagi dengan `after` dan `up_to` yang diberikannya. 409 selama ada yang lain berjalan |
 
 ## Perintah

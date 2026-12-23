@@ -65,6 +65,21 @@ Application dashboardApp([Map<String, String> env = const {}]) =>
         )
         .create();
 
+/// A queue that has the job still, as Redis answers for one its worker has not
+/// removed yet.
+final class _Still implements QueueDriver {
+  @override
+  Future<Object> push(
+    JobPayload payload, {
+    required String queue,
+    Duration? delay,
+  }) async => throw JobStillQueuedException(payload.uuid, queue);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
 void main() {
   late Application app;
   late TestClient client;
@@ -353,6 +368,31 @@ void main() {
     expect(all['remaining'], 0);
     expect(all['skipped_count'], 0);
     expect(await app.run(() => Queue.size('a')), 2);
+  });
+
+  test('a failed job still in its queue: retry answers 409 and retry-all '
+      'skips it, both saying why', () async {
+    await boot();
+    await app.run(() async {
+      final queues = App.make<QueueManager>()..extend('still', _Still.new);
+      await queues.processor.failedJobs.log(
+        connection: 'still',
+        queue: 'a',
+        payload: JobPayload.forJob(const Mail(), uuid: 'x1').encode(),
+        exception: 'StateError: boom',
+      );
+    });
+    final one = await client.post('/horizon/api/jobs/retry/x1');
+    expect(one.status, 409);
+    expect(one.jsonMap['message'], contains('still in the queue [a]'));
+    final all = (await client.post('/horizon/api/jobs/retry-all')).jsonMap;
+    expect(all['retried'], 0);
+    expect(all['skipped_count'], 1);
+    expect(
+      ((all['skipped']! as List).single as Map)['reason'],
+      contains('still in the queue [a]'),
+    );
+    expect((await client.get('/horizon/api/jobs/failed/x1')).status, 200);
   });
 
   test('retry-all: at most 1000 a request, continued with after and up_to; '
