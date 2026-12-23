@@ -1083,6 +1083,64 @@ void main() {
     });
   });
 
+  group('A value whose own code runs a statement while it is written', () {
+    /// Its statements, with their values, as the server got them.
+    Future<(PgWireConnection, List<String>)> listening() async {
+      final seen = <String>[];
+      final (connection, _) = await open((session, _) {
+        String text(String type) => String.fromCharCodes(
+          session.messages.lastWhere((m) => m.$1 == type).$2,
+        ).replaceAll(RegExp('[^a-z]'), '');
+        expect(
+          [for (final (type, _) in session.messages) type],
+          ['P', 'B', 'D', 'E', 'C', 'S'],
+        );
+        seen.add('${text('P')} ${text('B')}');
+        session
+          ..messages.clear()
+          ..send([...Reply.done('SELECT 0'), ...Reply.ready('I')]);
+      });
+      return (connection, seen);
+    }
+
+    pg.TypedValue json(Object? Function() code) =>
+        pg.TypedValue(pg.Type.jsonb, _Asking(code));
+
+    test('on another connection: each gets its own', () async {
+      final (outer, atOuter) = await listening();
+      final (inner, atInner) = await listening();
+      late Future<int> asked;
+      await outer.execute('outer', [
+        'before',
+        json(() {
+          asked = inner.execute('inner', ['within']);
+          return 'value';
+        }),
+        'after',
+      ]);
+      await asked;
+      expect(atOuter, ['outer beforevalueafter']);
+      expect(atInner, ['inner within']);
+    });
+
+    test('on the same one: it is next, also when the value fails', () async {
+      final (connection, seen) = await listening();
+      for (final fails in [false, true]) {
+        late Future<int> asked;
+        final outer = connection.execute('outer', [
+          json(() {
+            asked = connection.execute('inner', ['within']);
+            return fails ? throw StateError('no') : 'value';
+          }),
+        ]);
+        await (fails ? expectLater(outer, throwsA(anything)) : outer);
+        await asked.timeout(const Duration(seconds: 2));
+      }
+      expect(seen, ['outer value', 'inner within', 'inner within']);
+      expect(connection.isBusy, isFalse);
+    });
+  });
+
   group('A transaction that fails sends nothing more of its body', () {
     final seen = <String>[];
     var status = 'I';
@@ -1542,6 +1600,13 @@ void main() {
       );
     }
   });
+}
+
+/// A value for JSON that runs code when it is written.
+final class _Asking {
+  const _Asking(this.toJson);
+
+  final Object? Function() toJson;
 }
 
 /// A value that no type of PostgreSQL takes.

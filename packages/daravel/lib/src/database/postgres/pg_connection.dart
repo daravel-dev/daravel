@@ -278,7 +278,13 @@ final class PgWireConnection implements PgConnection {
   final PgStatements _statements;
 
   /// Shared, for a batch is written without a pause.
-  static final PgWriter _writer = PgWriter();
+  static final PgWriter _shared = PgWriter();
+
+  /// Whether a batch is being written into [_shared]. The code of a value (its
+  /// `toJson`) runs meanwhile, and may ask another connection for something.
+  static bool _isWriting = false;
+
+  static PgWriter get _writer => (_isWriting ? PgWriter() : _shared)..clear();
 
   static final pg.CodecContext _codecs = pg.CodecContext.withDefaults(
     typeRegistry: postgresTypes,
@@ -436,16 +442,15 @@ final class PgWireConnection implements PgConnection {
           _settings.requireAuth,
         ),
       );
-      _writer
-        ..clear()
-        ..startup({
+      _flush(
+        _writer..startup({
           'client_encoding': 'UTF8',
           'database': endpoint.database,
           'TimeZone': 'UTC',
           'user': ?endpoint.username,
           'application_name': _settings.applicationName,
-        });
-      _flush();
+        }),
+      );
     } catch (error, stack) {
       if (!loggedIn.isCompleted) {
         loggedIn.completeError(error, stack);
@@ -503,10 +508,7 @@ final class PgWireConnection implements PgConnection {
     if (_isClosed) {
       return;
     }
-    _writer
-      ..clear()
-      ..password(answer);
-    _flush();
+    _flush(_writer..password(answer));
   }
 
   // --- The socket ---------------------------------------------------------
@@ -547,7 +549,7 @@ final class PgWireConnection implements PgConnection {
     );
   }
 
-  void _flush() => _write(_writer.written);
+  void _flush(PgWriter writer) => _write(writer.written);
 
   /// Sends [bytes], which the caller may use again.
   void _write(Uint8List bytes) {
@@ -1061,7 +1063,8 @@ final class PgWireConnection implements PgConnection {
       _alarm.by(call.deadline);
     }
     if (call.error case final error?) {
-      // It was never sent.
+      // It was never sent. The code of its values may have asked for more.
+      _next();
       return _failedAtOnce(call.transaction, error, StackTrace.empty);
     }
     call.hasCaller = true;
@@ -1158,11 +1161,23 @@ final class PgWireConnection implements PgConnection {
   }
 
   void _send(_Call<Object?> call) {
+    final writer = _writer;
+    final isOuter = !_isWriting;
+    _isWriting = true;
+    try {
+      _writeTo(writer, call);
+    } finally {
+      if (isOuter) {
+        _isWriting = false;
+      }
+    }
+  }
+
+  void _writeTo(PgWriter writer, _Call<Object?> call) {
     final statement = call.statement;
-    final writer = _writer..clear();
     if (call.simple) {
       writer.query(statement.text);
-      _flush();
+      _flush(writer);
       return;
     }
     final parameters = PgWriter.parametersOf(call.parameters);
@@ -1190,7 +1205,7 @@ final class PgWireConnection implements PgConnection {
           ..bind(statement.nameText, parameters)
           ..executeAndSync();
         _leftOver.clear();
-        _flush();
+        _flush(writer);
         return;
       }
       if (kept == null && _prepared.length >= _settings.keptStatements) {
@@ -1214,7 +1229,7 @@ final class PgWireConnection implements PgConnection {
       ..describe()
       ..executeAndSync();
     _leftOver.clear();
-    _flush();
+    _flush(writer);
   }
 
   static final Uint8List _unnamed = Uint8List(1);
@@ -1373,10 +1388,7 @@ final class PgWireConnection implements PgConnection {
         await _active!.over;
       }
       if (!_isClosed && _socket != null && _unsent == null) {
-        _writer
-          ..clear()
-          ..terminate();
-        _flush();
+        _flush(_writer..terminate());
       }
     }
     _shut(pg.PgException('Connection closed.'));
