@@ -122,6 +122,12 @@ before each, so that both had the same:
 those that came later. The old server went on for up to 12 s after the last
 arrival, which counts in its favour.
 
+The commit after it, c3b4eb87b, takes work off `dart:io` requests outside a storm
+and was run for 15 s at 20,000/s only: native 3,217/s good, p99 816 ms (cores 55 to
+64 % busy before it); `dart:io` 2,009/s, p99 1.08 s (21 to 57 % busy) and 1,419/s,
+p99 1.92 s (80 to 97 % busy); nothing without an answer. 96b8ff364 on `dart:io` right
+after them, on cores 12 to 13 % busy: 2,251/s, p99 14.6 s, 193,440 without an answer.
+
 With `HTTP_MAX_CONCURRENCY=40`, 6 s at 20,000/s on the same busy cores: native
 1,472/s good, p99 1.0 s; `dart:io` 997/s, p99 2.5 s; nothing without an answer.
 
