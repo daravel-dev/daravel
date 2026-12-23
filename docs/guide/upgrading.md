@@ -510,11 +510,15 @@ While servers of both versions run, as in a rolling deploy:
 
 ## Before you deploy
 
-1. Read [Check your policies](#check-your-policies). The upgrade does not
+1. Read [Writes with a limit, an offset or a
+   join](#writes-with-a-limit-an-offset-or-a-join). Until now they wrote more
+   rows than the query describes, so this one is about data you may have
+   lost already.
+2. Read [Check your policies](#check-your-policies). The upgrade does not
    change them, and it is the one point here about who may see your data.
-2. If Redis holds your cache, sessions or queue, or if an alert counts
+3. If Redis holds your cache, sessions or queue, or if an alert counts
    `500` answers, read [When Redis is down](#when-redis-is-down).
-3. Upgrade, and let the tools find what they can:
+4. Upgrade, and let the tools find what they can:
 
    ```bash
    dartisan self-update     # a dartisan of 1.30 does not know what 1.31 removed
@@ -524,7 +528,7 @@ While servers of both versions run, as in a rolling deploy:
    dart test
    ```
 
-4. Go through the checklist. These items reach a production server without
+5. Go through the checklist. These items reach a production server without
    a change to your code:
    - `migrate` takes a lock on a database connection of its own (item 1).
    - A model gives out copies of its lists, maps and bytes, and a value that
@@ -537,6 +541,8 @@ While servers of both versions run, as in a rolling deploy:
    - The session cookie is `Secure` when `APP_URL` is `https` (item 6).
    - A small machine can start fewer HTTP isolates, and shutdown hooks run
      in another order (item 7).
+   - With `APP_PROCESSES` above 1, a server whose rate limits or unique locks
+     are in `array` does not start (item 7).
    - `paginate()` tells another total for a grouped query (item 8).
    - On SQLite, a migration that creates a trigger again after changing its
      table can fail, and so can one on PostgreSQL that replaces the `CHECK`
@@ -553,14 +559,60 @@ What the tools find, so that you need not search for it:
 | `dartisan lint` | a nested transaction that is not awaited (item 3) |
 | `dartisan model:sync --check` | the models whose timestamps change their type (item 10) |
 | `dartisan migrate` | says before it changes anything that a pooler or a SQLite lock file is in the way (item 1), and names the trigger, index or view that stops a change (item 9) |
-| `dartisan doctor` | the number of isolates and its reason (item 7); with `--production` a session cookie that is not `Secure` on `https` (item 6) |
+| `dartisan doctor` | the number of isolates and its reason (item 7); the settings with which a server does not start (items 7 and 10); with `--production` a session cookie that is not `Secure` on `https` (item 6) |
 
-No tool finds the others: items 2, 4, 5, 8, 12 and 13 need their searches.
+No tool finds the others: the writes with a limit, an offset or a join, and
+items 2, 4, 5, 8, 12 and 13, need their searches.
 
 The way back to 1.30 is the old `pubspec.yaml` and `pubspec.lock` from git,
 then `dart pub get`. Do not write `^1.30.0` for it, which allows 1.31 too.
 1.31 brings no migration of its own. If you use unique jobs, read item 5
 before you go back.
+
+## Writes with a limit, an offset or a join
+
+Affected: code that calls `update`, `increment`, `decrement` or `delete` on
+a query with a limit, an offset or a join, on `DB.table(...)`, a model
+(`restore` and `forceDelete` too) or a relation. In every release until now
+such a write held only the `where` conditions, and dropped the rest without
+a word. This deleted every pending row, not ten:
+
+```dart
+await DB.table('jobs').where('status', 'pending').orderBy('id').limit(10).delete();
+```
+
+Find the queries, and look for a chain that ends in one of those writes:
+
+```bash
+git grep -nE '\.(limit|take|offset|skip|forPage)\(|[jJ]oin(Sub)?\(($|.?[A-Za-z_])' -- '*.dart'
+```
+
+**Check what each of them did to your data**: the upgrade brings no row back.
+From 1.31 on the write reaches only the rows that `get()` would return. Code
+that relied on the old reach now leaves rows alone: take the limit or the
+join out where you meant them all.
+
+What a statement cannot honour throws an `UnsupportedError`, and nothing is
+written:
+
+- everywhere `groupBy`, `having`, `union`, `fromSub`, `distinct` with a limit
+  or an offset, a row lock with a join, and over a join a value for a column
+  of another table;
+- on MySQL and MariaDB `offset`, a limit with a join, and a limit with an
+  order by a selected alias;
+- on PostgreSQL `rightJoin`.
+
+Read the keys first there (`pluck('id')`), and write with
+`whereIn('id', keys)`. Two more things to know:
+
+- On PostgreSQL a `delete` with a limit, an offset or a join locks its rows
+  first, so the database user needs the `UPDATE` privilege on the table too.
+- `delete(id)` after an `orWhere` deletes that row alone, if it matches. It
+  deleted the other rows of the first condition as well.
+
+No setting brings the old statements back. The whole list is in
+[Updating or deleting some of the
+rows](database.md#updating-or-deleting-some-of-the-rows).
 
 ## Check your policies
 
@@ -877,6 +929,21 @@ exits again. A `ProcessSupervisor(maxCrashesPerMinute: N)` of your own counts
 to N, not N + 1. Run the server under something that starts it again: systemd, or a
 container with a restart policy.
 
+**Stores that the processes do not share.** Affected: a server with
+`APP_PROCESSES` above 1 and `CACHE_LIMITER=array` or
+`QUEUE_UNIQUE_LOCK_STORE=array`. It does not start: `array` is the `memory`
+store by its other name, which 1.30 refused already, and each process counted
+and locked for itself.
+
+```bash
+git grep -nE '(CACHE_LIMITER|QUEUE_UNIQUE_LOCK_STORE)(=|: *).?array'
+```
+
+Look in the environment of the server too, since git does not track its
+`.env`. Name `database` or `redis`. The way back is
+`APP_PROCESSES_ALLOW_UNSHARED_STATE=true`, and each process then counts and
+locks for itself again.
+
 **What runs at a stop.** Affected: code with a `withShutdown` hook, or a
 service provider with a method named `shutdown`.
 
@@ -1033,6 +1100,19 @@ There is no way back in a setting.
   writes `DateTime?` where it wrote `String?` for a `created_at`,
   `updated_at` or `deleted_at` without a cast, and `--check` reports such a
   model until you run `model:sync` and correct the code that used the text.
+- **`dartisan doctor`** exits with 1 for more settings, all of them settings
+  with which `serve` does not start. A pipeline that runs it can fail where it
+  passed:
+  - with `APP_PROCESSES` above 1, `CACHE_STORE`, `CACHE_LIMITER` (`process`
+    when it is not set) or `QUEUE_UNIQUE_LOCK_STORE` in a store that the
+    processes do not share, now also without `--production`;
+  - `DB_DATABASE=:memory:` on SQLite with `SERVER_EMBED_QUEUE` or
+    `SERVER_EMBED_SCHEDULER`;
+  - a name in `SERVER_EMBED_WORKERS` that the application does not register.
+
+  On a host that only runs a queue worker or the scheduler, with the `.env` of
+  the servers, set what it does not use for the command:
+  `APP_PROCESSES=1 SERVER_EMBED_WORKERS= dartisan doctor`.
 - **`route:explain`** exits with 2 when the application does not boot; 1
   now only means that no route answers.
 - **`daragic:export`** is gone. `route:list --json`, or the tools of

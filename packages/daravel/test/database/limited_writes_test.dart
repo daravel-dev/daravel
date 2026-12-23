@@ -8,7 +8,7 @@ import 'support/test_databases.dart';
 
 // An update or a delete keeps to the rows the query describes: its limit,
 // its joins and its offset count, and what the statement cannot honour is
-// refused before anything is written. Until 1.31.1 only the wheres counted.
+// refused before anything is written. Until 1.31.0 only the wheres counted.
 
 final class LwUser extends Model {
   static final ModelDefinition<LwUser> definition = ModelDefinition<LwUser>(

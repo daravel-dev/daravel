@@ -4,9 +4,10 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
-/// `RouteEntry.idempotent()` when the handler never ends: its key does not
-/// stay locked for ever. The locks last 100 ms here, which `idempotent()`
-/// itself refuses, so the middleware is named directly.
+/// `RouteEntry.idempotent()` when the handler, or the store that is to keep
+/// its answer, never ends: its key does not stay locked for ever. The locks
+/// last 100 ms here, or 500, which `idempotent()` itself refuses, so the
+/// middleware is named directly.
 void main() {
   late Application app;
   late int runs;
@@ -99,4 +100,175 @@ void main() {
       expect(await send(), 201);
     }),
   );
+
+  group('a store whose writes hang without an error', () {
+    late _HangingStore store;
+
+    Future<void> boot(Duration lockFor) async {
+      runs = 0;
+      store = _HangingStore();
+      app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv(const {
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=',
+          })
+          .withCacheStore('hanging', (_) => store)
+          .withRouting(
+            apiPrefix: '',
+            api: (r) => r
+                .post('/orders', (_) => Response.created({'order': ++runs}))
+                .middleware([
+                  IdempotentMiddleware(lockFor: lockFor, store: 'hanging'),
+                ]),
+          )
+          .create();
+      await app.boot();
+      log = await app.run(() async => Log.spy());
+      addTearDown(app.shutdown);
+    }
+
+    Future<(int, String, bool)> order() async {
+      final response = await app.handle(
+        Request.fake(
+          method: 'POST',
+          path: '/orders',
+          json: const {'item': 'tea'},
+          headers: {'accept': 'application/json', 'idempotency-key': 'key-1'},
+        ),
+      );
+      return (
+        response.status,
+        await response.bodyText(),
+        response.headers.has('idempotency-replayed'),
+      );
+    }
+
+    Iterable<String> errors() => [
+      for (final record in log.records)
+        if (record.level == LogLevel.error) record.message,
+    ];
+
+    for (final (name, ended) in [
+      ('a new record', false),
+      ('one in the place of an entry that ended meanwhile', true),
+    ]) {
+      test(
+        '$name: the request gets its answer, the key stays taken, and the '
+        'record is there once the store is back',
+        () => whileLocked(() async {
+          await boot(const Duration(milliseconds: 500));
+          store
+            ..ended = ended
+            ..hangs = true;
+          expect(await order().timeout(const Duration(seconds: 10)), (
+            201,
+            '{"order":1}',
+            false,
+          ));
+          expect(errors(), [contains('could not be stored yet')]);
+          // One more try hangs meanwhile.
+          await Future<void>.delayed(const Duration(milliseconds: 1200));
+          expect((await order()).$1, 409);
+          store.hangs = false;
+          await Future<void>.delayed(const Duration(milliseconds: 2000));
+          expect(await order(), (201, '{"order":1}', true));
+          // The tries given up end at last: they change nothing.
+          store.letGo();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          expect(await order(), (201, '{"order":1}', true));
+          expect(runs, 1);
+        }),
+      );
+    }
+
+    test(
+      'for longer than the tries last: the log says so, a repeat runs, and '
+      'a try of before does not take the place of its record',
+      () => whileLocked(() async {
+        await boot(const Duration(milliseconds: 100));
+        store.hangs = true;
+        expect(await order().timeout(const Duration(seconds: 10)), (
+          201,
+          '{"order":1}',
+          false,
+        ));
+        // 30 times lockFor, the last try and the end of the lock.
+        await Future<void>.delayed(const Duration(milliseconds: 4500));
+        expect(errors().last, contains('a repeat of it runs again'));
+        store.hangs = false;
+        expect(await order(), (201, '{"order":2}', false));
+        // Its entry has ended now: a try that went on would replace it.
+        store
+          ..ended = true
+          ..letGo();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        store.ended = false;
+        expect(await order(), (201, '{"order":2}', true));
+      }),
+    );
+  });
+}
+
+/// A store whose writes of values hang while [hangs], until [letGo]: they
+/// reach it then.
+final class _HangingStore
+    implements LockRefreshingCacheStore, StrictReadCacheStore {
+  final MemoryStore _memory = MemoryStore();
+  bool hangs = false;
+  Completer<void> _held = Completer<void>();
+
+  /// Whether each value reads as none, although `add` finds it, until the
+  /// next [put].
+  bool ended = false;
+
+  void letGo() {
+    _held.complete();
+    _held = Completer<void>();
+  }
+
+  @override
+  StateScope get scope => StateScope.cluster;
+
+  @override
+  Future<Object?> getStrict(String key) async =>
+      ended ? null : await _memory.get(key);
+
+  @override
+  Future<Object?> get(String key) => getStrict(key);
+
+  @override
+  Future<bool> add(String key, Object? value, {Duration? ttl}) async {
+    if (ended) {
+      return false;
+    }
+    if (hangs) {
+      await _held.future;
+    }
+    return await _memory.add(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    if (hangs) {
+      await _held.future;
+    }
+    ended = false;
+    await _memory.put(key, value, ttl: ttl);
+  }
+
+  @override
+  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
+      _memory.acquireLock(name, owner, ttl);
+
+  @override
+  Future<bool> refreshLock(String name, String owner, Duration ttl) =>
+      _memory.refreshLock(name, owner, ttl);
+
+  @override
+  Future<bool> releaseLock(String name, String owner) =>
+      _memory.releaseLock(name, owner);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

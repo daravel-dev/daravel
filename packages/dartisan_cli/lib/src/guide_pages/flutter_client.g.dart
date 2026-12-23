@@ -393,6 +393,12 @@ hold values of the `.env`. Each step has ten minutes; one that waits for
 something longer is stopped, with exit code 2. To save the time this takes, remove
 `openapi.json` from `.gitignore` and commit it with each release.
 
+Give only a ref you trust. `dart pub get` and the application of that ref run
+with your rights and can read the copy of your `.env` files: never name the
+branch of a stranger's pull request in CI. If the worktree cannot be removed,
+the command prints its path, for you to delete; nothing removes it when the
+command itself is killed, as with `SIGKILL`.
+
 ### Accepting a change
 
 A finding you accept goes into a file, as printed, under a `#` line with the
@@ -411,6 +417,8 @@ dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.tx
 ### In CI
 
 Compare with the release that the oldest app still in use was built for.
+Name that release itself, never a ref that a pull request brings along: its
+code would run with the `.env` of the job.
 `actions/checkout` fetches one commit only, so the step fetches the tag
 first:
 

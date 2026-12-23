@@ -1,3 +1,5 @@
 ### Fixed
 
 - `daravel_medialibrary`: the files of a media deleted in a transaction are deleted once it has committed. A rollback, such as one after a `singleFile()` collection took a new file, brought the row back without its files (#845).
+- `daravel_medialibrary`: with two uploads at once to a `singleFile()` or `onlyKeepLatest()` collection, the one that ends first stays until the other has its file. It deleted itself and still answered with success, and the collection was empty when the other upload then failed. On PostgreSQL such an upload inside an open transaction no longer sees that another one has ended meanwhile: both media stay until the next upload to the collection, as on MySQL and MariaDB before.
+- `daravel_medialibrary`: the files of a media added in a transaction are deleted when that transaction rolls back. They stayed on the disk without a row. The file of a presigned upload is deleted from its staging path once the transaction has committed, so that another try finds it.

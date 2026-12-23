@@ -1,7 +1,7 @@
 ### Upgrade notes
 
 - Breaking: a `DB.transaction` whose body returns while a nested `DB.transaction` is still open (a missing `await`, or an error of `Future.wait(..., eagerError: true)` caught while another nested call still runs) now rolls back and throws a `StateError` that names the open savepoint. Before, it committed the nested writes, dropped their `afterCommit` callbacks (queued jobs, cache invalidations) and ran their rollback callbacks. Await every nested call; `dartisan lint` (`unawaited_in_db_transaction`) reports a call that is a statement of its own, in `unawaited(...)` or followed by `.ignore()`, not one kept in a variable (#1023).
-- A transaction whose body returns while the unique lock of a job dispatched in it is still being taken now waits for the lock before it commits. If the lock store does not answer within 10 seconds, it rolls back with a `StateError` that names the job. A dispatch that fails and that nothing awaits is logged and does not roll back, as before.
+- Breaking: a transaction whose body returns while the unique lock of a job dispatched in it is still being taken now waits for the lock before it commits. If the lock store does not answer within 10 seconds, it rolls back with a `StateError` that names the job. A dispatch that fails and that nothing awaits is logged and does not roll back, as before.
 
 ### Fixed
 
