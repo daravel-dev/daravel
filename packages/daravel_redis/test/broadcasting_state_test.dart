@@ -99,6 +99,77 @@ void _suite(String url) {
     expect(respawned.instance, 'host:1/daravel-worker-1');
   });
 
+  /// The heartbeat of [worker] expires.
+  Future<void> silence(String worker) async {
+    final keys = await client
+        .scan(match: '${prefix}daravel:broadcast:server:host:1/$worker')
+        .toList();
+    expect(keys, hasLength(1));
+    await client.del(keys);
+  }
+
+  for (final (what, look)
+      in <(String, Future<void> Function(RedisChannelState))>[
+        (
+          'the channels are listed',
+          (state) async => expect(await state.call('channels', {}), isEmpty),
+        ),
+        (
+          'the last one that lives leaves',
+          (state) async {
+            await join(state, '2.2');
+            await state.call('leave', {
+              'channel': 'presence-room',
+              'socket': '2.2',
+            });
+          },
+        ),
+      ]) {
+    test('the members of a worker that died are found when it comes back, '
+        'after $what', () async {
+      final crashed = state('daravel-worker-1');
+      await crashed.beat();
+      await join(crashed, '1.1');
+      await silence('daravel-worker-1');
+      // It started a moment ago, and takes nobody for dead yet.
+      final other = state('daravel-worker-2');
+      await other.beat();
+      await look(other);
+
+      await state('daravel-worker-1').beat();
+      expect((await info(other))['subscription_count'], 0);
+      expect(await other.call('channels', {}), isEmpty);
+      expect(await client.scan(match: '$prefix*members*').toList(), isEmpty);
+    });
+  }
+
+  test('a sweep that lasts until the next heartbeats drops the members of '
+      'the dead on every channel', () async {
+    final crashed = state('daravel-worker-1');
+    await crashed.beat();
+    for (var i = 0; i < 50; i++) {
+      await crashed.call('join', {
+        'channel': 'presence-$i',
+        'socket': '1.$i',
+        'user_id': '7',
+        'user_info': null,
+      });
+    }
+    await silence('daravel-worker-1');
+    final other = state('daravel-worker-2');
+    for (var i = 0; i < 5; i++) {
+      await other.beat();
+    }
+    var sweeping = true;
+    final sweep = other.beat().whenComplete(() => sweeping = false);
+    while (sweeping) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      await other.beat();
+    }
+    await sweep;
+    expect(await client.scan(match: '$prefix*members*').toList(), isEmpty);
+  });
+
   test('a presence channel holds at most max_members users (#152)', () async {
     final worker = state('daravel-worker-1');
     await worker.beat();

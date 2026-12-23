@@ -20,6 +20,14 @@ impl Core {
         self.http.waits_to_send(sock)
     }
 
+    pub fn listens_to(&self, sock: u32) -> bool {
+        self.http.listens_to(sock)
+    }
+
+    pub fn is_between(&self, sock: u32) -> bool {
+        self.http.is_between(sock)
+    }
+
     /// Slots, and that only who is there waits in the queue.
     pub fn check(&self) -> Result<(), String> {
         let mut there = self.http.check()?;

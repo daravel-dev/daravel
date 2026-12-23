@@ -55,7 +55,7 @@ String defaultBroadcastServerId() => '${Platform.localHostname}:$pid';
 ///
 /// Each server sends a heartbeat ([beat]); members of a server that has
 /// been silent for [liveness] (it crashed) are no longer counted, and
-/// [prune] deletes them.
+/// [prune] deletes them and tells the clients of the others.
 final class DatabaseChannelState implements ChannelState {
   /// Channel state of the server [server] in [db], kept by the isolate
   /// [worker] (`daravel-worker-N` under a supervisor).
@@ -83,6 +83,17 @@ final class DatabaseChannelState implements ChannelState {
   String get instance => worker == null ? server : '$server/$worker';
 
   bool _started = false;
+
+  /// The heartbeats in a row, none later than [liveness] after the one
+  /// before it, and when the last one was (wall clock).
+  int _steady = 0;
+  DateTime? _beaten;
+
+  /// Whether this server may take a silent one for dead. After an outage of
+  /// the database every server was silent, and the first to be back would
+  /// take all the others for dead: it waits for a few heartbeats, in which
+  /// those that live send theirs.
+  bool get _mayBury => _steady > 3;
 
   /// The connection of the tables; the default one when null.
   final String? connection;
@@ -118,17 +129,111 @@ final class DatabaseChannelState implements ChannelState {
   /// replaces it), whose members would otherwise count again.
   Future<void> beat() async {
     if (!_started) {
-      await _table('broadcast_members').where('server', instance).delete();
+      await _bury(instance);
       _started = true;
     }
+    final steady = _steady;
+    _steady = 0; // unless this one arrives
     await _table('broadcast_servers').upsert(
       <String, Object?>{'server': instance, 'seen_at': _now},
       const ['server'],
     );
+    final now = DateTime.now();
+    final last = _beaten;
+    _beaten = now;
+    _steady = last != null && now.difference(last) < liveness ? steady + 1 : 1;
   }
 
-  /// Forgets servers silent for twice [liveness] with their members, relayed
-  /// messages older than a minute and expired cache channels.
+  /// Deletes the members the dead [server] held, and tells every server's
+  /// clients which users left with it: those with no connection elsewhere.
+  Future<void> _bury(String server) async {
+    final channels = [
+      for (final row
+          in await _table('broadcast_members')
+              .where('server', server)
+              .whereNotNull('user_id')
+              .distinct()
+              .select(['channel'])
+              .orderBy('channel')
+              .get())
+        '${row['channel']}',
+    ];
+    const many = 200;
+    for (var i = 0; i < channels.length; i += many) {
+      final some = channels.sublist(i, min(i + many, channels.length));
+      // Deleted and told in one step. Of several servers at it at once the
+      // first deletes the rows, and the others find none.
+      await db.transaction(
+        () async {
+          QueryBuilder held() =>
+              _table('broadcast_members')
+                  .where('server', server)
+                  .whereIn('channel', some);
+          final gone = {
+            for (final row
+                in await held()
+                    .select(['channel', 'user_id'])
+                    .lockForUpdate()
+                    .get())
+              if (row['user_id'] != null)
+                ('${row['channel']}', '${row['user_id']}'),
+          };
+          if (gone.isEmpty) {
+            return;
+          }
+          await held().delete();
+          for (final row
+              in await _table('broadcast_members')
+                  .whereIn('channel', some)
+                  .whereIn('server', await _liveServers())
+                  .select(['channel', 'user_id'])
+                  .get()) {
+            gone.remove(('${row['channel']}', '${row['user_id']}'));
+          }
+          final frames = [
+            for (final (channel, userId) in gone)
+              <String, Object?>{
+                // No server's own: each one reads it for its clients, this
+                // one too.
+                'origin': '',
+                'channel': channel,
+                'frame': _memberRemoved(channel, userId),
+                'created_at': _now,
+              },
+          ];
+          // Several statements: one takes 65 535 values on PostgreSQL and
+          // MySQL, and a channel has no limit of members.
+          const rows = 1000;
+          for (var i = 0; i < frames.length; i += rows) {
+            await _table('broadcast_messages')
+                .insert(frames.sublist(i, min(i + rows, frames.length)));
+          }
+        },
+        connection: connection,
+        attempts: 5,
+      );
+    }
+    await _table('broadcast_members').where('server', server).delete();
+    if (channels.isNotEmpty) {
+      await db.notify(DatabaseBroadcastRelay.notification, '', connection);
+    }
+  }
+
+  /// What the Pusher server sends when [userId]'s last connection leaves
+  /// [topic], to everybody. Another application's topic is
+  /// `<app id>:<channel>`, and its clients know the channel alone.
+  static String _memberRemoved(String topic, String userId) {
+    final frame = jsonEncode({
+      'event': 'pusher_internal:member_removed',
+      'data': jsonEncode({'user_id': userId}),
+      'channel': topic.substring(topic.indexOf(':') + 1),
+    });
+    return '\n$frame';
+  }
+
+  /// Forgets servers silent for twice [liveness] with their members, whose
+  /// leaving the clients of the others are told, relayed messages older
+  /// than a minute and expired cache channels.
   Future<void> prune() async {
     final now = _now;
     final dead = [
@@ -139,9 +244,15 @@ final class DatabaseChannelState implements ChannelState {
               .get())
         '${row['server']}',
     ];
-    if (dead.isNotEmpty) {
-      await _table('broadcast_members').whereIn('server', dead).delete();
-      await _table('broadcast_servers').whereIn('server', dead).delete();
+    if (_mayBury) {
+      for (final server in dead) {
+        await _bury(server);
+        await _table('broadcast_servers')
+            .where('server', server)
+            // Unless it came back meanwhile.
+            .where('seen_at', '<=', now - 2 * liveness.inSeconds)
+            .delete();
+      }
     }
     await _table('broadcast_messages')
         .where('created_at', '<', now - 60)
@@ -290,10 +401,16 @@ final class DatabaseChannelState implements ChannelState {
       return {'added': false, 'members': null};
     }
     final rows = await _members(channel);
+    final first = rows
+        .where((row) => '${row['user_id']}' == userId)
+        .firstOrNull;
     return {
-      // The user's first connection on any server.
+      // The user's first connection on any server. The one with the lowest
+      // id, not the only one: of two that join at once each may see both,
+      // and then neither was the only one. Both may be told as first, when
+      // the lower id commits later; a client hears one of them.
       'added':
-          rows.where((row) => '${row['user_id']}' == userId).length == 1 &&
+          '${first?['socket']}' == socket &&
           (previous == null || '${previous['user_id']}' != userId),
       'members': _users(rows),
     };
@@ -347,8 +464,11 @@ final class DatabaseChannelState implements ChannelState {
 /// hands it to its own connections.
 ///
 /// PostgreSQL wakes the readers with `NOTIFY`; other databases are read
-/// every [poll]. A reader looks back 64 ids, so a frame committed after a
-/// later one (two servers inserting at once) is still delivered, once.
+/// every [poll]. Ids are given out as frames are written, and seen as they
+/// are committed: a reader remembers the ids it came past that were not
+/// there, and delivers a frame that is committed after later ones (two
+/// servers inserting at once, a transaction that takes its time) up to a
+/// minute after them, once.
 final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// Relays messages between servers through [db], polling every [poll].
   DatabaseBroadcastRelay(
@@ -377,7 +497,20 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   /// The notification that wakes the readers.
   static const String notification = 'daravel_broadcast';
 
-  static const int _lookBack = 64;
+  /// How long an id that was not there is looked for: as long as frames are
+  /// kept ([DatabaseChannelState.prune]).
+  static const Duration _missingFor = Duration(minutes: 1);
+
+  /// How long it is looked for with every read; then once a second.
+  static const Duration _missingYoung = Duration(seconds: 2);
+
+  /// The most gaps remembered, the oldest forgotten first: with servers
+  /// that write to a database each (`auto_increment_increment`), most ids
+  /// never come.
+  static const int _mostGaps = 500;
+
+  /// How far back the start looks for ids that are not there yet.
+  static const int _startBack = 1000;
 
   /// This server's id.
   String get server => state.server;
@@ -397,7 +530,12 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
       poll > const Duration(seconds: 1) ? poll : const Duration(seconds: 1);
   Completer<void>? _wake;
   int _highest = 0;
-  final Set<int> _delivered = <int>{};
+
+  /// The ids below [_highest] that were not there, by when they were passed.
+  final List<_Gap> _gaps = [];
+
+  /// When all of [_gaps] were looked for last.
+  DateTime _lookedAt = DateTime.now();
 
   QueryBuilder get _messages =>
       db.table('broadcast_messages', connection: connection);
@@ -436,9 +574,22 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     try {
       await state.beat();
       _highest = ((await _messages.max('id')) as num?)?.toInt() ?? 0;
-      // Frames sent before this server started are not for its clients:
-      // mark the ones the look-back would read again as delivered.
-      await _read((_, _) {});
+      // Frames sent before this server started are not for its clients;
+      // those on their way are.
+      final ids = [
+        for (final row
+            in await _messages
+                .where('id', '>', _highest - _startBack)
+                .where('id', '<=', _highest)
+                .select(['id'])
+                .orderBy('id')
+                .get())
+          (row['id']! as num).toInt(),
+      ];
+      final now = DateTime.now();
+      for (var i = 1; i < ids.length; i++) {
+        _passed(ids[i - 1], ids[i], now);
+      }
       final stream = await db.notifications(
         notification,
         connection: connection,
@@ -521,25 +672,89 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
   Future<int> _read(
     void Function(String channel, String envelope) deliver,
   ) async {
+    void hand(Map<String, Object?> row) {
+      if (row['origin'] != server) {
+        deliver('${row['channel']}', '${row['frame']}');
+      }
+    }
+
+    final now = DateTime.now();
     var fresh = 0;
+    if (_missing(now) case final missing?) {
+      for (final row in await missing.orderBy('id').limit(1000).get()) {
+        _found((row['id']! as num).toInt());
+        fresh++;
+        hand(row);
+      }
+    }
     final rows = await _messages
-        .where('id', '>', max(0, _highest - _lookBack))
+        .where('id', '>', _highest)
         .orderBy('id')
         .limit(1000)
         .get();
     for (final row in rows) {
       final id = (row['id']! as num).toInt();
-      if (!_delivered.add(id)) {
-        continue;
-      }
-      _highest = max(_highest, id);
+      _passed(_highest, id, now);
+      _highest = id;
       fresh++;
-      if (row['origin'] != server) {
-        deliver('${row['channel']}', '${row['frame']}');
+      hand(row);
+    }
+    return fresh;
+  }
+
+  /// Remembers the ids between [before] and [id], when there are any.
+  void _passed(int before, int id, DateTime now) {
+    if (id > before + 1) {
+      _gaps.add(_Gap(before + 1, id - 1, now));
+      if (_gaps.length > _mostGaps) {
+        _gaps.removeAt(0);
       }
     }
-    _delivered.removeWhere((id) => id <= _highest - 2 * _lookBack);
-    return fresh;
+  }
+
+  /// The frames of the ids that were not there, to be looked for [now];
+  /// null when there are none.
+  QueryBuilder? _missing(DateTime now) {
+    if (_gaps.isEmpty) {
+      return null;
+    }
+    _gaps.removeWhere((gap) => now.difference(gap.since) > _missingFor);
+    var wanted = _gaps;
+    if (now.difference(_lookedAt) >= const Duration(seconds: 1)) {
+      _lookedAt = now;
+    } else {
+      wanted = [
+        for (final gap in _gaps)
+          if (now.difference(gap.since) < _missingYoung) gap,
+      ];
+    }
+    if (wanted.isEmpty) {
+      return null;
+    }
+    return _messages.where((QueryBuilder query) {
+      query.whereIn('id', [
+        for (final gap in wanted)
+          if (gap.first == gap.last) gap.first,
+      ]);
+      for (final gap in wanted) {
+        if (gap.first != gap.last) {
+          query.orWhereBetween('id', gap.first, gap.last);
+        }
+      }
+    });
+  }
+
+  /// [id] was there after all: what is left of its gap is still missing.
+  void _found(int id) {
+    final at = _gaps.indexWhere((gap) => gap.first <= id && id <= gap.last);
+    if (at < 0) {
+      return;
+    }
+    final gap = _gaps[at];
+    _gaps.replaceRange(at, at + 1, [
+      if (gap.first < id) _Gap(gap.first, id - 1, gap.since),
+      if (id < gap.last) _Gap(id + 1, gap.last, gap.since),
+    ]);
   }
 
   /// Stops reading, once the read in progress (if any) is done: the
@@ -553,6 +768,16 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     }
     await _loop;
   }
+}
+
+/// The ids [first] to [last] of relayed frames that were not there when a
+/// reader came past them, at [since] (wall clock).
+final class _Gap {
+  const _Gap(this.first, this.last, this.since);
+
+  final int first;
+  final int last;
+  final DateTime since;
 }
 
 /// The tables of `REVERB_SCALING_ENABLED`: relayed frames, channel

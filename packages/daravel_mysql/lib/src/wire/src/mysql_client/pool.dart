@@ -64,6 +64,15 @@ class _PooledConnection {
   }
 }
 
+/// Daravel: a task that waits for a connection.
+class _Waiter {
+  _Waiter(this.isOver);
+
+  /// Whether it needs none any more; asked when its turn comes.
+  final bool Function()? isOver;
+  final Completer<_PooledConnection> turn = Completer<_PooledConnection>();
+}
+
 /// Daravel: a connection of a pool, lent by [MySQLConnectionPool.takeReady].
 typedef LentConnection = _PooledConnection;
 
@@ -100,7 +109,7 @@ class MySQLConnectionPool {
 
   final List<_PooledConnection> _activeConnections = [];
   final List<_PooledConnection> _idleConnections = [];
-  final Queue<Completer<_PooledConnection>> _waiters = Queue();
+  final Queue<_Waiter> _waiters = Queue();
   int _pendingConnections = 0;
 
   /// The connections being opened, from connect() until they are added to
@@ -301,15 +310,19 @@ class MySQLConnectionPool {
   }
 
   /// Daravel: the next connection that is free, or a new one while there is
-  /// room, for whoever [takeReady] had none.
-  Future<LentConnection> lend() => _getFreeConnection();
+  /// room, for whoever [takeReady] had none. When it has to wait and [isOver]
+  /// says at its turn that it needs none any more, it is left out, and this
+  /// never ends.
+  Future<LentConnection> lend({bool Function()? isOver}) =>
+      _getFreeConnection(isOver);
 
   /// Daravel: gives back what [takeReady] or [lend] lent; null when that is done, else a
   /// future for the checks after an error or for closing the connection.
   Future<void>? giveBack(LentConnection lent, {bool hadError = false}) =>
       _releaseConnection(lent, hadError: hadError);
 
-  Future<_PooledConnection> _getFreeConnection() async {
+  Future<_PooledConnection> _getFreeConnection(
+      [bool Function()? isOver]) async {
     while (true) {
       // if there is idle connection, return it
       if (_idleConnections.isNotEmpty) {
@@ -330,9 +343,9 @@ class MySQLConnectionPool {
         return _createAndTrackConnection();
       }
 
-      final waiter = Completer<_PooledConnection>();
+      final waiter = _Waiter(isOver);
       _waiters.addLast(waiter);
-      return waiter.future;
+      return waiter.turn.future;
     }
   }
 
@@ -368,12 +381,20 @@ class MySQLConnectionPool {
       }
       _connecting.add(opening = conn);
       await conn.connect(timeoutMs: timeoutMs);
-      if (timeZone != null) {
-        await conn.execute('SET time_zone = :tz', {'tz': timeZone});
-      }
-      if (onConnectionOpen != null) {
-        await onConnectionOpen!(conn);
-      }
+      // Daravel: with a limit as well. A server that stops answering here
+      // would keep this place of the pool for ever.
+      await () async {
+        if (timeZone != null) {
+          await conn.execute('SET time_zone = :tz', {'tz': timeZone});
+        }
+        await onConnectionOpen?.call(conn);
+      }()
+          .timeout(Duration(milliseconds: timeoutMs), onTimeout: () {
+        conn.getSocket().destroy();
+        throw TimeoutException(
+            'The first statements of a new connection were not answered in time',
+            Duration(milliseconds: timeoutMs));
+      });
 
       conn.openedInAutocommit = conn.autocommit;
       final pooled = _PooledConnection(conn)..markBorrowed();
@@ -439,15 +460,25 @@ class MySQLConnectionPool {
       return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
-    if (_waiters.isNotEmpty) {
-      final waiter = _waiters.removeFirst();
+    if (_nextWaiter() case final waiter?) {
       pooled.markBorrowed();
       _activeConnections.add(pooled);
-      waiter.complete(pooled);
+      waiter.turn.complete(pooled);
       return null;
     }
 
     _idleConnections.add(pooled);
+    return null;
+  }
+
+  /// Daravel: takes out the first that still waits.
+  _Waiter? _nextWaiter() {
+    while (_waiters.isNotEmpty) {
+      final waiter = _waiters.removeFirst();
+      if (!(waiter.isOver?.call() ?? false)) {
+        return waiter;
+      }
+    }
     return null;
   }
 
@@ -553,16 +584,19 @@ class MySQLConnectionPool {
 
     unawaited(() async {
       while (_waiters.isNotEmpty && _hasRoom) {
-        final waiter = _waiters.removeFirst();
+        final waiter = _nextWaiter();
+        if (waiter == null) {
+          return;
+        }
         try {
-          final pooled = await _getFreeConnection();
-          if (!waiter.isCompleted) {
-            waiter.complete(pooled);
+          final pooled = await _getFreeConnection(waiter.isOver);
+          if (!waiter.turn.isCompleted) {
+            waiter.turn.complete(pooled);
           }
           return;
         } catch (error, stackTrace) {
-          if (!waiter.isCompleted) {
-            waiter.completeError(error, stackTrace);
+          if (!waiter.turn.isCompleted) {
+            waiter.turn.completeError(error, stackTrace);
           }
         }
       }

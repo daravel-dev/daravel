@@ -1,0 +1,46 @@
+# A model of the PostgreSQL pool
+
+Runs `lib/src/database/postgres/pg_pool.dart` through every order of events, for a few callers and connections. It is for those who work on the pool. It does not make the pool "verified": it says something about the scenes in `play.dart`, and nothing about the rest.
+
+`make.dart` copies the pool and `pg_alarm.dart` as they are. It replaces only the imports, by the simulated connection and clock of `sim.dart`, and the milliseconds by which a timer is rounded. `play.dart` has callers that use the pool as `postgres_driver.dart` does. Whatever takes time (a connect, a reset, a statement, an answer, the closing of a socket, the next deadline, `close()`) is an event, and `main.dart` tries each that can come next, from the start each time. In two scenes a caller also comes or leaves, or the pool closes, after any microtask of another event.
+
+After each event:
+
+- no connection has two owners, or an owner while reads share it, and nobody gets one that is closed or as another left it;
+- the pool counts as many places as it has connections, and not more than it may;
+- nobody waits while a connection or a place is free, and a read not while there is room for it;
+- of the lines that reads share, as many are kept as callers wait for a connection of their own, and none when nobody waits; and as many of those that move, after somebody came to wait, a line began or a read left others behind;
+- no place is promised to nobody.
+
+And from there, once with everything ending well and once with nothing answering until every deadline is over:
+
+- nobody waits any more once every deadline is over, and nobody fails when all goes well;
+- `close()` ends, with force also while callers are at work and after a first close without it, and leaves no connection, no place and no timer.
+
+```sh
+cd packages/daravel
+dart run test_models/pool/make.dart lib/src/database/postgres test_models/pool /tmp/pool
+dart compile exe --enable-asserts /tmp/pool/main.dart -o /tmp/pool/model
+/tmp/pool/model all        # every scene to its end: less than a minute
+/tmp/pool/model compare    # see below: about 5 minutes
+```
+
+`test/database/postgres_pool_model_test.dart` runs it to 7 events, and with each fault of `make.dart` put into the pool: the model has to find every one. Two of them the pool really had.
+
+States that look the same are tried once, so a look that leaves something out would hide orders. `compare` takes every order that leads to a known look and compares the looks of all that can follow at the next event. The first version of the model did merge states that differ. With this one all 13 scenes ran to the end, 353,093 pairs, and none differed. (After that run only checks were added to `play.dart`, nothing that the look or an event depends on.) Run it again after a change of `look()`, of `sim.dart` or of a scene.
+
+What that does not prove:
+
+- It compares looks with looks. Something that `look()` leaves out, and that shows in no look afterwards either, is not found. Nor are two looks with the same 64-bit hash.
+- That two states look the same says nothing of the run-outs from the second: only the first of them is run out.
+- It holds for these scenes, and for the pool as it is, not for one that is changed.
+
+Not in it:
+
+- The connection itself. What a cancel, a reset or a lost server does in `pg_connection.dart` is written down again in `sim.dart`, and how the driver uses the pool in `play.dart`: a change there has to be made here by hand.
+- A read that is sent again on a connection of its own, and one whose time is over while it waits for a line.
+- The age and the use of a connection as reasons to replace it.
+- More than two connections, and so many callers as a real pool has.
+- How long somebody waits: only the order of times counts. Who gets a place late has the whole time for the first connect again, and so may hear of a failure long after its first deadline.
+- What comes between a deadline and its alarm, which really rings up to a millisecond later and here at once.
+- The pools of the other drivers.
