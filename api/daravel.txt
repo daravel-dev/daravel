@@ -1163,6 +1163,7 @@ ctor JsonApiRequest.of(0) required Request?
 ctor JsonApiResource.new generative
 ctor JsonApiResource.new(0) required T
 ctor JsonCast.new const generative
+ctor JsonCells.new generative
 ctor JsonHandler.new generative
 ctor JsonHandler.new(0) optional StringSink?
 ctor JsonResource.new generative
@@ -3322,6 +3323,9 @@ lib daravel.dart JsonApiRelationship
 lib daravel.dart JsonApiRequest
 lib daravel.dart JsonApiResource
 lib daravel.dart JsonCast
+lib daravel.dart JsonCell
+lib daravel.dart JsonCellForm
+lib daravel.dart JsonCells
 lib daravel.dart JsonHandler
 lib daravel.dart JsonResource
 lib daravel.dart JsonRule
@@ -4127,6 +4131,7 @@ lib foundation.dart CacheRateLimitStore
 lib foundation.dart CancellationListener
 lib foundation.dart CancellationToken
 lib foundation.dart CircularDependencyException
+lib foundation.dart ClientSockets
 lib foundation.dart Clock
 lib foundation.dart Config
 lib foundation.dart ConfigCheck
@@ -4177,6 +4182,7 @@ lib foundation.dart MemoryHandler
 lib foundation.dart OperationCancelledException
 lib foundation.dart PhpJsonEncoder
 lib foundation.dart PhpObject
+lib foundation.dart RawSocketOpener
 lib foundation.dart Schema
 lib foundation.dart Scope
 lib foundation.dart ScopeDisposeException
@@ -4320,6 +4326,9 @@ lib http.dart JsonApiCollection
 lib http.dart JsonApiRelationship
 lib http.dart JsonApiRequest
 lib http.dart JsonApiResource
+lib http.dart JsonCell
+lib http.dart JsonCellForm
+lib http.dart JsonCells
 lib http.dart JsonResource
 lib http.dart JsonSerializable
 lib http.dart JsonStructuralDiffer
@@ -8937,6 +8946,25 @@ member JsonCast.get method -> Object?
 member JsonCast.get(0) required Object?
 member JsonCast.set method -> Object?
 member JsonCast.set(0) required Object?
+member JsonCellForm.date value
+member JsonCellForm.dateTime value
+member JsonCellForm.hidden value
+member JsonCellForm.integer value
+member JsonCellForm.other value
+member JsonCellForm.plain value
+member JsonCellForm.string value
+member JsonCells.columnUnit field static const int
+member JsonCells.current field static var JsonCells?
+member JsonCells.plan abstract method -> Uint8List
+member JsonCells.plan(0) required List<({int cellKind, JsonCellForm form, Uint8List key})>
+member JsonCells.write abstract method -> int
+member JsonCells.write(0) required Uint8List
+member JsonCells.write(1) required Uint8List
+member JsonCells.write(2) required Int32List
+member JsonCells.write(3) required int
+member JsonCells.write(4) required int
+member JsonCells.write(5) required Uint8List
+member JsonCells.write(6) required int
 member JsonHandler.close method -> Future<void>
 member JsonHandler.handle method -> void
 member JsonHandler.handle(0) required LogRecord
@@ -17340,6 +17368,9 @@ type JsonApiRelationship <R extends Model> final class
 type JsonApiRequest final class
 type JsonApiResource <T> abstract class extends JsonResource<T> implements PreparedResponsable
 type JsonCast final class extends Cast
+type JsonCell typedef ({int cellKind, JsonCellForm form, Uint8List key}) [experimental]
+type JsonCellForm enum [experimental]
+type JsonCells abstract interface class [experimental]
 type JsonHandler final class implements LogHandler
 type JsonResource <T> abstract class implements JsonSerializable, Responsable
 type JsonRule final class extends Rule

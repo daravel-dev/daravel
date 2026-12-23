@@ -34,6 +34,7 @@ export 'src/foundation/php_serialize.dart';
 export 'src/foundation/version.dart';
 export 'src/foundation/xxh128.dart';
 export 'src/foundation/clock.dart';
+export 'src/foundation/client_sockets.dart';
 export 'src/support/facades.dart';
 export 'src/logging/context.dart';
 export 'src/logging/logger.dart';
