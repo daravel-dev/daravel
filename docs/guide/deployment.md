@@ -1017,8 +1017,8 @@ that already waited when it began still wait for `DB_CONNECT_TIMEOUT` (10 s).
 It ends when connections come back fast enough for the line there is, and
 at once when nobody waits any more.
 
-One user's slow report is not that. A request is refused only if the
-connections are held by different requests: when a single request was given more than half of the
+One user's slow report is not that, while its request is at work. A request is
+refused only if the connections are held by different requests: when a single request was given more than half of the
 last ones, as an export or a page that runs its queries at the same time is,
 the others wait for it and are not refused. A pool of one connection
 (`DB_POOL_SIZE=1`) cannot tell the two apart, and refuses nobody for it.

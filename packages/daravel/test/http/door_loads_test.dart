@@ -365,6 +365,49 @@ void main() {
     expect(gate.door!.isClosed, isFalse);
   });
 
+  test(
+    'a worker that has recovered refuses nobody for the pace it had, however '
+    'many come at once',
+    () async {
+      var stormed = 0;
+      for (var seed = 0; seed < 200; seed++) {
+        final random = Random(seed);
+        final handlers = const [4, 10, 20, 50][random.nextInt(4)];
+        final slow = 100000 + random.nextInt(200000);
+        const limitUs = 500000;
+        final load = <_Arrival>[
+          // Three seconds of four times what the slow handlers can do.
+          for (var us = 0; us < 3000000; us += slow ~/ handlers ~/ 4)
+            (us: us, work: slow),
+        ];
+        final every = 40000 + random.nextInt(60000);
+        final burst = handlers + 10 + random.nextInt(handlers * 10);
+        for (var us = 3000000; us < 12000000; us += every) {
+          for (var n = 0; n < burst; n++) {
+            load.add((us: us, work: 1000));
+          }
+        }
+        final fates = await _withDoor(
+          load,
+          handlers: handlers,
+          limitUs: limitUs,
+        );
+        stormed += fates.where((fate) => fate.wasRefused).length;
+        // The slow ones that were let in are done by then.
+        for (final (i, fate) in fates.indexed) {
+          if (load[i].us > 4200000) {
+            expect(
+              fate.wasRefused || fate.wasSentAway,
+              isFalse,
+              reason: 'seed $seed: at ${load[i].us}',
+            );
+          }
+        }
+      }
+      expect(stormed, greaterThan(10000));
+    },
+  );
+
   test('a pool refuses nobody either whom one that lets everybody ask would '
       'have given a connection within the limit', () {
     var refused = 0;

@@ -1095,7 +1095,7 @@ request yang sudah menunggu gilirannya satu setengah kali
 `HTTP_MAX_QUEUE_DELAY` juga mendapat `503`. Handler-nya belum berjalan.
 
 ### Pool yang tidak memberi koneksi sama sekali
-<!-- sha256:d8c5159d5f28 -->
+<!-- sha256:dc558a7c1cb6 -->
 
 Database yang membeku, atau begitu lambat sampai semua koneksi pool
 terpakai, tidak memberi waktu tunggu yang bisa diukur: tidak ada yang mendapat
@@ -1112,8 +1112,8 @@ sudah menunggu sejak awal tetap menunggu selama `DB_CONNECT_TIMEOUT` (10 s).
 Itu berakhir ketika koneksi kembali cukup cepat untuk antrean yang ada, dan
 seketika bila tidak ada lagi yang menunggu.
 
-Laporan lambat milik satu pengguna bukan keadaan itu. Sebuah request ditolak
-hanya bila koneksinya dipegang oleh request yang berbeda-beda: bila satu request mendapat lebih dari
+Laporan lambat milik satu pengguna bukan keadaan itu, selama request-nya
+masih berjalan. Sebuah request ditolak hanya bila koneksinya dipegang oleh request yang berbeda-beda: bila satu request mendapat lebih dari
 separuh koneksi yang terakhir diberikan, seperti sebuah ekspor atau halaman
 yang menjalankan query-nya bersamaan, yang lain menunggunya dan tidak ditolak.
 Pool dengan satu koneksi (`DB_POOL_SIZE=1`) tidak bisa membedakan keduanya,

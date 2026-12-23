@@ -34,8 +34,8 @@ import 'pace.dart';
 /// But a line can be empty for a moment only because the others were just
 /// refused. Without a door they would be in it, and the next ones would wait
 /// behind them: it has not ended while somebody was refused in the last
-/// two windows, and the worker has not had the time for all of them since
-/// ([wasEmpty]).
+/// two windows, the pace is hardly older than that, and the worker has not had
+/// the time for all of them since ([wasEmpty]).
 ///
 /// It knows no socket and no clock.
 @internal
@@ -103,9 +103,14 @@ final class LineDoor {
   /// a door would have come to while nobody was in it.
   int _owed = 0;
 
-  /// For how many windows more the pace of before a moment without a line is
-  /// that of the line after it, which has none yet.
-  int _kept = 0;
+  /// For how long after it was read the pace of before a moment without a line
+  /// is that of the line after it, which has none yet. Nothing makes it last
+  /// longer: in a worker that has recovered no line may ever stand for long
+  /// enough to tell the new one.
+  static const Duration _keeps = Duration(milliseconds: 150);
+
+  int _paceUs = 0;
+  bool _isKept = false;
 
   /// A request was refused or sent away, for the line it found ([forLine]) or
   /// for something else.
@@ -121,12 +126,13 @@ final class LineDoor {
     final pace = _last;
     if (_closed &&
         pace != null &&
+        nowUs - _paceUs <= _keeps.inMicroseconds &&
         nowUs - _refusedUs <= 2 * window.inMicroseconds) {
       _owed -= (pace.ended + _atWork) * forUs ~/ pace.us + 1;
       if (_owed > 0) {
         // What ends without a line tells no pace.
         _pace.clear();
-        _kept = 2;
+        _isKept = true;
         return;
       }
     }
@@ -167,8 +173,11 @@ final class LineDoor {
     if (nowUs - startUs >= window.inMicroseconds) {
       _pace.read(nowUs, freed);
       final last = _pace.of(atWork);
-      if (last != null || _kept-- <= 0) {
-        _kept = 0;
+      if (last != null) {
+        _paceUs = nowUs;
+        _isKept = false;
+      }
+      if (!_isKept || nowUs - _paceUs > _keeps.inMicroseconds) {
         _last = last;
         _average = _pace.onAverage(atWork);
       }
@@ -204,7 +213,7 @@ final class LineDoor {
     _last = null;
     _average = null;
     _owed = 0;
-    _kept = 0;
+    _isKept = false;
     _pace.clear();
   }
 }

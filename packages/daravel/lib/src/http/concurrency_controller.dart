@@ -48,8 +48,9 @@ final class PoolUse {
     _holders[handedOut++ % size] = turn;
   }
 
-  /// Tells that the handler of [turn], one of [users], is done: it holds no
-  /// connection any more.
+  /// Tells that the handler of [turn], one of [users], is done. Queries it did
+  /// not wait for may still hold connections, but nobody is served by them any
+  /// more: whoever waits for them is refused as behind any others.
   void done(int turn) {
     users--;
     for (var n = 0; n < size; n++) {

@@ -1095,8 +1095,8 @@ sudah menunggu sejak awal tetap menunggu selama `DB_CONNECT_TIMEOUT` (10 s).
 Itu berakhir ketika koneksi kembali cukup cepat untuk antrean yang ada, dan
 seketika bila tidak ada lagi yang menunggu.
 
-Laporan lambat milik satu pengguna bukan keadaan itu. Sebuah request ditolak
-hanya bila koneksinya dipegang oleh request yang berbeda-beda: bila satu request mendapat lebih dari
+Laporan lambat milik satu pengguna bukan keadaan itu, selama request-nya
+masih berjalan. Sebuah request ditolak hanya bila koneksinya dipegang oleh request yang berbeda-beda: bila satu request mendapat lebih dari
 separuh koneksi yang terakhir diberikan, seperti sebuah ekspor atau halaman
 yang menjalankan query-nya bersamaan, yang lain menunggunya dan tidak ditolak.
 Pool dengan satu koneksi (`DB_POOL_SIZE=1`) tidak bisa membedakan keduanya,
