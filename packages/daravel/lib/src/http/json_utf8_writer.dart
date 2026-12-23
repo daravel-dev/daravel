@@ -391,48 +391,64 @@ final class JsonUtf8Writer {
     }
     final out = _buffer;
     final at = _length + 1;
-    final year = _digits(out, at, 4);
-    final month = _digits(out, at + 5, 2);
-    final day = _digits(out, at + 8, 2);
-    if (year < 0 ||
-        month < 1 ||
-        month > 12 ||
-        day < 1 ||
-        day > 28 && day > _daysIn(year, month) ||
-        out[at + 4] != 0x2D ||
-        out[at + 7] != 0x2D) {
+    if (length == 10) {
+      _putMidnight(out, at);
+    } else {
+      final separator = out[at + 10];
+      if (separator != 0x20 && separator != 0x54) {
+        return false;
+      }
+      if (length > 19) {
+        if (out[at + 19] != 0x2E) {
+          return false;
+        }
+        for (var i = at + 20; i < at + length; i++) {
+          if (!_isDigit(out[i])) {
+            return false;
+          }
+        }
+      }
+    }
+    out[at + 10] = 0x54; // T
+    // `YYYY-MM-` and `DDTHH:MM`, eight bytes at a time. XOR with the pattern
+    // leaves 0 to 9 for a digit and 0 for what stands between them; adding
+    // 0x76 and 0x7F sets the top bit of a byte that is more.
+    final yearMonth = _words.getUint64(at, Endian.little) ^ 0x2D30302D30303030;
+    final dayTime =
+        _words.getUint64(at + 8, Endian.little) ^ 0x30303A3030543030;
+    if (((yearMonth + 0x7F76767F76767676) |
+                yearMonth |
+                (dayTime + 0x76767F76767F7676) |
+                dayTime) &
+            -0x7F7F7F7F7F7F7F80 !=
+        0) {
       return false;
     }
-    if (length > 10) {
-      final separator = out[at + 10];
-      final hour = _digits(out, at + 11, 2);
-      final minute = _digits(out, at + 14, 2);
-      final second = _digits(out, at + 17, 2);
-      if (separator != 0x20 && separator != 0x54 ||
-          out[at + 13] != 0x3A ||
-          out[at + 16] != 0x3A ||
-          hour < 0 ||
-          hour > 23 ||
-          minute < 0 ||
-          minute > 59 ||
-          second < 0 ||
-          second > 59) {
-        return false;
-      }
-      if (length > 19 &&
-          (out[at + 19] != 0x2E || _digits(out, at + 20, length - 20) < 0)) {
-        return false;
-      }
+    if (out[at + 16] != 0x3A ||
+        !_isDigit(out[at + 17]) ||
+        !_isDigit(out[at + 18])) {
+      return false;
+    }
+    final month = _readTwo(out, at + 5);
+    final day = _readTwo(out, at + 8);
+    if (month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        day > 28 &&
+            day >
+                _daysIn(
+                  _readTwo(out, at) * 100 + _readTwo(out, at + 2),
+                  month,
+                ) ||
+        _readTwo(out, at + 11) > 23 ||
+        out[at + 14] > 0x35 ||
+        out[at + 17] > 0x35) {
+      return false;
+    }
+    if (dateOnly) {
+      _putMidnight(out, at);
     }
     out[at - 1] = 0x22; // "
-    out[at + 10] = 0x54; // T
-    if (dateOnly || length == 10) {
-      out[at + 11] = out[at + 12] = 0x30;
-      out[at + 13] = 0x3A; // :
-      out[at + 14] = out[at + 15] = 0x30;
-      out[at + 16] = 0x3A;
-      out[at + 17] = out[at + 18] = 0x30;
-    }
     out[at + 19] = 0x2E; // .
     for (var i = dateOnly || length <= 19 ? 20 : length; i < 26; i++) {
       out[at + i] = 0x30;
@@ -443,20 +459,23 @@ final class JsonUtf8Writer {
     return true;
   }
 
-  /// The number that [count] ASCII digits from [at] on write, or -1 when one
-  /// is none.
-  @pragma('vm:prefer-inline')
-  static int _digits(Uint8List bytes, int at, int count) {
-    var value = 0;
-    for (var i = at; i < at + count; i++) {
-      final digit = bytes[i] - 0x30;
-      if (digit < 0 || digit > 9) {
-        return -1;
-      }
-      value = value * 10 + digit;
-    }
-    return value;
+  /// Writes `T00:00:00` behind the day that starts at [at].
+  static void _putMidnight(Uint8List out, int at) {
+    out[at + 10] = 0x54; // T
+    out[at + 11] = out[at + 12] = 0x30;
+    out[at + 13] = 0x3A; // :
+    out[at + 14] = out[at + 15] = 0x30;
+    out[at + 16] = 0x3A;
+    out[at + 17] = out[at + 18] = 0x30;
   }
+
+  @pragma('vm:prefer-inline')
+  static bool _isDigit(int byte) => byte >= 0x30 && byte <= 0x39;
+
+  /// The number two ASCII digits write.
+  @pragma('vm:prefer-inline')
+  static int _readTwo(Uint8List bytes, int at) =>
+      bytes[at] * 10 + bytes[at + 1] - 0x210;
 
   /// Writes a number of [buffer], or with [quoted] the text of a date; false,
   /// with nothing written, where [ResultBuffer.putAscii] gives none.
