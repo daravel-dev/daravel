@@ -247,7 +247,8 @@ void main() {
       }
     });
 
-    test('is right with more names than are kept', () {
+    test('is right with more names than are kept, and keeps no more', () {
+      _tally.clear();
       final definition = notes();
       for (var i = 0; i < 2500; i++) {
         final model = definition.hydrate({'field_$i': i, ...row});
@@ -259,6 +260,7 @@ void main() {
           Response.encodeJson(model.toJson()),
         );
       }
+      expect(_tally.names, 1000);
     });
 
     test('changed after it was read, whose accessor adds an attribute, '
