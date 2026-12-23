@@ -471,6 +471,15 @@ const Map<String, (int, String)> _knownLongLived = {
         'migrator, in a command); cancelled when it is released',
   ),
   'database/database_manager.dart': (1, 'NotifyingDriver.listen, a call'),
+  'database/postgres/pg_connection.dart': (
+    2,
+    'the socket of a connection and that of a cancel; both open in the root '
+        'zone',
+  ),
+  'database/postgres/pg_transport.dart': (
+    1,
+    'the answer to an SSLRequest, for as long as the socket opens',
+  ),
   'database/postgres_driver.dart': (
     1,
     'LISTEN for its caller: the detached relay loop, or a worker loop',
@@ -600,6 +609,16 @@ const Map<String, String> _knownFutureFields = {
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
   'database/database_manager.dart:rollbacks': 'completed with no error',
+  'database/postgres/pg_connection.dart:_cancelling':
+      'never fails (it closes the connection instead)',
+  'database/postgres/pg_connection.dart:_closed': 'completed with no error',
+  'database/postgres/pg_connection.dart:_loggingIn':
+      'awaited only by the connect() that made it',
+  'database/postgres/pg_connection.dart:_over': 'completed with no error',
+  'database/postgres/pg_connection.dart:done':
+      'awaited only by the caller of its statement; others have _over',
+  'database/postgres/pg_pool.dart:turn':
+      'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',

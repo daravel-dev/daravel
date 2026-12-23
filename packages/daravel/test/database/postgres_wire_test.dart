@@ -1099,6 +1099,35 @@ void main() {
       expect(seen, ['I BEGIN;', 'T one', 'T two', 'T COMMIT;']);
     });
 
+    test('also when that one failed in an error zone of its own', () async {
+      final connection = await server();
+      answers = {
+        'bad': () async {
+          await slowly();
+          return Reply.error('23505', 'twice');
+        },
+      };
+      final caught = <Object>[];
+      await expectLater(
+        connection
+            .transaction((tx) async {
+              runZonedGuarded(() {
+                unawaited(tx.execute('bad', const []));
+              }, (error, _) => caught.add(error));
+            })
+            .timeout(const Duration(seconds: 2)),
+        throwsA(isA<pg.UniqueViolationException>()),
+      );
+      expect(caught, [isA<pg.UniqueViolationException>()]);
+      expect(seen, ['I BEGIN;', 'T bad', 'E ROLLBACK;']);
+      // And closing waits for a statement that fails elsewhere.
+      runZonedGuarded(() {
+        unawaited(connection.execute('bad', const []));
+      }, (error, _) => caught.add(error));
+      await connection.close().timeout(const Duration(seconds: 2));
+      expect(caught, hasLength(2));
+    });
+
     test('or it is not committed', () async {
       final connection = await server();
       late Future<void> lost;

@@ -59,6 +59,12 @@ final class _Call {
   // come between two messages of one.
   final Completer<void> done = Completer<void>.sync();
 
+  /// Completes with [done], never with an error, for others than its caller:
+  /// an error does not reach a listener in another error zone, who would wait
+  /// for ever.
+  Future<void> get over => (_over ??= Completer<void>.sync()).future;
+  Completer<void>? _over;
+
   bool cancelled = false;
 
   /// Whether the server is done with it.
@@ -739,6 +745,7 @@ final class PgWireConnection implements PgConnection {
     } else {
       call.done.complete();
     }
+    call._over?.complete();
   }
 
   // --- Sending ------------------------------------------------------------
@@ -1022,10 +1029,7 @@ final class PgWireConnection implements PgConnection {
   Future<void> close({bool force = false}) async {
     if (!force) {
       while (!_isClosed && _active != null) {
-        await Future.any([
-          _active!.done.future.then<void>((_) {}, onError: (_) {}),
-          closed,
-        ]);
+        await _active!.over;
       }
       if (!_isClosed && _socket != null && _unsent == null) {
         _writer
@@ -1266,8 +1270,7 @@ final class PgWireConnection implements PgConnection {
   /// Waits until every statement given to the connection has its answer.
   Future<void> _drained() async {
     while (_active != null || _queue.isNotEmpty) {
-      final last = _queue.isEmpty ? _active! : _queue.last;
-      await last.done.future.then<void>((_) {}, onError: (_) {});
+      await (_queue.isEmpty ? _active! : _queue.last).over;
     }
   }
 
