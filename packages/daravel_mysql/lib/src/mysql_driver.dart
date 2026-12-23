@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:math' show Random;
+import 'dart:math' show Random, max, min;
 import 'dart:io' show SecurityContext, stderr;
 import 'dart:typed_data' show Uint8List;
 
@@ -1666,7 +1666,7 @@ final class MySqlDriver
   /// it took.
   Future<T> _timed<T>(
     my.MySQLConnection connection,
-    PgReadHistory history,
+    _ReadHistory history,
     Future<T> Function(my.MySQLConnection connection) body,
   ) async {
     final begun = my.ReadBatch.now;
@@ -1679,7 +1679,13 @@ final class MySqlDriver
       if (connection.prepareAttempts != prepares) {
         time -= _roundTrip.time; // That went to the server and back too.
       }
-      history.ran(time, connection.bytesRead - bytes, begun, now);
+      history.ran(
+        time,
+        connection.bytesRead - bytes,
+        begun,
+        now,
+        isFirst: true,
+      );
       return value;
     } on Exception catch (error) {
       if (error is StatementTimeoutException ||
@@ -1703,7 +1709,7 @@ final class MySqlDriver
   _SharedRead? _sharedRead(
     String sql,
     List<Object?> bindings,
-    PgReadHistory history, {
+    _ReadHistory history, {
     required bool asColumns,
   }) {
     for (final value in bindings) {
@@ -1835,7 +1841,13 @@ final class MySqlDriver
       );
       return;
     }
-    shared.history.ran(time, read.size, read.begun, read.ended);
+    shared.history.ran(
+      time,
+      read.size,
+      read.begun,
+      read.ended,
+      isFirst: isFirst,
+    );
     shared.answer.complete(read.result);
   }
 
@@ -2212,7 +2224,40 @@ final class _ReadText {
   _ReadText({required this.isPlain});
 
   final bool isPlain;
-  final PgReadHistory history = PgReadHistory();
+  final _ReadHistory history = _ReadHistory();
+}
+
+/// What the runs of a read have shown. Here all of a batch wait for its
+/// slowest read, not only those behind it, so the limit is lower than that of
+/// [PgReadHistory].
+final class _ReadHistory {
+  /// Longer than this on the server, in microseconds, and it runs alone. It
+  /// counts for the shortest of the last runs, as a busy moment makes a run
+  /// longer.
+  static const int maxShortest = 500;
+
+  final PgReadHistory _runs = PgReadHistory();
+  int? _shortest;
+
+  bool get isShort => _runs.isShort && _shortest! <= maxShortest;
+
+  /// As [PgReadHistory.ran]; [isFirst] when no other read was sent before it
+  /// in the same write. The time of the others can be too short: answers that
+  /// came while this process was busy are read at once.
+  void ran(int time, int size, int begun, int now, {required bool isFirst}) {
+    if (isFirst) {
+      final shortest = _shortest;
+      // It grows each time: the table may have grown, and the first runs can
+      // count as less than 0, as the way to the server is not known yet.
+      _shortest = max(
+        0,
+        shortest == null ? time : min(time, shortest + (shortest >> 2) + 16),
+      );
+    }
+    _runs.ran(time, size, begun, now);
+  }
+
+  void wasLong(int now) => _runs.wasLong(now);
 }
 
 /// A read that waits for a connection, or for others to take it along.
@@ -2222,7 +2267,7 @@ final class _SharedRead {
   }
 
   final my.BatchedRead read;
-  final PgReadHistory history;
+  final _ReadHistory history;
   final Zone _zone = Zone.current;
   late _StatementLimit _limit;
 

@@ -141,6 +141,40 @@ void main() {
     expect(server.asked, [10, 11, 12, 13]);
   });
 
+  test('a read that takes a few milliseconds each time goes alone', () async {
+    const slow = 'SELECT ? AS slow';
+    driver = make();
+    await driver.connect();
+    server.before = (value) async {
+      if (value == 100) {
+        await Future<void>.delayed(const Duration(milliseconds: 3));
+      }
+    };
+    // The first run of all counts as the way to the server and back, until a
+    // shorter one shows how long that takes.
+    await driver.select(slow, [100]);
+    for (var i = 0; i < 3; i++) {
+      await read(0);
+    }
+    for (var i = 0; i < 15; i++) {
+      await driver.select(slow, [100]);
+    }
+    server.asked.clear();
+    await Future.wait([
+      read(0),
+      read(1),
+      driver.select(slow, [100]),
+      read(2),
+      read(3),
+    ]);
+    // All of a batch wait for its slowest.
+    expect(server.asked, [
+      0,
+      ...[1, 2, 3, null],
+      100,
+    ]);
+  });
+
   test('an error is the one of its own caller', () async {
     await open(make());
     server.answer = (value, right) =>
