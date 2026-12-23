@@ -1662,14 +1662,15 @@ final class Request {
     Map<String, String> attributes = const <String, String>{},
   }) async {
     final input = _all();
-    return Validator(
+    final answer = Validator(
       input is Future<Map<String, Object?>> ? await input : input,
       rules,
       messages: messages,
       attributes: attributes,
       container: Container.currentOrNull,
       locale: this.attributes['locale'] as String? ?? currentLocale(),
-    ).validate();
+    ).validateNow();
+    return answer is Future<ValidatedData> ? await answer : answer;
   }
 
   /// Schedules [callback] to run after the response has been sent

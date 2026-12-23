@@ -44,6 +44,55 @@ void main() {
     });
   }
 
+  test('two requests at once do not see each other', () async {
+    for (var seed = first; seed < first + 600; seed += 3) {
+      final seeds = [seed, seed + 1, seed + 2];
+      final alone = [
+        for (final seed in seeds) await _outcome(_Case(seed), _now),
+      ];
+      final together = await Future.wait([
+        for (final seed in seeds) _outcome(_Case(seed), _now),
+      ]);
+      expect(together, alone, reason: 'cases $seeds');
+    }
+  });
+
+  test('an object of the application is a value like any other', () async {
+    const data = {
+      'a': Object(),
+      'items': [Object()],
+    };
+    final validator = Validator(data, {'a': 'required', 'items.*': 'required'});
+    expect((await validator.validate()).toMap(), data);
+  });
+
+  test('what is below a map without a key type is not written to', () async {
+    Map<String, Object?> data() => {
+      'items': <Object?>[
+        <Object?, Object?>{
+          'tags': List<Object?>.unmodifiable(['a']),
+        },
+      ],
+    };
+    const rules = {'items': 'required', 'items.*.tags.*': 'required'};
+    final was = before.Validator(data(), rules);
+    expect((await was.validate()).toMap(), data());
+    final now = Validator(data(), rules);
+    expect((await now.validate()).toMap(), data());
+  });
+
+  test('a string is as long as its runes', () {
+    final random = Random(133);
+    const units = [0x61, 0xE9, 0x4E2D, 0xD83D, 0xDE00, 0xDBFF, 0xDFFF, 0xE000];
+    for (var i = 0; i < 5000; i++) {
+      final text = String.fromCharCodes([
+        for (var n = random.nextInt(8); n > 0; n--)
+          units[random.nextInt(units.length)],
+      ]);
+      expect(sizeOf(text), text.runes.length, reason: '${text.codeUnits}');
+    }
+  });
+
   // Without this the parts above could pass on cases that show nothing.
   test('the cases reach what the validator can do', () {
     expect(seen.keys, containsAll(_marks.keys));
@@ -68,6 +117,7 @@ final Map<String, Pattern> _marks = {
   'an input changed by a rule': RegExp(r'^shown: changes'),
   'boolean attributes': RegExp(r'^shown: .*booleans \{\S'),
   'two runs at once': RegExp(r'^at once'),
+  'a change while it runs': RegExp(r'^changed at once'),
 };
 
 Iterable<String> _features(List<String> outcome) => [
@@ -195,7 +245,26 @@ Future<List<String>> _outcome(_Case c, _Subject Function(_Case) make) async {
     await step('validated again', subject.validated);
   }
 
-  switch (random.nextInt(8)) {
+  switch (random.nextInt(9)) {
+    case 8:
+      // The caller goes on while the validation waits, or before its answer
+      // is asked for: a change of the input or of the rules in between.
+      out.add('changed at once');
+      final answer = random.nextBool() ? subject.validate() : subject.run();
+      try {
+        c.data['a'] = {'b': 'changed'};
+        c.data.remove('b');
+        if (c.data['items'] case final List<Object?> items) {
+          items.add({'id': 'added'});
+        }
+      } on UnsupportedError {
+        // An input that cannot be changed stays as it is.
+      }
+      subject.rules['items.*']?.add(Rules.string());
+      subject.rules['c']?.insert(0, Rules.nullable());
+      subject.rules['later'] = [Rules.required()];
+      await step('validate', () => answer);
+      await after();
     case 0 || 1 || 2:
       await step('run', subject.run);
       await after();
@@ -348,11 +417,11 @@ final class _Case {
         for (var i = 0; i < length; i++)
           _value(key == 'items' ? 'meta' : 'leaf', depth + 1),
       ];
-      return _one(12) ? List<Object?>.unmodifiable(list) : list;
+      return _one(6) ? List<Object?>.unmodifiable(list) : list;
     }
     const keys = ['id', 'b', 'meta', 'tags', 'name', 'x.y', '0', '1', '*', ''];
     final inner = _some(keys, 5);
-    if (_one(12)) {
+    if (_one(6)) {
       return <Object?, Object?>{
         for (final key in inner) key: _value(key, depth + 1),
         if (_one(3)) 7: _value('leaf', depth + 1),
@@ -361,7 +430,7 @@ final class _Case {
     final map = <String, Object?>{
       for (final key in inner) key: _value(key, depth + 1),
     };
-    return _one(12) ? Map<String, Object?>.unmodifiable(map) : map;
+    return _one(6) ? Map<String, Object?>.unmodifiable(map) : map;
   }
 
   Object _rulesFor() {
