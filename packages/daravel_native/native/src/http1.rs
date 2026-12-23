@@ -395,7 +395,10 @@ mod tests {
         let of = |n: usize| format!("GET / HTTP/1.1\r\nHost: a\r\nConnection: {}\r\n\r\n", vec!["a"; n].join(","));
         assert_eq!(head(of(9).as_bytes(), 10).unwrap().headers.len(), 10);
         assert_eq!(head(of(10).as_bytes(), 10).unwrap_err(), 431);
-        assert_eq!(head(of(100_000).as_bytes(), 65_535).unwrap_err(), 431);
+        // Minutes under Miri, which has seen the same lines above.
+        if !cfg!(miri) {
+            assert_eq!(head(of(100_000).as_bytes(), 65_535).unwrap_err(), 431);
+        }
         // With those behind them.
         let and = |n: usize| of(5).replace("\r\n\r\n", &format!("\r\n{}\r\n", "a: b\r\n".repeat(n)));
         assert_eq!(head(and(4).as_bytes(), 10).unwrap().headers.len(), 10);

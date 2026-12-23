@@ -206,13 +206,23 @@ impl Link {
 
     /// Whether the poll has an event, waiting at most `wait`: [Link::arm] ends
     /// it when something is due before.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(miri)))]
     fn ready(&self, wait: Option<Duration>) -> bool {
         let ms = wait.map_or(-1, |w| w.as_micros().div_ceil(1000).min(60_000) as i32);
         let mut p = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: one pollfd, which lives until the call returns; the
         // descriptor is open as long as this thread holds the link.
         unsafe { libc::poll(&mut p, 1, ms) > 0 }
+    }
+
+    /// Miri has no `poll`. This takes the event with it, which only a test
+    /// without sockets may do.
+    #[cfg(miri)]
+    fn ready(&self, wait: Option<Duration>) -> bool {
+        let ms = wait.map_or(-1, |w| w.as_micros().div_ceil(1000).min(60_000) as i32);
+        let mut e = libc::epoll_event { events: 0, u64: 0 };
+        // SAFETY: as above, with one event.
+        unsafe { libc::epoll_wait(self.fd, &mut e, 1, ms) > 0 }
     }
 
     /// Windows has no descriptor of the poll to wait on. To be written with
@@ -491,7 +501,7 @@ mod tests {
 
     #[test]
     fn memory_frees_by_its_address() {
-        for n in [0, 1, 17, 1 << 20] {
+        for n in [0, 1, 17, if cfg!(miri) { 1 << 12 } else { 1 << 20 }] {
             let p = dn_alloc(n);
             assert!(!p.is_null() && (p as usize).is_multiple_of(16));
             unsafe {
@@ -502,5 +512,139 @@ mod tests {
         }
         assert!(dn_alloc(-1).is_null() && dn_alloc(i64::MAX).is_null());
         unsafe { dn_free(std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn a_length_or_a_pointer_that_makes_no_sense_is_no_bytes() {
+        let cells = [1i32, 2, 3];
+        let p = cells.as_ptr();
+        unsafe {
+            assert_eq!(slice(p, 3), [1, 2, 3]);
+            for n in [0, -1, i64::MIN, i64::MAX, isize::MAX as i64 / 4 + 1] {
+                assert!(slice(p, n).is_empty(), "{n}");
+            }
+            assert!(slice(std::ptr::null::<i32>(), 3).is_empty());
+            assert!(slice(p.byte_add(1), 2).is_empty());
+            let mut b = [7u8; 4];
+            assert_eq!(slice_mut(b.as_mut_ptr(), 4).len(), 4);
+            for n in [0, -1, i64::MIN] {
+                assert!(slice_mut(b.as_mut_ptr(), n).is_empty(), "{n}");
+            }
+            assert!(slice_mut(std::ptr::null_mut(), 4).is_empty());
+        }
+    }
+
+    /// Each buffer is as long as the call says, and no byte longer: Miri sees
+    /// a read or a write past it.
+    #[test]
+    fn json_stays_in_its_buffers() {
+        use json::forms::*;
+        let mut plan = Vec::new();
+        let mut bytes = Vec::new();
+        let mut cells = Vec::new();
+        for (form, value) in [
+            (TEXT, &b"0123456789abcdef\"\n\xc3\xa9"[..]),
+            (DIGITS, b"-120"),
+            (INT64_BE, &i64::MIN.to_be_bytes()),
+            (HIDDEN, b""),
+            (DATE_TEXT, b"2026-01-02 03:04:05.12"),
+            (DATE_MYSQL, &[0xea, 7, 1, 2, 3, 4, 5, 1, 0, 0, 0]),
+            (DATE_PG_MICROS, &[0; 8]),
+        ] {
+            plan.extend_from_slice(&[form, 0, 2, 0, b',', b'k']);
+            cells.extend_from_slice(&[bytes.len() as i32, (bytes.len() + value.len()) as i32]);
+            bytes.extend_from_slice(value);
+        }
+        let call = |plan: &[u8], bytes: &[u8], cells: &[i32], first: i64, from: i64, out: &mut [u8], at: i64| {
+            let of = |n: usize| n as i64;
+            let end = unsafe {
+                dn_json(
+                    plan.as_ptr(),
+                    of(plan.len()),
+                    bytes.as_ptr(),
+                    of(bytes.len()),
+                    cells.as_ptr(),
+                    of(cells.len()),
+                    first,
+                    from,
+                    out.as_mut_ptr(),
+                    of(out.len()),
+                    at,
+                )
+            };
+            (end >> 40, (end & 0xff_ffff_ffff) as usize)
+        };
+        let mut out = vec![0; 256];
+        let (n, len) = call(&plan, &bytes, &cells, 0, 0, &mut out, 0);
+        assert_eq!(n, 7);
+        let whole = out[..len].to_vec();
+        // Every size of `out`, and going on from where it was full.
+        for room in 0..=len {
+            let mut out = vec![0; room];
+            let (n, at) = call(&plan, &bytes, &cells, 0, 0, &mut out, 0);
+            assert!(at <= room && out[..at] == whole[..at], "{room}");
+            let mut rest = vec![0; len];
+            rest[..at].copy_from_slice(&out[..at]);
+            assert_eq!(call(&plan, &bytes, &cells, 0, n, &mut rest, at as i64), (7, len));
+            assert_eq!(rest, whole);
+        }
+        // Every buffer cut short, and offsets of nowhere.
+        for cut in 0..plan.len() {
+            call(&plan[..cut], &bytes, &cells, 0, 0, &mut out, 0);
+        }
+        for cut in 0..bytes.len() {
+            call(&plan, &bytes[..cut], &cells, 0, 0, &mut out, 0);
+        }
+        for cut in 0..cells.len() {
+            call(&plan, &bytes, &cells[..cut], 0, 0, &mut out, 0);
+        }
+        for (first, from, at) in [(-1, -1, -1), (i64::MAX, i64::MAX, i64::MAX), (i64::MIN, 6, 255), (13, 0, 256)] {
+            call(&plan, &bytes, &cells, first, from, &mut out, at);
+        }
+        for (i, no) in [(0, i32::MAX), (1, i32::MAX), (1, -1), (4, i32::MAX), (5, i32::MIN)] {
+            let mut cells = cells.clone();
+            cells[i] = no;
+            call(&plan, &bytes, &cells, 0, 0, &mut out, 0);
+        }
+    }
+
+    #[test]
+    fn the_words_of_an_error_are_cut_to_the_buffer() {
+        for room in [0, 1, 200] {
+            let mut to = vec![0u8; room];
+            let n = unsafe { dn_error(2, to.as_mut_ptr(), room as i64) } as usize;
+            assert!(n <= room && std::str::from_utf8(&to[..n]).is_ok());
+            assert_eq!(n == 0, room == 0);
+        }
+    }
+
+    /// `dn_init` walks a table that Dart gives it.
+    #[test]
+    fn the_table_of_dart_is_read_to_its_end() {
+        type Entry = (*const c_char, *const c_void);
+        #[repr(C)]
+        struct Row(Entry);
+        #[repr(C)]
+        struct Api(c_int, c_int, *const Row);
+        let of = |major, rows: *const Row| {
+            let api = Api(major, 0, rows);
+            unsafe { dn_init((&raw const api).cast()) }
+        };
+        let other = c"Dart_Other".as_ptr();
+        let end = Row((std::ptr::null(), std::ptr::null()));
+        let rows = [Row((other, post as *const c_void)), end];
+        assert_eq!(unsafe { dn_init(std::ptr::null()) }, -1);
+        assert_eq!(of(2, std::ptr::null()), -1);
+        assert_eq!(of(1, rows.as_ptr()), -1);
+        assert_eq!(of(2, rows.as_ptr()), -1);
+        let name = c"Dart_PostInteger".as_ptr();
+        let none = [Row((name, std::ptr::null())), Row((std::ptr::null(), std::ptr::null()))];
+        assert_eq!(of(2, none.as_ptr()), -1);
+        let rows = [
+            Row((other, post as *const c_void)),
+            Row((name, post as *const c_void)),
+            Row((std::ptr::null(), std::ptr::null())),
+        ];
+        assert_eq!(of(2, rows.as_ptr()), 0);
     }
 }

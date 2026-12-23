@@ -298,7 +298,8 @@ mod tests {
         let mut q = Queue::default();
         // One waits all the time, others come and go.
         q.push(Lane::Client, 3);
-        for i in 0..100_000 {
+        // Miri takes its time.
+        for i in 0..if cfg!(miri) { 3_000 } else { 100_000 } {
             let token = 5 + 2 * (i % 100);
             q.push(Lane::Upgraded, token);
             q.push(Lane::Http, token - 1);

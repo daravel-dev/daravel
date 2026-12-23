@@ -319,6 +319,30 @@ mod tests {
         );
     }
 
+    /// Every day there is, against a calendar that goes on day by day.
+    #[test]
+    #[cfg_attr(miri, ignore = "3.6 million days")]
+    fn every_day_of_postgres() {
+        let (mut y, mut mo, mut d) = (1u32, 1u32, 1u32);
+        for days in -730_119..=2_921_939i32 {
+            let mut b = [0; 29];
+            pg(days as i64, 0, &mut To { b: &mut b, at: 0 }).unwrap();
+            let two = |i: usize| (b[i] - b'0') as u32 * 10 + (b[i + 1] - b'0') as u32;
+            assert_eq!((two(1) * 100 + two(3), two(6), two(9)), (y, mo, d), "{days}");
+            let leap = y % 4 == 0 && y % 100 != 0 || y % 400 == 0;
+            let long = [31, 28 + leap as u32, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo as usize - 1];
+            (y, mo, d) = match (mo, d) {
+                (12, 31) => (y + 1, 1, 1),
+                _ if d == long => (y, mo + 1, 1),
+                _ => (y, mo, d + 1),
+            };
+        }
+        assert_eq!((y, mo, d), (10_000, 1, 1));
+        for days in [i32::MIN, -730_120, 2_921_940, i32::MAX] {
+            assert_eq!(one(forms::DATE_PG_DAYS, &days.to_be_bytes()), None);
+        }
+    }
+
     #[test]
     fn stops_where_dart_goes_on() {
         let plan = [
