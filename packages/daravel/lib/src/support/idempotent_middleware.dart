@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../cache/cache.dart';
+import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
@@ -147,8 +148,14 @@ final class IdempotentMiddleware implements Middleware {
   static void compareBody(Request request, Object body) =>
       request.attributes[_bodyAttribute] = body;
 
+  /// Stands for the record while [handle] asks, in a transaction around the
+  /// route, whether there is one. It never stays.
+  static const String _ended = 'ended';
+
   @override
   Future<Response> handle(Request request, Next next) async {
+    // Of the try before, in a transaction with `attempts:`.
+    request.refusedInTransaction = false;
     if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
       return next(request);
     }
@@ -175,6 +182,11 @@ final class IdempotentMiddleware implements Middleware {
     final id = await _identify(request, key, container);
     final fingerprint = await _fingerprint(request);
     final record = 'idempotency:$id';
+    // Now: one that is lost counts as none.
+    final within = switch (cache.store) {
+      final DatabaseStore store => store.db.inTransactionOn(store.connection),
+      _ => false,
+    };
 
     Future<T> reach<T>(Future<T> Function() call) async {
       try {
@@ -188,6 +200,9 @@ final class IdempotentMiddleware implements Middleware {
           error: error,
           stackTrace: stackTrace,
         );
+        if (within) {
+          request.refusedInTransaction = true;
+        }
         throw const HttpException(
           503,
           'Service Unavailable',
@@ -238,8 +253,37 @@ final class IdempotentMiddleware implements Middleware {
     }
 
     try {
-      // The holder before this one may have finished since the first look.
-      final finished = await reach(() => cache.getStrict<String>(record));
+      // The holder before this one may have finished since the first look. A
+      // read in a transaction may not see that; an insert does. It is taken
+      // out again at once, so that no row but an answer is ever left. Not
+      // written as one that has ended instead: MySQL lets each prune wait
+      // for such a row until this transaction is over.
+      final free =
+          within &&
+          await reach(() async {
+            final free = await cache.add(record, _ended, ttl: ttl);
+            if (free) {
+              await cache.forget(record);
+            }
+            return free;
+          });
+      String? finished;
+      if (!within) {
+        finished = await reach(() => cache.getStrict<String>(record));
+      } else if (!free) {
+        final (:found, :value) = await reach(() => cache.getLocked(record));
+        if (!found) {
+          // There is a record, and this transaction cannot see it (PostgreSQL
+          // at REPEATABLE READ). The next one does.
+          throw const HttpException(
+            503,
+            'Service Unavailable',
+            headers: {'retry-after': '1'},
+          );
+        }
+        // One that is damaged counts as outside a transaction.
+        finished = value is String ? value : null;
+      }
       if (finished != null) {
         return await _replay(request, finished, fingerprint);
       }

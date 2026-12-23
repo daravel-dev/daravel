@@ -2187,6 +2187,15 @@ final class DatabaseStore
     return row;
   }
 
+  /// The value under [key], read with a lock: in a transaction, the row as it
+  /// is now and not as it was when the transaction began. `found`: whether
+  /// there is one that has not ended, also when its value is damaged.
+  @internal
+  Future<({bool found, Object? value})> getLocked(String key) async {
+    final row = await _row(key, lock: true);
+    return (found: row != null, value: _decode(row?['value']));
+  }
+
   /// A value this store wrote, or null. Laravel can share the table: its
   /// `serialize()` text and plain integers are misses here, not errors.
   static Object? _decode(Object? raw) {

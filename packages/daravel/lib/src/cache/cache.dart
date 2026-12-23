@@ -868,6 +868,16 @@ final class CacheRepository {
     return value is T ? value : fallback;
   }
 
+  /// [DatabaseStore.getLocked] of [store], which must be one.
+  @internal
+  Future<({bool found, Object? value})> getLocked(String key) async {
+    final read = await (store as DatabaseStore).getLocked(_key(key));
+    if (_counted(read.value)) {
+      await _dispatchRead(key, read.value);
+    }
+    return read;
+  }
+
   /// [many], as strict as [getStrict].
   Future<Map<String, Object?>> manyStrict(List<String> keys) async {
     final store = this.store;
