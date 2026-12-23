@@ -75,24 +75,55 @@ That run ended with exit code 2 ("not valid") although the generator was never
 more than 6 ms late: the check looked at the generator's processor time, and it
 spins. It now looks at how late requests were sent. No number was changed.
 
+Scenes 1 and 3 were run again on commit 36d646a68 (branch storm-door-133: the
+listen queue, the door and the pool of findings 1 to 3) with the same command on
+the same cores; its numbers are in the columns "now". The load average was 24 to
+30, and the four cores were 13 to 62 % busy with other work before the start of
+`native` and 26 to 57 % before `dart:io`, against 2 to 7 % in the first run. The
+other work went on beside both, so throughput does not compare from one column
+to the next; what was run in turns is under "Before and after in turns".
+
 ### Scene 1
 
-| Arrivals | native | dart:io |
-|---|---|---|
-| what it can do (64 clients) | 4,117/s, p99 53 ms | 4,032/s, p99 54 ms |
-| half of it, before | p50 0.41, p99 10.3 ms | p50 0.42, p99 8.4 ms |
-| 1x | 3,866/s good, p99 810 ms; 5,027 refused | 3,151/s good, p99 1.42 s; 17,612 refused, 1 cut |
-| 2x | 3,728/s good, p99 1.38 s; all others refused, p99 30 ms | 2,663/s good, p99 8.96 s; refusals p99 4.58 s; 2,044 without an answer |
-| 5x | 3,094/s good (75 %), p99 2.59 s; all others refused, p99 60 ms; 415 MB | 2,912/s good (72 %), p99 14.5 s; refusals p99 3.0 s; 227,592 without an answer; 315 MB |
-| 10x | 3,129/s good (76 %), p99 9.42 s; refusals p99 609 ms; 59,630 without an answer; 970 MB | 2,929/s good (73 %), p99 14.5 s; refusals p99 3.88 s; 631,617 without an answer; 371 MB |
-| half the load, 10 s after 5x / 10x | p99 12.0 / 10.8 ms, nothing refused | p99 12.4 / 12.6 ms, nothing refused |
-| writes answered with success (scene 6) | 95,890: none missing, none twice | 84,988: none missing, none twice |
-| jobs answered with success | 19,016: all ran, none twice | 16,934: all ran, none twice |
+| Arrivals | native | native, now | dart:io | dart:io, now |
+|---|---|---|---|---|
+| what it can do (64 clients) | 4,117/s, p99 53 ms | 4,275/s, p99 48 ms | 4,032/s, p99 54 ms | 4,667/s, p99 47 ms |
+| half of it, before | p50 0.41, p99 10.3 ms | p50 0.51, p99 18.7 ms | p50 0.42, p99 8.4 ms | p50 0.82, p99 20.9 ms |
+| 1x | 3,866/s good, p99 810 ms; 5,027 refused | 3,606/s good, p99 611 ms; 13,381 refused | 3,151/s good, p99 1.42 s; 17,612 refused, 1 cut | 2,853/s good, p99 674 ms; 36,288 refused |
+| 2x | 3,728/s good, p99 1.38 s; all others refused, p99 30 ms | 2,954/s good, p99 789 ms; all others refused, p99 760 ms | 2,663/s good, p99 8.96 s; refusals p99 4.58 s; 2,044 without an answer | 2,696/s good, p99 801 ms; all others refused, p99 769 ms |
+| 5x | 3,094/s good (75 %), p99 2.59 s; all others refused, p99 60 ms; 415 MB | 2,434/s good (57 %), p99 826 ms; all others refused, p99 760 ms; 218 MB | 2,912/s good (72 %), p99 14.5 s; refusals p99 3.0 s; 227,592 without an answer; 315 MB | 2,071/s good (44 %), p99 1.02 s; all others refused, p99 770 ms; 233 MB |
+| 10x | 3,129/s good (76 %), p99 9.42 s; refusals p99 609 ms; 59,630 without an answer; 970 MB | 1,936/s good (45 %), p99 1.72 s; all others refused, p99 771 ms; 547 MB | 2,929/s good (73 %), p99 14.5 s; refusals p99 3.88 s; 631,617 without an answer; 371 MB | 776/s good (17 %), p99 8.75 s; refusals p99 5.89 s; 99,415 without an answer; 520 MB |
+| half the load, 10 s after 5x / 10x | p99 12.0 / 10.8 ms, nothing refused | p99 75.7 / 40.5 ms, nothing refused | p99 12.4 / 12.6 ms, nothing refused | p99 50.6 / 21.3 ms, nothing refused |
+| writes answered with success (scene 6) | 95,890: none missing, none twice | 84,803: none missing, none twice | 84,988: none missing, none twice | 77,327: none missing, none twice |
+| jobs answered with success | 19,016: all ran, none twice | 16,973: all ran, none twice | 16,934: all ran, none twice | 15,559: all ran, none twice |
 
 Held: recovery, memory, refusals with `503` and `Retry-After` on native up to
 5x, every write once. **Broken**: 80 % of the throughput at 5x and 10x (72 to
 76 %), p99 of the accepted (both engines at 5x and 10x, `dart:io` from 2x), and on `dart:io`
 the refusal itself: from 2x on, thousands of requests get no answer at all.
+
+**Now** everything is answered up to 5x on `dart:io` and 10x on native, p99 of
+the accepted is 0.8 to 1.0 s up to 5x and 1.7 s at 10x on native, and no connection was cut in any scene. Still
+broken: 80 % of the throughput; on native the latency 10 s after 5x (75.7 ms
+against a limit of 48); and 10x on `dart:io`, 46,671 arrivals a second, where the
+queue of 4096 fills as well and the proxy has to limit. The refusals take longer
+than before at p99 since those are among them who waited 750 ms in line.
+
+**Before and after in turns**, storms of 15 s at 20,000 arrivals a second on
+native, the cores of the server and the generator 100 % busy with other work
+before each, so that both had the same:
+
+| | good answers a second, over the 15 s / until the last answer | p99 accepted | without an answer |
+|---|---|---|---|
+| 96b8ff364 | 2,240 / 1,293 and 2,006 / 1,082 | 10.6 and 11.9 s | 42,506 and 30,791 |
+| 36d646a68 | 2,140 / 1,892 and 1,877 / 1,695 | 1.08 and 1.12 s | none |
+
+"Goodput" of scene 1 divides all good answers by the 20 s of arrivals, also
+those that came later. The old server went on for up to 12 s after the last
+arrival, which counts in its favour.
+
+With `HTTP_MAX_CONCURRENCY=40`, 6 s at 20,000/s on the same busy cores: native
+1,472/s good, p99 1.0 s; `dart:io` 997/s, p99 2.5 s; nothing without an answer.
 
 ### Scene 3
 
@@ -100,19 +131,19 @@ the refusal itself: from 2x on, thousands of requests get no answer at all.
 counts the whole 40 s. `/up` answered `200` in every probe of every fault, and
 the server was never restarted.
 
-| Fault | | native | dart:io |
-|---|---|---|---|
-| database stopped | answers | 38,959 good, 41,041 `500`; longest 0.4 s | 37,040 good, 42,960 `500`; longest 0.3 s |
-| | `/up/ready` | `503` in 85 of 85 probes, `200` again after 0.9 s | `503` in 85 of 85, `200` again after 0.8 s |
-| database frozen | answers | 49,227 good, 30,400 `503`, **373 none**; longest 24.9 s | 47,133 good, 32,561 `503`, **306 none**; longest 26.1 s |
-| | `/up/ready` | `503` in 56 of 56, `200` again after 4.1 s | `503` in 54 of 54, `200` again after 3.2 s |
-| each query 500 ms slower | answers | 50,132 good, 29,579 `503`, **289 none**; longest 23.4 s | 46,604 good, 33,396 `503`; longest 24.8 s |
-| Redis stopped | answers | 60,301 good, 19,699 `503` (p99 2.7 ms) | 61,560 good, 18,440 `503` (p99 3 ms) |
-| | `/up/ready` | `503` in 85 of 85, `200` again after 1.0 s | `503` in 85 of 85, `200` again after 0.4 s |
-| Redis frozen | answers | 62,837 good, 17,163 `503`; longest 2.1 s | 62,640 good, 17,360 `503`; longest 2.0 s |
-| | `/up/ready` | `503` in 53 of 53, `200` again after 0.2 s | `503` in 28 of 28, `200` again after 0.1 s |
-| writes answered with success, all five | | 94,248: none missing, none twice | 92,624: none missing, none twice |
-| jobs answered with success | | 18,569: all ran, none twice | 18,587: all ran, none twice |
+| Fault | | native | native, now | dart:io | dart:io, now |
+|---|---|---|---|---|---|
+| database stopped | answers | 38,959 good, 41,041 `500`; longest 0.4 s | 41,602 good, 43,729 `500`, 163 `503`; longest 0.5 s | 37,040 good, 42,960 `500`; longest 0.3 s | 44,121 good, 49,104 `500`, 117 `503`; longest 0.4 s |
+| | `/up/ready` | `503` in 85 of 85 probes, `200` again after 0.9 s | `503` in 84 of 84, `200` again after 0.1 s | `503` in 85 of 85, `200` again after 0.8 s | `503` in 85 of 85, `200` again after 0.1 s |
+| database frozen | answers | 49,227 good, 30,400 `503`, **373 none**; longest 24.9 s | 42,561 good, 42,933 `503`, none without; longest 20.1 s | 47,133 good, 32,561 `503`, **306 none**; longest 26.1 s | 46,482 good, 46,860 `503`, none without; longest 20.1 s |
+| | `/up/ready` | `503` in 56 of 56, `200` again after 4.1 s | `503` in 54 of 54, `200` again after 0.8 s | `503` in 54 of 54, `200` again after 3.2 s | `503` in 55 of 55, `200` again after 0.8 s |
+| each query 500 ms slower | answers | 50,132 good, 29,579 `503`, **289 none**; longest 23.4 s | 43,985 good, 41,509 `503`, none without; longest 17.9 s | 46,604 good, 33,396 `503`; longest 24.8 s | 45,585 good, 47,757 `503`, none without; longest 18.5 s |
+| Redis stopped | answers | 60,301 good, 19,699 `503` (p99 2.7 ms) | 65,881 good, 19,613 `503` (p99 3.8 ms) | 61,560 good, 18,440 `503` (p99 3 ms) | 72,006 good, 21,336 `503` (p99 4.2 ms) |
+| | `/up/ready` | `503` in 85 of 85, `200` again after 1.0 s | `503` in 84 of 84, `200` again after 0.2 s | `503` in 85 of 85, `200` again after 0.4 s | `503` in 85 of 85, `200` again after 0.2 s |
+| Redis frozen | answers | 62,837 good, 17,163 `503`; longest 2.1 s | 66,754 good, 18,740 `503`; longest 2.1 s | 62,640 good, 17,360 `503`; longest 2.0 s | 72,963 good, 20,379 `503`; longest 2.0 s |
+| | `/up/ready` | `503` in 53 of 53, `200` again after 0.2 s | `503` in 52 of 52, `200` again after 0.3 s | `503` in 28 of 28, `200` again after 0.1 s | `503` in 35 of 35, `200` again after 0.2 s |
+| writes answered with success, all five | | 94,248: none missing, none twice | 97,133: none missing, none twice | 92,624: none missing, none twice | 104,026: none missing, none twice |
+| jobs answered with success | | 18,569: all ran, none twice | 19,627: all ran, none twice | 18,587: all ran, none twice | 20,934: all ran, none twice |
 
 Five seconds after the load the latency was as before in nine of the ten
 runs. The tenth, `dart:io` after the frozen database, had a p99 of 209 ms
@@ -123,6 +154,17 @@ Held: health tells the truth, everything comes back by itself, no write is
 wrong. **Broken**: with a database that is frozen or slow, the server holds
 every request for 10 s instead of refusing it, until the 20,000 connections the
 generator may open are all waiting (finding 3).
+
+**Now** (2,137 arrivals a second on native, 2,333 on `dart:io`) no request is
+without an answer in any fault, and with a frozen or slow database half of the
+refusals come within 0.2 ms and nine of ten within 0.8 ms. Their p99 is still
+10 s: that is `DB_CONNECT_TIMEOUT`, which those wait out that were waiting for a
+connection when it began. Ready again after 0.1 to 0.8 s. **Broken** on `dart:io`:
+"as before" 5 s after the load in three of five faults, p99 227 ms against 30
+after the frozen database, 128 against 41 after the stopped Redis, 482 against 71
+and 1,489 refused after the slow database. On native it held in all five. Run
+again, the cores were 100 % busy with other work and requests were refused
+before the fault began: whether it is the machine or the server is open.
 
 ### Scene 4
 
@@ -240,6 +282,11 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    without an answer), because two isolates answer some 4,500 to 7,000 requests a second,
    refusals included.
 
+   **Mended** in storm-door-133: `ServeOptions.listenBacklog` is 4096 on every
+   engine, each `dart:io` worker accepts 64 connections in a turn of its loop
+   instead of 16, and a request that came whole is refused before `dart:io`
+   reads it. The guide says what stays for the proxy.
+
 2. **The accepted wait for much longer than `HTTP_MAX_QUEUE_DELAY` (500 ms), and
    longer the more arrive**: p99 0.8, 1.4, 2.6 and 9.4 s at 1x, 2x, 5x and 10x on
    native. A request is let in or refused by what the line was, not by what it
@@ -260,6 +307,13 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    265,843 without an answer): there the queue is in front of the engine
    (finding 1).
 
+   **Mended** in storm-door-133, with `auto` and with a number: a request is
+   judged by the line it finds (`line_door.dart`) once the line has grown for
+   two windows; in such a storm whoever has waited 750 ms in line is sent away;
+   and `auto` sets its limit also while the worker is too busy starting
+   handlers to use its pool. Without the last one up to 3,252 handlers were
+   started in the first half second, and everybody waited behind the line.
+
 3. **A database that hands out no connection is not seen as a queue.**
    `server_engine.dart:1361` (`recordPoolWait`) hears of a wait when it is
    *over*; with a frozen database none ends, `:1381` reads fewer than two waits
@@ -271,6 +325,11 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    `--server-env HTTP_MAX_IN_FLIGHT=200` every promise of the scene held (0
    without an answer). Proposal: count the age of the oldest wait still going on
    as a wait of the current window.
+
+   **Mended** in storm-door-133: when a pool has given nobody a connection for
+   700 ms, a request that asks for its first one gets the `503` at once. It is
+   not done while one request holds more than half of the pool (a report).
+   Those that were waiting already wait for `DB_CONNECT_TIMEOUT` as before.
 
 4. **A stopped database is answered `500`, and each answer writes a stack trace.**
    41,041 and 42,960 requests in 20 s gave 204 MB (native) and 256 MB (`dart:io`)
@@ -303,6 +362,8 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    refusal costs CPU of the same two cores: on native 17,500 refusals a second
    took the room of about 1,000 good answers. Proposal: limit the rate in the
    proxy; there is nothing obviously wasteful to point at in the refusal itself.
+   Open: `dart:io` spends about 50 µs of processor time on each refusal, native
+   about 25, and storm-door-133 answers those the kernel dropped before.
 
 8. **200 slow readers of an 8 MB answer held 1.8 GB on `dart:io`** (668 MB on native):
    `Response.text` keeps each body whole in memory until its client has read it.
@@ -310,6 +371,13 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    slow readers the memory was 317 MB. Large answers belong in a stream or a
    file; the guide could say what a slow reader costs.
 
-Not explained: on `dart:io` at 2x and more, 500 to 1,300 uploads whose connection
-was cut without the `503` they were due (`_shedRequest`, `server_engine.dart:1621`);
-none was cut on native below 10x.
+Not explained in that run: on `dart:io` at 2x and more, 500 to 1,300 uploads whose
+connection was cut without the `503` they were due (`_shedRequest`,
+`server_engine.dart:1621`); none was cut on native below 10x. **Explained** since:
+they never reached the server. With its listen queue full, Linux lets a
+connection in by a SYN cookie, which only the first packet of the request
+proves; of 64 KB in several packets another one can come first, and is answered
+with a reset. Without Daravel, 600 connections at once to a queue of 128: 257 of
+the requests of 64 KB were reset and none of 10 bytes (the kernel's
+`SyncookiesFailed` counted 257); with a queue of 4096 none. The larger queue of
+finding 1 mends it, and `graceful_server_socket_test.dart` has the case.
