@@ -121,6 +121,89 @@ void main() {
     expect((await limiter.attempt('ann', 5, decay)).allowed, isTrue);
   });
 
+  test('the coordinator: a limiter asked by hand reads what was counted '
+      'without it', () async {
+    final limiter = RateLimiter(
+      store: ProcessRateLimitStore(_TimingOutChannel(), onError: errors.add),
+    );
+    expect(await limiter.tooManyAttempts('ann', 2, decay), isFalse);
+    await limiter.attempt('ann', 2, decay);
+    expect(await limiter.remaining('ann', 2, decay), 1);
+    expect(await limiter.availableIn('ann', 2, decay), Duration.zero);
+    await limiter.attempt('ann', 2, decay);
+    expect(await limiter.tooManyAttempts('ann', 2, decay), isTrue);
+    expect(
+      await limiter.availableIn('ann', 2, decay),
+      greaterThan(const Duration(seconds: 50)),
+    );
+    expect(await limiter.attempts('bob', decay), 0);
+    expect(errors, hasLength(8), reason: 'each of them is told');
+  });
+
+  test(
+    'the coordinator: failing closed, a limiter asked by hand throws',
+    () async {
+      final limiter = RateLimiter(
+        store: ProcessRateLimitStore(_TimingOutChannel(), failClosed: true),
+      );
+      await expectLater(
+        limiter.attempts('ann', decay),
+        throwsA(isA<CoordinatorException>()),
+      );
+      await expectLater(
+        limiter.availableIn('ann', 2, decay),
+        throwsA(isA<CoordinatorException>()),
+      );
+    },
+  );
+
+  test('the coordinator: clear() forgets what was counted without it, and '
+      'does not throw', () async {
+    final limiter = RateLimiter(
+      store: ProcessRateLimitStore(_TimingOutChannel(), onError: errors.add),
+    );
+    await limiter.attempt('ann', 1, decay);
+    errors.clear();
+    await limiter.clear('ann');
+    expect(errors, [isA<CoordinatorTimeoutException>()]);
+    expect((await limiter.attempt('ann', 1, decay)).allowed, isTrue);
+
+    final closed = RateLimiter(
+      store: ProcessRateLimitStore(_TimingOutChannel(), failClosed: true),
+    );
+    await expectLater(
+      closed.clear('ann'),
+      throwsA(isA<CoordinatorTimeoutException>()),
+    );
+  });
+
+  test('the cache: clear() during the outage does not throw, and the shared '
+      'count stays until its window ends', () async {
+    final limiter = RateLimiter(store: shared());
+    down = false;
+    await limiter.attempt('ann', 2, decay);
+    down = true;
+    await limiter.attempt('ann', 1, decay);
+    errors.clear();
+    await limiter.clear('ann');
+    expect(errors, [isA<CacheUnreachableException>()], reason: 'told once');
+    expect((await limiter.attempt('ann', 1, decay)).allowed, isTrue);
+    down = false;
+    expect(await limiter.attempts('ann', decay), 1);
+
+    down = true;
+    final closed = RateLimiter(
+      store: CacheRateLimitStore(
+        () => _Outage(cache, () => down),
+        failClosed: true,
+      ),
+    );
+    await expectLater(
+      closed.clear('ann'),
+      throwsA(isA<CacheUnreachableException>()),
+    );
+  });
+
   test('failsClosed() still refuses at once', () async {
     final limiter = RateLimiter(store: shared());
     final result = await limiter.attempt('ann', 5, decay, failClosed: true);

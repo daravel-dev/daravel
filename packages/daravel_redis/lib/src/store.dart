@@ -449,10 +449,15 @@ end''');
   // Rate limits: one round trip per attempt.
 
   /// Counts a hit unless the window is full; the window starts with its
-  /// first hit and its key expires with it.
+  /// first hit and its key expires with it. What `INCR` refuses (`1e3`, which
+  /// `tonumber` reads) fails here too, so that a full window is a count.
   static final RedisScript _hit = RedisScript('''
 local max = tonumber(ARGV[1])
-local hits = tonumber(redis.call('GET', KEYS[1]) or '0')
+local raw = redis.call('GET', KEYS[1]) or '0'
+if string.find(raw, '[^%d-]') then
+  return redis.error_reply('ERR value is not an integer or out of range')
+end
+local hits = tonumber(raw)
 if hits >= max then
   return {0, hits, redis.call('PTTL', KEYS[1])}
 end
@@ -482,6 +487,8 @@ return {1, hits, redis.call('PTTL', KEYS[1])}''');
     );
   }
 
+  static final RegExp _whole = RegExp(r'^-?\d+$');
+
   @override
   Future<({int hits, DateTime resetAt})?> currentWindow(String key) async {
     // One pipeline: of two commands sent apart, a lost connection is two
@@ -492,17 +499,21 @@ return {1, hits, redis.call('PTTL', KEYS[1])}''');
     ]);
     for (final reply in replies) {
       if (reply is RedisCommandException) {
-        throw reply;
+        // A key of another type: [hitWindow] fails on it as well.
+        throw reply.code == 'WRONGTYPE'
+            ? const DamagedCacheEntryException('in Redis')
+            : reply;
       }
     }
     final [raw as String?, ttl] = replies;
     if (raw == null) {
       return null;
     }
-    return (
-      hits: int.tryParse(raw) ?? 0,
-      resetAt: _resetAt(ttl! as int, Duration.zero),
-    );
+    final hits = _whole.hasMatch(raw) ? int.tryParse(raw) : null;
+    if (hits == null) {
+      throw const DamagedCacheEntryException('in Redis');
+    }
+    return (hits: hits, resetAt: _resetAt(ttl! as int, Duration.zero));
   }
 
   /// A sliding window in one hash: a field per window, the previous one

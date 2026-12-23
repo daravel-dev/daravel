@@ -558,7 +558,11 @@ abstract class QueryGrammar {
     BasicWhere(:final column, :final operator, :final value, :final escaped) =>
       '${column is RawExpression ? c.raw(column) : wrap(column)} '
           '${SqlTokens.compiledOperator(operator)} '
-          '${value is RawExpression ? c.raw(value) : c.bind(_operand(column, value))}'
+          '${switch (value) {
+            final RawExpression raw => c.raw(raw),
+            final QueryAst query => _subSelect(query, false, c),
+            _ => c.bind(_operand(column, value)),
+          }}'
           "${escaped ? " ESCAPE '${BasicWhere.likeEscape}'" : ''}",
     ColumnWhere(:final first, :final operator, :final second) =>
       '${wrap(first)} ${SqlTokens.operator(operator)} ${wrap(second)}',

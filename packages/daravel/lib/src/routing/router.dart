@@ -72,7 +72,7 @@ final class Router {
   final Map<String, _Binder> _binders = <String, _Binder>{};
   final Map<String, ModelDefinition<Model>> _models =
       <String, ModelDefinition<Model>>{};
-  RouteEntry? _fallback;
+  final List<RouteEntry> _fallbacks = <RouteEntry>[];
   bool _compiled = false;
 
   /// Base URL used for absolute URLs (set from `APP_URL` at boot).
@@ -100,8 +100,22 @@ final class Router {
   /// All registered routes in registration order.
   List<RouteEntry> get routes => List.unmodifiable(_routes);
 
-  /// The fallback route, if any.
-  RouteEntry? get fallbackRoute => _fallback;
+  /// The fallback route registered last, if any. A group with a `domain` may
+  /// have one of its own.
+  RouteEntry? get fallbackRoute => _fallbacks.lastOrNull;
+
+  /// Every fallback route: one per domain, and one without.
+  @internal
+  List<RouteEntry> get fallbackRoutes {
+    // Decided when it is read: `RouteEntry.domain` may follow [fallback].
+    final last = {
+      for (final route in _fallbacks) route.domainPattern?.source: route,
+    };
+    return [
+      for (final route in _fallbacks)
+        if (identical(last[route.domainPattern?.source], route)) route,
+    ];
+  }
 
   /// Router-wide parameter patterns (`Route::pattern`).
   Map<String, RegExp> get patterns => Map.unmodifiable(_patterns);
@@ -260,6 +274,12 @@ final class Router {
       redirect(from, to, status: 301);
 
   /// Registers the route used when nothing else matches a `GET` request.
+  ///
+  /// In a group with a `domain` it answers on the hosts of that domain only,
+  /// with the parameters of the host, as in Laravel. The fallback of the
+  /// request's own domain goes before the one without a domain. A second
+  /// fallback of the same domain, or a second without one, replaces the
+  /// first.
   RouteEntry fallback(Handler handler) {
     _ensureNotCompiled();
     RouteEntry.refuseWhileDeciding(this, 'A fallback route was registered');
@@ -269,8 +289,11 @@ final class Router {
       handler: handler,
       middleware: _current.middleware,
       namePrefix: _current.namePrefix,
+      wheres: _current.wheres,
+      scopeBindings: _current.scopeBindings ? true : null,
+      domain: _current.domain,
     )..markFallback();
-    _fallback = entry;
+    _fallbacks.add(entry);
     return entry;
   }
 
@@ -484,10 +507,12 @@ final class Router {
     if (column == definition.primaryKey) {
       key = _keyValue(definition, column, value);
       // A key kept as text (uuid and string keys) may be refused by the
-      // column, as `abc` by a PostgreSQL uuid; an integer key was parsed,
-      // and a ulid column is text. No schema read here: the lookup's SQL
-      // stays the same.
-      refusable = key is String && definition.keyType != KeyType.ulid;
+      // column, as `abc` by a PostgreSQL uuid; a ulid column is text. An
+      // integer key was parsed, and may be too large for a 32-bit column.
+      // No schema read here: the lookup's SQL stays the same.
+      refusable =
+          key is String && definition.keyType != KeyType.ulid ||
+          key is int && (key > 0x7fffffff || key < -0x80000000);
     } else {
       // Another column (`{post:number}`): read the value as the column's
       // type, so a word for an integer column finds no row on every
@@ -593,6 +618,7 @@ final class Router {
   }
 
   /// A word in an integer key can only miss, and PostgreSQL would refuse it.
+  /// An integer is read as for an integer column that is no key.
   Object? _keyValue(
     ModelDefinition<Model> definition,
     String column,
@@ -611,7 +637,9 @@ final class Router {
     final integer =
         column == definition.primaryKey &&
         const {KeyType.autoInt, KeyType.manualInt}.contains(definition.keyType);
-    return integer ? int.tryParse(value) : value;
+    return integer
+        ? const ColumnValueType(ColumnValueKind.integer).parse(value)
+        : value;
   }
 
   Relation<Model> _relationOn(Model parent, String param) {
@@ -666,7 +694,7 @@ final class Router {
   /// decision: the decision or the compile failed.
   @internal
   void forgetExpansions() {
-    for (final route in [..._routes, ?_fallback]) {
+    for (final route in [..._routes, ..._fallbacks]) {
       route.forgetExpansion();
     }
   }
@@ -677,7 +705,7 @@ final class Router {
   @internal
   void Function(MiddlewareRegistry registry)? beforeCompile;
 
-  /// Every route, the fallback last, in the order [compile] resolves them.
+  /// Every route, the fallbacks last, in the order [compile] resolves them.
   @internal
   List<RouteEntry> get compileOrder {
     // A leaf tries its routes in order: the more specific goes first, as a
@@ -688,10 +716,11 @@ final class Router {
     bool parameter(RouteEntry route) =>
         route.domainPattern?.names.isNotEmpty ?? false;
     return [
-      ..._routes.where(literal),
-      ..._routes.where(parameter),
-      ..._routes.where((route) => route.domainPattern == null),
-      ?_fallback,
+      for (final routes in [_routes, fallbackRoutes]) ...[
+        ...routes.where(literal),
+        ...routes.where(parameter),
+        ...routes.where((route) => route.domainPattern == null),
+      ],
     ];
   }
 
@@ -700,6 +729,10 @@ final class Router {
     final names = <String>{};
     final all = compileOrder;
     _hasDomains = all.any((route) => route.domainPattern != null);
+    _orderedFallbacks = [
+      for (final route in all)
+        if (route.isFallback) route,
+    ];
     for (final route in all) {
       if (!route.takeEarlyResolution()) {
         route.resolveMiddleware(registry);
@@ -722,8 +755,8 @@ final class Router {
   }
 
   /// Looks up the route for [method] + [path], honouring constraints.
-  /// `HEAD` falls back to `GET`. The fallback route (if any) answers `GET`
-  /// requests that match nothing else.
+  /// `HEAD` falls back to `GET`. The fallback route of [host] (if any)
+  /// answers `GET` requests that match nothing else.
   RouteMatch<RouteEntry>? lookup(String method, String path, {String? host}) {
     _ensureCompiled();
     final upper = method.toUpperCase();
@@ -738,9 +771,28 @@ final class Router {
         return viaGet;
       }
     }
-    final fallback = _fallback;
-    if (fallback != null && (upper == 'GET' || upper == 'HEAD')) {
-      return RouteMatch<RouteEntry>(fallback, const <String, String>{});
+    return upper == 'GET' || upper == 'HEAD' ? _fallbackOn(name) : null;
+  }
+
+  /// The fallback routes in the order they are asked: a literal domain, one
+  /// with parameters, none.
+  List<RouteEntry> _orderedFallbacks = const <RouteEntry>[];
+
+  /// Whether a fallback route answers `GET` requests on [host].
+  @internal
+  bool hasFallbackOn(String? host) => _fallbackOn(_hostName(host)) != null;
+
+  /// The fallback route that answers on [host], a normalized host name.
+  RouteMatch<RouteEntry>? _fallbackOn(String? host) {
+    for (final route in _orderedFallbacks) {
+      final domain = route.domainPattern;
+      if (domain == null) {
+        return RouteMatch<RouteEntry>(route, const <String, String>{});
+      }
+      final captured = host == null ? null : domain.match(host);
+      if (captured != null && route.matchesConstraints(captured, _patterns)) {
+        return RouteMatch<RouteEntry>(route, captured);
+      }
     }
     return null;
   }
@@ -792,8 +844,11 @@ final class Router {
   @internal
   Set<String> hostOnlyParameters(RouteEntry route, String path) {
     final names = route.domainPattern?.names;
-    if (names == null || names.isEmpty || route.isFallback) {
+    if (names == null || names.isEmpty) {
       return const {};
+    }
+    if (route.isFallback) {
+      return names.toSet();
     }
     final match = _trees[route.methods.first]!.lookupTrusted(
       path,
@@ -900,22 +955,47 @@ final class Router {
   /// Whether a route named [name] exists.
   bool has(String name) =>
       _routes.any((route) => route.routeName == name) ||
-      _fallback?.routeName == name;
+      fallbackRoutes.any((route) => route.routeName == name);
 
   /// Generates a path for the named route, substituting [params] and
   /// appending [query]. Optional parameters may be omitted; with [absolute]
   /// the [baseUrl] is prepended.
+  ///
+  /// An empty value of a parameter is a missing one, as in Laravel, because
+  /// no route matches it. The empty segments of a wildcard's value (`/a//b`)
+  /// are left out, as the route receives it without them, so no path begins
+  /// with `//`. A `.` or `..` segment, which a client resolves before it
+  /// sends the request, is an [ArgumentError].
+  ///
+  /// A route with a domain gets an absolute URL on its host. A parameter of
+  /// that host must be one the route answers: one label of a host name that
+  /// satisfies its `where`; any other is an [ArgumentError].
   String url(
     String name, {
     Map<String, Object?> params = const <String, Object?>{},
     Map<String, Object?> query = const <String, Object?>{},
     bool absolute = false,
   }) {
+    final (:host, :path) = _target(name, params, query);
+    if (host != null) {
+      return '${_baseScheme()}://$host$path';
+    }
+    return absolute ? '${_trimmedBase()}$path' : path;
+  }
+
+  /// The host of the route named [name], `null` without a domain, and its
+  /// path with the query.
+  ({String? host, String path}) _target(
+    String name,
+    Map<String, Object?> params,
+    Map<String, Object?> query,
+  ) {
     final route = _routes.firstWhere(
       (route) => route.routeName == name,
       orElse: () => throw ArgumentError('Route [$name] is not defined.'),
     );
     final segments = <String>[];
+    final inPath = <String>{};
     for (final segment in RadixTree.splitPath(route.path)) {
       final paramName =
           RadixTree.paramName(segment) ?? RadixTree.wildcardName(segment);
@@ -923,8 +1003,15 @@ final class Router {
         segments.add(segment);
         continue;
       }
-      final value = params[paramName] ?? route.defaultValues[paramName];
-      if (value == null) {
+      final isWildcard = RadixTree.wildcardName(segment) != null;
+      var parts = _pathParts(params[paramName], isWildcard: isWildcard);
+      if (parts.isEmpty) {
+        parts = _pathParts(
+          route.defaultValues[paramName],
+          isWildcard: isWildcard,
+        );
+      }
+      if (parts.isEmpty) {
         if (RadixTree.isOptional(segment)) {
           continue;
         }
@@ -932,12 +1019,16 @@ final class Router {
           'Missing required parameter [$paramName] for route [$name].',
         );
       }
-      final isWildcard = RadixTree.wildcardName(segment) != null;
-      segments.add(
-        isWildcard
-            ? '$value'.split('/').map(Uri.encodeComponent).join('/')
-            : Uri.encodeComponent('$value'),
-      );
+      if (parts.contains('.') || parts.contains('..')) {
+        throw ArgumentError.value(
+          parts.join('/'),
+          paramName,
+          'The route [$name] has no URL for a path segment "." or "..": '
+          'a client resolves it, escaped or not, to another path',
+        );
+      }
+      inPath.add(paramName);
+      segments.addAll(parts.map(Uri.encodeComponent));
     }
     var path = '/${segments.join('/')}';
     final queryString = Uri(
@@ -950,20 +1041,66 @@ final class Router {
       path = '$path?$queryString';
     }
     final domain = route.domainPattern;
-    if (domain != null) {
-      final host = domain.fill(
-        params,
-        (parameter) => throw ArgumentError(
-          'Missing required parameter [$parameter] for route [$name].',
-        ),
-      );
-      return '${Uri.parse(baseUrl).scheme}://$host$path';
+    if (domain == null) {
+      return (host: null, path: path);
     }
-    return absolute ? '${_trimmedBase()}$path' : path;
+    final host = domain.fill(
+      params,
+      (parameter) => throw ArgumentError(
+        'Missing required parameter [$parameter] for route [$name].',
+      ),
+    );
+    _checkHost(route, name, domain, host, inPath);
+    return (host: host, path: path);
+  }
+
+  /// The path segments [value] fills: one, or those of a wildcard's value
+  /// without the empty ones, which a request's path is matched without too.
+  /// None for null and for an empty value, which no route matches.
+  static List<String> _pathParts(Object? value, {required bool isWildcard}) {
+    final text = '${value ?? ''}';
+    return [
+      for (final part in isWildcard ? text.split('/') : [text])
+        if (part.isNotEmpty) part,
+    ];
+  }
+
+  /// Refuses a [host] on which [route] would not answer, read as a request
+  /// for it is. A parameter that is also one of the path ([inPath]) is
+  /// checked with the path's value there, not with the host's.
+  void _checkHost(
+    RouteEntry route,
+    String name,
+    DomainPattern domain,
+    String host,
+    Set<String> inPath,
+  ) {
+    final captured = domain.match(DomainPattern.normalize(host));
+    if (captured == null) {
+      throw ArgumentError.value(
+        host,
+        'params',
+        'The route [$name] does not answer on this host',
+      );
+    }
+    captured.removeWhere((parameter, _) => inPath.contains(parameter));
+    final failed = route.failedConstraint(captured, _patterns);
+    if (failed != null) {
+      throw ArgumentError.value(
+        failed.value,
+        failed.parameter,
+        'The route [$name] does not answer on this host: its constraint is '
+        '${failed.pattern.pattern}',
+      );
+    }
   }
 
   /// Generates a signed URL (absolute by default) that
   /// `ValidateSignatureMiddleware` can verify; [expires] adds expiry.
+  ///
+  /// Refuses what [url] refuses, before anything is signed. `signature` and
+  /// `expires` are reserved, as in Laravel: a [query] that holds one of them
+  /// is an [ArgumentError].
   String signedUrl(
     String name, {
     Map<String, Object?> params = const <String, Object?>{},
@@ -977,18 +1114,26 @@ final class Router {
         'Signed URLs require APP_KEY (run `dartisan key:generate`).',
       );
     }
-    final target = url(name, params: params, query: query);
-    // A domain route comes back absolute; the signature covers the path.
-    final origin = target.startsWith('/') ? null : Uri.parse(target).origin;
+    for (final reserved in const [
+      UrlSigner.signatureParam,
+      UrlSigner.expiresParam,
+    ]) {
+      if (query.containsKey(reserved)) {
+        throw ArgumentError(
+          '"$reserved" is reserved in the query of a signed URL (how long it '
+              'is valid is `expires:`)',
+          'query',
+        );
+      }
+    }
+    final (:host, :path) = _target(name, params, query);
     final signed = signer.sign(
-      origin == null ? target : target.substring(origin.length),
+      path,
       expires: expires == null ? null : Clock.now().add(expires),
-      host: origin == null
-          ? null
-          : DomainPattern.normalize(Uri.parse(target).host),
+      host: host == null ? null : DomainPattern.normalize(host),
     );
-    if (origin != null) {
-      return '$origin$signed';
+    if (host != null) {
+      return '${_baseScheme()}://${host.toLowerCase()}$signed';
     }
     return absolute ? '${_trimmedBase()}$signed' : signed;
   }
@@ -1032,6 +1177,9 @@ final class Router {
     ];
     return '/${segments.join('/')}';
   }
+
+  /// The scheme of the URLs of routes with a domain.
+  String _baseScheme() => Uri.parse(baseUrl).scheme;
 
   String _trimmedBase() => baseUrl.endsWith('/')
       ? baseUrl.substring(0, baseUrl.length - 1)

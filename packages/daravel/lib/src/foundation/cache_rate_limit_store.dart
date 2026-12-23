@@ -19,7 +19,11 @@ part of 'application.dart';
 /// this server alone, and [onError] is told: an outage neither takes a page
 /// down nor lifts a limit. [failClosed], or the limit's own
 /// [Limit.failClosed], refuses them instead. Either way the result is
-/// [RateLimitResult.degraded].
+/// [RateLimitResult.degraded]. A counter the store cannot count in, because
+/// what is there is no number, is counted there too, until its entry ends, and
+/// [attempts] and [availableIn] ask there; with [failClosed] they throw, as
+/// while the store cannot be read. SQLite and the stores in memory and in
+/// files start such a counter over instead.
 final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   /// [store] is resolved on first use (the cache is built after the
   /// limiter at boot).
@@ -66,11 +70,10 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     _ => 0,
   };
 
-  /// A store that cannot be read is an error, as the other limiters' is: a
-  /// miss would say that nobody has used the limit. A damaged entry is a
-  /// miss: what it counted is lost, the hits start over with the next
-  /// attempt, and an error would leave the limit off until somebody removes
-  /// the entry.
+  /// A store that cannot be read is an error: a miss would say that nobody
+  /// has used the limit. A damaged entry is a miss: what it counted is lost,
+  /// the hits start over with the next attempt, and an error would leave the
+  /// limit off until somebody removes the entry.
   static Future<Object?> _read(CacheStore store, String key) async {
     try {
       return await _strict(store, key);
@@ -290,7 +293,14 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   Future<int> attempts(String key, Duration decay) async {
     final store = this.store;
     if (store is WindowCounterStore) {
-      return (await store.currentWindow(_windowKey(key)))?.hits ?? 0;
+      try {
+        return (await store.currentWindow(_windowKey(key)))?.hits ?? 0;
+      } on DamagedCacheEntryException {
+        if (failClosed) {
+          rethrow;
+        }
+        return fallback.attempts(key, decay); // Where [_guard] counts it.
+      }
     }
     return _int(await _read(store, '$prefix$key'));
   }
@@ -303,10 +313,17 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
   ) async {
     final store = this.store;
     if (store is WindowCounterStore) {
-      final window = await store.currentWindow(_windowKey(key));
-      return window == null || window.hits < maxAttempts
-          ? Duration.zero
-          : _until(window.resetAt);
+      try {
+        final window = await store.currentWindow(_windowKey(key));
+        return window == null || window.hits < maxAttempts
+            ? Duration.zero
+            : _until(window.resetAt);
+      } on DamagedCacheEntryException {
+        if (failClosed) {
+          rethrow;
+        }
+        return fallback.availableIn(key, maxAttempts, decay);
+      }
     }
     if (await attempts(key, decay) < maxAttempts) {
       return Duration.zero;
@@ -317,6 +334,10 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
         : _until(DateTime.fromMillisecondsSinceEpoch(resetAtMs, isUtc: true));
   }
 
+  /// Forgets the attempts of [key]. While the cache store cannot be reached,
+  /// [onError] is told and only what [fallback] counted is forgotten: the
+  /// shared count stays until its window ends. Throws instead when
+  /// [failClosed].
   @override
   Future<void> clear(String key) async {
     _unreadable.remove(key);
@@ -327,11 +348,22 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     } on CoordinatorException {
       // What counts in an outage must not fail while there is none.
     }
-    await store.forget('$prefix$key');
-    await store.forget('$prefix$key:timer');
-    await store.forget(_windowKey(key));
-    await store.forget('$prefix$key:sliding');
-    await store.forget('$prefix$key:gcra');
+    try {
+      final store = this.store;
+      await store.forget('$prefix$key');
+      await store.forget('$prefix$key:timer');
+      final forget = store is CounterForgettingCacheStore
+          ? store.forgetCounter
+          : store.forget;
+      await forget(_windowKey(key));
+      await forget('$prefix$key:sliding');
+      await forget('$prefix$key:gcra');
+    } on Exception catch (error) {
+      if (failClosed) {
+        rethrow;
+      }
+      onError?.call(error);
+    }
   }
 
   /// Not supported: the cache is shared with the application, so flushing it

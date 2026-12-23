@@ -157,7 +157,8 @@ common elements (`div`, `span`, `p`, `h1`–`h3`, `a`, `ul`/`ol`/`li`, tables,
 `form`, `input`, `label`, `button`, `img`, `meta`, `link`, `br`, `hr`, …),
 `el(tag, ...)` for any other, and attributes where `true` writes a bare
 attribute (`required`) and `false`/`null` leave it out. Every element helper
-takes `id`, `classes` and `attributes`, and `attributes` is written last, so
+takes `id`, `classes` and `attributes` by name (`el()` takes them by position:
+`el('details', [...], null, null, {'open': true})`), and `attributes` is written last, so
 `link(rel: 'stylesheet', href: ..., attributes: {'integrity': ...})` or
 `tbody(id: 'rows', [...])` need no `el()`. It is a separate import because
 names such as `a`, `p` and `text` would clash with ordinary variables.

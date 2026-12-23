@@ -247,7 +247,11 @@ void main() {
         fake.named('midtrans').event('ORDER-42', PaymentStatus.paid, amount: 1),
       );
       log.assertLogged(LogLevel.error, 'Amount mismatch');
-      expect(log.records.single.context['order'], 'ORDER-42');
+      // Beside the line of the package itself.
+      final own = log.records.singleWhere(
+        (record) => record.message == 'Amount mismatch',
+      );
+      expect(own.context['order'], 'ORDER-42');
     });
     expect(await status(), 'pending');
   });

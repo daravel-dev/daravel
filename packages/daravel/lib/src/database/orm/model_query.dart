@@ -50,6 +50,7 @@ final class ModelQuery<T extends Model> {
     _withoutTrashed = other._withoutTrashed;
     _withoutGlobalScopes = other._withoutGlobalScopes;
     _autoload = other._autoload;
+    _only = other._only;
     _withoutNamedScopes.addAll(other._withoutNamedScopes);
   }
 
@@ -73,6 +74,7 @@ final class ModelQuery<T extends Model> {
   bool _withoutTrashed = false;
   bool _withoutGlobalScopes = false;
   bool _autoload = false;
+  WhereClause Function()? _only;
   final Set<String> _withoutNamedScopes = <String>{};
 
   /// The database manager this query runs on.
@@ -1174,6 +1176,13 @@ final class ModelQuery<T extends Model> {
   // Execution
   // ---------------------------------------------------------------------------
 
+  /// Holds this query to the rows [condition] describes, whatever is added
+  /// to it: an `orWhere` does not get out of it, `withTrashed()` and
+  /// `withoutGlobalScopes()` do not drop it. The row a one-of-many relation
+  /// picked (`HasOne.ofMany`). [condition] is asked each time the query runs.
+  @internal
+  void holdOnly(WhereClause Function() condition) => _only = condition;
+
   /// The builder this query runs: a copy with the global scopes, the soft
   /// delete constraint and the `withCount` columns applied. The query itself
   /// is left as it is, so it can be extended and run again.
@@ -1211,6 +1220,9 @@ final class ModelQuery<T extends Model> {
           (!scoped._withTrashed && !scoped._withoutGlobalScopes)) {
         scoped._callScope(() => scoped.builder.whereNull(column));
       }
+    }
+    if (_only case final only?) {
+      scoped._callScope(() => scoped.builder.where(only()));
     }
     return scoped;
   }
@@ -1823,6 +1835,7 @@ final class ModelQuery<T extends Model> {
       .._withoutTrashed = _withoutTrashed
       .._withoutGlobalScopes = _withoutGlobalScopes
       .._autoload = _autoload
+      .._only = _only
       .._withoutNamedScopes.addAll(_withoutNamedScopes);
     final alias = _tableAlias;
     if (alias != null) {

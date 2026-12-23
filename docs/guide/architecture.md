@@ -12,7 +12,7 @@ ahead-of-time compiled, statically typed language cannot share with PHP.
    middleware, the radix-tree router, route model binding, the route's
    middleware, declared validation (`.validates()`), and the handler.
 3. The handler's result becomes a response: a `Response`, a resource, a
-   model, a map or list (JSON), a string (text) or `null` (204).
+   model, a map or list (JSON), a string (text) or `null` (200, empty).
 4. After the response is written, terminable middleware and
    `request.defer()` callbacks run.
 

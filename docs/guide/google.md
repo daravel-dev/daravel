@@ -153,9 +153,10 @@ meeting.meetUrl = event.meetUrl;
 <!-- /include -->
 
 Google emails the guests (`sendUpdates: SendUpdates.all`, the default; also
-`externalOnly` and `none`). A `DateTime` in UTC is an instant; any other is
-a wall clock time in the event's `timeZone` or the calendar's
-(`APP_TIMEZONE`); `EventTime.date(day)` is an all-day event.
+`externalOnly` and `none`). A `DateTime` in UTC is an instant, and so is one
+in a zone (`Clock.nowIn('Asia/Tokyo')`), whose zone the event gets unless you
+name a `timeZone`; any other is a wall clock time in the event's `timeZone`
+or the calendar's (`APP_TIMEZONE`); `EventTime.date(day)` is an all-day event.
 
 | Call | Does |
 | :-- | :-- |

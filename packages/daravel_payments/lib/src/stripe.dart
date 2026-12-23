@@ -208,6 +208,7 @@ final class StripeGateway implements PaymentGateway {
           (session['payment_method_types'] as List<Object?>?)?.firstOrNull
               as String?,
       reference: session['id'] as String?,
+      checkoutReference: session['id'] as String?,
       raw: session,
     );
   }

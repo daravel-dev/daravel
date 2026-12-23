@@ -65,7 +65,11 @@ adds Sanctum's `token_prefix`; `AUTH_TOKEN_EXPIRATION` (minutes) sets a
 global lifetime. A token whose `expires_at` is `NULL` (or PostgreSQL's
 `infinity`) never expires; one whose `expires_at` is no date counts as
 expired. `tokenCan`, `revokeCurrent`, `revokeAll` and
-`sanctum:prune-expired` are available on `Auth.tokenGuard()`.
+`pruneExpired` are available on `Auth.tokenGuard()`. There is no
+`sanctum:prune-expired` command: call
+`Auth.tokenGuard().pruneExpired(olderThan: const Duration(hours: 24))` from the
+schedule, where `olderThan` is the command's `--hours`. Without it, every expired
+token is deleted.
 
 Each guard keeps the token it authenticated the request with, and answers
 only from a token it authenticated itself.
@@ -190,8 +194,8 @@ On Linux, EdDSA tokens are signed and verified by the system's `libcrypto`
 (OpenSSL 3, `libcrypto.so.3`): the same tokens, byte for byte, some twenty
 times as fast as the Dart implementation (about 0.05 ms to sign a token and
 0.1 ms to verify one, instead of 2 ms). Where the library is missing (a slim container image may not have
-it), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
-implementation signs and verifies.
+it), on other systems, or with `DARAVEL_NATIVE_CRYPT=false` in the environment of the
+process (it is not read from `.env`), the Dart implementation signs and verifies.
 
 ### Register, login and logout with JWT
 
@@ -317,7 +321,7 @@ The signature is the 64 bytes `r || s` of RFC 7518. On Linux the system's
 `libcrypto` signs and verifies, some thirty times as fast as the Dart
 implementation (`pointycastle`): about 0.15 ms instead of 6 ms to verify a
 token, and the same with a key read from PEM, whose public key OpenSSL
-derives. Elsewhere, or with `DARAVEL_NATIVE_CRYPT=false`, the Dart
+derives. Elsewhere, or with `DARAVEL_NATIVE_CRYPT=false` in the environment, the Dart
 implementation does. Verification gives the same answers either way: for
 the few invalid signatures on which OpenSSL reports an error instead of a
 refusal (5 of the 262 Wycheproof vectors), the Dart implementation
@@ -373,7 +377,7 @@ secret that holds a comma is listed in its `base64:` form. A guard that
 moves from `APP_KEY` to a `JWT_SECRET` of its own lists the `APP_KEY` the
 same way. Once the tokens a previous secret signed have expired
 (`JWT_TTL`), remove it: from then on, a token it signed is refused. The
-list is not read with `JWT_ALGO=EdDSA`.
+list is read for HS256 only, not with `JWT_ALGO=EdDSA` or `ES256`.
 
 A previous secret verifies a token whatever `kid` its header holds, so
 `JWT_KID` may stay, change, appear or go at the rotation: the tokens
@@ -538,7 +542,8 @@ limit) wait, each for at most `HASH_QUEUE_TIMEOUT` (`30s`); past either
 
 On Linux, bcrypt runs in the system's C library (libxcrypt's `crypt_rn`,
 the implementation PHP uses), so a login costs what it costs in Laravel; on
-other systems, or with `DARAVEL_NATIVE_CRYPT=false`, a Dart implementation
+other systems, or with `DARAVEL_NATIVE_CRYPT=false` in the environment of the
+process (it is not read from `.env`), a Dart implementation
 gives the same hashes about 1.5 times slower. Both read `$2a$`, `$2b$` and
 `$2y$` hashes and use the first 72 bytes of a password, as PHP does.
 

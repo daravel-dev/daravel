@@ -1,6 +1,7 @@
 import 'package:timezone/timezone.dart' as tz;
 
 import '../foundation/clock.dart';
+import '../foundation/wall_clock.dart';
 
 /// `10.minutes`, `7.days` for `Cache.remember`, token expiry, `travel()`.
 extension DaravelDurationInt on int {
@@ -62,11 +63,16 @@ extension DaravelDateTime on DateTime {
     _ => DateTime.fromMicrosecondsSinceEpoch(instant.microsecondsSinceEpoch),
   };
 
-  /// Midnight at the start of this day.
-  DateTime get startOfDay =>
-      isUtc ? DateTime.utc(year, month, day) : DateTime(year, month, day);
+  // The answers below are in this date's zone, as Carbon's: UTC for a UTC
+  // date, the location of a `TZDateTime` (`Clock.nowIn`), the process's zone
+  // for a local date.
 
-  /// The last microsecond of this day.
+  /// Midnight at the start of this day, in this date's zone. On a day whose
+  /// midnight the clocks skip it is the first moment after, 01:00, as
+  /// Carbon's.
+  DateTime get startOfDay => _at(year, month, day);
+
+  /// The last microsecond of this day, in this date's zone.
   DateTime get endOfDay => _at(year, month, day, 23, 59, 59, 999, 999);
 
   DateTime _at(
@@ -78,27 +84,37 @@ extension DaravelDateTime on DateTime {
     int second = 0,
     int millisecond = 0,
     int microsecond = 0,
-  ]) => isUtc
-      ? DateTime.utc(
-          year,
-          month,
-          day,
-          hour,
-          minute,
-          second,
-          millisecond,
-          microsecond,
-        )
-      : DateTime(
-          year,
-          month,
-          day,
-          hour,
-          minute,
-          second,
-          millisecond,
-          microsecond,
-        );
+  ]) {
+    final wall = DateTime.utc(
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+      millisecond,
+      microsecond,
+    );
+    return switch (this) {
+      _ when isUtc => wall,
+      // By `instantOfWallClock`, because `TZDateTime`'s constructor reads a
+      // time the clocks show twice, or skip, otherwise than PHP does.
+      final tz.TZDateTime zoned => tz.TZDateTime.from(
+        instantOfWallClock(wall, zoned.location, keep: zoned.timeZone.offset),
+        zoned.location,
+      ),
+      _ => DateTime(
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        millisecond,
+        microsecond,
+      ),
+    };
+  }
 
   DateTime _withDate(int year, int month, int day) =>
       _at(year, month, day, hour, minute, second, millisecond, microsecond);

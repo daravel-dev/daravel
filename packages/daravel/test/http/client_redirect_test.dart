@@ -291,9 +291,66 @@ void main() {
     final (base, got) = await redirecting({'/start': (303, 'shop://paid')});
     await expectLater(
       app.run(() => Http.retry(3, delay: Duration.zero).post('$base/start')),
-      throwsA(isA<ArgumentError>()),
+      throwsA(isA<ConnectionException>()),
     );
     expect(got, hasLength(1));
+  });
+
+  test('nor when the GET that follows fails', () async {
+    final gone = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final closed = 'http://127.0.0.1:${gone.port}/x';
+    await gone.close();
+    final silent = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => silent.close(force: true));
+    silent.listen((_) {});
+    final down = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => down.close(force: true));
+    down.listen((r) {
+      r.response.statusCode = 503;
+      r.response.close();
+    });
+    for (final (name, to) in [
+      ('no Location', null),
+      ('a loop', '/loop'),
+      ('the sixth redirect', '/1'),
+      ('no connection', closed),
+      ('no answer', 'http://127.0.0.1:${silent.port}/x'),
+      ('a 503', 'http://127.0.0.1:${down.port}/x'),
+    ]) {
+      for (final when in [null, Http.retryOnConnectionOr5xx, (_, _) => true]) {
+        final (base, got) = await redirecting({
+          '/start': (303, to),
+          '/loop': (302, '/loop'),
+          for (var n = 1; n < 6; n++) '/$n': (302, '/${n + 1}'),
+        });
+        final sent = app.run(
+          () =>
+              Http.timeout(const Duration(milliseconds: 300))
+                  .retry(3, delay: Duration.zero, when: when)
+                  .post('$base/start'),
+        );
+        if (name == 'a 503') {
+          expect((await sent).status, 503);
+        } else {
+          await expectLater(
+            sent,
+            throwsA(
+              isA<ConnectionException>().having(
+                (e) => e.mayHaveBeenSent,
+                'mayHaveBeenSent',
+                isTrue,
+              ),
+            ),
+            reason: name,
+          );
+        }
+        expect(
+          got.where((r) => r.method == 'POST'),
+          hasLength(1),
+          reason: name,
+        );
+      }
+    }
   });
 
   test('a header that cannot be sent does not keep the connection', () async {
