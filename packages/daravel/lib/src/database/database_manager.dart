@@ -1348,10 +1348,10 @@ final class DatabaseManager {
   }
 
   /// Runs [callback] after the innermost transaction of this zone, on whatever
-  /// connection it is, rolls back this level, in the caller's zone (for a savepoint, in one inside it), before
-  /// [transaction] returns or retries, and before the next savepoint of the
-  /// level around it starts. Use it to undo work outside the database, such
-  /// as taking a unique job lock. A released savepoint passes its callbacks
+  /// connection it is, rolls back this level, in the caller's zone (for a
+  /// savepoint, in one inside it), before [transaction] returns or retries,
+  /// and before the next savepoint of the level around it starts. Use it to
+  /// undo work outside the database, such as taking a unique job lock. A released savepoint passes its callbacks
   /// to its parent. A commit drops them. A child still open when its parent
   /// ends rolls back with it.
   ///
