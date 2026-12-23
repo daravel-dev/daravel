@@ -49,6 +49,10 @@ abstract final class _Call<T> {
   /// and it runs when the statement is written, often on behalf of another.
   final Zone zone = Zone.current;
 
+  /// The work it belongs to, for one that shares its connection: cancelled
+  /// before it is sent, it is not.
+  CancellationToken? caller;
+
   /// When it is cancelled ([pgNow]).
   int deadline;
 
@@ -336,6 +340,9 @@ final class PgWireConnection implements PgConnection {
   /// their names are: the pool may forget a [PgStatement] and make another one
   /// for the same text.
   final Map<String, _Kept> _prepared = <String, _Kept>{};
+
+  /// The statements that reads on their way prepare by name.
+  final Set<String> _preparing = <String>{};
 
   /// The names of statements that the server may have and [_prepared] does
   /// not: closed with the next batch.
@@ -971,6 +978,9 @@ final class PgWireConnection implements PgConnection {
       call.transaction!.refused = call.error;
     }
     if (call.named) {
+      if (_preparing.isNotEmpty) {
+        _preparing.remove(call.statement.sql);
+      }
       if (call.error == null || call.described) {
         // Also when it failed as it ran: the server keeps it all the same. One
         // that was there before is known, unless a read sent after it has
@@ -1205,7 +1215,9 @@ final class PgWireConnection implements PgConnection {
         _tooLate(call);
         return _failedAtOnce(null, call.error!, StackTrace.empty);
       }
-      call.hasCaller = true;
+      call
+        ..hasCaller = true
+        ..caller = CancellationToken.current;
       reads.waiting.add(call);
       _alarm.by(call.deadline);
       _planReads(reads);
@@ -1236,7 +1248,7 @@ final class PgWireConnection implements PgConnection {
       throw _closeError ?? pg.PgException(_transactionOver);
     }
     if (_isClosed) {
-      throw _closeError ?? pg.PgException('Connection is closing down');
+      throw _whyClosed;
     }
     if (!identical(transaction, _transaction)) {
       throw pg.PgException(
@@ -1247,6 +1259,9 @@ final class PgWireConnection implements PgConnection {
       );
     }
   }
+
+  Object get _whyClosed =>
+      _closeError ?? pg.PgException('Connection is closing down');
 
   static const String _transactionOver =
       'Session or transaction has already finished, did you forget to await a '
@@ -1395,7 +1410,13 @@ final class PgWireConnection implements PgConnection {
         ? const <PgStatement>[]
         : _owedBy(transaction);
     final parameters = PgWriter.parametersOf(call.parameters);
-    final keeps = _keeps(call, parameters);
+    final kept = _prepared[statement.sql];
+    // Those on their way take a place too.
+    final isFull =
+        kept == null &&
+        _prepared.length + _preparing.length >= _settings.keptStatements &&
+        !_preparing.contains(statement.sql);
+    final keeps = _keeps(call, parameters) && !(isFull && _prepared.isEmpty);
     for (final name in _leftOver) {
       // Its own is closed below.
       if (!keeps || name != statement.name) {
@@ -1408,7 +1429,6 @@ final class PgWireConnection implements PgConnection {
         ..named = true
         ..generation = _statements.generation;
       String? oldest;
-      final kept = _prepared[statement.sql];
       if (kept != null && kept.generation == _statements.generation) {
         if (_prepared.length >= _settings.keptStatements) {
           // The one used longest ago goes first when another needs room.
@@ -1430,7 +1450,7 @@ final class PgWireConnection implements PgConnection {
         transaction?.paid();
         return;
       }
-      if (kept == null && _prepared.length >= _settings.keptStatements) {
+      if (isFull) {
         // Forgotten only once the values are written too: one that cannot be
         // sent throws, and then the server is told nothing.
         oldest = _prepared.keys.first;
@@ -1450,6 +1470,9 @@ final class PgWireConnection implements PgConnection {
       _prepared
         ..remove(oldest)
         ..remove(statement.sql);
+      if (_reads != null) {
+        _preparing.add(statement.sql);
+      }
     } else {
       _mark(writer, call);
       _pay(writer, owed);
@@ -1736,16 +1759,26 @@ final class PgWireConnection implements PgConnection {
     _isWriting = true;
     try {
       for (final call in calls) {
+        if (_isClosed) {
+          // By the code of a value before it.
+          call.error = PgNotRun(_whyClosed);
+          unsent.add(call);
+          continue;
+        }
         if (call.deadline <= now && !call.hasMoreTime(now)) {
           unsent.add(call);
           continue;
         }
         final before = writer.length;
         try {
+          call.caller?.throwIfCancelled();
           call
             ..closes = 0
             ..number = _number;
           _writeTo(writer, call);
+          if (_isClosed) {
+            throw PgNotRun(_whyClosed);
+          }
           _number = (_number + 1) % _numbers;
         } catch (error) {
           // A value that cannot be sent: nothing of this one is.
@@ -1998,7 +2031,8 @@ final class PgWireConnection implements PgConnection {
   Future<void> close({bool force = false}) async {
     if (!force) {
       while (!_isClosed && _active != null) {
-        await _active!.over;
+        // One whose caller was told before its answer came is over already.
+        await (_reads == null ? _active!.over : quiet);
       }
       if (!_isClosed && _socket != null && _unsent == null) {
         _flush(_writer..terminate());

@@ -4,7 +4,10 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_client.dart';
+import 'package:daravel/src/database/postgres/pg_connection.dart';
 import 'package:daravel/src/database/postgres/pg_shared_reads.dart';
+import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
@@ -455,6 +458,29 @@ void main() {
       expect(server.sessions, 1);
     });
 
+    test(
+      'is not sent any more when its work was cancelled while it waited',
+      () async {
+        final server = _Server();
+        final driver = await open(server);
+        server.hold();
+        final first = ask(driver, 99);
+        await until(() => server.asked.length == 1);
+        final work = CancellationToken();
+        final given = work.run(() => ask(driver, 1));
+        final other = ask(driver, 2);
+        unawaited(
+          expectLater(given, throwsA(isA<OperationCancelledException>())),
+        );
+        work.cancel('nobody waits');
+        server.open();
+        expect(await first, 99);
+        expect(await other, 2);
+        await expectLater(given, throwsA(isA<OperationCancelledException>()));
+        expect(server.asked, [99, 2]);
+      },
+    );
+
     group('sent away, it has no more than the one time it had:', () {
       late _Server server;
       late PostgresDriver driver;
@@ -731,6 +757,97 @@ void main() {
         expect(driver.poolUsage()!.waiting, 0);
       });
     }
+  });
+
+  test('A read that came after who needs the connection alone does not go '
+      'first', () async {
+    final server = _Server();
+    final driver = await open(server);
+    await ask(driver, 0);
+    final end = Completer<void>();
+    final before = driver.transaction((_) => end.future);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final first = ask(driver, 1);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final alone = driver.transaction((tx) async => true);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final later = ask(driver, 2);
+    server.holdOnly({2});
+    end.complete();
+    await before;
+    expect(await first, 1);
+    expect(await alone.timeout(const Duration(seconds: 2)), isTrue);
+    server.open();
+    expect(await later, 2);
+  });
+
+  group('A connection that reads share', () {
+    Future<PgWireConnection> connect(
+      _Server server, {
+      Duration queryTimeout = const Duration(seconds: 5),
+    }) async {
+      await server.start();
+      final connection = PgWireConnection(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: '127.0.0.1',
+            port: server.port,
+            database: 'd',
+            username: 'u',
+          ),
+          sslMode: pg.SslMode.disable,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 5),
+          queryTimeout: queryTimeout,
+          applicationName: 'shared',
+          maxConnections: 1,
+          sharedReads: 8,
+          onOpen: (_) async {},
+        ),
+        PgStatements(),
+      );
+      addTearDown(() => connection.close(force: true));
+      addTearDown(server.stop);
+      await connection.connect();
+      return connection..beginSharing();
+    }
+
+    test('answers everybody when the code of a value closes it', () async {
+      for (var at = 0; at < 3; at++) {
+        final connection = await connect(_Server());
+        final got = all([
+          for (var i = 0; i < 3; i++)
+            connection.select(read, [
+              i == at
+                  ? pg.TypedValue(
+                      pg.Type.jsonb,
+                      _Closes(() => connection.close(force: true)),
+                    )
+                  : i,
+            ]),
+        ]);
+        expect(
+          await got.timeout(const Duration(seconds: 3)),
+          everyElement(isA<Exception>()),
+        );
+      }
+    });
+
+    test('closes once the answers that nobody waits for have come', () async {
+      final server = _Server();
+      final connection = await connect(
+        server,
+        queryTimeout: const Duration(milliseconds: 200),
+      );
+      server.hold();
+      final got = await all([
+        for (var i = 0; i < 3; i++) connection.select(read, [i]),
+      ]);
+      expect(got, everyElement(isA<TimeoutException>()));
+      final closing = connection.close();
+      server.open();
+      await closing.timeout(const Duration(seconds: 2));
+    });
   });
 
   test('Who needs a connection alone waits for the reads that were there, not '
@@ -1066,4 +1183,16 @@ final class _Server {
   }
 
   Future<void> stop() => _fake.stop();
+}
+
+/// A value whose code does something else first.
+final class _Closes {
+  _Closes(this._run);
+
+  final void Function() _run;
+
+  Object? toJson() {
+    _run();
+    return 1;
+  }
 }

@@ -148,6 +148,50 @@ void main() {
     }
   });
 
+  test(
+    'The code of a value (`toJson`) runs in the zone of its caller',
+    () async {
+      final driver = await open(pool: 1);
+      const sql = r'SELECT $1::jsonb AS value';
+      Future<Object?> who(int n) => runZoned(
+        () async => (await driver.select(sql, [
+          {'who': _Caller()},
+        ])).single['value'],
+        zoneValues: {#caller: n},
+      );
+      for (var round = 0; round < 5; round++) {
+        expect(await Future.wait([for (var i = 0; i < 30; i++) who(i)]), [
+          for (var i = 0; i < 30; i++) {'who': i},
+        ]);
+      }
+    },
+  );
+
+  test('Reads that go out together keep no more statements than allowed', () async {
+    final driver = await open(pool: 1, kept: 2);
+    final sqls = [for (var i = 0; i < 7; i++) '$read AND $i = $i'];
+    for (var i = 0; i < 2; i++) {
+      for (final sql in sqls) {
+        await own(driver, 1, sql);
+      }
+    }
+    await own(driver, 1);
+    for (var round = 0; round < 6; round++) {
+      final head = own(driver, 3);
+      await Future<void>.delayed(Duration.zero);
+      final behind = [
+        for (var i = 0; i < 7; i++) own(driver, 5, sqls[(i + round) % 7]),
+      ];
+      expect(await head, isTrue);
+      expect(await Future.wait(behind), everyElement(isTrue));
+      // Of no name itself, being new each time.
+      final kept = await driver.select(
+        'SELECT count(*) AS n FROM pg_prepared_statements WHERE $round = $round',
+      );
+      expect(kept.single['n'], lessThanOrEqualTo(2));
+    }
+  });
+
   group('A transaction after reads that shared its connection finds the '
       'statements it knows', () {
     const named = 'SELECT id, tenant FROM $table WHERE id = \$1';
@@ -661,4 +705,9 @@ void main() {
       expect(await admin.select(read, [id]), isEmpty);
     }
   });
+}
+
+/// A value that depends on who asks, such as one that hides a field.
+final class _Caller {
+  Object? toJson() => Zone.current[#caller];
 }

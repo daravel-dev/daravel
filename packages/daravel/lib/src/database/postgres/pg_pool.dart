@@ -385,7 +385,8 @@ final class PgWirePool implements PgPool {
   }
 
   void _end(PgLine line) {
-    if (line._isReserved) {
+    // Whoever it was kept free for may have gone, or have another by now.
+    if (line._isReserved && _promised < _waiters.length) {
       _promised++;
     }
     line.connection.endSharing();
@@ -395,10 +396,12 @@ final class PgWirePool implements PgPool {
   PgLine _begin(PgWireConnection connection) {
     final line = PgLine._(connection..beginSharing(), pgNow());
     _lines.add(line);
-    // Reads first: those that need it alone have had their turn, or get it
-    // once these are done.
+    // Those first that have waited longer than who needs one alone.
+    if (_waiters.firstOrNull case final waiter?) {
+      _fill(before: waiter.deadline);
+      _reserve();
+    }
     _fill();
-    _reserve();
     return line;
   }
 
@@ -417,9 +420,10 @@ final class PgWirePool implements PgPool {
     return best;
   }
 
-  /// Lets reads that wait join, where there is room.
-  void _fill() {
-    while (_readers.isNotEmpty) {
+  /// Lets reads that wait join, where there is room; only those that came
+  /// [before] somebody else, by the deadline of both.
+  void _fill({int before = never}) {
+    while (_readers.isNotEmpty && _readers.first.deadline < before) {
       final line = _join();
       if (line == null) {
         return;
