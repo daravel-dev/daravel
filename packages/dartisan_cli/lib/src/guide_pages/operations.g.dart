@@ -822,7 +822,10 @@ the path is refused or held back as the others are, so an overloaded
 server does not tell from outside whether the endpoint is on.
 
 The command reads `DOCTOR_LIVE_TOKEN` and `APP_PORT` from the same `.env`
-as the server. It asks every process of `APP_PROCESSES`, on its own port.
+as the server. It asks every process of `APP_PROCESSES`, on its own port,
+counted from `APP_PORT`. After a `SIGHUP` [swap](deployment.md#swapping-to-a-new-release)
+the processes are on the other ports (`APP_PORT + N` on, for every other swap):
+name each with `--url` then.
 `--url=http://127.0.0.1:8001` and `--token=...` override them, and `--json`
 prints the answers as they are, with the same exit code: 1 when a check
 fails. A token with a line break, another control character or a
