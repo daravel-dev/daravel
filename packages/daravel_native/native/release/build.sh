@@ -22,13 +22,16 @@ native=$(dirname "$here")
 # architecture.
 rust_gnu=rust@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd
 rust_musl=rust@sha256:51e1b72c7f236093c084f6e3051239f033fba9e4c0c1430cc2ed479d0a3bd14c
+# shellcheck disable=SC2034 # read by its name
 base_x64=quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+# shellcheck disable=SC2034 # read by its name
 base_arm64=quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
 
 channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$native/rust-toolchain.toml")
 
 # The compiler that runs is the pinned one, not another that a runner or an
 # image happens to have.
+# shellcheck disable=SC2016 # for the shell in the container
 pinned='test "$(rustc --version | cut -d" " -f2)" = "$CHANNEL" || { echo "rustc is $(rustc --version), not $CHANNEL" >&2; exit 1; }'
 
 # in_container <image> <RUSTFLAGS>: the crates are fetched first, by their

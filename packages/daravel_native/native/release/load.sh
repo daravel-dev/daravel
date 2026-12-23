@@ -39,7 +39,9 @@ file=$dir/$name
 printf '\nhooks:\n  user_defines:\n    daravel_native:\n      core_lib: "%s"\n' "$file" >> "$pubspec"
 
 (cd "$package" && dart build cli -t tool/core_smoke.dart -o "$work/build")
-"$work/build/bundle/bin/core_smoke"*
+app=$work/build/bundle/bin/core_smoke
+[ -x "$app" ] || app+=.exe
+"$app"
 
 # The oldest system it is for: the same bundle where glibc is 2.28.
 case $target in

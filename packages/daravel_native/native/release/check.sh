@@ -40,6 +40,7 @@ case $target in
           fail "asks for $glibc, newer than 2.28"
         allowed 'lib(c|m|dl|pthread|rt)\.so\.6|lib(dl|pthread|rt)\.so\.[012]|libgcc_s\.so\.1|ld-linux.*' $needed ;;
     esac
+    # shellcheck disable=SC2086 # one line
     echo "$target: needs" $needed "${glibc:+(up to $glibc)}" ;;
   macos-*)
     archs=$(lipo -archs "$file")

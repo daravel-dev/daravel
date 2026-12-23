@@ -39,6 +39,7 @@ if [ -z "$found" ]; then
   tail -n 60 "$work/log"
   exit 1
 fi
+# shellcheck disable=SC2001 # more than a substitution can do
 kind=$(sed "s#^artifacts/$target-\([a-z]*\)-.*#\1#" <<< "$found" | sort -u | paste -sd, -)
 if [ -f report-to.crt ]; then
   mkdir -p report

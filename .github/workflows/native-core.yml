@@ -1,0 +1,270 @@
+name: Native core
+
+# The libraries of Daravel's own native core (packages/daravel_native/native)
+# for seven targets, each built from Cargo.lock with the pinned Rust and then
+# loaded from Dart, on a machine of its kind, where it has to serve one HTTP
+# request. A tag `native-core-v<version>` makes a draft release of the
+# targets that did, with their SHA-256 sums and provenance; a person
+# publishes it (packages/daravel_native/native/RELEASING.md). Elsewhere the
+# same is built and thrown away.
+#
+# Not every target is released, and a job says so instead of being green:
+# - musl: there is no Dart SDK for it, so nothing can load the library from
+#   Dart. Its load job fails, in red, without failing the run.
+# - Windows: the core's idle helper is a stand-in there. Built and loaded,
+#   so that it keeps compiling, and marked as not for release.
+on:
+  push:
+    tags: ["native-core-v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    paths:
+      - "packages/daravel_native/native/**"
+      - "packages/daravel_native/hook/**"
+      - "packages/daravel_native/lib/src/core/**"
+      - "packages/daravel_native/lib/src/hook/**"
+      - "packages/daravel_native/tool/core_smoke.dart"
+      - ".github/workflows/native-core.yml"
+  workflow_dispatch:
+
+# A new push to a pull request cancels its older run; a tag's run is never
+# cancelled.
+concurrency:
+  group: native-core-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Only `publish` writes anything, and it runs nothing of this repository.
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Tests of the core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The pinned Rust
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' packages/daravel_native/native/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+      - name: Format, lints and tests in Rust
+        working-directory: packages/daravel_native/native
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked --lib
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        with:
+          sdk: stable
+      # Of the workspace's pubspec.yaml: `dart` reads user defines there only.
+      - name: Resolve the workspace, with this library
+        run: |
+          printf '\nhooks:\n  user_defines:\n    daravel_native:\n      core_lib: "%s"\n' \
+            "$PWD/packages/daravel_native/native/target/release/libdaravel_native.so" >> pubspec.yaml
+          dart pub get
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+      # ci.yml has no library of the core, so there these tests only see
+      # what happens without one.
+      - name: Tests in Dart, on the core
+        working-directory: packages/daravel_native
+        env:
+          HTTP_NATIVE_BACKEND: core
+        run: dart test test/core --reporter=expanded
+
+  build:
+    name: Build ${{ matrix.target }}${{ matrix.note }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    # What is not released does not hold a release back.
+    continue-on-error: ${{ matrix.note != '' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # On a machine of the target's kind: nothing is cross-compiled.
+        include: &targets
+          - { target: linux-x64, runner: ubuntu-24.04, note: "" }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, note: "" }
+          - { target: macos-arm64, runner: macos-15, note: "" }
+          - { target: macos-x64, runner: macos-15-intel, note: "" }
+          - { target: linux-x64-musl, runner: ubuntu-24.04, note: " (not released)" }
+          - { target: linux-arm64-musl, runner: ubuntu-24.04-arm, note: " (not released)" }
+          - { target: windows-x64, runner: windows-2025, note: " (NOT FOR RELEASE)" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # Linux builds in images that bring the compiler, named by digest.
+      - name: The pinned Rust
+        if: runner.os != 'Linux'
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' packages/daravel_native/native/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+      - name: Build, and check what it links to
+        env:
+          TARGET: ${{ matrix.target }}
+        run: packages/daravel_native/native/release/build.sh "$TARGET" dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-core-built-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Of its own, on the file that `build` made and that is released: a
+  # library that builds and does not load is one job in red beside one in
+  # green.
+  load:
+    name: Load ${{ matrix.target }} from Dart${{ matrix.note }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    # The job itself is red all the same.
+    continue-on-error: ${{ matrix.note != '' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *targets
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-core-built-${{ matrix.target }}
+          path: dist
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+        if: ${{ !endsWith(matrix.target, '-musl') }}
+        with:
+          sdk: stable
+      - run: dart pub get
+        if: ${{ !endsWith(matrix.target, '-musl') }}
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        if: ${{ !endsWith(matrix.target, '-musl') }}
+        uses: ./.github/actions/sqlite3-prebuilt
+      - name: Load it and serve one request
+        env:
+          TARGET: ${{ matrix.target }}
+        run: packages/daravel_native/native/release/load.sh "$TARGET" dist
+      - name: Not for release
+        if: matrix.target == 'windows-x64'
+        run: |
+          echo "::warning title=windows-x64 is not for release::It loads and serves, but the core's idle helper on Windows is a stand-in that wakes every millisecond."
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-core-loaded-${{ matrix.target }}
+          path: dist/*.loaded
+          if-no-files-found: error
+          retention-days: 7
+
+  collect:
+    name: What a release would hold
+    needs: load
+    # Also when a target failed: it says which, and fails.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The tag is the version of the core
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' packages/daravel_native/native/Cargo.toml)
+          test "native-core-v$version" = "$GITHUB_REF_NAME" || {
+            echo "::error::The tag is $GITHUB_REF_NAME, native/Cargo.toml says $version."
+            exit 1
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: native-core-*
+          merge-multiple: true
+          path: dist
+      - name: Take what was loaded, with the sums
+        run: packages/daravel_native/native/release/collect.sh dist release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  # RustSec, licences and notices: a pull request has them from the
+  # workflow itself.
+  crates:
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-crates.yml
+
+  # Holds the tokens that write, so it checks nothing out and runs neither
+  # code of the repository nor a library: it signs and uploads the files
+  # that `collect` took.
+  publish:
+    name: Draft release
+    needs: [test, collect, crates]
+    if: github.repository == 'daravel-dev/daravel' && github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release
+      # Both for the provenance.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: release
+      - name: The files are those of the sums
+        working-directory: release
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          # And nothing beside them.
+          files=(*)
+          test "${#files[@]}" -eq "$(($(wc -l < SHA256SUMS) + 1))"
+
+      # `gh attestation verify <file> -R daravel-dev/daravel`; the pins of
+      # the package are written only after it (tool/pin_core.dart).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: release/*
+
+      # A draft: nobody can fetch it until a person publishes it. Never
+      # over a release that is there, whose sums are pinned already.
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::error::There is a release or a draft $GITHUB_REF_NAME already. Delete a draft by hand to make it again; a published release stays, and the next one has a new version."
+            exit 1
+          fi
+          {
+            echo "The libraries of Daravel's own native core for \`daravel_native\`, whose build hook fetches them. Not a version of Daravel."
+            echo
+            echo "Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from $GITHUB_SHA."
+            echo
+            echo '```text'
+            cat release/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag \
+            --latest=false --title "$GITHUB_REF_NAME" --notes-file notes.md
+          echo "Next: packages/daravel_native/native/RELEASING.md, step 3." >> "$GITHUB_STEP_SUMMARY"

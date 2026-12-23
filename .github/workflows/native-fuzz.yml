@@ -1,0 +1,77 @@
+name: Native fuzzing
+
+# The parsers of the native core under libFuzzer and AddressSanitizer, every
+# night, each on the corpus the nights before found. A finding fails its job
+# and is told by its kind only: the logs and artifacts of this repository
+# are public, so the input is encrypted (native/fuzz/nightly.sh and
+# native/RELEASING.md, which also says who hears of it).
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds for each target
+        default: "2700"
+
+# One after the other: the next night starts from the corpus of this one.
+concurrency:
+  group: native-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+# The job only reads. The cache and artifact actions use the runner's own
+# Actions token, which these permissions do not limit.
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    if: github.repository == 'daravel-dev/daravel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      # One finding does not stop the search for others.
+      fail-fast: false
+      matrix:
+        target: [http, json, records, session]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The pinned Rust
+        working-directory: packages/daravel_native/native
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+
+      # A cache cannot be written over, so each run saves one of its own and
+      # starts from the newest. GitHub drops one that nobody read for seven
+      # days; fuzzing then starts from the seeds again.
+      - name: The corpus of the nights before
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: packages/daravel_native/native/fuzz/corpus/${{ matrix.target }}
+          key: native-fuzz-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: native-fuzz-${{ matrix.target }}-
+
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_EACH: ${{ inputs.seconds || '2700' }}
+        run: packages/daravel_native/native/fuzz/nightly.sh "$SECONDS_EACH" "$TARGET"
+
+      - name: Keep the corpus
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: packages/daravel_native/native/fuzz/corpus/${{ matrix.target }}
+          key: native-fuzz-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Keep the finding, encrypted
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-fuzz-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: packages/daravel_native/native/fuzz/report/*.cms
+          if-no-files-found: ignore
+          retention-days: 90
