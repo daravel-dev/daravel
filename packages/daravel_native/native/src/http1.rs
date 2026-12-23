@@ -9,6 +9,11 @@ const USUAL_FIELDS: usize = 64;
 /// The longest line of a chunk size, with its extensions.
 const MAX_CHUNK_LINE: usize = 1024;
 
+/// Fields of which only the last one counts, as with `dart:io`: an
+/// application reads the same value whatever serves it. `Connection` comes
+/// word by word for the same reason, so that the limits count them alike.
+const LAST: [&[u8]; 4] = [b"content-type", b"date", b"expires", b"if-modified-since"];
+
 /// The most bytes of one chunk.
 const MAX_CHUNK: u64 = 0x7FFF_FFFF;
 
@@ -118,7 +123,9 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
     let mut keep = false;
     let mut expect = false;
     let mut host = None;
-    let mut headers = Vec::with_capacity(req.headers.len());
+    let mut headers: Vec<(Range<usize>, Range<usize>)> = Vec::with_capacity(req.headers.len());
+    // Where the fields of [LAST] are.
+    let mut only = [usize::MAX; LAST.len()];
     for h in req.headers.iter() {
         let (n, v) = (h.name.as_bytes(), h.value);
         match n.len() {
@@ -133,6 +140,19 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
             10 if n.eq_ignore_ascii_case(b"connection") => {
                 close |= is_token(v, b"close");
                 keep |= is_token(v, b"keep-alive");
+                if v.is_empty() || v.contains(&b',') {
+                    let mut rest = v;
+                    while !rest.is_empty() {
+                        if headers.len() >= fields {
+                            return Err(431);
+                        }
+                        // As dart:io: an empty element belongs to the next.
+                        let end = rest[1..].iter().position(|c| *c == b',').map_or(rest.len(), |i| i + 1);
+                        headers.push((range(b, n), range(b, rest[..end].trim_ascii_end())));
+                        rest = rest.get(end + 1..).unwrap_or_default().trim_ascii_start();
+                    }
+                    continue;
+                }
             }
             14 if n.eq_ignore_ascii_case(b"content-length") => {
                 // Digits only, once: `+5`, `5, 5` and two lines are refused.
@@ -152,9 +172,23 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
                     chunked = coding.eq_ignore_ascii_case(b"chunked");
                 }
             }
+            4 | 7 | 12 | 17 => {
+                if let Some(i) = LAST.iter().position(|name| n.eq_ignore_ascii_case(name)) {
+                    if let Some(before) = headers.get_mut(only[i]) {
+                        before.1 = range(b, v);
+                        continue;
+                    }
+                    only[i] = headers.len();
+                }
+            }
             _ => {}
         }
         headers.push((range(b, n), range(b, v)));
+    }
+    // Lines behind the words of Connection.
+    // Whoever writes them down has 16 bits for their number.
+    if headers.len() > fields.min(u16::MAX as usize) {
+        return Err(431);
     }
     // One reader would take the length, another the chunks.
     if coded != chunked || chunked && (length.is_some() || minor == 0) || (host.is_none() && minor == 1) {
@@ -345,6 +379,27 @@ mod tests {
         let zeros = |n: usize| format!("{}5\r\nhello\r\n", "0".repeat(n));
         assert!(read(zeros(MAX_CHUNK_LINE - 1).as_bytes()).is_ok());
         assert_eq!(read(zeros(MAX_CHUNK_LINE).as_bytes()), Err(400));
+    }
+
+    #[test]
+    fn fields_that_come_twice_and_words_of_connection() {
+        let b = b"GET / HTTP/1.1\r\nHost: a\r\nDate: 1\r\nContent-Type: a\r\nX: 1\r\nConnection: keep-alive , ,\tFoo,\r\nConnection:\r\ncontent-type: b\r\nDATE: 2\r\nX: 2\r\nIf-Modified-Since: 1\r\nExpires: 1\r\nexpires: 2\r\nIf-Modified-Since: 2\r\n\r\n";
+        let text = |r: &Range<usize>| std::str::from_utf8(&b[r.clone()]).unwrap().to_owned();
+        let h = head(b, 100).unwrap();
+        let got: Vec<_> = h.headers.iter().map(|(n, v)| format!("{}={}", text(n), text(v))).collect();
+        assert_eq!(
+            got,
+            ["Host=a", "Date=2", "Content-Type=b", "X=1", "Connection=keep-alive", "Connection=,\tFoo", "X=2", "If-Modified-Since=2", "Expires=2"]
+        );
+        // They count, one by one.
+        let of = |n: usize| format!("GET / HTTP/1.1\r\nHost: a\r\nConnection: {}\r\n\r\n", vec!["a"; n].join(","));
+        assert_eq!(head(of(9).as_bytes(), 10).unwrap().headers.len(), 10);
+        assert_eq!(head(of(10).as_bytes(), 10).unwrap_err(), 431);
+        assert_eq!(head(of(100_000).as_bytes(), 65_535).unwrap_err(), 431);
+        // With those behind them.
+        let and = |n: usize| of(5).replace("\r\n\r\n", &format!("\r\n{}\r\n", "a: b\r\n".repeat(n)));
+        assert_eq!(head(and(4).as_bytes(), 10).unwrap().headers.len(), 10);
+        assert_eq!(head(and(5).as_bytes(), 10).unwrap_err(), 431);
     }
 
     #[test]

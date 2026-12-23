@@ -167,7 +167,8 @@ what it names.
   the next query, and nothing fails then: each query commits by itself.
 - **MySQL and MariaDB with `HTTP_CANCEL_ON_TIMEOUT=enforce`: do not leave a
   query behind in a handler.** One that the handler starts and answers without
-  waiting for can now be stopped at the request's timeout; it ran to its end. The lint
+  waiting for can now be stopped at the request's timeout; it ran to its end. Since
+  1.33 it runs on again, up to the query timeout. The lint
   `unawaited_futures` finds those in an `async` handler. Await the query, or start
   it in `request.defer`, a queued job or `CancellationToken.uncancellable`
   ([Operations](operations.md#requests-past-their-timeout)).
@@ -185,6 +186,11 @@ what it names.
   that ends the transaction, also with `failClosed: true`: on PostgreSQL every
   error of a query, elsewhere a deadlock, for example. It counted by itself before
   ([Rate limiting](routing.md#rate-limiting)).
+- **`CACHE_STORE=database`: look for cache keys that can be longer than 255
+  characters**, `CACHE_PREFIX` included, such as one made of a URL. `Cache.put`,
+  `remember` and `forever` now throw an `ArgumentError` for one, as `add` did.
+  SQLite kept such a key until now; the other databases refused it or cut it. Use
+  a hash of it as the key.
 - **`Cache.flushLocks()` on a store of another package** is an
   `UnsupportedError` when the store has no `LockFlushingCacheStore`. It released
   nothing before.

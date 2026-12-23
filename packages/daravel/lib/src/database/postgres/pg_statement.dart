@@ -2,8 +2,12 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:postgres/postgres.dart' as pg;
 
+import '../column_rows.dart';
 import '../result_buffer.dart';
+import '../row_buffer.dart';
+import '../statement_cache.dart';
 import 'pg_session_state.dart';
 
 /// The columns of a result, as a RowDescription message gives them.
@@ -44,6 +48,12 @@ final class PgColumns {
   }
 
   final Uint8List _description;
+
+  /// The columns for rows that are read by position, or null when two of them
+  /// have one name.
+  late final ColumnTable? table = names.toSet().length == names.length
+      ? ColumnTable(names, kinds)
+      : null;
 
   /// The names, twice where the statement gives one twice.
   final List<String> names;
@@ -103,7 +113,11 @@ final class PgStatement {
   /// For [sql].
   PgStatement(this.sql)
     : hints = scanSessionHints(sql),
-      hasStar = sql.contains('*');
+      hasStar = sql.contains('*') {
+    if (sql.contains('\x00')) {
+      throw pg.PgException('The statement holds a NUL character.');
+    }
+  }
 
   /// The text.
   final String sql;
@@ -112,6 +126,10 @@ final class PgStatement {
   /// text, so that one name never stands for two statements, whoever else
   /// prepares on the same backend.
   late final String name = 'daravel_${sha256.convert(text)}'.substring(0, 48);
+
+  /// [name] with a zero after it.
+  late final Uint8List nameText = Uint8List(name.length + 1)
+    ..setAll(0, name.codeUnits);
 
   /// What it may do to the session.
   final SqlSessionHints hints;
@@ -129,6 +147,9 @@ final class PgStatement {
   /// How often it ran.
   int uses = 0;
 
+  /// How much its last `ResultBuffer` needed, for the next one.
+  final RowBufferSize size = RowBufferSize();
+
   /// The columns it gave the last time: the same object while the server
   /// describes them the same.
   PgColumns? columns;
@@ -136,35 +157,16 @@ final class PgStatement {
 
 /// The statements the connections of a pool have run lately.
 final class PgStatements {
-  /// Keeps at most [_most].
-  PgStatements([this._most = 512]);
-
-  final int _most;
+  /// Keeps those of the last [size] texts, and up to as many older ones.
+  PgStatements([int size = 256]) : _known = StatementCache(size: size);
 
   /// Goes up when a table may have changed: what a connection prepared before
   /// is prepared again. A change made by another process is found out by the
   /// error of the first statement that meets it.
   int generation = 0;
 
-  /// The longest text kept: a longer one is a list of values written out.
-  static const int _longest = 8192;
-
-  final Map<String, PgStatement> _known = <String, PgStatement>{};
+  final StatementCache<PgStatement> _known;
 
   /// The statement with the text [sql].
-  PgStatement of(String sql) {
-    if (_known[sql] case final known?) {
-      return known;
-    }
-    final made = PgStatement(sql);
-    if (sql.length <= _longest) {
-      if (_known.length >= _most) {
-        // The older half, in the order they came: one that is still in use
-        // comes back.
-        _known.keys.take(_most ~/ 2).toList().forEach(_known.remove);
-      }
-      _known[sql] = made;
-    }
-    return made;
-  }
+  PgStatement of(String sql) => _known[sql] ??= PgStatement(sql);
 }

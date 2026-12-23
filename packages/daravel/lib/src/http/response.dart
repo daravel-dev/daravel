@@ -16,6 +16,7 @@ import 'headers.dart';
 import 'json_utf8_writer.dart';
 import 'realtime.dart';
 import 'request.dart';
+import 'request_framing.dart';
 import 'server_transport.dart';
 
 part 'json_stream.dart';
@@ -642,6 +643,10 @@ final class Response {
     return _copyWith(headers: copy);
   }
 
+  /// Copy with [headers] in place of this response's.
+  @internal
+  Response withOwnHeaders(Headers headers) => _copyWith(headers: headers);
+
   /// Copy with a different [status].
   Response withStatus(int status) => _copyWith(status: status);
 
@@ -690,6 +695,7 @@ final class Response {
       withCookie(name, '', path: path, domain: domain);
 
   /// Copy without a body (used for `HEAD`), keeping the advertised length.
+  /// A stream is left alone: to cancel it would start its producer.
   Response withoutBody() {
     final length = switch (body) {
       BytesBody(:final bytes) => bytes.length,
@@ -776,7 +782,11 @@ final class Response {
         out.contentLength = _declaredLength;
       case BytesBody(:final bytes):
         out.contentLength = bytes.length;
-        out.add(bytes);
+        if (bytes.length <= RequestFramingSocket.largestWhole) {
+          RequestFramingSocket.writeWhole(() => out.add(bytes));
+        } else {
+          out.add(bytes);
+        }
       case StreamBody(:final stream, :final contentLength):
         if (contentLength != null) {
           out.contentLength = contentLength;
@@ -839,14 +849,19 @@ final class Response {
     required bool head,
     required bool close,
   }) {
-    final wireHeaders = Headers();
-    for (final MapEntry(key: name, value: values) in headers.entries) {
-      if (name == 'content-length') {
-        continue;
-      }
-      for (final value in values) {
-        wireHeaders.add(name, value);
-      }
+    final Headers wireHeaders;
+    if (headers.isChecked) {
+      wireHeaders = headers.copy()..remove('content-length');
+    } else {
+      // Its lists were handed out: what they hold now is checked again.
+      wireHeaders = Headers();
+      headers.forEachList((name, values) {
+        if (name != 'content-length') {
+          for (final value in values) {
+            wireHeaders.add(name, value);
+          }
+        }
+      });
     }
     final body = this.body;
     if (!_statusHasBody) {
@@ -909,20 +924,26 @@ final class Response {
   /// The status and the headers, but for the length.
   void _writeHead(HttpResponse out) {
     out.statusCode = status;
-    for (final entry in headers.entries) {
-      if (entry.key == 'content-length') {
-        continue;
+    headers.forEachList((name, values) {
+      if (name != 'content-length') {
+        // Replace, never append: a value list inherited from the server's
+        // default headers is shared with every other response. One `set`
+        // validates the name once and replaces that list with the values.
+        out.headers.set(name, values);
       }
-      // Replace, never append: a value list inherited from the server's
-      // default headers is shared with every other response. One `set`
-      // validates the name once and replaces that list with the values.
-      out.headers.set(entry.key, entry.value);
-    }
+    });
   }
 
   /// No length and no chunks declared, for a status without a body.
   static void _noBody(HttpResponse out) =>
       out.headers.chunkedTransferEncoding = false;
+
+  /// Lets go of the source of this response's body, which another response
+  /// takes the place of.
+  @internal
+  void letGoOfBody() {
+    if (body case StreamBody(:final stream)) _letGo(stream);
+  }
 
   /// Lets go of the source of a body that is not sent (a file, an
   /// upstream): it is listened to and cancelled at once. The response does

@@ -566,6 +566,37 @@ jobs:
           echo "DARAVEL_TEST_PG_TLS=postgres://daravel:secret@localhost:5433/daravel_test" >> "$GITHUB_ENV"
           echo "DARAVEL_TEST_PG_TLS_CA=$tls/ca.pem" >> "$GITHUB_ENV"
 
+      # A pooler in transaction mode, where a connection may keep nothing on
+      # the server and a lock has to hold (postgres_clients_test.dart,
+      # postgres_migration_lock_test.dart).
+      - name: Start PgBouncer
+        run: |
+          pool="$RUNNER_TEMP/pgbouncer"
+          mkdir -p "$pool"
+          printf '"daravel" "secret"\n' > "$pool/userlist.txt"
+          cat > "$pool/pgbouncer.ini" <<'INI'
+          [databases]
+          * = host=127.0.0.1 port=5432
+          [pgbouncer]
+          listen_addr = 127.0.0.1
+          listen_port = 6432
+          auth_type = scram-sha-256
+          auth_file = /etc/pgbouncer/userlist.txt
+          pool_mode = transaction
+          default_pool_size = 3
+          max_prepared_statements = 0
+          ignore_startup_parameters = extra_float_digits
+          INI
+          chmod 644 "$pool"/*
+          docker run -d --name pgbouncer --network host -v "$pool:/etc/pgbouncer:ro" \
+            edoburu/pgbouncer@sha256:60da975e9d47dd4785df5f855ee803dd54a185cc9509a6c81497b18756cabc08
+          for _ in $(seq 1 30); do
+            (exec 3<>/dev/tcp/127.0.0.1/6432) 2>/dev/null && break
+            sleep 1
+          done
+          (exec 3<>/dev/tcp/127.0.0.1/6432) || { docker logs pgbouncer; exit 1; }
+          echo "DARAVEL_TEST_PGBOUNCER=postgres://daravel:secret@127.0.0.1:6432/daravel_test" >> "$GITHUB_ENV"
+
       - name: Test against PostgreSQL
         run: |
           (cd packages/daravel && dart test --tags integration --reporter=expanded)

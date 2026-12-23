@@ -1383,7 +1383,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:64ae97b8b0ad -->
+<!-- sha256:50ea6c29f9aa -->
 
 `HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
 sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
@@ -1435,21 +1435,31 @@ Yang sengaja berbeda:
   sebuah body, yang hanya diakhiri LF; karakter kontrol di ekstensi chunk,
   atau baris ukuran chunk di atas 1 KB; target berupa URL utuh
   (`GET http://a/ HTTP/1.1`) yang host atau port-nya bukan yang di `Host`,
-  yang memuat nama user, atau yang skemanya bukan `http` dan `https`. Dua pembaca bisa berbeda pendapat
-  tentang isi request seperti itu, dan begitulah sebuah request diselundupkan
-  melewati proxy. Health check yang memakai HTTP/1.1 harus mengirim `Host`.
+  yang memuat nama user, atau yang skemanya bukan `http` dan `https`; daftar di
+  `Transfer-Encoding` dengan elemen kosong; chunk di HTTP/1.0. Dua pembaca bisa
+  berbeda pendapat tentang isi request seperti itu, dan begitulah sebuah
+  request diselundupkan melewati proxy. Health check yang memakai HTTP/1.1 harus mengirim `Host`.
 - **Yang ditolaknya sendiri tidak sampai ke aplikasi**: `400` tadi, `408`
   untuk head yang tidak tiba dalam `HTTP_REQUEST_TIMEOUT`, dan `431` untuk
   head yang jauh melewati batas tidak punya baris log dan tidak dihitung.
 - **Klien yang tidak mengirim apa pun dari body request** selama
   `HTTP_REQUEST_TIMEOUT` mendapat `408`, juga ketika timeout route-nya lebih
   panjang atau tidak ada. Setelah itu, atau setelah chunk yang tidak masuk
-  akal, handler punya waktu selama `HTTP_NATIVE_SEND_TIMEOUT` untuk menjawab
-  sebelum koneksinya ditutup.
+  akal, handler punya waktu selama itu sekali lagi untuk menjawab sebelum
+  koneksinya ditutup.
 - **Klien yang tidak mengambil apa pun dari jawabannya** selama
   `HTTP_NATIVE_SEND_TIMEOUT` (60 detik) diputus; yang membaca pelan tidak.
   `dart:io` menunggu tanpa batas, dengan jawaban itu di memori.
 - **Setelah `413` koneksinya selalu ditutup.**
+- **`Connection: upgrade` tidak mengubah apa pun pada body.** Request yang
+  meminta upgrade yang tidak dilakukan route-nya dibaca seperti request lain,
+  dan koneksinya berlanjut; `dart:io` tidak memberi route-nya body, menjawab,
+  lalu menutup koneksi.
+- **Koneksinya berlanjut** setelah request HTTP/1.0 dengan `Connection:
+  keep-alive`, dan setelah body chunked yang tiba bersama head-nya dan tidak
+  dibaca route-nya. `dart:io` menutupnya.
+- **Batas untuk head** (`HTTP_MAX_HEADER_BYTES`) menghitung target berupa URL
+  utuh tanpa skema dan host-nya.
 - **Respons yang ada di memori dianggap terkirim** begitu core menerimanya,
   jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
 - **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi
@@ -1485,7 +1495,7 @@ milik package ini. Apache-2.0 tidak cocok dengan GPL-2.0-only: aplikasi dengan
 lisensi itu sebaiknya tidak mendistribusikan library-nya.
 
 ## Topologi
-<!-- sha256:c463030448d4 -->
+<!-- sha256:b2972ba239f7 -->
 
 Jalankan Daravel di belakang reverse proxy (Caddy, nginx) yang mengakhiri TLS
 dan mengompresi respons, lalu percayai proxy itu secara eksplisit, untuk
@@ -1499,6 +1509,12 @@ TRUSTED_HEADERS=for,proto
 ```
 
 Tanpa itu, header `X-Forwarded-*` diabaikan.
+
+Proxy itu juga menjauhkan klien yang lambat dari aplikasi. Tanpa proxy, pada
+`dart:io`, klien yang tidak pernah menyelesaikan bagian awal request-nya
+(baris request dan header) menahan koneksinya selama 1 sampai 2 kali
+`HTTP_IDLE_TIMEOUT` (default 60 detik): turunkan nilainya bila tidak ada apa
+pun di depan aplikasi.
 
 Pada [engine native](#engine-http-native-eksperimental) proxy itu bukan
 pilihan: proxy itu harus membingkai ulang body request (buffering request

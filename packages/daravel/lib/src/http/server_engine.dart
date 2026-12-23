@@ -949,6 +949,15 @@ final class ServerEngine {
   /// authenticate socket requests (`actingAs`).
   final FutureOr<void> Function(Request request)? prepare;
 
+  /// The kernel's response to [request], after [prepare]: at once when
+  /// nothing on its way waited.
+  FutureOr<Response> _respond(Request request) {
+    final prepared = prepare?.call(request);
+    return prepared is Future<void>
+        ? prepared.then((_) => kernel.respond(request))
+        : kernel.respond(request);
+  }
+
   /// Called for every request refused by load shedding (the application
   /// counts them in `http_requests_shed_total`).
   final void Function()? onShed;
@@ -2448,15 +2457,32 @@ final class ServerEngine {
     if (count != null && headers > count) {
       return '$headers headers, above $count';
     }
-    final name = loggable(largest);
     if (line != null && largestSize > line) {
-      return 'header "$name" holds $largestSize bytes, above $line';
+      return 'header "${loggable(largest)}" holds $largestSize bytes, above $line';
     }
     if (total != null && size > total) {
       return 'request line and headers hold $size bytes, above $total '
-          '(largest: "$name", $largestSize bytes)';
+          '(largest: "${loggable(largest)}", $largestSize bytes)';
     }
     return null;
+  }
+
+  /// What a handler answered; a 500 in its place, logged, when that is not
+  /// an answer. After a status below 200 the client waits on (RFC 9110,
+  /// 15.2): it would take the answer to its next request on the connection
+  /// for the one to this. The 101 of a WebSocket never comes here.
+  Response _finalAnswer(Request request, Response response) {
+    if (response.status >= 200) return response;
+    logger.error(
+      '${request.methodText} ${request.path} was answered with the status '
+      '${response.status}, which ends no request: 500 was sent in its place. '
+      'Answer with a status from 200 on.',
+      context: <String, Object?>{'request_id': request.id},
+    );
+    response.letGoOfBody();
+    return laravelErrorResponse(const <String, Object?>{
+      'message': 'Server Error',
+    }, status: 500);
   }
 
   /// [text] from a client, fit for a log line: at most [max] characters
@@ -2629,13 +2655,18 @@ final class ServerEngine {
                   }
                   if (gate != null && _controller != null) {
                     turn = _Turn(_pools, gate);
-                    response = await ConnectionWaits.run(turn, () async {
-                      await prepare?.call(request);
-                      return kernel.handle(request);
-                    });
+                    final answer = ConnectionWaits.run(
+                      turn,
+                      () => _respond(request),
+                    );
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   } else {
-                    await prepare?.call(request);
-                    response = await kernel.handle(request);
+                    final answer = _respond(request);
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   }
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
@@ -2691,6 +2722,7 @@ final class ServerEngine {
                   }
                   return;
                 }
+                response = _finalAnswer(request, response);
                 _DiscardedBody? unread;
                 if (request.hasUnreadBody) {
                   // A 404, 401, 429, 413 or a handler that ignores the
@@ -2740,7 +2772,9 @@ final class ServerEngine {
                 }
                 // Time to response, without terminate() and deferred work.
                 final elapsed = stopwatch.elapsedMicroseconds / 1000;
-                await kernel.terminate(request, response);
+                if (kernel.needsTerminate(request)) {
+                  await kernel.terminate(request, response);
+                }
                 if (options.accessLog) {
                   logger.info(
                     '${request.methodText} ${request.path} '
@@ -2751,7 +2785,7 @@ final class ServerEngine {
                 }
               } finally {
                 try {
-                  if (!bodyDetached) {
+                  if (!bodyDetached && request.bodyRefusedWhileReading) {
                     await request.releaseRefusedBody();
                   }
                 } finally {

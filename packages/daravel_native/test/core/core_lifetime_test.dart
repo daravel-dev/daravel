@@ -44,6 +44,33 @@ Future<void> _vanish((int, SendPort) at) async {
   told.send((server.port, end.sendPort));
 }
 
+/// Stops the second server of an isolate by force while a connection that it
+/// upgraded is open and never ends; then ends without a word when told to.
+Future<void> _forced(SendPort told) async {
+  Future<ServerTransportListener> serve(
+    void Function(ServerTransportExchange exchange) onExchange,
+  ) => CoreTransport().bind(
+    const ServeOptions(host: '127.0.0.1', port: 0),
+    onExchange,
+  );
+  await serve((_) {}); // Has the isolate's core, so the next has its own.
+  final upgraded = Completer<Socket>();
+  final server = await serve(
+    (exchange) => upgraded.complete(
+      (exchange as ServerTransportUpgradable).detach(const []),
+    ),
+  );
+  final end = RawReceivePort();
+  end.handler = (Object? _) => Isolate.exit();
+  told.send((server.port, end.sendPort));
+  // It never ends: that is the test.
+  // ignore: close_sinks
+  final socket = await upgraded.future;
+  socket.listen((_) {});
+  await server.forceClose();
+  socket.write('still here');
+}
+
 /// Serves one request, closes, and has nothing more to do.
 Future<void> _serveAndClose(SendPort told) async {
   final served = Completer<void>();
@@ -121,6 +148,21 @@ void main() {
       );
     },
   );
+
+  test('a server of its own core, stopped by force: a connection that it '
+      'upgraded goes on, and ends with the isolate', () async {
+    final told = ReceivePort();
+    await Isolate.spawn(_forced, told.sendPort);
+    final (port, end) = await told.first as (int, SendPort);
+    final client = await Socket.connect('127.0.0.1', port);
+    addTearDown(client.destroy);
+    client.write('GET / HTTP/1.1\r\nHost: a\r\n\r\n');
+    final got = StreamIterator(client);
+    expect(await got.moveNext().timeout(_soon), isTrue);
+    expect(utf8.decode(got.current), 'still here');
+    end.send(null);
+    expect(await got.moveNext().timeout(_soon), isFalse);
+  });
 
   test('an isolate ends by itself once its server closed', () async {
     final told = ReceivePort();

@@ -266,6 +266,11 @@ final class _JsonPlan {
     if (made.length >= _keptNames) {
       made.clear();
     }
+    assert(() {
+      final tally = JsonModelTally.instance;
+      tally.names = math.max(tally.names, made.length + 1);
+      return true;
+    }(), 'counts');
     return made[name] = make();
   }
 

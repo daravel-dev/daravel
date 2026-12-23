@@ -43,8 +43,9 @@ and `file` stores cut a fraction off (3.7 counts as 3) and count a value that is
 no number as 0. That includes the string `'5'`, which Laravel's array and file
 stores count as 5.
 The `database` store's `key` and lock `owner` columns hold 255 characters:
-`acquireLock`, `add` and `increment` refuse a longer key with an
-`ArgumentError`, other writes fail with a `QueryException`. Cache values
+a longer key, `CACHE_PREFIX` included, is refused with an `ArgumentError`
+by every write but `touch` and `replace`, which find nothing under it (use a hash of
+a long one). Cache values
 are not shared between Laravel and Daravel (each serializes its own way):
 give each its own `CACHE_PREFIX` on a shared table.
 On the `process` store, a lock the coordinator granted after its answer
@@ -456,9 +457,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   the exception of the dispatch does in Laravel: otherwise the change would
   commit and its job would be missing. To commit without the job, say so:
   `Queue.dispatch(job).ignore()`, or a `catchError` of your own. A `then` or
-  `whenComplete` on the dispatch counts as handled too, so await it. A push that
-  fails after the commit cannot undo it: `DB.transaction` throws its error, and
-  the event `JobPushFailedAfterCommit` is sent.
+  `whenComplete` on the dispatch counts as handled too, so await it. A
+  `Queue.push`, a mail or a notification cannot say so: one that is still on its
+  way when the body returns, and then fails before the commit, rolls the
+  transaction back whatever handles its future. A push that fails after the
+  commit cannot undo it: `DB.transaction` throws its error, and the event
+  `JobPushFailedAfterCommit` is sent.
 
 An idle worker waits up to `--sleep` (3 seconds, as Laravel's) between
 empty polls, but a push wakes it at once: on PostgreSQL the database queue

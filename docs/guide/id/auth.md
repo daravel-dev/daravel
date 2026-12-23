@@ -139,7 +139,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:dd0b6cb18e7b -->
+<!-- sha256:7e851d1e367c -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -172,7 +172,14 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
 semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
-18 Januari 2038, mendekati batas kolom `expiration`-nya.
+18 Januari 2038, mendekati batas kolom `expiration`-nya. Id dengan panjang dan
+karakter apa pun diterima, juga dari token yang ditandatangani penerbit lain:
+satu pencabutan adalah dua baris di tabel `cache`, satu di bawah hash id-nya,
+dan satu di bawah id itu sendiri untuk server rilis sebelumnya selama
+deployment. PostgreSQL, MySQL, dan MariaDB tidak bisa memuat baris kedua untuk
+id yang bersama prefix-nya (`CACHE_PREFIX` dan `jwt_denylist:`) lebih dari 255
+karakter: pencabutan seperti itu berlaku di semua server setelah tidak ada lagi
+server rilis sebelumnya.
 
 > **`dartisan cache:clear` dan `Cache.flush()` juga menghapus id yang sudah
 > dicabut** bila `CACHE_STORE` adalah `file`, `database`, `redis`, atau
@@ -591,7 +598,7 @@ sekitar 1,5 kali lebih lambat. Keduanya membaca hash `$2a$`, `$2b$`, dan
 `$2y$`, dan memakai 72 byte pertama sebuah password, seperti PHP.
 
 ## Enkripsi
-<!-- sha256:71e37d4f861a -->
+<!-- sha256:c065dedd11c5 -->
 
 `Crypt.encryptString` / `decryptString` menghasilkan payload Laravel
 (`base64(json{iv, value, mac, tag})`) dengan kunci `APP_KEY`. Cipher-nya
@@ -611,6 +618,14 @@ sebagai teks PHP `serialize()`, seperti `Crypt::encrypt` di Laravel: map atau
 list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
 PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
+
+Di Linux, `libcrypto` milik sistem (OpenSSL 3, `libcrypto.so.3`) yang
+mengerjakan enkripsi dan HMAC, termasuk HMAC token `HS256`: payload-nya sama,
+dan request dengan cookie session terenkripsi lebih hemat sekitar 20 µs. Bila
+pustaka itu tidak ada (`debian:bookworm-slim` baru memilikinya bila
+`ca-certificates` atau `libssl3` dipasang), di sistem lain, atau dengan
+`DARAVEL_NATIVE_CRYPT=false` di environment proses (tidak dibaca dari `.env`),
+implementasi Dart yang mengerjakannya.
 
 ## Otorisasi
 <!-- sha256:cc3d4a58a6b0 -->

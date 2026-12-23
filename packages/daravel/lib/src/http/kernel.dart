@@ -21,23 +21,31 @@ import 'headers.dart';
 import 'http_exceptions.dart';
 import 'middleware/body_limits.dart';
 import 'middleware.dart';
+import 'middleware_chain.dart';
 import 'multipart.dart';
 import 'request.dart';
 import 'response.dart';
 
 /// Laravel's `SubstituteBindings`, in the place [RouteEntry] gives it.
-final class _SubstituteBindings implements Middleware {
+final class _SubstituteBindings implements MiddlewareStep {
   const _SubstituteBindings(this._router);
 
   final Router _router;
 
   @override
-  Future<Response> handle(Request request, Next next) async {
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @override
+  Future<Response?> before(Request request) async {
     final missing = await _router.resolveBindings(request);
     return missing == null
-        ? next(request)
+        ? null
         : HttpKernel.toResponse(await missing(request), request);
   }
+
+  @override
+  Response after(Request request, Response response) => response;
 }
 
 /// Orchestrates the request lifecycle (BLUEPRINT_V2 §5.4):
@@ -148,8 +156,36 @@ final class HttpKernel {
   );
   late final Middleware _bindings = _SubstituteBindings(router);
 
+  /// The global middleware around [_dispatch], put together for the list
+  /// [_globalLayers]: the registry gives another list once it changed.
+  MiddlewareChain? _global;
+  List<Middleware>? _globalLayers;
+
+  MiddlewareChain _globalChain() {
+    final layers = middleware.orderedGlobal;
+    final chain = _global;
+    if (chain != null && identical(layers, _globalLayers)) {
+      return chain;
+    }
+    _globalLayers = layers;
+    return _global = MiddlewareChain(
+      layers,
+      _dispatch,
+      answer: _itself,
+      rescue: exceptions.handle,
+    );
+  }
+
+  static Response _itself(Object? response, Request request) =>
+      response! as Response;
+
   /// Handles a single request and always yields a response.
-  Future<Response> handle(Request request) async {
+  Future<Response> handle(Request request) async => respond(request);
+
+  /// [handle], for the server: the response itself when nothing on its way
+  /// had to wait.
+  @internal
+  FutureOr<Response> respond(Request request) {
     _bindLogContext(request);
     request.requestIdTrustHeader = requestIdTrustHeader;
     request.multipartLimits = multipartLimits;
@@ -172,17 +208,27 @@ final class HttpKernel {
           ? typed
           : current;
     }
+    final response = _globalChain().run(request);
+    return response is Future<Response>
+        ? _finishLater(request, response)
+        : _finish(request, response);
+  }
+
+  Future<Response> _finishLater(
+    Request request,
+    Future<Response> pending,
+  ) async {
     Response response;
     try {
-      response = await MiddlewarePipeline.run(
-        middleware.orderedGlobal,
-        request,
-        _dispatch,
-        rescue: exceptions.handle,
-      );
+      response = await pending;
     } catch (error, stackTrace) {
       response = await exceptions.handle(error, stackTrace, request);
     }
+    return _finish(request, response);
+  }
+
+  static Response _finish(Request request, Response answer) {
+    var response = answer;
     // Last, after every middleware (compression, cache headers) has seen the
     // body a GET would get: HEAD answers the same headers without it. The
     // method on the wire decides, as it does for the socket: a request
@@ -201,10 +247,35 @@ final class HttpKernel {
     return response;
   }
 
+  /// Whether [terminate] has anything to do for [request].
+  @internal
+  bool needsTerminate(Request request) {
+    if (request.hasDeferred) {
+      return true;
+    }
+    for (final layer in middleware.orderedGlobal) {
+      if (layer is TerminableMiddleware) {
+        return true;
+      }
+    }
+    final route = request.route;
+    if (route != null) {
+      for (final layer in route.resolvedMiddleware) {
+        if (layer is TerminableMiddleware) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /// Runs `terminate()` of every terminable middleware that applied to the
   /// request plus the callbacks registered with [Request.defer]. Errors are
   /// reported and never propagate.
   Future<void> terminate(Request request, Response response) async {
+    if (!needsTerminate(request)) {
+      return;
+    }
     final layers = <Middleware>[
       // The same order as the request went through them.
       ...middleware.orderedGlobal,
@@ -238,7 +309,7 @@ final class HttpKernel {
     }
   }
 
-  Future<Response> _dispatch(Request request) async {
+  FutureOr<Response> _dispatch(Request request) {
     try {
       final match = router.lookup(
         request.method,
@@ -254,7 +325,7 @@ final class HttpKernel {
         }
         final forward = unmatched;
         if (forward != null) {
-          return await forward(request);
+          return _rendered(request, forward(request));
         }
         final allowed = router.allowedMethods(request.path, host: request.host);
         // Laravel 8 threw both without the route (`{"message": ""}`).
@@ -325,34 +396,84 @@ final class HttpKernel {
       final token = timeout != null && cancelOnTimeout == .enforce
           ? request.cancellation
           : null;
-      Future<Response> run() => MiddlewarePipeline.run(
-        _routeMiddleware(route, request.routeParams),
-        request,
-        (req) async {
-          if (route.formRequest != null || route.declaredRules != null) {
-            await _validateDeclared(route, req);
-          }
-          req.handlerBegan = true;
-          final result = await route.handler(req);
-          if (result is PreparedResponsable) {
-            await result.prepare(req);
-          }
-          return toResponse(result, req);
-        },
-        rescue: token == null
-            ? exceptions.handle
-            : (error, stackTrace, req) =>
+      final layers = _routeMiddleware(route, request.routeParams);
+      final chain = token == null
+          ? _routeChain(route, layers)
+          : _newRouteChain(
+              route,
+              layers,
+              (error, stackTrace, req) =>
                   _rescueCancellable(token, timeout!, error, stackTrace, req),
-      );
+            );
       final response = timeout == null
-          ? await run()
-          : await _deadlines.guard(run, timeout, request, token);
+          ? chain.run(request)
+          : _deadlines.guard(chain.run, timeout, request, token);
+      if (response is Future<Response>) {
+        return _rendered(request, response, observed: true);
+      }
       observeRoute?.call(request, response);
       return response;
     } catch (error, stackTrace) {
       return exceptions.handle(error, stackTrace, request);
     }
   }
+
+  /// [pending], with its failure rendered; a route's is [observed].
+  Future<Response> _rendered(
+    Request request,
+    Future<Response> pending, {
+    bool observed = false,
+  }) async {
+    try {
+      final response = await pending;
+      if (observed) {
+        observeRoute?.call(request, response);
+      }
+      return response;
+    } catch (error, stackTrace) {
+      return exceptions.handle(error, stackTrace, request);
+    }
+  }
+
+  /// The chain of [route] with [layers], kept on the route: put together
+  /// again when the layers are others (the router compiled again) or
+  /// another kernel dispatches it.
+  MiddlewareChain _routeChain(RouteEntry route, List<Middleware> layers) {
+    if (route.chain
+        case (:final kernel, layers: final known, :final MiddlewareChain chain)
+        when identical(kernel, this) && identical(known, layers)) {
+      return chain;
+    }
+    final chain = _newRouteChain(route, layers, exceptions.handle);
+    route.chain = (kernel: this, layers: layers, chain: chain);
+    return chain;
+  }
+
+  static MiddlewareChain _newRouteChain(
+    RouteEntry route,
+    List<Middleware> layers,
+    Rescue rescue,
+  ) => MiddlewareChain(
+    layers,
+    (request) {
+      if (route.formRequest != null || route.declaredRules != null) {
+        return _validateDeclared(route, request).then((_) {
+          request.handlerBegan = true;
+          return route.handler(request);
+        });
+      }
+      request.handlerBegan = true;
+      return route.handler(request);
+    },
+    answer: _answer,
+    rescue: rescue,
+  );
+
+  /// The response a handler's [result] stands for.
+  static FutureOr<Response> _answer(Object? result, Request request) =>
+      result is PreparedResponsable
+      ? result.prepare(request).then((_) => toResponse(result, request))
+      : toResponse(result, request);
 
   /// The answer to [error] of a route under [token]. A handler that ends
   /// because its request was cancelled has not failed: that is not
@@ -758,15 +879,31 @@ final class _Deadlines {
   final Set<_Deadline> _pending = <_Deadline>{};
   Timer? _sweeper;
 
-  Future<Response> guard(
-    Future<Response> Function() run,
+  /// [run] of [request], for [timeout] at most. A response it gives at once
+  /// came in time: only one that is waited for is watched.
+  FutureOr<Response> guard(
+    FutureOr<Response> Function(Request request) run,
     Duration timeout,
     Request request,
     CancellationToken? token,
   ) {
     final short = timeout < _coarseFrom;
-    if (short && token == null) {
-      final work = run();
+    if (!short) {
+      // Before the work: one that holds up the isolate past its timeout and
+      // waits only then finds the sweep due.
+      _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
+    }
+    if (token == null) {
+      final at = _clock.elapsedMicroseconds + timeout.inMicroseconds;
+      final work = run(request);
+      if (work is! Future<Response>) {
+        return work;
+      }
+      if (!short) {
+        final deadline = _Deadline(at, timeout, request, null, Zone.current);
+        _pending.add(deadline);
+        return _watch(deadline, work);
+      }
       return work.timeout(
         timeout,
         onTimeout: () {
@@ -785,16 +922,20 @@ final class _Deadlines {
       token,
       Zone.current,
     );
-    _pending.add(deadline);
     if (short) {
       deadline.timer = Timer(timeout, () => _expire([deadline]));
-    } else {
-      _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
     }
-    // Before the handler starts, whose first query needs to know the time
-    // it has. One stopped at the deadline says so before the sweep looks.
-    token?.expireIn(timeout, null, onPassed: () => _expire([deadline]));
-    (token == null ? run() : token.run(run)).then(
+    // Pending before the handler starts, whose first query needs to know
+    // the time it has. One stopped at the deadline says so before the sweep
+    // looks.
+    _pending.add(deadline);
+    token.expireIn(timeout, null, onPassed: () => _expire([deadline]));
+    return _watch(deadline, token.run(() async => run(request)));
+  }
+
+  /// [work], unless [deadline], pending already, comes first.
+  Future<Response> _watch(_Deadline deadline, Future<Response> work) {
+    work.then(
       (response) {
         if (_finished(deadline)) {
           deadline.result.complete(response);

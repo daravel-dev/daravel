@@ -78,6 +78,30 @@ impl Core {
         self.http.open()
     }
 
+    /// Sockets that Dart closed and that are still here: for what is to go
+    /// out, or for a last word that a reset would undo.
+    pub fn closing(&self) -> usize {
+        self.pipes.closing()
+    }
+
+    /// How long a socket that Dart closed may take in all, for the tests.
+    pub fn closes_within(&mut self, time: Duration) {
+        self.pipes.closing_time = Some(time);
+    }
+
+    /// Whether a socket (an odd token) or the connection of a request waits
+    /// for its turn, for the tests.
+    pub fn is_queued(&self, id: u64, is_socket: bool) -> bool {
+        let token = if is_socket { self.pipes.token_of(id) } else { Some(Https::token_of(id)) };
+        token.is_some_and(|t| self.queue.has(t))
+    }
+
+    /// How many sockets of clients, or connections that left HTTP, are here,
+    /// with those that Dart closed.
+    pub fn sockets(&self, upgraded: bool) -> usize {
+        self.pipes.count(upgraded)
+    }
+
     fn next_tick(&self) -> Instant {
         self.ticked + TICK
     }
@@ -222,7 +246,10 @@ impl Core {
                     self.http.took(id, n as usize, cx!(self));
                 }
                 12 => self.http.end(cx!(self)),
-                13 => self.pipes.adopt(rec, &mut self.http, cx!(self))?,
+                13 => {
+                    self.pipes.adopt(rec, &mut self.http, cx!(self))?;
+                    self.http.upgraded = self.pipes.adopted();
+                }
                 // What a fault of ours would do, for the tests of what
                 // happens then. Only our own Dart code writes records.
                 PANIC => panic!("asked for by a test"),

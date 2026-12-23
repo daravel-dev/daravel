@@ -1,4 +1,5 @@
 @Tags(['integration'])
+@Timeout(Duration(minutes: 3))
 library;
 
 import 'dart:async';
@@ -68,21 +69,42 @@ void _tests({required bool postgres}) {
       provider,
       how,
     ]);
-    final out = process.stdout.transform(utf8.decoder).join();
+    final begun = Completer<void>();
+    final printed = StringBuffer();
+    final out = process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .forEach((line) {
+          if (line == 'begun' && !begun.isCompleted) {
+            begun.complete();
+          } else {
+            printed.writeln(line);
+          }
+        });
     final err = process.stderr.transform(utf8.decoder).join();
+    // It runs from source (a kernel file has no SQLite library), and
+    // compiling that takes some 11 seconds of processor time, many times as
+    // long on a busy machine. The time it has to end counts from its first
+    // line.
     var ended = true;
+    Future<int> kill() {
+      ended = false;
+      process.kill(ProcessSignal.sigkill);
+      return process.exitCode;
+    }
+
+    await Future.any([begun.future, process.exitCode])
+        .timeout(const Duration(minutes: 2), onTimeout: kill);
     final code = await process.exitCode.timeout(
       const Duration(seconds: 25),
-      onTimeout: () {
-        ended = false;
-        process.kill(ProcessSignal.sigkill);
-        return process.exitCode;
-      },
+      onTimeout: kill,
     );
-    final said = 'stdout: ${await out}\nstderr: ${await err}';
+    await out;
+    final said =
+        'begun: ${begun.isCompleted}\nstdout: $printed\nstderr: ${await err}';
     expect(ended, isTrue, reason: 'the process still ran.\n$said');
     expect(code, 0, reason: said);
-    return out;
+    return '$printed'.trim();
   }
 
   Future<List<Object?>> lines() => other.run(

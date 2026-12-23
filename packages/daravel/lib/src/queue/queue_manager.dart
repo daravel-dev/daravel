@@ -171,9 +171,9 @@ final class QueueFake {
 /// destructor); awaiting it yields the driver job id (`null` when a unique
 /// job was skipped) or the push's error. A failed push nobody awaits is
 /// logged; when it is the unique lock that cannot be taken, for a job that
-/// waits for a transaction to commit, that transaction rolls back with the
-/// error. To commit without the job, handle the error (`catchError`,
-/// `ignore`).
+/// waits for a transaction to commit, or a push onto the `database` queue
+/// within that transaction, the transaction rolls back with the error. To
+/// commit without the job, handle the error (`catchError`, `ignore`).
 final class PendingDispatch implements Future<Object?> {
   /// A dispatch of [job], pushed in a microtask.
   PendingDispatch(this._manager, this.job) {
@@ -1663,7 +1663,9 @@ final class QueueManager {
   void route<T extends Job>({String? queue, String? connection}) =>
       _routes[T] = (queue: queue, connection: connection);
 
-  /// Pushes [job] onto its queue; returns its id.
+  /// Pushes [job] onto its queue; returns its id. Made in a transaction that
+  /// it belongs to and not awaited, a push that fails once the body has
+  /// returned rolls the transaction back.
   Future<Object?> push(
     Job job, {
     String? queue,
@@ -1758,6 +1760,7 @@ final class QueueManager {
                   'the unique lock of the job ${job.displayName} was being '
                   'taken, and the lock store has not answered.',
               unheard: unheard,
+              isPart: true,
             );
       if (locks == null) {
         if (take.rolledBack) {
@@ -1793,6 +1796,33 @@ final class QueueManager {
       });
       return null;
     }
+    final driver = this.connection(targetConnection);
+    if (driver is DatabaseQueue &&
+        driver.db.inTransactionOn(driver.connection)) {
+      _LockTake? take;
+      if (job.uniqueId != null &&
+          identical(driver.db, db) &&
+          (driver.connection ?? db!.config.defaultConnection) ==
+              db!.config.defaultConnection) {
+        // A rollback takes the row away, so it gives the lock back: a retry
+        // of the transaction would be skipped as a duplicate of nothing.
+        // Callbacks know the default connection only.
+        take = _LockTake();
+        db.afterRollback(take.rollBack);
+      }
+      // Nobody has to await a dispatch, and its row belongs to what commits:
+      // the whole of it, the lock that comes first included.
+      return driver.db.holdOpen(
+        () => _pushNow(job, targetQueue, targetConnection, delay, take),
+        connection: driver.connection,
+        orFail:
+            'The transaction was rolled back: its body returned while the job '
+            '${job.displayName} was being put on the queue, and its lock '
+            'store or the database has not answered.',
+        unheard: unheard,
+        isPart: true,
+      );
+    }
     return _pushNow(job, targetQueue, targetConnection, delay);
   }
 
@@ -1809,10 +1839,14 @@ final class QueueManager {
     Job job,
     String queue,
     String connection,
-    Duration? delay,
-  ) async {
-    final locks = await _takeLocks(job, delay);
+    Duration? delay, [
+    _LockTake? take,
+  ]) async {
+    final locks = await _takeLocks(job, delay, take);
     if (locks == null) {
+      if (take?.rolledBack ?? false) {
+        _logDropped(job);
+      }
       return null;
     }
     return _pushHeld(job, queue, connection, locks);

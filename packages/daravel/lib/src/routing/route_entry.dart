@@ -163,6 +163,12 @@ final class RouteEntry {
   List<Object>? _active;
   List<Object>? _running;
   List<Middleware>? _withBindings;
+
+  /// What the kernel that dispatches the route last put together for it,
+  /// and from which layers.
+  @internal
+  ({Object kernel, List<Middleware> layers, Object chain})? chain;
+
   Duration? _timeout;
   int? _bodyLimitBytes;
   bool _isFallback = false;

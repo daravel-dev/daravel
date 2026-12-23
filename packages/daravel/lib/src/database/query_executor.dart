@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/wait_marks.dart';
 import 'column_rows.dart';
+import 'savepoint_executor.dart';
 
 /// SQL dialects known to the framework.
 enum SqlDialect {
@@ -263,8 +264,13 @@ final class PoolWaitMetrics {
 final class PoolWaitProbe {
   static final Object _key = Object();
 
+  /// Whether one ever ran: until then no zone has one, and to find that out a
+  /// query would look through every zone around it.
+  static bool _ran = false;
+
   /// The probe of the running query, if any.
-  static PoolWaitProbe? get current => Zone.current[_key] as PoolWaitProbe?;
+  static PoolWaitProbe? get current =>
+      _ran ? Zone.current[_key] as PoolWaitProbe? : null;
 
   Duration _waited = Duration.zero;
   bool _measured = false;
@@ -282,8 +288,10 @@ final class PoolWaitProbe {
   bool get measured => _measured;
 
   /// Runs [body] with this probe in its zone.
-  Future<T> run<T>(Future<T> Function() body) =>
-      runZoned(body, zoneValues: {_key: this});
+  Future<T> run<T>(Future<T> Function() body) {
+    _ran = true;
+    return runZoned(body, zoneValues: {_key: this});
+  }
 }
 
 /// Wraps an executor to report every query to [listeners]. Only used while
@@ -374,6 +382,11 @@ abstract interface class TransactionFailure implements Exception {
   /// The original [QueryException] or driver error.
   Object get cause;
 }
+
+/// Internal: the error of a transaction that the database ended under its
+/// body. No application error implements it.
+@internal
+abstract interface class LostTransaction {}
 
 /// A driver that recognises its own transient errors (deadlocks, lock
 /// timeouts), so `DB.transaction(attempts: n)` retries them.
@@ -558,7 +571,8 @@ final class PoolExhaustedException extends QueryException {
 /// Laravel's `runQueryCallback` does. The exception is thrown with the
 /// driver's stack trace, or, when the driver failed without one, with the
 /// trace of the call that ran the query.
-final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
+final class QueryExceptionExecutor
+    implements ColumnSelect, UnpreparedExecutor, SavepointExecutor {
   /// Wraps [inner], recognising unique violations through [errors].
   QueryExceptionExecutor(this.inner, this.connectionName, this.errors);
 
@@ -573,6 +587,19 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
 
   @override
   SqlDialect get dialect => inner.dialect;
+
+  /// The error of [sql] as its caller gets it: [error], when it is none of the
+  /// query itself.
+  @internal
+  Object explain(String sql, List<Object?> bindings, Object error) =>
+      error is! Exception ||
+          error is QueryException ||
+          error is TransactionTimeoutException ||
+          error is OperationCancelledException
+      ? error
+      : errors?.isUniqueConstraintError(error) ?? false
+      ? UniqueConstraintViolationException(connectionName, sql, bindings, error)
+      : QueryException(connectionName, sql, bindings, error);
 
   Future<T> _guarded<T>(
     String sql,
@@ -603,17 +630,7 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
       final trace = identical(stack, StackTrace.empty)
           ? StackTrace.current
           : stack;
-      Error.throwWithStackTrace(
-        errors?.isUniqueConstraintError(error) ?? false
-            ? UniqueConstraintViolationException(
-                connectionName,
-                sql,
-                bindings,
-                error,
-              )
-            : QueryException(connectionName, sql, bindings, error),
-        trace,
-      );
+      Error.throwWithStackTrace(explain(sql, bindings, error), trace);
     } finally {
       mark?.leave();
     }
@@ -649,6 +666,30 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
     sql,
     const <Object?>[],
     () => UnpreparedExecutor.run(inner, sql),
+  );
+
+  @internal
+  @override
+  Future<void> savepoint(String name) => _guarded(
+    'SAVEPOINT $name',
+    const <Object?>[],
+    () => SavepointExecutor.set(inner, name),
+  );
+
+  @internal
+  @override
+  Future<void> releaseSavepoint(String name) => _guarded(
+    'RELEASE SAVEPOINT $name',
+    const <Object?>[],
+    () => SavepointExecutor.release(inner, name),
+  );
+
+  @internal
+  @override
+  Future<void> rollbackToSavepoint(String name) => _guarded(
+    'ROLLBACK TO SAVEPOINT $name',
+    const <Object?>[],
+    () => SavepointExecutor.rollbackTo(inner, name),
   );
 }
 

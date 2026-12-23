@@ -4,21 +4,35 @@ import 'dart:typed_data';
 
 import 'package:postgres/postgres.dart' as pg;
 
+import '../../foundation/cancellation.dart';
 import '../../foundation/clock.dart';
+import '../column_rows.dart';
 import '../postgres_infinity.dart';
+import '../statement_cache.dart';
 
 /// Runs statements on one PostgreSQL session: what the driver needs of a
 /// client. [PackagePool] gives it over `package:postgres`, `PgWirePool` over
 /// Daravel's own connection.
 ///
 /// A `timeout` counts from the call; past it the statement is cancelled on
-/// the server, and it fails with a [TimeoutException].
+/// the server, and it fails with a [TimeoutException]. A `timeout` that is the
+/// time a `work` had left comes with it: past it `PgWirePool` asks again, for
+/// what a request leaves behind when it has answered in time has no limit.
 abstract interface class PgSession {
   /// The rows of [sql], each value as the driver gives it.
   Future<List<Map<String, Object?>>> select(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
+  });
+
+  /// The rows of [sql] as `ColumnSelect.selectColumns` gives them.
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+    CancellationToken? work,
   });
 
   /// Runs [sql] and gives the number of rows its command tag names.
@@ -26,6 +40,7 @@ abstract interface class PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   });
 
   /// The first value of the first row of [sql], null without one.
@@ -33,10 +48,24 @@ abstract interface class PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   });
 
   /// Runs [sql] with the simple protocol, several statements included.
-  Future<void> script(String sql, {Duration? timeout});
+  Future<void> script(String sql, {Duration? timeout, CancellationToken? work});
+}
+
+/// A session inside a transaction that sets its savepoints in its own way: with
+/// the statement that comes next, where that is safe.
+abstract interface class PgSavepoints {
+  /// `SAVEPOINT` [name].
+  Future<void> savepoint(String name);
+
+  /// `RELEASE SAVEPOINT` [name].
+  Future<void> release(String name);
+
+  /// `ROLLBACK TO SAVEPOINT` [name], which is there as well after it.
+  Future<void> rollbackTo(String name);
 }
 
 /// One connection.
@@ -88,6 +117,7 @@ final class PgSettings {
     required this.maxConnections,
     required this.onOpen,
     this.keptStatements = 0,
+    this.requireAuth,
   });
 
   final pg.Endpoint endpoint;
@@ -101,6 +131,10 @@ final class PgSettings {
   /// How many statements a connection prepares by name and keeps; 0 for none.
   /// Only `PgWirePool` does.
   final int keptStatements;
+
+  /// How the server may ask for the password (`PgAuthPolicy.accepted`). Only
+  /// `PgWirePool` asks.
+  final Set<String>? requireAuth;
 
   /// Runs on every new connection, and again after a session was reset.
   final Future<void> Function(PgConnection connection) onOpen;
@@ -220,12 +254,14 @@ final class PackagePool implements PgPool {
 
   final pg.Pool<Object?> _pool;
   final PgDateText _dateText;
+  final StatementCache<PackageColumns> _columns = StatementCache();
 
   @override
   Future<T> withConnection<T>(
     Future<T> Function(PgConnection connection) body,
   ) => _pool.withConnection(
-    (connection) => body(PackageConnection(connection, _dateText)),
+    (connection) =>
+        body(PackageConnection(connection, _dateText, columns: _columns)),
   );
 
   @override
@@ -235,11 +271,54 @@ final class PackagePool implements PgPool {
 /// `PostgresDriver.dateText`.
 typedef PgDateText = String Function(DateTime date, int oid);
 
+/// The columns of a statement's result as `package:postgres` gives them, and
+/// what follows from them.
+final class PackageColumns {
+  PackageColumns(List<pg.ResultSchemaColumn> columns)
+    : names = [
+        for (final (i, column) in columns.indexed) column.columnName ?? '[$i]',
+      ],
+      types = [for (final column in columns) column.typeOid];
+
+  final List<String> names;
+  final List<int> types;
+
+  /// The type of each column that is read further ([_PackageSession._textTypes]),
+  /// 0 for the others; null when there is none.
+  late final List<int>? texts = types.any(_PackageSession._textTypes.contains)
+      ? [
+          for (final type in types)
+            _PackageSession._textTypes.contains(type) ? type : 0,
+        ]
+      : null;
+
+  /// The names, or null when two of them are the same.
+  late final ColumnTable? table = names.toSet().length == names.length
+      ? ColumnTable(names)
+      : null;
+
+  /// Whether a result with [columns] has these.
+  bool fits(List<pg.ResultSchemaColumn> columns) {
+    if (columns.length != names.length) {
+      return false;
+    }
+    for (var i = 0; i < columns.length; i++) {
+      final column = columns[i];
+      if (column.typeOid != types[i] ||
+          (column.columnName ?? '[$i]') != names[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
 final class _PackageSession implements PgSession {
-  _PackageSession(this._session, this._dateText);
+  _PackageSession(this._session, this._dateText, this._columns);
 
   final pg.Session _session;
   final PgDateText _dateText;
+  final StatementCache<PackageColumns> _columns;
 
   Future<pg.Result> _run(
     String sql,
@@ -256,8 +335,47 @@ final class _PackageSession implements PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
+  }) async => _maps(await _run(sql, parameters, timeout));
+
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+    CancellationToken? work,
   }) async {
     final result = await _run(sql, parameters, timeout);
+    final schema = result.schema.columns;
+    var columns = _columns[sql];
+    if (columns == null || !columns.fits(schema)) {
+      _columns[sql] = columns = PackageColumns(schema);
+    }
+    final table = columns.table;
+    // For duplicate labels keep normal map semantics: last value wins.
+    if (table == null) {
+      return _maps(result);
+    }
+    final texts = columns.texts;
+    return ColumnRows.of(table, [for (final row in result) _cells(row, texts)]);
+  }
+
+  /// The values of [row] as [select] gives them; [texts] is
+  /// [PackageColumns.texts].
+  List<Object?> _cells(pg.ResultRow row, List<int>? texts) {
+    final cells = List<Object?>.of(row, growable: false);
+    if (texts != null) {
+      for (var i = 0; i < cells.length; i++) {
+        final type = texts[i];
+        if (type != 0) {
+          cells[i] = _readText(cells[i], type);
+        }
+      }
+    }
+    return cells;
+  }
+
+  List<Map<String, Object?>> _maps(pg.Result result) {
     final text = <String, int>{
       for (final column in result.schema.columns)
         if (_textTypes.contains(column.typeOid))
@@ -298,24 +416,27 @@ final class _PackageSession implements PgSession {
 
   void _readTexts(Map<String, Object?> map, Map<String, int> columns) {
     for (final MapEntry(:key, :value) in columns.entries) {
-      switch (map[key]) {
-        case final DateTime date:
-          map[key] = DatabaseDateTime(date, _dateText(date, value));
-        // A network type. A date that is no DateTime is a text already
-        // ([postgresTypes]).
-        case final pg.UndecodedBytes raw:
-          map[key] = raw.isBinary
-              ? pgNetworkText(raw.bytes, value)
-              : raw.asString;
-      }
+      map[key] = _readText(map[key], value);
     }
   }
+
+  /// [value] of the type [oid], one of [_textTypes], as the application gets
+  /// it.
+  Object? _readText(Object? value, int oid) => switch (value) {
+    final DateTime date => DatabaseDateTime(date, _dateText(date, oid)),
+    // A network type. A date that is no DateTime is a text already
+    // ([postgresTypes]).
+    final pg.UndecodedBytes raw =>
+      raw.isBinary ? pgNetworkText(raw.bytes, oid) : raw.asString,
+    _ => value,
+  };
 
   @override
   Future<int> execute(
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   }) async => (await _run(sql, parameters, timeout)).affectedRows;
 
   @override
@@ -323,13 +444,18 @@ final class _PackageSession implements PgSession {
     String sql,
     List<Object?> parameters, {
     Duration? timeout,
+    CancellationToken? work,
   }) async {
     final result = await _run(sql, parameters, timeout);
     return result.isEmpty || result.first.isEmpty ? null : result.first.first;
   }
 
   @override
-  Future<void> script(String sql, {Duration? timeout}) async {
+  Future<void> script(
+    String sql, {
+    Duration? timeout,
+    CancellationToken? work,
+  }) async {
     // A String, not pg.Sql: no placeholder parsing, sent as it is.
     await _session.execute(
       sql,
@@ -344,8 +470,12 @@ final class _PackageSession implements PgSession {
 /// one over the same.
 final class PackageConnection extends _PackageSession implements PgConnection {
   /// Over a connection, with dates as the [PgDateText] writes them.
-  PackageConnection(pg.Connection super._session, super._dateText)
-    : _connection = _session;
+  PackageConnection(
+    pg.Connection connection,
+    PgDateText dateText, {
+    StatementCache<PackageColumns>? columns,
+  }) : _connection = connection,
+       super(connection, dateText, columns ?? StatementCache(size: 8));
 
   final pg.Connection _connection;
 
@@ -368,8 +498,8 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   bool get keepsStatements => false;
 
   @override
-  Future<T> transaction<T>(Future<T> Function(PgSession tx) body) =>
-      _connection.runTx((session) => body(_PackageSession(session, _dateText)));
+  Future<T> transaction<T>(Future<T> Function(PgSession tx) body) => _connection
+      .runTx((session) => body(_PackageSession(session, _dateText, _columns)));
 
   @override
   bool operator ==(Object other) =>

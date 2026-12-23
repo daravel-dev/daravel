@@ -457,7 +457,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:037c5f5af1d4 -->
+<!-- sha256:f0ffe520c4d1 -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -491,7 +491,7 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama setelah 4xx (termasuk error validasi atau otorisasi yang dirender sebagai redirect), atau setelah 5xx yang muncul sebelum handler (maintenance, `throttle`, validasi yang dideklarasikan) | dijalankan lagi |
 | key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
 | key yang sama setelah transaksi yang dibuka middleware di sekeliling route di-rollback | dijalankan lagi |
-| cache store tidak bisa dihubungi, atau terlalu lambat untuk menjaga key tetap terkunci | `503` dengan `Retry-After`; handler tidak dijalankan |
+| cache store tidak bisa dihubungi, terlalu lambat untuk menjaga key tetap terkunci, atau kehilangan transaksi yang membungkus route sebelum handler mulai | `503` dengan `Retry-After`; handler tidak dijalankan |
 | key yang sama, tetapi catatan jawabannya rusak | `409` dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`; handler tidak dijalankan |
 
 **Siapa yang meminta.** Sebuah jawaban milik satu route, method, host, dan user,
@@ -699,7 +699,14 @@ request yang dibatalkan sebelum commit, tidak ada yang disimpan dan
 pengulangannya menjalankan handler lagi, termasuk apa pun yang dilakukannya di
 luar database. Dengan store `database`, buka transaksinya di dalam handler:
 kalau tidak, lock-nya ikut transaksi itu dan tidak terlihat oleh yang lain
-sampai commit.
+sampai commit. Pengulangan yang bertemu di sana saling menunggu, dan MySQL atau
+MariaDB bisa mengakhiri salah satu transaksinya (deadlock, atau error 1020 di
+MariaDB 11.6 ke atas). Sebelum handler mulai, jawabannya `503` dengan
+`Retry-After`; dengan `DB.transaction(attempts: 3)` di middleware itu, server
+mencobanya lagi sendiri. Di PostgreSQL pada `REPEATABLE READ` atau
+`SERIALIZABLE`, pengulangan yang transaksinya dimulai sebelum request pertama
+selesai tidak bisa membaca jawabannya: hasilnya `503` yang sama, dan percobaan
+berikutnya mendapatkannya.
 
 **Kapan ia dianggap request lain.** Yang dibandingkan adalah path, query,
 media type, dan body (untuk form dengan file: field-nya serta nama, tipe, dan

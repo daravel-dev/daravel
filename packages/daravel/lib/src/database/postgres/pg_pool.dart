@@ -41,22 +41,51 @@ final class PgWirePool implements PgPool {
   Future<T> withConnection<T>(
     Future<T> Function(PgConnection connection) body,
   ) async {
-    final connection = await _acquire();
+    final connection = takeReady() ?? await acquire();
     final since = pgNow();
-    var isBroken = false;
+    Object? failure;
     try {
       return await body(connection);
     } catch (error) {
-      isBroken = endsConnection(error);
+      failure = error;
       rethrow;
     } finally {
-      connection.used += pgNow() - since;
-      if (_mayStay(connection) && !isBroken) {
-        _release(connection);
-      } else {
-        await _retire(connection, isBroken: isBroken);
+      final retiring = giveBack(connection, since, failure);
+      if (retiring != null) {
+        await retiring;
       }
     }
+  }
+
+  /// A free connection that can be used as it is; null when one has to be
+  /// waited for, reset or opened, and then [acquire] does. Who takes it gives
+  /// it back with [giveBack].
+  PgWireConnection? takeReady() {
+    if (_isClosing || _free.isEmpty) {
+      return null;
+    }
+    final connection = _free.last;
+    if (connection.isDirty || !_isUsable(connection)) {
+      return null;
+    }
+    return _free.removeLast();
+  }
+
+  /// Takes back [connection], in use since [since] ([pgNow]) by work that
+  /// failed with [failure], if it did. What it gives, when that is not null,
+  /// ends once the connection is good again or closed.
+  Future<void>? giveBack(
+    PgWireConnection connection,
+    int since,
+    Object? failure,
+  ) {
+    connection.used += pgNow() - since;
+    final isBroken = failure != null && endsConnection(failure);
+    if (_mayStay(connection) && !isBroken) {
+      _release(connection);
+      return null;
+    }
+    return _retire(connection, isBroken: isBroken);
   }
 
   /// Whether [connection] can go to the next one as it is.
@@ -115,7 +144,8 @@ final class PgWirePool implements PgPool {
     }
   }
 
-  Future<PgWireConnection> _acquire() async {
+  /// A connection, once there is one, within the connect timeout.
+  Future<PgWireConnection> acquire() async {
     _checkOpen();
     final deadline = pgDeadline(_settings.connectTimeout);
     PgWireConnection? connection;

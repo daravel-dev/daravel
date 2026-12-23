@@ -352,7 +352,6 @@ final class NativeCore implements Finalizable {
 
   final Map<int, CoreSocketEvents> _sockets = HashMap<int, CoreSocketEvents>();
   int _nextSocket = 1;
-  bool get hasSockets => _sockets.isNotEmpty;
 
   /// Sockets with something written and no answer yet.
   int _waiting = 0;
@@ -438,8 +437,32 @@ final class NativeCore implements Finalizable {
   void deafenSocket(int id) => _number(8, id, 2);
 
   /// As with `dart:io`, an open socket or a server keeps the isolate alive.
-  void _keepAlive() =>
-      _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
+  void _keepAlive() {
+    _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
+    // Not from within a turn, whose batch is being read.
+    if (_endsIdle && _sockets.isEmpty) unawaited(_endWhenSent());
+  }
+
+  bool _endsIdle = false;
+  bool _isEnding = false;
+
+  Future<void> _endWhenSent() async {
+    if (_isEnding) return;
+    _isEnding = true;
+    await null;
+    while (_closing > 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    _isEnding = false;
+    if (_sockets.isEmpty && !_listening) close();
+  }
+
+  /// Closes it once it has no socket left and all is sent. Nobody may give it
+  /// a new one.
+  void closeWhenIdle() {
+    _endsIdle = true;
+    _keepAlive();
+  }
 
   void _answered(CoreSocketEvents events) {
     if (events._waits) {
@@ -505,7 +528,13 @@ final class NativeCore implements Finalizable {
   }
 
   /// Connections of the server that are not idle.
-  int get connections {
+  int get connections => _connections & 0xFFFFFFFF;
+
+  /// Sockets that were closed here and are not gone yet: what they were sent
+  /// is on its way.
+  int get _closing => _connections >> 32;
+
+  int get _connections {
     if (_closed) return 0;
     final n = dnConnections(_core);
     if (n == _broken) _failed();
@@ -590,6 +619,7 @@ final class NativeCore implements Finalizable {
 
   bool _scheduled = false;
   bool _closed = false;
+  bool get isClosed => _closed;
   late final void Function() _turnCallback = _scheduledTurn;
 
   void _schedule() {

@@ -6,6 +6,7 @@ import '../../foundation/env.dart';
 import '../../foundation/exceptions.dart';
 import '../host_header.dart';
 import '../middleware.dart';
+import '../middleware_chain.dart';
 import '../request.dart';
 import '../response.dart';
 
@@ -135,7 +136,7 @@ final class Cidr {
 /// `RequestIdMiddleware`, the `request_id` of the log context and of the
 /// access log. A value that is not 8 to 128 of `A-Za-z0-9._-`, or the
 /// header sent more than once, leaves the server's id.
-final class TrustProxiesMiddleware implements Middleware {
+final class TrustProxiesMiddleware implements MiddlewareStep {
   /// Trusts the proxies at the given addresses or CIDR ranges, or every
   /// peer with [trustAll], for the forwarded [headers].
   TrustProxiesMiddleware({
@@ -333,13 +334,22 @@ final class TrustProxiesMiddleware implements Middleware {
   }
 
   @override
-  Future<Response> handle(Request request, Next next) {
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @internal
+  @override
+  Response? before(Request request) {
     if (!_yields && isTrusted(request.remoteAddress)) {
       _apply(request);
       request.applyForwardedId();
     }
-    return next(request);
+    return null;
   }
+
+  @internal
+  @override
+  Response after(Request request, Response response) => response;
 
   void _apply(Request request) {
     String? clientIp;

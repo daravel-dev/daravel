@@ -76,25 +76,16 @@ final class CoreTransport implements daravel.ServerTransport {
   static void useForClients({void Function(String message)? log}) {
     if (NativeCore.instance == null) return;
     daravel.ClientSockets.use(
-      (host, port, {timeout}) => _isLinkLocal(host)
-          ? RawSocket.connect(host, port, timeout: timeout)
-          : CoreSocket.connect(
-              NativeCore.instance!,
-              host,
-              port,
-              timeout: timeout,
-            ),
+      (host, port, {timeout}) => CoreSocket.connect(
+        NativeCore.instance!,
+        host,
+        port,
+        timeout: timeout,
+      ),
       log: log,
     );
     daravel.JsonCells.current = const NativeJsonCells();
   }
-
-  /// Such an address is one of an interface (`fe80::1%eth0`), which only
-  /// `dart:io` can name to the system.
-  static bool _isLinkLocal(Object host) =>
-      (host is InternetAddress ? host : InternetAddress.tryParse('$host'))
-          ?.isLinkLocal ??
-      false;
 
   @override
   Future<daravel.ServerTransportListener> bind(
@@ -243,15 +234,11 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   }
 
   bool _released = false;
-  bool _isForced = false;
 
   @override
   Future<void> forceClose() async {
-    if (_released) {
-      if (!_core.isShared) _core.close();
-      return;
-    }
-    _isStopping = _isForced = true;
+    if (_released) return;
+    _isStopping = true;
     // Told one by one that their client is gone.
     _core.end();
     _open.values.toList().forEach(_gone);
@@ -263,8 +250,10 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   void _release() {
     _released = true;
     _core.http = null;
-    // One of its own ends with it, but for connections that it upgraded.
-    if (!_core.isShared && (_isForced || !_core.hasSockets)) _core.close();
+    if (_core.isShared) return;
+    // One of its own ends with it, or with the last connection that it
+    // upgraded: as on the isolate's, those are not the server's any more.
+    _core.closeWhenIdle();
   }
 }
 
@@ -348,9 +337,14 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     return _last;
   }
 
-  /// A target such as `//x` is a path here, not an authority.
-  static Uri _uri(String target) =>
-      Uri.parse(target.startsWith('//') ? '/.$target' : target);
+  /// A target such as `//x` is a path here, written as `dart:io` gives it,
+  /// which takes `x` for an authority as it reads it, and refuses what is
+  /// none.
+  static Uri _uri(String target) {
+    if (!target.startsWith('//')) return Uri.parse(target);
+    final read = '${Uri.parse(target)}';
+    return Uri.parse(read.startsWith('//') ? '/.$read' : read);
+  }
 
   final _Server _server;
   final int _id;

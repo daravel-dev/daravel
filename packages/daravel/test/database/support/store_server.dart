@@ -1,0 +1,186 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'test_databases.dart';
+
+/// A database server for the suites of what keeps its state in the `database`
+/// cache store. Each application [boot] makes has connections of its own, as
+/// a process or a machine of its own has.
+final class StoreServer {
+  StoreServer(
+    this._url, {
+    required this.connection,
+    this.otherZone = const {},
+    this.configure = _same,
+  });
+
+  /// PostgreSQL at `DARAVEL_TEST_PG`, in a database of its own [name], whose
+  /// time zone is not UTC: other files use `cache` at the same time.
+  factory StoreServer.postgres(String url, String name) =>
+      StoreServer(() async {
+        final own = await ownPostgresDatabase(url, name);
+        final db = postgresFromUrl(own);
+        try {
+          await db.unprepared(
+            'ALTER DATABASE daravel_test_$name '
+            "SET timezone TO 'Asia/Makassar'",
+          );
+        } finally {
+          await db.closeAll();
+        }
+        return own;
+      }, connection: 'pgsql');
+
+  static ApplicationBuilder _same(ApplicationBuilder builder) => builder;
+
+  final Future<String> Function() _url;
+
+  /// `DB_CONNECTION`.
+  final String connection;
+
+  /// The environment of an application whose sessions are not at UTC, where
+  /// an application can choose that.
+  final Map<String, String> otherZone;
+
+  /// Adds the driver.
+  final ApplicationBuilder Function(ApplicationBuilder builder) configure;
+
+  late String _address;
+  late Directory _dir;
+
+  /// Sets the server up for the tests of the group it is called in, each of
+  /// which finds the tables of [migrations] and an empty table `orders`.
+  void prepare({List<Migration> migrations = const [CreateCacheTable()]}) {
+    setUpAll(() async => _address = await _url());
+    setUp(() async {
+      _dir = Directory.systemTemp.createTempSync('daravel_store_server_');
+      addTearDown(() => _dir.deleteSync(recursive: true));
+      final app = await boot();
+      Future<void> drop() async {
+        final schema = await Schema.builder();
+        await schema.dropIfExists('orders');
+        for (final migration in migrations) {
+          await migration.down(schema);
+        }
+      }
+
+      addTearDown(() => app.run(drop));
+      await app.run(() async {
+        await drop();
+        final schema = await Schema.builder();
+        for (final migration in migrations) {
+          await migration.up(schema);
+        }
+        await schema.create('orders', (table) {
+          table.id();
+          table.string('item');
+        });
+      });
+    });
+  }
+
+  /// An application on the server, through [proxy] when given. It is shut
+  /// down after the test.
+  Future<Application> boot({
+    Map<String, String> env = const {},
+    ServerProxy? proxy,
+    ApplicationBuilder Function(ApplicationBuilder builder) build = _same,
+  }) async {
+    final app = build(
+      configure(
+        Application.configure(basePath: _dir.path).withEnv({
+          'APP_ENV': 'testing',
+          'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
+          'CACHE_STORE': 'database',
+          'LOG_CHANNEL': 'null',
+          'DB_CONNECTION': connection,
+          'DB_URL': proxy == null
+              ? _address
+              : '${Uri.parse(_address).replace(host: '127.0.0.1', port: proxy.port)}',
+          ...env,
+        }),
+      ),
+    ).create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    return app;
+  }
+
+  /// A way to the server that a test can cut.
+  Future<ServerProxy> proxy() {
+    final uri = Uri.parse(_address);
+    return ServerProxy._start(
+      uri.host,
+      uri.hasPort ? uri.port : (connection == 'pgsql' ? 5432 : 3306),
+    );
+  }
+}
+
+/// A TCP proxy to a server that can go away and come back.
+final class ServerProxy {
+  ServerProxy._(this._server);
+
+  static Future<ServerProxy> _start(String host, int port) async {
+    final proxy = ServerProxy._(
+      await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    addTearDown(() async {
+      await proxy._server.close();
+      proxy._cut();
+    });
+    proxy._server.listen((client) async {
+      if (proxy._away) {
+        client.destroy();
+        return;
+      }
+      final upstream = await Socket.connect(host, port);
+      proxy
+        .._open.addAll([client, upstream])
+        .._forward(client, upstream)
+        .._forward(upstream, client);
+    });
+    return proxy;
+  }
+
+  final ServerSocket _server;
+  final Set<Socket> _open = {};
+  bool _away = false;
+
+  /// Nothing passes, and nothing is closed: a host that vanished.
+  bool silent = false;
+
+  int get port => _server.port;
+
+  /// Ends every connection and refuses new ones, until [back].
+  void away() {
+    _away = true;
+    _cut();
+  }
+
+  void back() => _away = false;
+
+  void _cut() {
+    for (final socket in _open.toList()) {
+      socket.destroy();
+    }
+    _open.clear();
+  }
+
+  void _forward(Socket from, Socket to) => from.listen(
+    (bytes) {
+      if (!silent) {
+        to.add(bytes);
+      }
+    },
+    onError: (_) {},
+    onDone: () {
+      _open
+        ..remove(from)
+        ..remove(to);
+      to.destroy();
+    },
+  );
+}

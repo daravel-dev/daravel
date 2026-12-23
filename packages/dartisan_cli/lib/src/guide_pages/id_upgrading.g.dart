@@ -182,7 +182,8 @@ yang disebutnya.
 - **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
   meninggalkan query di dalam handler.** Query yang dimulai handler dan tidak
   ditunggu sebelum menjawab kini bisa dihentikan pada timeout request; dulu berjalan
-  sampai selesai. Lint `unawaited_futures` menemukan yang ada di handler `async`.
+  sampai selesai. Sejak 1.33 query itu kembali terus berjalan, paling lama sampai
+  query timeout. Lint `unawaited_futures` menemukan yang ada di handler `async`.
   Await query itu, atau mulai di `request.defer`, job antrean, atau
   `CancellationToken.uncancellable`
   ([Operasional](operations.md#request-yang-melewati-timeout)).
@@ -200,6 +201,11 @@ yang disebutnya.
   mengakhiri transaksi itu, juga dengan `failClosed: true`: di PostgreSQL setiap
   error query, di database lain misalnya deadlock. Dulu limiter menghitung sendiri
   ([Rate limiting](routing.md#rate-limiting)).
+- **`CACHE_STORE=database`: cari kunci cache yang bisa lebih panjang dari 255
+  karakter**, termasuk `CACHE_PREFIX`, misalnya kunci yang dibuat dari URL.
+  `Cache.put`, `remember`, dan `forever` kini melempar `ArgumentError` untuk
+  kunci seperti itu, seperti `add` sejak dulu. SQLite selama ini menyimpannya;
+  database lain menolak atau memotongnya. Pakai hash-nya sebagai kunci.
 - **`Cache.flushLocks()` di store dari package lain** menjadi `UnsupportedError`
   bila store itu tidak memiliki `LockFlushingCacheStore`. Dulu tidak ada lock yang
   dilepas.

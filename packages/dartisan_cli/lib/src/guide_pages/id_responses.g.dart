@@ -850,6 +850,11 @@ Seperti di Laravel, setiap error kecuali 401 dan 422 ditulis pretty-print
 body 401 `Unauthenticated.` dan 422 compact, sehingga client yang membandingkan
 byte melihat body yang sama.
 
+Handler yang menjawab dengan status di bawah 200 adalah kekeliruan: status
+seperti itu tidak mengakhiri request, dan klien akan mengira jawaban berikutnya
+di koneksi itu adalah jawaban untuk request ini. Daravel mengirim `500` dan
+mencatat statusnya di log.
+
 Daftarkan renderer sendiri dengan `withExceptions((e) =>
 e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.
 Renderer boleh `async`: renderer bisa menulis baris audit atau membaca

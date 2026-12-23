@@ -133,6 +133,53 @@ final class _Proxy {
   }
 }
 
+/// Two connections of their own: a transaction, and an ALTER TABLE that waits
+/// for it.
+final class _Altering {
+  _Altering(this._db);
+
+  final MySqlDriver _db;
+
+  /// Runs [body] in a transaction, then waits for the ALTER TABLE.
+  Future<void> hold(Future<void> Function(QueryExecutor tx) body) async {
+    await _db.transaction(body);
+    await _altered;
+  }
+
+  late final Future<int> _altered;
+
+  /// Starts the ALTER TABLE; completes when it waits.
+  Future<void> alter() async {
+    _altered = Zone.root.run(
+      () => _db.execute('ALTER TABLE cancel_notes ADD COLUMN extra INT NULL'),
+    );
+    final watch = Stopwatch()..start();
+    while ((await _db.select(
+      'SELECT id FROM information_schema.processlist WHERE '
+      "state LIKE 'Waiting for table metadata lock%'",
+    )).isEmpty) {
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+}
+
+Future<_Altering> _altering(String url) async {
+  final uri = Uri.parse(url);
+  final user = uri.userInfo.split(':');
+  final db = MySqlDriver(
+    host: uri.host,
+    port: uri.hasPort ? uri.port : 3306,
+    database: uri.path.replaceFirst('/', ''),
+    username: user.first,
+    password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
+    maxConnections: 3,
+  );
+  await db.connect();
+  addTearDown(db.close);
+  return _Altering(db);
+}
+
 /// The MySQL and MariaDB run of `daravel`'s
 /// `test/database/postgres_cancel_test.dart`: the statement a request runs
 /// at its timeout is stopped with `KILL QUERY` (#845).
@@ -348,6 +395,122 @@ void main() {
         5,
       );
     });
+
+    test('what a request leaves running when it has answered in time has no '
+        'limit of the request any more', () async {
+      final left = <Future<Object?>>[];
+      final sleep = List.filled(2, 0.9);
+      app = await start(
+        pool: 2,
+        routes: (router) {
+          router
+              .get('/leaves', (_) async {
+                // As text and prepared: both are with the server before the
+                // answer is.
+                left
+                  ..add(
+                    DB.statement(
+                      "INSERT INTO cancel_notes (body) SELECT 'text' FROM DUAL "
+                      'WHERE SLEEP(${sleep[0]}) = 0',
+                    ),
+                  )
+                  ..add(
+                    DB.statement(
+                      "INSERT INTO cancel_notes (body) SELECT 'bound' FROM DUAL "
+                      'WHERE SLEEP(?) = 0',
+                      [sleep[1]],
+                    ),
+                  );
+                await Future<void>.delayed(const Duration(milliseconds: 100));
+                return 'answered';
+              })
+              .timeout(const Duration(milliseconds: 400));
+        },
+      );
+      expect(await status('/leaves'), 200);
+      await Future.wait(left);
+      expect(await notes(), unorderedEquals(['text', 'bound']));
+      expect(overruns(), 0);
+    });
+
+    for (final timeout in [null, 1]) {
+      test('and not while it still waits to be prepared either, '
+          'query timeout: $timeout', () async {
+        // A text without bindings is prepared first, which waits for the lock
+        // that the ALTER TABLE wants.
+        late Future<Object?> left;
+        app = await start(
+          queryTimeout: timeout,
+          routes: (router) {
+            router
+                .get('/leaves', (_) async {
+                  left = DB
+                      .statement("UPDATE cancel_notes SET body = 'changed'")
+                      .then<Object?>(
+                        (_) => null,
+                        onError: (Object error) => error,
+                      );
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  return 'answered';
+                })
+                .timeout(const Duration(milliseconds: 400));
+          },
+        );
+        final altering = await _altering(_url!);
+        await altering.hold((tx) async {
+          await tx.execute("INSERT INTO cancel_notes (body) VALUES ('kept')");
+          await altering.alter();
+          expect(await status('/leaves'), 200);
+          await Future<void>.delayed(
+            Duration(milliseconds: timeout == null ? 700 : 1300),
+          );
+        });
+        if (timeout == null) {
+          expect(await left, isNull);
+          expect(await notes(), ['changed']);
+        } else {
+          expect(
+            await left,
+            isA<QueryException>().having(
+              (error) => error.previous,
+              'previous',
+              isA<StatementTimeoutException>(),
+            ),
+          );
+          expect(await notes(), ['kept']);
+        }
+      });
+    }
+
+    for (final mode in ['client', 'server']) {
+      test('and the query timeout still ends it, no earlier and no later: '
+          '$mode', () async {
+        late Future<Object?> left;
+        app = await start(
+          queryTimeout: 1,
+          timeoutMode: mode,
+          routes: (router) {
+            router
+                .get('/leaves', (_) async {
+                  // Caught here: an error does not leave the request's zone.
+                  left = _sleep(10).then<Object?>(
+                    (_) => null,
+                    onError: (Object error) => error,
+                  );
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  return 'answered';
+                })
+                .timeout(const Duration(milliseconds: 400));
+          },
+        );
+        final watch = Stopwatch()..start();
+        expect(await status('/leaves'), 200);
+        // MySQL's own limit makes SLEEP return early, without an error.
+        expect(await left, mode == 'client' ? isA<QueryException>() : anything);
+        expect(watch.elapsedMilliseconds, inInclusiveRange(900, 2500));
+        expect(await other.run(_busy), 0);
+      });
+    }
 
     test('a wait for a row lock ends, and does not write once the row is '
         'free', () async {

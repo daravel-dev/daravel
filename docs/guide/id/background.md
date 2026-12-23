@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:7224111fb10e -->
+<!-- sha256:667f7e307e24 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -44,8 +44,9 @@ galat, sedangkan Laravel menjawab `false`; store `memory`,
 bukan angka sebagai 0. Itu termasuk string `'5'`, yang dihitung 5 oleh store
 array dan file Laravel.
 Kolom `key` dan `owner` lock pada store `database` menampung 255 karakter:
-`acquireLock`, `add`, dan `increment` menolak kunci yang lebih panjang
-dengan `ArgumentError`, penulisan lain gagal dengan `QueryException`. Nilai
+kunci yang lebih panjang, termasuk `CACHE_PREFIX`, ditolak dengan
+`ArgumentError` oleh setiap penulisan kecuali `touch` dan `replace`, yang
+tidak menemukan apa-apa di bawahnya (pakai hash dari kunci yang panjang). Nilai
 cache tidak dibagi antara Laravel dan Daravel (masing-masing punya
 serialisasi sendiri): beri masing-masing `CACHE_PREFIX` sendiri pada tabel
 bersama.
@@ -295,7 +296,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:b2c61cf5eeca -->
+<!-- sha256:b597452e8f19 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -500,9 +501,11 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   job-nya tidak ada. Jika transaksi boleh di-commit tanpa job itu, nyatakan
   dengan `Queue.dispatch(job).ignore()` atau `catchError` Anda sendiri. `then` atau
   `whenComplete` pada dispatch juga dianggap sudah menanganinya, jadi await-lah.
-  Push yang
-  gagal setelah commit tidak bisa membatalkannya: `DB.transaction` melempar
-  error-nya, dan event `JobPushFailedAfterCommit` dikirim.
+  `Queue.push`, mail, atau notification tidak bisa menyatakannya: yang masih
+  berjalan saat body selesai, lalu gagal sebelum commit, me-rollback
+  transaksinya, apa pun yang menangani future-nya. Push yang gagal setelah
+  commit tidak bisa membatalkannya: `DB.transaction` melempar error-nya, dan
+  event `JobPushFailedAfterCommit` dikirim.
 
 Worker yang menganggur menunggu paling lama `--sleep` (3 detik, seperti
 Laravel) di antara polling yang kosong, tetapi push langsung

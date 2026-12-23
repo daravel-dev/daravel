@@ -295,6 +295,10 @@ impl Https {
         }
     }
 
+    pub fn token_of(id: u64) -> usize {
+        Self::token((id & ((1 << SLOT) - 1)) as usize).0
+    }
+
     fn conn(&mut self, k: usize) -> Option<&mut Conn> {
         self.list.get_mut(k)?.as_mut()
     }
@@ -793,7 +797,7 @@ impl Https {
                     match decoder.feed(data, &mut body) {
                         Err(status) => {
                             cx.batch.told(BODY, c.id, status as u32, &[]);
-                            c.broken(cx.now + limits.stall);
+                            c.broken(cx.now + limits.body);
                             return;
                         }
                         Ok((n, done)) => {
@@ -848,7 +852,7 @@ impl Https {
     // ---- time ----
 
     pub fn tick(&mut self, cx: &mut Cx) {
-        let stall = self.limits.stall;
+        let body = self.limits.body;
         for k in 0..self.list.len() {
             if self.list[k].as_ref().is_none_or(|c| cx.now < c.deadline) {
                 continue;
@@ -870,7 +874,7 @@ impl Https {
                     if *waiting < WINDOW && !c.expects {
                         // Whether that matters is Dart's to say.
                         cx.batch.told(BODY, c.id, 408, &[]);
-                        c.broken(cx.now + stall);
+                        c.broken(cx.now + body);
                     }
                 }
                 // Its body broke, and Dart, which was told, says nothing.

@@ -351,7 +351,7 @@ pub unsafe extern "C" fn dn_error(code: i32, to: *mut u8, cap: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dn_connections(l: i64) -> i64 {
     let l = unsafe { link(l) };
-    l.with(|core| core.open_connections() as i64)
+    l.with(|core| core.open_connections() as i64 | (core.closing() as i64) << 32)
 }
 
 /// Ends everything the core holds. `l` is not valid any more. Also what

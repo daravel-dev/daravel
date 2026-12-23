@@ -11,14 +11,17 @@ import '../foundation/shared_result.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/wait_marks.dart';
 import '../logging/logger.dart';
+import 'column_rows.dart';
 import 'database_config.dart';
 import 'postgres_driver.dart';
 import 'query/query_ast.dart';
 import 'query/query_builder.dart';
 import 'query/query_grammar.dart';
 import 'query_executor.dart';
+import 'savepoint_executor.dart';
 import 'sql_bindings.dart';
 import 'sqlite_driver.dart';
+import 'transaction_level.dart';
 
 /// Manages named connections, Zone-aware transactions with savepoints and
 /// raw SQL binding expansion (BLUEPRINT_V2 §5.6, ADR-005).
@@ -78,7 +81,7 @@ final class DatabaseManager {
   static const Symbol _heldKey = #daravel.txHeld;
 
   /// Zone key of the active transaction level (its lock and executor).
-  static const Symbol _scopeKey = #daravel.txScope;
+  static const Symbol _scopeKey = TransactionLevel.zoneKey;
 
   // Paired with the connection name, these per-manager zone keys let the
   // level readers see past transactions on other connections. Routing
@@ -344,12 +347,17 @@ final class DatabaseManager {
 
   static const Symbol _captureKey = #daravel.queryCapture;
 
+  /// Whether [captureQueries] was ever called: until then no zone has the key,
+  /// and to find that out a query would look through every zone around it.
+  static bool _captures = false;
+
   /// Runs [body] and returns its result with every query it ran, in this
   /// zone (nested calls each see their own queries): for tests that assert
   /// eager loading removed an N+1.
   Future<(T, List<QueryExecuted>)> captureQueries<T>(
     FutureOr<T> Function() body,
   ) async {
+    _captures = true;
     final captured = <QueryExecuted>[];
     final outer = Zone.current[_captureKey] as List<List<QueryExecuted>>?;
     final result = await runZoned(
@@ -442,28 +450,41 @@ final class DatabaseManager {
       _queryListeners.isNotEmpty ||
       _durationHandlers.isNotEmpty ||
       _obstacles.isNotEmpty ||
-      Zone.current[_captureKey] != null;
+      _captures && Zone.current[_captureKey] != null;
 
   /// The active transaction executor of the current zone, or the connection.
   /// While anything listens (listeners, captures, duration handlers) it is
   /// wrapped to report each query.
   Future<QueryExecutor> executor([String? name]) {
-    final active = _activeScope(name)?.executor;
-    final connectionName = name ?? config.defaultConnection;
-    if (active != null) {
-      return Future<QueryExecutor>.value(
-        _guarded(_observed(active, connectionName), connectionName),
-      );
+    final ready = readyExecutor(name);
+    if (ready != null) {
+      return Future<QueryExecutor>.value(ready);
     }
+    final connectionName = name ?? config.defaultConnection;
     return connection(name).then(
       (executor) =>
           _guarded(_observed(executor, connectionName), connectionName),
     );
   }
 
+  /// What [executor] gives when nothing has to be waited for: in a
+  /// transaction, or on a connection that is open. Null else, and then
+  /// [executor] opens it.
+  @internal
+  QueryExecutor? readyExecutor([String? name]) {
+    final connectionName = name ?? config.defaultConnection;
+    final executor =
+        _activeScope(name)?.executor ?? _connections[connectionName];
+    return executor == null
+        ? null
+        : _guarded(_observed(executor, connectionName), connectionName);
+  }
+
   /// [executor] turning driver errors into [QueryException]s.
-  QueryExecutor _guarded(QueryExecutor executor, String connectionName) =>
-      executor is QueryExceptionExecutor
+  QueryExceptionExecutor _guarded(
+    QueryExecutor executor,
+    String connectionName,
+  ) => executor is QueryExceptionExecutor
       ? executor
       : QueryExceptionExecutor(
           executor,
@@ -672,22 +693,24 @@ final class DatabaseManager {
     String sql, [
     Object? bindings = const <Object?>[],
     String? connection,
-  ]) async {
-    final executor = await this.executor(connection);
-    final (expanded, values) = _expand(sql, bindings, executor.dialect);
-    return executor.select(expanded, values);
-  }
+  ]) => _bound(
+    sql,
+    bindings,
+    connection,
+    (executor, sql, values) => executor.select(sql, values),
+  );
 
   /// Runs a raw statement and returns the affected row count.
   Future<int> statement(
     String sql, [
     Object? bindings = const <Object?>[],
     String? connection,
-  ]) async {
-    final executor = await this.executor(connection);
-    final (expanded, values) = _expand(sql, bindings, executor.dialect);
-    return executor.execute(expanded, values);
-  }
+  ]) => _bound(
+    sql,
+    bindings,
+    connection,
+    (executor, sql, values) => executor.execute(sql, values),
+  );
 
   /// Runs [sql] unprepared, as Laravel's `DB::unprepared`: several
   /// statements in one call (a SQL script), or one the server cannot
@@ -702,10 +725,37 @@ final class DatabaseManager {
     String sql, [
     Object? bindings = const <Object?>[],
     String? connection,
-  ]) async {
-    final executor = await this.executor(connection);
-    final (expanded, values) = _expand(sql, bindings, executor.dialect);
-    return executor.insertGetId(expanded, values);
+  ]) => _bound(
+    sql,
+    bindings,
+    connection,
+    (executor, sql, values) => executor.insertGetId(sql, values),
+  );
+
+  /// [run] with the executor of [connection], and [sql] and [bindings] as its
+  /// dialect wants them: at once when it is open.
+  Future<T> _bound<T>(
+    String sql,
+    Object? bindings,
+    String? connection,
+    Future<T> Function(QueryExecutor executor, String sql, List<Object?> values)
+    run,
+  ) {
+    Future<T> on(QueryExecutor executor) {
+      final (expanded, values) = _expand(sql, bindings, executor.dialect);
+      return run(executor, expanded, values);
+    }
+
+    final executor = readyExecutor(connection);
+    if (executor == null) {
+      return this.executor(connection).then(on);
+    }
+    try {
+      return on(executor);
+    } catch (error, stack) {
+      // The bindings do not fit: told like every other error of a query.
+      return Future<T>.error(error, stack);
+    }
   }
 
   (String, List<Object?>) _expand(
@@ -841,6 +891,7 @@ final class DatabaseManager {
         // caller sees.
         final again = attempt < attempts && _isRetryable(driver, error);
         if (attemptScope case final scope?) {
+          _noteEnd(scope, error);
           scope.rolledBack();
           await scope.finish();
           if (again) {
@@ -893,6 +944,33 @@ final class DatabaseManager {
       return result;
     }
   }
+
+  /// Completes at the next event, when everything that could go on has.
+  static Future<void> _nextEvent() {
+    final next = Completer<void>();
+    // Of the root: a zone of a test may hold its timers back.
+    Zone.root.createTimer(Duration.zero, next.complete);
+    return next.future;
+  }
+
+  /// The errors transactions ended with once their body was through.
+  final Expando<bool> _endErrors = Expando<bool>();
+
+  /// Notes [error] as one of the end of [scope], unless its body threw it.
+  void _noteEnd(_TransactionScope scope, Object error) {
+    if (error is Exception &&
+        (scope._hasReturned || scope._thrown != null) &&
+        !identical(error, scope._thrown)) {
+      _endErrors[error] = true;
+    }
+  }
+
+  /// Whether a transaction, nested or not, failed with [error] when its body
+  /// had ended: at `COMMIT`, or because the connection was gone by then. Not
+  /// an error the body threw, nor one from after the transaction.
+  @internal
+  bool isEndOfTransaction(Object error) =>
+      error is Exception && (_endErrors[error] ?? false);
 
   /// Waits for the savepoints of a failed attempt whose rollback, callbacks
   /// included, has not ended: a body can end before them when it does not wait
@@ -993,17 +1071,40 @@ final class DatabaseManager {
   ) => () async {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
-    final result = await body();
+    final T result;
+    try {
+      result = await body();
+    } catch (error) {
+      scope._thrown = error;
+      rethrow;
+    }
+    scope._hasReturned = true;
     final openAtReturn = scope._pending > 0;
     Stopwatch? waited; // One limit for all of it, from here.
     // A nested call of the application may be what that work waits behind,
     // and may never end: not waited for, but refused below.
-    while (scope._pending == 0 && scope._held.isNotEmpty && !scope.isClosed) {
-      try {
-        await scope._held.first.ended(waited ??= Stopwatch()..start());
-      } on Object catch (error) {
-        scope.close(error);
-        rethrow;
+    var mayFollow = false;
+    while (scope._pending == 0 && !scope.isClosed) {
+      if (scope._held.isNotEmpty) {
+        mayFollow = true;
+        try {
+          await scope._held.first.ended(waited ??= Stopwatch()..start());
+        } on Object catch (error) {
+          scope.close(error);
+          rethrow;
+        }
+      } else if (scope._statements > 0) {
+        // Success has everything the body began, failure has nothing.
+        mayFollow = true;
+        scope._waited = waited ??= Stopwatch()..start();
+        await (scope._quiet ??= Completer<void>()).future;
+      } else if (mayFollow) {
+        // What waited for that goes on now: the insert after the select of an
+        // `updateOrInsert`, the push of a dispatch.
+        mayFollow = false;
+        await _nextEvent();
+      } else {
+        break;
       }
     }
     // A failed child rollback closed this level even if the body
@@ -1011,6 +1112,11 @@ final class DatabaseManager {
     // reaches the driver and the retry classifier unchanged.
     scope.ensureOpen('COMMIT');
     token?.throwIfCancelled();
+    if (scope._lost ?? scope._failedInDriver
+        case (final error, final stackTrace)?) {
+      scope.close(error);
+      Error.throwWithStackTrace(error, stackTrace);
+    }
     for (final (unheard, error, stackTrace) in scope._failed) {
       if (unheard()) {
         scope.close(error);
@@ -1079,36 +1185,54 @@ final class DatabaseManager {
   /// instead of committing without it. With [unheard], work that fails rolls
   /// it back with its own error if that returns true once the body has
   /// returned: nothing awaits the work, so nothing else would tell the
-  /// application. Outside a transaction [work] just runs.
+  /// application. With [isPart], for work whose caller cannot say so, it is
+  /// as with a query: one that fails once the body has returned rolls it
+  /// back. Work within such work follows the rule of that. Outside a
+  /// transaction [work] just runs.
   @internal
   Future<T> holdOpen<T>(
     Future<T> Function() work, {
     String? connection,
     String? orFail,
     bool Function()? unheard,
+    bool isPart = false,
   }) {
     final scope = _activeScope(connection)?.callbackScope;
     if (scope == null || scope.isClosed) {
       return work();
     }
+    final isNoted = unheard != null || isPart && !scope._isHeldWork;
     final held = _HeldWork(orFail);
     scope._held.add(held);
     Future<T> noted() async {
       try {
         return await work();
       } on Object catch (error, stackTrace) {
-        scope._failed.add((unheard!, error, stackTrace));
+        if (unheard != null) {
+          scope._failed.add((unheard, error, stackTrace));
+        } else {
+          await scope._noteLost(() => error, stackTrace);
+        }
         rethrow;
       }
     }
 
     return runZoned(
-      unheard == null ? work : noted,
+      isNoted ? noted : work,
       zoneValues: {_heldKey: scope},
     ).whenComplete(() {
       scope._held.remove(held);
       held._done.complete();
     });
+  }
+
+  /// Keeps the transaction of this zone open until the next event: for work
+  /// that only code of the application stands before, which may take no time.
+  @internal
+  void holdForNextEvent() {
+    if (inTransaction) {
+      unawaited(holdOpen(_nextEvent));
+    }
   }
 
   /// Runs [work] that is not a query and ends by itself (files deleted on a
@@ -1158,7 +1282,7 @@ final class DatabaseManager {
       try {
         // This and what ends it below: quick, and never cut half-way.
         await CancellationToken.uncancellable(
-          () => guarded.execute('SAVEPOINT $name'),
+          () => SavepointExecutor.set(guarded, name),
         );
       } catch (error) {
         scope.rolledBack();
@@ -1166,9 +1290,10 @@ final class DatabaseManager {
         // There is no child savepoint to roll back to for recovery.
         if (tx.dialect == SqlDialect.postgres) {
           parent.close(
-            StateError(
+            _TransactionGone(
               'The transaction can no longer be used: creating '
               'savepoint $name failed ($error)',
+              error,
             ),
           );
         }
@@ -1200,17 +1325,18 @@ final class DatabaseManager {
         // it.
         parent.ensureOpen('RELEASE SAVEPOINT');
         await CancellationToken.uncancellable(
-          () => guarded.execute('RELEASE SAVEPOINT $name'),
+          () => SavepointExecutor.release(guarded, name),
         );
         parent.ensureOpen('RELEASE SAVEPOINT');
       } catch (error) {
+        _noteEnd(scope, error);
         scope.rolledBack();
         parent.traffic.rollbacks.add(undone = Completer<void>());
         // A parent that ended took the savepoint with it.
         if (!parent.isClosed) {
           try {
             await CancellationToken.uncancellable(
-              () => tx.execute('ROLLBACK TO SAVEPOINT $name'),
+              () => SavepointExecutor.rollbackTo(tx, name),
             );
           } on Object catch (rollbackError) {
             // The database ended the transaction itself (SQLite on
@@ -1730,7 +1856,7 @@ final class DatabaseManager {
 /// savepoint's rollback (a deadlock), and `attempts:` retries for that.
 /// Not an [Exception] (no [TransactionFailure]): a later query of the body
 /// would throw it wrapped in a [QueryException].
-final class _TransactionGone extends StateError {
+final class _TransactionGone extends StateError implements LostTransaction {
   _TransactionGone(super.message, this.cause);
 
   final Object cause;
@@ -1774,7 +1900,7 @@ final class _HeldWork {
 /// instead of running outside the transaction. Child savepoints run one at
 /// a time ([runChild]), and queries of this level wait while a child is
 /// open, so none lands inside a savepoint that is then rolled back.
-final class _TransactionScope {
+final class _TransactionScope implements TransactionLevel {
   _TransactionScope(
     this.connection,
     this.owner,
@@ -1951,12 +2077,14 @@ final class _TransactionScope {
       if (closedBy != null) {
         throw closedBy;
       }
-      throw StateError(
-        'A query ran after its transaction finished; await every query '
-        'inside DB.transaction: $sql',
-      );
+      throw _finished(sql);
     }
   }
+
+  static StateError _finished(String sql) => StateError(
+    'A query ran after its transaction finished; await every query '
+    'inside DB.transaction: $sql',
+  );
 
   /// Child transactions called and not ended, held work included.
   int _running = 0;
@@ -2086,25 +2214,121 @@ final class _TransactionScope {
   ///
   /// Nothing may come between the end of that wait and [run]: a savepoint
   /// could open there.
-  Future<R> send<R>(String sql, Future<R> Function() run) async {
+  ///
+  /// The body need not wait for a query, but the level does: one that fails
+  /// once the body has returned has nobody else to tell, and what was to be
+  /// kept with it must not be.
+  Future<R> send<R>(
+    String sql,
+    List<Object?> bindings,
+    Future<R> Function() run,
+  ) async {
     ensureOpen(sql);
-    final queue = _queue;
-    if (queue.untilFree case final free?) {
-      final waiting = Stopwatch()..start();
-      queue
-        ..queries.add(waiting)
-        ..callbacks?.waitedFor();
-      await _orClosed(free, Completer<void>.sync());
-      queue.queries.remove(waiting);
-      ensureOpen(sql);
+    if (_isLate && !_isHeldWork) {
+      final error = _finished(sql);
+      _lost ??= (error, StackTrace.current);
+      throw error;
     }
-    traffic.begin();
+    if (hasFailed && !_isHeldWork) {
+      throw StateError(
+        'The transaction has failed: a query that its body left behind did. '
+        'Nothing more of it is sent: $sql',
+      );
+    }
+    _statements++;
     try {
-      return await run();
+      final queue = _queue;
+      if (queue.untilFree case final free?) {
+        final waiting = Stopwatch()..start();
+        queue
+          ..queries.add(waiting)
+          ..callbacks?.waitedFor();
+        _behind++;
+        try {
+          await _orClosed(free, Completer<void>.sync());
+        } finally {
+          _behind--;
+          queue.queries.remove(waiting);
+        }
+        ensureOpen(sql);
+      }
+      traffic.begin();
+      try {
+        return await run();
+      } finally {
+        traffic.end();
+      }
+    } catch (error, stack) {
+      if (!_isHeldWork) {
+        await _noteLost(
+          () => owner
+              ._guarded(connection, connectionName)
+              .explain(sql, bindings, error),
+          stack,
+        );
+      }
+      rethrow;
     } finally {
-      traffic.end();
+      // One behind a savepoint that nobody may end is not waited for: the
+      // level fails for that savepoint.
+      if (--_statements == 0 || _pending > 0 && _statements == _behind) {
+        _quiet?.complete();
+        _quiet = null;
+      }
     }
   }
+
+  /// Notes [error], of something the body began, when the body has returned
+  /// without waiting for it. It may have failed at once: by the next event a
+  /// body that does not wait has returned, and one that waits cannot have.
+  Future<void> _noteLost(Object Function() error, StackTrace stack) async {
+    if (!_hasReturned && !_closed) {
+      await DatabaseManager._nextEvent();
+    }
+    if (_hasReturned && !_closed) {
+      _lost ??= (error(), stack);
+    }
+  }
+
+  @override
+  bool get isLeftBehind => _hasReturned && !_isHeldWork;
+
+  @override
+  void failed(Object error, StackTrace stackTrace) =>
+      _failedInDriver ??= (error, stackTrace);
+
+  @override
+  bool get hasFailed =>
+      _lost != null || _failedInDriver != null || (_parent?.hasFailed ?? false);
+
+  /// The first failure as the driver told it, before [_lost] has it.
+  (Object, StackTrace)? _failedInDriver;
+
+  /// Whether the current zone does work the level waits for by itself, which
+  /// has its own rule for errors ([DatabaseManager.holdOpen]).
+  bool get _isHeldWork =>
+      identical(Zone.current[DatabaseManager._heldKey], this);
+
+  /// Queries of this level that have not ended, and how many of those wait
+  /// for a savepoint to end.
+  int _statements = 0;
+  int _behind = 0;
+  Completer<void>? _quiet;
+
+  /// Whether the body has returned. What it left behind may still ask for
+  /// more while the level waits for it, but not for ever ([_isLate]).
+  bool _hasReturned = false;
+  bool get _isLate =>
+      (_waited?.elapsed ?? Duration.zero) > DatabaseManager.callbackWaitLimit;
+
+  /// How long the level has waited for it.
+  Stopwatch? _waited;
+
+  /// What the body threw instead.
+  Object? _thrown;
+
+  /// The first query that failed after that, as its caller was told.
+  (Object, StackTrace)? _lost;
 }
 
 /// The queries of a transaction and its savepoints, and what counts as one
@@ -2255,7 +2479,7 @@ final class _CallbackTurn {
   }
 }
 
-final class _ScopedExecutor implements QueryExecutor, UnpreparedExecutor {
+final class _ScopedExecutor implements ColumnSelect, UnpreparedExecutor {
   _ScopedExecutor(this._scope);
 
   final _TransactionScope _scope;
@@ -2267,23 +2491,45 @@ final class _ScopedExecutor implements QueryExecutor, UnpreparedExecutor {
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) => _scope.send(sql, () => _scope.connection.select(sql, bindings));
+  ]) =>
+      _scope.send(sql, bindings, () => _scope.connection.select(sql, bindings));
+
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _scope.send(
+    sql,
+    bindings,
+    () => ColumnSelect.run(_scope.connection, sql, bindings),
+  );
 
   @override
   Future<int> execute(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) => _scope.send(sql, () => _scope.connection.execute(sql, bindings));
+  ]) => _scope.send(
+    sql,
+    bindings,
+    () => _scope.connection.execute(sql, bindings),
+  );
 
   @override
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) => _scope.send(sql, () => _scope.connection.insertGetId(sql, bindings));
+  ]) => _scope.send(
+    sql,
+    bindings,
+    () => _scope.connection.insertGetId(sql, bindings),
+  );
 
   @override
-  Future<void> unprepared(String sql) =>
-      _scope.send(sql, () => UnpreparedExecutor.run(_scope.connection, sql));
+  Future<void> unprepared(String sql) => _scope.send(
+    sql,
+    const <Object?>[],
+    () => UnpreparedExecutor.run(_scope.connection, sql),
+  );
 }
 
 /// Query time of one scope, and which duration handlers already fired.

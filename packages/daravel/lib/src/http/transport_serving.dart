@@ -206,11 +206,10 @@ extension _TransportServing on ServerEngine {
       );
       return;
     }
-    if (_headersOverLimit(exchange.method.length + targetText.length, (each) {
-          for (final MapEntry(key: name, value: values) in headers.entries) {
-            each(name, values);
-          }
-        })
+    if (_headersOverLimit(
+          exchange.method.length + targetText.length,
+          headers.forEachList,
+        )
         case final reason?) {
       _countHeaderRefusal(exchange.method, path, reason);
       _answerEarly(
@@ -281,13 +280,18 @@ extension _TransportServing on ServerEngine {
                   }
                   if (gate != null && _controller != null) {
                     turn = _Turn(_pools, gate);
-                    response = await ConnectionWaits.run(turn, () async {
-                      await prepare?.call(request);
-                      return kernel.handle(request);
-                    });
+                    final answer = ConnectionWaits.run(
+                      turn,
+                      () => _respond(request),
+                    );
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   } else {
-                    await prepare?.call(request);
-                    response = await kernel.handle(request);
+                    final answer = _respond(request);
+                    response = answer is Future<Response>
+                        ? await answer
+                        : answer;
                   }
                   _warnUntrustedForwarding(request);
                 } catch (error, stackTrace) {
@@ -343,6 +347,7 @@ extension _TransportServing on ServerEngine {
                     }, status: 426).withHeader('upgrade', 'websocket');
                   }
                 }
+                response = _finalAnswer(request, response);
                 if (request.hasUnreadBody) {
                   // A 404, 401, 429, 413 or a handler that ignores the
                   // body: answered at once; the transport throws the
@@ -373,7 +378,9 @@ extension _TransportServing on ServerEngine {
                 }
                 // Time to response, without terminate() and deferred work.
                 final elapsed = stopwatch.elapsedMicroseconds / 1000;
-                await kernel.terminate(request, response);
+                if (kernel.needsTerminate(request)) {
+                  await kernel.terminate(request, response);
+                }
                 if (options.accessLog) {
                   logger.info(
                     '${request.methodText} ${request.path} '
@@ -384,7 +391,9 @@ extension _TransportServing on ServerEngine {
                 }
               } finally {
                 try {
-                  await request.releaseRefusedBody();
+                  if (request.bodyRefusedWhileReading) {
+                    await request.releaseRefusedBody();
+                  }
                 } finally {
                   release();
                 }
@@ -447,7 +456,7 @@ extension _TransportServing on ServerEngine {
     return isDirectLocalRequest(
       exchange.remoteAddress,
       hosts.length == 1 ? hosts.single : null,
-      [for (final entry in headers.entries) entry.key],
+      headers.names,
     );
   }
 
@@ -459,9 +468,9 @@ extension _TransportServing on ServerEngine {
   /// request otherwise than a proxy in front of it would serve a request
   /// the proxy never saw.
   static bool _framingIsPlain(Headers headers) {
-    final encodings = headers.all('transfer-encoding');
-    final lengths = headers.all('content-length');
-    if (encodings.isNotEmpty) {
+    final encodings = headers.valuesOf('transfer-encoding');
+    final lengths = headers.valuesOf('content-length');
+    if (encodings != null) {
       final codings = [
         for (final value in encodings)
           for (final coding in value.split(','))
@@ -470,9 +479,12 @@ extension _TransportServing on ServerEngine {
       if (codings.isEmpty ||
           codings.last != 'chunked' ||
           codings.where((coding) => coding == 'chunked').length > 1 ||
-          lengths.isNotEmpty) {
+          lengths != null) {
         return false;
       }
+    }
+    if (lengths == null) {
+      return true;
     }
     int? length;
     for (final value in lengths) {

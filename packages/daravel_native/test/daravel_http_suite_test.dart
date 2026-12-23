@@ -43,6 +43,8 @@ import '../../daravel/test/http/engine_body_limits_test.dart'
     as http_engine_body_limits;
 import '../../daravel/test/http/exception_pipeline_test.dart'
     as http_exception_pipeline;
+import '../../daravel/test/http/failing_renderer_test.dart'
+    as http_failing_renderer;
 import '../../daravel/test/http/file_response_test.dart' as http_file_response;
 import '../../daravel/test/http/forwarded_headers_socket_test.dart'
     as http_forwarded_headers_socket;
@@ -60,6 +62,8 @@ import '../../daravel/test/http/host_and_length_socket_test.dart'
     as http_host_and_length_socket;
 import '../../daravel/test/http/input_vars_limit_test.dart'
     as http_input_vars_limit;
+import '../../daravel/test/http/interim_status_socket_test.dart'
+    as http_interim_status_socket;
 import '../../daravel/test/http/isolate_sizing_test.dart'
     as http_isolate_sizing;
 import '../../daravel/test/http/json_api_test.dart' as http_json_api;
@@ -266,6 +270,7 @@ void main() {
   group('http/download_bytes_test.dart', http_download_bytes.main);
   group('http/engine_body_limits_test.dart', http_engine_body_limits.main);
   group('http/exception_pipeline_test.dart', http_exception_pipeline.main);
+  group('http/failing_renderer_test.dart', http_failing_renderer.main);
   group('http/file_response_test.dart', http_file_response.main);
   group(
     'http/forwarded_headers_socket_test.dart',
@@ -287,6 +292,10 @@ void main() {
     http_host_and_length_socket.main,
   );
   group('http/input_vars_limit_test.dart', http_input_vars_limit.main);
+  group(
+    'http/interim_status_socket_test.dart',
+    http_interim_status_socket.main,
+  );
   group('http/isolate_sizing_test.dart', http_isolate_sizing.main);
   group('http/json_api_test.dart', http_json_api.main);
   group('http/json_stream_test.dart', http_json_stream.main);
