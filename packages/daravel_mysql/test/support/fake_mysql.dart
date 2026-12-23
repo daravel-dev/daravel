@@ -45,6 +45,9 @@ final class FakeMySql {
   /// How many connections were opened.
   int connections = 0;
 
+  /// How many of them are open now.
+  int open = 0;
+
   void drop() {
     for (final socket in _sockets) {
       socket.destroy();
@@ -144,7 +147,9 @@ abstract final class MySqlReply {
 final class _Session {
   _Session(this._fake, this._socket) {
     _fake._sockets.add(_socket);
-    _fake.connections++;
+    _fake
+      ..connections += 1
+      ..open += 1;
     _socket
       ..setOption(SocketOption.tcpNoDelay, true)
       ..done.ignore()
@@ -156,7 +161,14 @@ final class _Session {
           ...[...ascii.encode('mysql_native_password'), 0],
         ]),
       );
-    _socket.listen(_read, onError: (_) {}, onDone: _socket.destroy);
+    _socket.listen(
+      _read,
+      onError: (_) {},
+      onDone: () {
+        _fake.open--;
+        _socket.destroy();
+      },
+    );
   }
 
   final FakeMySql _fake;

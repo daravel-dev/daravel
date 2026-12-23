@@ -53,6 +53,9 @@ void main() {
       'select db.count(1)',
       'select db. count(1)',
       'select json_value(a) from t',
+      // The next number of a sequence, on MariaDB with sql_mode=ORACLE.
+      'select s.nextval, ? as a',
+      'select `d`.`s`.`NEXTVAL`',
       // What a comment holds may run.
       'select /*! get_lock(1, 1), */ 1',
       'select 1 /* a */',

@@ -1937,7 +1937,10 @@ final class MySqlDriver
     if (reads.length == 1) {
       return false;
     }
-    _lent += reads.length;
+    // One more than its callers, who are told at once when they are too late:
+    // [close] waits until the connection is back.
+    _inFlight++;
+    _lent += reads.length + 1;
     var late = 0;
     for (final read in reads) {
       read.read.onLate = () {
@@ -1949,9 +1952,14 @@ final class MySqlDriver
       };
     }
     void ended([Object? error, StackTrace? stackTrace]) {
-      _lent -= reads.length - late - 1;
+      _lent -= reads.length - late;
       _used(connection, ownTransaction: false);
-      pool.giveBack(lent, hadError: error != null)?.ignore();
+      final back = pool.giveBack(lent, hadError: error != null);
+      if (back == null) {
+        _inFlight--;
+      } else {
+        back.whenComplete(() => _inFlight--).ignore();
+      }
       for (final (i, read) in reads.indexed) {
         if (!read.isLate) {
           _finish(read, error, stackTrace, isFirst: i == 0);

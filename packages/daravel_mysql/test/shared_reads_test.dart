@@ -27,6 +27,7 @@ void main() {
         queryTimeout: timeout ?? const Duration(seconds: 20),
         statementTimeoutMode: StatementTimeoutMode.client,
         onWarning: warnings.add,
+        metrics: MetricsRegistry(),
       );
 
   Future<Object?> read(int value) async =>
@@ -290,6 +291,47 @@ void main() {
     expect(server.texts, isNot(contains(contains('KILL'))));
     expect(server.connections, 1);
   });
+
+  test('nobody counts as waiting while a batch is under way', () async {
+    await open(make());
+    final held = hold();
+    final all = [for (var i = 0; i < 4; i++) read(i)];
+    final slow = Completer<void>();
+    server.before = (value) => value == 0 ? held.future : slow.future;
+    expect(driver.poolUsage()!.waiting, 3);
+    held.complete();
+    await all.first;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(server.asked, [0, 1, 2, 3, null]);
+    expect([driver.poolUsage()!.waiting, driver.poolUsage()!.inUse], [0, 1]);
+    slow.complete();
+    await Future.wait(all);
+    await Future<void>.delayed(Duration.zero);
+    expect([driver.poolUsage()!.waiting, driver.inFlight], [0, 0]);
+  });
+
+  test(
+    'close() waits for the connection of those that were too late',
+    () async {
+      await open(make(timeout: const Duration(milliseconds: 150)));
+      final held = hold();
+      final all = [for (var i = 0; i < 4; i++) read(i)];
+      final slow = Completer<void>();
+      server.before = (value) => value == 0 ? held.future : slow.future;
+      held.complete();
+      expect(await all.first, 0);
+      for (final late in all.skip(1)) {
+        await expectLater(late, throwsA(isA<StatementTimeoutException>()));
+      }
+      expect(server.reads, 2);
+      final closed = driver.close();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      slow.complete();
+      await closed;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(server.open, 0);
+    },
+  );
 
   test('work that was given up while it waited is not sent', () async {
     await open(make());

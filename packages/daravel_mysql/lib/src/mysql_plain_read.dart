@@ -239,14 +239,20 @@ final class _PlainRead {
       return _ended(_Last.other);
     }
     if (c == _backtick) {
-      return _quotedName();
+      final start = _at + 1;
+      return _quotedName() && !_isNext(_sql.substring(start, _at - 1));
     }
     if (!_isLetter(c)) {
       return false;
     }
-    _nextWord();
-    return !(_at < _length && _code == _quote) && _ended(_Last.name);
+    return !_isNext(_nextWord()) &&
+        !(_at < _length && _code == _quote) &&
+        _ended(_Last.name);
   }
+
+  /// `s.nextval`: with `sql_mode=ORACLE` MariaDB takes the next number of the
+  /// sequence `s` for it, a write. A column of that name runs alone as well.
+  static bool _isNext(String member) => member.toLowerCase() == 'nextval';
 
   bool _operator() {
     final start = _at;
