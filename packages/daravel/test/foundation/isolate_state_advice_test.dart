@@ -50,9 +50,9 @@ void main() {
     expect(app.isolateLocalState(0), isEmpty);
   });
 
-  test('array is the memory store', () async {
+  test('array is the memory store, named as .env does', () async {
     final app = await booted(const {'CACHE_STORE': 'array'});
-    expect(settings(app, 2), ['CACHE_STORE=memory']);
+    expect(settings(app, 2), ['CACHE_STORE=array']);
   });
 
   test(
