@@ -38,24 +38,72 @@ final class LogFilter {
     final wanted = _wanted;
     if (wanted.isNotEmpty &&
         !wanted.any(lower.contains) &&
-        !(masker != null && _mayShow(text, wanted.first))) {
+        !(masker != null && _mayShow(lower, wanted.first))) {
       return false;
     }
     return levels.isEmpty || levels.any(lower.contains);
   }
 
   /// Whether the entry of [text], which does not hold [wanted], may still
-  /// show it: with a character that the JSON escapes, or in the mask.
-  static bool _mayShow(String text, String wanted) =>
-      wanted.contains('*') ||
-      // The one character first: that search is the fast one.
-      (text.contains(r'\') &&
-          (text.contains(r'\u') ||
-              (wanted.contains('"') && text.contains(r'\"')) ||
-              (wanted.contains('/') && text.contains(r'\/')) ||
-              wanted.contains(_escaped)));
+  /// show it: in the mask, with a character that the JSON escapes, or with
+  /// other white space and punctuation around a value.
+  static bool _mayShow(String text, String wanted) {
+    if (wanted.contains('*')) {
+      return true;
+    }
+    // The one character first: that search is the fast one.
+    if (text.contains(r'\') &&
+        (text.contains(r'\u') || wanted.contains(_control))) {
+      return true;
+    }
+    return wanted.contains(_structure) && _containsLoosely(text, wanted);
+  }
 
-  static final RegExp _escaped = RegExp(r'[\\\x00-\x1f]');
+  static final RegExp _control = RegExp(r'[\x00-\x1f]');
+  static final RegExp _structure = RegExp(r'[\s"\\/:=,{}\[\]]');
+
+  /// Whether [text] contains [wanted] when the white space and the
+  /// punctuation of both ([_isLoose]) do not count.
+  static bool _containsLoosely(String text, String wanted) {
+    final units = [
+      for (final unit in wanted.codeUnits)
+        if (!_isLoose(unit)) unit,
+    ];
+    if (units.isEmpty) {
+      return true;
+    }
+    final first = String.fromCharCode(units.first);
+    var start = text.indexOf(first);
+    while (start >= 0) {
+      var matched = 1;
+      for (var i = start + 1; matched < units.length; i++) {
+        if (i == text.length) {
+          return false;
+        }
+        final unit = text.codeUnitAt(i);
+        if (unit == units[matched]) {
+          matched++;
+        } else if (!_isLoose(unit)) {
+          break;
+        }
+      }
+      if (matched == units.length) {
+        return true;
+      }
+      start = text.indexOf(first, start + 1);
+    }
+    return false;
+  }
+
+  /// White space, `"`, `/`, `:`, `=` and `\`.
+  static bool _isLoose(int unit) =>
+      unit <= 0x20 ||
+      unit == 0x22 ||
+      unit == 0x2F ||
+      unit == 0x3A ||
+      unit == 0x3D ||
+      unit == 0x5C ||
+      unit == 0xA0;
 
   /// Whether [entry] passes the filter.
   bool matches(LogEntry entry) {
@@ -99,7 +147,15 @@ final class LogFilter {
     try {
       // The context, and the fields of the line that have no place of their
       // own on the page.
-      yield jsonEncode(masker.json(jsonDecode(entry.raw)));
+      if (masker.json(jsonDecode(entry.raw))
+          case final Map<String, Object?> line) {
+        for (final name in const ['message', 'error', 'trace']) {
+          if (line.containsKey(name)) {
+            line[name] = shown[name];
+          }
+        }
+        yield jsonEncode(line);
+      }
     } on FormatException {
       // Not JSON after all: its text is the message.
     }
@@ -207,8 +263,7 @@ final class ReverseLogReader {
           pendingEnd = math.min(end + 1, length);
         }
         pending.add((offset, bytes));
-        // Short lines weigh more than their bytes.
-        pendingBytes += bytes.length + 64;
+        pendingBytes += _weight(bytes);
         final probe = utf8.decode(
           bytes.length > 64 ? Uint8List.sublistView(bytes, 0, 64) : bytes,
           allowMalformed: true,
@@ -239,14 +294,17 @@ final class ReverseLogReader {
         }
         carry.add(Uint8List.sublistView(block, 0, end));
         // Between two entries, or in a line that is cut anyway, the limit
-        // holds here too: no entry may start for the rest of the file.
+        // holds here too: no entry may start for the rest of the file. A
+        // line that is left is read whole by the next page, whose offset is
+        // therefore after its first byte.
         if (position > 0 &&
-            start - position >= maxScanBytes &&
-            (carry.length == 0 ? pending.isEmpty : carry.isCut)) {
+            start - position > math.max(1, maxScanBytes) &&
+            (pending.isEmpty || carry.isCut)) {
           if (pending.isNotEmpty) {
             emit();
           }
-          return LogPage(entries, position, start - position);
+          final on = carry.length == 0 ? position : position + 1;
+          return LogPage(entries, on, start - on);
         }
       }
       // The file's first line, then continuation lines with no entry above
@@ -262,6 +320,10 @@ final class ReverseLogReader {
       await file.close();
     }
   }
+
+  /// What a line counts towards [maxEntryBytes]: its bytes, but not less
+  /// than it takes to hold it.
+  static int _weight(Uint8List line) => math.max(16, line.length + 1);
 
   /// Where the line that holds the byte before [offset] ends, so that no
   /// line is read cut; [offset] when it starts a line, or when the end is
@@ -312,7 +374,35 @@ final class ReverseLogReader {
   Stream<LogEntry> tail({
     required int from,
     Duration interval = const Duration(seconds: 1),
-  }) async* {
+  }) {
+    var cancelled = false;
+    StreamSubscription<LogEntry>? subscription;
+    late final StreamController<LogEntry> controller;
+    controller = StreamController<LogEntry>(
+      onListen: () =>
+          subscription = _tail(from, interval, () => cancelled).listen(
+            controller.add,
+            onError: controller.addError,
+            onDone: controller.close,
+          ),
+      onPause: () => subscription?.pause(),
+      onResume: () => subscription?.resume(),
+      onCancel: () {
+        cancelled = true;
+        return subscription?.cancel();
+      },
+    );
+    return controller.stream;
+  }
+
+  /// [tail] as a generator, which sees that its reader is gone only when it
+  /// has an entry to hand on: in a file that nobody writes to, never. So it
+  /// asks [cancelled] with every check.
+  Stream<LogEntry> _tail(
+    int from,
+    Duration interval,
+    bool Function() cancelled,
+  ) async* {
     // Up to where the file is read; null until the line at [from] is found.
     int? position;
     // The line being read: where it starts, what is kept of it, and whether
@@ -341,7 +431,7 @@ final class ReverseLogReader {
       return entry;
     }
 
-    while (true) {
+    while (!cancelled()) {
       final file = File(path);
       final length = await file.exists() ? await file.length() : 0;
       if (length < (position ?? from)) {
@@ -401,7 +491,7 @@ final class ReverseLogReader {
             entryOffset = lineOffset;
           }
           entryLines.add(text);
-          entryBytes += bytes.length + 64;
+          entryBytes += _weight(bytes);
           entryEnd = lineEnd;
         }
         skipping = false;

@@ -226,6 +226,27 @@ void main() {
       expect(rest.entries.single.message, 'message 1');
     });
 
+    test('no line is lost where the scan limit falls', () async {
+      final file = write(
+        'lines.log',
+        [for (var i = 1; i <= 9; i++) '${jsonLine(i)}\r\n\r\n'].join(),
+      );
+      for (var block = 1; block < 90; block++) {
+        final reader = ReverseLogReader(file.path, blockSize: block);
+        final seen = <String>[];
+        int? before;
+        do {
+          final page = await reader.page(before: before, maxScanBytes: 40);
+          expect(page.next ?? 0, lessThan(before ?? file.lengthSync()));
+          seen.addAll(page.entries.map((entry) => entry.message));
+          before = page.next;
+        } while (before != null);
+        expect(seen, [
+          for (var i = 9; i >= 1; i--) 'message $i',
+        ], reason: 'block $block');
+      }
+    });
+
     test('a stack trace over the scan limit stays with its entry', () async {
       final file = write(
         'laravel.log',
@@ -251,6 +272,26 @@ void main() {
         ['message 2', 'message 1'],
       );
     });
+
+    test(
+      'tail: ends when it is cancelled, in a file nobody writes to',
+      () async {
+        final file = write('idle.log', '');
+        await ReverseLogReader(file.path)
+            .tail(from: 0, interval: const Duration(milliseconds: 10))
+            .listen((_) {})
+            .cancel()
+            .timeout(const Duration(seconds: 10));
+        // Nothing opens it any more: a reader would hand on this line.
+        final subscription = ReverseLogReader(file.path)
+            .tail(from: 0, interval: const Duration(milliseconds: 10))
+            .listen((_) => fail('cancelled'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await subscription.cancel().timeout(const Duration(seconds: 10));
+        file.writeAsStringSync('${jsonLine(1)}\n');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      },
+    );
 
     test('tail: a line that is written in parts comes once, whole', () async {
       final file = write('parts.log', '');
@@ -739,7 +780,9 @@ void main() {
         '${jsonLine(1, context: {'password': 'hunter2', 'user_id': 7, 'name': 'Zoë'})}\n'
         '${jsonEncode({'level': 'info', 'message': 'sent Authorization: Bearer abcdef to "h"', 'extra': 'req-9'})}\n'
         r'{"level":"info","message":"caf\u00e9 pgsql:\/\/app:s3cret@db","n":2}'
-        '\n[2026-10-28 08:00:01] local.ERROR: token=qwerty failed\n#0 {main}\n',
+        '\n[2026-10-28 08:00:01] local.ERROR: token=qwerty failed\n#0 {main}\n'
+        '{"level": "info", "message": {"order": 9, "token:zxcvb": 1}}\n'
+        '{"level":"info","message":"GET https://x/cb?secret%3Dasdfg 200"}\n',
       );
       Future<int> hits(String search) async {
         final (status, _, body) = await get(
@@ -762,10 +805,12 @@ void main() {
         'local.error: token=',
         '#0 {main}',
         '"level":"info","message":"sent',
+        '{"order":9',
+        'cb?secret=',
       ]) {
         expect(await hits(shown), 1, reason: shown);
       }
-      expect(await hits('********'), 3);
+      expect(await hits('********'), 5);
       for (final masked in [
         'hunter2',
         'hun',
@@ -773,6 +818,8 @@ void main() {
         'abcdef',
         's3cret',
         'qwerty',
+        'zxcvb',
+        'asdfg',
       ]) {
         expect(await hits(masked), 0, reason: masked);
       }
