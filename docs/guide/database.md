@@ -878,6 +878,39 @@ session (PostgreSQL 12 and later): each run is planned for the values at
 hand, as without kept statements. A `plan_cache_mode` that you set for the
 role or the database stays.
 
+### How PostgreSQL may ask for the password
+
+The server chooses how the client logs in, so whoever answers in its place
+chooses too. Daravel therefore sends the password in clear text only over
+TLS, to a loopback address (`localhost`, `127.0.0.1`, `::1`) or through a
+Unix socket. Elsewhere the connection ends with an error that names the two
+ways out: TLS, or `DB_REQUIRE_AUTH=password` for a network you trust.
+
+`DB_REQUIRE_AUTH` (or `?require_auth=` in `DB_URL`) names the logins you
+accept, separated by commas, as `require_auth` of libpq does:
+
+```ini
+DB_REQUIRE_AUTH=scram-sha-256
+```
+
+| Name | The server |
+|---|---|
+| `scram-sha-256` | proves that it knows the password too, and is not sent it. The default of PostgreSQL since 14 |
+| `md5` | gets a digest, proves nothing, and whoever reads the digest can try passwords against it fast. PostgreSQL itself advises against it |
+| `password` | gets the password itself |
+| `none` | asks for nothing (`trust`, or a client certificate) |
+
+Anything else ends the connection before the password is used. Unset, `md5`
+is still accepted, so name `scram-sha-256` wherever your server has it. None
+of this hides the queries and their rows; TLS does. `DB_SSLMODE=require`
+encrypts but does not check who answers, so there too a false server may ask
+for the password itself; `verify-full` checks.
+
+The rules hold for every connection to PostgreSQL, those of `LISTEN` and
+the migration lock too. `DB_PGSQL_CLIENT=package` has none of them: it
+answers whatever it is asked, and does not start together with
+`DB_REQUIRE_AUTH`.
+
 ## Migrations
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->

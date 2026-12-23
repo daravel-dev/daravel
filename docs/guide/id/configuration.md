@@ -124,7 +124,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:a7fa3e9a3e26 -->
+<!-- sha256:36b2c37d8fb6 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -165,6 +165,7 @@ setelah boot.
 | `DB_MIGRATION_LOCK_TIMEOUT` | `60` | Berapa detik `migrate` dan command migrasi lain menunggu selama proses lain memigrasi database yang sama (`0` untuk langsung gagal, `off` untuk tanpa lock) ([Database](database.md#migrasi)) |
 | `DB_STATEMENT_CACHE_SIZE` | `32`, PostgreSQL `100` | Prepared statement yang disimpan setiap koneksi pool. Di MySQL dan MariaDB setiap koneksi dari setiap proses berbagi `max_prepared_stmt_count` milik server (default 16.382) ([Database](database.md#prepared-statement-di-mysql-dan-mariadb)); di PostgreSQL `0` berarti tidak menyimpan apa pun ([Database](database.md#client-postgresql)) |
 | `DB_PGSQL_CLIENT` | `daravel` | Kode yang mengirim query ke PostgreSQL: milik Daravel sendiri, atau `package` untuk `package:postgres` ([Database](database.md#client-postgresql)) |
+| `DB_REQUIRE_AUTH` | semua, clear text hanya lewat TLS atau di mesin ini | PostgreSQL: cara login yang boleh diminta server (`scram-sha-256`, `md5`, `password`, `none`), dipisahkan koma ([Database](database.md#cara-postgresql-boleh-meminta-password)) |
 | `DB_IDLE_TRANSACTION_TIMEOUT` | tidak ada | Detik sebuah session PostgreSQL atau MariaDB boleh menganggur di dalam transaksi sebelum server mengakhirinya dan melakukan rollback (`0` untuk tidak ada; MySQL tidak punya pengaturan ini) ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
 | `DB_TERMINATE_ORPHANED_SESSIONS` | `true` | Apakah supervisor server (`APP_ISOLATES` lebih dari 1) mengakhiri sesi database milik worker isolate yang dibunuhnya atau yang crash; atur `false` di belakang ProxySQL, MaxScale, atau PgBouncer dalam mode transaction atau statement ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
 | `DB_LOG_CONNECTIONS` | `false` | Apakah koneksi database yang dibuka atau ditutup dicatat ke log, pada level `debug`; sejak 1.31.0, sebelumnya kedua baris itu selalu ditulis |

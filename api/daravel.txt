@@ -1755,6 +1755,7 @@ ctor PostgresDriver.new(name:) optional String = 'pgsql'
 ctor PostgresDriver.new(password:) optional String?
 ctor PostgresDriver.new(port:) optional int = 5432
 ctor PostgresDriver.new(queryTimeout:) optional Duration = const Duration(seconds: 30)
+ctor PostgresDriver.new(requireAuth:) optional Set<String>?
 ctor PostgresDriver.new(searchPath:) optional List<String> = const <String>[]
 ctor PostgresDriver.new(securityContext:) optional SecurityContext?
 ctor PostgresDriver.new(sslMode:) optional PostgresSslMode = .disable
@@ -11442,6 +11443,9 @@ member PostgresDriver.poolUsage method -> PoolUsage?
 member PostgresDriver.port field final int
 member PostgresDriver.queryTimeout field final Duration
 member PostgresDriver.refusedValueCodes field static const Set<String>
+member PostgresDriver.requireAuth field final Set<String>?
+member PostgresDriver.requireAuthOption static method -> Set<String>?
+member PostgresDriver.requireAuthOption(0) required Object?
 member PostgresDriver.retryableCodes field static const Set<String>
 member PostgresDriver.searchPath field final List<String>
 member PostgresDriver.searchPathStatement static method -> String

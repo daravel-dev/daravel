@@ -10,6 +10,7 @@ import 'package:postgres/postgres.dart' as pg;
 import '../postgres_infinity.dart';
 import '../result_buffer.dart';
 import 'pg_alarm.dart';
+import 'pg_auth.dart';
 import 'pg_client.dart';
 import 'pg_errors.dart';
 import 'pg_login.dart';
@@ -241,9 +242,11 @@ final class PgWireConnection implements PgConnection {
       _login = PgLogin(
         username: endpoint.username ?? '',
         password: endpoint.password,
-        clearText:
-            socket is RawSecureSocket ||
-            _settings.sslMode.allowCleartextPassword,
+        policy: PgAuthPolicy.of(
+          endpoint,
+          _settings.sslMode,
+          _settings.requireAuth,
+        ),
       );
       _writer
         ..clear()

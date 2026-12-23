@@ -16,6 +16,7 @@ import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
+import 'postgres/pg_auth.dart';
 import 'postgres/pg_client.dart';
 import 'postgres/pg_pool.dart';
 import 'query_executor.dart';
@@ -91,7 +92,51 @@ final class PostgresDriver
     this.securityContext,
     PostgresClient? client,
     this.statementCacheSize = defaultStatementCacheSize,
-  }) : client = client ?? clientOf(Platform.environment['DB_PGSQL_CLIENT']);
+    this.requireAuth,
+  }) : client = client ?? clientOf(Platform.environment['DB_PGSQL_CLIENT']) {
+    if (requireAuth != null && this.client == PostgresClient.package) {
+      throw const ConfigException(
+        'DB_REQUIRE_AUTH needs the client of Daravel, and '
+        'DB_PGSQL_CLIENT=package turns that off: package:postgres answers '
+        'whatever the server asks for. Remove one of the two.',
+      );
+    }
+  }
+
+  /// How the server may ask for the password (`DB_REQUIRE_AUTH`), by the names
+  /// of libpq's `require_auth`: `scram-sha-256`, `md5`, `password` (in clear
+  /// text), `none` (it asks for nothing). Another way ends the connection
+  /// before the password is used.
+  ///
+  /// Null for `scram-sha-256`, `md5` and `none`, and `password` only over TLS,
+  /// to a loopback address or through a Unix socket. [PostgresClient.package]
+  /// checks none of this: with it, a list is a [ConfigException].
+  final Set<String>? requireAuth;
+
+  /// Reads `DB_REQUIRE_AUTH`, names separated by commas; unset or empty is
+  /// null. A name it does not know throws a [ConfigException].
+  static Set<String>? requireAuthOption(Object? value) {
+    final names = {
+      for (final name in '${value ?? ''}'.split(','))
+        if (name.trim() case final name when name.isNotEmpty)
+          name.toLowerCase(),
+    };
+    for (final name in names) {
+      if (!PgAuthPolicy.methods.contains(name)) {
+        throw ConfigException(
+          'DB_REQUIRE_AUTH "$name" is not a login this driver knows: use one '
+          'or more of ${PgAuthPolicy.methods.join(', ')}, separated by commas.',
+        );
+      }
+    }
+    return names.isEmpty ? null : names;
+  }
+
+  /// What a connection of `package:postgres` that Daravel opens beside the
+  /// pool asks of the server's login: the same as the pool.
+  PgAuthPolicy? get _loginPolicy => client == PostgresClient.package
+      ? null
+      : PgAuthPolicy.of(_endpoint, _pgSslMode, requireAuth);
 
   /// The code its queries go through. Without one given, `DB_PGSQL_CLIENT` of
   /// the environment, else [PostgresClient.daravel].
@@ -230,6 +275,7 @@ final class PostgresDriver
         statementCacheSize: statementCacheSizeOption(
           connection.options['statement_cache_size'],
         ),
+        requireAuth: requireAuthOption(connection.options['require_auth']),
       )
       .._warn = warn
       .._caAlone = _checksForCaAlone(connection)
@@ -819,6 +865,7 @@ final class PostgresDriver
       applicationName: applicationName,
       maxConnections: maxConnections,
       keptStatements: statementCacheSize,
+      requireAuth: requireAuth,
       onOpen: _configure,
     );
     final pool = switch (client) {
@@ -901,6 +948,7 @@ final class PostgresDriver
               securityContext: securityContext,
               connectTimeout: connectTimeout,
               applicationName: applicationName,
+              transformer: _loginPolicy?.guard,
             ),
           );
           if (cancelled) {
@@ -979,6 +1027,7 @@ final class PostgresDriver
         connectTimeout: connectTimeout,
         queryTimeout: queryTimeout,
         applicationName: applicationName,
+        transformer: _loginPolicy?.guard,
       ),
     );
     // The simple protocol: no prepared statement for a pooler to lose.

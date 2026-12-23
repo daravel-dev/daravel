@@ -88,6 +88,7 @@ final class PgSettings {
     required this.maxConnections,
     required this.onOpen,
     this.keptStatements = 0,
+    this.requireAuth,
   });
 
   final pg.Endpoint endpoint;
@@ -101,6 +102,10 @@ final class PgSettings {
   /// How many statements a connection prepares by name and keeps; 0 for none.
   /// Only `PgWirePool` does.
   final int keptStatements;
+
+  /// How the server may ask for the password (`PgAuthPolicy.accepted`). Only
+  /// `PgWirePool` asks.
+  final Set<String>? requireAuth;
 
   /// Runs on every new connection, and again after a session was reset.
   final Future<void> Function(PgConnection connection) onOpen;

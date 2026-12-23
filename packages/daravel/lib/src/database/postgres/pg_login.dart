@@ -7,22 +7,25 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:postgres/postgres.dart' as pg;
 
+import 'pg_auth.dart';
+
 /// Answers the authentication requests of a PostgreSQL server, one after the
 /// other, for a connection that is opening.
 ///
 /// What it takes is what `package:postgres` takes: SCRAM-SHA-256, an md5
-/// digest, and a password in clear text only over TLS or where TLS was turned
-/// off on purpose. More strictly than there, a login that began with SCRAM
-/// ends only after the server has proved that it knows the password too, and
-/// the work the server may ask for is bounded.
+/// digest, and a password in clear text. More strictly than there, only what a
+/// [PgAuthPolicy] allows; a login that began with SCRAM ends only after the
+/// server has proved that it knows the password too; and the work the server
+/// may ask for is bounded.
 final class PgLogin {
-  /// For [username] with [password]; [clearText] allows sending it as it is.
+  /// For [username] with [password], as [policy] allows.
   PgLogin({
     required this.username,
     required this.password,
-    required this.clearText,
+    required PgAuthPolicy policy,
     String? nonce,
-  }) : _nonce = nonce ?? _newNonce();
+  }) : _requests = PgAuthSequence(policy),
+       _nonce = nonce ?? _newNonce();
 
   /// Who logs in.
   final String username;
@@ -30,8 +33,7 @@ final class PgLogin {
   /// The password, null when none is configured.
   final String? password;
 
-  /// Whether the password may be sent as it is.
-  final bool clearText;
+  final PgAuthSequence _requests;
 
   /// The client's part of the SCRAM nonce: 24 bytes that nobody can guess.
   final String _nonce;
@@ -51,7 +53,6 @@ final class PgLogin {
   static const int _roundsHere = 20000;
 
   _Scram? _scram;
-  bool _answered = false;
 
   /// The body of the PasswordMessage that answers the Authentication message
   /// with the body `bytes[start..end)`, or null when none is due. Throws a
@@ -63,6 +64,7 @@ final class PgLogin {
     }
     final request = ByteData.sublistView(bytes, start, end).getInt32(0);
     final body = Uint8List.sublistView(bytes, start + 4, end);
+    _requests.request(request);
     switch (request) {
       case 0: // AuthenticationOk
         if (_scram case final scram? when !scram.verified) {
@@ -74,13 +76,8 @@ final class PgLogin {
         isDone = true;
         return null;
       case 3: // AuthenticationCleartextPassword
-        _once('clear text');
-        if (!clearText) {
-          throw _failed('Refused to send clear text password to server');
-        }
         return _terminated(_password('clear text'));
       case 5: // AuthenticationMD5Password
-        _once('md5');
         if (body.length != 4) {
           throw _failed('The server sent a broken authentication request.');
         }
@@ -90,7 +87,6 @@ final class PgLogin {
         final outer = md5.convert([...ascii.encode(inner), ...body]);
         return _terminated('md5$outer');
       case 10: // AuthenticationSASL
-        _once('SCRAM-SHA-256');
         final offered = _text(body).split('\x00').where((m) => m.isNotEmpty);
         if (!offered.contains('SCRAM-SHA-256')) {
           throw _failed(
@@ -132,14 +128,6 @@ final class PgLogin {
   _Scram get _started =>
       _scram ??
       (throw _failed('The server continued a SCRAM login that has not begun.'));
-
-  /// A server asks for one kind of login, once.
-  void _once(String kind) {
-    if (_answered) {
-      throw _failed('The server asked for a second login ($kind).');
-    }
-    _answered = true;
-  }
 
   String _password(String kind) =>
       password ??

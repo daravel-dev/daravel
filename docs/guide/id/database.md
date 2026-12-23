@@ -936,6 +936,42 @@ berjalan, statement direncanakan untuk nilai yang sedang dipakai, sama seperti
 tanpa statement yang disimpan. `plan_cache_mode` yang Anda atur untuk role
 atau database-nya tetap berlaku.
 
+### Cara PostgreSQL boleh meminta password
+<!-- sha256:12ebfedcd5e0 -->
+
+Server yang memilih cara client login, jadi siapa pun yang menjawab
+menggantikannya ikut memilih. Karena itu Daravel mengirim password apa
+adanya (clear text) hanya lewat TLS, ke alamat loopback (`localhost`,
+`127.0.0.1`, `::1`), atau lewat Unix socket. Di tempat lain koneksinya
+berakhir dengan error yang menyebut dua jalan keluar: TLS, atau
+`DB_REQUIRE_AUTH=password` untuk jaringan yang Anda percaya.
+
+`DB_REQUIRE_AUTH` (atau `?require_auth=` di `DB_URL`) menyebut cara login
+yang Anda terima, dipisahkan koma, seperti `require_auth` milik libpq:
+
+```ini
+DB_REQUIRE_AUTH=scram-sha-256
+```
+
+| Nama | Server |
+|---|---|
+| `scram-sha-256` | membuktikan bahwa ia juga tahu password-nya, dan tidak dikirimi password itu. Default PostgreSQL sejak 14 |
+| `md5` | menerima sebuah digest, tidak membuktikan apa pun, dan siapa pun yang membaca digest itu bisa mencoba banyak password terhadapnya dengan cepat. PostgreSQL sendiri tidak menganjurkannya |
+| `password` | menerima password itu sendiri |
+| `none` | tidak meminta apa pun (`trust`, atau sertifikat client) |
+
+Cara lain mengakhiri koneksi sebelum password dipakai. Bila tidak diisi,
+`md5` masih diterima, jadi sebutkan `scram-sha-256` di mana pun server Anda
+memilikinya. Semua ini tidak menyembunyikan query dan barisnya; TLS yang
+melakukannya. `DB_SSLMODE=require` mengenkripsi tetapi tidak memeriksa siapa
+yang menjawab, jadi di sana pun server palsu bisa meminta password itu
+sendiri; `verify-full` memeriksanya.
+
+Aturan ini berlaku untuk setiap koneksi ke PostgreSQL, termasuk milik
+`LISTEN` dan lock migrasi. `DB_PGSQL_CLIENT=package` tidak memiliki satu pun:
+ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
+`DB_REQUIRE_AUTH`.
+
 ## Migrasi
 <!-- sha256:cf1f18a4bf18 -->
 

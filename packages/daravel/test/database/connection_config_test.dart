@@ -180,19 +180,15 @@ void main() {
     DatabaseConfig config(Map<String, String> env) =>
         DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');
 
-    test('reaches the mysql and mariadb connections; unset stays null', () {
+    test('reaches the connections; unset stays null', () {
       final set = config(const {'DB_STATEMENT_CACHE_SIZE': '128'});
-      for (final name in ['mysql', 'mariadb']) {
+      for (final name in ['mysql', 'mariadb', 'pgsql']) {
         expect(
           set.connections[name]!.options['statement_cache_size'],
           '128',
           reason: name,
         );
       }
-      expect(
-        set.connections['pgsql']!.options.containsKey('statement_cache_size'),
-        isFalse,
-      );
       expect(
         config(const {}).connections['mysql']!.options['statement_cache_size'],
         isNull,
@@ -204,10 +200,43 @@ void main() {
         64,
       );
       expect(
+        config(const {'DB_URL': 'pgsql://u@h/db?statement_cache_size=0'})
+            .connections['pgsql']!
+            .options['statement_cache_size'],
+        0,
+      );
+      expect(
         config(const {'DB_URL': 'mysql://u@h/db?statement_cache_size=64'})
             .connections['mysql']!
             .options['statement_cache_size'],
         64,
+      );
+    });
+
+    test('DB_REQUIRE_AUTH reaches the pgsql connection, and DB_URL can say '
+        'it', () {
+      Object? of(Map<String, String> env) =>
+          config(env).connections['pgsql']!.options['require_auth'];
+      expect(of(const {}), isNull);
+      expect(of(const {'DB_REQUIRE_AUTH': 'scram-sha-256'}), 'scram-sha-256');
+      expect(
+        of(const {
+          'DB_REQUIRE_AUTH': 'scram-sha-256',
+          'DB_URL': 'pgsql://u@h/db',
+        }),
+        'scram-sha-256',
+      );
+      expect(
+        of(const {
+          'DB_REQUIRE_AUTH': 'md5',
+          'DB_URL': 'pgsql://u@h/db?require_auth=scram-sha-256',
+        }),
+        'scram-sha-256',
+      );
+      // Not the way to turn off what the environment asks for.
+      expect(
+        () => of(const {'DB_URL': 'pgsql://u@h/db?require_auth='}),
+        throwsA(isA<ConfigException>()),
       );
     });
 
