@@ -1749,6 +1749,7 @@ ctor PoolReportingDriver.new generative
 ctor PoolUsage.new const generative
 ctor PoolUsage.new(idle:) optional int?
 ctor PoolUsage.new(inUse:) required int
+ctor PoolUsage.new(readsSentAgain:) optional int?
 ctor PoolUsage.new(waiting:) required int
 ctor PoolWaitProbe.new generative
 ctor PostgresDriver.fromConfig factory
@@ -11485,6 +11486,7 @@ member PoolExhaustedException.waited field final Duration
 member PoolReportingDriver.poolUsage abstract method -> PoolUsage?
 member PoolUsage.idle field final int?
 member PoolUsage.inUse field final int
+member PoolUsage.readsSentAgain field final int?
 member PoolUsage.waiting field final int
 member PoolWaitProbe.current static getter -> PoolWaitProbe?
 member PoolWaitProbe.measured getter -> bool

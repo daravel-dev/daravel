@@ -936,12 +936,12 @@ once:
 
 | Your application | `DB_PGSQL_SHARED_READS=8` |
 |---|---|
-| Far more requests at once than connections, most of them reads by key | gives the most: @@GAIN@@ |
-| As many requests as connections, or fewer | nothing: a free connection is always taken first |
-| Writes, transactions, long reports, large results | nothing for them: they get a connection alone, as always |
-| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | nothing |
+| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 18 to 25 % less CPU, half of the answers came 21 to 26 % sooner, and it served 22 to 32 % more requests. With 256 at once it was 13 to 20 % less CPU |
+| As many requests as connections, or a few more | stays the same: a free connection is always taken first |
+| Writes, transactions, long reports, large results | stay the same: they get a connection alone, as always |
+| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | stays the same: nothing is shared |
 
-Only a query that is proved harmless shares: a single plain `SELECT` outside a
+Only a query that looks harmless shares: a single plain `SELECT` outside a
 transaction, without `FOR UPDATE` or `FOR SHARE`, `WITH` or a comment, and with
 no function but well-known ones of PostgreSQL such as `count` or `lower`. It
 must also have been short: a query runs alone the first time, and again for a
@@ -949,15 +949,27 @@ second after it took long (over 100 ms, or twice over 10 ms) or gave more than
 64 KB. All others run as if the setting were off. Row-level security with
 `set_config` is safe: a connection with a changed setting is never shared.
 
-Weigh this before you turn it on:
+What it costs is that a connection in trouble has more than one read on it:
 
-- A connection that is lost fails all the reads that were on their way on it, at
-  most as many as the setting says, instead of one.
+| What happens, with 64 readers | Off | `8` |
+|---|---|---|
+| The server ends a connection (`pg_terminate_backend`, a restart, a failover that shuts down cleanly), 125 times | 82 reads failed | 15 reads failed |
+| One connection freezes, or the network drops it without a word | 1 read fails | up to 8 reads fail |
+
+In the first case PostgreSQL says goodbye, and that proves which reads it had
+not begun. Those run once more, on a connection of their own and within the time
+they had; `db_pool_reads_sent_again_total` counts them. In the second case
+nothing tells whether a read has run, and a `SELECT` can write without showing it
+(through a view that calls a function, say). So Daravel does not send it again,
+and you get the error.
+
+Two more things to know:
+
 - A read may wait for the ones before it. If one of them turns out slow, such as
   behind a lock, those sent with it wait too.
 - A read that passes its deadline is cancelled on the server only when it is
-  alone. Otherwise its caller gets the error in time, the answer is dropped, and
-  the server finishes the query.
+  alone. Otherwise its caller gets the error at the deadline, the answer is
+  dropped, and the server finishes the query.
 
 A transaction does not wait longer because of it: as soon as one waits, a
 connection takes no new reads until the transaction has had it.

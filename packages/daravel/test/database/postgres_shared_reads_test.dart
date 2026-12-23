@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/postgres/pg_shared_reads.dart';
+import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
 import 'support/fake_postgres.dart';
@@ -381,6 +382,122 @@ void main() {
     expect(driver.poolUsage()!.inUse, 0);
   });
 
+  group('A connection that the server ends', () {
+    /// The last words of a PostgreSQL process, or of something else.
+    List<int> lastWords({
+      String code = '57P01',
+      String? routine = 'ProcessInterrupts',
+    }) => Reply.message('E', [
+      for (final field in [
+        'SFATAL',
+        'VFATAL',
+        'C$code',
+        'Mterminating connection due to administrator command',
+        if (routine != null) 'R$routine',
+      ]) ...[...latin1.encode(field), 0],
+      0,
+    ]);
+
+    /// Six reads in one line; the server answers two, says [words] to the
+    /// third, and is gone.
+    Future<(List<Object?>, _Server, PostgresDriver)> run(
+      List<int> Function(List<int> right) words, {
+      Duration queryTimeout = const Duration(seconds: 5),
+      int times = 1,
+    }) async {
+      final server = _Server();
+      final driver = await open(server, queryTimeout: queryTimeout);
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final reads = all([for (var i = 0; i < 6; i++) ask(driver, i)]);
+      server
+        ..ends[2] = (words, times)
+        ..open();
+      expect(await first, 99);
+      final got = await reads;
+      expect(driver.poolUsage()!.inUse, 0);
+      expect(driver.poolUsage()!.waiting, 0);
+      return (got, server, driver);
+    }
+
+    test('before it came to a read: that one runs once more', () async {
+      final (got, server, driver) = await run((_) => lastWords());
+      expect(got, [0, 1, 2, 3, 4, 5]);
+      expect(driver.poolUsage()!.readsSentAgain, 4);
+      expect(server.asked, [99, 0, 1, 2, 3, 4, 5, 2, 3, 4, 5]);
+      expect(server.sessions, 2);
+    });
+
+    test('and the next one as well: no read is sent a third time', () async {
+      final (got, server, driver) = await run((_) => lastWords(), times: 2);
+      expect(got[2], isA<pg.ServerException>());
+      expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
+      expect(server.asked.where((n) => n == 2), hasLength(2));
+      // Alone: nobody else was with it the second time.
+      expect(server.asked.where((n) => n == 3), hasLength(2));
+      expect(driver.poolUsage()!.readsSentAgain, 4);
+    });
+
+    test('while a read ran: that one fails, those behind it run', () async {
+      final (got, server, driver) = await run(
+        // Up to its BindComplete, which comes before anything runs.
+        (right) => [...right.sublist(0, _endOf(right, '2')), ...lastWords()],
+      );
+      expect(got[2], isA<pg.ServerException>());
+      expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
+      expect(server.asked.where((n) => n == 2), hasLength(1));
+      expect(driver.poolUsage()!.readsSentAgain, 3);
+    });
+
+    for (final (name, words) in [
+      ('A pooler that speaks for it', lastWords(routine: null)),
+      ('An error of a pooler', lastWords(code: '08P01', routine: null)),
+      ('No word at all', const <int>[]),
+    ]) {
+      test('$name proves nothing: no read runs a second time', () async {
+        final (got, server, driver) = await run((_) => words);
+        expect(got.take(2), [0, 1]);
+        expect(got.skip(2), everyElement(isA<Exception>()));
+        expect(server.asked, hasLength(7));
+        expect(driver.poolUsage()!.readsSentAgain, 0);
+        expect(await ask(driver, 7), 7);
+      });
+    }
+
+    test(
+      'in what is left of the time of the read, and not a moment more',
+      () async {
+        final server = _Server();
+        final driver = await open(
+          server,
+          queryTimeout: const Duration(milliseconds: 600),
+          connectTimeout: const Duration(seconds: 5),
+        );
+        server.hold();
+        final first = ask(driver, 99);
+        await until(() => server.asked.length == 1);
+        final watch = Stopwatch()..start();
+        final reads = all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+        server
+          ..ends[0] = ((_) => lastWords(), 1)
+          ..release();
+        expect(await first, 99);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        // From now on the server answers the last words, and no other read.
+        server.holdOnly({1, 2});
+        final got = await reads;
+        expect(watch.elapsedMilliseconds, inInclusiveRange(300, 1000));
+        expect(got.first, anyOf(0, isA<Exception>()));
+        expect(got.skip(1), everyElement(isA<Exception>()));
+        server.open(answerHeld: false);
+        expect(await ask(driver, 7), 7);
+        expect(driver.poolUsage()!.inUse, 0);
+        expect(driver.poolUsage()!.waiting, 0);
+      },
+    );
+  });
+
   test('Who needs a connection alone waits for the reads that were there, not '
       'for those that come after', () async {
     final server = _Server();
@@ -473,6 +590,18 @@ void main() {
   });
 }
 
+/// Where the first message of [type] ends in [answer].
+int _endOf(List<int> answer, String type) {
+  final data = ByteData.sublistView(Uint8List.fromList(answer));
+  for (var at = 0; ;) {
+    final end = at + 1 + data.getInt32(at + 1);
+    if (answer[at] == type.codeUnitAt(0)) {
+      return end;
+    }
+    at = end;
+  }
+}
+
 final class _Unsendable {
   Object toJson() => throw StateError('no');
 }
@@ -488,6 +617,11 @@ final class _Server {
 
   /// Answers other than the right one, by the value.
   final Map<int, List<int> Function(List<int> right)> answers = {};
+
+  /// What it says instead of answering a value, and how often, before it ends
+  /// the session.
+  final Map<int, (List<int> Function(List<int> right), int)> ends = {};
+  final Set<FakeSession> _ended = {};
 
   bool Function(int n) _isHeld = (_) => false;
   Completer<void> _changed = Completer<void>();
@@ -590,6 +724,9 @@ final class _Server {
         last[session] = turn.then((_) async {
           while (_isHeld(value) && !cancelled.remove(value)) {
             await _changed.future;
+            if (_ended.contains(session)) {
+              return;
+            }
             if (_dropped.contains(value)) {
               return;
             }
@@ -615,6 +752,17 @@ final class _Server {
                 _ => Reply.ready(),
               },
           ];
+          if (_ended.contains(session)) {
+            return;
+          }
+          if (ends[value] case (final words, final times) when times > 0) {
+            ends[value] = (words, times - 1);
+            _ended.add(session);
+            session.send(words(right));
+            await session.socket.flush();
+            session.socket.destroy();
+            return;
+          }
           session.send(answers[value]?.call(right) ?? right);
         });
       },

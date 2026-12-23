@@ -169,8 +169,8 @@ void main() {
     },
   );
 
-  test('A killed backend fails at most the reads that were with it, and the '
-      'next ones work', () async {
+  test('A killed backend fails at most the read it was at, and the next ones '
+      'work', () async {
     final driver = await open(pool: 3);
     await many(driver, 60);
     var failed = 0;
@@ -186,10 +186,10 @@ void main() {
         await admin.select('SELECT pg_terminate_backend(\$1::int)', [pid]);
       }
       // The server has only sent the signal: the backend may end now, or with
-      // the reads that come next. One line of reads at most, all in all.
+      // the reads that come next. It is at most the one that was running.
       final got = [...await Future.wait(reads), ...await many(driver, 30)];
       final errors = got.where((value) => value != true).toList();
-      expect(errors.length, lessThanOrEqualTo(8), reason: '$errors');
+      expect(errors.length, lessThanOrEqualTo(1), reason: '$errors');
       failed += errors.length;
       final watch = Stopwatch()..start();
       while ((await backends(driver)).intersection({...killed}).isNotEmpty) {
@@ -201,6 +201,72 @@ void main() {
       expect(await many(driver, 30), everyElement(true));
     }
     print('$failed reads failed with 10 backends');
+  });
+
+  test('A read whose backend is ended runs once, also when it is sent again: '
+      'each run draws a number, and none is missing', () async {
+    // Looks like a plain read, and leaves a trace that no rollback takes away.
+    await admin.unprepared(
+      'DROP VIEW IF EXISTS ${table}_runs; '
+      'DROP SEQUENCE IF EXISTS ${table}_seq; '
+      'CREATE SEQUENCE ${table}_seq; '
+      "CREATE VIEW ${table}_runs AS SELECT nextval('${table}_seq') AS run;",
+    );
+    addTearDown(
+      () => admin.unprepared(
+        'DROP VIEW ${table}_runs; DROP SEQUENCE ${table}_seq;',
+      ),
+    );
+    final driver = await open(pool: 3);
+    driver.poolWaits = (_) {}; // So that poolUsage() counts.
+    const drawn = 'SELECT run, \$1::bigint AS id FROM ${table}_runs';
+    final runs = <Object?>[];
+    var failed = 0;
+    var goesOn = true;
+    var next = 0;
+    Future<void> reader() async {
+      while (goesOn) {
+        final id = ++next;
+        try {
+          final row = (await driver.select(drawn, [id])).single;
+          expect(row['id'], id);
+          runs.add(row['run']);
+        } on pg.ServerException catch (error) {
+          expect(error.code, '57P01');
+          failed++;
+        }
+      }
+    }
+
+    final readers = [for (var i = 0; i < 40; i++) reader()];
+    var killed = 0;
+    int again() => driver.poolUsage()!.readsSentAgain!;
+    final watch = Stopwatch()..start();
+    // A statement rests for a second when this process, still cold, holds it
+    // up: until it has shared for a while.
+    while (again() < 50 && watch.elapsed < const Duration(seconds: 20)) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      final rows = await admin.select(
+        'SELECT count(pg_terminate_backend(pid)) AS n FROM (SELECT pid FROM '
+        "pg_stat_activity WHERE query LIKE 'SELECT run,%' LIMIT 1) AS one",
+      );
+      killed += rows.single['n']! as int;
+    }
+    goesOn = false;
+    await Future.wait(readers);
+    final last =
+        (await admin.select('SELECT last_value AS n FROM ${table}_seq'))
+                .single['n']!
+            as int;
+    print(
+      '$killed backends ended: ${runs.length} answers, $failed errors, '
+      '${again()} sent again, $last runs',
+    );
+    expect(runs.toSet(), hasLength(runs.length));
+    expect(last - runs.length, inInclusiveRange(0, failed));
+    expect(again(), greaterThanOrEqualTo(50));
+    // Not more than without sharing: the one that ran.
+    expect(failed, lessThanOrEqualTo(killed));
   });
 
   test('What a request sets for its session or transaction reaches no shared '

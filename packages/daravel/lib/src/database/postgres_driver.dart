@@ -245,6 +245,10 @@ final class PostgresDriver
   /// Those of [_inFlight] that have a connection together with others.
   int _sharing = 0;
 
+  /// Reads that shared a connection which the server ended before it came to
+  /// them, and that were sent once more.
+  int _sentAgain = 0;
+
   /// Connections lent out and queries waiting; null without [poolWaits]
   /// (the pool's own `execute` shows neither) or while not connected. The
   /// pool does not say how many connections it holds open, so `idle` is
@@ -260,6 +264,7 @@ final class PostgresDriver
                 _ => 0,
               },
           waiting: _inFlight - _lent - _sharing,
+          readsSentAgain: sharedReads > 1 ? _sentAgain : null,
         );
 
   /// The driver for a configured connection (`DB_HOST`, `DB_PORT`,
@@ -1418,6 +1423,7 @@ final class PostgresDriver
     void Function({required bool connected})? ended,
   ) async {
     int? began;
+    Object? lastWord;
     while (true) {
       final ready = pool.takeLine();
       final line =
@@ -1435,9 +1441,7 @@ final class PostgresDriver
           ended?.call(connected: true);
         }
         // A second try has what the first left of the time.
-        final left = began == null
-            ? null
-            : queryTimeout - Duration(microseconds: now - began);
+        final left = began == null ? null : _leftOf(began, now);
         final isAgain = began != null;
         began ??= now;
         if (!line.connection.isOpen) {
@@ -1448,18 +1452,16 @@ final class PostgresDriver
         }
         try {
           return await _limited(
-            (timeout, work) => run(
-              line.connection,
-              left == null || timeout != null && timeout < left
-                  ? timeout
-                  : left,
-              work,
-            ),
+            (timeout, work) =>
+                run(line.connection, _shorter(timeout, left), work),
             queryTimeout,
           );
-        } on PgNotSent catch (error) {
+        } on PgNotRun catch (error) {
           if (isAgain) {
             throw error.cause;
+          }
+          if (error.wasSent) {
+            lastWord = error.cause;
           }
         }
       } on Exception catch (error, stack) {
@@ -1468,8 +1470,73 @@ final class PostgresDriver
         _sharing--;
         pool.leave(line);
       }
+      if (lastWord != null) {
+        return _sendAgain(pool, run, began, lastWord);
+      }
     }
   }
+
+  /// [run], a read whose connection the server ended with [cause] before it
+  /// came to it: once more, on a connection of its own, in what is left of the
+  /// time it has had since [began]. Without time, [cause] is its error.
+  Future<T> _sendAgain<T>(
+    PgWirePool pool,
+    Future<T> Function(
+      PgSession session,
+      Duration? timeout,
+      CancellationToken? work,
+    )
+    run,
+    int began,
+    Object cause,
+  ) async {
+    final asking = pool.acquire();
+    final PgWireConnection connection;
+    try {
+      connection = await asking.timeout(_leftOf(began, pgNow()));
+    } on TimeoutException {
+      // It may still get one, which then goes to the next.
+      asking
+          .then<void>(
+            (late) => pool.giveBack(late, pgNow(), null)?.ignore(),
+            onError: (_) {},
+          )
+          .ignore();
+      Error.throwWithStackTrace(cause, _withCaller(StackTrace.current));
+    }
+    _lent++;
+    final since = pgNow();
+    Object? failure;
+    try {
+      final left = _leftOf(began, since);
+      if (left <= Duration.zero) {
+        throw cause;
+      }
+      _sentAgain++;
+      final result = await _limited(
+        (timeout, work) => run(connection, _shorter(timeout, left), work),
+        queryTimeout,
+      );
+      _checkIdle(connection);
+      return result;
+    } on Exception catch (error, stack) {
+      failure = identical(error, cause) ? null : error;
+      Error.throwWithStackTrace(error, _withCaller(stack));
+    } finally {
+      _lent--;
+      final retiring = pool.giveBack(connection, since, failure);
+      if (retiring != null) {
+        await retiring;
+      }
+    }
+  }
+
+  /// What a query that began at [began] has left of [queryTimeout] at [now].
+  Duration _leftOf(int began, int now) =>
+      queryTimeout - Duration(microseconds: now - began);
+
+  static Duration? _shorter(Duration? timeout, Duration? left) =>
+      left == null || timeout != null && timeout < left ? timeout : left;
 
   /// As the pool's own `execute` does: a statement that leaves a transaction
   /// open is an error, not something to drop quietly (the pool then closes

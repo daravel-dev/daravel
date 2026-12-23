@@ -978,6 +978,58 @@ sebelum body-nya berjalan. Yang mungkin Anda lihat:
 Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
 
+### Query baca pendek yang berbagi koneksi
+
+Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
+bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
+menunggu itu: sampai delapan query memakai satu koneksi. Query yang datang
+selagi server bekerja dikirim bersama dalam satu write, dan masing-masing tetap
+mendapat jawabannya sendiri atau error-nya sendiri. Default-nya mati, dan
+setelan ini menghemat CPU dan waktu hanya bila banyak query baca pendek datang
+bersamaan:
+
+| Aplikasi Anda | `DB_PGSQL_SHARED_READS=8` |
+|---|---|
+| Request bersamaan lebih banyak dari koneksi di pool (di atas sekitar 16 per isolate dengan pool 10), kebanyakan query baca pendek | untung. Dalam pengujian kami dengan 64 request bersamaan, satu isolate memakai CPU 18 sampai 25 % lebih sedikit, separuh jawaban datang 21 sampai 26 % lebih cepat, dan 22 sampai 32 % lebih banyak request terlayani. Dengan 256 request bersamaan, CPU-nya 13 sampai 20 % lebih sedikit |
+| Request bersamaan sebanyak koneksi, atau sedikit lebih | tetap sama: koneksi yang bebas selalu dipakai lebih dulu |
+| Penulisan, transaksi, laporan panjang, hasil yang besar | tetap sama: masing-masing mendapat koneksi sendiri, seperti biasa |
+| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | tetap sama: tidak ada yang berbagi |
+
+Hanya query yang tampak aman yang berbagi: satu `SELECT` biasa di luar
+transaksi, tanpa `FOR UPDATE` atau `FOR SHARE`, `WITH`, atau komentar, dan
+tanpa fungsi selain fungsi PostgreSQL yang sudah dikenal seperti `count` atau
+`lower`. Query itu juga harus terbukti pendek: pertama kali ia berjalan
+sendiri, dan sendiri lagi selama satu detik setelah ia berjalan lama (lebih
+dari 100 ms, atau dua kali lebih dari 10 ms) atau memberi lebih dari 64 KB.
+Yang lain berjalan seolah setelan ini mati. Row-level security dengan
+`set_config` aman: koneksi yang setelannya berubah tidak pernah dibagi.
+
+Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
+
+| Yang terjadi, dengan 64 pembaca | Mati | `8` |
+|---|---|---|
+| Server mengakhiri koneksi (`pg_terminate_backend`, restart, failover yang berhenti dengan rapi), 125 kali | 82 query baca gagal | 15 query baca gagal |
+| Satu koneksi macet, atau jaringan memutusnya tanpa pesan apa pun | 1 query baca gagal | sampai 8 query baca gagal |
+
+Pada kasus pertama PostgreSQL berpamitan, dan itu membuktikan query mana yang
+belum ia mulai. Query itu dijalankan sekali lagi, di koneksinya sendiri dan
+dalam sisa waktunya; `db_pool_reads_sent_again_total` menghitungnya. Pada kasus
+kedua tidak ada yang memberi tahu apakah sebuah query sudah berjalan, dan
+sebuah `SELECT` bisa menulis tanpa terlihat (misalnya lewat view yang memanggil
+fungsi). Jadi Daravel tidak mengirimnya lagi, dan Anda mendapat error-nya.
+
+Dua hal lagi yang perlu diketahui:
+
+- Sebuah query baca bisa menunggu yang di depannya. Bila salah satunya ternyata
+  lambat, misalnya tertahan lock, yang dikirim bersamanya ikut menunggu.
+- Query baca yang melewati batas waktunya dibatalkan di server hanya bila ia
+  sendirian. Bila tidak, pemanggilnya mendapat error tepat pada batas waktunya,
+  jawabannya dibuang, dan server menyelesaikan query itu.
+
+Transaksi tidak menunggu lebih lama karenanya: begitu ada transaksi yang
+menunggu, satu koneksi tidak menerima query baca baru sampai transaksi itu
+mendapatkannya.
+
 ### Cara PostgreSQL boleh meminta password
 
 Server yang memilih cara client login, jadi siapa pun yang menjawab

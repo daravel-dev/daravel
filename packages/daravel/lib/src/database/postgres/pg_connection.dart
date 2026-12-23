@@ -1817,7 +1817,7 @@ final class PgWireConnection implements PgConnection {
     reads.waiting = <_Call<Object?>>[];
     for (final call in waiting) {
       call
-        ..error = PgNotSent(pg.PgException(why))
+        ..error = PgNotRun(pg.PgException(why))
         ..complete();
     }
   }
@@ -1890,15 +1890,22 @@ final class PgWireConnection implements PgConnection {
       ..sent.clear()
       ..waiting = <_Call<Object?>>[]
       ..takesNoMore = true;
+    // Everything the server had to say came before its last word. BindComplete
+    // comes before a statement begins, so without one it never did. A
+    // connection that just ends proves nothing: the answer may be lost.
+    final isLastWord = cause is PgServerError && cause.isEndOfSession;
     for (final call in lost) {
       if (!call.isDropped) {
         call.error ??= cause;
+        if (isLastWord && !call.bound && identical(call.error, cause)) {
+          call.error = PgNotRun(cause, wasSent: true);
+        }
         call.complete();
       }
     }
     for (final call in waiting) {
       call
-        ..error = PgNotSent(cause)
+        ..error = PgNotRun(cause)
         ..complete();
     }
     reads.quiet?.complete();

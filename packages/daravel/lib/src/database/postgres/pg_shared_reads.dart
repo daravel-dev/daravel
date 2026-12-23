@@ -2,17 +2,19 @@ import 'dart:math';
 
 import 'pg_alarm.dart';
 
-/// A read that shared its connection and was never sent: that connection ended
-/// or takes nothing new. So it can go to another one.
-final class PgNotSent implements Exception {
-  /// Because of [cause].
-  PgNotSent(this.cause);
+/// A read that shared a connection has not run, for certain: it was never sent,
+/// or the server ended the session before it came to it. It may go to another
+/// connection.
+final class PgNotRun implements Exception {
+  /// Because of [cause]; [wasSent] says which of the two.
+  PgNotRun(this.cause, {this.wasSent = false});
 
   /// What happened to the connection.
   final Object cause;
+  final bool wasSent;
 
   @override
-  String toString() => 'Never sent: $cause';
+  String toString() => '${wasSent ? 'Not run' : 'Never sent'}: $cause';
 }
 
 /// What the runs of a statement have shown so far: whether it is short enough

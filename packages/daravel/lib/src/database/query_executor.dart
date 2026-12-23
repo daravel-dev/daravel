@@ -232,7 +232,12 @@ final class PoolUsage {
   /// [inUse] connections lent out, [idle] ones open and free (null when
   /// the driver cannot see them) and [waiting] queries or transactions
   /// that asked for a connection and have none yet.
-  const PoolUsage({required this.inUse, required this.waiting, this.idle});
+  const PoolUsage({
+    required this.inUse,
+    required this.waiting,
+    this.idle,
+    this.readsSentAgain,
+  });
 
   /// Connections lent to a query or a transaction.
   final int inUse;
@@ -243,6 +248,11 @@ final class PoolUsage {
 
   /// Queries and transactions waiting for a connection.
   final int waiting;
+
+  /// How many reads that shared a connection were sent once more, on another,
+  /// since the driver exists: PostgreSQL had ended the first before it came to
+  /// them. Null when the driver shares none (`DB_PGSQL_SHARED_READS`).
+  final int? readsSentAgain;
 }
 
 /// Bound by the application while /metrics is enabled: the function a
