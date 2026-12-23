@@ -408,6 +408,13 @@ nilai dari `.env`. Setiap langkah diberi waktu sepuluh menit; yang menunggu
 lebih lama dihentikan, dengan exit code 2. Untuk menghemat waktunya, hapus `openapi.json` dari
 `.gitignore` dan commit file itu di setiap rilis.
 
+Berikan hanya ref yang Anda percaya. `dart pub get` dan aplikasi dari ref itu
+berjalan dengan hak akses Anda dan bisa membaca salinan file `.env` Anda:
+jangan pernah menyebut branch dari pull request orang asing di CI. Bila
+worktree-nya tidak bisa dihapus, command ini mencetak path-nya agar Anda hapus
+sendiri; tidak ada yang menghapusnya bila command itu sendiri dimatikan paksa,
+misalnya dengan `SIGKILL`.
+
 ### Menerima sebuah perubahan
 
 Temuan yang Anda terima ditulis ke sebuah file, persis seperti yang dicetak,
@@ -427,7 +434,9 @@ dart run bin/dartisan.dart api:breaking --against=v1.2.0 --allow=api-accepted.tx
 ### Di CI
 
 Bandingkan dengan rilis yang menjadi dasar aplikasi tertua yang masih
-dipakai. `actions/checkout` hanya mengambil satu commit, jadi langkah ini
+dipakai. Sebutkan rilis itu sendiri, jangan pernah ref yang dibawa sebuah pull
+request: kodenya akan berjalan dengan `.env` milik job tersebut.
+`actions/checkout` hanya mengambil satu commit, jadi langkah ini
 mengambil tag-nya dulu:
 
 ```yaml
