@@ -81,6 +81,12 @@ void main() {
     expect(file('.env.restored').readAsStringSync(), 'A=1\nB=two\n');
   });
 
+  test('env:encrypt --readable needs a variable', () async {
+    file('.env').writeAsStringSync('# only a comment\n');
+    expect(await runner.run(['env:encrypt', '--key=$key', '--readable']), 1);
+    expect(file('.env.encrypted').existsSync(), isFalse);
+  });
+
   test('env:decrypt --force keeps the file when it cannot decrypt', () async {
     for (final contents in ['', 'eyJpdiI6I', 'APP_NAME\n']) {
       file('.env').writeAsStringSync('A=1\n');

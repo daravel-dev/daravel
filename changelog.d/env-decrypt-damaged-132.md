@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- Breaking: an application with a `.env.encrypted` that holds no variable (empty, comments only) and a decryption key no longer boots: delete the file, or encrypt the environment again.
+- Breaking: an application with a `.env.encrypted` that holds no variable (empty, comments only) and a decryption key no longer boots: delete the file. `env:encrypt --readable` refuses to write one.
