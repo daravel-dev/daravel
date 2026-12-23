@@ -731,22 +731,22 @@ void main() {
     expect(driver.poolUsage()!.inUse, 0);
   });
 
-  group('A connection that the server ends', () {
-    /// The last words of a PostgreSQL process, or of something else.
-    List<int> lastWords({
-      String code = '57P01',
-      String? routine = 'ProcessInterrupts',
-    }) => Reply.message('E', [
-      for (final field in [
-        'SFATAL',
-        'VFATAL',
-        'C$code',
-        'Mterminating connection due to administrator command',
-        if (routine != null) 'R$routine',
-      ]) ...[...latin1.encode(field), 0],
-      0,
-    ]);
+  /// The last words of a PostgreSQL process, or of something else.
+  List<int> lastWords({
+    String code = '57P01',
+    String? routine = 'ProcessInterrupts',
+  }) => Reply.message('E', [
+    for (final field in [
+      'SFATAL',
+      'VFATAL',
+      'C$code',
+      'Mterminating connection due to administrator command',
+      if (routine != null) 'R$routine',
+    ]) ...[...latin1.encode(field), 0],
+    0,
+  ]);
 
+  group('A connection that the server ends', () {
     /// Six reads in one line; the server answers two, says [words] to the
     /// third, and is gone.
     Future<(List<Object?>, _Server, PostgresDriver)> run(
@@ -885,6 +885,96 @@ void main() {
         expect(driver.poolUsage()!.waiting, 0);
       });
     }
+  });
+
+  group('A read of a body on another connection that was given up meanwhile, '
+      'is not sent, and those beside it get their answers:', () {
+    /// What [ask] gives in a body on SQLite that is given up while it waits.
+    /// Completes once that has happened.
+    Future<Future<Object?>> givenUp(Future<Object?> Function() ask) async {
+      final other = DatabaseManager(
+        const DatabaseConfig(
+          defaultConnection: 'other',
+          connections: {
+            'other': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+          },
+        ),
+      );
+      addTearDown(other.closeAll);
+      late Future<Object?> given;
+      await expectLater(
+        other.transaction(() async {
+          given = ask()..ignore();
+          await Completer<void>().future;
+        }, timeout: const Duration(milliseconds: 100)),
+        throwsA(isA<TransactionTimeoutException>()),
+      );
+      return given;
+    }
+
+    test('behind a read that has not been answered', () async {
+      final server = _Server();
+      final driver = await open(server);
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final before = ask(driver, 1);
+      final given = await givenUp(() => ask(driver, 2));
+      final after = ask(driver, 3);
+      server.open();
+      await expectLater(given, throwsA(isA<TransactionTimeoutException>()));
+      expect(await all([first, before, after]), [99, 1, 3]);
+      expect(server.asked, [99, 1, 3]);
+      expect(await ask(driver, 4), 4);
+      expect(server.sessions, 1);
+      expect(driver.poolUsage()!.inUse, 0);
+    });
+
+    test('for a connection that somebody has alone', () async {
+      final server = _Server();
+      final driver = await open(server);
+      final end = Completer<void>();
+      final alone = driver.transaction((_) => end.future);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final before = ask(driver, 1);
+      final given = await givenUp(() => ask(driver, 2));
+      final after = ask(driver, 3);
+      end.complete();
+      await alone;
+      await expectLater(given, throwsA(isA<TransactionTimeoutException>()));
+      expect(await all([before, after]), [1, 3]);
+      expect(server.asked, [1, 3]);
+      expect(server.sessions, 1);
+      expect(driver.poolUsage()!.inUse, 0);
+    });
+
+    test('for the connection on which it is sent again', () async {
+      final server = _Server();
+      final driver = await open(server);
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final login = server.login = Completer<void>();
+      late Future<Object?> beside;
+      final given = await givenUp(() {
+        final ended = ask(driver, 0)..ignore();
+        beside = Zone.root.run(() => ask(driver, 1));
+        final read = ask(driver, 2);
+        server
+          ..ends[0] = ((_) => lastWords(), 1)
+          ..open();
+        return Future.wait([ended, read]);
+      });
+      expect(await first, 99);
+      expect(server.asked, [99, 0, 1, 2]);
+      login.complete();
+      await expectLater(given, throwsA(isA<TransactionTimeoutException>()));
+      expect(await beside, 1);
+      expect(server.asked, [99, 0, 1, 2, 1]);
+      expect(await ask(driver, 4), 4);
+      expect(server.sessions, 2);
+      expect(driver.poolUsage()!.inUse, 0);
+    });
   });
 
   test('A read that came after who needs the connection alone does not go '
@@ -1211,6 +1301,9 @@ final class _Server {
     _set((_) => false);
   }
 
+  /// Lets nobody in until it completes.
+  Completer<void>? login;
+
   void drop() {
     for (final session in _open) {
       session.socket.destroy();
@@ -1244,7 +1337,11 @@ final class _Server {
           session.messages.clear();
           _open.add(session);
           unawaited(session.socket.done.then((_) {}, onError: (_) {}));
-          session.send(Reply.trusted);
+          if (login?.future case final login?) {
+            unawaited(login.then((_) => session.send(Reply.trusted)));
+          } else {
+            session.send(Reply.trusted);
+          }
           return;
         }
         final messages = [...session.messages];

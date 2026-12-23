@@ -1682,6 +1682,7 @@ final class PostgresDriver
       if (left <= Duration.zero) {
         throw cause;
       }
+      TransactionLevel.throwIfGivenUp();
       _sentAgain++;
       final result = await _limited(
         _inTime(connection, run, values, since, left),

@@ -13,6 +13,7 @@ import '../postgres_driver.dart' show PostgresDriver;
 import '../postgres_infinity.dart';
 import '../result_buffer.dart';
 import '../row_buffer.dart';
+import '../transaction_level.dart';
 import 'pg_alarm.dart';
 import 'pg_auth.dart';
 import 'pg_client.dart';
@@ -63,6 +64,10 @@ abstract final class _Call<T> {
   /// The work it belongs to, for one that shares its connection: cancelled
   /// before it is sent, it is not.
   CancellationToken? caller;
+
+  /// The `DB.transaction` on another connection it belongs to, for one that
+  /// shares its connection: given up before it is sent, it is not.
+  GivenUpLevel? level;
 
   /// When it is cancelled ([pgNow]).
   int deadline;
@@ -1245,7 +1250,8 @@ final class PgWireConnection implements PgConnection {
       _checkOpen(); // The code of a value may have closed it.
       call
         ..hasCaller = true
-        ..caller = CancellationToken.current;
+        ..caller = CancellationToken.current
+        ..level = GivenUpLevel.current;
       reads.waiting.add(call);
       _alarm.by(call.deadline);
       _planReads(reads);
@@ -1812,13 +1818,14 @@ final class PgWireConnection implements PgConnection {
         final before = writer.length;
         try {
           call.caller?.throwIfCancelled();
+          call.level?.throwIfGivenUp();
           call
             ..closes = 0
             ..number = _number;
           _writeTo(writer, call);
           _number = (_number + 1) % _numbers;
         } catch (error) {
-          // A value that cannot be sent: nothing of this one is.
+          // Given up, or a value that cannot be sent: nothing of this one is.
           writer.goBack(before);
           call.error = error;
           unsent.add(call);
