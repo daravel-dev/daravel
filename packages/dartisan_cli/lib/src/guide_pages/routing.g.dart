@@ -720,8 +720,8 @@ Laravel signs. Laravel's default, absolute signatures cover the scheme and
 host and do not verify here; nor does a URL of a route with a domain, whose
 host Daravel signs in a form of its own.
 
-A signed URL holds for the route it was made for: with a domain, on that host
-only; without one, on every host. A path that begins with `//` is not one of
+A signed URL holds for the path and query it was made for: of a route with a
+domain on that host only, of one without on every host. A path that begins with `//` is not one of
 them: it is neither signed nor accepted on a route without a domain. In
 `query:`, `signature` and `expires` are reserved, as in Laravel. Add a
 `#fragment` to the signed URL: a browser does not send it.

@@ -754,7 +754,7 @@ domain boleh membawa port, misalnya `localhost:8000` untuk `{host}`.
 domain itu, dan di sana didahulukan dari fallback tanpa domain.
 
 ## Signed URL
-<!-- sha256:9870cecf3741 -->
+<!-- sha256:71106eaf80d0 -->
 
 ```dart
 router.get('/unsubscribe/{user}', unsubscribe)
@@ -781,9 +781,9 @@ ditandatangani Laravel. Tanda tangan absolut, bawaan Laravel, mencakup skema
 dan host sehingga tidak lolos di sini; begitu juga URL dari route dengan
 domain, yang host-nya ditandatangani Daravel dengan bentuknya sendiri.
 
-Signed URL berlaku untuk route yang dibuatkan URL itu: bila route-nya punya
-domain, hanya pada host tersebut; bila tidak, pada semua host. Path yang diawali
-`//` tidak termasuk: pada route tanpa domain, path seperti itu tidak
+Signed URL berlaku untuk path dan query yang ditandatangani: bila route-nya
+punya domain, hanya pada host tersebut; bila tidak, pada semua host. Path yang
+diawali `//` tidak termasuk: pada route tanpa domain, path seperti itu tidak
 ditandatangani dan tidak diterima. Di `query:`, nama `signature` dan `expires`
 sudah dipakai, seperti di Laravel. Tambahkan `#fragment` setelah URL
 ditandatangani, karena browser tidak mengirimkannya.
