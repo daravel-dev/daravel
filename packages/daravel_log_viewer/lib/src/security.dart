@@ -201,8 +201,9 @@ final class Masker {
         from = value;
         continue;
       }
-      if (open.isEmpty) {
-        valueEnd = _withNextKey(pattern, source, value, valueEnd);
+      final last = _withNextKey(pattern, source, value, valueEnd);
+      if (last > valueEnd) {
+        (open, valueEnd, close) = ('', last, '');
       }
       (out ??= StringBuffer())
         ..write(source.substring(copied, value))
@@ -214,9 +215,9 @@ final class Masker {
     return out == null ? source : '$out${source.substring(copied)}';
   }
 
-  /// Where the value at [value] ends when it is a sensitive key itself, with
-  /// a value after white space (`Password:` without one, then a line
-  /// `Token: x`): with that value; [valueEnd] otherwise.
+  /// Where the value at [value] ends when it is a sensitive key itself with
+  /// a value of its own (`Password:` without one, then a line `Token: x`):
+  /// after that one, if it ends later than [valueEnd].
   static int _withNextKey(
     RegExp pattern,
     String text,
@@ -225,27 +226,39 @@ final class Masker {
   ) {
     var start = value;
     var end = valueEnd;
-    while (true) {
+    // A few keys without a value in a row; a bound for the time.
+    for (var depth = 0; depth < 8; depth++) {
+      // `[token] => x` and `'token': x` too.
+      while (start < text.length &&
+          (text.codeUnitAt(start) == 0x5B ||
+              _isQuote(text.codeUnitAt(start)))) {
+        start++;
+      }
       var name = start;
       while (name < text.length && _isKeyCharacter(text.codeUnitAt(name))) {
         name++;
       }
       final next = name == start ? null : _valueStart(text, name);
-      if (next == null || next <= end) {
+      if (next == null) {
         return end;
       }
       final key = text.substring(start, name);
       if (!pattern.hasMatch(key)) {
         return end;
       }
-      end = _value(
+      final (_, nextEnd, _) = _value(
         text,
         next,
         key: key.toLowerCase(),
         colon: text.substring(name, next).contains(':'),
-      ).$2;
+      );
+      if (nextEnd < end) {
+        return end;
+      }
+      end = nextEnd;
       start = next;
     }
+    return end;
   }
 
   /// Where the value begins of a key that ends at [end], or null when no `:`

@@ -567,6 +567,10 @@ void main() {
         // A key without a value, then one with it.
         ('Password:\nToken: abc x', 'Password:\n******** x'),
         ('Cookie:\nAuthorization: Bearer abc', 'Cookie:\n********'),
+        ('[password] => \n[token] => abc\n)', '[password] => \n********\n)'),
+        ('A_TOKEN=\nB_TOKEN="a b"\nC=1', 'A_TOKEN=\n********\nC=1'),
+        ("'token' =>\n'secret' => 'a b', x", "'token' =>\n********, x"),
+        ('"password":"token","id":7', '"password":"********","id":7'),
         ('cookies: 3, status=200', 'cookies: ********, status=200'),
         ('Cookie: a="b; c=d\nsay "x"', 'Cookie: ********\nsay "x"'),
         // Nothing to hide.
@@ -639,6 +643,8 @@ void main() {
         'a' * 4000000,
         'password' * 50000,
         'cookie=a="' * 400000,
+        'token=' * 200000,
+        'token:\n' * 200000,
         'authorization:a="' * 250000,
         'Cookie:a="b"' * 300000,
         "token: ['a " * 40000,
