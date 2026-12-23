@@ -437,11 +437,11 @@ menghentikan server dengan exit code 1, berapa pun lamanya: dengan dua proses
 dan timeout bawaan setelah kira-kira tiga menit. Process manager lalu
 menjalankannya dari awal. Selama program lain memakai port milik proses yang
 berhenti, proses itu tidak dijalankan: galat di log menyebut port-nya, dan tiap
-percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu. Database yang mati bukan alasan untuk
-berhenti:
-proses-prosesnya tetap listen tanpanya, dan `/up/ready` menjawab 503 sampai
-database itu kembali. Hanya aplikasi yang menunggu database di boot-nya sendiri
-(service provider yang menjalankan query) yang tidak sampai ke sana. Setiap
+percobaan dihitung sebagai satu henti lagi dan sebagai start seperti itu.
+Database yang mati bukan alasan untuk berhenti: proses-prosesnya tetap listen
+tanpanya, dan `/up/ready` menjawab 503 sampai database itu kembali. Hanya
+aplikasi yang menunggu database di boot-nya sendiri (service provider yang
+menjalankan query) yang tidak sampai ke sana. Setiap
 proses punya penyimpanan cache `process`, rate limit, dan lock sendiri, sehingga
 server menolak start sampai `CACHE_STORE`, `CACHE_LIMITER`, dan
 `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke `database` atau Redis
