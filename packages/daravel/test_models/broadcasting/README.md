@@ -1,0 +1,130 @@
+# Broadcasting servers, as a model
+
+Four small TLA+ models of what several broadcasting servers do with one
+database or one Redis:
+
+- `Lease.tla`: the heartbeat of a server and what it is for. Server A has one
+  presence member; it may stall, die and start again under its name, while two
+  others take it for dead. `Store` is `SQL`, `Redis` or `Cluster` (a Redis
+  Cluster, where no script sees the channel and the heartbeat together).
+- `Listing.tla`: Redis only. A channel is taken off the list of channels while
+  another server joins it.
+- `Presence.tla`: two connections of one user on two servers that live, and who
+  hears `member_added` and `member_removed`.
+- `Relay.tla`: the database relay. Writers commit their ids in any order, one
+  server reads them, another prunes.
+
+Every step is one SQL statement, one transaction, one Redis command or one
+script of the code, and names the function it stands for. TLC tries every order
+of those steps, within the bounds below.
+
+It is a drawing of the code, made by hand. What TLC says holds for the drawing,
+within the bounds. Whoever changes one of the functions it names changes the
+model as well. That the code does what is drawn is for the tests, which play
+the traces against real stores: `cluster_races_test.dart` in daravel and
+`broadcasting_races_test.dart` in daravel_redis.
+
+## Running it
+
+```sh
+./check.sh                  # all ten configurations, beside each other
+./check.sh Relay            # one of them
+./check.sh Relay.Eviction   # one property, with a shortest trace if broken
+./mutants.sh                # each guard is taken out once and must be missed
+```
+
+Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
+without it `check.sh` loads release v1.7.4 once into the user's cache. Either
+way its checksum must be a known one. `TLC_WORKERS` (4), `TLC_HEAP` (2g, for
+each configuration) and `TLC_TIMEOUT` (465s) can be set. No test suite and no
+CI job runs any of this.
+
+## Bounds, states
+
+| Configuration | Bound | Distinct states |
+| --- | --- | --- |
+| `SQL` | one member, two others, two heartbeats after the first | 36,187 |
+| `Redis` | the same | 107,196 |
+| `Cluster` | the same | 174,051 |
+| `SQLFound` | the same, one heartbeat | 5,424 |
+| `RedisFound` | the same, one heartbeat | 18,591 |
+| `ClusterFound` | the same, one heartbeat | 27,360 |
+| `Listing` | one that joins, one that leaves, one server | 7 |
+| `ListingCluster` | the same, on a cluster | 26 |
+| `Presence` | two connections of one user, one lost reply | 1,115 |
+| `Relay` | two ids while time passes; up to six at one moment, two gaps | 29,967 |
+
+`check.sh`: 11 to 18 s on 4 cores. `mutants.sh`: 23 mutants, 14 to 25 s.
+
+Time in `Lease` goes by in ticks of ten seconds. In Redis a command arrives in
+the tick it is sent in, and no tick passes between taking a server off the list
+and looking at its key again. In `Relay` a read takes about a second, and the
+reader never stalls for a minute.
+
+## What holds, within those bounds
+
+- `Unharmed` (`SQL`, `Redis`): nobody is told that the members of a server left
+  that was not silent as they were deleted.
+- `Living`: a server that has said that it lives has its members, and the
+  clients of the others show them, also when it was silent and taken for dead.
+- `Left`: a member who left meanwhile is not put back, and the clients hear
+  that they left.
+- `Replacement`: the members of a server that started again stay when its
+  earlier life is buried.
+- `Found`: the members of a server that died are deleted, whenever it died.
+  Under fairness: time goes on and somebody goes on searching.
+- `Joined`: a channel that somebody joined is on the list, whoever takes it off
+  at that moment. `Listed`, not on a cluster: as soon as the join is written.
+- `Fresh`, `OnceHeard`: a client does not hear `member_added` for a user it
+  shows. `LastOnly`, `Removed`: `member_removed` comes when no connection of
+  the user is left, and it does come, also after a try that lost its reply.
+  `CleanClose`: no row stays of a connection that left.
+- `RemoteOnly`, `AtMostOnce`: the relay hands on what others wrote, once.
+- `Startup`, `Window`: it does not miss a message that is committed within a
+  minute of the first look past its id, also when the ids were taken before the
+  server started. `Kept`: no message is pruned within a minute of its commit.
+
+## What we do not promise
+
+TLC gives a trace for each.
+
+- `Presence.Added` (6 steps): a server writes a member and dies before it sends
+  `member_added`. A second connection of that user is not the first, so nobody
+  is told that the user is there.
+- `SQLFound.Told` (10): it dies in a leave, between the deletion and
+  `member_removed`. The watchers show the user until they subscribe again.
+- `Presence.Accurate` (13): a user leaves on one server and joins on another at
+  once, and `member_added` overtakes `member_removed`.
+- `Presence.OnceRaw` (8): two frames `member_added` for one user. The server
+  drops the second for the clients it has, so they hear one.
+- `Relay.Eviction`, `Relay.GapLimit` (11 each): over `_mostGaps` gaps the oldest
+  is forgotten before its minute is over; and a gap that is split by a message
+  found in it is not counted, so there can be more.
+- `Unharmed` on a cluster: between the look at the heartbeat and the deletion a
+  heartbeat can arrive. Clients hear `member_removed`, and `member_added` with
+  that heartbeat (`Living` holds).
+
+## The mutants
+
+`mutants.sh` takes out one guard at a time. The first five are of the model as
+it was first drawn: `fresh`, `last`, `silence` (in Redis `heartbeat`), `origin`
+and `cursor`. The others are what was mended with it: `unchanged`, `name`,
+`row`, `left`, `losses`, `memory`, `orphan`, `expiry`, `look`, `recheck`,
+`lease`, `entry`, `retry`, `front`, `last look` and `mark`.
+
+## What it does not say
+
+- Nothing about servers of 1.32 beside these. They delete the members of a
+  server they take for dead in two statements and leave its heartbeat; the
+  tests play that.
+- Clocks are taken to agree. In the code the database's heartbeat is written
+  and judged by the clocks of the servers.
+- Two processes that run at the same time with one name are not in it. The later
+  one buries the earlier as it starts, which finds its heartbeat gone and puts
+  its members back.
+- A search that dies between taking a server off the list and looking again
+  leaves that server off the list until its next heartbeat; on a cluster the
+  same between taking a channel off and looking again, until the next join.
+- Several members, channels or applications, and limits of members.
+- Redis keeps what it has acknowledged. That a server puts its members back
+  after Redis lost them is for the tests.
