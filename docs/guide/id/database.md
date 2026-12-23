@@ -872,7 +872,7 @@ batas menandakan cache yang lebih besar akan membantu.
 membuat driver sendiri.
 
 ## Migrasi
-<!-- sha256:3ac34cbc8ef5 -->
+<!-- sha256:1ee95e6b59f9 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -942,7 +942,12 @@ beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
   30 detik. Migrasi yang menghitung selama lima menit tanpa meng-await apa
   pun juga dianggap diam: command lalu berhenti sebelum migrasi berikutnya.
 - Bila koneksi lock putus di tengah migrasi, migrasi itu diselesaikan dan
-  command berhenti sebelum migrasi berikutnya.
+  command berhenti sebelum migrasi berikutnya. Rilis lain yang mendapat lock
+  itu sementara migrasi masih berjalan akan menunggu sampai selesai, paling
+  lama `DB_MIGRATION_LOCK_TIMEOUT` detik, lalu melewatinya dan mencetak
+  `Skipped:` beserta namanya. Ini tidak berlaku untuk migrasi dengan
+  `withinTransaction` false: rilis lain bisa menjalankannya untuk kedua
+  kalinya, jadi tulislah agar aman dijalankan dua kali (`IF NOT EXISTS`).
 - PgBouncer dalam mode transaction aman, karena lock-nya milik transaksi,
   bukan milik sesi; `idle_transaction_timeout`-nya, bila diisi, harus lebih
   lama dari migrasi Anda. Pool-nya perlu dua koneksi server untuk setiap

@@ -53,7 +53,7 @@ void main() {
 
   Future<void> clean() async {
     final schema = SchemaBuilder(await release().executor());
-    for (final table in ['lock_a', 'lock_b', 'migrations']) {
+    for (final table in ['lock_a', 'lock_b', 'counted', 'migrations']) {
       await schema.dropIfExists(table);
     }
   }
@@ -68,6 +68,16 @@ void main() {
 
   setUp(clean);
   tearDown(clean);
+
+  Future<Object?> holder(DatabaseManager db, String name) async =>
+      (await db.select(
+        "SELECT IS_USED_LOCK(CONCAT('daravel:$name:', "
+        'LEFT(SHA1(DATABASE()), 32))) AS id',
+      )).single['id'];
+
+  /// Ends the session that holds the lock of a run.
+  Future<void> loseLock(DatabaseManager db) async =>
+      db.unprepared('KILL CONNECTION ${await holder(db, 'migrate')}');
 
   test(
     'two runs at once migrate once, through the implicit commits of DDL',
@@ -188,23 +198,149 @@ void main() {
     final log = <String>[];
     await expectLater(
       Migrator(release(), [
-        _Table(
-          'lock_a',
-          log,
-          then: () async {
-            final holder = await admin.select(
-              "SELECT IS_USED_LOCK(CONCAT('daravel:migrate:', "
-              'LEFT(SHA1(DATABASE()), 32))) AS id',
-            );
-            await admin.unprepared('KILL CONNECTION ${holder.single['id']}');
-          },
-        ),
+        _Table('lock_a', log, then: () => loseLock(admin)),
         _Table('lock_b', log),
       ]).run(),
       throwsA(isA<MigrationLockException>()),
     );
     expect(log, ['lock_a']);
   });
+
+  group('a lock lost in the middle of a migration', () {
+    late DatabaseManager admin;
+    late Completer<void> lost;
+    late Completer<void> gate;
+
+    setUp(() async {
+      admin = release();
+      await admin.unprepared('CREATE TABLE counted (n int)');
+      lost = Completer<void>();
+      gate = Completer<void>();
+    });
+
+    Future<int> counted() => admin.table('counted').count();
+
+    /// `count` changes data, with [ddl] after an implicit commit; the first
+    /// release to run it loses its lock there and goes on until [gate].
+    List<Migration> migrations(
+      DatabaseManager db,
+      List<String> log, {
+      bool ddl = false,
+    }) => [
+      _Do('count', (schema) async {
+        log.add('count');
+        if (ddl) {
+          await schema.dropIfExists('lock_a');
+        }
+        await db.table('counted').insert({'n': 1});
+        if (!lost.isCompleted) {
+          await loseLock(admin);
+          lost.complete();
+          await gate.future;
+        }
+      }),
+      _Do('next', (_) async => log.add('next')),
+    ];
+
+    for (final ddl in [false, true]) {
+      for (final empty in [true, false]) {
+        test('the next release waits, and leaves it out: '
+            '${ddl ? 'DDL and data' : 'data'}, '
+            '`migrations` ${empty ? 'empty' : 'filled'}', () async {
+          if (!empty) {
+            await Migrator(admin, [_Do('before', (_) async {})]).run();
+          }
+          final log = <String>[];
+          final (one, two) = (release(), release());
+          final first = Migrator(one, migrations(one, log, ddl: ddl)).run();
+          final stopped = expectLater(
+            first,
+            throwsA(isA<MigrationLockException>()),
+          );
+          await lost.future;
+          final waits = Completer<void>();
+          final skipped = <String>[];
+          final second = Migrator(two, migrations(two, log, ddl: ddl));
+          final ran = second.locked(
+            second.run,
+            onWait: waits.complete,
+            onSkipped: skipped.add,
+          );
+          await waits.future.timeout(const Duration(seconds: 5));
+          // Others go on with the table meanwhile.
+          await admin
+              .table('migrations')
+              .insert({'migration': 'of_laravel', 'batch': 1})
+              .timeout(const Duration(seconds: 2));
+          await Migrator(admin, const []).status();
+          gate.complete();
+          expect(await ran, ['next']);
+          expect(skipped, ['count']);
+          await stopped;
+          expect(log, ['count', 'next']);
+          expect(await counted(), 1);
+          expect(
+            await admin.table('migrations').where('migration', 'count').count(),
+            1,
+          );
+          // Given back, although the sessions are in their pools.
+          expect(await holder(admin, 'migrate+'), isNull);
+        });
+      }
+    }
+
+    test('the wait for it is bounded, and says so', () async {
+      final one = release();
+      final first = Migrator(one, migrations(one, [])).run();
+      final stopped = expectLater(
+        first,
+        throwsA(isA<MigrationLockException>()),
+      );
+      await lost.future;
+      final two = release(wait: '0');
+      await expectLater(
+        Migrator(two, migrations(two, [])).run(),
+        throwsA(
+          isA<MigrationLockException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('[count]'), contains('DB_MIGRATION_LOCK_TIMEOUT')),
+          ),
+        ),
+      );
+      gate.complete();
+      await stopped;
+      expect(await counted(), 1);
+    });
+
+    test('one that fails is run by the next release', () async {
+      final (one, two) = (release(), release());
+      final first = Migrator(one, migrations(one, [])).run();
+      final failed = expectLater(first, throwsA(isA<StateError>()));
+      await lost.future;
+      final second = Migrator(two, migrations(two, [])).run();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      gate.completeError(StateError('broken'));
+      expect(await second, ['count', 'next']);
+      await failed;
+      expect(await counted(), 1);
+    });
+  });
+}
+
+/// Runs [work] as its `up`.
+final class _Do extends Migration {
+  const _Do(this.name, this.work);
+
+  @override
+  final String name;
+  final Future<void> Function(SchemaBuilder schema) work;
+
+  @override
+  Future<void> up(SchemaBuilder schema) => work(schema);
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
 }
 
 /// Creates the table [name], slowly, then runs [then].

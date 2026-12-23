@@ -12,6 +12,7 @@ ctor AcceptanceRule.new(values:) optional List<String> = const <String>[]
 ctor ActiveUrlRule.new const generative
 ctor AdvisoryLock.new generative
 ctor AdvisoryLock.new(check:) required Future<bool> Function()
+ctor AdvisoryLock.new(join:) optional Future<bool> Function(QueryExecutor)?
 ctor AdvisoryLock.new(keepAlive:) optional Duration? = const Duration(seconds: 30)
 ctor AdvisoryLock.new(release:) required Future<void> Function()
 ctor AdvisoryLockingDriver.new generative
@@ -4583,6 +4584,8 @@ member ActiveUrlRule.schemaHint getter -> Map<String, Object?>
 member AdvisoryLock.checkedName static method -> String
 member AdvisoryLock.checkedName(0) required String
 member AdvisoryLock.isHeld method -> Future<bool>
+member AdvisoryLock.join method -> Future<bool>
+member AdvisoryLock.join(0) required QueryExecutor
 member AdvisoryLock.poll static method -> Future<bool>
 member AdvisoryLock.poll(0) required Future<bool> Function()
 member AdvisoryLock.poll(onWait:) optional void Function()?
@@ -10006,6 +10009,7 @@ member Migrator.fresh method -> Future<List<String>>
 member Migrator.install method -> Future<void>
 member Migrator.locked method <T> -> Future<T>
 member Migrator.locked(0) required Future<T> Function()
+member Migrator.locked(onSkipped:) optional void Function(String)?
 member Migrator.locked(onWait:) optional void Function()?
 member Migrator.migrations field final List<Migration>
 member Migrator.reset method -> Future<List<String>>

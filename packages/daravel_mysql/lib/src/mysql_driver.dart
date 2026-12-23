@@ -1278,9 +1278,9 @@ final class MySqlDriver
     required Duration wait,
     void Function()? onWait,
   }) async {
-    final lockName =
-        "CONCAT('daravel:${AdvisoryLock.checkedName(name)}:', "
-        'LEFT(SHA1(DATABASE()), 32))';
+    String named(String name) =>
+        "CONCAT('daravel:$name:', LEFT(SHA1(DATABASE()), 32))";
+    final lockName = named(AdvisoryLock.checkedName(name));
     final connection = await my.MySQLConnection.createConnection(
       host: host,
       port: port,
@@ -1338,8 +1338,47 @@ final class MySqlDriver
     }
     return AdvisoryLock(
       check: () => isOne('IS_USED_LOCK($lockName) = CONNECTION_ID()'),
+      join: (tx) async {
+        // As text: the migration may move its session to another database.
+        final work =
+            (await tx.select('SELECT ${named('$name+')} AS name'))
+                    .single['name']!
+                as String;
+        final rows = await tx.select("SELECT GET_LOCK('$work', 0) AS taken");
+        if ('${rows.single['taken']}' != '1') {
+          return false;
+        }
+        _joined = work;
+        return true;
+      },
       release: end,
     );
+  }
+
+  /// The lock [AdvisoryLock.join] took on the session of a transaction that
+  /// is under way: unlike a row lock it outlives the implicit commits of DDL,
+  /// and the transaction's end too, so [transaction] gives it back.
+  String? _joined;
+
+  /// Gives [_joined] back when it is [connection]'s.
+  Future<void> _leave(my.MySQLConnection connection) async {
+    final lock = _joined;
+    if (lock == null) {
+      return;
+    }
+    try {
+      final result = await connection.execute(
+        "SELECT RELEASE_LOCK('$lock') AS answer",
+      );
+      // Not 1: another transaction, whose session never had it.
+      if ('${result.rows.first.colByName('answer')}' == '1') {
+        _joined = null;
+      }
+    } on Object {
+      // Broken or busy: its session ends, and the lock with it.
+      _joined = null;
+      connection.getSocket().destroy();
+    }
   }
 
   /// Warns when the session of the pool just opened is not at UTC although
@@ -1682,12 +1721,17 @@ final class MySqlDriver
 
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
-      _withConnection(
-        (connection) => connection.transactional<T>(
-          (tx) => body(_executor(tx, inTransaction: true)),
-        ),
-        ownTransaction: true,
-      );
+      _withConnection((connection) async {
+        try {
+          return await connection.transactional<T>(
+            (tx) => body(_executor(tx, inTransaction: true)),
+          );
+        } finally {
+          if (_joined != null) {
+            await _leave(connection);
+          }
+        }
+      }, ownTransaction: true);
 
   _MySqlExecutor _executor(
     my.MySQLConnection connection, {
