@@ -2385,7 +2385,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:b44262727e86 -->
+<!-- sha256:4b5882f3b016 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2417,9 +2417,11 @@ dihentikan ikut membawa namanya.
   tanpa `Retry-After`.** Yang pertama melempar `UnknownWriteException` dan
   `COMMIT` dari `DB.transaction` melempar
   [`UnknownCommitException`](#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit):
-  periksa dulu apakah datanya sudah ada sebelum mengulang, dan taruh semua penulisan sebuah
-  request dalam satu transaksi, karena di sana hanya `COMMIT` yang bisa
-  diragukan.
+  periksa dulu apakah datanya sudah ada sebelum mengulang.
+- **Yang sudah disimpan request itu sebelumnya**, di statement atau transaksi
+  lain, tetap tersimpan setelah `503`, dan request yang dikirim ulang akan
+  menulisnya lagi. Taruh semua penulisan sebuah request dalam satu transaksi,
+  atau jadikan route-nya [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
 - **Gangguan setelah commit** juga menjadi `500`, karena datanya sudah tersimpan:
   di `DB.afterCommit`, saat job yang menunggu commit dimasukkan ke antrean, atau
   saat menyimpan session database dari request selain `GET`.

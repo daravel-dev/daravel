@@ -499,6 +499,29 @@ void databaseOutageTests(
     expect(await outage.countOf(server, null), 0);
   });
 
+  test('a transaction whose connection is lost before its COMMIT is sent is a '
+      '503 and is not there, unless its body has committed', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(
+      server,
+      proxy: proxy,
+      env: env,
+      cut: () {
+        proxy.away();
+        Timer(const Duration(milliseconds: 50), proxy.back);
+      },
+    );
+    await outage.expectBack();
+    await outage.expectUnavailable('/cut-at-the-end');
+    expect(await outage.countOf(server, 'stand'), 0);
+    await outage.expectBack();
+    await outage.expectMayHaveRun('/cut-after-commit-sql');
+    expect(await outage.countOf(server, 'stand'), 1);
+    // An error of the body itself is no outage of the database.
+    await outage.expectBack();
+    await outage.expectMayHaveRun('/api-gone');
+  });
+
   test('a write in a transaction that a change of the schema has committed is '
       'on its own', () async {
     final proxy = await server.proxy();
@@ -750,6 +773,30 @@ final class _Outage {
               await DB.select('SELECT 1');
               cut!();
               return DB.select('SELECT 2');
+            });
+          })
+          ..get('/cut-at-the-end', (_) {
+            return DB.transaction(() async {
+              await DB.table('orders').insert({'item': 'stand'});
+              cut!();
+              // Work that is not the database's, until the loss is known.
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              return 'done';
+            });
+          })
+          ..get('/cut-after-commit-sql', (_) {
+            return DB.transaction(() async {
+              await DB.table('orders').insert({'item': 'stand'});
+              await DB.unprepared('COMMIT');
+              cut!();
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              return 'done';
+            });
+          })
+          ..get('/api-gone', (_) {
+            return DB.transaction<String>(() async {
+              await DB.table('orders').insert({'item': 'stand'});
+              throw const SocketException('Connection refused');
             });
           })
           ..get('/lost-nested', (_) {

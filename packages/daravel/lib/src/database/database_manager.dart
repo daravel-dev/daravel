@@ -550,9 +550,11 @@ final class DatabaseManager {
   }
 
   /// [error] of [driver] on the way to a connection, before anything was sent
-  /// on it: a [DatabaseUnreachableException] when the server is gone.
+  /// on it, or of a transaction that is rolled back for certain: a
+  /// [DatabaseUnreachableException] when the server is gone.
   static Object _explained(DatabaseDriver driver, String name, Object error) =>
       error is! QueryException &&
+          error is! UnknownCommitException &&
           driver is UnreachableErrors &&
           (driver as UnreachableErrors).isUnreachable(error)
       ? DatabaseUnreachableException(name, error)
@@ -1035,15 +1037,17 @@ final class DatabaseManager {
           );
         }
         if (!again) {
-          if (reached) {
-            // Also the COMMIT whose answer never came: it may have happened,
-            // so it is no outage that a caller tries again after.
+          if (reached &&
+              !(isEndOfTransaction(error) && _isLeftOpen(attemptScope))) {
+            // Of the body, or of a transaction that may be saved: no outage
+            // that a caller tries again after.
             rethrow;
           }
-          Error.throwWithStackTrace(
-            _explained(driver, connectionName, error),
-            stack,
-          );
+          final told = _explained(driver, connectionName, error);
+          if (reached) {
+            _endErrors[told] = true;
+          }
+          Error.throwWithStackTrace(told, stack);
         }
         _logger?.warning(
           'Transaction attempt $attempt failed with a retryable error; retrying.',
@@ -1121,6 +1125,15 @@ final class DatabaseManager {
   @internal
   bool isEndOfTransaction(Object error) =>
       error is Exception && (_endErrors[error] ?? false);
+
+  /// Whether the server still had the transaction of [scope] when it was last
+  /// heard of, so that nothing of it is saved unless its `COMMIT` was sent: an
+  /// [UnknownCommitException] says that, which is no outage to any driver.
+  static bool _isLeftOpen(_TransactionScope? scope) =>
+      switch (scope?.connection) {
+        final OpenTransaction open => open.isStillOpen,
+        _ => false,
+      };
 
   /// Waits for the savepoints of a failed attempt whose rollback, callbacks
   /// included, has not ended: a body can end before them when it does not wait

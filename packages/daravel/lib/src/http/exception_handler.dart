@@ -478,6 +478,34 @@ final class ExceptionHandler {
             DatabaseManager.isAfterCommit(cause));
   }
 
+  /// The status and the headers [handle] gives [error] by itself, for a
+  /// renderer that only writes the body (an error page of the application).
+  ///
+  /// It is the one place that knows when a `503` may ask the client to send
+  /// the request again: not when something is saved, or may be, before the
+  /// outage came.
+  ({int status, Map<String, String> headers}) statusOf(
+    Object error,
+    Request request,
+  ) {
+    if (error is ValidationException) {
+      return (status: 422, headers: const <String, String>{});
+    }
+    final tooLate = _isTooLateToRepeat(error, request);
+    final http = error is HttpException && !tooLate ? error : null;
+    final busy = !tooLate && _isForNow(error, request);
+    return (
+      status: http?.status ?? (busy ? 503 : 500),
+      headers: {if (busy) ..._busyHeaders(), ...?http?.headers},
+    );
+  }
+
+  bool _isForNow(Object error, Request request) =>
+      _unavailableCause(error) != null ||
+      // The transaction around it failed after a refusal for now: that is
+      // still the answer.
+      (request.lostWithRefusal?.call(error) ?? false);
+
   static Object _causeOf(Object error) => switch (error) {
     TransactionFailure(:final cause) => cause,
     ServiceUnavailableHttpException(:final cause?) => cause,
@@ -509,17 +537,10 @@ final class ExceptionHandler {
         return response;
       }
     }
-    final busy =
-        !tooLate &&
-        (_unavailableCause(error) != null ||
-            // The transaction around it failed after a refusal for now: that
-            // is still the answer.
-            (request.lostWithRefusal?.call(error) ?? false));
+    final busy = !tooLate && _isForNow(error, request);
+    final (:status, :headers) = statusOf(error, request);
     if (error is HttpException && !tooLate && !(busy && debug)) {
       final body = <String, Object?>{'message': error.message};
-      final headers = busy
-          ? {..._busyHeaders(), ...error.headers}
-          : error.headers;
       final missed = debug ? _routeMisses[error] : null;
       if (missed != null) {
         final solutions = _solutionsFor(error, request, missed);
@@ -536,7 +557,7 @@ final class ExceptionHandler {
             );
             return debugErrorPageResponse(
               report,
-              status: error.status,
+              status: status,
               headers: headers,
             );
           } on Object {
@@ -550,12 +571,8 @@ final class ExceptionHandler {
       // exception goes through prepareJsonResponse.
       return !error.prettyJson
           ? Response.json(body, status: 401, headers: error.headers)
-          : laravelErrorResponse(body, status: error.status, headers: headers);
+          : laravelErrorResponse(body, status: status, headers: headers);
     }
-    final status = busy ? 503 : 500;
-    final headers = busy
-        ? {..._busyHeaders(), ...?http?.headers}
-        : const <String, String>{};
     final payload = <String, Object?>{
       'message':
           http?.message ?? (busy ? 'Service Unavailable' : 'Server Error'),

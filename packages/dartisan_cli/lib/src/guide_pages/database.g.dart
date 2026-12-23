@@ -2259,8 +2259,11 @@ takes its name with it.
   without `Retry-After`.** The first throws `UnknownWriteException` and the
   `COMMIT` of `DB.transaction` an
   [`UnknownCommitException`](#when-nobody-knows-whether-it-committed): look
-  whether the write is there before you repeat it, and keep the writes of a request in one
-  transaction, where only the `COMMIT` can be in doubt.
+  whether the write is there before you repeat it.
+- **What the request had saved before that**, in another statement or
+  transaction, stays saved after the `503`, and a request that comes again writes
+  it again. Keep the writes of a request in one transaction, or make the route
+  [`.idempotent()`](routing.md#safe-retries).
 - **An outage after the commit** is a `500` too, for the rows are saved: in
   `DB.afterCommit`, a job that is queued then, or saving the database session of a
   request other than a `GET`.

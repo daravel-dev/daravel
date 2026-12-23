@@ -839,7 +839,7 @@ hears of each.
 
 ### An error page of your own
 
-A renderer for `Object` sees every error, so it has to say what is a `503`:
+A renderer for `Object` sees every error, so it needs the status of each:
 
 <!-- include: packages/daravel_session/test/error_page_outage_test.dart#error-page -->
 ```dart
@@ -851,14 +851,9 @@ e.render<Object>((error, request) {
       error is AuthenticationException) {
     return null;
   }
-  final (int status, Map<String, String> headers) = switch (error) {
-    HttpException() => (error.status, error.headers),
-    // Busy or gone, not broken.
-    PoolExhaustedException() ||
-    DatabaseUnreachableException() ||
-    CacheUnreachableException() => (503, {'retry-after': '2'}),
-    _ => (500, {}),
-  };
+  // 503 with Retry-After for what is busy or gone, but not when something
+  // is saved already.
+  final (:status, :headers) = e.statusOf(error, request);
   // The store of the sessions may be what is down.
   final session = request.sessionOrNull;
   final notice = session == null || session.isUnavailable
@@ -877,10 +872,15 @@ e.render<Object>((error, request) {
   down, a session kept there cannot be read, and reading it throws. A layout that
   shows a flash message reads it, so ask `isUnavailable` first
   ([When the store is gone](sessions.md#when-the-store-is-gone)).
-- **Pass `error.headers` on.** They hold the `Retry-After` of a session or a
-  denylist that is down, the `Allow` of a `405` and what `abort` was given. A full
-  database pool, a database server and a cache that are down are no
-  `HttpException`: give them `503` and a `Retry-After` of your own.
+- **Take the status and the headers from `e.statusOf`**: they are those of the
+  answer Daravel gives by itself. The headers hold the `Allow` of a `405`, what
+  `abort` was given, and the `Retry-After` of a full database pool or of a
+  database, a cache or a session store that is down.
+- **Do not answer `503` by the type of the error.** The same
+  `DatabaseUnreachableException` is a `500` without `Retry-After` when it comes
+  after something was saved, in `DB.afterCommit` for example: a client that sends
+  the request again would write it twice. The type does not say so; `statusOf`
+  does.
 
 When a renderer fails, or the page it renders, the client still gets the answer to
 the error it was for: its status and its headers, as JSON or, for a browser, as a

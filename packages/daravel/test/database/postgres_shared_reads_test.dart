@@ -19,6 +19,14 @@ import 'support/fake_postgres.dart';
 void main() {
   const read = r'SELECT $1::int8 AS n';
 
+  /// The error of a read whose session the server ended: an outage, for it
+  /// only read.
+  final endedByServer = isA<DatabaseUnreachableException>().having(
+    (e) => e.previous,
+    'previous',
+    isA<pg.ServerException>(),
+  );
+
   test('What may share is one plain SELECT that is understood whole', () {
     for (final sql in [
       read,
@@ -786,7 +794,7 @@ void main() {
           ...lastWords(),
         ],
       );
-      expect(got[2], isA<pg.ServerException>());
+      expect(got[2], endedByServer);
       expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
       expect(server.asked.where((n) => n == 2), hasLength(1));
     });
@@ -810,7 +818,7 @@ void main() {
 
     test('and the next one as well: no read is sent a third time', () async {
       final (got, server, driver) = await run((_) => lastWords(), times: 2);
-      expect(got[2], isA<pg.ServerException>());
+      expect(got[2], endedByServer);
       expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
       expect(server.asked.where((n) => n == 2), hasLength(2));
       // Alone: nobody else was with it the second time.
@@ -823,7 +831,7 @@ void main() {
         // Up to its BindComplete, which comes before anything runs.
         (right) => [...right.sublist(0, _endOf(right, '2')), ...lastWords()],
       );
-      expect(got[2], isA<pg.ServerException>());
+      expect(got[2], endedByServer);
       expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
       expect(server.asked.where((n) => n == 2), hasLength(1));
       expect(driver.poolUsage()!.readsSentAgain, 3);

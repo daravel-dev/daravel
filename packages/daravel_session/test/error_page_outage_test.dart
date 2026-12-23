@@ -35,6 +35,28 @@ void main() {
                 const SocketException('Connection refused'),
               ),
             )
+            ..get(
+              '/orders',
+              (_) => DB.transaction<String>(() async {
+                await DB.select('SELECT 1');
+                // The rows are saved when this runs.
+                await DB.afterCommit(
+                  () => throw DatabaseUnreachableException(
+                    'main',
+                    const SocketException('Connection refused'),
+                  ),
+                );
+                return 'done';
+              }),
+            )
+            ..get('/busy', (_) => abort(503))
+            ..get(
+              '/commit',
+              (_) => throw const ServiceUnavailableHttpException(
+                'Service Unavailable',
+                _LostCommit(),
+              ),
+            )
             ..get('/bug', (_) => throw const FormatException('the bug')),
         )
         .create();
@@ -86,8 +108,20 @@ void main() {
       expect(missing.headers['retry-after'], isNull);
       final bug = await client.get('/bug', headers: browser);
       expect((bug.status, bug.body), (500, '<h1>500</h1>'));
+      final busy = await client.get('/busy', headers: browser);
+      expect((busy.status, busy.body), (503, '<h1>503</h1>'));
     },
   );
+
+  test("the guide's page does not ask for the request again when something "
+      'is saved, or may be', () async {
+    final client = await boot(_exceptions);
+    for (final path in ['/orders', '/commit']) {
+      final answer = await client.get(path, headers: browser);
+      expect((answer.status, answer.body), (500, '<h1>500</h1>'), reason: path);
+      expect(answer.headers['retry-after'], isNull, reason: path);
+    }
+  });
 }
 
 String _errorPage(int status, String? notice) =>
@@ -104,14 +138,9 @@ void _exceptions(ExceptionHandler e) {
         error is AuthenticationException) {
       return null;
     }
-    final (int status, Map<String, String> headers) = switch (error) {
-      HttpException() => (error.status, error.headers),
-      // Busy or gone, not broken.
-      PoolExhaustedException() ||
-      DatabaseUnreachableException() ||
-      CacheUnreachableException() => (503, {'retry-after': '2'}),
-      _ => (500, {}),
-    };
+    // 503 with Retry-After for what is busy or gone, but not when something
+    // is saved already.
+    final (:status, :headers) = e.statusOf(error, request);
     // The store of the sessions may be what is down.
     final session = request.sessionOrNull;
     final notice = session == null || session.isUnavailable
@@ -124,6 +153,13 @@ void _exceptions(ExceptionHandler e) {
     );
   });
   // #endregion error-page
+}
+
+final class _LostCommit implements UnknownCommitException {
+  const _LostCommit();
+
+  @override
+  Object get cause => const SocketException('Connection reset');
 }
 
 final class _Gone implements CacheUnreachableException {

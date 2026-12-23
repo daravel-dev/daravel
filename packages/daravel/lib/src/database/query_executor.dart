@@ -451,7 +451,8 @@ abstract interface class RetryableErrors {
 /// A driver throws the [DatabaseUnreachableException] of a statement it never
 /// sent (no connection could be opened for it) itself. Every other error may
 /// belong to a statement the server got, and a write outside a transaction is
-/// then an [UnknownWriteException].
+/// then an [UnknownWriteException]. A `COMMIT` that got no answer is an
+/// [UnknownCommitException], never one of these.
 abstract interface class UnreachableErrors {
   /// Whether [error], of a statement or of opening the connection, says that
   /// the server cannot be reached.

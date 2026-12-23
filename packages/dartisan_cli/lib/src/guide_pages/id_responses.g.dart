@@ -883,8 +883,8 @@ tidak memenuhi disk. Reporter (`e.report`) tetap menerima semuanya.
 
 ### Halaman error buatan sendiri
 
-Renderer untuk `Object` menerima semua error, jadi renderer itu harus menentukan
-mana yang `503`:
+Renderer untuk `Object` menerima semua error, jadi renderer itu perlu tahu status
+masing-masing:
 
 <!-- include: packages/daravel_session/test/error_page_outage_test.dart#error-page -->
 ```dart
@@ -896,14 +896,9 @@ e.render<Object>((error, request) {
       error is AuthenticationException) {
     return null;
   }
-  final (int status, Map<String, String> headers) = switch (error) {
-    HttpException() => (error.status, error.headers),
-    // Busy or gone, not broken.
-    PoolExhaustedException() ||
-    DatabaseUnreachableException() ||
-    CacheUnreachableException() => (503, {'retry-after': '2'}),
-    _ => (500, {}),
-  };
+  // 503 with Retry-After for what is busy or gone, but not when something
+  // is saved already.
+  final (:status, :headers) = e.statusOf(error, request);
   // The store of the sessions may be what is down.
   final session = request.sessionOrNull;
   final notice = session == null || session.isUnavailable
@@ -923,10 +918,15 @@ e.render<Object>((error, request) {
   dibaca, dan membacanya melempar error. Layout yang menampilkan pesan flash
   membaca session, jadi tanyakan `isUnavailable` lebih dulu
   ([Saat penyimpanannya mati](sessions.md#saat-penyimpanannya-mati)).
-- **Teruskan `error.headers`.** Isinya `Retry-After` dari session atau denylist
-  yang mati, `Allow` dari `405`, dan apa yang diberikan ke `abort`. Pool database
-  yang penuh, server database yang mati, dan cache yang mati bukan
-  `HttpException`: beri `503` dan `Retry-After` sendiri.
+- **Ambil status dan header dari `e.statusOf`**: keduanya sama dengan jawaban
+  bawaan Daravel. Header-nya berisi `Allow` dari `405`, apa yang diberikan ke
+  `abort`, dan `Retry-After` saat pool database penuh, atau saat database, cache,
+  atau penyimpanan session mati.
+- **Jangan menjawab `503` berdasarkan tipe error-nya.**
+  `DatabaseUnreachableException` yang sama menjadi `500` tanpa `Retry-After` bila
+  terjadi setelah ada yang tersimpan, misalnya di `DB.afterCommit`: klien yang
+  mengirim ulang request-nya akan menulis dua kali. Tipe error tidak
+  menunjukkannya; `statusOf` tahu.
 
 Bila renderer gagal, atau halaman yang direndernya, klien tetap mendapat jawaban
 untuk error semula: status dan header-nya, sebagai JSON atau, untuk browser,

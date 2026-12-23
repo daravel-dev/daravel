@@ -7956,6 +7956,9 @@ member ExceptionHandler.rethrowAttribute field static const String
 member ExceptionHandler.solution method <T extends Object> -> void
 member ExceptionHandler.solution(0) required List<Solution> Function(T, Request)
 member ExceptionHandler.sourceLocator field var SourceLocator
+member ExceptionHandler.statusOf method -> ({Map<String, String> headers, int status})
+member ExceptionHandler.statusOf(0) required Object
+member ExceptionHandler.statusOf(1) required Request
 member ExceptionHandler.unavailable method <T extends Object> -> void
 member ExcludeRule.implicit getter -> bool
 member ExcludeRule.name field final String
