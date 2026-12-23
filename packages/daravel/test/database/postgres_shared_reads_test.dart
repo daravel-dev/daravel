@@ -552,6 +552,7 @@ void main() {
       'and one behind it that the cancel hits run once more, both',
       () async {
         final (server, driver, batch) = await run(slow: 2);
+        server.cancelsAll = true;
         expect(
           await all([batch[1], batch[3], batch[4], batch[5]])
               .timeout(const Duration(seconds: 3)),
@@ -561,6 +562,26 @@ void main() {
         server.open();
         expect(await all([batch[0], batch[2]]), [10, 12]);
         expect(server.cancels, 1);
+        expect(driver.poolUsage()!.readsSentAgain, 2);
+      },
+    );
+
+    test(
+      'and one behind it that takes long too: neither keeps the rest',
+      () async {
+        final (server, driver, batch) = await run(pool: 3, slow: 2);
+        final watch = Stopwatch()..start();
+        expect(
+          await all([
+            for (final i in [1, 2, 4, 5, 6, 7, 8]) batch[i],
+          ]).timeout(const Duration(seconds: 3)),
+          [11, 12, 14, 15, 16, 17, 18],
+        );
+        expect(watch.elapsedMilliseconds, lessThan(1000));
+        await until(() => server.asked.length == 14);
+        server.open();
+        expect(await all([batch[0], batch[3]]), [10, 13]);
+        expect(server.cancels, 2);
         expect(driver.poolUsage()!.readsSentAgain, 2);
       },
     );
@@ -1428,6 +1449,9 @@ final class _Server {
   int cancels = 0;
   bool heedsCancel = true;
 
+  /// Whether a cancel hits all that wait, and not only the first.
+  bool cancelsAll = false;
+
   /// Answers other than the right one, by the value.
   final Map<int, List<int> Function(List<int> right)> answers = {};
 
@@ -1513,7 +1537,10 @@ final class _Server {
           return;
         }
         final session = _open[ByteData.sublistView(request).getInt32(12)];
-        cancelled.addAll(under[session]!.where(_isHeld));
+        final held = under[session]!.where(_isHeld).toList();
+        final hit = cancelsAll ? held : held.take(1).toList();
+        under[session]!.removeAll(hit);
+        cancelled.addAll(hit);
         _set(_isHeld);
       },
       onBatch: (session, type) {
@@ -1635,6 +1662,7 @@ final class _Server {
           if (_ended.contains(session)) {
             return;
           }
+          under[session]!.remove(value);
           if (ends[value] case (final words, final times) when times > 0) {
             ends[value] = (words, times - 1);
             _ended.add(session);

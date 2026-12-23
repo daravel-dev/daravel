@@ -33,7 +33,11 @@ final class PgReadHistory {
   /// How long others wait behind a read, in microseconds, until they or it go
   /// to another connection. Far more than [doubtfulTime], for on a busy machine
   /// short reads take that long too.
-  static const int patience = 50 * 1000;
+  static const int longPatience = 50 * 1000;
+
+  /// [longPatience], and less for one that is long by now: as one before it in
+  /// the same line has shown, or one on another connection.
+  int get patience => isShort ? longPatience : doubtfulTime;
 
   /// How long a statement that was long runs alone, in microseconds.
   static const int restTime = 1000 * 1000;

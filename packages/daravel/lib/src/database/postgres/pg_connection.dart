@@ -1279,7 +1279,7 @@ final class PgWireConnection implements PgConnection {
       reads.waiting.add(call);
       _alarm.by(call.deadline);
       if (_active case final active?) {
-        _alarm.by(active.begun + PgReadHistory.patience);
+        _alarm.by(active.begun + PgReadHistory.longPatience);
       }
       _planReads(reads);
       return call.done.future;
@@ -1739,6 +1739,7 @@ final class PgWireConnection implements PgConnection {
         if (isForOthers) {
           // It may come late, and hit whatever runs by then.
           isSpent = true;
+          _reads?.isStopped = true;
         }
         opened.write(request);
         // The server closes it once it has passed the cancel on.
@@ -1881,7 +1882,7 @@ final class PgWireConnection implements PgConnection {
       if (_active != null) {
         _flush(writer);
         if (reads.sent.isNotEmpty) {
-          _alarm.by(now + PgReadHistory.patience);
+          _alarm.by(now + PgReadHistory.longPatience);
         }
       }
     } finally {
@@ -1963,7 +1964,7 @@ final class PgWireConnection implements PgConnection {
   }
 
   void _readFinished(_Reads reads, _Call<Object?> call) {
-    if (reads.stops && isSpent && _isStopped(call)) {
+    if (reads.isStopped && _isStopped(call)) {
       // By our cancel, or it may as well have been: that undid it.
       call.error = PgNotRun(
         TimeoutException('Query timed out.'),
@@ -2037,11 +2038,11 @@ final class PgWireConnection implements PgConnection {
     final active = _active;
     if (active == null ||
         active.answered ||
-        reads.stops ||
+        reads.isStopping ||
         reads.sent.isEmpty && reads.waiting.isEmpty) {
       return never;
     }
-    final due = active.begun + PgReadHistory.patience;
+    final due = active.begun + active.statement.history.patience;
     if (now < due) {
       return due;
     }
@@ -2051,13 +2052,23 @@ final class PgWireConnection implements PgConnection {
       return now + 1000;
     }
     if (!reads.hasRoom(now)) {
-      return now + PgReadHistory.patience;
+      return now + PgReadHistory.longPatience;
     }
     active.statement.history.wasLong(now);
     _takeNoMore(reads, 'a read before it takes long');
-    if (reads.sent.isNotEmpty && identical(active, _active)) {
-      reads.stops = true;
-      unawaited(_cancel(active, isForOthers: true));
+    if (reads.sent.isNotEmpty &&
+        identical(active, _active) &&
+        !identical(active, reads.stopped)) {
+      reads
+        ..stopped = active
+        ..isStopping = true;
+      unawaited(
+        _cancel(active, isForOthers: true).then((_) {
+          reads.isStopping = false;
+          // The next one may take as long.
+          _alarm.by(pgNow());
+        }),
+      );
     }
     return never;
   }
@@ -2426,8 +2437,13 @@ final class _Reads {
   /// The one that took long when it was last looked at.
   _Call<Object?>? suspect;
 
-  /// Whether the server was asked to cancel one for those behind it.
-  bool stops = false;
+  /// Whether the server is being asked to cancel one for those behind it, and
+  /// whether it was.
+  bool isStopping = false;
+  bool isStopped = false;
+
+  /// The last one for which it was asked, once at most.
+  _Call<Object?>? stopped;
 
   /// Sent, after the one that is being answered, in the order of the answers.
   final ListQueue<_Call<Object?>> sent = ListQueue<_Call<Object?>>();
