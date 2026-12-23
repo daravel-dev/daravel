@@ -475,7 +475,7 @@ final class Validator {
     required bool nullable,
     required bool bail,
   }) {
-    final ValidationContext(:attribute, :present, :value) = context;
+    final ValidationContext(:present, :value) = context;
     final isEmptyString = value is String && value.trim().isEmpty;
 
     for (var i = from; i < ruleList.length; i++) {
@@ -495,7 +495,7 @@ final class Validator {
       // attribute that already failed another rule.
       if (_errors != null &&
           (rule.name == 'unique' || rule.name == 'exists') &&
-          (_errors?[attribute]?.isNotEmpty ?? false)) {
+          (_errors?[context.attribute]?.isNotEmpty ?? false)) {
         continue;
       }
       final failure = rule.passes(context);
