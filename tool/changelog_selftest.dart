@@ -2014,7 +2014,7 @@ void _packageChangelogChecks(void Function(String, Object?, Object?) check) {
     [
       '# Changelog\n\n## 1.1.0\n\n'
           '- Version aligned with Daravel 1.1.0; see the '
-          '[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).\n\n'
+          '[changelog](https://github.com/daravel-dev/daravel/blob/v1.1.0/CHANGELOG.md#110).\n\n'
           '$older',
       false,
       <String>[],

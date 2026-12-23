@@ -1295,6 +1295,13 @@ final class PackageChangelogRelease {
   final List<String> problems;
 }
 
+/// The section of [version] in the changelog of the workspace, at its tag. Not
+/// on main: the notes of a patch of an older minor come there later, and until
+/// then the page would open at another version.
+String _changelogOf(String version) =>
+    'https://github.com/daravel-dev/daravel/blob/v$version/CHANGELOG.md'
+    '#${version.replaceAll('.', '')}';
+
 /// The CHANGELOG.md of a package ([text], at [path] from the root) for a
 /// release of [version]:
 ///
@@ -1392,7 +1399,7 @@ PackageChangelogRelease releasePackageChangelog(
         header,
         '$header## $version\n\n'
         '- Version aligned with Daravel $version; see the '
-        '[changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).\n\n',
+        '[changelog](${_changelogOf(version)}).\n\n',
       ),
     );
   }
