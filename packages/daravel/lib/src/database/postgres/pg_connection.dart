@@ -704,6 +704,10 @@ final class PgWireConnection implements PgConnection {
           _shut(error);
           return;
         }
+        if (_reads != null && call.closes > 0) {
+          // Nothing that is closed can fail: it is the error of another.
+          throw const FormatException('An error where it has no place.');
+        }
         call.error ??= error;
         _transaction?.failure = error;
       case 0x4E || 0x53 || 0x41: // N, S, A: a notice, a setting, a message
@@ -1707,10 +1711,10 @@ final class PgWireConnection implements PgConnection {
   }
 
   /// Holds the message [type] against what [call], whose turn it is, has asked
-  /// for: closed statements, ParseComplete,
-  /// BindComplete, its columns, its rows, that it is done, its portal closed, or
-  /// an error, and one ReadyForQuery. Were the answers ever one off, somebody would get the rows
-  /// of somebody else. So the first message out of place ends the connection.
+  /// for: closed statements, ParseComplete, BindComplete, its columns, its rows,
+  /// that it is done, its portal closed, or an error at any of these, and one
+  /// ReadyForQuery. Were the answers ever one off, somebody would get the rows of
+  /// somebody else. So the first message out of place ends the connection.
   ///
   /// Answers look alike, so one too many or too few would not show in that. For
   /// this each statement has 0, 1 or 2 more to close in front of it than the
@@ -1718,6 +1722,7 @@ final class PgWireConnection implements PgConnection {
   static void _follow(_Call<Object?> call, int type) {
     final step = call.step;
     const parsed = 1, bound = 2, described = 3, ran = 4, done = 5;
+    const failed = 6;
     final isRunning = step == (call.parses ? described : bound);
     if (type == 0x33 && step == 0 && call.closes > 0) {
       call.closes--;
@@ -1730,8 +1735,9 @@ final class PgWireConnection implements PgConnection {
       0x44 when isRunning => step,
       0x43 || 0x49 when isRunning => ran,
       0x33 when step == ran => done,
-      0x45 when step < done => done,
-      0x5A when step == done => done,
+      // Also after its end: at its Sync, or because the session ends.
+      0x45 when step < failed => failed,
+      0x5A when step >= done => step,
       // A notice, a setting, a message for a listener: at any time.
       0x4E || 0x53 || 0x41 => step,
       _ => throw FormatException('Message $type where it has no place.'),
@@ -1890,9 +1896,11 @@ final class PgWireConnection implements PgConnection {
       ..sent.clear()
       ..waiting = <_Call<Object?>>[]
       ..takesNoMore = true;
-    // Everything the server had to say came before its last word. BindComplete
-    // comes before a statement begins, so without one it never did. A
-    // connection that just ends proves nothing: the answer may be lost.
+    // Everything the server had to say came before its last word, and
+    // BindComplete comes before a statement is executed. So without one it was
+    // never executed. That is all it proves: it may have been planned, and its
+    // values read by the input functions of their types. A connection that just
+    // ends proves nothing: the answer may be lost.
     final isLastWord = cause is PgServerError && cause.isEndOfSession;
     for (final call in lost) {
       if (!call.isDropped) {

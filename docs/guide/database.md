@@ -936,7 +936,7 @@ once:
 
 | Your application | `DB_PGSQL_SHARED_READS=8` |
 |---|---|
-| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 18 to 25 % less CPU, half of the answers came 21 to 26 % sooner, and it served 22 to 32 % more requests. With 256 at once it was 13 to 20 % less CPU |
+| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 19 to 25 % less CPU, the median answer came 22 to 26 % sooner, and it served 24 to 32 % more requests; the slowest 1 % came no sooner. With 256 at once it was 13 to 20 % less CPU |
 | As many requests as connections, or a few more | stays the same: a free connection is always taken first |
 | Writes, transactions, long reports, large results | stay the same: they get a connection alone, as always |
 | `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | stays the same: nothing is shared |

@@ -259,6 +259,16 @@ void main() {
       'only ReadyForQuery': (_) => Reply.ready(),
       'an error and then rows': (right) => [...error, ...right],
       'an error twice': (_) => [...error, ...error, ...Reply.ready()],
+      'the answer of one error twice': (right) {
+        // What it closes first, then the error.
+        final failed = [
+          for (final message in split(right).takeWhile((m) => m.first == 0x33))
+            ...message,
+          ...error,
+          ...Reply.ready(),
+        ];
+        return [...failed, ...failed];
+      },
       'one confirmation more': (right) => [...Reply.message('3'), ...right],
     };
     for (final MapEntry(key: name, value: answer) in cases.entries) {
@@ -276,6 +286,10 @@ void main() {
           final got = await reads;
           for (final (i, value) in got.indexed) {
             expect(value, anyOf(i, isA<Exception>()), reason: 'read $i: $got');
+            if (i != at) {
+              // The error of another is as wrong as its rows.
+              expect('$value', isNot(contains('22012')), reason: 'read $i');
+            }
           }
           expect(got.sublist(at + 1), everyElement(isA<Exception>()));
           server.answers.clear();
@@ -285,6 +299,33 @@ void main() {
       }
     }
   });
+
+  test(
+    'An error at the Sync, after its rows, is that of its own read',
+    () async {
+      final server = _Server();
+      final driver = await open(server);
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final reads = all([for (var i = 0; i < 5; i++) ask(driver, i)]);
+      server
+        ..answers[2] = ((right) => [
+          ...right.sublist(0, right.length - Reply.ready().length),
+          ...Reply.error('40001', 'could not serialize access'),
+          ...Reply.ready(),
+        ])
+        ..open();
+      expect(await first, 99);
+      final got = await reads;
+      expect(
+        got[2],
+        isA<pg.ServerException>().having((e) => e.code, 'code', '40001'),
+      );
+      expect([...got]..removeAt(2), [0, 1, 3, 4]);
+      expect(server.sessions, 1);
+    },
+  );
 
   group('A read past its time', () {
     test('that has others behind it is not cancelled: its caller is told, its '
@@ -427,6 +468,19 @@ void main() {
       expect(driver.poolUsage()!.readsSentAgain, 4);
       expect(server.asked, [99, 0, 1, 2, 3, 4, 5, 2, 3, 4, 5]);
       expect(server.sessions, 2);
+    });
+
+    test('after the end of a read, before it is ready for the next: only that '
+        'one fails', () async {
+      final (got, server, _) = await run(
+        (right) => [
+          ...right.sublist(0, right.length - Reply.ready().length),
+          ...lastWords(),
+        ],
+      );
+      expect(got[2], isA<pg.ServerException>());
+      expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
+      expect(server.asked.where((n) => n == 2), hasLength(1));
     });
 
     test('and the next one as well: no read is sent a third time', () async {

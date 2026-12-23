@@ -2,8 +2,8 @@ import 'dart:math';
 
 import 'pg_alarm.dart';
 
-/// A read that shared a connection has not run, for certain: it was never sent,
-/// or the server ended the session before it came to it. It may go to another
+/// A read that shared a connection was not executed, for certain: it was never
+/// sent, or the server ended the session before. It may go to another
 /// connection.
 final class PgNotRun implements Exception {
   /// Because of [cause]; [wasSent] says which of the two.
