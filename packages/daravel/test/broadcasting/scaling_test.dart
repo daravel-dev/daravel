@@ -442,19 +442,30 @@ void scalingTests({
     await joinPresence(watcher, 'presence-room', 0, 'watcher');
     final missed = <int>[];
     for (var user = 1; user <= 15; user++) {
+      // Both servers may tell of a user (`Presence.OnceRaw` of the models),
+      // and what comes through the relay may come after the user has left.
+      Future<(String, Object?)> event() async {
+        while (true) {
+          final event = await memberEvent(watcher);
+          if (event.$1 == 'member_removed' || event.$2 == '$user') {
+            return event;
+          }
+        }
+      }
+
       final tabs = [await connect(0), await connect(1)];
       await Future.wait([
         for (final tab in tabs)
           joinPresence(tab, 'presence-room', user, 'user $user'),
       ]);
       try {
-        expect(await memberEvent(watcher), ('member_added', '$user'));
+        expect(await event(), ('member_added', '$user'));
       } on TimeoutException {
         missed.add(user);
         break;
       }
       await Future.wait([for (final tab in tabs) tab.close()]);
-      expect(await memberEvent(watcher), ('member_removed', '$user'));
+      expect(await event(), ('member_removed', '$user'));
     }
     expect(missed, isEmpty, reason: 'joins nobody heard of');
     await watcher.close();
