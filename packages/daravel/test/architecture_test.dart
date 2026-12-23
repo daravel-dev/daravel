@@ -608,6 +608,7 @@ const Map<String, String> _knownFutureFields = {
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_done': 'completed with no error',
+  'database/database_manager.dart:_quiet': 'completed with no error',
   'database/database_manager.dart:_waiting': 'completed with no error',
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
@@ -620,6 +621,7 @@ const Map<String, String> _knownFutureFields = {
   'database/postgres/pg_connection.dart:_over': 'completed with no error',
   'database/postgres/pg_connection.dart:done':
       'awaited only by the caller of its statement; others have _over',
+  'database/postgres/pg_connection.dart:settled': 'completed with no error',
   'database/postgres/pg_pool.dart:turn':
       'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':

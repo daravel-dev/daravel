@@ -423,11 +423,10 @@ transaction rolls back when that query ends.
 
 A handler that answers in time may leave work running that it does not wait
 for. What that work starts after the answer has no limit of the request, but
-an `Http` request it was already in keeps the time the request had, and so
-does a query that already runs on PostgreSQL; one that the handler starts just
-before it answers gets there after the answer, and runs to its end. On MySQL
-and MariaDB both run on, up to the query timeout. Start such work in
-`request.defer`, a queued job, or `CancellationToken.uncancellable`.
+an `Http` request it was already in keeps the time the request had. A query it
+was already in runs on, up to the query timeout; with `DB_PGSQL_CLIENT=package`
+it keeps the time the request had. Start such work in `request.defer`, a queued
+job, or `CancellationToken.uncancellable`.
 
 The second warning then comes only for work that ran on for a second or more.
 The exception that ends a cancelled handler is not reported as an error, and

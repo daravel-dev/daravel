@@ -1663,7 +1663,9 @@ final class QueueManager {
   void route<T extends Job>({String? queue, String? connection}) =>
       _routes[T] = (queue: queue, connection: connection);
 
-  /// Pushes [job] onto its queue; returns its id.
+  /// Pushes [job] onto its queue; returns its id. Made in a transaction that
+  /// it belongs to and not awaited, a push that fails once the body has
+  /// returned rolls the transaction back.
   Future<Object?> push(
     Job job, {
     String? queue,
@@ -1758,6 +1760,7 @@ final class QueueManager {
                   'the unique lock of the job ${job.displayName} was being '
                   'taken, and the lock store has not answered.',
               unheard: unheard,
+              isPart: true,
             );
       if (locks == null) {
         if (take.rolledBack) {
@@ -1817,6 +1820,7 @@ final class QueueManager {
             '${job.displayName} was being put on the queue, and its lock '
             'store or the database has not answered.',
         unheard: unheard,
+        isPart: true,
       );
     }
     return _pushNow(job, targetQueue, targetConnection, delay);

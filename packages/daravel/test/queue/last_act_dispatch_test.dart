@@ -56,29 +56,27 @@ final class Moved with ShouldBroadcast {
 /// transaction is on the queue when that has committed, whether the push waits
 /// for the commit or not, and not when it has rolled back.
 void main() {
-  final acts = <String, (int, void Function())>{
-    'a job': (1, () => unawaited(Queue.dispatch(const Plain()))),
+  final acts = <String, (int, Future<void> Function())>{
+    'a job': (1, () async => Queue.dispatch(const Plain())),
     'two jobs': (
       2,
-      () {
-        unawaited(Queue.dispatch(const Plain()));
-        unawaited(Queue.dispatch(const Plain()));
-      },
+      () => Future.wait([
+        Queue.dispatch(const Plain()),
+        Queue.dispatch(const Plain()),
+      ]),
     ),
-    'Queue.push': (1, () => unawaited(Queue.push(const Plain()))),
-    'a mail': (1, () => unawaited(Mail.to('teo@shop.test').send(PlainMail()))),
+    'Queue.push': (1, () => Queue.push(const Plain())),
+    'a mail': (1, () => Mail.to('teo@shop.test').send(PlainMail())),
     'a notification to two': (
       2,
-      () => unawaited(
-        Notifications.send([
-          Notifications.route('mail', 'a@shop.test'),
-          Notifications.route('mail', 'b@shop.test'),
-        ], const Shipped()),
-      ),
+      () => Notifications.send([
+        Notifications.route('mail', 'a@shop.test'),
+        Notifications.route('mail', 'b@shop.test'),
+      ], const Shipped()),
     ),
     'an event with a queued listener': (
       1,
-      () => unawaited(Event.dispatch(const OrderPlaced(1))),
+      () => Event.dispatch(const OrderPlaced(1)),
     ),
   };
 
@@ -112,7 +110,7 @@ void main() {
           () => app.run(() async {
             for (final nested in [false, true]) {
               await DB.table('jobs').delete();
-              Future<void> body() async => act();
+              Future<void> body() async => unawaited(act());
               await DB.transaction(
                 () => nested ? DB.transaction(body) : body(),
               );
@@ -136,6 +134,53 @@ void main() {
               await Future<void>.delayed(const Duration(milliseconds: 20));
               expect(await DB.table('jobs').count(), 0);
             }
+          }),
+        );
+      }
+
+      if (!afterCommit) {
+        for (final MapEntry(key: name, value: (_, act)) in acts.entries) {
+          if (name.contains('job')) {
+            continue; // Queue.dispatch: an ignored error is a handled one.
+          }
+          test(
+            '$name that cannot be queued',
+            () => app.run(() async {
+              await DB.statement('ALTER TABLE jobs RENAME TO other_jobs');
+              await DB.statement('CREATE TABLE marks (id integer)');
+              for (final nested in [false, true]) {
+                Future<void> body() async {
+                  await DB.statement('INSERT INTO marks VALUES (1)');
+                  // Its error has nobody to go to but the transaction.
+                  act().ignore();
+                }
+
+                await expectLater(
+                  DB.transaction(() => nested ? DB.transaction(body) : body()),
+                  throwsA(isA<QueryException>()),
+                );
+                expect(await DB.table('marks').count(), 0);
+              }
+            }),
+          );
+        }
+
+        test(
+          'an error the body has caught does not count',
+          () => app.run(() async {
+            await DB.statement('ALTER TABLE jobs RENAME TO other_jobs');
+            await DB.statement('CREATE TABLE marks (id integer)');
+            await DB.transaction(() async {
+              await DB.statement('INSERT INTO marks VALUES (1)');
+              for (final push in [
+                () async => Queue.push(const Plain()),
+                () async => Mail.to('teo@shop.test').send(PlainMail()),
+                () async => Queue.dispatch(const Plain()),
+              ]) {
+                await expectLater(push(), throwsA(isA<QueryException>()));
+              }
+            });
+            expect(await DB.table('marks').count(), 1);
           }),
         );
       }

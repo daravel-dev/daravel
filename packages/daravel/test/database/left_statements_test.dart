@@ -247,6 +247,35 @@ void leftStatementTests(DatabaseOpener open) {
     }
   });
 
+  test('one behind a savepoint that never ends is not waited for', () async {
+    final sent = <Future<void>>[];
+    await expectLater(
+      db
+          .transaction(() async {
+            final first = insert(1);
+            sent.add(
+              first.then((_) {
+                unawaited(
+                  db
+                      .transaction(() => Completer<void>().future)
+                      .onError((_, _) {}),
+                );
+                insert(99).ignore();
+              }),
+            );
+            for (var i = 2; i < 40; i++) {
+              sent.add(insert(i));
+            }
+            for (final one in sent) {
+              one.ignore();
+            }
+          })
+          .timeout(const Duration(seconds: 5)),
+      throwsStateError,
+    );
+    expect(await ids(), isEmpty);
+  });
+
   test('but one that never ends fails the transaction', () async {
     final limit = DatabaseManager.callbackWaitLimit;
     DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 200);

@@ -1183,31 +1183,40 @@ final class DatabaseManager {
   /// instead of committing without it. With [unheard], work that fails rolls
   /// it back with its own error if that returns true once the body has
   /// returned: nothing awaits the work, so nothing else would tell the
-  /// application. Outside a transaction [work] just runs.
+  /// application. With [isPart], for work whose caller cannot say so, it is
+  /// as with a query: one that fails once the body has returned rolls it
+  /// back. Work within such work follows the rule of that. Outside a
+  /// transaction [work] just runs.
   @internal
   Future<T> holdOpen<T>(
     Future<T> Function() work, {
     String? connection,
     String? orFail,
     bool Function()? unheard,
+    bool isPart = false,
   }) {
     final scope = _activeScope(connection)?.callbackScope;
     if (scope == null || scope.isClosed) {
       return work();
     }
+    final isNoted = unheard != null || isPart && !scope._isHeldWork;
     final held = _HeldWork(orFail);
     scope._held.add(held);
     Future<T> noted() async {
       try {
         return await work();
       } on Object catch (error, stackTrace) {
-        scope._failed.add((unheard!, error, stackTrace));
+        if (unheard != null) {
+          scope._failed.add((unheard, error, stackTrace));
+        } else {
+          await scope._noteLost(() => error, stackTrace);
+        }
         rethrow;
       }
     }
 
     return runZoned(
-      unheard == null ? work : noted,
+      isNoted ? noted : work,
       zoneValues: {_heldKey: scope},
     ).whenComplete(() {
       scope._held.remove(held);
@@ -2217,8 +2226,13 @@ final class _TransactionScope {
         queue
           ..queries.add(waiting)
           ..callbacks?.waitedFor();
-        await _orClosed(free, Completer<void>.sync());
-        queue.queries.remove(waiting);
+        _behind++;
+        try {
+          await _orClosed(free, Completer<void>.sync());
+        } finally {
+          _behind--;
+          queue.queries.remove(waiting);
+        }
         ensureOpen(sql);
       }
       traffic.begin();
@@ -2228,14 +2242,9 @@ final class _TransactionScope {
         traffic.end();
       }
     } catch (error, stack) {
-      if (!_hasReturned && !_closed) {
-        // It may have failed at once. By the next event a body that does not
-        // wait for it has returned, and one that waits cannot have.
-        await DatabaseManager._nextEvent();
-      }
-      if (_hasReturned && !_closed && !_isHeldWork) {
-        _lost ??= (
-          owner
+      if (!_isHeldWork) {
+        await _noteLost(
+          () => owner
               ._guarded(connection, connectionName)
               .explain(sql, bindings, error),
           stack,
@@ -2243,10 +2252,24 @@ final class _TransactionScope {
       }
       rethrow;
     } finally {
-      if (--_statements == 0) {
+      // One behind a savepoint that nobody may end is not waited for: the
+      // level fails for that savepoint.
+      if (--_statements == 0 || _pending > 0 && _statements == _behind) {
         _quiet?.complete();
         _quiet = null;
       }
+    }
+  }
+
+  /// Notes [error], of something the body began, when the body has returned
+  /// without waiting for it. It may have failed at once: by the next event a
+  /// body that does not wait has returned, and one that waits cannot have.
+  Future<void> _noteLost(Object Function() error, StackTrace stack) async {
+    if (!_hasReturned && !_closed) {
+      await DatabaseManager._nextEvent();
+    }
+    if (_hasReturned && !_closed) {
+      _lost ??= (error(), stack);
     }
   }
 
@@ -2255,8 +2278,10 @@ final class _TransactionScope {
   bool get _isHeldWork =>
       identical(Zone.current[DatabaseManager._heldKey], this);
 
-  /// Queries of this level that have not ended.
+  /// Queries of this level that have not ended, and how many of those wait
+  /// for a savepoint to end.
   int _statements = 0;
+  int _behind = 0;
   Completer<void>? _quiet;
 
   /// Whether the body has returned. What it left behind may still ask for

@@ -891,7 +891,7 @@ tidak memiliki apa pun. Statement itu berjalan menurut urutannya sebelum
 `COMMIT` atau `RELEASE SAVEPOINT`. Bila satu gagal (misalnya kunci ganda, atau
 nilai yang tidak bisa dikirim, seperti map yang berisi `NaN`), yang di
 belakangnya tidak dikirim, level itu di-rollback, dan level itu melempar
-error-nya.
+error-nya. Bila body-nya melempar error, yang masih menunggu juga tidak dikirim.
 
 MySQL melanjutkan setelah sebagian besar error, dan begitu pula transaksinya
 selama body-nya berjalan. Error yang ditunggu dan ditangkap oleh body tidak

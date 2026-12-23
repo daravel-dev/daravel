@@ -848,7 +848,8 @@ running, for want of an `await`, is whole all the same, as on every database
 statements run in their order before `COMMIT` or `RELEASE SAVEPOINT`. If one
 of them fails (a duplicate key, say, or a value that cannot be sent, such as a
 map with a `NaN` in it), the ones behind it are not sent, that level is rolled
-back, and it throws the error.
+back, and it throws the error. When the body throws, the ones that still wait
+are not sent either.
 
 MySQL goes on after most errors, and so does the transaction as long as its
 body runs. An error that the body waited for and caught does not count, and
