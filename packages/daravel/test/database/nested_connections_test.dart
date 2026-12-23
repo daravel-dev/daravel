@@ -728,6 +728,18 @@ void nestedConnectionTests(TwoConnections open) {
       }
     });
 
+    test('the codes of PostgreSQL count only there', () async {
+      var tries = 0;
+      await expectLater(
+        db.transaction(connection: 'b', attempts: 2, () async {
+          tries++;
+          throw QueryException('b', 'x', const [], _Lost());
+        }),
+        throwsA(isA<QueryException>()),
+      );
+      expect(tries, db.dialectOf('b') == SqlDialect.postgres ? 2 : 1);
+    });
+
     test('nor without a transaction around it', () async {
       var tries = 0;
       await expectLater(
