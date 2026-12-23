@@ -7,7 +7,6 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
 import 'config.dart';
-import 'entry.dart';
 import 'reader.dart';
 import 'security.dart';
 import 'ui.dart';
@@ -224,19 +223,11 @@ abstract final class LogViewer {
     return _json({
       'file': p.basename(file.path),
       'size': file.lengthSync(),
-      'entries': [for (final entry in page.entries) _masked(entry, masker)],
+      'entries': [for (final entry in page.entries) masker.entry(entry)],
       'next': page.next,
       'scanned_bytes': page.scannedBytes,
     });
   }
-
-  static Map<String, Object?> _masked(LogEntry entry, Masker masker) => {
-    ...entry.toJson(),
-    'message': masker.text(entry.message),
-    'context': masker.json(entry.context),
-    'error': entry.error == null ? null : masker.text(entry.error!),
-    'trace': entry.trace == null ? null : masker.text(entry.trace!),
-  };
 
   static Response _tail(Request request) {
     final file = _file(request);
@@ -253,7 +244,7 @@ abstract final class LogViewer {
           .where(filter.matches)
           .map(
             (entry) => SseEvent(
-              jsonEncode(_masked(entry, masker)),
+              jsonEncode(masker.entry(entry)),
               event: 'entry',
               id: '${entry.offset + entry.length}',
             ),

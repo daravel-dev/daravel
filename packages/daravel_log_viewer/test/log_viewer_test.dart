@@ -416,8 +416,180 @@ void main() {
         masker.text(
           'login password=hunter2&user=ana "token":"abc\\"d" Authorization: Bearer xyz',
         ),
-        'login password=********&user=ana "token":"********" Authorization: ******** xyz',
+        'login password=********&user=ana "token":"********" Authorization: ********',
       );
+    });
+
+    group('the text around a masked value stays:', () {
+      final masker = Masker(LogViewerConfig.defaultMaskKeys);
+      for (final (text, shown) in [
+        // Authorization.
+        (
+          'Authorization: Bearer abc.def-g failed for user 7',
+          'Authorization: ******** failed for user 7',
+        ),
+        (
+          'authorization: Basic YTpi== status=401',
+          'authorization: ******** status=401',
+        ),
+        (
+          'Proxy-Authorization: Custom abc123, x',
+          'Proxy-Authorization: ********, x',
+        ),
+        (
+          'Authorization: Digest username="a b", realm="x", uri=/y, '
+              'response="c, d"\nHost: h',
+          'Authorization: ********\nHost: h',
+        ),
+        (
+          'Authorization: AWS4-HMAC-SHA256 Credential=AK/2026/s3/aws4_request, '
+              'SignedHeaders=host;x-amz-date, Signature=fe5f\nHost: h',
+          'Authorization: ********\nHost: h',
+        ),
+        (
+          'Authorization: Bearer\r\n abc\r\nHost: h',
+          'Authorization: ********\r\nHost: h',
+        ),
+        (
+          'Authorization: Basic abc, Bearer def; x',
+          'Authorization: ********; x',
+        ),
+        (
+          '{authorization: Bearer abc, user: 7}',
+          '{authorization: ********, user: 7}',
+        ),
+        (
+          '{authorization: [Bearer abc, Basic d], id: 7}',
+          '{authorization: ********, id: 7}',
+        ),
+        ('access_token=Bearer abc next', 'access_token=******** next'),
+        ('token: expired yesterday', 'token: ******** yesterday'),
+        // Cookies.
+        ('Cookie: a=1; b=2; c="x y" from h', 'Cookie: ******** from h'),
+        (
+          'Set-Cookie: a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/, '
+              'b=2; HttpOnly\nHost: h',
+          'Set-Cookie: ********\nHost: h',
+        ),
+        ('cookie=abc&user=ana', 'cookie=********&user=ana'),
+        ('"cookie":true,"url":"/?a=1"', '"cookie":********,"url":"/?a=1"'),
+        // Quotes.
+        (
+          r'{\"password\":\"a \\\"b\\\" c\",\"id\":7}',
+          r'{\"password\":\"********\",\"id\":7}',
+        ),
+        (
+          r'{\\\"token\\\":\\\"a b\\\",\\\"id\\\":7}',
+          r'{\\\"token\\\":\\\"********\\\",\\\"id\\\":7}',
+        ),
+        (r'"password":"ends with \\","id":7', '"password":"********","id":7'),
+        ("password = 'it''s me' and", "password = '********' and"),
+        ('"password":"cut in the mid', '"password":"********'),
+        (
+          r'"body":"{\"password\":\"cut","id":"7"',
+          r'"body":"{\"password\":\"********\"","id":"7"',
+        ),
+        (
+          "['password' => 'a b', 'id' => 7]",
+          "['password' => '********', 'id' => 7]",
+        ),
+        // Lists, objects, forms.
+        ('"tokens":["a","b ]"],"id":7', '"tokens":********,"id":7'),
+        ('{secret: {a: b, c: [d]}, id: 7}', '{secret: ********, id: 7}'),
+        ('user[password]=a&id=7', 'user[password]=********&id=7'),
+        // Several lines.
+        ('"password": "line 1\nline 2", id', '"password": "********", id'),
+        (
+          'secret: -----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nx',
+          'secret: ********\nx',
+        ),
+        // URLs.
+        (
+          'open pgsql://app:p@ss@db/shop: refused',
+          'open pgsql://app:***@db/shop: refused',
+        ),
+        (
+          'GET https://h/x?token=a&page=2',
+          'GET https://h/x?token=********&page=2',
+        ),
+        // Nothing to hide.
+        ('password=&user=ana', 'password=&user=ana'),
+        ('the token was refused', 'the token was refused'),
+        ('https://h/x?page=2', 'https://h/x?page=2'),
+      ]) {
+        test(jsonEncode(text), () => expect(masker.text(text), shown));
+      }
+    });
+
+    test('keys are compared without case, - and _, as LOG_REDACT does', () {
+      final masker = Masker(const ['api_key', 'user-id', '_']);
+      expect(
+        masker.json({
+          'X-Api-Key': 'a',
+          'apiKey': 'b',
+          'USER_ID': 7,
+          'api': 'c',
+          'my_id': 8,
+        }),
+        {
+          'X-Api-Key': Masker.mask,
+          'apiKey': Masker.mask,
+          'USER_ID': Masker.mask,
+          'api': 'c',
+          'my_id': 8,
+        },
+      );
+      expect(
+        masker.text('X-Api-Key: a, apiKey=b userId: 7 my_id: 8'),
+        'X-Api-Key: ********, apiKey=******** userId: ******** my_id: 8',
+      );
+    });
+
+    test('without keys to mask, a text stays as it is', () {
+      const text = 'password=a pgsql://u:p@h/db';
+      expect(Masker(const []).text(text), text);
+    });
+
+    test('a value over the lines of one Laravel entry', () {
+      final entry = LogEntry.parse(
+        '[2026-10-28 08:00:01] local.ERROR: {"password":"one\ntwo","id":7}\n'
+        '#0 {main}',
+        0,
+        1,
+      );
+      final shown = Masker(LogViewerConfig.defaultMaskKeys).entry(entry);
+      expect(shown['message'], '{"password":"********","id":7}');
+      expect(shown['trace'], '#0 {main}');
+      expect(shown['level'], 'error');
+    });
+
+    test('an error that is an object is shown as JSON, masked', () {
+      final entry = LogEntry.parse(
+        '{"level":"error","message":"m","error":{"password":"a b","code":7}}',
+        0,
+        1,
+      );
+      expect(
+        Masker(LogViewerConfig.defaultMaskKeys).entry(entry)['error'],
+        '{"password":"********","code":7}',
+      );
+    });
+
+    test('masking takes time linear in the text', () {
+      final masker = Masker(LogViewerConfig.defaultMaskKeys);
+      final watch = Stopwatch()..start();
+      for (final text in [
+        'a' * 2000000,
+        'password' * 250000,
+        'password: ' * 200000,
+        r'password=\"' * 200000,
+        'Authorization: Bearer ' * 100000,
+        'Cookie: a=1; ' * 150000,
+        "password='a\\' " * 150000,
+      ]) {
+        masker.text(text);
+      }
+      expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
     });
   });
 
