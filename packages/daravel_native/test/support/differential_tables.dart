@@ -177,11 +177,11 @@ bool _refuses(Difference d) => d.kind == Kind.refusesMore;
 
 /// Whether the core took chunks that dart:io failed on: it served the
 /// request, waits for more of it, or answered it while dart:io, whose
-/// application did not read the body, broke off in its answer.
+/// application did not read the body, broke off before or in its answer.
 bool _takesChunks(Difference d) =>
     const {Kind.acceptsMore, Kind.waits}.contains(d.kind) ||
     d.kind == Kind.answer &&
-        d.ioAnswer!.isCutOff &&
+        (d.ioAnswer?.isCutOff ?? true) &&
         !(d.coreAnswer?.isCutOff ?? true);
 
 /// Headers that dart:io keeps the last of, however many were sent.
@@ -211,12 +211,19 @@ final List<Reason> intended = [
   Reason(
     'a broken body nobody reads',
     'As above, for a route that answers without its body: dart:io answers '
-        'first and never sees the broken chunk.',
-    (sent, d) =>
-        _refuses(d) &&
+        'first, or breaks off in its answer when it comes to the broken '
+        'chunk. The core refuses, or answers and closes.',
+    (sent, d) => switch (d.kind) {
+      Kind.refusesMore =>
         d.coreAnswer?.status == 400 &&
-        d.io?.body == '(not read)' &&
-        sent.chunks.isNotEmpty,
+            d.io?.body == '(not read)' &&
+            sent.chunks.isNotEmpty,
+      Kind.answer =>
+        (d.ioAnswer?.isCutOff ?? true) &&
+            (d.coreAnswer?.closes ?? false) &&
+            sent.chunks.contains(Odd.broken),
+      _ => false,
+    },
   ),
   Reason(
     'no host',
