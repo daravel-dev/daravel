@@ -55,6 +55,9 @@ abstract interface class PgConnection implements PgSession {
   /// could hand the next statement to another backend.
   void backendIs(int pid);
 
+  /// Whether it prepares statements by name and keeps them.
+  bool get keepsStatements;
+
   /// Whether no transaction is open, or failed and not rolled back.
   bool get isIdle;
 
@@ -360,6 +363,9 @@ final class PackageConnection extends _PackageSession implements PgConnection {
 
   @override
   void backendIs(int pid) {}
+
+  @override
+  bool get keepsStatements => false;
 
   @override
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body) =>

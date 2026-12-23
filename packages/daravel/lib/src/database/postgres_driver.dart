@@ -688,6 +688,32 @@ final class PostgresDriver
       await connection.execute(idleTransactionStatement(idle), const []);
     }
     await _identify(connection);
+    if (connection.keepsStatements) {
+      await _planEachTime(connection);
+    }
+  }
+
+  /// Has the server plan a statement that is kept for the values at hand, as
+  /// it does one that is not. By itself it goes over to a plan for any value
+  /// after five runs; with a value that is rare in the table that plan can
+  /// take a hundred times as long. A role or a database with a setting of its
+  /// own keeps it. PostgreSQL before 12 has no such setting.
+  Future<void> _planEachTime(PgConnection connection) async {
+    try {
+      await connection.execute(
+        "SELECT set_config('plan_cache_mode', 'force_custom_plan', false) "
+        "WHERE current_setting('plan_cache_mode', true) = 'auto'",
+        const [],
+      );
+    } on pg.ServerException catch (error) {
+      if (error.severity != pg.Severity.error ||
+          !connection.isOpen ||
+          !connection.isIdle) {
+        rethrow;
+      }
+      // Not PostgreSQL itself: keep no statement there.
+      connection.backendIs(-1);
+    }
   }
 
   /// The sessions of the open connections: `<pid>:<backend start>:<name>`,

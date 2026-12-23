@@ -581,6 +581,52 @@ void main() {
       }
       expect(await kept(driver), 1);
     });
+
+    Future<Object?> planMode(QueryExecutor on) async =>
+        (await on.select("SELECT current_setting('plan_cache_mode') AS mode"))
+            .single['mode'];
+
+    test('are planned for the values at hand, each time', () async {
+      final driver = await prepared();
+      for (var i = 0; i < 20; i++) {
+        await driver.select('SELECT b FROM $table WHERE a = \$1', [i]);
+      }
+      Future<Map<String, Object?>> plans() async => (await driver.select(
+        'SELECT generic_plans::int AS generic, custom_plans::int AS custom '
+        "FROM pg_prepared_statements WHERE statement LIKE 'SELECT b FROM%'",
+      )).single;
+      expect(await plans(), {'generic': 0, 'custom': 18});
+      // Also after a session was reset for a SET of the application.
+      await driver.unprepared("SET lock_timeout = '1s'");
+      expect(await planMode(driver), 'force_custom_plan');
+    });
+
+    test('leave the planning alone where there are none, or a role '
+        'says how', () async {
+      expect(await planMode(await open(PostgresClient.daravel)), 'auto');
+      expect(
+        await planMode(await open(PostgresClient.package, kept: 10)),
+        'auto',
+      );
+      final driver = await prepared();
+      await driver.execute('DROP ROLE IF EXISTS clients_plans');
+      await driver.execute(
+        "CREATE ROLE clients_plans LOGIN SUPERUSER PASSWORD 'secret'",
+      );
+      addTearDown(() => driver.execute('DROP ROLE clients_plans'));
+      await driver.execute(
+        'ALTER ROLE clients_plans SET plan_cache_mode = force_generic_plan',
+      );
+      final other = await open(
+        PostgresClient.daravel,
+        kept: 10,
+        through: Uri.parse(url)
+            .replace(userInfo: 'clients_plans:secret')
+            .toString(),
+      );
+      expect(await planMode(other), 'force_generic_plan');
+      await other.close();
+    });
   });
 
   final bouncer = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
@@ -617,6 +663,15 @@ void main() {
         )).single['n'],
         0,
       );
+      // And nothing is set on a backend that others get too.
+      for (var i = 0; i < 6; i++) {
+        expect(
+          (await drivers.first.select(
+            "SELECT current_setting('plan_cache_mode') AS mode",
+          )).single['mode'],
+          'auto',
+        );
+      }
     });
   }
 }

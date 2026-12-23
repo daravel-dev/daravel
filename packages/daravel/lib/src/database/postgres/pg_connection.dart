@@ -815,7 +815,7 @@ final class PgWireConnection implements PgConnection {
   /// Whether the statement of [call] is prepared by name: one that comes
   /// again and again, on a connection that has its backend to itself.
   bool _keeps(_Call call, List<Object?> parameters) {
-    if (_settings.keptStatements == 0 || !_isDirect) {
+    if (!keepsStatements) {
       return false;
     }
     final statement = call.statement;
@@ -844,6 +844,9 @@ final class PgWireConnection implements PgConnection {
     final key = _cancelKey;
     _isDirect = key != null && ByteData.sublistView(key).getInt32(0) == pid;
   }
+
+  @override
+  bool get keepsStatements => _settings.keptStatements > 0 && _isDirect;
 
   // --- Time limits --------------------------------------------------------
 

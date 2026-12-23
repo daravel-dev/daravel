@@ -870,10 +870,13 @@ then parsed as it comes, as before 1.33. You need not think of these cases:
   type; the next one works.
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** The connection prepares again.
 
-PostgreSQL may plan a statement that is kept for all values at once instead
-of for those at hand (a *generic plan*), when it expects that to be no
-worse. If a query is slow only after it has run some times, set
-`plan_cache_mode` to `force_custom_plan` for the role or the database.
+By itself PostgreSQL goes over to one plan for all values (a *generic plan*)
+once a kept statement has run five times, and with a value that is rare in
+its table such a plan can take a hundred times as long. So a connection that
+keeps statements sets `plan_cache_mode` to `force_custom_plan` for its
+session (PostgreSQL 12 and later): each run is planned for the values at
+hand, as without kept statements. A `plan_cache_mode` that you set for the
+role or the database stays.
 
 ## Migrations
 
@@ -1029,6 +1032,14 @@ or add it again in a new one after a change that has run. Editing a migration
 that production has run helps new databases only. When a list goes and none
 takes its place, or a second list of the column goes with the one that is
 replaced, `migrate` prints the constraint and the statement that puts it back. More in [Upgrading](upgrading.md#postgresql).
+
+A migration that runs while the application serves requests: on PostgreSQL a
+new or dropped column does not disturb the statements its connections keep
+([The PostgreSQL client](#the-postgresql-client)). A column that changes its
+type can fail one transaction for each connection. When that must not happen,
+add a column of the new type, fill it, let the application use it, and drop
+the old one in a later deploy; or run with `DB_STATEMENT_CACHE_SIZE=0` during
+the change.
 
 ### Generated columns
 
