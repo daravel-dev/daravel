@@ -69,6 +69,11 @@ final class FakeS3 {
 
   Future<void> close() => _server.close(force: true);
 
+  /// Compresses what it says itself (listings, results, errors) for a client
+  /// that takes gzip, as MinIO does; objects go out as they are stored.
+  bool compresses = false;
+  final Expando<bool> _takesGzip = Expando();
+
   /// Runs before every request: answer it and return true to take it over
   /// (a 503, a stall, a dropped connection), or return false to let the
   /// fake serve it.
@@ -86,6 +91,8 @@ final class FakeS3 {
     await request.forEach(builder.add);
     final body = builder.takeBytes();
     final response = request.response;
+    _takesGzip[response] =
+        request.headers.value('accept-encoding')?.contains('gzip') ?? false;
     try {
       // A browser POST upload carries its signature in the form's policy.
       final isForm =
@@ -500,7 +507,14 @@ final class FakeS3 {
       'xml',
       charset: 'utf-8',
     );
-    response.write('<?xml version="1.0" encoding="UTF-8"?>$xml');
+    final text = utf8.encode('<?xml version="1.0" encoding="UTF-8"?>$xml');
+    if (compresses && (_takesGzip[response] ?? false)) {
+      response
+        ..headers.set('content-encoding', 'gzip')
+        ..add(gzip.encode(text));
+    } else {
+      response.add(text);
+    }
     return response.close();
   }
 
