@@ -33,6 +33,7 @@ final class SqliteDriver
         DatabaseDriver,
         ColumnSelect,
         QueryErrors,
+        MissingTableErrors,
         RetryableErrors,
         AdvisoryLockingDriver,
         UnpreparedExecutor {
@@ -42,6 +43,20 @@ final class SqliteDriver
   bool isUniqueConstraintError(Object error) =>
       error is SqliteException &&
       (error.extendedResultCode == 2067 || error.extendedResultCode == 1555);
+
+  /// SQLite has no code of its own for it, only SQLITE_ERROR (1) with the
+  /// message `no such table: activity_log` (`main.activity_log` when a
+  /// trigger or a view asks for it).
+  @override
+  bool isMissingTableError(Object error, String table) =>
+      error is SqliteException &&
+      error.resultCode == 1 &&
+      !table.contains('.') &&
+      const ['', 'main.', 'temp.'].any(
+        (schema) =>
+            error.message.toLowerCase() ==
+            'no such table: $schema$table'.toLowerCase(),
+      );
 
   /// `SQLITE_BUSY` (5, including `SQLITE_BUSY_SNAPSHOT`, 517) and
   /// `SQLITE_LOCKED` (6): another connection held the lock past the busy

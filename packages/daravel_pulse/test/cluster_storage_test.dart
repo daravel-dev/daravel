@@ -386,6 +386,41 @@ void storageTests({String? databaseUrl}) {
     expect(later['workers'], hasLength(1));
   });
 
+  test("the log says that a table of Pulse is missing only when it is one of "
+      'its own, and it is missing', () async {
+    Future<String> said(String sql) async {
+      final app = await server(
+        fresh: true,
+        env: const {'LOG_LEVEL': 'warning', 'LOG_CHANNEL': 'null'},
+      );
+      return app.run(() async {
+        final logs = Log.spy();
+        await DB.unprepared(sql);
+        expect(await get(app, '/api/users/1'), 200);
+        await stats(app);
+        return logs.records.map((r) => r.message).join('\n');
+      });
+    }
+
+    final column = await said(
+      'ALTER TABLE daravel_pulse_minutes RENAME COLUMN micros TO renamed',
+    );
+    expect(column, contains('Pulse could not write to its storage'));
+    expect(column, isNot(contains('CreatePulseTables')));
+    if (databaseUrl == null) {
+      final other = await said(
+        'CREATE TRIGGER t AFTER INSERT ON daravel_pulse_minutes '
+        'BEGIN INSERT INTO gone VALUES (1); END',
+      );
+      expect(other, contains('no such table: main.gone'));
+      expect(other, isNot(contains('CreatePulseTables')));
+    }
+    expect(
+      await said('DROP TABLE daravel_pulse_minutes'),
+      allOf(contains('CreatePulseTables'), contains('dartisan migrate')),
+    );
+  });
+
   test('an older write of a server does not replace a newer one, and a '
       'day later the data is gone', () async {
     final app = await server(fresh: true);

@@ -276,25 +276,21 @@ abstract final class Pulse {
           // Once until a write succeeds again, not every few seconds.
           if (!writer.failing) {
             writer.failing = true;
-            container.tryMake<Logger>()?.warning(_failure(error));
+            container.tryMake<Logger>()?.warning(_failure(error, container));
           }
         }
       }),
     );
   }
 
-  static final RegExp _missingTable = RegExp(
-    "no such table|doesn't exist|does not exist|undefined table",
-    caseSensitive: false,
-  );
-
-  static String _failure(Object error) {
-    final text = '$error';
-    return text.contains('daravel_pulse_') && _missingTable.hasMatch(text)
-        ? "Pulse's tables are missing: list CreatePulseTables in the "
-              'migrations and run them (dartisan migrate). $text'
-        : 'Pulse could not write to its storage: $text';
-  }
+  static String _failure(Object error, Container container) =>
+      container.tryMake<DatabaseManager>()
+          // ignore: invalid_use_of_internal_member (the framework's own)
+          ?.missingTable(error, CreatePulseTables.tables) ==
+          null
+      ? 'Pulse could not write to its storage: $error'
+      : "Pulse's tables are missing: list CreatePulseTables in the "
+            'migrations and run them (dartisan migrate). $error';
 
   /// Registers the page and its API under [path], each request authorized
   /// after [middleware] (see `withPulse`).
@@ -453,7 +449,7 @@ abstract final class Pulse {
         (error) {
           // The dashboard still answers, with this isolate alone.
           container.tryMake<Logger>()?.warning(
-            _failure(error).replaceFirst('write to', 'read'),
+            _failure(error, container).replaceFirst('write to', 'read'),
           );
           return [recorder.report()];
         },

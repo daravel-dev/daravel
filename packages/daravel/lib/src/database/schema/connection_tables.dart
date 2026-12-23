@@ -58,6 +58,28 @@ mixin ConnectionTables on Migration {
     }
   }
 
+  /// What to do when [error], of a query of [db] on [connection], is one of
+  /// [tables] missing there; null when it is anything else, or when that is
+  /// the default connection. `migrate` leaves out a migration it has
+  /// recorded, also one that made the tables on the default connection, as
+  /// these once did.
+  @internal
+  String? whenMissing(Object? error, DatabaseManager db, String? connection) {
+    if (connection == null || connection == db.config.defaultConnection) {
+      return null;
+    }
+    final table = db.missingTable(error, tables);
+    return table == null
+        ? null
+        : 'The table [$table] is missing on the connection [$connection] '
+              '($connectionSetting): list $runtimeType in the migrations and '
+              'run `dartisan migrate`. If it says there is nothing to '
+              'migrate, an earlier release made the table on the default '
+              'connection: run `delete from migrations where migration = '
+              "'$name'` there, then `dartisan migrate`. The old table stays "
+              'until you drop it.';
+  }
+
   /// The configured connection when it is not the default one of the
   /// application's [DatabaseManager]. Null without an application (a tool, a
   /// test), and where a manager of other connections stands in for the

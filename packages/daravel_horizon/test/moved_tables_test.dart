@@ -209,6 +209,130 @@ void _tests(TestServer server) {
     });
   });
 
+  group('the log says how to make a table that is missing', () {
+    /// What is said when each of the three is used after [sql] on `second`.
+    Future<({String horizon, String session, String relay})> said({
+      required String horizon,
+      required String session,
+      required String relay,
+    }) => within((logs) async {
+      await App.make<Migrator>().run();
+      final db = App.make<DatabaseManager>();
+      for (final sql in [horizon, session, relay]) {
+        await db.unprepared(sql, 'second');
+      }
+      String logged() {
+        final text = logs.records.map((r) => r.message).join('\n');
+        logs.records.clear();
+        return text;
+      }
+
+      final store = App.make<HorizonStore>() as DatabaseHorizonStore;
+      await store.record(
+        const RecordedJob(
+          uuid: 'one',
+          name: 'SendReport',
+          queue: 'default',
+          status: 'completed',
+          at: 1,
+        ),
+      );
+      await store.flush();
+      final ofHorizon = logged();
+      await expectLater(
+        App.make<SessionManager>().handler.read('one'),
+        throwsA(isA<QueryException>()),
+      );
+      final ofSession = logged();
+      final errors = <Object>[];
+      final relaying = DatabaseBroadcastRelay(
+        db,
+        state: DatabaseChannelState(db, server: 'a', connection: 'second'),
+        connection: 'second',
+        onError: errors.add,
+      );
+      await relaying.start((_, _) {});
+      await relaying.close();
+      return (horizon: ofHorizon, session: ofSession, relay: '${errors.first}');
+    });
+
+    test('and nothing of the kind for a column', () async {
+      final texts = await said(
+        horizon: 'ALTER TABLE horizon_jobs RENAME COLUMN record TO renamed',
+        session: 'ALTER TABLE sessions RENAME COLUMN id TO renamed',
+        relay: 'ALTER TABLE broadcast_messages RENAME COLUMN id TO renamed',
+      );
+      expect(texts.horizon, contains('Horizon dropped 1 record(s)'));
+      expect(texts.relay, isNotEmpty);
+      for (final text in [texts.horizon, texts.session, texts.relay]) {
+        expect(text, isNot(contains('delete from migrations')));
+        expect(text, isNot(contains('dartisan migrate')));
+      }
+    });
+
+    if (server.name == 'SQLite') {
+      test('nor for a table that a view or a trigger misses', () async {
+        final texts = await said(
+          horizon:
+              'CREATE TRIGGER t AFTER INSERT ON horizon_jobs '
+              'BEGIN INSERT INTO gone VALUES (1); END',
+          session:
+              'DROP TABLE sessions; '
+              'CREATE VIEW sessions AS SELECT * FROM gone',
+          relay:
+              'DROP TABLE broadcast_messages; '
+              'CREATE VIEW broadcast_messages AS SELECT * FROM gone',
+        );
+        expect(texts.horizon, contains('no such table: main.gone'));
+        expect(texts.relay, contains('no such table: main.gone'));
+        for (final text in [texts.horizon, texts.session, texts.relay]) {
+          expect(text, isNot(contains('delete from migrations')));
+        }
+      });
+    }
+
+    test(
+      'nor for a schema',
+      () => within((_) async {
+        final db = App.make<DatabaseManager>();
+        final error = await db
+            .select('SELECT * FROM gone.horizon_jobs', const [], 'second')
+            .then<Object?>((_) => null, onError: (Object error) => error);
+        expect(error, isA<QueryException>());
+        for (final table in ['horizon_jobs', 'gone.horizon_jobs']) {
+          expect(
+            // ignore: invalid_use_of_internal_member (the framework's own)
+            db.missingTable(error, [table]),
+            isNull,
+          );
+        }
+      }),
+    );
+
+    test('by its name', () async {
+      final texts = await said(
+        horizon: 'DROP TABLE horizon_jobs',
+        session: 'DROP TABLE sessions',
+        relay: 'DROP TABLE broadcast_messages',
+      );
+      for (final (text, table, migration) in [
+        (texts.horizon, 'horizon_jobs', const CreateHorizonTables().name),
+        (texts.session, 'sessions', const CreateSessionsTable().name),
+        (
+          texts.relay,
+          'broadcast_messages',
+          const CreateBroadcastingTables().name,
+        ),
+      ]) {
+        expect(text, contains('[$table] is missing on the connection'));
+        expect(
+          text,
+          contains("`delete from migrations where migration = '$migration'`"),
+        );
+      }
+    });
+  });
+
   group('schema:diff', () {
     Future<(int, String)> diff([List<String> args = const []]) =>
         runCommand(SchemaDiffCommand(createApp), args);

@@ -489,28 +489,15 @@ final class DatabaseBroadcastRelay implements BroadcastRelay {
     await wakeups?.cancel();
   }
 
-  static final RegExp _missingTable = RegExp(
-    "no such table|doesn't exist|does not exist",
-    caseSensitive: false,
-  );
-
   /// [error], and what to do when it is a table missing on a [connection] of
-  /// its own: `migrate` leaves out a migration it has recorded, also one that
-  /// made the tables on the default connection, as it once did.
+  /// its own.
   Object _explained(Object error) {
-    final name = connection;
-    if (name == null ||
-        name == db.config.defaultConnection ||
-        !_missingTable.hasMatch('$error')) {
-      return error;
-    }
-    return '$error The broadcasting tables are missing on the connection '
-        '[$name] (REVERB_SCALING_CONNECTION): list CreateBroadcastingTables '
-        'in the migrations and run `dartisan migrate`. If it says there is '
-        'nothing to migrate, an earlier release made them on the default '
-        'connection: run `delete from migrations where migration = '
-        "'${const CreateBroadcastingTables().name}'` there, then "
-        '`dartisan migrate`. The old tables stay until you drop them.';
+    final advice = const CreateBroadcastingTables().whenMissing(
+      error,
+      db,
+      connection,
+    );
+    return advice == null ? error : '$error $advice';
   }
 
   Future<void> _sleep(Duration duration) async {

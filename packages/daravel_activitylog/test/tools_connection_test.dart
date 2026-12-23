@@ -158,6 +158,53 @@ void _tests(String? url) {
       expect(await _at(target, tables), contains('activity_log'));
     },
   );
+
+  test('the log says how to make the table only when it is missing', () async {
+    Future<String> said(String sql) async {
+      final app = createApp();
+      await app.boot();
+      try {
+        return await app.run(() async {
+          final logs = Log.spy();
+          await App.make<Migrator>().run();
+          await App.make<DatabaseManager>().unprepared(sql, 'audit');
+          await expectLater(
+            activity().log('hello'),
+            throwsA(isA<QueryException>()),
+          );
+          return logs.records.map((r) => r.message).join('\n');
+        });
+      } finally {
+        await app.shutdown();
+      }
+    }
+
+    // As Spatie v5 has the table.
+    expect(
+      await said('ALTER TABLE activity_log DROP COLUMN batch_uuid'),
+      isNot(contains('migrat')),
+    );
+    if (url == null) {
+      await _at(
+        audit,
+        (db) => db.unprepared('ALTER TABLE activity_log ADD batch_uuid text'),
+      );
+      expect(
+        await said(
+          'CREATE TRIGGER t AFTER INSERT ON activity_log '
+          'BEGIN INSERT INTO gone VALUES (1); END',
+        ),
+        isNot(contains('migrat')),
+      );
+    }
+    expect(
+      await said('DROP TABLE activity_log'),
+      allOf(
+        contains('[activity_log] is missing on the connection [audit]'),
+        contains('`delete from migrations'),
+      ),
+    );
+  });
 }
 
 final class _Capture implements Stdout {

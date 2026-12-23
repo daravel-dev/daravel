@@ -545,36 +545,15 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
     final last = _lastDropLog;
     if (last == null || now.difference(last) >= const Duration(minutes: 1)) {
       _lastDropLog = now;
+      final advice = const CreateHorizonTables()
+          // ignore: invalid_use_of_internal_member (the framework's own)
+          .whenMissing(error, database, connection);
       logger?.warning(
         'Horizon dropped $count record(s) of its database store '
         '(${reason.name})${error == null ? '' : ': $error'}.'
-        '${_missingTables(error)}',
+        '${advice == null ? '' : ' $advice'}',
       );
     }
-  }
-
-  static final RegExp _missingTable = RegExp(
-    "no such table|doesn't exist|does not exist",
-    caseSensitive: false,
-  );
-
-  /// What to do when [error] is a table missing on a [connection] of the
-  /// store's own: `migrate` leaves out a migration it has recorded, also one
-  /// that made the tables on the default connection, as it once did.
-  String _missingTables(Object? error) {
-    final name = connection;
-    if (name == null ||
-        name == database.config.defaultConnection ||
-        !_missingTable.hasMatch('$error')) {
-      return '';
-    }
-    return " Horizon's tables are missing on the connection [$name] "
-        '(HORIZON_STORE_CONNECTION): list CreateHorizonTables in the '
-        'migrations and run `dartisan migrate`. If it says there is nothing '
-        'to migrate, an earlier release made them on the default connection: '
-        'run `delete from migrations where migration = '
-        "'${const CreateHorizonTables().name}'` there, then `dartisan migrate`. "
-        'The old tables stay until you drop them.';
   }
 
   // -- reads ----------------------------------------------------------------

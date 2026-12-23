@@ -338,38 +338,24 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
     return utf8.decode(base64.decode('$payload'));
   }
 
-  static final RegExp _missingTable = RegExp(
-    "no such table|doesn't exist|does not exist",
-    caseSensitive: false,
-  );
-
   bool _said = false;
 
   /// Logs, once, what to do when [error] is the table missing on a
-  /// [connection] of its own: `migrate` leaves out a migration it has
-  /// recorded, also one that made the table on the default connection, as it
-  /// once did.
+  /// [connection] of its own.
   void _sayMissingTable(QueryException error) {
     final container = Container.current;
-    if (_said ||
-        // CreateSessionsTable makes the table of this name.
-        table != 'sessions' ||
-        connection == null ||
-        connection ==
-            container.tryMake<DatabaseManager>()?.config.defaultConnection ||
-        !_missingTable.hasMatch('${error.previous}')) {
+    final db = container.tryMake<DatabaseManager>();
+    // CreateSessionsTable makes the table of this name.
+    if (_said || db == null || table != 'sessions') {
       return;
     }
-    _said = true;
-    container.tryMake<Logger>()?.error(
-      'The table [$table] is missing on the connection [$connection] '
-      '(SESSION_CONNECTION): list CreateSessionsTable in the migrations and '
-      'run `dartisan migrate`. If it says there is nothing to migrate, an '
-      'earlier release made the table on the default connection: run '
-      '`delete from migrations where migration = '
-      "'${const CreateSessionsTable().name}'` there, then "
-      '`dartisan migrate`. The old table stays until you drop it.',
-    );
+    final advice = const CreateSessionsTable()
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        .whenMissing(error, db, connection);
+    if (advice != null) {
+      _said = true;
+      container.tryMake<Logger>()?.error(advice);
+    }
   }
 
   /// Inserts the row, or updates the one with this id, and never another
