@@ -1055,7 +1055,7 @@ Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
 
 ### Query baca pendek yang berbagi koneksi
-<!-- sha256:7170f42f5e13 -->
+<!-- sha256:787532d2ee2c -->
 
 Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
 bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
@@ -1095,7 +1095,7 @@ Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
 | Yang terjadi, dengan 64 pembaca | Mati | `8` |
 |---|---|---|
 | Server mengakhiri koneksi (`pg_terminate_backend`, restart, failover yang berhenti dengan rapi), 125 kali | 82 query baca gagal | 15 query baca gagal |
-| Satu koneksi macet, atau jaringan memutusnya tanpa pesan apa pun | 1 query baca gagal | sampai 8 query baca gagal |
+| Satu koneksi macet atau terputus tanpa pamit (karena jaringan, server yang crash, atau pooler yang menutupnya) | 1 query baca gagal | sampai 8 query baca gagal |
 
 Pada kasus pertama PostgreSQL berpamitan, dan dari situ diketahui query mana
 yang belum mulai ia eksekusi (mungkin sudah ia rencanakan). Query itu
@@ -1104,6 +1104,8 @@ dijalankan sekali lagi, di koneksinya sendiri dan dalam sisa waktunya;
 kedua tidak ada yang memberi tahu apakah sebuah query sudah berjalan, dan
 sebuah `SELECT` bisa menulis tanpa terlihat (misalnya lewat view yang memanggil
 fungsi). Jadi Daravel tidak mengirimnya lagi, dan Anda mendapat error-nya.
+Query baca yang memakai koneksinya sendirian tidak pernah dikirim lagi, pada
+kedua kasus itu.
 
 Dua hal lagi yang perlu diketahui:
 

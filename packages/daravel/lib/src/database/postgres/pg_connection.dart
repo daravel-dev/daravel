@@ -467,21 +467,20 @@ final class PgWireConnection implements PgConnection {
     try {
       final socket = await _open((raw) {
         if (_isClosed) {
-          unawaited(_closeSocket(raw));
+          unawaited(closePgSocket(raw));
           throw StateError('Closed while it connected.');
         }
         _socket = raw;
       });
       _socket = socket;
       if (_isClosed) {
-        unawaited(_closeSocket(socket));
+        unawaited(closePgSocket(socket));
         return;
       }
       socket.writeEventsEnabled = false;
       socket.listen(
         _event,
-        onError: (Object error) =>
-            _shut(pg.PgException('Socket error: $error')),
+        onError: (Object error) => _gone('Socket error: $error'),
         onDone: _gone,
       );
       final endpoint = _settings.endpoint;
@@ -584,22 +583,28 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  /// The other side has ended the connection.
-  void _gone() {
+  /// The other side has ended the connection, or reset it.
+  ///
+  /// A server process that ends while something it was sent waits unread, as
+  /// with reads that share the connection, makes its system reset it. The
+  /// socket is closed after this, with what is not read by then.
+  void _gone([
+    String why =
+        'The underlying socket to Postgres has been closed unexpectedly.',
+  ]) {
+    final isReading = _hasEnded;
     _hasEnded = true;
     // Why may still be waiting to be read.
-    while (!_isClosed) {
-      final data = _socket?.read();
-      if (data == null) {
+    while (!_isClosed && !isReading) {
+      // With a length: without one, it asserts that a read event has come, and
+      // a write that failed may be what tells of the reset.
+      final data = _socket?.read(64 * 1024);
+      if (data == null || data.isEmpty) {
         break;
       }
       _arrived(data);
     }
-    _shut(
-      pg.PgException(
-        'The underlying socket to Postgres has been closed unexpectedly.',
-      ),
-    );
+    _shut(pg.PgException(why));
   }
 
   void _flush(PgWriter writer) => _write(writer.written);
@@ -1702,7 +1707,7 @@ final class PgWireConnection implements PgConnection {
       await () async {
         final opened = socket = await _open((raw) {
           if (gaveUp) {
-            unawaited(_closeSocket(raw));
+            unawaited(closePgSocket(raw));
             throw StateError('Too late.');
           }
           socket = raw;
@@ -1749,7 +1754,7 @@ final class PgWireConnection implements PgConnection {
     } finally {
       gaveUp = true;
       if (socket case final socket?) {
-        unawaited(_closeSocket(socket));
+        unawaited(closePgSocket(socket));
       }
     }
   });
@@ -2125,7 +2130,7 @@ final class PgWireConnection implements PgConnection {
     if (socket == null) {
       _closed.complete();
     } else {
-      unawaited(_closeSocket(socket).whenComplete(_closed.complete));
+      unawaited(closePgSocket(socket).whenComplete(_closed.complete));
     }
     if (_loggingIn case final waiting? when !waiting.isCompleted) {
       waiting.completeError(cause, StackTrace.current);
@@ -2154,9 +2159,6 @@ final class PgWireConnection implements PgConnection {
       call.complete();
     }
   }
-
-  static Future<void> _closeSocket(RawSocket socket) =>
-      socket.close().then<void>((_) {}, onError: (_) {});
 
   // --- The session --------------------------------------------------------
 

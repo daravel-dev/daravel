@@ -331,74 +331,103 @@ void main() {
     print('$failed reads failed with 10 backends');
   });
 
-  test('A read whose backend is ended runs once, also when it is sent again: '
-      'each run draws a number, and none is missing', () async {
-    // Looks like a plain read, and leaves a trace that no rollback takes away.
-    await admin.unprepared(
-      'DROP VIEW IF EXISTS ${table}_runs; '
-      'DROP SEQUENCE IF EXISTS ${table}_seq; '
-      'CREATE SEQUENCE ${table}_seq; '
-      "CREATE VIEW ${table}_runs AS SELECT nextval('${table}_seq') AS run;",
-    );
-    addTearDown(
-      () => admin.unprepared(
-        'DROP VIEW ${table}_runs; DROP SEQUENCE ${table}_seq;',
-      ),
-    );
-    final driver = await open(pool: 3);
-    driver.poolWaits = (_) {}; // So that poolUsage() counts.
-    const drawn = 'SELECT run, \$1::bigint AS id FROM ${table}_runs';
-    final runs = <Object?>[];
-    var failed = 0;
-    var goesOn = true;
-    var next = 0;
-    Future<void> reader() async {
-      while (goesOn) {
-        final id = ++next;
-        try {
-          final row = (await driver.select(drawn, [id])).single;
-          expect(row['id'], id);
-          runs.add(row['run']);
-        } on pg.ServerException catch (error) {
-          expect(error.code, '57P01');
-          failed++;
+  // A backend that ends with reads unread makes its system reset the
+  // connection: its last words are in the socket then, and have to be read
+  // first. Docker's proxy on 127.0.0.1 passes no reset on, so without the fix
+  // this was red with the address of the server itself.
+  final tls = Platform.environment['DARAVEL_TEST_PG_TLS'] ?? '';
+  for (final (name, address) in [('', url), (', with TLS', tls)]) {
+    test('A read whose backend is ended runs once, also when it is sent again: '
+        'each run draws a number, and none is missing$name', () async {
+      final isSecure = address == tls;
+      final uri = Uri.parse(address);
+      Future<PostgresDriver> connected(int pool, {int shared = 0}) async {
+        final [username, secret] = uri.userInfo.split(':');
+        final driver = PostgresDriver(
+          host: uri.host,
+          port: uri.port,
+          database: uri.path.substring(1),
+          username: username,
+          password: Uri.decodeComponent(secret),
+          maxConnections: pool,
+          sharedReads: shared,
+          client: PostgresClient.daravel,
+          sslMode: isSecure ? PostgresSslMode.require : PostgresSslMode.disable,
+        );
+        await driver.connect();
+        addTearDown(driver.close);
+        return driver;
+      }
+
+      final admin = await connected(2);
+      // Looks like a plain read, and leaves a trace that no rollback takes away.
+      await admin.unprepared(
+        'DROP VIEW IF EXISTS ${table}_runs; '
+        'DROP SEQUENCE IF EXISTS ${table}_seq; '
+        'CREATE SEQUENCE ${table}_seq; '
+        "CREATE VIEW ${table}_runs AS SELECT nextval('${table}_seq') AS run;",
+      );
+      addTearDown(
+        () => admin.unprepared(
+          'DROP VIEW ${table}_runs; DROP SEQUENCE ${table}_seq;',
+        ),
+      );
+      final driver = await connected(3, shared: 8);
+      driver.poolWaits = (_) {}; // So that poolUsage() counts.
+      const drawn = 'SELECT run, \$1::bigint AS id FROM ${table}_runs';
+      final runs = <Object?>[];
+      var failed = 0;
+      var goesOn = true;
+      var next = 0;
+      Future<void> reader() async {
+        while (goesOn) {
+          final id = ++next;
+          try {
+            final row = (await driver.select(drawn, [id])).single;
+            expect(row['id'], id);
+            runs.add(row['run']);
+          } on pg.ServerException catch (error) {
+            expect(error.code, '57P01');
+            failed++;
+          }
         }
       }
-    }
 
-    final readers = [for (var i = 0; i < 40; i++) reader()];
-    var killed = 0;
-    int again() => driver.poolUsage()!.readsSentAgain!;
-    final watch = Stopwatch()..start();
-    // A statement rests for a second when it is held up, as by the logins that
-    // follow, on a busy machine: only while they share does it say anything.
-    while (again() < 50 && watch.elapsed < const Duration(seconds: 25)) {
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-      if (driver.poolUsage()!.waiting > 30) {
-        continue; // Of the 40, more than 10 have a place when they share.
+      final readers = [for (var i = 0; i < 40; i++) reader()];
+      var killed = 0;
+      int again() => driver.poolUsage()!.readsSentAgain!;
+      final watch = Stopwatch()..start();
+      // A statement rests for a second when it is held up, as by the logins that
+      // follow, on a busy machine: only while they share does it say anything.
+      while (again() < 50 && watch.elapsed < const Duration(seconds: 25)) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        if (driver.poolUsage()!.waiting > 30) {
+          continue; // Of the 40, more than 10 have a place when they share.
+        }
+        final rows = await admin.select(
+          'SELECT count(pg_terminate_backend(pid)) AS n FROM (SELECT pid FROM '
+          'pg_stat_activity WHERE datname = current_database() '
+          "AND query LIKE 'SELECT run,%' LIMIT 1) AS one",
+        );
+        killed += rows.single['n']! as int;
       }
-      final rows = await admin.select(
-        'SELECT count(pg_terminate_backend(pid)) AS n FROM (SELECT pid FROM '
-        "pg_stat_activity WHERE query LIKE 'SELECT run,%' LIMIT 1) AS one",
+      goesOn = false;
+      await Future.wait(readers);
+      final last =
+          (await admin.select('SELECT last_value AS n FROM ${table}_seq'))
+                  .single['n']!
+              as int;
+      print(
+        '$killed backends ended: ${runs.length} answers, $failed errors, '
+        '${again()} sent again, $last runs',
       );
-      killed += rows.single['n']! as int;
-    }
-    goesOn = false;
-    await Future.wait(readers);
-    final last =
-        (await admin.select('SELECT last_value AS n FROM ${table}_seq'))
-                .single['n']!
-            as int;
-    print(
-      '$killed backends ended: ${runs.length} answers, $failed errors, '
-      '${again()} sent again, $last runs',
-    );
-    expect(runs.toSet(), hasLength(runs.length));
-    expect(last - runs.length, inInclusiveRange(0, failed));
-    expect(again(), greaterThanOrEqualTo(50));
-    // Not more than without sharing: the one that ran.
-    expect(failed, lessThanOrEqualTo(killed));
-  });
+      expect(runs.toSet(), hasLength(runs.length));
+      expect(last - runs.length, inInclusiveRange(0, failed));
+      expect(again(), greaterThanOrEqualTo(50));
+      // Not more than without sharing: the one that ran.
+      expect(failed, lessThanOrEqualTo(killed));
+    }, skip: address.isEmpty ? 'DARAVEL_TEST_PG_TLS is not set' : null);
+  }
 
   test('What a request sets for its session or transaction reaches no shared '
       'read: row-level security', () async {

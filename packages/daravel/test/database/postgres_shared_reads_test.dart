@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -1105,6 +1106,52 @@ void main() {
       expect(ran, 0);
     });
 
+    // A process that ends with reads unread makes its system reset the
+    // connection. A read sent just then fails to go out, with what the server
+    // said before still there to be read.
+    test('is reset with its last words unread: they are the error', () async {
+      final server = _Server();
+      final connection = await connect(server);
+      final got = await all([
+        connection.select(read, [
+          pg.TypedValue(
+            pg.Type.jsonb,
+            _Closes(() => server.reset(lastWords())),
+          ),
+        ]),
+        connection.select(read, [2]),
+      ]);
+      expect(
+        got,
+        everyElement(
+          isA<PgNotRun>().having(
+            (e) => e.cause,
+            'cause',
+            isA<pg.ServerException>().having((e) => e.code, 'code', '57P01'),
+          ),
+        ),
+      );
+      expect(connection.isOpen, isFalse);
+    }, testOn: 'linux');
+
+    test('is reset without a word: nothing says that no read ran', () async {
+      final server = _Server();
+      final connection = await connect(server);
+      final got = await all([
+        connection.select(read, [
+          pg.TypedValue(pg.Type.jsonb, _Closes(() => server.reset(const []))),
+        ]),
+        connection.select(read, [2]),
+      ]);
+      expect(
+        got,
+        everyElement(
+          allOf(isA<pg.PgException>(), isNot(isA<pg.ServerException>())),
+        ),
+      );
+      expect(connection.isOpen, isFalse);
+    }, testOn: 'linux');
+
     test('closes once the answers that nobody waits for have come', () async {
       final server = _Server();
       final connection = await connect(
@@ -1322,6 +1369,23 @@ final class _Server {
   void drop() {
     for (final session in _open) {
       session.socket.destroy();
+    }
+  }
+
+  /// Says [words] and resets every session (Linux).
+  void reset(List<int> words) {
+    for (final session in _open) {
+      session.send(words);
+      session.socket
+        // SO_LINGER, on and for 0 seconds.
+        ..setRawOption(
+          RawSocketOption(
+            RawSocketOption.levelSocket,
+            13,
+            Uint8List.sublistView(Int32List.fromList([1, 0])),
+          ),
+        )
+        ..destroy();
     }
   }
 
