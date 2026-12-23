@@ -425,6 +425,20 @@ void main() {
           expect(page.body, contains('***'), reason: path);
         }
 
+        // In more than one encoding at once, beside text that cannot be
+        // decoded, and encoded twice (a URL inside the URL).
+        for (final path in [
+          '/pair/7-tok%2Fsecret-441-tok%2fsecret-441',
+          '/reset/tok%2Fsecret-441/3?ref=tok%2Fsecret-441-%74ok%2fsecret-441',
+          '/reset/tok%2Fsecret-441/3?ref=tok%2fsecret-441%zz',
+          '/reset/tok%2Fsecret-441/3?next=%2Fpair%2F7-tok%252Fsecret-441',
+        ]) {
+          final page = await html(application, path);
+          expect(page.status, 500, reason: path);
+          expect(page.body, isNot(contains('secret-441')), reason: path);
+          expect(page.body, contains('***'), reason: path);
+        }
+
         // A short one encoded in the path: its segment, decoded.
         final encoded = (await html(application, '/reset/a%21b/3')).body;
         expect(encoded, isNot(contains('a%21b')));

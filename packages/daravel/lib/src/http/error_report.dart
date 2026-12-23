@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -537,7 +538,7 @@ String _maskSecretPath(String path, List<String> secrets) {
     }
   }
   for (var i = 0; i < segments.length; i++) {
-    segments[i] = _maskInside(segments[i], decoded[i], secrets);
+    segments[i] = _maskInside(segments[i], secrets);
   }
   return segments.join('/');
 }
@@ -559,43 +560,63 @@ String _maskSecretQuery(String query, List<String> secrets) {
         final plain = _decode(value.replaceAll('+', ' '));
         final masked = secrets.any((s) => s == plain || s == value)
             ? '***'
-            : _maskInside(value, plain, secrets);
+            : _maskInside(value, secrets, query: true);
         return '${pair.substring(0, equals + 1)}$masked';
       })
       .join('&');
 }
 
-String _maskInside(String raw, String decoded, List<String> secrets) {
+/// [raw] (a path segment, or with [query] a value of the query string)
+/// with every one of [secrets] of [_secretInsideFrom] characters or more
+/// masked, however it is encoded.
+String _maskInside(String raw, List<String> secrets, {bool query = false}) {
   if (raw == '***') {
     return raw;
   }
+  final long = [
+    for (final secret in secrets)
+      if (secret.length >= _secretInsideFrom) secret,
+  ];
   var text = raw;
-  var changed = false;
-  for (final secret in secrets) {
-    if (secret.length < _secretInsideFrom) {
-      continue;
-    }
+  for (final secret in long) {
     for (final form in {secret, Uri.encodeComponent(secret)}) {
-      if (text.contains(form)) {
-        text = text.replaceAll(form, '***');
-        changed = true;
-      }
+      text = text.replaceAll(form, '***');
     }
   }
-  if (changed) {
+  // What is left may hold one encoded otherwise than encodeComponent would
+  // (`%74ok`, `%2f`): masked in the decoded text, encoded again. Text that
+  // holds one only once it is decoded again (a URL inside the URL) is
+  // masked whole.
+  var plain = _decodeLoosely(query ? text.replaceAll('+', ' ') : text);
+  if (plain == text) {
     return text;
   }
-  // Encoded otherwise than encodeComponent would (`%74ok`): masked in the
-  // decoded text, encoded again.
-  var plain = decoded;
-  for (final secret in secrets) {
-    if (secret.length >= _secretInsideFrom && plain.contains(secret)) {
-      plain = plain.replaceAll(secret, '\u0000');
-      changed = true;
+  if (long.any(plain.contains)) {
+    for (final secret in long) {
+      plain = plain.replaceAll(secret, '***');
+    }
+    text = Uri.encodeComponent(plain);
+  }
+  for (var i = 0; i < 3; i++) {
+    plain = _decodeLoosely(plain);
+    if (long.any(plain.contains)) {
+      return '***';
     }
   }
-  return changed ? Uri.encodeComponent(plain).replaceAll('%00', '***') : raw;
+  return text;
 }
+
+/// [text] with every percent-encoded byte decoded, whatever stands beside
+/// it: where [_decode] gives up, this still finds what is hidden in it.
+String _decodeLoosely(String text) => text.replaceAllMapped(
+  _encodedBytes,
+  (match) => utf8.decode([
+    for (var i = match.start + 1; i < match.end; i += 3)
+      int.parse(text.substring(i, i + 2), radix: 16),
+  ], allowMalformed: true),
+);
+
+final RegExp _encodedBytes = RegExp('(?:%[0-9A-Fa-f]{2})+');
 
 String _decode(String text) {
   try {
