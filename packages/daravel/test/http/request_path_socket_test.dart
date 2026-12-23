@@ -135,6 +135,51 @@ void main() {
     });
   });
 
+  test('the URI is the one the request came with, whenever it is asked '
+      'for', () async {
+    final engine = await serve(
+      (router) => router.get('/a/{b}', (request) async {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        final uri = request.uri;
+        return [
+          '$uri',
+          request.url,
+          request.host,
+          request.port,
+          request.scheme,
+          request.path,
+          request.query,
+          identical(uri, request.uri),
+        ];
+      }),
+      middleware: (middleware) => middleware.prepend(
+        FunctionalMiddleware((request, next) {
+          request.headers.set('host', 'other.test');
+          return next(request);
+        }),
+      ),
+    );
+    for (final (path, own) in [
+      ('/a/b?c=d&c=e', '/a/b'),
+      ('/a/b%20c?c=e', '/a/b%20c'),
+    ]) {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}$path'),
+      );
+      request.headers.set('host', 'Shop.Test:81');
+      expect(jsonDecode(await utf8.decodeStream(await request.close())), [
+        'http://shop.test:81$path',
+        'http://shop.test:81$own',
+        'shop.test',
+        81,
+        'http',
+        own,
+        {'c': 'e'},
+        true,
+      ]);
+    }
+  });
+
   group('the log context has the ids of the start of the request', () {
     const given = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
     const other = '00-11111111111111111111111111111111-2222222222222222-01';
