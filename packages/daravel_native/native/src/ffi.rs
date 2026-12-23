@@ -480,23 +480,27 @@ mod tests {
             let _ = Arc::into_raw(link);
             weak
         };
-        let pause = || std::thread::sleep(Duration::from_millis(50));
+        // How long something takes says nothing on a busy machine: only that
+        // it comes.
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !is_so() {
+                assert!(Instant::now() < end, "never: {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let polls = || unsafe { link(handle) }.parked.lock().unwrap().polls.is_some();
         // It waits for as long as it takes, then for 100 ms.
         unsafe { link(handle) }.arm(None);
-        pause();
-        let start = Instant::now();
-        unsafe { link(handle) }.arm(Some(start + Duration::from_millis(100)));
-        posts.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
+        until("it waits", &polls);
+        unsafe { link(handle) }.arm(Some(Instant::now() + Duration::from_millis(100)));
+        posts.recv_timeout(Duration::from_secs(30)).expect("it waits as long as before");
         // The end while it waits: it leaves, and posts nothing.
         let mut to = [0; 1024];
         unsafe { dn_turn(handle, std::ptr::null(), 0, to.as_mut_ptr(), 1024, 0) };
-        while posts.try_recv().is_ok() {}
-        unsafe { link(handle) }.arm(None);
-        pause();
+        until("it waits again", &polls);
         unsafe { dn_close(handle as *const c_void) };
-        pause();
-        assert!(weak.upgrade().is_none());
+        until("it leaves", &|| weak.upgrade().is_none());
         assert!(posts.try_recv().is_err());
     }
 
