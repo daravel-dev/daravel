@@ -184,6 +184,9 @@ final class RedisConnection {
   /// that was the last at the last [_flush].
   int _ready = 0;
 
+  /// How many bytes of [_out] the socket has taken.
+  int _taken = 0;
+
   /// How many commands at the end of [_pending] are not written yet.
   int _unwritten = 0;
   bool _flushScheduled = false;
@@ -337,20 +340,22 @@ final class RedisConnection {
   /// Writes what is ready, as far as the socket takes it; the rest when it
   /// has room.
   void _writeReady() {
-    var at = 0;
-    while (at < _ready) {
-      final written = _socket.write(_out.bytes, at, _ready - at);
+    while (_taken < _ready) {
+      final written = _socket.write(_out.bytes, _taken, _ready - _taken);
       if (written == 0) {
         _socket.writeEventsEnabled = true;
         break;
       }
-      at += written;
+      _taken += written;
     }
-    if (at > 0) {
-      _out.discard(at);
-      _ready -= at;
+    // What is left moves to the front only when it is the smaller part: TLS
+    // takes 8 KB at a time, of a value of any size.
+    if (_taken > 0 && _taken * 2 >= _out.length) {
+      _out.discard(_taken);
+      _ready -= _taken;
+      _taken = 0;
     }
-    if (_ready == 0 && _undoing != null) {
+    if (_ready == _taken && _undoing != null) {
       // The undo commands are out: this side has no more to say.
       _socket.shutdown(SocketDirection.send);
     }
@@ -371,7 +376,7 @@ final class RedisConnection {
           _ended('Malformed reply: ${error.message}');
         }
       case RawSocketEvent.write:
-        if (_ready > 0) {
+        if (_ready > _taken) {
           _writeReady();
         }
       case RawSocketEvent.readClosed:
@@ -476,7 +481,10 @@ final class RedisConnection {
       // to be read: that comes first.
       _looked = true;
       _wakeAt = now;
-      _timer = _zone.createTimer(Duration.zero, _expire);
+      _timer = _zone.createTimer(
+        config.tls ? _decrypting : Duration.zero,
+        _expire,
+      );
       return;
     }
     for (final command in _pending) {
@@ -493,6 +501,10 @@ final class RedisConnection {
 
   /// A timer that fires so many microseconds late found the isolate busy.
   static const int _late = 5000;
+
+  /// What TLS gets to hand over what has arrived: it decrypts on another
+  /// thread, and tells of it some turns of the event loop later.
+  static const Duration _decrypting = Duration(milliseconds: 20);
   bool _looked = false;
 
   // ---- the end ----

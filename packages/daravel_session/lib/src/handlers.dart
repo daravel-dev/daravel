@@ -456,19 +456,17 @@ final class CacheSessionHandler implements RenewingSessionHandler {
   /// As [write], where the cache still holds the session
   /// ([CacheRepository.replace]).
   @override
-  Future<bool> replace(String id, String payload, {Request? request}) async {
-    final replaced = await ServiceUnavailableHttpException.guard(
-      () => cache.replace(id, payload, ttl: lifetime),
-    );
-    _writesOnly = _refused;
-    return replaced;
-  }
+  Future<bool> replace(String id, String payload, {Request? request}) =>
+      ServiceUnavailableHttpException.guard(
+        () => cache.replace(id, payload, ttl: lifetime),
+      );
 
-  /// Whether [cache] refused the last [renew].
-  bool _refused = false;
-
-  /// Whether it took a write after that, so it is the renewal it refuses.
+  /// Whether [cache] may not extend the life of an entry ([_forbidden]).
   bool _writesOnly = false;
+
+  /// What Redis answers when the user may not run a command, or it has none
+  /// of that name. Any other error (`BUSY`, `MISCONF`) passes.
+  static final RegExp _forbidden = RegExp(r'\bNOPERM\b|unknown command');
 
   /// As [replace], with [CacheRepository.touch], in a store that other servers
   /// share and that does it in one step (Redis): there it spares the payload
@@ -485,15 +483,15 @@ final class CacheSessionHandler implements RenewingSessionHandler {
       return null;
     }
     try {
-      final renewed = await cache.touch(id, lifetime);
-      _refused = false;
-      return renewed;
+      return await cache.touch(id, lifetime);
     } on CacheUnreachableException catch (error, stack) {
       _unavailable(error, stack);
-    } on Exception {
-      // A Redis user without `PEXPIRE`, which 1.32 did not need here. Not
-      // asked again once the write went through.
-      _refused = true;
+    } on Exception catch (error) {
+      // 1.32 did not need `PEXPIRE` here: a user without it gets the session
+      // written, from now on without asking first.
+      if (_forbidden.hasMatch('$error')) {
+        _writesOnly = true;
+      }
       return null;
     }
   }

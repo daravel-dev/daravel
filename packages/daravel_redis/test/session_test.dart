@@ -194,6 +194,22 @@ void main() {
       ]);
     });
 
+    test('is written while Redis is busy, and renewed again after', () async {
+      redis.answer = (args, _) => args.first == 'PEXPIRE'
+          ? '-BUSY Redis is busy running a script.'
+          : null;
+      await app.run(visit);
+      redis.answer = null;
+      await app.run(visit);
+      expect(redis.commands.where((name) => name != 'SELECT'), [
+        'GET',
+        'PEXPIRE',
+        'SET',
+        'GET',
+        'PEXPIRE',
+      ]);
+    });
+
     test('gets a 503 of a server that is gone, after one try', () async {
       await app.run(() async {
         final session = Session(name: 's', handler: handler, id: id);

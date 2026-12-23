@@ -71,6 +71,12 @@ Future<void> _until(bool Function() met) async {
 }
 
 void main() {
+  final certificates = selfSignedCertificates();
+  tearDownAll(() async {
+    if (certificates != null) {
+      await Directory(certificates).delete(recursive: true);
+    }
+  });
   late _Listening server;
   late RedisClient client;
 
@@ -228,6 +234,25 @@ void main() {
       expect(await sent, 'PONG');
     });
 
+    test('has that over TLS too', () async {
+      SecurityContext.defaultContext.setTrustedCertificates(
+        '$certificates/cert.pem',
+      );
+      final port = await _serveAfter(
+        const Duration(milliseconds: 100),
+        certificates: certificates,
+      );
+      final client = RedisClient(RedisConnectionConfig(port: port, tls: true));
+      addTearDown(client.close);
+      expect(await client.command(['WARM']), 'PONG');
+      final sent = client.command([
+        'BUSY',
+      ], timeout: const Duration(milliseconds: 50));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      sleep(const Duration(milliseconds: 250));
+      expect(await sent, 'PONG');
+    }, skip: certificates == null ? 'openssl is not installed' : false);
+
     test('has all of its time from when it is written', () async {
       final port = await _serveAfter(const Duration(milliseconds: 20));
       final client = RedisClient(RedisConnectionConfig(port: port));
@@ -354,9 +379,7 @@ void main() {
       expect(asked, List.filled(2, '127.0.0.1:${server.port}'));
     });
 
-    final certificates = selfSignedCertificates();
     test('does not open one with TLS', () async {
-      addTearDown(() => Directory(certificates!).delete(recursive: true));
       final told = <String>[];
       ClientSockets.use(
         (host, port, {timeout}) => fail('asked for a TLS connection'),
@@ -386,16 +409,34 @@ final class _Broken {
 
 /// A server in an isolate of its own, which this one cannot hold up: it says
 /// `PONG` to each command [wait] after it came. Gives its port.
-Future<int> _serveAfter(Duration wait) async {
+Future<int> _serveAfter(Duration wait, {String? certificates}) async {
   final ports = ReceivePort();
-  final isolate = await Isolate.spawn(_answer, (ports.sendPort, wait));
+  final isolate = await Isolate.spawn(_answer, (
+    ports.sendPort,
+    wait,
+    certificates,
+  ));
   addTearDown(isolate.kill);
   return await ports.first as int;
 }
 
-Future<void> _answer((SendPort, Duration) of) async {
-  final (ready, wait) = of;
-  final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+Future<void> _answer((SendPort, Duration, String?) of) async {
+  final (ready, wait, certificates) = of;
+  final Stream<Socket> server;
+  final int port;
+  if (certificates == null) {
+    final plain = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    (server, port) = (plain, plain.port);
+  } else {
+    final secure = await SecureServerSocket.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+      SecurityContext()
+        ..useCertificateChain('$certificates/cert.pem')
+        ..usePrivateKey('$certificates/key.pem'),
+    );
+    (server, port) = (secure, secure.port);
+  }
   server.listen((socket) {
     socket.setOption(SocketOption.tcpNoDelay, true);
     socket.done.ignore();
@@ -404,5 +445,5 @@ Future<void> _answer((SendPort, Duration) of) async {
     );
     socket.listen(decoder.add, onError: (Object _) {});
   });
-  ready.send(server.port);
+  ready.send(port);
 }
