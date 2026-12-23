@@ -2200,6 +2200,8 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       );
     }
     Future<my.IResultSet> running;
+    // Whether the work's limit, not [timeout], bounds the statement.
+    var ofWork = false;
     // Always with [mayKill], also for the connection's own timeout: `execute`
     // would send its KILL to whichever server answers.
     if (limited || !serverSide) {
@@ -2211,7 +2213,11 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       running = _connection.executeWithin(
         sql,
         mysqlBindings(bindings),
-        () => _limit() ?? timeout,
+        () {
+          final left = _limit();
+          ofWork = left != null;
+          return left ?? timeout;
+        },
         mayKill,
         numbers: true,
       );
@@ -2253,6 +2259,11 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
         );
       }
       rethrow;
+    } on MySQLTimeoutException catch (error) {
+      if (ofWork) {
+        rethrow;
+      }
+      throw StatementTimeoutException(error.message, timeout: timeout);
     }
   }
 
@@ -2547,17 +2558,18 @@ enum StatementTimeoutMode {
 }
 
 /// A statement stopped for running past `DB_QUERY_TIMEOUT`: by the server
-/// ([code] 3024 on MySQL, 1969 on MariaDB) or by the client backstop
-/// ([code] null, the connection closed). It reaches the application as the
+/// ([code] 3024 on MySQL, 1969 on MariaDB), by the client in
+/// [StatementTimeoutMode.client] or by the client backstop, which closes the
+/// connection ([code] null for both). It reaches the application as the
 /// [QueryException.previous] of the failed query, and is never retried.
 final class StatementTimeoutException implements Exception {
   /// A statement that ran past [timeout].
   const StatementTimeoutException(this.message, {this.code, this.timeout});
 
-  /// What the server (or the backstop) said.
+  /// What the server (or the client) said.
   final String message;
 
-  /// The server's error code, or null for the client backstop.
+  /// The server's error code, or null when the client stopped it.
   final int? code;
 
   /// The configured `DB_QUERY_TIMEOUT`.

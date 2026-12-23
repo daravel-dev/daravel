@@ -35,6 +35,22 @@ void main() {
       expect(phpDateMatchesFormat('1793350800', 'U'), isTrue);
     });
 
+    test('a Unix time with its fraction, as PHP', () {
+      for (final (text, format) in [
+        ('1700000000.123456', 'U.u'),
+        ('123456.1700000000', 'u.U'),
+        ('1700000000.123', 'U.v'),
+        ('-1.500000', 'U.u'),
+        ('-5 007', 'U v'),
+      ]) {
+        expect(phpDateMatchesFormat(text, format), isTrue, reason: text);
+      }
+      expect(phpDateMatchesFormat('8640000000000.500000', 'U.u'), isFalse);
+      // `u` writes six digits; Laravel compares numbers as numbers.
+      expect(phpDateMatchesFormat('1700000000.12', 'U.u'), isTrue);
+      expect(phpDateMatchesFormat('1700000000.5', 'U.u'), isTrue);
+    });
+
     test('what PHP reads differently fails', () {
       // Overflow: Feb 30 becomes Mar 2, which formats differently.
       expect(phpDateMatchesFormat('2026-02-30', 'Y-m-d'), isFalse);

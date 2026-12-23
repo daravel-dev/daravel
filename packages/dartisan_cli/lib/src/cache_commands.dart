@@ -7,7 +7,9 @@ import '../dartisan_cli.dart';
 
 /// `cache:clear [store] [--locks]` — flushes the default (or named) cache
 /// store. Its locks stay unless `--locks` is given, as in Laravel, so a
-/// clear in production does not hand a held lock to a second holder.
+/// clear in production does not hand a held lock to a second holder. A store
+/// that cannot release its locks is left as it is with `--locks`: exit
+/// code 1.
 final class CacheClearCommand extends DaravelCommand {
   /// The `dartisan cache:clear` command.
   CacheClearCommand(super.createApp) {
@@ -28,8 +30,15 @@ final class CacheClearCommand extends DaravelCommand {
   Future<int> run() => withApp((app) async {
     final store = argResults!.rest.isEmpty ? null : argResults!.rest.first;
     final cache = App.make<CacheManager>().store(store);
-    await cache.flush();
     final locks = argResults!['locks'] as bool;
+    if (locks && !cache.supportsFlushingLocks) {
+      stderr.writeln(
+        'This cache store does not support clearing locks'
+        '${store == null ? '' : ' ($store)'}; nothing was cleared.',
+      );
+      return 1;
+    }
+    await cache.flush();
     if (locks) {
       await cache.flushLocks();
     }

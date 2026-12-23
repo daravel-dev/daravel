@@ -25,7 +25,7 @@ Future<Application> _booted(
   final builder = Application.configure(basePath: Directory.systemTemp.path)
       .withEnv({
         'APP_ENV': 'production',
-        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
         'DB_CONNECTION': 'pgsql',
         'LOG_CHANNEL': 'null',
         ...env,

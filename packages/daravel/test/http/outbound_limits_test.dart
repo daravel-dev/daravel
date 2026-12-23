@@ -182,6 +182,38 @@ void main() {
       await streamed.firstClosed.timeout(const Duration(seconds: 10));
     });
 
+    test(
+      'an answer without a body may declare any length: HEAD, 304',
+      () async {
+        for (final status in ['200 OK', '304 Not Modified']) {
+          final described = await upstream((socket) {
+            socket.write('HTTP/1.1 $status\r\ncontent-length: 5000\r\n\r\n');
+          });
+          final url = 'http://127.0.0.1:${described.port}/big';
+          final request = factory.request().maxResponseSize(1000);
+          final response = status.startsWith('304')
+              ? await request.get(url)
+              : await request.head(url);
+          expect(response.header('content-length'), '5000');
+          expect(response.bodyBytes, isEmpty);
+        }
+
+        final described = await upstream((socket) {
+          socket.write('HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\n');
+        });
+        final dir = Directory.systemTemp.createTempSync('daravel_head_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final file = File('${dir.path}/probe');
+        final kept = await factory
+            .request()
+            .maxResponseSize(1000)
+            .sinkToFile(file)
+            .head('http://127.0.0.1:${described.port}/big');
+        expect(kept.bytesWritten, 0);
+        expect(file.lengthSync(), 0);
+      },
+    );
+
     test('the default limit is generous, and bodyBytes keeps binary '
         'bodies', () async {
       expect(factory.maxResponseBytes, 32 * 1024 * 1024);

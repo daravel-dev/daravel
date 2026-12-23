@@ -415,7 +415,7 @@ void main() {
   test('outside local, every endpoint needs the gate', () async {
     await boot({
       'APP_ENV': 'production',
-      'APP_KEY': 'base64:${base64.encode(List.filled(32, 7))}',
+      'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 7))}',
     });
     HorizonDashboard.auth(null);
     for (final (method, path) in [
@@ -547,7 +547,7 @@ void main() {
   test('the page needs the gate outside local too', () async {
     await boot({
       'APP_ENV': 'production',
-      'APP_KEY': 'base64:${base64.encode(List.filled(32, 7))}',
+      'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 7))}',
     });
     HorizonDashboard.auth(null);
     expect((await client.get('/horizon')).status, 403);
@@ -671,7 +671,7 @@ void main() {
     HorizonDashboard.auth(null);
     await boot({
       'APP_ENV': 'production',
-      'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
       'HORIZON_PATH': '/',
     });
     expect((await client.get('/dashboard')).status, 403);

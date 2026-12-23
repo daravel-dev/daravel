@@ -67,7 +67,8 @@ final class BroadcastApp {
   /// The secret that signs channel authorizations and HTTP API calls.
   final String secret;
 
-  /// Origin host patterns allowed to connect (`*` for any).
+  /// Origin host patterns allowed to connect (`*` for any), in any case; one
+  /// with a port (`app.example.com:8443`) allows that port only.
   final List<String> allowedOrigins;
 
   /// The most open connections across the server's isolates (`0` for no

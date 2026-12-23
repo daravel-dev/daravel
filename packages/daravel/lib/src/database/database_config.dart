@@ -661,9 +661,11 @@ final class DatabaseConfig implements ConfigSection {
             // the server, as PDO MySQL does with MYSQL_ATTR_SSL_CA.
             'sslmode': env.maybeString('DB_SSLMODE'),
             // Laravel's config/database.php names the CA MYSQL_ATTR_SSL_CA.
-            'sslrootcert':
-                env.maybeString('DB_SSLROOTCERT') ??
-                env.maybeString('MYSQL_ATTR_SSL_CA'),
+            // `DB_SSLROOTCERT=` names none.
+            'sslrootcert': switch (env.maybeString('DB_SSLROOTCERT')) {
+              null || '' => env.maybeString('MYSQL_ATTR_SSL_CA'),
+              final path => path,
+            },
             'connect_timeout': env.maybeString('DB_CONNECT_TIMEOUT'),
             'query_timeout': env.maybeString('DB_QUERY_TIMEOUT'),
             'migration_lock_timeout': ?migrationLock,

@@ -245,7 +245,8 @@ Application productionAppWithKey() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
           'APP_ENV': 'production',
-          'APP_KEY': 'base64:${base64Encode(List<int>.filled(32, 7))}',
+          'APP_KEY':
+              'base64:${base64Encode(List<int>.generate(32, (i) => i + 7))}',
           // Empty means the default, whatever the shell running the test sets.
           'HTTP_MAX_QUEUE_DELAY': '',
           'HTTP_MAX_CONCURRENCY': '',

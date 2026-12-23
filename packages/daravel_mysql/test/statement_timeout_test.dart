@@ -199,7 +199,7 @@ void main() {
       expect(again['id'], id);
     });
 
-    test('client mode keeps the old timeout', () async {
+    test('client mode: the same exception, without a code', () async {
       final db = driver(mode: StatementTimeoutMode.client);
       await db.connect();
       addTearDown(db.close);
@@ -209,11 +209,14 @@ void main() {
       await expectLater(
         db.select(slow),
         throwsA(
-          isA<MySQLClientException>().having(
-            (e) => e.message,
-            'message',
-            startsWith('Query timed out after'),
-          ),
+          isA<StatementTimeoutException>()
+              .having(
+                (e) => e.message,
+                'message',
+                'Query timed out after 0:00:01.000000',
+              )
+              .having((e) => e.code, 'code', isNull)
+              .having((e) => e.timeout, 'timeout', const Duration(seconds: 1)),
         ),
       );
       // The client ends the statement with KILL QUERY: the same connection
@@ -221,6 +224,23 @@ void main() {
       expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
       final after = (await db.select('SELECT CONNECTION_ID() AS id')).first;
       expect(after['id'], before['id']);
+    });
+
+    test('client mode: the shorter limit of the work is not the timeout of '
+        'the statement', () async {
+      final db = driver(
+        mode: StatementTimeoutMode.client,
+        queryTimeout: const Duration(seconds: 20),
+      );
+      await db.connect();
+      addTearDown(db.close);
+      final token = CancellationToken()
+        // ignore: invalid_use_of_internal_member
+        ..expireIn(const Duration(seconds: 1), 'the work ended');
+      await expectLater(
+        token.run(() => db.select(slow)),
+        throwsA(isNot(isA<StatementTimeoutException>())),
+      );
     });
 
     test('a server that refuses the variable falls back to the client, '

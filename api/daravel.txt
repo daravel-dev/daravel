@@ -2829,6 +2829,7 @@ ctor WorkerRestartOutcome.new const generative
 ctor WorkerRestartOutcome.new(0) required int
 ctor WorkerRestartOutcome.new(1) required WorkerRestartStatus
 ctor WorkerRestartOutcome.new(2) required Duration
+ctor WorkerRestartOutcome.new(killed:) optional bool = false
 ctor WorkerRestarting.new const generative
 ctor WorkerRestarting.new(0) required int
 ctor WorkerSessions.new const generative
@@ -5930,6 +5931,7 @@ member CacheRepository.replace(ttl:) optional Duration?
 member CacheRepository.scope getter -> StateScope
 member CacheRepository.stats field final CacheStats
 member CacheRepository.store field final CacheStore
+member CacheRepository.supportsFlushingLocks getter -> bool
 member CacheRepository.tags method -> CacheRepository
 member CacheRepository.tags(0) required List<String>
 member CacheRepository.touch method -> Future<bool>
@@ -16275,6 +16277,7 @@ member WorkerReports.publish(1) required Object?
 member WorkerReports.worker field final String
 member WorkerRestartOutcome.elapsed field final Duration
 member WorkerRestartOutcome.index field final int
+member WorkerRestartOutcome.killed field final bool
 member WorkerRestartOutcome.status field final WorkerRestartStatus
 member WorkerRestartStatus.failed value
 member WorkerRestartStatus.restarted value
