@@ -141,7 +141,7 @@ yang disebutnya.
   query melakukan commit sendiri.
 - **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
   meninggalkan query di dalam handler.** Query yang dimulai handler dan tidak
-  ditunggu sebelum menjawab kini dihentikan pada timeout request; dulu berjalan
+  ditunggu sebelum menjawab kini bisa dihentikan pada timeout request; dulu berjalan
   sampai selesai. Lint `unawaited_futures` menemukan yang ada di handler `async`.
   Await query itu, atau mulai di `request.defer`, job antrean, atau
   `CancellationToken.uncancellable`
@@ -464,8 +464,9 @@ seperti `authenticateSessions:`, tidak bisa dikompilasi dengan 1.31.
 
 1.32 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback.
 Session, remember cookie, job di antrean, nilai di tabel cache, signed link, dan
-maintenance mode yang dibuat 1.32 tetap berfungsi dengan 1.31. Yang berikut tidak
-kembali dengan sendirinya:
+maintenance mode yang disimpan di file (`APP_MAINTENANCE_DRIVER=file`, nilai
+bawaannya) yang dibuat 1.32 tetap berfungsi dengan 1.31. Yang berikut tidak kembali
+dengan sendirinya:
 
 - **`.env`.** Bila Anda sudah memasang `APP_KEY` baru, pertahankan, beserta
   `APP_PREVIOUS_KEYS`: bila key lama dikembalikan, siapa pun yang login sejak itu

@@ -423,8 +423,12 @@ transaction rolls back when that query ends.
 
 A handler that answers in time may leave work running that it does not wait
 for. What that work starts after the answer has no limit of the request, but a
-query or `Http` request it was already in keeps the time the request had. Start
-such work in `request.defer`, a queued job, or `CancellationToken.uncancellable`.
+query or `Http` request it was already in keeps the time the request had. For a
+query that the handler starts just before it answers, that depends on the
+database: PostgreSQL gets it after the answer, and it runs to its end; on MySQL
+and MariaDB it can be on its way before the answer, and `enforce` then stops it
+at the request's timeout. Start such work in `request.defer`, a queued job, or
+`CancellationToken.uncancellable`.
 
 The second warning then comes only for work that ran on for a second or more.
 The exception that ends a cancelled handler is not reported as an error, and

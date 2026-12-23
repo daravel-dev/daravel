@@ -78,7 +78,7 @@ yang disebutnya.
   pun prosesnya melayani dan lima start berturut-turut gagal.
 
 ### Yang gagal saat berjalan
-<!-- sha256:062997d01bba -->
+<!-- sha256:844a66db3671 -->
 
 - **Jangan memakai `DB`, model, atau `Redis` sesudah `app.shutdown()`**
   (`git grep -n "shutdown()" -- test`): hasilnya `StateError`, sebelumnya koneksi
@@ -142,7 +142,7 @@ yang disebutnya.
   query melakukan commit sendiri.
 - **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
   meninggalkan query di dalam handler.** Query yang dimulai handler dan tidak
-  ditunggu sebelum menjawab kini dihentikan pada timeout request; dulu berjalan
+  ditunggu sebelum menjawab kini bisa dihentikan pada timeout request; dulu berjalan
   sampai selesai. Lint `unawaited_futures` menemukan yang ada di handler `async`.
   Await query itu, atau mulai di `request.defer`, job antrean, atau
   `CancellationToken.uncancellable`
@@ -461,7 +461,7 @@ Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`
 Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
 
 ### Kembali ke 1.31
-<!-- sha256:b70418e5ef19 -->
+<!-- sha256:7e9db8f89c95 -->
 
 Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru,
 seperti `authenticateSessions:`, tidak bisa dikompilasi dengan 1.31.
@@ -474,8 +474,9 @@ seperti `authenticateSessions:`, tidak bisa dikompilasi dengan 1.31.
 
 1.32 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback.
 Session, remember cookie, job di antrean, nilai di tabel cache, signed link, dan
-maintenance mode yang dibuat 1.32 tetap berfungsi dengan 1.31. Yang berikut tidak
-kembali dengan sendirinya:
+maintenance mode yang disimpan di file (`APP_MAINTENANCE_DRIVER=file`, nilai
+bawaannya) yang dibuat 1.32 tetap berfungsi dengan 1.31. Yang berikut tidak kembali
+dengan sendirinya:
 
 - **`.env`.** Bila Anda sudah memasang `APP_KEY` baru, pertahankan, beserta
   `APP_PREVIOUS_KEYS`: bila key lama dikembalikan, siapa pun yang login sejak itu
