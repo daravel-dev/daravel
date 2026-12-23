@@ -270,6 +270,10 @@ final class IdempotentMiddleware implements Middleware {
         // A file that was cut off may not tell when it ends. `add` goes by
         // its age then, and takes the place of one older than [ttl].
         if (!await reach(() => cache.add(record, _ended, ttl: ttl))) {
+          // Another request may have run since the look.
+          if ((await look()).stored case final known?) {
+            return await _replay(request, known, fingerprint);
+          }
           logger?.error(
             'Idempotency: what was kept of a finished ${request.method} '
             '${request.route?.path ?? request.path} cannot be read ($damage). '

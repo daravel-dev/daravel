@@ -7,7 +7,7 @@ import 'package:test/test.dart';
 import '../support/temp_directory.dart';
 
 /// What happens to a request that takes the place of an ended entry.
-enum _Trouble { lockLost, refreshFails, late, none }
+enum _Trouble { overtaken, lockLost, refreshFails, late, none }
 
 /// Holds a damaged entry that is past its time, and gives the request that
 /// takes its place [trouble] once.
@@ -31,8 +31,9 @@ final class _EndedStore
   @override
   StateScope get scope => StateScope.cluster;
 
+  /// A miss may be an outage: nothing here may be read so.
   @override
-  Future<Object?> get(String key) => _memory.get(key);
+  Future<Object?> get(String key) => throw StateError('not a strict read');
 
   @override
   Future<Object?> getStrict(String key) async => _damaged
@@ -41,9 +42,12 @@ final class _EndedStore
 
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    if (_damaged) {
-      _damaged = false;
+    if (trouble == _Trouble.overtaken) {
+      trouble = _Trouble.none;
+      await _memory.forceReleaseLock(_lock!);
+      await meanwhile!();
     }
+    _damaged = false;
     if (trouble == _Trouble.lockLost) {
       trouble = _Trouble.none;
       await _memory.forceReleaseLock(_lock!);
@@ -255,6 +259,19 @@ void main() {
         expect(((await send()).status, runs), (201, 1));
     expect(((await send()).status, runs), (503, 1));
     await expectReplay();
+  });
+
+  test('a request that was overtaken before it took the place of the entry '
+      'gets the answer of the one that ran', () async {
+    await boot('ended', _Trouble.overtaken);
+    ended.meanwhile = () async =>
+        expect(((await send()).status, runs), (201, 1));
+    await expectReplay();
+    // Nor does the log tell to forget that answer.
+    expect(
+      log.records.where((record) => record.message.startsWith('Idempotency:')),
+      isEmpty,
+    );
   });
 
   test('a damaged row ends with the lifetime of the key', () async {

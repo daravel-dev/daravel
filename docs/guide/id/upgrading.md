@@ -24,7 +24,7 @@ Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
 ### Yang perlu diubah atau diperiksa
-<!-- sha256:560b763c9889 -->
+<!-- sha256:75d3e0126fd1 -->
 
 Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
 memakai apa yang disebutnya.
@@ -33,11 +33,16 @@ memakai apa yang disebutnya.
   (`git grep -n "shutdown()" -- test`): kini hasilnya `StateError`, sebelumnya
   koneksi baru dibuka. Di test, jalankan query lebih dulu. Hook `withShutdown`
   yang memakai Redis tempatnya di `ShutdownPhase.flush`, nilai bawaannya.
+- **Panggil `Payment.checkout` sesudah transaksi, bukan di dalamnya**
+  (`git grep -n "Payment.checkout"`): di dalam `DB.transaction`, di koneksi mana
+  pun, kini hasilnya `StateError`, sebelum gateway dihubungi. Pindahkan ke
+  sesudah `await DB.transaction(...)`, atau ke `DB.afterCommit`
+  ([Pembayaran](payments.md#menerima-pembayaran)).
 - **Await setiap `Queue.dispatch` untuk unique job di dalam transaksi.** Bila
   store lock mati, transaksi kini di-rollback juga ketika dispatch itu tidak
   di-await. Untuk commit tanpa job itu, tulis `Queue.dispatch(job).ignore()`.
 - **Jangan memulai transaksi di listener database**
-  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|TransactionCommitted"`)
+  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|Transaction(Beginning|Committed|RolledBack)"`)
   kecuali transaksi itu sudah selesai saat body di sekelilingnya kembali: body
   itu kini selalu di-rollback. Jangan pula melakukan panggilan lambat di dalam
   transaksi yang dimulai `DB.afterRollback`: sesudah sepuluh detik tanpa query,
@@ -79,17 +84,20 @@ memakai apa yang disebutnya.
   dikenal kini mendapat `409` sebelum handler, juga bila jawabannya tidak memuat
   apa pun untuk dienkripsi. Klien yang melakukan handshake saat mendapat `409`
   tidak perlu diubah.
-- **Bersama Laravel, cari entri maintenance lama** bila keduanya menyimpan
-  maintenance mode di satu tabel `cache` (`APP_MAINTENANCE_DRIVER=cache`,
-  `CACHE_PREFIX` yang sama): Daravel kini ikut down saat Laravel down. Jalankan
-  `dartisan up` bila Laravel dulu dibiarkan down seterusnya ([Beberapa
-  server](deployment.md#beberapa-server)).
-- **Sebutkan tabelnya di agregat mentah** pada query dengan `having` dan join:
+- **Bersama Laravel, cari entri maintenance lama sebelum upgrade** bila keduanya
+  menyimpan maintenance mode di satu tabel `cache`
+  (`APP_MAINTENANCE_DRIVER=cache`, `CACHE_PREFIX` yang sama): Daravel kini ikut
+  down saat Laravel down. Bila Laravel dulu dibiarkan down seterusnya, hapus
+  baris dengan key `<CACHE_PREFIX>illuminate:foundation:down`, atau jalankan
+  `dartisan up` sesudah upgrade: di 1.31 perintah itu tidak melihat baris
+  tersebut ([Beberapa server](deployment.md#beberapa-server)).
+- **Pilih kolom untuk agregat mentah** pada query dengan `having` dan join:
   `sum(DB.raw('id'))` ditolak sebagai ambigu bila dua tabel memiliki kolom itu.
-  Pakai `select(['orders.id'])`. Dengan `distinct()`, yang dibaca adalah nilai
-  yang berbeda-beda.
-- **Ganti nama atau sembunyikan kelas Anda** yang bernama `PaymentLookup` atau
-  `AuthenticateSessionMiddleware`, bila `dart analyze` melaporkan bentrok.
+  Sebutkan yang dimaksud dengan `select(['orders.id'])`. Dengan `distinct()`,
+  yang dibaca adalah nilai yang berbeda-beda.
+- **Ganti nama atau sembunyikan kelas Anda** yang bernama `PaymentLookup`,
+  `PaymentPaidTwice`, atau `AuthenticateSessionMiddleware`, bila `dart analyze`
+  melaporkan bentrok.
 
 ### Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
 <!-- sha256:8c1d3eedd8e9 -->

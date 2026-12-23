@@ -26,11 +26,16 @@ The most common first. Each concerns you only when you use what it names.
   (`git grep -n "shutdown()" -- test`): it is a `StateError` now, where a new
   connection opened. In a test, query first. A `withShutdown` hook that uses
   Redis belongs in `ShutdownPhase.flush`, the default.
+- **Call `Payment.checkout` after the transaction, not inside it**
+  (`git grep -n "Payment.checkout"`): inside a `DB.transaction`, on any
+  connection, it is a `StateError` now, before the gateway is asked. Move it
+  behind the `await DB.transaction(...)`, or into `DB.afterCommit`
+  ([Payments](payments.md#taking-a-payment)).
 - **Await each `Queue.dispatch` of a unique job inside a transaction.** When the
   lock store is down, the transaction now rolls back also when nothing awaits the
   dispatch. To commit without the job, write `Queue.dispatch(job).ignore()`.
 - **Do not start a transaction in a database listener**
-  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|TransactionCommitted"`)
+  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|Transaction(Beginning|Committed|RolledBack)"`)
   unless it has ended when the body around it returns: that body now always
   rolls back. Nor make a slow call inside a transaction that `DB.afterRollback`
   starts: after ten seconds without a query it rolls back when other work waits
@@ -68,16 +73,19 @@ The most common first. Each concerns you only when you use what it names.
   its body and with an unknown `X-Session-Id` now gets its `409` before the
   handler, also when the answer would have had nothing to encrypt. A client that
   shakes hands on a `409` needs no change.
-- **Beside Laravel, look for an old maintenance entry** if both keep maintenance
-  mode in one `cache` table (`APP_MAINTENANCE_DRIVER=cache`, the same
-  `CACHE_PREFIX`): Daravel is now down when Laravel is. Run `dartisan up` if
-  Laravel was left down for good ([Several
-  servers](deployment.md#several-servers)).
-- **Name the table in a raw aggregate** on a query with `having` and a join:
+- **Beside Laravel, look for an old maintenance entry before the upgrade** if
+  both keep maintenance mode in one `cache` table
+  (`APP_MAINTENANCE_DRIVER=cache`, the same `CACHE_PREFIX`): Daravel is now down
+  when Laravel is. If Laravel was left down for good, delete the row with the
+  key `<CACHE_PREFIX>illuminate:foundation:down`, or run `dartisan up` after the
+  upgrade: on 1.31 that command does not see the row
+  ([Several servers](deployment.md#several-servers)).
+- **Select the column of a raw aggregate** on a query with `having` and a join:
   `sum(DB.raw('id'))` is refused as ambiguous when two tables have the column.
-  Use `select(['orders.id'])`. With `distinct()` it reads the distinct values.
-- **Rename or hide a class of yours** called `PaymentLookup` or
-  `AuthenticateSessionMiddleware`, where `dart analyze` reports a clash.
+  Say which one is meant with `select(['orders.id'])`. With `distinct()` it
+  reads the distinct values.
+- **Rename or hide a class of yours** called `PaymentLookup`, `PaymentPaidTwice`
+  or `AuthenticateSessionMiddleware`, where `dart analyze` reports a clash.
 
 ### Beside Laravel 8 to 11: an old password counts no more
 
