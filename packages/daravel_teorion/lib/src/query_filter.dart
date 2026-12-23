@@ -443,7 +443,8 @@ final class _Pipeline<T extends Model> {
 
   /// The columns listed for relation [path], plain names only.
   List<String> _listed(String path) => [
-    for (final column in declaration.allowedWithColumns[path] ?? const [])
+    for (final column
+        in declaration.allowedWithColumns[path] ?? const <String>[])
       if (_column.hasMatch(column)) column,
   ];
 
