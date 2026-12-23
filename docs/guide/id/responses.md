@@ -838,7 +838,7 @@ menurut hash-nya, sehingga selalu disajikan sebagai immutable. Entry yang tidak
 ada di manifest melempar exception, seperti di Laravel.
 
 ## Error
-<!-- sha256:ec9f000cb31b -->
+<!-- sha256:572f9985051c -->
 
 Exception dirender exception handler dengan body dari Laravel. Dengan
 `APP_DEBUG=false`, tidak ada detail internal yang bocor:
@@ -863,6 +863,11 @@ Seperti di Laravel, setiap error kecuali 401 dan 422 ditulis pretty-print
 (empat spasi, `/` tidak di-escape: `Handler::prepareJsonResponse`), sedangkan
 body 401 `Unauthenticated.` dan 422 compact, sehingga client yang membandingkan
 byte melihat body yang sama.
+
+Handler yang menjawab dengan status di bawah 200 adalah kekeliruan: status
+seperti itu tidak mengakhiri request, dan klien akan mengira jawaban berikutnya
+di koneksi itu adalah jawaban untuk request ini. Daravel mengirim `500` dan
+mencatat statusnya di log.
 
 Daftarkan renderer sendiri dengan `withExceptions((e) =>
 e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.

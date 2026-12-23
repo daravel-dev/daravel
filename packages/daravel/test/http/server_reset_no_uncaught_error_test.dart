@@ -128,7 +128,7 @@ void main() {
 
   test('the control: an error nobody hears in a WebSocket route is logged '
       'as one, so the tests below would see a reset left unheard', () async {
-    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+    if (dartIoOnly('relic_native does not serve WebSockets') case final why?) {
       markTestSkipped(why);
       return;
     }
@@ -138,7 +138,7 @@ void main() {
 
   test('a WebSocket route the client resets while it writes leaves no '
       'error', () async {
-    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+    if (dartIoOnly('relic_native does not serve WebSockets') case final why?) {
       markTestSkipped(why);
       return;
     }

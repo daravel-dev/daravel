@@ -417,12 +417,15 @@ meleset lebih dari sepuluh menit, sehingga request yang tersadap tidak bisa
 diputar ulang (Reverb tidak mengecek waktunya).
 
 ## Channel cache dan channel terenkripsi
-<!-- sha256:d19adc07e737 -->
+<!-- sha256:0c3474357342 -->
 
 Channel yang namanya diawali `cache-` (atau `private-cache-`,
 `presence-cache-`) menyimpan event terakhirnya selama 30 menit, seperti
 Pusher Channels: client yang berlangganan belakangan langsung menerimanya
 setelah `subscription_succeeded`, atau `pusher:cache_miss` bila belum ada.
+Event yang dikirim selama ia berlangganan menyusul sesuai urutannya; event yang
+dikirim tepat saat event terakhir dibaca bisa datang dua kali, sebagai event
+terakhir dan sebagai event itu sendiri.
 
 ```dart
 await Broadcast.send(
@@ -462,7 +465,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:fface24accaf -->
+<!-- sha256:34a5718f6997 -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -479,28 +482,54 @@ saling membangunkan dengan `NOTIFY`; di MySQL dan MariaDB server membaca
 setiap `REVERB_SCALING_POLL` (`100ms`) selama ada frame yang mengalir, dan
 melambat sampai sekali per detik saat tidak ada, sehingga isolate worker
 yang menganggur tidak melakukan query sepuluh kali per detik masing-masing.
+Event yang dikirim di dalam transaksi (`afterCommit: false`) sampai ke server
+lain saat transaksi itu commit, paling lama semenit setelah event yang dikirim
+sesudahnya.
 Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
 `withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
 ([Beberapa aplikasi](#beberapa-aplikasi)).
+
+`CreateBroadcastingTables` membuat tabelnya di `REVERB_SCALING_CONNECTION`;
+tabel `migrations` tetap di koneksi default. Di sana rollback hanya menghapus
+tabel yang kosong. Tabel yang berisi baris dibiarkan, dan log menyebut nama
+tabel, koneksinya, dan perintah untuk menghapusnya. Aplikasi yang menjalankan
+migrasi ini sebelum memilih koneksi tersebut punya tabelnya di koneksi default
+dan migrasinya sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun,
+dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from migrations
+where migration = '0001_01_01_000003_create_broadcasting_tables'` di koneksi
+default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
+menghapusnya.
+
+Event yang dikirim satu server ke sebuah channel, satu demi satu, sampai
+dengan urutan itu di semua server. Antara event dari server yang berbeda tidak
+ada urutan, dan Pusher Channels pun tidak menjanjikannya: server langsung
+meneruskan event-nya sendiri ke client-nya dan baru sesaat kemudian membaca
+event server lain, sehingga dua client bisa menerima dua event yang sama dengan
+urutan terbalik. Hal ini juga berlaku untuk user yang keluar di satu server dan
+bergabung di server lain pada saat yang sama. Bila urutan itu penting, kirimkan
+nomor atau keadaan lengkapnya bersama event.
 
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per
 user, di server mana pun tab user itu berada), serta `channels`, `channel`,
 dan `users` dari API HTTP menjawab untuk seluruh cluster, begitu pula event
 terakhir sebuah channel cache. Setiap isolate worker di setiap server
-mengirim heartbeat setiap sepuluh detik; anggota dari isolate yang diam
-selama 30 detik (karena crash) tidak dihitung lagi dan dihapus semenit
-kemudian, dan worker yang dijalankan ulang dengan nama yang sama
-menghapusnya saat mulai. Koneksi yang subscribe lagi ke channel yang sudah
-diikutinya tetap dihitung satu anggota.
+mengirim heartbeat setiap sepuluh detik. Anggota dari isolate yang diam
+selama 30 detik (karena crash) tidak dihitung lagi. Dalam dua menit server
+lain menghapusnya, dan client di semua server menerima `member_removed` untuk
+setiap user yang tidak punya koneksi lain; worker yang dijalankan ulang dengan
+nama yang sama melakukan hal itu saat mulai. Setelah database atau Redis
+sempat mati, tidak ada server yang menganggap server lain mati sebelum ia
+sendiri mengirim heartbeat selama 30 detik. Koneksi yang subscribe lagi ke
+channel yang sudah diikutinya tetap dihitung satu anggota.
 
 Server yang berhenti membawa serta anggotanya: ia menunggu koneksinya
 tertutup (`REVERB_DRAIN_SPREAD`) sebelum menutup Redis atau database,
 sehingga client di server lain menerima `member_removed` untuk setiap anggota
 itu. Server yang dimatikan paksa, atau yang Redis atau database-nya sedang
-mati ketika ia berhenti, tidak bisa melakukannya: anggotanya tidak dihitung
-lagi setelah 30 detik di atas, dan client yang sudah berada di channel itu
-tetap menampilkannya sampai subscribe lagi. Penantian itu berakhir 10 detik
+mati ketika ia berhenti, tidak bisa melakukannya: anggotanya dihapus server
+lain seperti di atas, dan sampai saat itu client yang sudah berada di channel
+itu masih menampilkannya. Penantian itu berakhir 10 detik
 sebelum `SHUTDOWN_TIMEOUT` habis, atau pada setengahnya bila itu lebih lama,
 supaya Redis dan database sempat ditutup: jaga `REVERB_DRAIN_SPREAD` jauh di
 bawah batas itu.
@@ -514,7 +543,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:31a2427805fd -->
+<!-- sha256:b0e8fb935cd4 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -542,6 +571,20 @@ disyaratkan Pusher Channels. Client event yang `data`-nya bersarang lebih
 dari 32 tingkat, atau memuat angka yang tidak bisa ditulis JSON (`1e999`),
 ditolak dengan `pusher:error` `4200`; koneksinya tetap terbuka.
 
+Subscription yang ditolak (karena batas di atas, atau tanda tangan yang salah)
+juga diberitahukan ke channel-nya: setelah `pusher:error`, yang tidak menyebut
+channel, menyusul `pusher:subscription_error` dengan `type` (`LimitReached`,
+`AuthError`, atau `SubscriptionError`), `error`, dan `status`, yaitu kodenya.
+Echo meneruskannya ke `.error()`:
+
+```js
+Echo.join('room').error((e) => { /* e.type === 'LimitReached' */ });
+```
+
+Rate limiting adalah pengecualian: pesan yang melewati batasnya ditolak tanpa
+dibaca, sehingga subscription di antaranya hanya mendapat `pusher:error`
+`4301`, tanpa keterangan channel mana yang ditolak.
+
 Saat sebuah worker isolate crash, anggota presence yang semua koneksinya
 ada di isolate itu diumumkan ke subscriber lain dengan
 `pusher_internal:member_removed` (`leaving` di Echo), seolah-olah mereka
@@ -559,11 +602,14 @@ mendapat `pusher:error` dan koneksinya ditutup dengan `4100` (over
 capacity), sehingga Echo tersambung ulang setelah backoff; channel yang
 tertinggal karena `leave` gagal dicoba sekali lagi dan dicatat di log, dan
 tidak pernah membuat channel lain dari koneksi itu tetap ter-subscribe.
-Relay yang gagal dijalankan (Redis mati) dijalankan lagi oleh client
-berikutnya.
+Hal yang sama terjadi bila penyimpanan itu tidak menjawab (menunggu kunci,
+atau macet): setelah 30 detik, atau begitu event channel itu yang menunggu
+subscription melebihi `REVERB_MAX_BUFFERED_BYTES`. Client yang pergi
+sementara itu langsung dilepas. Relay yang gagal dijalankan (Redis mati)
+dijalankan lagi oleh client berikutnya.
 
 ## Beberapa aplikasi
-<!-- sha256:65a599d2a4c6 -->
+<!-- sha256:9a3c25b2dde1 -->
 
 Satu server dapat melayani beberapa aplikasi Pusher, seperti
 `reverb.apps.apps` di Reverb: masing-masing punya key, secret, origin yang
@@ -612,6 +658,11 @@ Setiap entri atau baris dibaca dengan aturan yang tersirat dari pengaturan
 Reverb. Angka berupa bilangan bulat (`60`, atau `60.0` seperti PHP menulis
 float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
 minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
+`max_message_size` sebuah aplikasi boleh melebihi
+`REVERB_APP_MAX_MESSAGE_SIZE`. Pesan di atas batas aplikasinya dijawab
+dengan `pusher:error` `4200`; yang juga melebihi pengaturan itu menutup
+koneksi dengan `1009` (dengan `REVERB_APPS`: yang melebihi batas terbesar
+dari semua aplikasi).
 `rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
 boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
 `"off"`), begitu pula `terminate_on_limit`; bila menyala, `max_attempts` dan

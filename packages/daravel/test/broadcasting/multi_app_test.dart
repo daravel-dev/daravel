@@ -143,6 +143,7 @@ void main() {
         'data': {'channel': 'private-room', 'auth': auth(appA.secret)},
       });
       expect(_data((await b.next()))['code'], 4009);
+      expect((await b.next())['event'], 'pusher:subscription_error');
       b.send({
         'event': 'pusher:subscribe',
         'data': {'channel': 'private-room', 'auth': auth(appB.secret)},
@@ -204,6 +205,7 @@ void main() {
           'data': {'channel': channel},
         });
         expect(_data((await a.next()))['code'], 4300, reason: channel);
+        expect((await a.next())['event'], 'pusher:subscription_error');
       }
       for (final path in [
         '/apps/${appA.id}/events',

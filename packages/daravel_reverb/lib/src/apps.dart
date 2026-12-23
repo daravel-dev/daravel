@@ -64,8 +64,9 @@ abstract final class ReverbApps {
 /// path of `/app/{key}`), so at most [maxEntries] lookups are kept (the
 /// expired ones go first, then the oldest), and a value no application
 /// can have (empty, over 128 characters, or outside `[A-Za-z0-9._-]`) is
-/// refused without a query or an entry. Frames are bounded by `REVERB_APP_MAX_MESSAGE_SIZE`
-/// (the table is not read at boot), each app's `max_message_size` below it.
+/// refused without a query or an entry. A connection's messages are bounded
+/// by the larger of `REVERB_APP_MAX_MESSAGE_SIZE` and its application's
+/// `max_message_size`.
 ///
 /// A row whose settings cannot work ([ReverbConfig.appFromMap] throws a
 /// [ConfigException], or a JSON column does not parse) is kept [ttl] as

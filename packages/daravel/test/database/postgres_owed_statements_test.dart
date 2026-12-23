@@ -89,7 +89,7 @@ void main() {
       await body();
       await savepoints.release(name);
     } catch (_) {
-      await savepoints.rollbackTo(name);
+      await savepoints.rollbackTo(name, isDone: true);
       rethrow;
     }
   }
@@ -217,8 +217,8 @@ void main() {
         ['BEGIN', 'one'],
         ['two'],
         ['SAVEPOINT b', 'SAVEPOINT c', 'three'],
-        // Without the RELEASE of c, which goes with b.
-        ['ROLLBACK TO SAVEPOINT b'],
+        // With the RELEASE of c: its name may be that of an older one.
+        ['RELEASE SAVEPOINT c', 'ROLLBACK TO SAVEPOINT b'],
         ['four'],
         ['COMMIT'],
       ]);
@@ -738,6 +738,50 @@ void main() {
             )
           : work);
       expect(server.committed, kept, reason: '$code, $attempts attempts');
+    }
+  });
+
+  test('a COMMIT that ends the connection may have been done: the body does '
+      'not run again, and everybody is told', () async {
+    final db = await manager();
+    final events = <TransactionEvent>[];
+    db.listenTransactions(events.add);
+    // Of a kind that is worth another attempt when the server is sure.
+    for (final (severity, runs) in [('ERROR', 2), ('FATAL', 1)]) {
+      events.clear();
+      final ran = <String>[];
+      var refusals = 0;
+      server.errors['COMMIT'] = () => refusals++ == 0
+          ? Reply.error('40001', 'conflict', severity: severity)
+          : null;
+      Object? told;
+      try {
+        await db.transaction(() async {
+          ran.add('body');
+          unawaited(db.afterCommit(() => ran.add('afterCommit')));
+          db.afterRollback(() => ran.add('afterRollback'));
+          await db.statement('INSERT 1');
+        }, attempts: 3);
+      } catch (error) {
+        told = error;
+      }
+      expect(ran.where((what) => what == 'body'), hasLength(runs));
+      if (runs == 2) {
+        expect(told, isNull);
+        continue;
+      }
+      expect(ran, ['body', 'afterRollback']);
+      expect(
+        told,
+        allOf(
+          isA<UnknownCommitException>(),
+          isA<pg.ServerException>().having((e) => e.code, 'code', '40001'),
+        ),
+      );
+      expect(events, [
+        isA<DbTransactionBeginning>(),
+        isA<DbTransactionRolledBack>().having((e) => e.error, 'error', told),
+      ]);
     }
   });
 

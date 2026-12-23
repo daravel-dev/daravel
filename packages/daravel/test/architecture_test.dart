@@ -485,11 +485,10 @@ const Map<String, (int, String)> _knownLongLived = {
     'LISTEN for its caller: the detached relay loop, or a worker loop',
   ),
   'foundation/application.dart': (
-    4,
+    3,
     'coordinator.listen() at boot; a streamed body read by '
         'Application.handle, in its request zone until the body ends; '
-        'the DatabaseManager query listener of serve(), removed when the '
-        'engine stops; the APP_DEBUG query log listener, a function added '
+        'the APP_DEBUG query log listener, a function added '
         'when the DatabaseManager is made (no stream, no zone kept)',
   ),
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
@@ -540,6 +539,10 @@ const Map<String, (int, String)> _knownLongLived = {
   'http/server_engine.dart': (
     6,
     'the engine at start (lag sampler, sockets), and per connection',
+  ),
+  'http/transport_handshake.dart': (
+    1,
+    'the empty body of a WebSocket handshake, never listened to',
   ),
   'mail/smtp.dart': (1, 'per SMTP connection, closed after the send'),
   'observability/live_doctor.dart': (
@@ -616,11 +619,13 @@ const Map<String, String> _knownFutureFields = {
   'database/postgres/pg_connection.dart:_cancelling':
       'never fails (it closes the connection instead)',
   'database/postgres/pg_connection.dart:_closed': 'completed with no error',
+  'database/postgres/pg_connection.dart:_ended': 'completed with no error',
   'database/postgres/pg_connection.dart:_loggingIn':
       'awaited only by the connect() that made it',
   'database/postgres/pg_connection.dart:_over': 'completed with no error',
   'database/postgres/pg_connection.dart:done':
       'awaited only by the caller of its statement; others have _over',
+  'database/postgres/pg_connection.dart:quiet': 'completed with no error',
   'database/postgres/pg_connection.dart:settled': 'completed with no error',
   'database/postgres/pg_pool.dart:turn':
       'awaited only by the one who waits for a connection',
@@ -659,6 +664,8 @@ const Map<String, String> _knownFutureFields = {
   'http/graceful_server_socket.dart:_finishing':
       'the server socket, one owner (stop, HttpServer.close); never fails',
   'http/kernel.dart:result': 'per request, one zone',
+  'http/server_transport.dart:written':
+      'has its value from the start, of the root zone',
   'http/middleware/maintenance_mode.dart:_reading':
       'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',

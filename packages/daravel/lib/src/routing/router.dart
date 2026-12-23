@@ -811,21 +811,25 @@ final class Router {
       route.matchesConstraints(params, _patterns);
 
   RouteMatch<RouteEntry>? _lookupIn(String method, String path, String? host) {
+    final tree = _trees[method];
+    if (tree == null) {
+      return null;
+    }
     // The router's predicates only read the map.
-    final match = _trees[method]?.lookupTrusted(
-      path,
-      accept: host == null
-          ? _acceptWithoutHost
-          : (route, params) {
-              final domain = route.domainPattern;
-              if (domain == null) {
-                return route.matchesConstraints(params, _patterns);
-              }
-              final captured = domain.match(host);
-              return captured != null &&
-                  route.matchesConstraints({...captured, ...params}, _patterns);
-            },
-    );
+    final accept = host == null
+        ? _acceptWithoutHost
+        : (RouteEntry route, Map<String, String> params) {
+            final domain = route.domainPattern;
+            if (domain == null) {
+              return route.matchesConstraints(params, _patterns);
+            }
+            final captured = domain.match(host);
+            return captured != null &&
+                route.matchesConstraints({...captured, ...params}, _patterns);
+          };
+    final match =
+        tree.lookupLiteral(path, accept) ??
+        tree.lookupTrusted(path, accept: accept);
     final domain = match?.value.domainPattern;
     if (match == null || domain == null || domain.names.isEmpty) {
       return match;

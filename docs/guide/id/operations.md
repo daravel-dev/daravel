@@ -683,7 +683,7 @@ Sampai saat itu, teruskan `request.traceContext` secara manual di tempat
 yang membutuhkannya.
 
 ## Yang dipantau
-<!-- sha256:72680d9f1955 -->
+<!-- sha256:9d263ae4a98a -->
 
 Aktifkan `/metrics` (`METRICS_ENABLED=true`, dengan `METRICS_TOKEN` di
 production) dan scrape dengan Prometheus. Di bawah supervisor, angka dari
@@ -706,6 +706,7 @@ setiap worker digabungkan.
 | `health_check_up{check,critical,worker}` | `0`: sebuah pengecekan `/up/ready` gagal saat terakhir dijalankan. Dengan `critical="false"` (Redis sebagai cache) readiness tetap `200`, jadi di sinilah kegagalannya terlihat |
 | `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | angka yang terus di atas nol, atau p99 tunggu yang naik: query menunggu salah satu dari `DB_POOL_SIZE` koneksi worker. Bersama `db_pool_connections{state="in_use"}` yang mendekati ukuran pool, pool terlalu kecil untuk bebannya atau database terlalu lambat; baca [Koneksi database](#koneksi-database) sebelum menaikkannya |
 | `db_pool_connections{connection,state,worker}` | `in_use` dibandingkan `DB_POOL_SIZE`; `idle` (hanya MySQL dan MariaDB: pool PostgreSQL tidak memberi tahu berapa koneksi yang dibukanya) yang tetap tinggi di setiap worker: pool lebih besar dari yang dibutuhkan |
+| `db_pool_reads_sent_again_total{connection}` | hanya dengan `DB_PGSQL_SHARED_READS`: lonjakan berarti PostgreSQL mengakhiri koneksi (restart, failover, `pg_terminate_backend`), dan query baca ini selamat berkat percobaan kedua; baca [Database](database.md#query-baca-pendek-yang-berbagi-koneksi) |
 | `cache_operations_total{store,result}` | porsi miss (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) yang naik: key kedaluwarsa terlalu cepat atau di-flush, dan pekerjaan di baliknya berjalan lagi |
 | `db_statement_cache_misses_total{connection}` | di MySQL dan MariaDB, laju yang terus-menerus: hot path memakai lebih banyak statement daripada yang disimpan koneksi (`DB_STATEMENT_CACHE_SIZE`); baca [Database](database.md#prepared-statement-di-mysql-dan-mariadb) sebelum menaikkannya |
 | `log_lines_dropped_total` | kenaikan apa pun: stdout, stderr, atau file log tertinggal atau gagal (pipe yang tidak dibaca, disk penuh), sehingga baris log dibuang alih-alih memblokir worker atau memenuhi memorinya |

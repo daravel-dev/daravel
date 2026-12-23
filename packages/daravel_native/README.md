@@ -49,7 +49,8 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
   whatever `DARAVEL_ENGINE` says.
 - With several isolates, a worker that is lost (an `OutOfMemoryError`, say)
   ends the server with exit code 1 instead of being replaced: the library
-  would go on handing it connections. Run the server under something that
+  would go on handing it connections. (With `HTTP_NATIVE_BACKEND=core` only
+  that worker is replaced, as on `dart:io`.) Run the server under something that
   starts it again after a failure (systemd's `Restart=on-failure`, Docker's
   `--restart unless-stopped`).
 
@@ -60,11 +61,19 @@ methods, unread bodies, the `Date` header, the drain on shutdown) and the
 
 ## What is inside, and licences
 
-daravel_native is MIT-licensed, like the rest of Daravel, and holds no
-native code of its own: the library is that of
+daravel_native is MIT-licensed, like the rest of Daravel. The library it uses
+by default is that of
 [`relic_native`](https://pub.dev/packages/relic_native) (BSD-3-Clause),
-part of Serverpod's Relic. The package and its settings are named after
-their role, so they stay should another library take its place. It is an
+part of Serverpod's Relic; `HTTP_NATIVE_BACKEND=core` uses Daravel's own, in
+[`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
+That one is experimental too, and is in a build only when `core: true` is under
+`hooks: user_defines: daravel_native:` in the `pubspec.yaml` of the application
+(of the workspace, in one). No library of it has been released yet, so for now
+that adds nothing;
+[the guide](https://github.com/daravel-dev/daravel/blob/main/docs/guide/deployment.md#daravels-own-core)
+says more.
+The package and its settings are named after their role, so they stay
+whichever library it is. It is an
 independent Daravel package, not affiliated with, sponsored by or endorsed
 by Serverpod AB or the Relic authors.
 

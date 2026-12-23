@@ -123,6 +123,8 @@ void main() {
         1 => 'before',
         _ => null,
       };
+      // And not for what it threw itself: it answers when asked again.
+      final rescueThrowsOnce = random.nextBool();
       Object core(Request request) {
         trace.add('core');
         if (coreThrows) {
@@ -139,7 +141,9 @@ void main() {
         Request request,
       ) async {
         trace.add('rescue $error');
-        if (rescueThrows != null && '$error'.contains(rescueThrows)) {
+        if (rescueThrows != null &&
+            '$error'.contains(rescueThrows) &&
+            !(rescueThrowsOnce && '$error'.contains('rescue of'))) {
           throw StateError('rescue of ($error)');
         }
         return Response.text('$error', status: 500);
@@ -172,6 +176,39 @@ void main() {
         expect(trace, expectedTrace, reason: 'round $round');
         trace.clear();
       }
+
+      // With a finish: one more frame around it, which asks the rescue once
+      // more.
+      Response finish(Request finished, Response response) {
+        trace.add('finish ${response.status} ${response.exception}');
+        expect(finished, same(request));
+        return response.withHeader('x-finish', '1');
+      }
+
+      final expectedEnd = await _outcome(() async {
+        Response response;
+        try {
+          response = await chain.run(request);
+        } catch (error, stackTrace) {
+          response = await rescue(error, stackTrace, request);
+        }
+        return finish(request, response);
+      });
+      final expectedEndTrace = trace.toList();
+      trace.clear();
+      final finishing = MiddlewareChain(
+        layers,
+        coreWaits ? (request) async => core(request) : core,
+        answer: answer,
+        rescue: rescue,
+        finish: finish,
+      );
+      expect(
+        await _outcome(() => finishing.run(request)),
+        expectedEnd,
+        reason: 'round $round: $expectedEndTrace',
+      );
+      expect(trace, expectedEndTrace, reason: 'round $round');
     }
   });
 
@@ -207,4 +244,41 @@ void main() {
     expect(await response.bodyText(), 'PUT /other /other');
     expect(response.headers.first('x-request-id'), other.id);
   });
+
+  test('a step that shares the headers of a response gives none to the next '
+      'to change', () async {
+    final shared = Response.text('for everyone');
+    for (final again in <Response Function(Response)>[
+      (response) => response.withStatus(202),
+      (response) => response.withBody(const EmptyBody()),
+      (response) => response.withException('x'),
+    ]) {
+      final chain = MiddlewareChain(
+        [const RequestIdMiddleware(), _Again(again)],
+        (request) => shared,
+        answer: (result, request) => result! as Response,
+        rescue: (error, stack, request) async => Response(status: 500),
+      );
+      final request = Request.fake();
+      final response = await chain.run(request);
+      expect(response.headers.first('x-request-id'), request.id);
+      expect(shared.headers.names, ['content-type']);
+    }
+  });
+}
+
+final class _Again implements MiddlewareStep {
+  _Again(this.again);
+
+  final Response Function(Response response) again;
+
+  @override
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @override
+  Response? before(Request request) => null;
+
+  @override
+  Response after(Request request, Response response) => again(response);
 }

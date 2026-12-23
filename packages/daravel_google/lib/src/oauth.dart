@@ -90,7 +90,9 @@ final class GoogleOAuth {
 
   /// A new access token for [token], keeping its refresh token when Google
   /// does not send a new one. [GoogleException] with reason `invalid_grant`
-  /// when the user revoked access or the refresh token expired.
+  /// when the user revoked access or the refresh token expired. Calls at the
+  /// same time for one refresh token share one request to Google, in this
+  /// isolate.
   Future<GoogleToken> refresh(GoogleToken token) async {
     final refreshToken = token.refreshToken;
     if (refreshToken == null) {
@@ -104,12 +106,15 @@ final class GoogleOAuth {
     if (_revoked[refreshToken] case final GoogleException revoked) {
       throw revoked;
     }
-    final GoogleToken fresh;
-    try {
-      fresh = await _token('Refresh the access token', {
+    final refreshing = _refreshing[refreshToken] ??= SharedResult(
+      () => _token('Refresh the access token', {
         'grant_type': 'refresh_token',
         'refresh_token': refreshToken,
-      });
+      }),
+    );
+    final GoogleToken fresh;
+    try {
+      fresh = await refreshing.value;
     } on GoogleException catch (error) {
       if (error.reason == 'invalid_grant') {
         // Revoked or expired: the user must consent again, which brings a
@@ -122,9 +127,18 @@ final class GoogleOAuth {
         _revoked[refreshToken] = error;
       }
       rethrow;
+    } finally {
+      if (identical(_refreshing[refreshToken], refreshing)) {
+        // Not kept, whether it failed or not.
+        _refreshing.remove(refreshToken);
+      }
     }
     return token.renewedBy(fresh);
   }
+
+  /// The refreshes in flight, by refresh token: credentials made for each
+  /// request (`Google.calendarFor`) share nothing else.
+  final Map<String, SharedResult<GoogleToken>> _refreshing = {};
 
   /// Refresh tokens Google answered `invalid_grant` for, on this isolate.
   final Map<String, GoogleException> _revoked = {};

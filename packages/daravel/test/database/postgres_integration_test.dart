@@ -120,9 +120,11 @@ void main() {
       waits,
       () => [pooled.select('SELECT 1 AS one'), pooled.transaction(() async {})],
     );
-    for (final late in tooLate) {
-      await expectLater(late, throwsA(isA<PoolExhaustedException>()));
-    }
+    // Both at the same moment, in any order.
+    await Future.wait([
+      for (final late in tooLate)
+        expectLater(late, throwsA(isA<PoolExhaustedException>())),
+    ]);
     expect(waits.asked, hasLength(5));
     expect(waits.open, 0);
     expect(waits.given, 3, reason: 'no connection came of these');

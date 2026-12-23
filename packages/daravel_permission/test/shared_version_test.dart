@@ -118,8 +118,16 @@ void main() {
     SwitchedStore? shared,
     CoordinatorChannel? coordinator,
     Map<String, String> env = const {},
+    void Function(_LosingSqlite driver)? losing,
   }) async {
     final builder = Application.configure(basePath: dir.path);
+    if (losing != null) {
+      builder.withDatabaseDriver('sqlite', (name, config) {
+        final driver = _LosingSqlite(SqliteDriver.fromConfig(name, config));
+        losing(driver);
+        return driver;
+      });
+    }
     if (shared != null) {
       builder.withCacheStore('shared', (_) => shared);
     }
@@ -219,6 +227,74 @@ void main() {
       expect(await admin(b), 403);
     });
   }
+
+  group('A COMMIT without an answer, of a change of roles:', () {
+    late Application a;
+    late Application b;
+    late _LosingSqlite driver;
+
+    setUp(() async {
+      a = await server(losing: (made) => driver = made);
+      await seed(a);
+      b = await server();
+      expect((await admin(a), await admin(b)), (200, 200));
+    });
+
+    /// Takes the role away in a transaction that ends as [ending] says.
+    Future<void> revokeInside(_Ending ending) => a.run(
+      () => expectLater(
+        DB.transaction(() async {
+          await (await User.definition.query().find(1))!.removeRole('admin');
+          driver.next = ending;
+        }),
+        throwsA(
+          ending == _Ending.refused
+              ? isNot(isA<UnknownCommitException>())
+              : isA<UnknownCommitException>(),
+        ),
+      ),
+    );
+
+    test('it is there, and every server sees it', () async {
+      await revokeInside(_Ending.lostAndThere);
+      expect(await admin(a), 403);
+      await nextRead();
+      expect(await admin(b), 403);
+    });
+
+    test('it appears after both servers have read the old roles once more, '
+        'and they do not keep those', () async {
+      await revokeInside(_Ending.lostAndNotThere);
+      await nextRead();
+      expect((await admin(a), await admin(b)), (200, 200));
+      // The server gets to the end of its COMMIT.
+      await b.run(
+        () => DB.table('model_has_roles').where('model_id', 1).delete(),
+      );
+      expect((await admin(a), await admin(b)), (200, 200));
+      // Told at 1, 3 and 7 seconds.
+      await Future<void>.delayed(const Duration(seconds: 3));
+      expect((await admin(a), await admin(b)), (403, 403));
+    });
+
+    test('a rollback tells nobody, then or later', () async {
+      final before = await version(a);
+      await revokeInside(_Ending.refused);
+      expect(await version(a), before);
+      await nextRead();
+      expect(await version(a), before);
+      expect((await admin(a), await admin(b)), (200, 200));
+    });
+
+    test('nobody is told any more once the application has shut '
+        'down', () async {
+      await revokeInside(_Ending.lostAndNotThere);
+      await a.shutdown();
+      final before = await version(b);
+      await nextRead();
+      expect(await version(b), before);
+    });
+  });
 
   test('a version missing from the store gets a new value, one for all '
       'servers, and what was kept is read again', () async {
@@ -557,4 +633,63 @@ void main() {
     expect(shared.reads, inInclusiveRange(1, 1 + watch.elapsed.inSeconds));
     expect(shared.writes, 0);
   });
+}
+
+enum _Ending { lostAndThere, lostAndNotThere, refused }
+
+final class _Lost implements UnknownCommitException {
+  const _Lost();
+
+  @override
+  Object get cause => 'the network';
+}
+
+/// SQLite whose next COMMIT ends as [next] says.
+final class _LosingSqlite implements DatabaseDriver {
+  _LosingSqlite(this._inner);
+
+  final SqliteDriver _inner;
+  _Ending? next;
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) async {
+    _Ending? ending;
+    final result = await _inner.transaction((tx) async {
+      final result = await body(tx);
+      ending = next;
+      next = null;
+      return switch (ending) {
+        _Ending.lostAndNotThere => throw const _Lost(),
+        _Ending.refused => throw StateError('refused'),
+        _ => result,
+      };
+    });
+    return ending == null ? result : throw const _Lost();
+  }
+
+  @override
+  SqlDialect get dialect => _inner.dialect;
+  @override
+  String get name => _inner.name;
+  @override
+  bool get isConnected => _inner.isConnected;
+  @override
+  Future<void> connect() => _inner.connect();
+  @override
+  Future<void> close() => _inner.close();
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.select(sql, bindings);
+  @override
+  Future<int> execute(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.execute(sql, bindings);
+  @override
+  Future<Object?> insertGetId(
+    String sql, [
+    List<Object?> bindings = const <Object?>[],
+  ]) => _inner.insertGetId(sql, bindings);
 }

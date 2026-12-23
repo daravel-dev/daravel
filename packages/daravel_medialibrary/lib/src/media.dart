@@ -343,6 +343,7 @@ final class _MediaObserver extends ModelObserver<Media> {
 
   @override
   Future<bool?> deleted(Media media) async {
+    DB.afterRollback(() => filesStayOf(media));
     // Not before the commit: a rollback brings the row back. Then also in
     // cancelled work, as nothing else knows of the files any more.
     // ignore: invalid_use_of_internal_member (asked for these files)
@@ -352,6 +353,24 @@ final class _MediaObserver extends ModelObserver<Media> {
     );
     return null;
   }
+}
+
+/// In a callback of [DB.afterRollback]: whether nobody knows if [media] has a
+/// row, since the COMMIT of the transaction had no answer. Looking for the row
+/// does not help: the server may still be at that COMMIT, and the row appear
+/// later. So its files stay, and the log names them.
+bool filesStayOf(Media media) {
+  // ignore: invalid_use_of_internal_member (asked for these files)
+  if (!DatabaseManager.isRollbackUnknown) {
+    return false;
+  }
+  Container.currentOrNull?.tryMake<Logger>()?.warning(
+    'The files of media ${media.id} stay in `${media.directory}` on disk '
+    '[${{media.disk, media.conversionsDisk}.join('], [')}]: the connection was '
+    'lost during COMMIT, so its row may be there, or appear yet. Delete them '
+    'once it is certain that there is none.',
+  );
+  return true;
 }
 
 /// Spatie's `File::getHumanReadableSize()`: two decimals at most, units up

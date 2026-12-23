@@ -1,4 +1,5 @@
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'activity_log.dart';
 
@@ -9,15 +10,33 @@ import 'activity_log.dart';
 ///
 /// It creates nothing when the table exists: a Laravel application that
 /// ran Spatie's migrations owns it.
-final class CreateActivityLogTable extends Migration {
+///
+/// The table is made on `ACTIVITY_LOGGER_DB_CONNECTION`, where activities
+/// are written, else on the connection of the migrations.
+// ignore: invalid_use_of_internal_member (the framework's own)
+final class CreateActivityLogTable extends Migration with ConnectionTables {
   /// The migration creating `activity_log`, as Spatie's.
   const CreateActivityLogTable();
 
   @override
   String get name => '2026_10_28_000000_create_activity_log_table';
 
+  @internal
   @override
-  Future<void> up(SchemaBuilder schema) async {
+  String get connectionSetting => 'ACTIVITY_LOGGER_DB_CONNECTION';
+
+  @internal
+  @override
+  String? configuredConnection(ConfigRepository config) =>
+      ActivityLog.config.connection;
+
+  @internal
+  @override
+  List<String> get connectionTables => [ActivityLog.config.tableName];
+
+  @internal
+  @override
+  Future<void> createTables(SchemaBuilder schema) async {
     final table = ActivityLog.config.tableName;
     if (await schema.hasTable(table)) {
       return;
@@ -41,8 +60,4 @@ final class CreateActivityLogTable extends Migration {
       table.index(['log_name']);
     });
   }
-
-  @override
-  Future<void> down(SchemaBuilder schema) =>
-      schema.dropIfExists(ActivityLog.config.tableName);
 }

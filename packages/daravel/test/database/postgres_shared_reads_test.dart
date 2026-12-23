@@ -1,0 +1,1396 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_client.dart';
+import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_shared_reads.dart';
+import 'package:daravel/src/database/postgres/pg_statement.dart';
+import 'package:daravel/src/database/query/sql_tokens.dart';
+import 'package:postgres/postgres.dart' as pg;
+import 'package:test/test.dart';
+
+import 'support/fake_postgres.dart';
+
+/// Short reads that share a connection (`DB_PGSQL_SHARED_READS`), against a
+/// server that answers when and what a test says.
+void main() {
+  const read = r'SELECT $1::int8 AS n';
+
+  test('What may share is one plain SELECT that is understood whole', () {
+    for (final sql in [
+      read,
+      'select 1',
+      r'SELECT * FROM "chirps" WHERE "chirps"."id" = $1 LIMIT $2',
+      r'SELECT * FROM "authors" WHERE "id" IN ($1, $2) ORDER BY "id" DESC',
+      'SELECT COUNT(*) AS aggregate FROM "a" WHERE "b" IS NULL',
+      'SELECT EXISTS(SELECT * FROM "a" WHERE "b" = \$1) AS "exists"',
+      'SELECT "a".*, (SELECT count(*) FROM "b" WHERE "b"."a_id" = "a"."id") '
+          'AS "b_count" FROM "a"',
+      "SELECT 'it''s for you; -- /* nextval(1) */' AS x, a - b, a / b",
+      'SELECT "a"::numeric, COALESCE(SUM("b"), 0) FROM "c"',
+      r'SELECT "for", "a"."update", t.delete FROM t WHERE "j"->>$1 = $2',
+      'SELECT date_trunc(\'day\', "a") FROM "b" GROUP BY 1 HAVING count(*) > 1',
+      'SELECT 1, 1.5, a.b, "a".b, a."b", a . b, t.* FROM t',
+      'SELECT t.for, "t".into FROM t',
+      'SELECT count(*) FILTER (WHERE "a" > 1) FROM "t" GROUP BY ("b")',
+      'SELECT row_number() OVER (PARTITION BY ("a") ORDER BY ("b")) FROM "t"',
+      'SELECT * FROM "a" INNER JOIN (SELECT 1 AS "id") AS "b" ON ("b"."id" = 1)',
+      'SELECT * FROM "a" LEFT JOIN (SELECT 1 AS "id") AS "b" ON true',
+    ]) {
+      expect(isPlainRead(sql), isTrue, reason: sql);
+    }
+    for (final sql in [
+      '',
+      'SELECT * FROM a FOR UPDATE',
+      'SELECT * FROM a FOR SHARE SKIP LOCKED',
+      'select * from a for no key update',
+      "SELECT set_config('a', 'b', false)",
+      "SELECT nextval('s')",
+      'SELECT pg_advisory_lock(1)',
+      'SELECT pg_try_advisory_xact_lock (1)',
+      'SELECT pg_sleep(1)',
+      'SELECT PG_CATALOG.PG_SLEEP(1)',
+      'SELECT my_function()',
+      'SELECT app.lower(1)',
+      'SELECT app . lower (1)',
+      'SELECT "lower"(1)',
+      'SELECT "my_function" (1)',
+      'SELECT lo_create(0)',
+      "SELECT * FROM dblink('x', 'y') AS t(a int)",
+      'SELECT * INTO b FROM a',
+      'WITH x AS (DELETE FROM a RETURNING *) SELECT * FROM x',
+      'WITH x AS (SELECT 1) SELECT * FROM x',
+      'SELECT 1; SELECT 2',
+      'SELECT 1;',
+      'SELECT 1 -- a',
+      'SELECT 1 /* a */',
+      '/* a */ SELECT 1',
+      r'SELECT $$a$$',
+      r'SELECT $a$nextval(1)$a$',
+      r"SELECT 'a\' || nextval('s')--'",
+      r"SELECT E'\'' ",
+      "SELECT U&'a'",
+      "SELECT 'a",
+      'SELECT "a',
+      'SELECT é FROM a',
+      'EXPLAIN ANALYZE SELECT 1',
+      'INSERT INTO a VALUES (1) RETURNING id',
+      'UPDATE a SET b = 1',
+      'TABLE a',
+      '(SELECT 1',
+      '(SELECT 1))',
+      '(SELECT 1 INTO t)',
+      '(SELECT 1) FOR SHARE',
+      '(UPDATE a SET b = 1)',
+      '()',
+      'SHOW a',
+      // Not proved, for no list has the type or the form.
+      'SELECT a::my_type FROM t',
+      'SELECT CAST(a AS int) FROM t',
+      'SELECT a b FROM t',
+      "SELECT date '2026-01-01'",
+      "SELECT a 'x' FROM t",
+      'SELECT a OVER (ORDER BY b) FROM t',
+      'SELECT 1 .a FROM t',
+      'SELECT 1.5.5',
+      'SELECT a @>-1 FROM t',
+      'SELECT a --1 FROM t',
+      'SELECT a ---1 FROM t',
+      'SELECT a.lower (b) FROM t',
+      'SELECT',
+      'SELECT a =',
+      'SELECTED',
+      // A number ends where the server says, not at the next space.
+      'SELECT 42 AS id, 1. INTO TEMP t',
+      'SELECT 1.INTO t',
+      'SELECT * FROM t WHERE id = 1. FOR SHARE',
+      'SELECT * FROM t WHERE id = 1.5 FOR SHARE',
+      'SELECT * FROM t WHERE id = .5 FOR SHARE',
+      'SELECT * FROM t WHERE id = 1e5 FOR SHARE',
+      'SELECT * FROM t WHERE id = 1FOR SHARE',
+      'SELECT 1INTO t',
+      'SELECT 1.5INTO t',
+      'SELECT 1e5INTO t',
+      'SELECT 1_0INTO t',
+      r'SELECT $1INTO t',
+      r'SELECT $1. INTO t',
+      "SELECT 'a'. INTO t",
+      'SELECT (a). INTO t',
+      'SELECT a . . INTO t',
+      'SELECT t.* . INTO u',
+      'SELECT a.1 INTO t',
+      // Words that may be the name of a function.
+      'SELECT by(1)',
+      'SELECT filter(1)',
+      'SELECT over (1)',
+      'SELECT is(1, 2)',
+      'SELECT join(1)',
+      'SELECT like(a, b) FROM t',
+      'SELECT NOT ilike(a, b) FROM t',
+      'SELECT DISTINCT ON (a) over(1) FROM t',
+      'SELECT a FROM t ORDER BY by(1)',
+      'SELECT a FROM t GROUP BY a, by(1)',
+      'SELECT a, by(1) FROM t',
+      'SELECT a FROM t WHERE filter(1)',
+      'SELECT a FROM t WHERE b BETWEEN SYMMETRIC like(a, b) AND 1',
+    ]) {
+      expect(isPlainRead(sql), isFalse, reason: sql);
+    }
+    // The known limit: the text does not show that these may call a function.
+    for (final sql in [
+      'SELECT t.my_function FROM t',
+      'SELECT * FROM my_view',
+      'SELECT lower(1)',
+    ]) {
+      expect(isPlainRead(sql), isTrue, reason: sql);
+    }
+  });
+
+  test('What the query builder makes of a read is plain, or it locks', () {
+    final db = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'main',
+        connections: {'main': ConnectionConfig(driver: 'pgsql', database: 'a')},
+      ),
+    );
+    QueryBuilder a() => db.table('a');
+    QueryBuilder b() => db.table('b').where('id', 1);
+    final reads = {
+      'where': a().where('id', 1).orWhere('n', '>', 2).limit(1).offset(2),
+      'in': a().whereIn('id', [1, 2]).whereNotIn('id', [3]),
+      'none': a().whereIn('id', <int>[]),
+      'null': a().whereNull('a').orWhereNotNull('b'),
+      'between': a().whereBetween('n', 1, 2).whereNotBetween('n', 3, 4),
+      'column': a().whereColumn('a', '<', 'b'),
+      'like': a().whereLike('a', 'x%').whereNotLike('b', 'y'),
+      'like, as it is written': a().whereLike('a', 'x%', caseSensitive: true),
+      'date': a().whereDate('at', '2026-12-23').whereYear('at', 2026),
+      'month': a().whereMonth('at', 12).whereDay('at', 23),
+      'now': a().wherePast('at').orWhereToday('at'),
+      'any': a().whereAny(['a', 'b'], 'like', 'x').whereNone(['c'], '=', 1),
+      'not': a().whereNot((q) => q.where('a', 1).orWhere('b', 2)),
+      'exists': a().whereExists(b()).whereNotExists(b()),
+      'JSON': a().where('meta->a->b', 'x').whereJsonContains('meta->c', 1),
+      'JSON, from the end': a().where('meta->-1', 'x').where('meta->a->-2', 1),
+      'JSON length': a().whereJsonLength('meta->c', '>', 1),
+      'join': a()
+          .join('b', 'a.id', '=', 'b.a_id')
+          .leftJoin('c', 'a.id', '=', 'c.a_id')
+          .rightJoin('d', 'a.id', '=', 'd.a_id')
+          .crossJoin('e'),
+      'joinSub': a().joinSub(b(), 'x', 'x.id', '=', 'a.id'),
+      'fromSub': a().fromSub(b(), 'x'),
+      'selectSub': a().selectSub(b().select(['n']), 'x'),
+      'group': a().select(['n']).groupBy(['n']).having('n', '>', 1),
+      'distinct': a().distinct().orderBy('a').orderByDesc('b'),
+      'random': a().inRandomOrder(),
+      'union': a().union(b()).unionAll(b()).orderBy('id').limit(3),
+      'alias': db.table('a as x').select(['x.id as y']),
+      'vector': a().selectVectorDistance('v', [1, 2]).whereVectorSimilarTo(
+        'v',
+        [1, 2],
+      ),
+    };
+    for (final sign in SqlTokens.operators.difference(const {
+      ...{'LIKE', 'NOT LIKE', 'ILIKE', 'IN', 'IS', 'IS NOT', 'REGEXP'},
+    })) {
+      reads[sign] = a().where('b', sign, 1);
+    }
+    for (final MapEntry(:key, value: query) in reads.entries) {
+      final sql = query.toSql();
+      expect(isPlainRead(sql), isTrue, reason: '$key: $sql');
+    }
+    for (final query in [a().lockForUpdate(), a().sharedLock()]) {
+      expect(isPlainRead(query.toSql()), isFalse, reason: query.toSql());
+    }
+  });
+
+  test('A statement shares after a short run, and rests after a long one', () {
+    const ms = 1000;
+    final history = PgReadHistory();
+    expect(history.isShort, isFalse);
+    history.ran(1 * ms, 100, 0, 1 * ms);
+    expect(history.isShort, isTrue);
+    // One doubtful run, and those that were held up with it.
+    history.ran(20 * ms, 100, 10 * ms, 30 * ms);
+    history.ran(20 * ms, 100, 12 * ms, 32 * ms);
+    expect(history.isShort, isTrue);
+    // The next one is one too many.
+    history.ran(20 * ms, 100, 40 * ms, 60 * ms);
+    expect(history.isShort, isFalse);
+    history.ran(1 * ms, 100, 900 * ms, 901 * ms);
+    expect(history.isShort, isFalse, reason: 'it still rests');
+    history.ran(1 * ms, 100, 1100 * ms, 1101 * ms);
+    expect(history.isShort, isTrue);
+    // A doubtful one now and then is forgotten.
+    for (var i = 0; i < 100; i++) {
+      final at = (2000 + 100 * i) * ms;
+      history.ran((i % 20 == 0 ? 20 : 1) * ms, 100, at, at + 20 * ms);
+    }
+    expect(history.isShort, isTrue);
+    history.ran(200 * ms, 100, 20000 * ms, 20200 * ms);
+    expect(history.isShort, isFalse, reason: 'a long one');
+    history
+      ..ran(1 * ms, 100, 30000 * ms, 30001 * ms)
+      ..ran(1 * ms, 65 * 1024, 30002 * ms, 30003 * ms);
+    expect(history.isShort, isFalse, reason: 'a big one');
+  });
+
+  test('The way to the server does not make a read long', () {
+    final trip = PgRoundTrip();
+    expect(trip.without(20000), 0);
+    expect(trip.without(21000), inInclusiveRange(900, 1000));
+    expect(trip.without(500), 0);
+    expect(trip.without(1500), inInclusiveRange(900, 1000));
+  });
+
+  /// A driver on [server] whose read has run once, so that it may share.
+  Future<PostgresDriver> open(
+    _Server server, {
+    int pool = 1,
+    int shared = 8,
+    Duration queryTimeout = const Duration(seconds: 5),
+    Duration connectTimeout = const Duration(seconds: 5),
+  }) async {
+    for (var attempt = 1; ; attempt++) {
+      await server.start();
+      final driver = PostgresDriver(
+        host: '127.0.0.1',
+        port: server.port,
+        database: 'd',
+        username: 'u',
+        maxConnections: pool,
+        sharedReads: shared,
+        queryTimeout: queryTimeout,
+        connectTimeout: connectTimeout,
+        client: PostgresClient.daravel,
+      )..poolWaits = (_) {};
+      await driver.connect();
+      final watch = Stopwatch()..start();
+      await driver.select(read, [1]);
+      final isShort = watch.elapsedMicroseconds < PgReadHistory.doubtfulTime;
+      server.asked.clear();
+      if (isShort || attempt == 50) {
+        addTearDown(() async {
+          server.open();
+          await driver.close();
+          await server.stop();
+        });
+        return driver;
+      }
+      // The machine is busy: after such a run the read does not share.
+      await driver.close();
+      await server.stop();
+    }
+  }
+
+  /// The values of [reads], or what each failed with.
+  Future<List<Object?>> all(Iterable<Future<Object?>> reads) => Future.wait([
+    for (final read in reads)
+      read.then<Object?>((value) => value, onError: (Object e) => e),
+  ]);
+
+  Future<Object?> ask(PostgresDriver driver, int n) async =>
+      (await driver.select(read, [n])).single['n'];
+
+  Future<Object?> askColumns(PostgresDriver driver, int n) async =>
+      (await driver.selectColumns(read, [n])).single['n'];
+
+  Future<void> until(bool Function() isSo) async {
+    final watch = Stopwatch()..start();
+    while (!isSo()) {
+      if (watch.elapsed > const Duration(seconds: 5)) {
+        fail('It did not come to that.');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+  }
+
+  test('Reads that come while another runs go out together, once it is '
+      'answered, and each gets its own', () async {
+    final server = _Server();
+    final driver = await open(server);
+    server.hold();
+    final first = ask(driver, 100);
+    await until(() => server.asked.length == 1);
+    final others = [for (var i = 0; i < 7; i++) ask(driver, 200 + i)];
+    final ninth = ask(driver, 300);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(server.asked, [100], reason: 'one on its way, seven wait');
+    expect(driver.poolUsage()!.inUse, 1);
+    expect(driver.poolUsage()!.waiting, 1, reason: 'eight share');
+    server.open();
+    expect(await first, 100);
+    expect(await all(others), [for (var i = 0; i < 7; i++) 200 + i]);
+    expect(await ninth, 300);
+    expect(server.sessions, 1);
+    expect(driver.poolUsage()!.inUse, 0);
+    expect(driver.poolUsage()!.waiting, 0);
+  });
+
+  test('Off, a second read waits for the first', () async {
+    final server = _Server();
+    final driver = await open(server, shared: 0);
+    server.hold();
+    final reads = [ask(driver, 1), ask(driver, 2), ask(driver, 3)];
+    await until(() => server.asked.length == 1);
+    expect(driver.poolUsage()!.waiting, 2);
+    server.open();
+    expect(await all(reads), [1, 2, 3]);
+  });
+
+  test('A free connection is taken before one is shared', () async {
+    final server = _Server();
+    final driver = await open(server, pool: 3);
+    server.hold();
+    final reads = [for (var i = 0; i < 3; i++) ask(driver, i)];
+    await until(() => server.asked.length == 3);
+    expect(server.sessions, 3);
+    server.open();
+    expect(await all(reads), [0, 1, 2]);
+  });
+
+  test('A value that cannot be sent fails its own read only', () async {
+    final server = _Server();
+    final driver = await open(server);
+    server.hold();
+    final first = ask(driver, 1);
+    await until(() => server.asked.length == 1);
+    final reads = [
+      ask(driver, 2),
+      driver.select(read, [_Unsendable()]).then((rows) => rows.length),
+      ask(driver, 3),
+    ];
+    final got = all(reads);
+    server.open();
+    expect(await first, 1);
+    expect(await got, [2, isA<Object>(), 3]);
+    expect((await got)[1], isNot(isA<int>()));
+  });
+
+  group('An answer out of place ends the connection, and nobody gets that '
+      'of another:', () {
+    List<int> without(List<int> answer, String type) => [
+      for (final message in _split(answer))
+        if (message.first != type.codeUnitAt(0)) ...message,
+    ];
+    final error = Reply.error('22012', 'division by zero');
+    final cases = <String, List<int> Function(List<int> right)>{
+      'two ReadyForQuery': (right) => [...right, ...Reply.ready()],
+      'one answer twice': (right) => [...right, ...right],
+      'no answer at all': (_) => const [],
+      'no ReadyForQuery': (right) => without(right, 'Z'),
+      'no BindComplete': (right) => without(right, '2'),
+      'no columns': (right) => without(right, 'T'),
+      'no end': (right) => without(right, 'C'),
+      'nothing closed': (right) => without(right, '3'),
+      'only ReadyForQuery': (_) => Reply.ready(),
+      'an error and then rows': (right) => [...error, ...right],
+      'an error twice': (_) => [...error, ...error, ...Reply.ready()],
+      'the answer of one error twice': (right) {
+        // What it closes first, then the error.
+        final failed = [
+          for (final message in _split(right).takeWhile((m) => m.first == 0x33))
+            ...message,
+          ...error,
+          ...Reply.ready(),
+        ];
+        return [...failed, ...failed];
+      },
+      'one confirmation more': (right) => [...Reply.message('3'), ...right],
+    };
+    for (final MapEntry(key: name, value: answer) in cases.entries) {
+      for (final at in [0, 2]) {
+        test('$name, of read ${at + 1} of 6', () async {
+          final server = _Server();
+          final driver = await open(server);
+          server.hold();
+          final first = ask(driver, 99);
+          await until(() => server.asked.length == 1);
+          final reads = all([for (var i = 0; i < 6; i++) ask(driver, i)]);
+          server.answers[at] = answer;
+          server.open();
+          expect(await first, 99);
+          final got = await reads;
+          for (final (i, value) in got.indexed) {
+            expect(value, anyOf(i, isA<Exception>()), reason: 'read $i: $got');
+            if (i != at) {
+              // The error of another is as wrong as its rows.
+              expect('$value', isNot(contains('22012')), reason: 'read $i');
+            }
+          }
+          expect(got.sublist(at + 1), everyElement(isA<Exception>()));
+          server.answers.clear();
+          expect(await ask(driver, 7), 7, reason: 'on a new connection');
+          expect(server.sessions, 2);
+        });
+      }
+    }
+  });
+
+  test('A lost answer is seen at once, whatever the statements around it '
+      'close: named, new and nameless ones', () async {
+    // Statements of their own, which the server answers all alike.
+    String shape(int i) => '$read WHERE $i = $i';
+    for (var lost = 0; lost < 6; lost++) {
+      for (var shift = 0; shift < 6; shift++) {
+        final server = _Server();
+        final driver = await open(server);
+        // Shapes 0 and 1 have a name by now, 2 and 3 get one with their next
+        // run, 4 and 5 do not.
+        for (final (i, runs) in [5, 5, 2, 2, 1, 1].indexed) {
+          for (var run = 0; run < runs; run++) {
+            await driver.select(shape(i), [900]);
+          }
+        }
+        for (var i = 0; i < shift % 3; i++) {
+          await ask(driver, 901);
+        }
+        server
+          ..asked.clear()
+          ..hold();
+        final first = ask(driver, 99);
+        await until(() => server.asked.length == 1);
+        final order = [for (var i = 0; i < 6; i++) i]
+          ..shuffle(Random(lost * 6 + shift));
+        final reads = all([
+          for (final i in order)
+            driver.select(shape(i), [i]).then((rows) => rows.single['n']),
+        ]);
+        server
+          ..answers[order[lost]] = ((_) => const [])
+          ..open();
+        expect(await first, 99);
+        if (lost == 5) {
+          // Nothing comes after it that could tell.
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          server.drop();
+        }
+        final got = await reads.timeout(const Duration(seconds: 9));
+        for (final (at, value) in got.indexed) {
+          expect(
+            value,
+            at < lost ? order[at] : isA<Exception>(),
+            reason: 'lost $lost of $order, shift $shift: $got',
+          );
+        }
+      }
+    }
+  });
+
+  test(
+    'An error at the Sync, after its rows, is that of its own read',
+    () async {
+      final server = _Server();
+      final driver = await open(server);
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final reads = all([for (var i = 0; i < 5; i++) ask(driver, i)]);
+      server
+        ..answers[2] = ((right) => [
+          ...right.sublist(0, right.length - Reply.ready().length),
+          ...Reply.error('40001', 'could not serialize access'),
+          ...Reply.ready(),
+        ])
+        ..open();
+      expect(await first, 99);
+      final got = await reads;
+      expect(
+        got[2],
+        isA<pg.ServerException>().having((e) => e.code, 'code', '40001'),
+      );
+      expect([...got]..removeAt(2), [0, 1, 3, 4]);
+      expect(server.sessions, 1);
+    },
+  );
+
+  group('A read past its time', () {
+    test('that has others behind it is not cancelled: its caller is told, its '
+        'answer is dropped, and what was not sent runs elsewhere', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        pool: 2,
+        queryTimeout: const Duration(milliseconds: 400),
+      );
+      // Both connections have a user, so that the rest shares.
+      server.hold();
+      final heads = [ask(driver, 1), ask(driver, 2)];
+      await until(() => server.asked.length == 2);
+      final batch = [for (var i = 10; i < 14; i++) ask(driver, i)];
+      server.release();
+      expect(await all(heads), [1, 2]);
+      await until(() => server.asked.length == 6);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // Not sent, with its time still to come.
+      final late = ask(driver, 20);
+      server.holdOnly({server.asked[2]});
+      final got = await all(batch);
+      expect(got.whereType<TimeoutException>(), isNotEmpty);
+      for (final (i, value) in got.indexed) {
+        expect(value, anyOf(10 + i, isA<TimeoutException>()));
+      }
+      expect(await late, 20);
+      expect(server.cancels, 0);
+      expect(server.asked.where((n) => n == 20), hasLength(1));
+      server.open();
+      expect(await all([for (var i = 30; i < 40; i++) ask(driver, i)]), [
+        for (var i = 30; i < 40; i++) i,
+      ]);
+      expect(server.sessions, 2, reason: 'both connections are whole');
+    });
+
+    test('sends the others away as often as it takes: one that was never '
+        'sent has its whole time', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        pool: 2,
+        queryTimeout: const Duration(milliseconds: 600),
+      );
+      server.hold();
+      final heads = all([ask(driver, 1), ask(driver, 2)]);
+      await until(() => server.asked.length == 2);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final rest = all([for (var i = 10; i < 16; i++) ask(driver, i)]);
+      server.holdOnly({1, 2});
+      expect(await heads, everyElement(isA<Exception>()));
+      expect(await rest, [for (var i = 10; i < 16; i++) i]);
+      expect(server.asked.skip(2).toList()..sort(), [
+        for (var i = 10; i < 16; i++) i,
+      ]);
+    });
+
+    test('leaves the connection in use until its answer has come', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        queryTimeout: const Duration(milliseconds: 300),
+      );
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final reads = all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+      server.release();
+      expect(await first, 99);
+      expect(await reads, everyElement(isA<Exception>()));
+      expect(server.asked, hasLength(4));
+      expect(driver.poolUsage()!.inUse, 1);
+      server.open();
+      await until(() => driver.poolUsage()!.inUse == 0);
+      expect(await ask(driver, 7), 7);
+      expect(server.sessions, 1);
+    });
+
+    test(
+      'is not sent any more when its work was cancelled while it waited',
+      () async {
+        final server = _Server();
+        final driver = await open(server);
+        server.hold();
+        final first = ask(driver, 99);
+        await until(() => server.asked.length == 1);
+        final work = CancellationToken();
+        final given = work.run(() => ask(driver, 1));
+        final other = ask(driver, 2);
+        unawaited(
+          expectLater(given, throwsA(isA<OperationCancelledException>())),
+        );
+        work.cancel('nobody waits');
+        server.open();
+        expect(await first, 99);
+        expect(await other, 2);
+        await expectLater(given, throwsA(isA<OperationCancelledException>()));
+        expect(server.asked, [99, 2]);
+      },
+    );
+
+    group('sent away, it has no more than the one time it had:', () {
+      late _Server server;
+      late PostgresDriver driver;
+      Future<void> behind(int pool) async {
+        server = _Server();
+        driver = await open(
+          server,
+          pool: pool,
+          queryTimeout: const Duration(milliseconds: 600),
+        );
+        server.hold();
+        for (var i = 0; i < pool; i++) {
+          ask(driver, i).ignore();
+        }
+        await until(() => server.asked.length == pool);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+
+      Future<void> check(
+        Future<Object?> Function(PostgresDriver, int) ask,
+      ) async {
+        final watch = Stopwatch()..start();
+        final got = await all([for (var i = 10; i < 16; i++) ask(driver, i)]);
+        expect(got, everyElement(isA<Exception>()));
+        expect(watch.elapsedMilliseconds, inInclusiveRange(500, 800));
+      }
+
+      for (final (name, ask) in [('', ask), (': selectColumns', askColumns)]) {
+        test(
+          'on the next connection, whatever the work has left$name',
+          () async {
+            await behind(2);
+            await (CancellationToken()
+                  ..expireIn(const Duration(milliseconds: 880), 'work'))
+                .run(() => check(ask));
+          },
+        );
+      }
+
+      test('and no less, when its work ends in time meanwhile', () async {
+        await behind(2);
+        final work = CancellationToken()
+          ..expireIn(const Duration(milliseconds: 450), 'work');
+        Timer(const Duration(milliseconds: 350), work.disarm);
+        await work.run(() => check(ask));
+      });
+
+      test('while it waits for a place', () async {
+        await behind(1);
+        final end = Completer<void>();
+        final checked = check(ask);
+        // Behind them, it has the connection next.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final transaction = driver.transaction((_) => end.future);
+        await checked;
+        end.complete();
+        await transaction;
+        server.open();
+        expect(await ask(driver, 77), 77);
+      });
+    });
+
+    test('is cancelled when it is alone', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        queryTimeout: const Duration(milliseconds: 100),
+      );
+      server.hold();
+      expect(await all([ask(driver, 1)]), [isA<TimeoutException>()]);
+      expect(server.cancels, 1);
+      server.open();
+      expect(await ask(driver, 2), 2);
+    });
+
+    test('whose server never answers ends the connection, with an error for '
+        'those behind it', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        queryTimeout: const Duration(milliseconds: 200),
+        connectTimeout: const Duration(milliseconds: 300),
+      );
+      server.hold();
+      final first = ask(driver, 1);
+      await until(() => server.asked.length == 1);
+      final batch = [for (var i = 10; i < 13; i++) ask(driver, i)];
+      server.release();
+      expect(await first, 1);
+      final watch = Stopwatch()..start();
+      expect(await all(batch), everyElement(isA<TimeoutException>()));
+      expect(watch.elapsedMilliseconds, lessThan(450));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      server.open(answerHeld: false);
+      expect(await ask(driver, 2), 2);
+      expect(server.sessions, 2);
+      expect(server.cancels, 0);
+    });
+  });
+
+  test('A lost connection fails what was sent; what was not runs once, on '
+      'another', () async {
+    final server = _Server();
+    final driver = await open(server);
+    server.hold();
+    final first = ask(driver, 1);
+    await until(() => server.asked.length == 1);
+    final sent = [for (var i = 10; i < 13; i++) ask(driver, i)];
+    server.release();
+    await first;
+    await until(() => server.asked.length == 4);
+    final unsent = [for (var i = 20; i < 23; i++) ask(driver, i)];
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    server
+      ..open(answerHeld: false)
+      ..drop();
+    expect(await all(sent), everyElement(isA<Exception>()));
+    expect(await all(unsent), [20, 21, 22]);
+    expect(server.asked, [1, 10, 11, 12, 20, 21, 22]);
+    expect(driver.poolUsage()!.inUse, 0);
+  });
+
+  group('A connection that the server ends', () {
+    /// The last words of a PostgreSQL process, or of something else.
+    List<int> lastWords({
+      String code = '57P01',
+      String? routine = 'ProcessInterrupts',
+    }) => Reply.message('E', [
+      for (final field in [
+        'SFATAL',
+        'VFATAL',
+        'C$code',
+        'Mterminating connection due to administrator command',
+        if (routine != null) 'R$routine',
+      ]) ...[...latin1.encode(field), 0],
+      0,
+    ]);
+
+    /// Six reads in one line; the server answers two, says [words] to the
+    /// third, and is gone.
+    Future<(List<Object?>, _Server, PostgresDriver)> run(
+      List<int> Function(List<int> right) words, {
+      Duration queryTimeout = const Duration(seconds: 5),
+      int times = 1,
+    }) async {
+      final server = _Server();
+      final driver = await open(server, queryTimeout: queryTimeout);
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final reads = all([for (var i = 0; i < 6; i++) ask(driver, i)]);
+      server
+        ..ends[2] = (words, times)
+        ..open();
+      expect(await first, 99);
+      final got = await reads;
+      expect(driver.poolUsage()!.inUse, 0);
+      expect(driver.poolUsage()!.waiting, 0);
+      return (got, server, driver);
+    }
+
+    test('before it came to a read: that one runs once more', () async {
+      final (got, server, driver) = await run((_) => lastWords());
+      expect(got, [0, 1, 2, 3, 4, 5]);
+      expect(driver.poolUsage()!.readsSentAgain, 4);
+      expect(server.asked, [99, 0, 1, 2, 3, 4, 5, 2, 3, 4, 5]);
+      expect(server.sessions, 2);
+    });
+
+    test('after the end of a read, before it is ready for the next: only that '
+        'one fails', () async {
+      final (got, server, _) = await run(
+        (right) => [
+          ...right.sublist(0, right.length - Reply.ready().length),
+          ...lastWords(),
+        ],
+      );
+      expect(got[2], isA<pg.ServerException>());
+      expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
+      expect(server.asked.where((n) => n == 2), hasLength(1));
+    });
+
+    test('right after an error of a read: those behind it run again', () async {
+      final (got, server, _) = await run(
+        (right) => [
+          for (final message in _split(right).takeWhile((m) => m.first == 0x33))
+            ...message,
+          ...Reply.error('22012', 'division by zero'),
+          ...lastWords(),
+        ],
+      );
+      expect(
+        got[2],
+        isA<pg.ServerException>().having((e) => e.code, 'code', '22012'),
+      );
+      expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
+      expect(server.asked.where((n) => n == 2), hasLength(1));
+    });
+
+    test('and the next one as well: no read is sent a third time', () async {
+      final (got, server, driver) = await run((_) => lastWords(), times: 2);
+      expect(got[2], isA<pg.ServerException>());
+      expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
+      expect(server.asked.where((n) => n == 2), hasLength(2));
+      // Alone: nobody else was with it the second time.
+      expect(server.asked.where((n) => n == 3), hasLength(2));
+      expect(driver.poolUsage()!.readsSentAgain, 4);
+    });
+
+    test('while a read ran: that one fails, those behind it run', () async {
+      final (got, server, driver) = await run(
+        // Up to its BindComplete, which comes before anything runs.
+        (right) => [...right.sublist(0, _endOf(right, '2')), ...lastWords()],
+      );
+      expect(got[2], isA<pg.ServerException>());
+      expect([...got]..removeAt(2), [0, 1, 3, 4, 5]);
+      expect(server.asked.where((n) => n == 2), hasLength(1));
+      expect(driver.poolUsage()!.readsSentAgain, 3);
+    });
+
+    for (final (name, words) in [
+      ('A pooler that speaks for it', lastWords(routine: null)),
+      ('An error of a pooler', lastWords(code: '08P01', routine: null)),
+      ('No word at all', const <int>[]),
+    ]) {
+      test('$name proves nothing: no read runs a second time', () async {
+        final (got, server, driver) = await run((_) => words);
+        expect(got.take(2), [0, 1]);
+        expect(got.skip(2), everyElement(isA<Exception>()));
+        expect(server.asked, hasLength(7));
+        expect(driver.poolUsage()!.readsSentAgain, 0);
+        expect(await ask(driver, 7), 7);
+      });
+    }
+
+    for (final (name, hasWork, ask) in [
+      ('', false, ask),
+      (', whatever its work has left', true, ask),
+      (', whatever its work has left: selectColumns', true, askColumns),
+    ]) {
+      test('in what is left of the time of the read, and not a moment '
+          'more$name', () async {
+        final server = _Server();
+        final driver = await open(
+          server,
+          queryTimeout: const Duration(milliseconds: 600),
+          connectTimeout: const Duration(seconds: 5),
+        );
+        server.hold();
+        final first = ask(driver, 99);
+        await until(() => server.asked.length == 1);
+        final watch = Stopwatch()..start();
+        Future<List<Object?>> three() =>
+            all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+        final reads = hasWork
+            ? (CancellationToken()
+                    ..expireIn(const Duration(milliseconds: 880), 'work'))
+                  .run(three)
+            : three();
+        server
+          ..ends[0] = ((_) => lastWords(), 1)
+          ..release();
+        expect(await first, 99);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        // From now on the server answers the last words, and no other read.
+        server.holdOnly({1, 2});
+        final got = await reads;
+        expect(watch.elapsedMilliseconds, inInclusiveRange(300, 800));
+        expect(got.first, anyOf(0, isA<Exception>()));
+        expect(got.skip(1), everyElement(isA<Exception>()));
+        server.open(answerHeld: false);
+        expect(await ask(driver, 7), 7);
+        expect(driver.poolUsage()!.inUse, 0);
+        expect(driver.poolUsage()!.waiting, 0);
+      });
+    }
+  });
+
+  test('A read that came after who needs the connection alone does not go '
+      'first', () async {
+    final server = _Server();
+    final driver = await open(server);
+    await ask(driver, 0);
+    final end = Completer<void>();
+    final before = driver.transaction((_) => end.future);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final first = ask(driver, 1);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final alone = driver.transaction((tx) async => true);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final later = ask(driver, 2);
+    server.holdOnly({2});
+    end.complete();
+    await before;
+    expect(await first, 1);
+    expect(await alone.timeout(const Duration(seconds: 2)), isTrue);
+    server.open();
+    expect(await later, 2);
+  });
+
+  test('Reads that came before who needs the connection alone go before it, '
+      'together', () async {
+    final server = _Server();
+    final driver = await open(server);
+    await ask(driver, 0);
+    final end = Completer<void>();
+    final before = driver.transaction((_) => end.future);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final reads = [for (var i = 1; i < 4; i++) ask(driver, i)];
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final order = <String>[];
+    final all = [
+      for (final read in reads) read.then((n) => order.add('$n')),
+      driver.transaction((tx) async => order.add('alone')),
+    ];
+    end.complete();
+    await before;
+    await Future.wait(all).timeout(const Duration(seconds: 2));
+    expect(order, ['1', '2', '3', 'alone']);
+  });
+
+  group('A connection that reads share', () {
+    Future<PgWireConnection> connect(
+      _Server server, {
+      Duration queryTimeout = const Duration(seconds: 5),
+    }) async {
+      await server.start();
+      final connection = PgWireConnection(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: '127.0.0.1',
+            port: server.port,
+            database: 'd',
+            username: 'u',
+          ),
+          sslMode: pg.SslMode.disable,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 5),
+          queryTimeout: queryTimeout,
+          applicationName: 'shared',
+          maxConnections: 1,
+          sharedReads: 8,
+          onOpen: (_) async {},
+        ),
+        PgStatements(),
+      );
+      addTearDown(() => connection.close(force: true));
+      addTearDown(server.stop);
+      await connection.connect();
+      return connection..beginSharing();
+    }
+
+    test('answers everybody when the code of a value closes it', () async {
+      for (var at = 0; at < 3; at++) {
+        final connection = await connect(_Server());
+        final got = all([
+          for (var i = 0; i < 3; i++)
+            connection.select(read, [
+              i == at
+                  ? pg.TypedValue(
+                      pg.Type.jsonb,
+                      _Closes(() => connection.close(force: true)),
+                    )
+                  : i,
+            ])..ignore(), // Told before all() listens.
+        ]);
+        expect(
+          await got.timeout(const Duration(seconds: 3)),
+          everyElement(isA<Exception>()),
+        );
+      }
+    });
+
+    test('runs no code of a value any more once it is closed', () async {
+      final connection = await connect(_Server());
+      var ran = 0;
+      final got = await all([
+        connection.select(read, [
+          pg.TypedValue(
+            pg.Type.jsonb,
+            _Closes(() => connection.close(force: true)),
+          ),
+        ]),
+        connection.select(read, [
+          pg.TypedValue(pg.Type.jsonb, _Closes(() async => ran++)),
+        ]),
+      ]);
+      expect(got, everyElement(isA<PgNotRun>()));
+      expect(ran, 0);
+    });
+
+    test('closes once the answers that nobody waits for have come', () async {
+      final server = _Server();
+      final connection = await connect(
+        server,
+        queryTimeout: const Duration(milliseconds: 200),
+      );
+      server.hold();
+      final got = await all([
+        for (var i = 0; i < 3; i++) connection.select(read, [i]),
+      ]);
+      expect(got, everyElement(isA<TimeoutException>()));
+      var isClosed = false;
+      final closing = connection.close().then((_) => isClosed = true);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(isClosed, isFalse);
+      server.open();
+      await closing.timeout(const Duration(seconds: 2));
+    });
+
+    test('closes also when a read that waits has to go elsewhere', () async {
+      final server = _Server()..heedsCancel = false;
+      final connection = await connect(
+        server,
+        queryTimeout: const Duration(milliseconds: 200),
+      );
+      server.hold();
+      unawaited(
+        all([
+          connection.select(read, [1]),
+        ]),
+      );
+      await until(() => server.cancels == 1);
+      // It is answered before the cancel comes, which may hit the next.
+      final closing = connection.close();
+      final second = all([
+        connection.select(read, [2]),
+      ]);
+      server.open();
+      await closing.timeout(const Duration(seconds: 2));
+      expect(await second, everyElement(isA<PgNotRun>()));
+    });
+  });
+
+  test('Who needs a connection alone waits for the reads that were there, not '
+      'for those that come after', () async {
+    final server = _Server();
+    final driver = await open(server, pool: 2);
+    server.hold();
+    final before = [for (var i = 0; i < 12; i++) ask(driver, i)];
+    await until(() => server.sessions == 2 && server.asked.length > 1);
+    var isDone = false;
+    final write = driver.transaction((tx) async {
+      await tx.execute('UPDATE a SET b = 1');
+      isDone = true;
+    });
+    // Reads without an end, five or more at any moment.
+    var goesOn = true;
+    var after = 0;
+    Future<void> storm(int from) async {
+      for (var i = from; goesOn; i += 10) {
+        expect(await ask(driver, i), i);
+        after++;
+      }
+    }
+
+    final storms = [for (var i = 0; i < 40; i++) storm(1000 + i)];
+    server.open();
+    await until(() => isDone);
+    final behind = after;
+    await write;
+    goesOn = false;
+    await Future.wait(storms);
+    expect(await all(before), [for (var i = 0; i < 12; i++) i]);
+    // Of 40 storms, what one more batch on the other connection can bring.
+    expect(behind, lessThan(200), reason: 'while the write waited');
+    expect(driver.poolUsage()!.waiting, 0);
+  });
+
+  test('The boot check, and with it the doctor, names a value that is wrong or '
+      'does nothing', () {
+    String? found(String? value, [Map<String, String> more = const {}]) {
+      final env = Env.fromMap({
+        'DB_CONNECTION': 'pgsql',
+        'DB_PGSQL_SHARED_READS': ?value,
+        ...more,
+      });
+      final config = ConfigRepository()
+        ..register<DatabaseConfig>(
+          DatabaseConfig.fromEnv(env, basePath: '/srv'),
+        );
+      final issue = DatabaseConfig.check(env, config).singleOrNull;
+      return issue == null ? null : '${issue.level.name}: ${issue.message}';
+    }
+
+    const package = {'DB_PGSQL_CLIENT': 'package'};
+    for (final value in [null, '', '0', '2', '8']) {
+      expect(found(value), isNull, reason: value);
+    }
+    expect(found('0', package), isNull);
+    expect(found('many'), startsWith('error: DB_PGSQL_SHARED_READS "many"'));
+    expect(found('1'), startsWith('warning: DB_PGSQL_SHARED_READS=1 does'));
+    expect(found('8', package), contains('DB_PGSQL_CLIENT=package'));
+    expect(found('8', {'DB_CONNECTION': 'mysql'}), isNull);
+    final options = DatabaseConfig.fromEnv(
+      Env.fromMap({'DB_PGSQL_SHARED_READS': '8'}),
+      basePath: '/srv',
+    ).connections['pgsql']!;
+    expect(
+      PostgresDriver.fromConfig('pgsql', options),
+      isA<PostgresDriver>().having(
+        (driver) => driver.sharedReads,
+        'sharedReads',
+        8,
+      ),
+    );
+  });
+
+  test('The setting is a whole number', () {
+    expect(PostgresDriver.sharedReadsOption(null), 0);
+    expect(PostgresDriver.sharedReadsOption(' 8 '), 8);
+    for (final value in ['-1', 'on', '1.5']) {
+      expect(
+        () => PostgresDriver.sharedReadsOption(value),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            contains('DB_PGSQL_SHARED_READS'),
+          ),
+        ),
+      );
+    }
+  });
+}
+
+/// Where the first message of [type] ends in [answer].
+int _endOf(List<int> answer, String type) {
+  final data = ByteData.sublistView(Uint8List.fromList(answer));
+  for (var at = 0; ;) {
+    final end = at + 1 + data.getInt32(at + 1);
+    if (answer[at] == type.codeUnitAt(0)) {
+      return end;
+    }
+    at = end;
+  }
+}
+
+final class _Unsendable {
+  Object toJson() => throw StateError('no');
+}
+
+/// The messages of [answer], each with its type.
+List<List<int>> _split(List<int> answer) {
+  final messages = <List<int>>[];
+  for (var at = 0; at < answer.length;) {
+    final data = ByteData.sublistView(Uint8List.fromList(answer), at);
+    final length = 1 + data.getInt32(1);
+    messages.add(answer.sublist(at, at + length));
+    at += length;
+  }
+  return messages;
+}
+
+/// Answers `SELECT $1::int8 AS n` with the value it was asked for, when it is
+/// allowed to, in the order it was asked.
+final class _Server {
+  late FakePostgres _fake;
+
+  /// The values asked for, in the order they came.
+  final List<int> asked = [];
+  int cancels = 0;
+  bool heedsCancel = true;
+
+  /// Answers other than the right one, by the value.
+  final Map<int, List<int> Function(List<int> right)> answers = {};
+
+  /// What it says instead of answering a value, and how often, before it ends
+  /// the session.
+  final Map<int, (List<int> Function(List<int> right), int)> ends = {};
+  final Set<FakeSession> _ended = {};
+
+  bool Function(int n) _isHeld = (_) => false;
+  Completer<void> _changed = Completer<void>();
+  final Set<int> _dropped = {};
+  final List<FakeSession> _open = [];
+
+  int get port => _fake.port;
+
+  /// Sessions, without the cancel requests.
+  int get sessions => _fake.sessions - cancels;
+
+  /// Answers nothing from now on.
+  void hold() => _set((_) => true);
+
+  /// Answers what has come until now, and nothing after it.
+  void release() {
+    final known = asked.toSet();
+    _set((n) => !known.contains(n));
+  }
+
+  /// Answers all but [values].
+  void holdOnly(Set<int> values) => _set(values.contains);
+
+  /// Answers everything; what is held never, without [answerHeld].
+  void open({bool answerHeld = true}) {
+    if (!answerHeld) {
+      _dropped.addAll(asked.where(_isHeld));
+    }
+    _set((_) => false);
+  }
+
+  void drop() {
+    for (final session in _open) {
+      session.socket.destroy();
+    }
+  }
+
+  void _set(bool Function(int n) isHeld) {
+    _isHeld = isHeld;
+    final changed = _changed;
+    _changed = Completer<void>();
+    changed.complete();
+  }
+
+  Future<void> start() async {
+    // Each session answers one after the other, and reads on meanwhile.
+    final last = Expando<Future<void>>();
+    final cancelled = <int>{};
+    final known = Expando<Map<String, String>>();
+    final tags = Expando<Uint8List>();
+    _fake = await FakePostgres.start(
+      onCancel: (_) {
+        cancels++;
+        if (!heedsCancel) {
+          return;
+        }
+        cancelled.addAll(asked.where(_isHeld));
+        _set(_isHeld);
+      },
+      onBatch: (session, type) {
+        if (type == '') {
+          session.messages.clear();
+          _open.add(session);
+          unawaited(session.socket.done.then((_) {}, onError: (_) {}));
+          session.send(Reply.trusted);
+          return;
+        }
+        final messages = [...session.messages];
+        session.messages.clear();
+        if (type == 'Q') {
+          final sql = latin1.decode(messages.last.$2).split('\x00').first;
+          session.send([
+            ...Reply.done(sql.split(RegExp('[ ;]')).first),
+            ...Reply.ready(sql.startsWith('BEGIN') ? 'T' : 'I'),
+          ]);
+          return;
+        }
+        final names = known[session] ??= <String, String>{};
+        for (final (type, body) in messages) {
+          if (type == 'P') {
+            final [name, sql, ...] = latin1.decode(body).split('\x00');
+            names[name] = sql;
+          }
+        }
+        final (:name, :first) = _read(
+          messages.lastWhere((m) => m.$1 == 'B').$2,
+        );
+        final sql = names[name]!;
+        if (sql.contains("set_config('application_name'")) {
+          tags[session] = first;
+        } else if (sql.startsWith('SELECT pid')) {
+          // So that the client keeps statements by name.
+          session.send([
+            ...Reply.message('1'),
+            ...Reply.message('2'),
+            ...Reply.columns({'pid': 23, 'started': 25, 'name': 25}),
+            ...Reply.row([
+              Reply.int32(4711),
+              latin1.encode('1.0'),
+              tags[session],
+            ]),
+            ...Reply.done('SELECT 1'),
+            ...Reply.message('3'),
+            ...Reply.ready(),
+          ]);
+          return;
+        }
+        if (!sql.startsWith(r'SELECT $1::int8')) {
+          final isFirst = sql == 'SELECT 1';
+          session.send([
+            for (final (type, _) in messages)
+              if (type == 'P')
+                ...Reply.message('1')
+              else if (type == 'B')
+                ...Reply.message('2')
+              else if (type == 'D')
+                ...Reply.message('n')
+              else if (type == 'E')
+                ...Reply.done(isFirst ? 'SELECT 1' : sql.split(' ').first),
+            ...Reply.message('3'),
+            ...Reply.ready(
+              messages.any((m) => m.$1 == 'B') &&
+                      latin1.decode(messages.first.$2).contains('BEGIN')
+                  ? 'T'
+                  : 'I',
+            ),
+          ]);
+          return;
+        }
+        final value = first!.length == 8
+            ? ByteData.sublistView(first).getInt64(0)
+            : int.parse(latin1.decode(first));
+        asked.add(value);
+        final turn = last[session] ?? Future<void>.value();
+        last[session] = turn.then((_) async {
+          while (_isHeld(value) && !cancelled.remove(value)) {
+            await _changed.future;
+            if (_ended.contains(session)) {
+              return;
+            }
+            if (_dropped.contains(value)) {
+              return;
+            }
+            if (cancelled.remove(value)) {
+              session.send([
+                // What it closes comes before anything can be cancelled.
+                for (final _ in messages.takeWhile((m) => m.$1 == 'C'))
+                  ...Reply.message('3'),
+                ...Reply.error('57014', 'canceling statement'),
+                ...Reply.ready(),
+              ]);
+              return;
+            }
+          }
+          final right = [
+            for (final (type, _) in messages)
+              ...switch (type) {
+                'C' => Reply.message('3'),
+                'P' => Reply.message('1'),
+                'B' => Reply.message('2'),
+                'D' => Reply.columns({'n': 20}),
+                'E' => [
+                  ...Reply.row([Reply.int64(value)]),
+                  ...Reply.done('SELECT 1'),
+                ],
+                _ => Reply.ready(),
+              },
+          ];
+          if (_ended.contains(session)) {
+            return;
+          }
+          if (ends[value] case (final words, final times) when times > 0) {
+            ends[value] = (words, times - 1);
+            _ended.add(session);
+            session.send(words(right));
+            await session.socket.flush();
+            session.socket.destroy();
+            return;
+          }
+          session.send(answers[value]?.call(right) ?? right);
+        });
+      },
+    );
+  }
+
+  /// The statement of a Bind message, and its first value.
+  static ({String name, Uint8List? first}) _read(Uint8List bind) {
+    final data = ByteData.sublistView(bind);
+    final start = bind.indexOf(0) + 1;
+    final end = bind.indexOf(0, start);
+    // The formats, then the count and the values.
+    final at = end + 1 + 2 + 2 * data.getInt16(end + 1) + 2;
+    return (
+      name: latin1.decode(bind.sublist(start, end)),
+      first: data.getInt16(at - 2) == 0
+          ? null
+          : bind.sublist(at + 4, at + 4 + data.getInt32(at)),
+    );
+  }
+
+  Future<void> stop() => _fake.stop();
+}
+
+/// A value whose code does something else first.
+final class _Closes {
+  _Closes(this._run);
+
+  final void Function() _run;
+
+  Object? toJson() {
+    _run();
+    return 1;
+  }
+}

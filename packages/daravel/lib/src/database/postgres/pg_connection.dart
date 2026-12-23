@@ -9,6 +9,7 @@ import 'package:postgres/postgres.dart' as pg;
 
 import '../../foundation/cancellation.dart';
 import '../column_rows.dart';
+import '../postgres_driver.dart' show PostgresDriver;
 import '../postgres_infinity.dart';
 import '../result_buffer.dart';
 import '../row_buffer.dart';
@@ -18,6 +19,7 @@ import 'pg_client.dart';
 import 'pg_errors.dart';
 import 'pg_login.dart';
 import 'pg_session_state.dart';
+import 'pg_shared_reads.dart';
 import 'pg_statement.dart';
 import 'pg_transport.dart';
 import 'pg_writer.dart';
@@ -40,8 +42,27 @@ abstract final class _Call<T> {
   });
 
   final PgStatement statement;
-  final List<Object?> parameters;
+
+  /// Its values: the list of its caller, for one that is written within its
+  /// call, and else what that held then ([PgWriter.frozen]).
+  List<Object?> parameters;
+  bool isFrozen = false;
+
+  /// Makes [parameters] its own; [values] are what they are sent as, if that is
+  /// known.
+  List<Object?> freeze([List<Object?>? values]) {
+    if (!isFrozen) {
+      parameters = PgWriter.frozen(parameters, values);
+      isFrozen = true;
+    }
+    return parameters;
+  }
+
   final _Want want;
+
+  /// The work it belongs to, for one that shares its connection: cancelled
+  /// before it is sent, it is not.
+  CancellationToken? caller;
 
   /// When it is cancelled ([pgNow]).
   int deadline;
@@ -87,8 +108,31 @@ abstract final class _Call<T> {
 
   bool cancelled = false;
 
+  /// Whether the server was sent that cancel.
+  bool cancelSent = false;
+
   /// Whether the server is done with it.
   bool answered = false;
+
+  /// The size of its rows, and, while reads may share connections, when the
+  /// server could begin with it, and whether the way there is still to come.
+  int size = 0;
+  int begun = 0;
+  bool isFirst = true;
+
+  // Of a read that shares its connection ([_Reads]) only:
+
+  /// Whether its caller was told that its time is up. Its answer still comes,
+  /// and nobody gets it.
+  bool isDropped = false;
+
+  /// Its number on the line, how many statements and portals are closed in
+  /// front of it, whether it is parsed and described, and how far its answer is
+  /// ([PgWireConnection._follow]).
+  int number = -1;
+  int closes = 0;
+  bool parses = false;
+  int step = 0;
 
   /// Whether the statement is one the connection keeps by name, and whether
   /// it was there before this call.
@@ -111,6 +155,16 @@ abstract final class _Call<T> {
   /// Whether the server has bound it: from then on it may have done its work.
   bool bound = false;
 
+  /// Whether the server has said which columns it gives.
+  bool described = false;
+
+  /// Whether it runs without its name, to find out whether the kept statement
+  /// was why its values were refused.
+  bool asks = false;
+
+  /// The [PgStatements.generation] in which it was sent.
+  int generation = 0;
+
   Object? error;
   PgColumns? columns;
   Map<String, Object?>? firstRow;
@@ -123,6 +177,10 @@ abstract final class _Call<T> {
   bool hasValue = false;
   int affected = 0;
   String tag = '';
+
+  /// Whether it is the COMMIT of a transaction and the server has said that it
+  /// is done: all is kept, though the word that it is ready never arrives.
+  bool get hasCommitted => !cancellable && error == null && tag == 'COMMIT';
 
   /// Whether its caller has [done]'s future. One that fails before is told by
   /// another: an error of this one that nobody listens to yet is uncaught.
@@ -275,6 +333,9 @@ final class PgWireConnection implements PgConnection {
   Object? _closeError;
   final Completer<void> _closed = Completer<void>();
 
+  /// Fails with what ended the connection while it opens.
+  final Completer<void> _ended = Completer<void>();
+
   /// `I`, `T` or `E`, of the last ReadyForQuery.
   int _status = _idle;
   static const int _idle = 0x49, _failed = 0x45, _inTransaction = 0x54;
@@ -284,12 +345,18 @@ final class PgWireConnection implements PgConnection {
   _WireTransaction? _transaction;
   Future<void>? _cancelling;
 
+  /// Set while several reads use the connection at once.
+  _Reads? _reads;
+
   final SessionStateTracker _session = SessionStateTracker();
 
   /// The statements this connection keeps on the server, by their text, as
   /// their names are: the pool may forget a [PgStatement] and make another one
   /// for the same text.
   final Map<String, _Kept> _prepared = <String, _Kept>{};
+
+  /// The statements that reads on their way prepare by name.
+  final Set<String> _preparing = <String>{};
 
   /// The names of statements that the server may have and [_prepared] does
   /// not: closed with the next batch.
@@ -319,11 +386,22 @@ final class PgWireConnection implements PgConnection {
   /// user of the connection must not find.
   bool get isDirty => _session.isDirty;
 
+  /// Whether a cancel that was sent may still hit a later statement: whoever
+  /// has the connection may go on, but it goes to nobody else.
+  bool isSpent = false;
+
+  /// Whether nothing is sent, because the cancel of a statement that has its
+  /// answer is on its way, and would hit the next one.
+  bool _isBlocked = false;
+
   /// Whether it may hold an advisory lock of the session.
   bool get mayHoldLocks => _session.mayHoldLocks;
 
   /// Whether a statement is running or waiting to.
-  bool get isBusy => _active != null || _queue.isNotEmpty;
+  bool get isBusy =>
+      _active != null ||
+      _queue.isNotEmpty ||
+      (_reads?.waiting.isNotEmpty ?? false);
 
   @override
   bool get isOpen => !_isClosed && !_hasEnded;
@@ -336,12 +414,15 @@ final class PgWireConnection implements PgConnection {
 
   // --- Opening ------------------------------------------------------------
 
-  /// Connects, logs in and prepares the session, within the connect timeout.
-  /// [close] with `force` ends it early.
-  Future<void> connect() async {
+  /// Connects, logs in and prepares the session, within the connect timeout,
+  /// or until [deadline]. [close] with `force` ends it early.
+  Future<void> connect({int? deadline}) async {
     openedAt = pgNow();
     final timer = Zone.root.createTimer(
-      _settings.connectTimeout,
+      deadline == null
+          ? _settings.connectTimeout
+          // Not less than is left: a timer counts whole milliseconds.
+          : Duration(microseconds: deadline - openedAt + 999),
       () => _shut(
         _socket == null
             ? SocketException(
@@ -364,7 +445,9 @@ final class PgWireConnection implements PgConnection {
       await loggedIn.future;
       _loggingIn = null;
       _login = null;
-      await _settings.onOpen(this);
+      // It may wait for something else than this connection, which then ends
+      // without a word to it.
+      await Future.any([_settings.onOpen(this), _ended.future]);
       _session.clear();
     } catch (error) {
       _shut(error);
@@ -574,6 +657,10 @@ final class PgWireConnection implements PgConnection {
     } finally {
       _isReading = false;
     }
+    if (_reads case final reads?) {
+      _tellReads(reads);
+      return;
+    }
     if (_answered case final call?) {
       _answered = null;
       _next();
@@ -613,9 +700,15 @@ final class PgWireConnection implements PgConnection {
 
   void _message(int type, int start, int end) {
     final call = _active;
+    // An error first says whether it ends the session: then it may come at any
+    // time.
+    if (_reads != null && call != null && type != 0x45) {
+      _follow(call, type);
+    }
     switch (type) {
       case 0x44: // D, DataRow
-        _row(_expected(call), start, end);
+        _expected(call).size += end - start;
+        _row(call!, start, end);
       case 0x32: // 2, BindComplete
         if (_expected(call).paying.isEmpty) {
           call!.bound = true;
@@ -627,9 +720,13 @@ final class PgWireConnection implements PgConnection {
       case 0x33 || 0x74: // 3, t: closed, its parameters
         _expected(call);
       case 0x54: // T, RowDescription
-        _expected(call).columns = _described(call!, start, end);
+        _expected(call)
+          ..columns = _described(call!, start, end)
+          ..described = true;
       case 0x6E: // n, NoData
-        _expected(call).columns = null;
+        _expected(call)
+          ..columns = null
+          ..described = true;
       case 0x43: // C, CommandComplete
         _commandComplete(_expected(call), start, end);
       case 0x49: // I, EmptyQueryResponse
@@ -644,6 +741,9 @@ final class PgWireConnection implements PgConnection {
         if (call == null || endsConnection(error)) {
           _shut(error);
           return;
+        }
+        if (_reads != null) {
+          _follow(call, type);
         }
         call.error ??= error;
         _transaction?.failure = error;
@@ -872,6 +972,12 @@ final class PgWireConnection implements PgConnection {
       _leftOver.clear();
     } else if (tag.startsWith('ALTER') || tag.startsWith('DROP')) {
       _statements.generation++;
+    } else if (call.statement.hints.makesTemporary(tag)) {
+      // The server looks for the tables of a kept statement again when the
+      // search path changes, but not when a temporary table comes to hide one.
+      for (final kept in _prepared.values) {
+        kept.generation = -1;
+      }
     }
     _session.commandComplete(tag, call.statement.hints);
   }
@@ -892,21 +998,37 @@ final class PgWireConnection implements PgConnection {
       call.transaction!.refused = call.error;
     }
     if (call.named) {
-      if (call.error == null) {
-        _prepared[call.statement.sql] = _Kept(
-          call.statement.name,
-          call.columns,
-          _statements.generation,
-        );
+      if (_preparing.isNotEmpty) {
+        _preparing.remove(call.statement.sql);
+      }
+      if (call.error == null || call.described) {
+        // Also when it failed as it ran: the server keeps it all the same. One
+        // that was there before is known, unless a read sent after it has
+        // closed it meanwhile.
+        if (!call.reused) {
+          _prepared[call.statement.sql] = _Kept(
+            call.statement.name,
+            call.columns,
+            call.generation,
+          );
+          // A read before it on the same line may have left it there.
+          _leftOver.remove(call.statement.name);
+        }
       } else if (!call.bound) {
         final code = _staleCode(call);
-        if (!call.reused || code != null) {
+        final isValue = code != null && code.startsWith('22');
+        // A value refused: by the type a parameter had when the statement was
+        // prepared, or by the one it still has. Run once without a name, that
+        // comes out, and only the first is the statement's fault. A transaction
+        // cannot ask: the error has ended it.
+        final asks = isValue && status == _idle;
+        if ((!call.reused || code != null) && !asks) {
           _prepared.remove(call.statement.sql);
           if (call.reused || call.parsed) {
             _leftOver.add(call.statement.name);
           }
         }
-        if (code != null && !code.startsWith('22')) {
+        if (code != null && !isValue) {
           // Its table has changed, or the server no longer has it: then what
           // the other connections keep is old too. Not only `cached plan must
           // not change result type`: the types of its parameters are those
@@ -917,36 +1039,69 @@ final class PgWireConnection implements PgConnection {
           // Nothing has run, so it is prepared again and runs now. Inside a
           // transaction the error has ended that, and is the caller's.
           call
+            ..asks = asks
             ..error = null
             ..answered = false
             ..named = false
             ..reused = false;
-          _send(call);
+          if (_reads case final reads?) {
+            // Those behind it are with the server already.
+            call
+              ..closes = 0
+              ..parses = false
+              ..step = 0
+              ..size = 0;
+            reads.waiting.insert(0, call);
+            _nextRead(reads);
+          } else {
+            _send(call);
+          }
           return;
         }
       }
+    } else if (call.asks && call.error == null) {
+      _statements.generation++;
     }
     final cancelling = _cancelling;
-    if (cancelling != null) {
-      // The cancel must not hit the next statement: wait until the server
-      // has taken it.
+    _cancelling = null;
+    if (cancelling != null && call.cancelSent) {
+      // The cancel may still be on its way, also when the server stopped it: a
+      // `statement_timeout` and an administrator give the same 57014. What
+      // follows waits until the server has passed it on.
+      if (_isStopped(call)) {
+        unawaited(
+          cancelling.whenComplete(() {
+            if (identical(_active, call)) {
+              _finished(call);
+            }
+          }),
+        );
+        return;
+      }
+      // An answer does not wait for it, so nobody else gets this connection.
+      isSpent = true;
+      _isBlocked = true;
       unawaited(
         cancelling.whenComplete(() {
-          _cancelling = null;
-          if (identical(_active, call)) {
-            _finished(call);
-          }
+          _isBlocked = false;
+          _next();
         }),
       );
-      return;
     }
     _finished(call);
   }
 
+  /// Whether the server stopped [call], for its cancel or for another reason.
+  static bool _isStopped(_Call<Object?> call) => switch (call.error) {
+    PgServerError(code: '57014') => true,
+    _ => false,
+  };
+
   /// The SQLSTATE of [call] when it may have failed only because the server
   /// prepared its statement before: gone (26000), of a table that has changed
-  /// (0A000, class 42), or with a parameter of the type from then (class 22).
-  /// Not one that was cancelled, or refused for a lock, and not the error of a
+  /// (0A000, class 42), or with a value that is none of the type a parameter
+  /// had then ([PostgresDriver.refusedValueCodes]). Not one that was
+  /// cancelled, or refused for a lock or a privilege, and not the error of a
   /// statement in front of it.
   static String? _staleCode(_Call<Object?> call) {
     final error = call.error;
@@ -959,13 +1114,20 @@ final class PgWireConnection implements PgConnection {
     final code = error.code ?? '';
     return code == '0A000' ||
             code == '26000' ||
-            code.startsWith('42') ||
-            code.startsWith('22')
+            code.startsWith('42') && code != '42501' ||
+            PostgresDriver.refusedValueCodes.contains(code)
         ? code
         : null;
   }
 
   void _finished(_Call<Object?> call) {
+    if (_settings.sharedReads > 1) {
+      _noteRun(call);
+    }
+    if (_reads case final reads?) {
+      _readFinished(reads, call);
+      return;
+    }
     _active = null;
     // Before the next one is sent.
     _noteLost(call);
@@ -999,6 +1161,22 @@ final class PgWireConnection implements PgConnection {
 
   // --- Sending ------------------------------------------------------------
 
+  /// The latest end of what [until] sends.
+  int _latest = never;
+
+  /// Lets [send] send a statement that ends at [latest] ([pgNow]) at the
+  /// latest, however much time its work has left or is given: one that has had
+  /// a part of its time already. [send] has to come to [_run] at once: the
+  /// limit is gone after its first `await`.
+  Future<T> until<T>(int latest, Future<T> Function() send) {
+    _latest = latest;
+    try {
+      return send();
+    } finally {
+      _latest = never;
+    }
+  }
+
   /// Sends a statement when its turn comes: what [make] makes of [sql]. An
   /// error of any kind is that of the future.
   Future<T> _run<T>(
@@ -1022,7 +1200,7 @@ final class PgWireConnection implements PgConnection {
       if (work != null) {
         call
           ..work = work
-          ..latest = now + _settings.queryTimeout.inMicroseconds;
+          ..latest = min(_latest, now + _settings.queryTimeout.inMicroseconds);
       }
       return _enter(call, isLate: limit <= Duration.zero);
     } catch (error, stack) {
@@ -1058,12 +1236,29 @@ final class PgWireConnection implements PgConnection {
 
   Future<T> _enter<T>(_Call<T> call, {required bool isLate}) {
     queries++;
+    if (_reads case final reads?) {
+      if (isLate) {
+        _tooLate(call);
+        return _failedAtOnce(null, call.error!, StackTrace.empty);
+      }
+      call.freeze();
+      _checkOpen(); // The code of a value may have closed it.
+      call
+        ..hasCaller = true
+        ..caller = CancellationToken.current;
+      reads.waiting.add(call);
+      _alarm.by(call.deadline);
+      _planReads(reads);
+      return call.done.future;
+    }
     // Not ahead of those that wait: one that fails before it is sent tells its
     // caller at once, with the others still in the queue. A ROLLBACK that
     // overtook them would leave them to run outside the transaction.
-    if (_active == null && _queue.isEmpty) {
+    if (_active == null && _queue.isEmpty && !_isBlocked) {
       isLate ? _tooLate(call) : _start(call);
     } else {
+      call.freeze();
+      _checkOpen(); // The code of a value may have closed it.
       _queue.add(call);
       _alarm.by(call.deadline);
     }
@@ -1082,9 +1277,7 @@ final class PgWireConnection implements PgConnection {
     if (transaction != null && transaction.isOver && !isLast) {
       throw _closeError ?? pg.PgException(_transactionOver);
     }
-    if (_isClosed) {
-      throw _closeError ?? pg.PgException('Connection is closing down');
-    }
+    _checkOpen();
     if (!identical(transaction, _transaction)) {
       throw pg.PgException(
         transaction == null
@@ -1093,14 +1286,33 @@ final class PgWireConnection implements PgConnection {
             : _transactionOver,
       );
     }
+    if (transaction != null && !transaction.isOfMigration) {
+      // Asked here, in the call: a statement that waits is written elsewhere.
+      transaction.isOfMigration = Zone.current[#daravelMigration] != null;
+    }
   }
+
+  void _checkOpen() {
+    if (_isClosed) {
+      throw _reads == null ? _whyClosed : PgNotRun(_whyClosed);
+    }
+  }
+
+  Object get _whyClosed =>
+      _closeError ?? pg.PgException('Connection is closing down');
 
   static const String _transactionOver =
       'Session or transaction has already finished, did you forget to await a '
       'statement?';
 
+  static const String _endedItself =
+      'The body of the transaction has ended it with a statement of its own '
+      '(COMMIT, ROLLBACK or the like), and nothing more of it is sent: that '
+      'would be saved alone. Return from the body to commit, and throw to '
+      'roll back.';
+
   void _next() {
-    while (_active == null && _queue.isNotEmpty) {
+    while (_active == null && _queue.isNotEmpty && !_isBlocked) {
       final call = _queue.removeFirst();
       if (call.transaction case final transaction?
           when call.cancellable &&
@@ -1108,7 +1320,9 @@ final class PgWireConnection implements PgConnection {
               (transaction.failure ?? transaction.lost) != null) {
         // One of those the body left behind has failed: ROLLBACK is next.
         _refuse(call);
-      } else if (call.deadline != never && _isLate(call)) {
+      } else if (call.payer?.error == null &&
+          call.deadline != never &&
+          _isLate(call)) {
         _tooLate(call);
       } else {
         _start(call);
@@ -1124,6 +1338,13 @@ final class PgWireConnection implements PgConnection {
         _unsentOf(call);
         return;
       }
+      if (transaction.begun && _status == _idle && !transaction.isOfMigration) {
+        // Asked here, for it may have waited behind the one that ended it. The
+        // transaction fails too, though its body catches this.
+        call.error = transaction.lost ??= pg.PgException(_endedItself);
+        _unsentOf(call);
+        return;
+      }
       if (call.simple && call.paying.isEmpty && transaction.owed.isNotEmpty) {
         // A script is parsed as a whole: a mistake in it would also stop a
         // BEGIN in front of it. So what is owed goes alone, and it is next.
@@ -1133,19 +1354,26 @@ final class PgWireConnection implements PgConnection {
           _tooLate(call);
           return;
         }
-        _queue.addFirst(call);
-        call = call.payer =
+        final owed = transaction.owed.toList();
+        final payer =
             _ScriptCall(
-                _statements.of('${transaction.owed.join(';')};'),
+                _statements.of('${owed.map((one) => one.sql).join(';')};'),
                 min(call.deadline, latest),
                 transaction,
               )
-              ..paying = _owedBy(transaction)
+              ..paying = owed
               ..work = call.work
               ..latest = latest;
+        // Nothing can fail from here on: the script would wait for ever.
+        call.payer = payer;
+        _queue.addFirst(call);
+        call = payer;
       }
     }
     _active = call;
+    if (_settings.sharedReads > 1) {
+      call.begun = pgNow();
+    }
     try {
       _send(call);
     } catch (error) {
@@ -1153,6 +1381,9 @@ final class PgWireConnection implements PgConnection {
       _active = null;
       call.error = error;
       _unsentOf(call);
+      if (_queue.firstOrNull?.payer == call) {
+        _next(); // Nobody else tells the script behind it.
+      }
       return;
     }
     _alarm.by(call.deadline);
@@ -1164,9 +1395,12 @@ final class PgWireConnection implements PgConnection {
   }
 
   static void _tooLate(_Call<Object?> call) {
-    call.error = pg.PgException(
-      'Query timed out while waiting for the connection to become available.',
-    );
+    call.error = call.payer == null
+        ? pg.PgException(
+            'Query timed out while waiting for the connection to become '
+            'available.',
+          )
+        : TimeoutException('Query timed out with what goes in front of it.');
     _unsentOf(call);
   }
 
@@ -1199,6 +1433,7 @@ final class PgWireConnection implements PgConnection {
     _isWriting = true;
     try {
       _writeTo(writer, call);
+      _flush(writer);
     } finally {
       if (isOuter) {
         _isWriting = false;
@@ -1215,25 +1450,36 @@ final class PgWireConnection implements PgConnection {
         call.opens = !transaction!.begun;
         transaction.paid();
       }
-      _flush(writer);
       return;
     }
     final owed = transaction == null || transaction.owed.isEmpty
         ? const <PgStatement>[]
-        : _owedBy(transaction);
-    final parameters = PgWriter.parametersOf(call.parameters);
-    final keeps = _keeps(call, parameters);
+        : transaction.owed.toList(growable: false);
+    var parameters = call.isFrozen
+        ? call.parameters
+        : PgWriter.parametersOf(call.parameters);
+    final kept = _prepared[statement.sql];
+    // Those on their way take a place too.
+    final isFull =
+        kept == null &&
+        _prepared.length + _preparing.length >= _settings.keptStatements &&
+        !_preparing.contains(statement.sql);
+    final keeps = _keeps(call, parameters) && !(isFull && _prepared.isEmpty);
     for (final name in _leftOver) {
       // Its own is closed below.
       if (!keeps || name != statement.name) {
         writer.closeStatement(name);
+        call.closes++;
       }
     }
     if (keeps) {
-      call.named = true;
+      call
+        ..named = true
+        ..generation = _statements.generation;
       String? oldest;
-      final kept = _prepared[statement.sql];
       if (kept != null && kept.generation == _statements.generation) {
+        // It is written again when the server has it no more ([_ready]).
+        parameters = call.freeze(parameters);
         if (_prepared.length >= _settings.keptStatements) {
           // The one used longest ago goes first when another needs room.
           _prepared.remove(statement.sql);
@@ -1242,6 +1488,7 @@ final class PgWireConnection implements PgConnection {
         call
           ..reused = true
           ..columns = kept.columns;
+        _mark(writer, call);
         _pay(writer, owed);
         writer
           ..bind(statement.nameText, parameters)
@@ -1251,23 +1498,33 @@ final class PgWireConnection implements PgConnection {
           ..paying = owed
           ..opens = transaction != null && !transaction.begun;
         transaction?.paid();
-        _flush(writer);
         return;
       }
-      if (kept == null && _prepared.length >= _settings.keptStatements) {
+      if (isFull) {
         // Forgotten only once the values are written too: one that cannot be
         // sent throws, and then the server is told nothing.
         oldest = _prepared.keys.first;
         writer.closeStatement(_prepared[oldest]!.name);
+        call.closes++;
       }
       // One with this name whose table has changed.
       writer.closeStatement(statement.name);
+      call.closes++;
+      _mark(writer, call);
       _pay(writer, owed);
       writer
         ..parse(statement.name, statement.text, parameters)
         ..bind(statement.nameText, parameters);
-      _prepared.remove(oldest);
+      // Both are closed. This one is known again with its answer: until then no
+      // read behind it may take it for one that is there.
+      _prepared
+        ..remove(oldest)
+        ..remove(statement.sql);
+      if (_reads != null) {
+        _preparing.add(statement.sql);
+      }
     } else {
+      _mark(writer, call);
       _pay(writer, owed);
       writer
         ..parse('', statement.text, parameters)
@@ -1278,10 +1535,24 @@ final class PgWireConnection implements PgConnection {
       ..executeAndSync();
     _leftOver.clear();
     call
+      ..parses = true
       ..paying = owed
       ..opens = transaction != null && !transaction.begun;
     transaction?.paid();
-    _flush(writer);
+  }
+
+  /// Gives [call], when it shares the connection, its number: it closes the
+  /// empty portal as often as it takes for the count of all it closes to leave
+  /// that number ([_follow]).
+  static void _mark(PgWriter writer, _Call<Object?> call) {
+    final number = call.number;
+    if (number < 0) {
+      return;
+    }
+    while (call.closes % _numbers != number) {
+      writer.closePortal();
+      call.closes++;
+    }
   }
 
   static final Uint8List _unnamed = Uint8List(1);
@@ -1298,14 +1569,10 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  List<PgStatement> _owedBy(_WireTransaction transaction) => [
-    for (final sql in transaction.owed) _statements.of(sql),
-  ];
-
   /// Whether the statement of [call] is prepared by name: one that comes
   /// again and again, on a connection that has its backend to itself.
   bool _keeps(_Call<Object?> call, List<Object?> parameters) {
-    if (!keepsStatements) {
+    if (!keepsStatements || call.asks) {
       return false;
     }
     final statement = call.statement;
@@ -1319,7 +1586,7 @@ final class PgWireConnection implements PgConnection {
       return false;
     }
     for (final value in parameters) {
-      if (value is pg.TypedValue) {
+      if (PgWriter.isTyped(value)) {
         return false;
       }
     }
@@ -1343,10 +1610,19 @@ final class PgWireConnection implements PgConnection {
   int _deadlinePassed(int now) {
     var next = never;
     void consider(int deadline) => next = min(next, deadline);
+    if (_reads case final reads?) {
+      consider(_readsLate(reads, now));
+      if (reads.sent.isNotEmpty || _isClosed) {
+        return next;
+      }
+      // One alone is cancelled like any other.
+    }
 
     final late = <_Call<Object?>>[];
     for (final call in _queue) {
-      if (call.deadline <= now && !call.hasMoreTime(now)) {
+      if (call.payer != null) {
+        // What it owes is with the server, and has the same limit.
+      } else if (call.deadline <= now && !call.hasMoreTime(now)) {
         late.add(call);
       } else {
         consider(call.deadline);
@@ -1359,31 +1635,40 @@ final class PgWireConnection implements PgConnection {
       }
     }
     final call = _active;
-    if (call == null || call.deadline == never) {
+    if (call == null || call.answered || call.deadline == never) {
+      // Answered: it only waits for its cancel, which has a limit of its own.
       return next;
     }
     if (now < call.deadline || call.hasMoreTime(now)) {
       consider(call.deadline);
       return next;
     }
-    final last = call.cancellable
-        ? call.deadline + _settings.connectTimeout.inMicroseconds
-        : call.deadline;
+    final last = call.cancellable ? _givenUp(call) : call.deadline;
     if (now >= last) {
       // The server did not answer the cancel either, or must not be asked.
-      call.error = TimeoutException(
-        'Query timed out and could not be canceled.',
-      );
+      // A COMMIT that was refused stays refused.
+      if (call.cancellable || call.error == null && !call.hasCommitted) {
+        call.error = TimeoutException(
+          'Query timed out and could not be canceled.',
+        );
+      }
       _shut(pg.PgException('Query timed out and could not be canceled.'));
       return never;
     }
     if (!call.cancelled) {
       call.cancelled = true;
+      if (_reads case final reads?) {
+        _takeNoMore(reads, 'a read before it is being cancelled');
+      }
       _cancelling = _cancel(call);
     }
     consider(last);
     return next;
   }
+
+  /// When the server has had its time to answer the cancel of [call], too.
+  int _givenUp(_Call<Object?> call) =>
+      max(call.deadline, call.begun) + _settings.connectTimeout.inMicroseconds;
 
   /// Asks the server to cancel [call], on a connection of its own.
   Future<void> _cancel(_Call<Object?> call) => Zone.root.run(() async {
@@ -1411,6 +1696,7 @@ final class PgWireConnection implements PgConnection {
           ..setInt32(0, request.length)
           ..setInt32(4, 80877102);
         request.setAll(8, key);
+        call.cancelSent = true;
         opened.write(request);
         // The server closes it once it has passed the cancel on.
         final ended = Completer<void>();
@@ -1435,9 +1721,12 @@ final class PgWireConnection implements PgConnection {
         await events.cancel();
       }().timeout(limit);
     } catch (_) {
-      // The statement may still be running, and a cancel may still come: the
-      // connection cannot be used again.
-      _shut(pg.PgException('Query cancellation failed; connection closed.'));
+      if (!call.answered || call.cancelSent) {
+        // The statement may still be running, or the cancel may still come and
+        // hit another: the connection cannot be used again.
+        isSpent = true;
+        _shut(pg.PgException('Query cancellation failed; connection closed.'));
+      }
     } finally {
       gaveUp = true;
       if (socket case final socket?) {
@@ -1446,14 +1735,351 @@ final class PgWireConnection implements PgConnection {
     }
   });
 
+  // --- Reads that share the connection ------------------------------------
+
+  // The reads that come while the server is at work wait here, and go out in
+  // one write once all of those before them are answered. So what waits was
+  // never sent, for certain, and may go to another connection.
+
+  /// From now on several reads may use the connection at once, until
+  /// [endSharing].
+  void beginSharing() {
+    assert(!isBusy && _transaction == null && !isDirty, 'It has a user.');
+    _reads = _Reads();
+  }
+
+  /// The connection has one user at a time again. Nothing may be on its way.
+  void endSharing() {
+    assert(!isBusy, 'Reads are on their way.');
+    _reads = null;
+  }
+
+  /// Whether another read may join those that share it.
+  bool get takesReads =>
+      isOpen && !isSpent && !isDirty && !(_reads?.takesNoMore ?? true);
+
+  /// Whether its reads get on at [now]: the one whose turn it is has not taken
+  /// long yet.
+  bool moves(int now) {
+    final active = _active;
+    return active == null ||
+        now - active.begun <
+            PgReadHistory.doubtfulTime + _statements.roundTrip.time;
+  }
+
+  /// Completes once no answer is on its way any more.
+  Future<void> get quiet {
+    final reads = _reads;
+    return reads == null || !isBusy
+        ? Future<void>.value()
+        : (reads.quiet ??= Completer<void>()).future;
+  }
+
+  /// The number of the next one, below [_numbers] ([_follow]).
+  int _number = 0;
+  static const int _numbers = 3;
+
+  void _planReads(_Reads reads) {
+    if (_active == null && reads.waiting.isNotEmpty && !reads.isPlanned) {
+      reads.isPlanned = true;
+      // Those that come in the same turn go along.
+      Zone.root.scheduleMicrotask(() => _sendReads(reads));
+    }
+  }
+
+  void _sendReads(_Reads reads) {
+    reads.isPlanned = false;
+    if (_active != null || _isClosed || reads.waiting.isEmpty) {
+      return;
+    }
+    if (isSpent || isDirty) {
+      _takeNoMore(reads, 'the connection takes nothing new');
+      return;
+    }
+    final calls = reads.waiting;
+    reads.waiting = <_Call<Object?>>[];
+    final unsent = <_Call<Object?>>[];
+    final now = pgNow();
+    final writer = _writer;
+    final isOuter = !_isWriting;
+    _isWriting = true;
+    try {
+      for (final call in calls) {
+        if (call.deadline <= now && !call.hasMoreTime(now)) {
+          unsent.add(call);
+          continue;
+        }
+        final before = writer.length;
+        try {
+          call.caller?.throwIfCancelled();
+          call
+            ..closes = 0
+            ..number = _number;
+          _writeTo(writer, call);
+          _number = (_number + 1) % _numbers;
+        } catch (error) {
+          // A value that cannot be sent: nothing of this one is.
+          writer.goBack(before);
+          call.error = error;
+          unsent.add(call);
+          continue;
+        }
+        call.begun = now;
+        if (_active == null) {
+          _active = call;
+        } else {
+          call.isFirst = false;
+          reads.sent.add(call);
+        }
+        _alarm.by(call.deadline);
+      }
+      if (_active != null) {
+        _flush(writer);
+      }
+    } finally {
+      if (isOuter) {
+        _isWriting = false;
+      }
+    }
+    for (final call in unsent) {
+      call.error == null ? _tooLate(call) : call.complete();
+    }
+    if (unsent.isNotEmpty) {
+      _settleReads(reads);
+    }
+  }
+
+  /// Holds the message [type] against what [call], whose turn it is, has asked
+  /// for: closed statements, ParseComplete, BindComplete, its columns, its rows,
+  /// that it is done, its portal closed, or an error at any of these, and one
+  /// ReadyForQuery. Were the answers ever one off, somebody would get the rows of
+  /// somebody else. So the first message out of place ends the connection.
+  ///
+  /// Answers look alike, so one too many or too few would not show in that. For
+  /// this the statements are numbered 0, 1, 2, 0 and so on, and what each closes
+  /// in front, counted, leaves its number when divided by 3 ([_mark]). So its
+  /// answer never begins with as many confirmations as that of the next one or
+  /// two do. Were three answers in a row lost, it would not show.
+  static void _follow(_Call<Object?> call, int type) {
+    final step = call.step;
+    const parsed = 1, bound = 2, described = 3, ran = 4, done = 5;
+    const failed = 6;
+    final isRunning = step == (call.parses ? described : bound);
+    if (type == 0x33 && step == 0 && call.closes > 0) {
+      call.closes--;
+      return;
+    }
+    call.step = switch (type) {
+      0x31 when step == 0 && call.closes == 0 && call.parses => parsed,
+      0x32 when call.closes == 0 && step == (call.parses ? parsed : 0) => bound,
+      0x54 || 0x6E when step == bound && call.parses => described,
+      0x44 when isRunning => step,
+      0x43 || 0x49 when isRunning => ran,
+      0x33 when step == ran => done,
+      // Also after its end, at its Sync. But nothing that it closes can fail.
+      0x45 when call.closes == 0 && step < failed => failed,
+      0x5A when step >= done => step,
+      // A notice, a setting, a message for a listener: at any time.
+      0x4E || 0x53 || 0x41 => step,
+      _ => throw FormatException('Message $type where it has no place.'),
+    };
+  }
+
+  /// The next one of those sent is the one that is answered.
+  void _nextRead(_Reads reads) {
+    final next = _active = reads.sent.isEmpty ? null : reads.sent.removeFirst();
+    if (next != null) {
+      next.begun = pgNow();
+      _alarm.by(next.deadline);
+    }
+  }
+
+  /// Keeps what the run of [call] says about the next one of its statement.
+  void _noteRun(_Call<Object?> call) {
+    final statement = call.statement;
+    if (call.simple || call.transaction != null || !statement.isRead) {
+      return;
+    }
+    final now = pgNow();
+    if (call.cancelled) {
+      statement.history.wasLong(now);
+    } else if (call.error == null) {
+      final time = now - call.begun;
+      statement.history.ran(
+        call.isFirst ? _statements.roundTrip.without(time) : time,
+        call.size,
+        call.begun,
+        now,
+      );
+    }
+  }
+
+  void _readFinished(_Reads reads, _Call<Object?> call) {
+    _nextRead(reads);
+    if (!call.isDropped) {
+      reads.told.add(call);
+    }
+    if (!_isReading) {
+      _tellReads(reads);
+    }
+  }
+
+  /// Tells the callers of what has been answered, now that everything that
+  /// arrived is read.
+  void _tellReads(_Reads reads) {
+    if (_active == null && _bytes.length > _largeChunk && _at == _end) {
+      _bytes = Uint8List(0);
+      _data = ByteData.sublistView(_bytes);
+      _at = _end = 0;
+    }
+    if (reads.told.isNotEmpty) {
+      final told = reads.told;
+      reads.told = <_Call<Object?>>[];
+      for (final call in told) {
+        call.complete();
+      }
+    }
+    _settleReads(reads);
+  }
+
+  /// After a caller of [reads] was told, who may have done anything meanwhile.
+  void _settleReads(_Reads reads) {
+    if (!identical(reads, _reads)) {
+      return;
+    }
+    if (_active == null) {
+      reads.takesNoMore = false;
+      _planReads(reads);
+    }
+    _tellQuiet(reads);
+  }
+
+  void _tellQuiet(_Reads reads) {
+    if (!isBusy) {
+      reads.quiet?.complete();
+      reads.quiet = null;
+    }
+  }
+
+  /// Sends those that wait to another connection, for [why].
+  void _takeNoMore(_Reads reads, String why) {
+    reads.takesNoMore = true;
+    final waiting = reads.waiting;
+    reads.waiting = <_Call<Object?>>[];
+    for (final call in waiting) {
+      call
+        ..error = PgNotRun(pg.PgException(why))
+        ..complete();
+    }
+    _tellQuiet(reads);
+  }
+
+  /// Tells those whose time is up, and gives the next deadline.
+  int _readsLate(_Reads reads, int now) {
+    var next = never;
+    bool isLate(_Call<Object?> call) {
+      if (call.deadline <= now && !call.hasMoreTime(now)) {
+        return true;
+      }
+      next = min(next, call.deadline);
+      return false;
+    }
+
+    final late = [
+      for (final call in reads.waiting)
+        if (isLate(call)) call,
+    ];
+    for (final call in late) {
+      if (reads.waiting.remove(call)) {
+        _tooLate(call);
+      }
+    }
+    if (late.isNotEmpty) {
+      _tellQuiet(reads);
+    }
+    final active = _active;
+    if (active == null || reads.sent.isEmpty) {
+      return next;
+    }
+    // A cancel may arrive late and hit one behind it. So the server goes on,
+    // and only the caller is told.
+    final dropped = [
+      for (final call in [active, ...reads.sent])
+        if (!call.isDropped && isLate(call)) call,
+    ];
+    if (dropped.isNotEmpty) {
+      _takeNoMore(reads, 'a read before it takes too long');
+    }
+    for (final call in dropped) {
+      call
+        ..isDropped = true
+        ..statement.history.wasLong(now)
+        ..error = TimeoutException(
+          'Query timed out. It shared its connection, so the server was not '
+          'asked to cancel it.',
+        )
+        ..complete();
+    }
+    if (!identical(active, _active) || !active.isDropped) {
+      return next;
+    }
+    final last = _givenUp(active);
+    if (now >= last) {
+      _shut(
+        pg.PgException(
+          'The connection was closed: a read that shared it was not answered '
+          'in time.',
+        ),
+      );
+      return never;
+    }
+    return min(next, last);
+  }
+
+  /// The connection has ended with [cause]: [active] and what was sent after
+  /// it is lost, the rest was never sent.
+  void _readsLost(_Reads reads, _Call<Object?>? active, Object cause) {
+    final lost = [?active, ...reads.sent];
+    final waiting = reads.waiting;
+    reads
+      ..sent.clear()
+      ..waiting = <_Call<Object?>>[]
+      ..takesNoMore = true;
+    // Everything the server had to say came before its last word, and
+    // BindComplete comes before a statement is executed. So without one it was
+    // never executed. That is all it proves: it may have been planned, and its
+    // values read by the input functions of their types. A connection that just
+    // ends proves nothing: the answer may be lost.
+    final isLastWord = cause is PgServerError && cause.isEndOfSession;
+    for (final call in lost) {
+      if (!call.isDropped) {
+        if (!call.answered) {
+          call.error ??= cause;
+        }
+        if (isLastWord && !call.bound && identical(call.error, cause)) {
+          call.error = PgNotRun(cause, wasSent: true);
+        }
+        call.complete();
+      }
+    }
+    for (final call in waiting) {
+      call
+        ..error = PgNotRun(cause)
+        ..complete();
+    }
+    reads.quiet?.complete();
+    reads.quiet = null;
+  }
+
   // --- Ending -------------------------------------------------------------
 
   /// Ends the connection, once its statements are done, or at once with
   /// [force].
   Future<void> close({bool force = false}) async {
     if (!force) {
-      while (!_isClosed && _active != null) {
-        await _active!.over;
+      while (!_isClosed && (_active != null || _queue.isNotEmpty)) {
+        // One whose caller was told before its answer came is over already.
+        await (_reads == null ? (_active ?? _queue.last).over : quiet);
       }
       if (!_isClosed && _socket != null && _unsent == null) {
         _flush(_writer..terminate());
@@ -1484,21 +2110,24 @@ final class PgWireConnection implements PgConnection {
     if (_loggingIn case final waiting? when !waiting.isCompleted) {
       waiting.completeError(cause, StackTrace.current);
     }
+    _ended
+      ..future.ignore()
+      ..completeError(cause, StackTrace.empty);
     final active = _active;
     _active = null;
-    // The server says that it has committed, and then that it is ready: all is
-    // kept, though the second did not arrive.
-    final hasCommitted =
-        active != null &&
-        !active.cancellable &&
-        active.error == null &&
-        active.tag == 'COMMIT';
-    if (!hasCommitted) {
+    if (active == null || !active.hasCommitted) {
       _transaction?.failure ??= cause;
-      active?.error ??= cause;
+      // One that only waits for its cancel has its answer, and that stays.
+      if (active != null && !active.answered) {
+        active.error ??= cause;
+      }
     }
     final waiting = _queue.toList();
     _queue.clear();
+    if (_reads case final reads?) {
+      _readsLost(reads, active, cause);
+      return;
+    }
     active?.complete();
     for (final call in waiting) {
       call.error = cause;
@@ -1627,7 +2256,15 @@ final class PgWireConnection implements PgConnection {
       if (!transaction.isOpen) {
         return result;
       }
-      final commit = await end('COMMIT;');
+      final String commit;
+      try {
+        commit = await end('COMMIT;');
+      } catch (error) {
+        if (error is PgServerError && !endsConnection(error)) {
+          rethrow; // The server has refused it.
+        }
+        throw unknownCommit(error);
+      }
       if (transaction.failure case final failure?) {
         throw failure;
       }
@@ -1694,6 +2331,26 @@ final class PgWireConnection implements PgConnection {
   );
 }
 
+/// The reads that use a connection at once.
+final class _Reads {
+  /// Sent, after the one that is being answered, in the order of the answers.
+  final ListQueue<_Call<Object?>> sent = ListQueue<_Call<Object?>>();
+
+  /// Not sent.
+  List<_Call<Object?>> waiting = <_Call<Object?>>[];
+
+  /// Answered, and to be told once everything that arrived is read.
+  List<_Call<Object?>> told = <_Call<Object?>>[];
+
+  /// Whether [waiting] is about to be sent.
+  bool isPlanned = false;
+
+  /// Whether one of them takes too long: until all is answered no other joins.
+  bool takesNoMore = false;
+
+  Completer<void>? quiet;
+}
+
 /// A failure that the caller is told as it is.
 final class _Broken implements Exception {
   _Broken(this.reason);
@@ -1708,10 +2365,20 @@ final class _WireTransaction implements PgSession, PgSavepoints {
 
   /// What has not been sent yet, in order: BEGIN, savepoints set and released.
   /// The next statement takes it along.
-  final List<String> owed = <String>[PgWireConnection._begin];
+  /// Made here, so a name that cannot be sent fails in the call it came with.
+  late final List<PgStatement> owed = <PgStatement>[
+    _statement(PgWireConnection._begin),
+  ];
+
+  PgStatement _statement(String sql) => _connection._statements.of(sql);
 
   /// Whether BEGIN was sent.
   bool begun = false;
+
+  /// Whether its body is a migration's: one whose script ends the transaction,
+  /// as a dump with a COMMIT in it does, goes on, or it would have run and not
+  /// be recorded.
+  bool isOfMigration = false;
 
   /// The error of something that was owed. Only the ROLLBACK of the whole
   /// transaction is sent after it. Without its BEGIN every statement would
@@ -1736,7 +2403,7 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   Future<void> savepoint(String name) async {
     _connection._check(this, isLast: false);
     if (_connection._mayOwe(this)) {
-      owed.add('SAVEPOINT $name');
+      owed.add(_statement('SAVEPOINT $name'));
     } else {
       await execute('SAVEPOINT $name', const <Object?>[]);
     }
@@ -1747,25 +2414,40 @@ final class _WireTransaction implements PgSession, PgSavepoints {
     _connection._check(this, isLast: false);
     if (!_connection._mayOwe(this)) {
       await execute('RELEASE SAVEPOINT $name', const <Object?>[]);
-    } else if (owed.isNotEmpty && owed.last == 'SAVEPOINT $name') {
-      // Nothing was done in it.
-      owed.removeLast();
+    } else if (_owedAt(name) case final at when at >= 0) {
+      // Nothing was done in it, nor in what was set inside it.
+      owed.length = at;
     } else {
-      owed.add('RELEASE SAVEPOINT $name');
+      owed.add(_statement('RELEASE SAVEPOINT $name'));
     }
   }
 
+  /// Where in [owed] the savepoint is that [name] means now, or -1 when the
+  /// server has it. A RELEASE that is owed comes after it: that one ended a
+  /// savepoint of the server, and all that were set inside.
+  int _owedAt(String name) {
+    for (var i = owed.length - 1; i >= 0; i--) {
+      if (owed[i].sql == 'SAVEPOINT $name') {
+        return i;
+      }
+      if (owed[i].sql.startsWith('RELEASE ')) {
+        break;
+      }
+    }
+    return -1;
+  }
+
   @override
-  Future<void> rollbackTo(String name) async {
+  Future<void> rollbackTo(String name, {bool isDone = false}) async {
     _connection._check(this, isLast: false);
-    final at = owed.lastIndexOf('SAVEPOINT $name');
+    final at = _owedAt(name);
     if (at >= 0) {
       // The server has not heard of it, nor of what came after.
-      owed.length = at;
+      owed.length = isDone ? at : at + 1;
       return;
     }
-    // Savepoints released inside it: they go with it.
-    owed.clear();
+    // What is owed goes in front: without the RELEASE of an inner savepoint of
+    // the same name, the server would go back to that one.
     await execute('ROLLBACK TO SAVEPOINT $name', const <Object?>[]);
   }
 
@@ -1774,7 +2456,8 @@ final class _WireTransaction implements PgSession, PgSavepoints {
 
   /// The error of a statement that failed after the body had returned, also
   /// one that the server knows nothing of: a value that cannot be sent or
-  /// read.
+  /// read. Or that a statement came after the body had ended the transaction
+  /// itself.
   Object? lost;
 
   /// Completes once it is known whether the body waits for the statements that
@@ -1832,5 +2515,5 @@ final class _Kept {
 
   final String name;
   final PgColumns? columns;
-  final int generation;
+  int generation;
 }

@@ -233,6 +233,7 @@ final class DatabaseManager {
               );
             }
             _connections[connectionName] = driver;
+            _askForWaits(driver);
             if (config.logConnections) {
               _logger?.debug(
                 'Database connection ${_described(connectionName)} opened.',
@@ -270,6 +271,62 @@ final class DatabaseManager {
       for (final other in _queryListeners)
         if (!identical(other, listener)) other,
     ];
+  }
+
+  List<_WaitListener> _waitListeners = const <_WaitListener>[];
+
+  /// Calls [listener] with the time that each query which succeeded outside a
+  /// transaction waited for a connection of its pool. Cheaper than [listen],
+  /// which makes an event of every query: a server asks for this all the time.
+  /// The query has its result by then, so an error of [listener] is logged.
+  /// The returned function removes it.
+  ///
+  /// [onlyCounts] says that [listener] neither throws nor starts anything: it
+  /// is then called without a look at the zone, for each query pays for that.
+  @internal
+  void Function() listenPoolWaits(
+    void Function(Duration waited) listener, {
+    bool onlyCounts = false,
+  }) {
+    final entry = _WaitListener(listener, onlyCounts: onlyCounts);
+    _waitListeners = [..._waitListeners, entry];
+    _connections.values.forEach(_askForWaits);
+    return () {
+      _waitListeners = [
+        for (final other in _waitListeners)
+          if (!identical(other, entry)) other,
+      ];
+      _connections.values.forEach(_askForWaits);
+    };
+  }
+
+  void _askForWaits(DatabaseDriver driver) {
+    if (driver case final PoolWaitTeller teller) {
+      teller.queryWaited = _waitListeners.isEmpty ? null : _tellWait;
+    }
+  }
+
+  void _tellWait(Duration waited) {
+    for (final entry in _waitListeners) {
+      if (entry.onlyCounts) {
+        entry.listener(waited);
+        continue;
+      }
+      try {
+        // What it starts is no part of the query, nor of work it belongs to.
+        PoolWaitProbe.outside(
+          () => _outsideHeldWork(() => entry.listener(waited)),
+        );
+      } catch (error) {
+        _logger?.warning('A listener of the pool waits failed: $error');
+      }
+    }
+  }
+
+  void _tellWaitOf(QueryExecuted event) {
+    if (event.poolWaitMeasured) {
+      _tellWait(event.poolWait);
+    }
   }
 
   List<void Function(TransactionEvent event)> _transactionListeners =
@@ -494,7 +551,8 @@ final class DatabaseManager {
     String connectionName,
   ) => executor is QueryExceptionExecutor
       ? executor
-      : QueryExceptionExecutor(
+      : QueryExceptionExecutor.of(
+          this,
           executor,
           connectionName,
           switch (_connections[connectionName]) {
@@ -503,17 +561,29 @@ final class DatabaseManager {
           },
         );
 
-  QueryExecutor _observed(QueryExecutor executor, String connectionName) =>
-      !_observing || executor is ListeningQueryExecutor
-      ? executor
-      : ListeningQueryExecutor(
-          executor,
-          connectionName,
-          [_dispatch],
-          before: _obstacles.isEmpty
-              ? null
-              : () => _meetObstacles(connectionName),
-        );
+  QueryExecutor _observed(QueryExecutor executor, String connectionName) {
+    if (executor is ListeningQueryExecutor) {
+      return executor;
+    }
+    final tells = _waitListeners.isNotEmpty && _mustTellWaitsOf(executor);
+    return !tells && !_observing
+        ? executor
+        : ListeningQueryExecutor(
+            executor,
+            connectionName,
+            [if (tells) _tellWaitOf, _dispatch],
+            before: _obstacles.isEmpty
+                ? null
+                : () => _meetObstacles(connectionName),
+          );
+  }
+
+  /// Whether [executor] is a driver of somebody else that has a pool perhaps,
+  /// and whose waits only an event of each query tells.
+  static bool _mustTellWaitsOf(QueryExecutor executor) =>
+      executor is DatabaseDriver &&
+      executor is! PoolWaitTeller &&
+      executor is! SqliteDriver;
 
   /// Whether the default connection has an open transaction body in this
   /// zone. This becomes false before COMMIT completes. Use [afterCommit]
@@ -930,7 +1000,9 @@ final class DatabaseManager {
         }
         if (attemptScope case final scope?) {
           _noteEnd(scope, error);
-          scope.rolledBack();
+          scope
+            ..isUnknown = scope._hasReturned && isUnknownCommit(error)
+            ..rolledBack();
           await scope.finish();
           if (again) {
             await _undone(scope.traffic);
@@ -1789,8 +1861,9 @@ final class DatabaseManager {
 
   /// Runs [committed] once every transaction around the current zone has
   /// committed, whatever its connection, or [rolledBack] once one of them has
-  /// not: exactly one of the two, and neither may throw. Outside a
-  /// transaction, or directly inside [rollbackAfter], [committed] runs now.
+  /// not, or nobody knows ([isRollbackUnknown]): exactly one of the two, and
+  /// neither may throw. Outside a transaction, or directly inside
+  /// [rollbackAfter], [committed] runs now.
   @internal
   static Future<void> afterOutcome({
     required Future<void> Function() committed,
@@ -1841,17 +1914,36 @@ final class DatabaseManager {
     }
   }
 
+  static const Symbol _unknownKey = #daravel.txUnknown;
+
+  /// In a callback of [afterRollback] or [afterOutcome]: whether nobody knows
+  /// that it was a rollback ([UnknownCommitException]). The work may be there,
+  /// or appear yet, while the server is still at its COMMIT.
+  @internal
+  static bool get isRollbackUnknown => Zone.current[_unknownKey] == true;
+
+  /// Whether [error] is an [UnknownCommitException], or was caused by one.
+  @internal
+  static bool isUnknownCommit(Object? error) =>
+      error != null && _causeOf(error) is UnknownCommitException;
+
   /// Also in cancelled work, whose transaction rolls back because of that.
   Future<void> _runRollbackCallbacks(
-    List<FutureOr<void> Function()> callbacks,
-  ) async {
+    List<FutureOr<void> Function()> callbacks, {
+    required bool isUnknown,
+  }) async {
     for (final callback in callbacks) {
+      // The zone of an unknown outcome is the outer one: a callback that is
+      // handed over to a broken transaction takes it along.
+      Future<void> run() => afterwards(
+        callback,
+        queries: _atOnce[callback] == true ? const [] : null,
+      );
       try {
         await CancellationToken.uncancellable(
-          () => afterwards(
-            callback,
-            queries: _atOnce[callback] == true ? const [] : null,
-          ),
+          isUnknown == isRollbackUnknown
+              ? run
+              : () => runZoned(run, zoneValues: {_unknownKey: isUnknown}),
         );
       } on Object catch (error, stackTrace) {
         _logger?.error(_rollbackFailure, error: error, stackTrace: stackTrace);
@@ -1983,6 +2075,24 @@ final class DatabaseManager {
         };
   }
 
+  /// The first of [tables] that [error], thrown by a query of this manager,
+  /// says does not exist (a driver's [MissingTableErrors]); null when it says
+  /// anything else.
+  @internal
+  String? missingTable(Object? error, Iterable<String> tables) {
+    final cause = error is TransactionFailure ? error.cause : error;
+    if (cause is! QueryException) {
+      return null;
+    }
+    return switch (_connections[cause.connectionName]) {
+      final MissingTableErrors errors =>
+        tables
+            .where((table) => errors.isMissingTableError(cause.previous, table))
+            .firstOrNull,
+      _ => null,
+    };
+  }
+
   /// Logs, as a warning, that `cursorPaginate()` answered the first page
   /// because the database refused a value of the cursor ([error] is that
   /// statement's failure, on [connection]), so the failure leaves a trace
@@ -2038,11 +2148,19 @@ final class DatabaseManager {
     return from != null && from != name;
   }
 
-  static bool _isRetryable(DatabaseDriver driver, Object error) {
-    // A package may wrap the statement failure with more context.
+  /// What the driver threw. A package may wrap the statement failure with more
+  /// context.
+  static Object _causeOf(Object error) {
     final failure = error is TransactionFailure ? error.cause : error;
     final ended = failure is _TransactionGone ? failure.cause : failure;
-    final cause = ended is QueryException ? ended.previous : ended;
+    return ended is QueryException ? ended.previous : ended;
+  }
+
+  static bool _isRetryable(DatabaseDriver driver, Object error) {
+    final cause = _causeOf(error);
+    if (cause is UnknownCommitException) {
+      return false; // Its work may be there already.
+    }
     return driver.dialect == SqlDialect.postgres &&
             PostgresDriver.isRetryable(cause) ||
         switch (driver) {
@@ -2636,6 +2754,9 @@ final class _TransactionScope implements GivenUpLevel {
   _Outcome? outcome;
   Zone? endedIn;
 
+  /// Whether it counts as rolled back, but its COMMIT had no answer.
+  bool isUnknown = false;
+
   _TransactionScope get callbackScope =>
       outcome == _Outcome.released ? _parent!.callbackScope : this;
 
@@ -2687,7 +2808,7 @@ final class _TransactionScope implements GivenUpLevel {
     endedIn = Zone.current;
     if (_abandoned case final callbacks?) {
       _abandoned = null;
-      await owner._runRollbackCallbacks(callbacks);
+      await owner._runRollbackCallbacks(callbacks, isUnknown: isUnknown);
     }
     // None is added any more: the level is over.
     for (final run in _handedOver) {
@@ -2695,7 +2816,7 @@ final class _TransactionScope implements GivenUpLevel {
     }
     _handedOver.clear();
     if (outcome == _Outcome.rolledBack && rollbacks.isNotEmpty) {
-      await owner._runRollbackCallbacks(rollbacks);
+      await owner._runRollbackCallbacks(rollbacks, isUnknown: isUnknown);
     }
   }
 
@@ -2712,7 +2833,11 @@ final class _TransactionScope implements GivenUpLevel {
       // driver finishes. Cleanup must still wait for that boundary.
       (level._abandoned ??= []).add(callback);
     } else {
-      zone.run(() => unawaited(owner._runRollbackCallbacks([callback])));
+      zone.run(
+        () => unawaited(
+          owner._runRollbackCallbacks([callback], isUnknown: isUnknown),
+        ),
+      );
     }
   }
 
@@ -3370,4 +3495,12 @@ final class _DurationHandler {
 
   final Duration threshold;
   final void Function(QueryExecuted event) handler;
+}
+
+/// One registration of [DatabaseManager.listenPoolWaits].
+final class _WaitListener {
+  const _WaitListener(this.listener, {required this.onlyCounts});
+
+  final void Function(Duration waited) listener;
+  final bool onlyCounts;
 }

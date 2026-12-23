@@ -18,6 +18,7 @@ import '../middleware.dart';
 import '../middleware_chain.dart';
 import '../request.dart';
 import '../response.dart';
+import '../serve_clock.dart';
 
 /// Answers 503 while the application is in maintenance mode, like Laravel's
 /// `PreventRequestsDuringMaintenance`.
@@ -88,7 +89,8 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
   /// The bypass cookie's name.
   static const String cookieName = 'daravel_maintenance';
 
-  final Stopwatch _sinceCheck = Stopwatch();
+  /// By [ServeClock]; null before the first.
+  int? _checkedAt;
   Map<String, Object?>? _state;
   Future<void>? _reading;
   bool _known = false;
@@ -98,12 +100,12 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
   /// The state answered with before any read succeeded: down, defaults.
   static const Map<String, Object?> _unknown = <String, Object?>{};
 
-  bool get _due =>
-      !_sinceCheck.isRunning || _sinceCheck.elapsed >= checkInterval;
+  bool get _due => switch (_checkedAt) {
+    null => true,
+    final at => ServeClock.read() - at >= checkInterval.inMicroseconds,
+  };
 
-  void _checked() => _sinceCheck
-    ..reset()
-    ..start();
+  void _checked() => _checkedAt = ServeClock.read();
 
   /// Reads [driver] once and keeps what it read. It never fails: a driver
   /// that fails keeps the state read last, and a logger that fails is

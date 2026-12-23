@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 
 import '../../foundation/env.dart';
 import '../body_limit_refusal.dart';
+import '../body_type.dart';
 import '../middleware.dart';
 import '../middleware_chain.dart';
 import '../multipart.dart';
@@ -62,18 +63,12 @@ abstract final class BodyLimits {
   /// The limit of [request]'s body type among [json] and [form] (the
   /// engine's, or a middleware's), `null` for any other type.
   static int? forType(Request request, {int? json, int? form}) {
-    final declared = request.headers.contentType;
-    if (declared == null) {
-      return null;
-    }
-    final contentType = declared.toLowerCase();
-    if (isJson(contentType)) {
-      return json;
-    }
-    if (isForm(contentType)) {
-      return form;
-    }
-    return null;
+    final type = BodyType.of(request.headers.contentType);
+    return type.isJson
+        ? json
+        : type.isForm
+        ? form
+        : null;
   }
 }
 

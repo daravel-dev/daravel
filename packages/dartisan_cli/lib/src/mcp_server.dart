@@ -1151,8 +1151,9 @@ final class McpServer {
 /// read-only (SQLite `query_only`, PostgreSQL `SET TRANSACTION READ ONLY`,
 /// MySQL and MariaDB `START TRANSACTION READ ONLY`, which also refuses
 /// `FOR UPDATE` and `NEXTVAL`). At most [limit] rows, stopped after
-/// [timeout] where the database can (`statement_timeout` on PostgreSQL,
-/// `MAX_EXECUTION_TIME` on MySQL, `max_statement_time` on MariaDB).
+/// [timeout] (`statement_timeout` on PostgreSQL, `sqlite3_interrupt` on
+/// SQLite, `MAX_EXECUTION_TIME` on MySQL, `max_statement_time` on MariaDB);
+/// MySQL's hint does not reach an `EXPLAIN`, which has no limit there.
 ///
 /// On MySQL and MariaDB a statement calling `GET_LOCK` is refused: a named
 /// lock belongs to the connection and outlives the rollback. Only a database
@@ -1209,7 +1210,14 @@ Future<({List<Map<String, Object?>> rows, bool truncated})> readOnlySelect(
           await db.statement('START TRANSACTION READ ONLY');
       }
       try {
-        rows = await db.select(query, bindings);
+        final driver = await db.connection();
+        rows = driver is SqliteDriver
+            // ignore: invalid_use_of_internal_member (the time limit)
+            ? await driver.interruptAfter(
+                timeout,
+                () => db.select(query, bindings),
+              )
+            : await db.select(query, bindings);
       } finally {
         if (dialect == SqlDialect.sqlite) {
           // Also when the client cancelled the call: the connection serves

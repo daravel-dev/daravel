@@ -13,33 +13,56 @@ import 'host_header.dart';
 ///   userinfo in an absolute-form target, throws [FormatException];
 /// - the path and query of the target, as written.
 ///
-/// Nearly every request names the host the one before it named, and asks
-/// for a target that `Uri` keeps as it is: that target is put after the
-/// origin made of the host's parts, and the whole parsed once. Any other
-/// goes through [requestUriInFull], which gives the same.
+/// Nearly every request asks for a target that `Uri` keeps as it is: that
+/// one is put after its [plainOrigin], which [joinRequestUri] does when the
+/// whole is asked for. Any other goes through [requestUriInFull], which
+/// gives the same.
 Uri requestUri(
   Uri target,
   List<String>? hosts, {
   required bool secure,
   required String listenerAuthority,
 }) {
-  if (!target.hasScheme) {
-    final raw = target.toString();
-    final host = hosts == null || hosts.isEmpty
-        ? listenerAuthority
-        : hosts.first;
-    // Of an IPv6 address, parsing changes the case and building does not.
-    if (_isPlain(raw) && !host.startsWith('[')) {
-      return Uri.parse('${_origin.of(host, secure: secure)}$raw');
-    }
-  }
-  return requestUriInFull(
+  final origin = plainOrigin(
     target,
     hosts,
     secure: secure,
     listenerAuthority: listenerAuthority,
   );
+  return origin == null
+      ? requestUriInFull(
+          target,
+          hosts,
+          secure: secure,
+          listenerAuthority: listenerAuthority,
+        )
+      : joinRequestUri(origin, target);
 }
+
+/// The scheme, host and port of [requestUri], where its path and query are
+/// those of [target], or null: then [requestUriInFull] is needed. A `Host`
+/// that is none throws a [FormatException] here too.
+///
+/// Nearly every request names the host the one before it named: that
+/// origin is given again.
+Uri? plainOrigin(
+  Uri target,
+  List<String>? hosts, {
+  required bool secure,
+  required String listenerAuthority,
+}) {
+  if (target.hasScheme) {
+    return null;
+  }
+  final host = hosts == null || hosts.isEmpty ? listenerAuthority : hosts.first;
+  // Of an IPv6 address, parsing changes the case and building does not.
+  return _isPlain(target.toString()) && !host.startsWith('[')
+      ? _origin.of(host, secure: secure)
+      : null;
+}
+
+/// The URI of [target] on its [plainOrigin].
+Uri joinRequestUri(Uri origin, Uri target) => Uri.parse('$origin$target');
 
 final _Origin _origin = _Origin();
 
@@ -47,23 +70,25 @@ final _Origin _origin = _Origin();
 final class _Origin {
   String? _host;
   bool _secure = false;
-  String _text = '';
+  Uri _uri = Uri();
 
-  String of(String host, {required bool secure}) {
+  Uri of(String host, {required bool secure}) {
     if (host != _host || secure != _secure) {
       final authority = parseHostAuthority(host);
       if (authority == null) {
         throw const FormatException('Malformed Host.');
       }
-      _text = Uri(
-        scheme: secure ? 'https' : 'http',
-        host: authority.host,
-        port: authority.port,
-      ).toString();
+      _uri = Uri.parse(
+        Uri(
+          scheme: secure ? 'https' : 'http',
+          host: authority.host,
+          port: authority.port,
+        ).toString(),
+      );
       _host = host;
       _secure = secure;
     }
-    return _text;
+    return _uri;
   }
 }
 

@@ -45,22 +45,28 @@ Application steadyApp() => _app(const []);
 Application hangingShutdownApp() => _app([_HangsInShutdown()]);
 Application heldApp() =>
     _app(const [], transport: const _SharedTransport(held: true));
+Application apartApp() =>
+    _app([_LosesWorker1()], transport: const _SharedTransport(apart: true));
 
 /// A transport whose isolates share a server that is not told of an
 /// isolate's end. It listens on nothing: only the workers' lives matter.
 final class _SharedTransport implements ServerTransport {
-  const _SharedTransport({this.held = false});
+  const _SharedTransport({this.held = false, this.apart = false});
 
   /// Whether closing it fails.
   final bool held;
 
+  /// Whether an isolate takes its part of the server with it.
+  final bool apart;
+
   @override
-  ServerTransportInfo get info => const ServerTransportInfo(
+  ServerTransportInfo get info => ServerTransportInfo(
     package: 'fake',
     version: '1.0.0',
     backend: 'none',
     backendVersion: '0',
     platform: 'test',
+    closesWithIsolate: apart,
   );
 
   @override
@@ -98,7 +104,8 @@ final class _SharedListener implements ServerTransportListener {
 /// A worker lost on a [ServerTransport] (#762): its isolates share one
 /// native server, which goes on handing the lost one new connections that
 /// nobody answers, so the server stops for the process manager to start it
-/// again. On `dart:io` the worker is replaced, as before.
+/// again. On `dart:io` the worker is replaced, as before, and on a transport
+/// that closes with its isolate ([ServerTransportInfo.closesWithIsolate]).
 void main() {
   Future<(Supervisor, MemoryHandler)> start(
     ApplicationFactory factory, {
@@ -132,6 +139,16 @@ void main() {
 
   Iterable<String> messages(MemoryHandler log) =>
       log.records.map((record) => record.message);
+
+  /// Waits until worker 1 is about to be replaced.
+  Future<void> replaced(MemoryHandler log) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (!messages(log).any((text) => text.contains('respawning')) &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(messages(log), contains(contains('Worker 1 exited unexpectedly')));
+  }
 
   test('a worker lost on a transport stops the server with exit code 1, '
       'and says why', () async {
@@ -171,14 +188,23 @@ void main() {
     );
   });
 
+  test('on a transport that closes with its isolate it is replaced, on '
+      'Windows without collecting garbage', () async {
+    var collections = 0;
+    final (supervisor, log) = await start(
+      apartApp,
+      engine: 'shared',
+      collectAsOnWindows: () => ++collections > 0,
+    );
+    await replaced(log);
+    expect(supervisor.stopping, isFalse);
+    expect(messages(log), isNot(contains(contains('without closing'))));
+    expect(collections, 0);
+  });
+
   test('on dart:io it is replaced', () async {
     final (supervisor, log) = await start(losingApp, engine: 'io');
-    final deadline = DateTime.now().add(const Duration(seconds: 20));
-    while (!messages(log).any((text) => text.contains('respawning')) &&
-        DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    expect(messages(log), contains(contains('Worker 1 exited unexpectedly')));
+    await replaced(log);
     expect(supervisor.stopping, isFalse);
   });
 

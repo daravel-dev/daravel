@@ -145,7 +145,7 @@ dan dua server di belakang load balancer masing-masing menampilkan datanya
 sendiri.
 
 ### Semua server, lintas restart
-<!-- sha256:124450961d37 -->
+<!-- sha256:f30e824ce0a7 -->
 
 Dengan `PULSE_STORAGE_DRIVER=database` data disimpan di database, sehingga
 dashboard server mana pun menampilkan semua server dan restart tetap
@@ -167,7 +167,9 @@ isolate beserta request-nya; `PULSE_STORAGE_ALLOW_SQLITE=true` mengizinkannya
 untuk satu server atau test. `CreatePulseTables` membuat tabel di
 `PULSE_DB_CONNECTION` (atau di `CreatePulseTables(connection: ...)`),
 hanya yang belum ada: dengan Pulse di koneksi tersendiri, `migrate:fresh`
-mengosongkan koneksi default dan menjalankannya lagi tanpa error. Kolom
+mengosongkan koneksi default dan menjalankannya lagi tanpa error, dan
+rollback hanya menghapus tabel di sana yang kosong: tabel yang berisi baris
+dibiarkan, dan log menyebut statement yang menghapusnya. Kolom
 `instance` memuat 160 karakter, sehingga index-nya muat dalam key 768 byte
 InnoDB dengan page 4 KB.
 

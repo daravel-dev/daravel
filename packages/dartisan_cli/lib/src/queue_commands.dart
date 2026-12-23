@@ -172,8 +172,9 @@ final class QueueFailedCommand extends DaravelCommand {
 /// onto the queue.
 ///
 /// `all` (or `--queue`, all of that queue, as in Laravel) reads the failed
-/// jobs a page at a time and goes past one whose payload cannot be read: it
-/// stays in `failed_jobs`, is printed, and the command ends with 1.
+/// jobs a page at a time and goes past one whose payload cannot be read, or
+/// that is in its queue still ([JobStillQueuedException]): it stays in
+/// `failed_jobs`, is printed, and the command ends with 1.
 /// `all --queue=name` retries that queue only; Laravel's `all` takes every
 /// queue whatever `--queue` says.
 final class QueueRetryCommand extends DaravelCommand {
@@ -211,8 +212,10 @@ final class QueueRetryCommand extends DaravelCommand {
           queue: queue,
           onRetried: pushed,
           onSkipped: (failed, error) => stderr.writeln(
-            'The failed job [${failed.uuid}] (id ${failed.id}) cannot be '
-            'read and stays in failed_jobs: $error',
+            error is JobStillQueuedException
+                ? error.message
+                : 'The failed job [${failed.uuid}] (id ${failed.id}) cannot be '
+                      'read and stays in failed_jobs: $error',
           ),
         );
       } on RetryAllRunningException catch (error) {
@@ -225,17 +228,24 @@ final class QueueRetryCommand extends DaravelCommand {
       return totals.skipped == 0 ? 0 : 1;
     }
     var found = false;
+    var code = 0;
     for (final id in ids) {
-      final failed = await manager.retryFailed(id);
-      if (failed != null) {
+      try {
+        final failed = await manager.retryFailed(id);
+        if (failed != null) {
+          found = true;
+          pushed(failed);
+        }
+      } on JobStillQueuedException catch (error) {
         found = true;
-        pushed(failed);
+        code = 1;
+        stderr.writeln(error.message);
       }
     }
     if (!found) {
       stdout.writeln('No failed jobs matched.');
     }
-    return 0;
+    return code;
   });
 
   /// Retries every failed job of [manager] (of [queue] when given), in
@@ -278,7 +288,7 @@ final class QueueRetryCommand extends DaravelCommand {
 }
 
 /// How many failed jobs [QueueRetryCommand.retryAll] pushed back and how
-/// many it left behind (unreadable).
+/// many it left behind (unreadable, or in their queue still).
 typedef RetryAllTotals = ({int retried, int skipped});
 
 /// `queue:forget <id>` — deletes a failed job.

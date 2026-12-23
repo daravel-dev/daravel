@@ -939,7 +939,7 @@ final class SchemaDiffCommand extends DaravelCommand {
       stdout.writeln(
         "Comparing the migrations' schema with ${describeConnection(to)}",
       );
-      final differences = await SchemaDiff(
+      final all = await SchemaDiff(
         scratch: scratchDb,
         target: compared,
         migrations: app.container.make<Migrator>().migrations,
@@ -974,6 +974,32 @@ final class SchemaDiffCommand extends DaravelCommand {
           }
         },
       ).run();
+      final elsewhere = _elsewhere(app, to);
+      // Only the default connection is right not to have a table that a
+      // setting puts on another one. Another database may be a copy that
+      // takes its place, or the place of that other one: its missing table
+      // stays a difference.
+      final compares = r['connection'] as String? ?? config.defaultConnection;
+      final differences = <SchemaDifference>[];
+      for (final d in all) {
+        final own = d.kind == SchemaDifferenceKind.missingTable
+            ? elsewhere[d.table]
+            : null;
+        final counts = own == null || compares != config.defaultConnection;
+        if (counts) {
+          differences.add(d);
+        }
+        if (own case (:final connection, :final setting)) {
+          final where = counts
+              ? 'missing here; $setting puts it on the connection '
+                    '[$connection].'
+              : 'on the connection [$connection] ($setting), not counted here.';
+          stdout.writeln(
+            '${d.table}: $where To compare it there: '
+            '--connection=$connection --tables=${d.table}',
+          );
+        }
+      }
       if (differences.isEmpty) {
         stdout.writeln("The database matches the migrations' schema.");
         code = 0;
@@ -1001,6 +1027,34 @@ final class SchemaDiffCommand extends DaravelCommand {
       await unwatch?.call();
     }
     return dropped && snapshotRemoved ? code : 2;
+  }
+
+  /// The tables that the framework's migrations make on a connection of a
+  /// setting, with that connection and setting. Left out: a setting that
+  /// names the default connection, which is as none, and one whose
+  /// connection is known to be the database [compared].
+  static Map<String, ({String connection, String setting})> _elsewhere(
+    Application app,
+    ConnectionConfig compared,
+  ) {
+    final config = app.config.section<DatabaseConfig>();
+    return {
+      for (final migration in app.container.make<Migrator>().migrations)
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        if (migration is ConnectionTables)
+          // ignore: invalid_use_of_internal_member (the framework's own)
+          if (migration.configuredConnection(app.config) case final name?
+              when name != config.defaultConnection)
+            if (config.connections[name] case final own?
+                when !sameDatabase(own, compared))
+              // ignore: invalid_use_of_internal_member (the framework's own)
+              for (final table in migration.connectionTables)
+                table: (
+                  connection: name,
+                  // ignore: invalid_use_of_internal_member (the framework's own)
+                  setting: migration.connectionSetting,
+                ),
+    };
   }
 
   /// The files SQLite keeps beside a database.

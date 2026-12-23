@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:6dc0563e7864 -->
+<!-- sha256:047eb7710528 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_native
@@ -55,7 +55,9 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
   apa pun isi `DARAVEL_ENGINE`.
 - Dengan beberapa isolate, worker yang hilang (misalnya karena
   `OutOfMemoryError`) mengakhiri server dengan exit code 1, bukan diganti:
-  library itu akan terus memberinya koneksi. Jalankan server di bawah
+  library itu akan terus memberinya koneksi. (Dengan
+  `HTTP_NATIVE_BACKEND=core` hanya worker itu yang diganti, seperti di
+  `dart:io`.) Jalankan server di bawah
   sesuatu yang menyalakannya lagi setelah gagal (`Restart=on-failure` di
   systemd, `--restart unless-stopped` di Docker).
 
@@ -65,13 +67,22 @@ setelan `HTTP_NATIVE_*` ada di panduan:
 <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#engine-http-native-eksperimental>.
 
 ## Isi package ini dan lisensinya
-<!-- sha256:9349692ae883 -->
+<!-- sha256:111beded3252 -->
 
-daravel_native berlisensi MIT, seperti bagian Daravel lainnya, dan tidak
-memuat kode native sendiri: library-nya berasal dari
+daravel_native berlisensi MIT, seperti bagian Daravel lainnya. Library yang
+dipakainya secara bawaan berasal dari
 [`relic_native`](https://pub.dev/packages/relic_native) (BSD-3-Clause),
-bagian dari Relic milik Serverpod. Nama package dan setelannya mengikuti
-perannya, jadi tetap sama seandainya library lain menggantikannya. Ini
+bagian dari Relic milik Serverpod; `HTTP_NATIVE_BACKEND=core` memakai library
+buatan Daravel sendiri, di
+[`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
+Yang ini juga eksperimental, dan baru masuk ke build kalau ada `core: true` di
+bawah `hooks: user_defines: daravel_native:` di `pubspec.yaml` milik aplikasi
+(dalam workspace, di `pubspec.yaml` root-nya). Library-nya belum ada yang
+dirilis, jadi untuk saat ini setelan itu tidak menambahkan apa pun;
+selengkapnya ada di
+[panduan](https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#core-milik-daravel-sendiri).
+Nama package dan setelannya mengikuti perannya, jadi tetap sama apa pun
+library-nya. Ini
 package Daravel yang independen,
 tidak berafiliasi dengan, tidak disponsori, dan tidak didukung oleh
 Serverpod AB maupun penulis Relic.

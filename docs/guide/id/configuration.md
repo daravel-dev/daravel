@@ -124,7 +124,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:a588344bb716 -->
+<!-- sha256:08433bd1c236 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -164,6 +164,7 @@ setelah boot.
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Detik yang boleh dipakai koneksi PostgreSQL atau MySQL untuk terbuka, dan sebuah statement untuk berjalan (`0` untuk tanpa batas; statement yang macet akan menahan koneksi pool-nya selamanya) |
 | `DB_MIGRATION_LOCK_TIMEOUT` | `60` | Berapa detik `migrate` dan command migrasi lain menunggu selama proses lain memigrasi database yang sama (`0` untuk langsung gagal, `off` untuk tanpa lock) ([Database](database.md#migrasi)) |
 | `DB_STATEMENT_CACHE_SIZE` | `32`, PostgreSQL `100` | Prepared statement yang disimpan setiap koneksi pool. Di MySQL dan MariaDB setiap koneksi dari setiap proses berbagi `max_prepared_stmt_count` milik server (default 16.382) ([Database](database.md#prepared-statement-di-mysql-dan-mariadb)); di PostgreSQL `0` berarti tidak menyimpan apa pun ([Database](database.md#client-postgresql)) |
+| `DB_PGSQL_SHARED_READS` | `0` | PostgreSQL: berapa query baca pendek yang boleh memakai satu koneksi sekaligus saat semua koneksi terpakai. `8` untuk banyak query baca pendek pada saat yang sama ([Database](database.md#query-baca-pendek-yang-berbagi-koneksi)) |
 | `DB_PGSQL_CLIENT` | `daravel` | Kode yang mengirim query ke PostgreSQL: milik Daravel sendiri, atau `package` untuk `package:postgres` ([Database](database.md#client-postgresql)) |
 | `DB_REQUIRE_AUTH` | semua, clear text hanya lewat TLS atau di mesin ini | PostgreSQL: cara login yang boleh diminta server (`scram-sha-256`, `md5`, `password`, `none`), dipisahkan koma ([Database](database.md#cara-postgresql-boleh-meminta-password)) |
 | `DB_IDLE_TRANSACTION_TIMEOUT` | tidak ada | Detik sebuah session PostgreSQL atau MariaDB boleh menganggur di dalam transaksi sebelum server mengakhirinya dan melakukan rollback (`0` untuk tidak ada; MySQL tidak punya pengaturan ini) ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |
@@ -205,7 +206,7 @@ setelah boot.
 | `HTTP_MULTIPART_MAX_PART_HEADERS` | `100` | Baris header satu part; `400` di atasnya. `0` untuk tanpa batas |
 | `HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT` | `500ms` di production, mati di tempat lain (`0` atau `off` mematikannya), mati | [Load shedding](deployment.md#load-shedding): `503` selama event loop worker terlambat sebanyak ini atau query-nya terus menunggu selama ini untuk koneksi database dari pool, atau di atas sekian request sekaligus |
 | `HTTP_MAX_CONCURRENCY` | `auto` | [Konkurensi handler](deployment.md#konkurensi-handler): jumlah request terbanyak yang handler-nya dijalankan satu worker sekaligus; sisanya menunggu giliran. Dengan `auto` tiap worker menentukannya sendiri, dan batas pilihannya tidak lagi menghitung handler yang sudah diberi 100 koneksi (batas atasnya tetap menghitungnya); sebuah angka menetapkannya, `0` atau `off` mematikannya |
-| `DARAVEL_ENGINE` | `io` | Yang membaca dan menulis HTTP: `io` adalah `dart:io`; `native` adalah [engine native](deployment.md#engine-http-native-eksperimental) dari `daravel_native`, eksperimental, setelah aplikasi mendaftarkannya dengan `withNativeEngine()`. Nilai lain membuat server tidak mau start. Setelannya sendiri, `HTTP_NATIVE_CHUNKED_BODIES` (`false`), `HTTP_NATIVE_INLINE_BODY` (1 MiB), dan `HTTP_NATIVE_MAX_CONNECTIONS` (`0`, tanpa batas), dijelaskan di sana |
+| `DARAVEL_ENGINE` | `io` | Yang membaca dan menulis HTTP: `io` adalah `dart:io`; `native` adalah [engine native](deployment.md#engine-http-native-eksperimental) dari `daravel_native`, eksperimental, setelah aplikasi mendaftarkannya dengan `withNativeEngine()`. Nilai lain membuat server tidak mau start. Setelannya sendiri, `HTTP_NATIVE_BACKEND` (`relic`), `HTTP_NATIVE_CHUNKED_BODIES` (`false`), `HTTP_NATIVE_INLINE_BODY` (1 MiB), `HTTP_NATIVE_MAX_CONNECTIONS` (`0`, tanpa batas), dan `HTTP_NATIVE_SEND_TIMEOUT` (60 detik), dijelaskan di sana |
 | `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | Berapa lama body 1 MiB atau lebih menunggu isolate worker bagi `CompressResponseMiddleware`, termasuk waktu untuk menjalankan worker baru; lewat dari itu body dikirim tanpa kompresi. `0` tidak pernah menunggu worker yang sibuk, hanya worker yang baru dijalankannya, berapa pun lamanya ([Kompresi](responses.md#caching-dan-kompresi)) |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker dan scheduler di dalam proses server |
 | `SERVER_EMBED_QUEUE_WORKERS` | tidak ada (satu worker pada `SERVER_EMBED_QUEUES`) | [Queue worker tertanam](deployment.md#satu-proses-queue-dan-scheduler-tertanam) per grup queue: `webhooks,messages;media*2` |

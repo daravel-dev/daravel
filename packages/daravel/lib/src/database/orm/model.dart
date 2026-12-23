@@ -11,6 +11,7 @@ import 'package:meta/meta.dart';
 
 import '../../foundation/container.dart';
 import '../../http/http_exceptions.dart';
+import '../../http/json_cells.dart';
 import '../../http/json_utf8_writer.dart';
 import '../../http/request.dart';
 import '../../http/response.dart';

@@ -479,6 +479,9 @@ abstract final class ValidationMessages {
     String attribute,
     Map<String, Object?> parameters,
   ) {
+    if (parameters.isEmpty) {
+      return template.replaceAll(':attribute', attribute);
+    }
     // At the even indexes the text of the template that is still searched,
     // at the odd ones the values put in between, which are never searched.
     var parts = <String>[template];

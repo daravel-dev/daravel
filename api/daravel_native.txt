@@ -1,3 +1,168 @@
+ctor CoreSocket.detached factory
+ctor CoreSocket.detached(0) required NativeCore
+ctor CoreSocket.detached(1) required int
+ctor CoreSocket.detached(2) required List<int>
+ctor CoreSocket.detached(address:) required InternetAddress
+ctor CoreSocket.detached(port:) required int
+ctor CoreSocket.detached(remoteAddress:) required InternetAddress
+ctor CoreSocket.detached(remotePort:) required int
+ctor CoreTransport.fromEnv factory
+ctor CoreTransport.fromEnv(0) required Env
+ctor CoreTransport.new generative
+ctor CoreTransport.new(inlineBody:) optional int = defaultInlineBody
+ctor CoreTransport.new(maxConnections:) optional int = 0
+ctor CoreTransport.new(sendTimeout:) optional Duration = defaultSendTimeout
+ctor NativeJsonCells.new const generative
 lib daravel_native.dart NativeEngineApplicationBuilder
+lib daravel_native.dart nativeTransport
+lib native_core.dart CoreSocket
+lib native_core.dart CoreTransport
+lib native_core.dart NativeCore
+lib native_core.dart NativeJsonCells
+member CoreSocket.address field final InternetAddress
+member CoreSocket.available method -> int
+member CoreSocket.close method -> Future<RawSocket>
+member CoreSocket.connect static method -> Future<RawSocket>
+member CoreSocket.connect(0) required NativeCore
+member CoreSocket.connect(1) required Object
+member CoreSocket.connect(2) required int
+member CoreSocket.connect(lookup:) optional Future<List<InternetAddress>> Function(String) = InternetAddress.lookup
+member CoreSocket.connect(otherwise:) optional Future<RawSocket> Function(Object, int, {Duration? timeout}) = RawSocket.connect
+member CoreSocket.connect(timeout:) optional Duration?
+member CoreSocket.getRawOption method -> Uint8List
+member CoreSocket.getRawOption(0) required RawSocketOption
+member CoreSocket.listen method -> StreamSubscription<RawSocketEvent>
+member CoreSocket.listen(0) required void Function(RawSocketEvent)?
+member CoreSocket.listen(cancelOnError:) optional bool?
+member CoreSocket.listen(onDone:) optional void Function()?
+member CoreSocket.listen(onError:) optional Function?
+member CoreSocket.port field final int
+member CoreSocket.read method -> Uint8List?
+member CoreSocket.read(0) optional int?
+member CoreSocket.readEventsEnabled getter -> bool
+member CoreSocket.readEventsEnabled= setter bool
+member CoreSocket.readMessage method -> SocketMessage?
+member CoreSocket.readMessage(0) optional int?
+member CoreSocket.remoteAddress field final InternetAddress
+member CoreSocket.remotePort field final int
+member CoreSocket.sendMessage method -> int
+member CoreSocket.sendMessage(0) required List<SocketControlMessage>
+member CoreSocket.sendMessage(1) required List<int>
+member CoreSocket.sendMessage(2) optional int = 0
+member CoreSocket.sendMessage(3) optional int?
+member CoreSocket.setOption method -> bool
+member CoreSocket.setOption(0) required SocketOption
+member CoreSocket.setOption(1) required bool
+member CoreSocket.setRawOption method -> void
+member CoreSocket.setRawOption(0) required RawSocketOption
+member CoreSocket.shutdown method -> void
+member CoreSocket.shutdown(0) required SocketDirection
+member CoreSocket.write method -> int
+member CoreSocket.write(0) required List<int>
+member CoreSocket.write(1) optional int = 0
+member CoreSocket.write(2) optional int?
+member CoreSocket.writeEventsEnabled getter -> bool
+member CoreSocket.writeEventsEnabled= setter bool
+member CoreTransport.bind method -> Future<ServerTransportListener>
+member CoreTransport.bind(0) required ServeOptions
+member CoreTransport.bind(1) required void Function(ServerTransportExchange)
+member CoreTransport.defaultInlineBody field static const int
+member CoreTransport.defaultSendTimeout field static const Duration
+member CoreTransport.info getter -> ServerTransportInfo
+member CoreTransport.inlineBody field final int
+member CoreTransport.maxConnections field final int
+member CoreTransport.sendTimeout field final Duration
+member CoreTransport.unavailableReason method -> Future<String?>
+member CoreTransport.useForClients static method -> void
+member CoreTransport.useForClients(log:) optional void Function(String)?
+member NativeCore.abort method -> void
+member NativeCore.abort(0) required int
+member NativeCore.answer method -> void
+member NativeCore.answer(0) required int
+member NativeCore.answer(1) required int
+member NativeCore.answer(2) required CoreFields
+member NativeCore.answer(3) required Uint8List
+member NativeCore.answer(close:) required bool
+member NativeCore.answer(contentLength:) required int?
+member NativeCore.answer(inParts:) optional bool = false
+member NativeCore.close method -> void
+member NativeCore.closeSocket method -> void
+member NativeCore.closeSocket(0) required int
+member NativeCore.closeWhenIdle method -> void
+member NativeCore.connectSocket method -> int
+member NativeCore.connectSocket(0) required InternetAddress
+member NativeCore.connectSocket(1) required int
+member NativeCore.connectSocket(2) required Duration
+member NativeCore.connectSocket(3) required CoreSocketEvents
+member NativeCore.connections getter -> int
+member NativeCore.deafenSocket method -> void
+member NativeCore.deafenSocket(0) required int
+member NativeCore.detach method -> int
+member NativeCore.detach(0) required int
+member NativeCore.detach(1) required Uint8List
+member NativeCore.detach(2) required CoreSocketEvents
+member NativeCore.end method -> void
+member NativeCore.forServer static method -> NativeCore?
+member NativeCore.http field var CoreHttpEvents?
+member NativeCore.instance static getter -> NativeCore?
+member NativeCore.isBeside getter -> bool
+member NativeCore.isClosed getter -> bool
+member NativeCore.isShared getter -> bool
+member NativeCore.listen method -> int
+member NativeCore.listen(0) required InternetAddress
+member NativeCore.listen(1) required int
+member NativeCore.listen(body:) required Duration
+member NativeCore.listen(head:) required Duration
+member NativeCore.listen(headBytes:) required int
+member NativeCore.listen(headFields:) required int
+member NativeCore.listen(idle:) required Duration
+member NativeCore.listen(inlineBody:) required int
+member NativeCore.listen(maxConnections:) required int
+member NativeCore.listen(shared:) required bool
+member NativeCore.listen(stall:) required Duration
+member NativeCore.log field var void Function(String)
+member NativeCore.none field static final Uint8List
+member NativeCore.openRequests field var int
+member NativeCore.own static method -> Uint8List
+member NativeCore.own(0) required List<int>
+member NativeCore.own(1) optional int = 0
+member NativeCore.own(2) optional int?
+member NativeCore.part method -> void
+member NativeCore.part(0) required int
+member NativeCore.part(1) required Uint8List
+member NativeCore.part(last:) optional bool = false
+member NativeCore.part(tell:) optional bool = false
+member NativeCore.pauseSocket method -> void
+member NativeCore.pauseSocket(0) required int
+member NativeCore.pauseSocket(paused:) required bool
+member NativeCore.shutdownSocket method -> void
+member NativeCore.shutdownSocket(0) required int
+member NativeCore.stop method -> void
+member NativeCore.tellSocket method -> void
+member NativeCore.tellSocket(0) required int
+member NativeCore.took method -> void
+member NativeCore.took(0) required int
+member NativeCore.took(1) required int
+member NativeCore.writeSocket method -> void
+member NativeCore.writeSocket(0) required int
+member NativeCore.writeSocket(1) required Uint8List
+member NativeCore.writeSocket(2) required int
+member NativeCore.writeSocket(3) required int
 member NativeEngineApplicationBuilder.withNativeEngine method -> ApplicationBuilder
+member NativeJsonCells.plan method -> Uint8List
+member NativeJsonCells.plan(0) required List<({int cellKind, JsonCellForm form, Uint8List key})>
+member NativeJsonCells.write method -> int
+member NativeJsonCells.write(0) required Uint8List
+member NativeJsonCells.write(1) required Uint8List
+member NativeJsonCells.write(2) required Int32List
+member NativeJsonCells.write(3) required int
+member NativeJsonCells.write(4) required int
+member NativeJsonCells.write(5) required Uint8List
+member NativeJsonCells.write(6) required int
+top nativeTransport function -> ServerTransport
+top nativeTransport(0) required Env
+type CoreSocket final class extends Stream<RawSocketEvent> implements RawSocket
+type CoreTransport final class implements ServerTransport
+type NativeCore final class implements Finalizable
 type NativeEngineApplicationBuilder extension on ApplicationBuilder
+type NativeJsonCells final class implements JsonCells

@@ -45,29 +45,34 @@ final class _ModelClass {
 /// [Model._serializeAttribute], as every value of [_JsonKind.any] does.
 enum _JsonKind {
   /// No cast: a string, a number, a boolean, as it is.
-  plain,
+  plain(JsonCellForm.plain),
 
   /// [Cast.integer], from an `int`.
-  integer,
+  integer(JsonCellForm.integer),
 
   /// [Cast.decimal], from a `double`.
-  double,
+  double(JsonCellForm.other),
 
   /// [Cast.boolean], from a boolean or a number.
-  boolean,
+  boolean(JsonCellForm.other),
 
   /// [Cast.string], from a string.
-  string,
+  string(JsonCellForm.string),
 
   /// [Cast.dateTime], and a timestamp without a cast: from the text of a
   /// date or a `DateTime`.
-  dateTime,
+  dateTime(JsonCellForm.dateTime),
 
   /// [Cast.date], as [dateTime].
-  date,
+  date(JsonCellForm.date),
 
   /// Any other cast, and an accessor.
-  any,
+  any(JsonCellForm.other);
+
+  const _JsonKind(this.form);
+
+  /// How [JsonCells] writes it.
+  final JsonCellForm form;
 }
 
 /// An attribute as `toJson` writes it.
@@ -301,6 +306,29 @@ final class _JsonPlan {
   ColumnTable? _lastTable;
   List<_JsonColumn> _lastColumns = const [];
 
+  /// The columns of [table] as [writer] wants them.
+  Uint8List cells(JsonCells writer, ColumnTable table) {
+    if (identical(table, _lastCellTable) && identical(writer, _cellWriter)) {
+      return _lastCells;
+    }
+    final columns = this.table(table);
+    final kinds = table.kinds!;
+    _lastCellTable = table;
+    _cellWriter = writer;
+    return _lastCells = writer.plan([
+      for (var i = 0; i < columns.length; i++)
+        (
+          cellKind: kinds[i],
+          form: columns[i].shown ? columns[i].kind.form : JsonCellForm.hidden,
+          key: columns[i].key.bytes,
+        ),
+    ]);
+  }
+
+  ColumnTable? _lastCellTable;
+  JsonCells? _cellWriter;
+  Uint8List _lastCells = Uint8List(0);
+
   List<_JsonColumn> _columnsOf(ColumnTable table) {
     for (final (known, columns) in _tables) {
       // Of a driver that makes a table per result: the same names, the same
@@ -418,7 +446,14 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
     final buffer = attributes.buffer;
     final row = attributes.row;
     final columns = plan.table(table);
+    final cells = buffer == null || shows != null ? null : JsonCells.current;
     for (var i = 0; i < columns.length; i++) {
+      if (cells != null && !live) {
+        i = out.writeCells(cells, plan.cells(cells, table), buffer!, row, i);
+        if (i == columns.length) {
+          break;
+        }
+      }
       final column = columns[i];
       if (shows == null ? column.shown : shows(table.names[i])) {
         out.writeKey(column.key);

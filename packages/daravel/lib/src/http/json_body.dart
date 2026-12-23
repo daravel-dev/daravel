@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../foundation/utf8_json.dart';
 
-/// The JSON value in the UTF-8 [bytes] of a request body.
+/// The JSON value in the UTF-8 [bytes] of a request body that `JsonReader`
+/// gave up on.
 ///
 /// Throws a [FormatException] for what is no JSON, and for a number outside
 /// the double range (`1e309` decodes to Infinity): `numeric` would accept
@@ -26,11 +28,13 @@ Object? _finiteNumbers(Object? key, Object? value) {
   return value;
 }
 
-/// Whether a number in [bytes] can be outside the double range: only one
+/// Whether a number in [body] can be outside the double range: only one
 /// with an exponent or with more than 308 digits. Asked of the bytes, not of
 /// the decoded value, where a number whose key comes again is no longer
 /// (`{"a":1e309,"a":1}`). A text that looks like one counts too.
-bool _mayOverflow(List<int> bytes) {
+bool _mayOverflow(List<int> body) {
+  // Indexed through its own type, as in `jsonNesting`.
+  final bytes = body is Uint8List ? body : Uint8List.fromList(body);
   var digits = 0;
   for (var i = 0; i < bytes.length; i++) {
     final byte = bytes[i];

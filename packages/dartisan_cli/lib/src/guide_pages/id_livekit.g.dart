@@ -110,8 +110,10 @@ room itu), seperti SDK LiveKit. Penolakan berupa `LivekitException` dengan
 `code` dari Twirp (`not_found`, `permission_denied`) dan status HTTP-nya.
 Pemanggilan yang koneksinya gagal sebelum apa pun terkirim (ditolak,
 reset), atau yang dijawab LiveKit dengan 502 atau 503 (node sedang
-restart), dikirim ulang paling banyak `retries` (2) kali lagi setelah
-`retryDelay` (200 ms) yang digandakan tiap kali dengan jitter; timeout
+restart), dikirim ulang paling banyak `retries` (2) kali lagi. Jeda
+terlamanya `retryDelay` (200 ms), digandakan tiap kali sampai 5 detik, dan
+setiap jeda acak antara setengahnya dan seluruhnya: 100 sampai 200 ms, lalu
+200 sampai 400 ms. Timeout
 atau jawaban lain bersifat final, karena pemanggilan itu mungkin sudah
 diproses dan `sendData` dua kali berarti dua pesan. Client mengirim lewat
 HTTP client aplikasi, sehingga `Http.fake()` bisa menggantikannya di test.
@@ -142,16 +144,18 @@ void webhookRoutes(Router router) {
 `Livekit.webhook` mengecek token di `Authorization` (signature, `exp` yang
 belum lewat, diterbitkan atas API key) dan bahwa klaim `sha256`-nya adalah
 SHA-256 base64 dari body yang persis sama, seperti SDK LiveKit, dan, lebih
-dari SDK itu, bahwa event-nya punya id dan `created_at` dalam `maxAge`
-(lima menit, toleransi skew 30 detik ke dua arah), karena webhook yang
-tertangkap bisa dikirim ulang selama tokennya masih berlaku, dan bahwa id
-event-nya belum pernah diterima (setiap id disimpan di cache aplikasi
-selama event bisa diterima, enam menit); selain itu dijawab 401 dengan
-`LivekitWebhookException`. `LIVEKIT_API_KEY` atau `LIVEKIT_API_SECRET` yang
-kosong adalah kesalahan konfigurasi (500), dan identity token tidak boleh
-memuat karakter kendali. Tidak ada opsi untuk melewati
-pengecekan itu: route webhook yang menerima event tanpa tanda tangan
-membuat siapa pun bisa menandai sebuah rapat sudah selesai.
+dari SDK itu, bahwa event-nya punya id dan `created_at` dalam `maxAge` (lima
+menit, toleransi skew 30 detik ke dua arah), karena webhook yang tertangkap
+bisa dikirim ulang selama tokennya masih berlaku, dan bahwa id event-nya belum
+pernah diterima (setiap id disimpan selama event bisa diterima, enam menit);
+selain itu dijawab 401 dengan `LivekitWebhookException`. `LIVEKIT_API_KEY`
+atau `LIVEKIT_API_SECRET` yang kosong adalah kesalahan konfigurasi (500), dan
+identity token tidak boleh memuat karakter kendali. Tidak ada opsi untuk
+melewati pengecekan itu: route webhook yang menerima event tanpa tanda tangan
+membuat siapa pun bisa menandai sebuah rapat sudah selesai. Id-id itu disimpan
+di store cache default, atau di store `process` bila store default terpisah
+untuk tiap isolate (`memory`); beberapa server membutuhkan store bersama,
+misalnya Redis.
 
 ## Bersama Laravel
 

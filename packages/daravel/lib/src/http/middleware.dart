@@ -346,8 +346,13 @@ final class RequestIdMiddleware implements MiddlewareStep {
 
   @internal
   @override
-  Response after(Request request, Response response) =>
-      response.withHeader('x-request-id', request.id);
+  Response after(Request request, Response response) {
+    if (response.isOwn) {
+      response.headers.set('x-request-id', request.id);
+      return response;
+    }
+    return response.withHeader('x-request-id', request.id);
+  }
 }
 
 /// Where a guest is sent (Laravel's `redirect()->guest()` target), or

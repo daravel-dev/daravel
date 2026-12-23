@@ -9,6 +9,7 @@ import '../result_buffer.dart';
 import '../row_buffer.dart';
 import '../statement_cache.dart';
 import 'pg_session_state.dart';
+import 'pg_shared_reads.dart';
 
 /// The columns of a result, as a RowDescription message gives them.
 final class PgColumns {
@@ -150,6 +151,12 @@ final class PgStatement {
   /// How much its last `ResultBuffer` needed, for the next one.
   final RowBufferSize size = RowBufferSize();
 
+  /// Whether it may share a connection with others, as its text says.
+  late final bool isRead = isPlainRead(sql);
+
+  /// What its runs were like, kept only while reads share connections.
+  final PgReadHistory history = PgReadHistory();
+
   /// The columns it gave the last time: the same object while the server
   /// describes them the same.
   PgColumns? columns;
@@ -164,6 +171,9 @@ final class PgStatements {
   /// is prepared again. A change made by another process is found out by the
   /// error of the first statement that meets it.
   int generation = 0;
+
+  /// The way to the server and back.
+  final PgRoundTrip roundTrip = PgRoundTrip();
 
   final StatementCache<PgStatement> _known;
 

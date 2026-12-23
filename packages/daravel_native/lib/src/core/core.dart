@@ -1,0 +1,846 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:meta/meta.dart';
+
+import 'bindings.dart';
+import 'field_names.dart';
+
+/// What a socket of the core hears.
+final class CoreSocketEvents {
+  CoreSocketEvents({
+    required this.opened,
+    required this.data,
+    required this.ended,
+    required this.written,
+  });
+
+  /// The connect ended: an error number of the system, or 0 and the local
+  /// port and address.
+  final void Function(int error, Uint8List local) opened;
+  final void Function(Uint8List bytes) data;
+
+  /// Error 0: the peer sends no more. Any other: the socket is gone.
+  final void Function(int error) ended;
+
+  /// Everything written until [NativeCore.tellSocket] is on its way.
+  final void Function() written;
+
+  bool _isOpen = false;
+
+  /// Something was written that nothing has come back for yet.
+  bool _waits = false;
+}
+
+/// What a server on the core hears.
+abstract interface class CoreHttpEvents {
+  /// A request, at [at] in the batch, which the next turn writes over.
+  void request(Uint8List batch, ByteData data, int at);
+
+  /// The next part of the body of request [id]. [end] is 0 when more comes,
+  /// 1 with the last, or the status that refuses it.
+  void body(int id, int end, Uint8List bytes);
+
+  /// The client of request [id] left.
+  void gone(int id);
+
+  /// What was written of the answer to [id] is on its way.
+  void flushed(int id);
+
+  /// The core lost everything on it, this server too, and works again.
+  void lost();
+}
+
+/// The header fields of an answer. A class of this library, since a list of
+/// an application's making may do anything while it is read (see
+/// [NativeCore.own]).
+final class CoreFields {
+  /// Names and values, in turn.
+  final List<String> _all = <String>[];
+
+  void add(String name, String value) => _all
+    ..add(name)
+    ..add(value);
+}
+
+/// The native event loop of this isolate: HTTP and the plain sockets of its
+/// clients on one poll, worked on this thread in [_turn]. What Dart has to
+/// say (answers, bytes) collects in one buffer and goes over with the next
+/// turn; what is ready comes back in one batch.
+final class NativeCore implements Finalizable {
+  NativeCore._(this._handle, this._port) {
+    _useOut(DnBuffer(_outSize));
+  }
+
+  static NativeCore? _instance;
+  static bool? _loaded;
+
+  /// The core of this isolate, opened by its first user; `null` when there
+  /// is no library here.
+  static NativeCore? get instance {
+    if (_instance case final core?) return core;
+    if (!(_loaded ??= _load())) return null;
+    return _instance = _open();
+  }
+
+  static bool _load() {
+    try {
+      return dnAbi() == coreAbi && dnInit(NativeApi.initializeApiDLData) == 0;
+    } on ArgumentError {
+      return false; // No library was bundled.
+    }
+  }
+
+  /// A core that has no server: that of the isolate, or, for one more
+  /// server in it (as tests start), another, which [close] ends.
+  static NativeCore? forServer() {
+    final core = instance;
+    return core == null || core.http == null ? core : _open();
+  }
+
+  bool get isShared => identical(this, _instance);
+
+  static NativeCore? _open() {
+    late final NativeCore core;
+    final port = RawReceivePort((Object? _) => core._turn(), 'daravel_native');
+    final handle = dnOpen(port.sendPort.nativePort);
+    if (handle == 0) {
+      port.close();
+      return null;
+    }
+    core = NativeCore._(handle, port);
+    _closer.attach(core, core._pointer, detach: core);
+    port.keepIsolateAlive = false;
+    return core;
+  }
+
+  final int _handle;
+  final RawReceivePort _port;
+
+  /// The core for a call into the library, which frees it with [close]:
+  /// every call takes it from here.
+  int get _core {
+    if (_closed) throw StateError('The native core is closed');
+    return _handle;
+  }
+
+  Pointer<Void> get _pointer => Pointer.fromAddress(_core);
+
+  /// An isolate may end without [close], as a worker does: its connections
+  /// close with it, as those of `dart:io`.
+  static final NativeFinalizer _closer = NativeFinalizer(dnCloser);
+
+  /// The server of this isolate, while there is one.
+  CoreHttpEvents? http;
+
+  /// The longest wait for a reply inside a turn, in microseconds: less than
+  /// what a switch to the helper thread and back costs under load, and too
+  /// short to be seen by a timer.
+  static const int _budgetUs = 1000;
+
+  /// Requests that Dart works on: counted here as they come, and down by
+  /// the server ([http]).
+  int openRequests = 0;
+
+  // ---- to native ----
+
+  static const int _outSize = 1 << 17;
+  static const int _inSize = 1 << 18;
+
+  /// The most room kept once a large answer has gone over.
+  static const int _outKept = 1 << 20;
+
+  late Pointer<Uint8> _outPointer;
+  late Uint8List _out;
+  late ByteData _outData;
+  int _length = 0;
+
+  void _useOut(DnBuffer buffer) {
+    _outPointer = buffer.pointer;
+    _out = buffer.bytes;
+    _outData = buffer.data;
+  }
+
+  DnBuffer _in = DnBuffer(_inSize);
+
+  void _ensure(int more) {
+    final need = _length + more;
+    if (need <= _out.length) return;
+    var size = _out.length * 2;
+    while (size < need) {
+      size *= 2;
+    }
+    _useOut(DnBuffer(size)..bytes.setRange(0, _length, _out));
+  }
+
+  /// The characters of a field name (RFC 9110, `tchar`).
+  static final Uint8List _isToken = () {
+    final table = Uint8List(256);
+    for (final unit in "!#\$%&'*+-.^_`|~0123456789".codeUnits) {
+      table[unit] = 1;
+    }
+    for (var unit = 0x41; unit <= 0x5A; unit++) {
+      table[unit] = table[unit | 0x20] = 1;
+    }
+    return table;
+  }();
+
+  /// Of every core of the isolate.
+  static final FieldNames _names = FieldNames();
+
+  void _name(String text) {
+    _ensure(text.length);
+    final out = _out;
+    var at = _length;
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit > 0x7f || _isToken[unit] == 0) at = -1;
+      if (at < 0) break;
+      out[at++] = unit;
+    }
+    if (at < 0 || text.isEmpty) {
+      throw const FormatException('Invalid HTTP header field name');
+    }
+    _length = at;
+  }
+
+  void _value(String name, String text) {
+    _ensure(text.length);
+    final out = _out;
+    var at = _length;
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if ((unit < 0x20 && unit != 0x09) || unit == 0x7f || unit > 0xff) {
+        throw FormatException('Invalid HTTP header field value of $name');
+      }
+      out[at++] = unit;
+    }
+    _length = at;
+  }
+
+  // Nothing of an application runs between [_begin] and [_end]. It could say
+  // something else to the core, whose record then lies within the one that is
+  // open, or have that one handed over half written ([_say]). So what goes
+  // into a record is of a type that nobody can implement: a number, a
+  // [String], a [Uint8List], [CoreFields]. A list, an iterable, a [Duration]
+  // or an address that an application may have made is read before.
+
+  /// [count] of [list] from [offset] on, for a record: [list] itself is of an
+  /// application's making, unless it is a [Uint8List]. It throws when that
+  /// does, and for an element that is no `int`.
+  static Uint8List own(List<int> list, [int offset = 0, int? count]) {
+    if (list is Uint8List && offset == 0 && count == null) return list;
+    final length = count ?? list.length - offset;
+    if (length > _mostRecord) throw _tooLong();
+    return Uint8List(length)..setRange(0, length, list, offset);
+  }
+
+  static final Uint8List none = Uint8List(0);
+
+  /// Adds [length] of [bytes] to the record that began at [at], or leaves no
+  /// record.
+  void _bytes(int at, Uint8List bytes, int offset, int length) {
+    try {
+      if (_length - at + length > _mostRecord) throw _tooLong();
+      _ensure(length);
+    } catch (_) {
+      _length = at;
+      rethrow;
+    }
+    _out.setRange(_length, _length + length, bytes, offset);
+    _length += length;
+  }
+
+  /// A record says its length in 32 bits.
+  static const int _mostRecord = 0xFFFFFFFF;
+
+  static RangeError _tooLong() =>
+      RangeError('More than 4 GB at once for the native core');
+
+  int _begin(int op, int head) {
+    _ensure(head);
+    final at = _length;
+    _outData.setUint32(at, op, Endian.little);
+    _length += head;
+    return at;
+  }
+
+  void _end(int at) {
+    if (_length - at > _mostRecord) {
+      _length = at;
+      throw _tooLong();
+    }
+    _outData.setUint32(at + 4, _length - at, Endian.little);
+    _schedule();
+  }
+
+  /// Answers request [id]: whole, or with [part]s to follow. Throws a
+  /// [FormatException], and has sent nothing, for a field that cannot be
+  /// written.
+  void answer(
+    int id,
+    int status,
+    CoreFields fields,
+    Uint8List body, {
+    required int? contentLength,
+    required bool close,
+    bool inParts = false,
+  }) {
+    if (status < 100 || status > 999) throw ArgumentError.value(status);
+    final at = _begin(1, 40);
+    try {
+      final all = fields._all;
+      for (var i = 0; i < all.length; i += 2) {
+        final name = all[i];
+        if (_names[name] case final line?) {
+          _ensure(line.length);
+          _out.setRange(_length, _length + line.length, line);
+          _length += line.length;
+        } else {
+          _name(name);
+          _pair(0x3A, 0x20);
+          _names.keep(name);
+        }
+        _value(name, all[i + 1]);
+        _pair(0x0D, 0x0A);
+      }
+    } catch (_) {
+      _length = at;
+      rethrow;
+    }
+    final lines = _length - at - 40;
+    final length = body.length;
+    _bytes(at, body, 0, length);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint16(at + 16, status, Endian.little)
+      ..setUint16(
+        at + 18,
+        (close ? 1 : 0) | (contentLength == null ? 2 : 0) | (inParts ? 4 : 0),
+        Endian.little,
+      )
+      ..setUint32(at + 20, lines, Endian.little)
+      ..setUint64(at + 24, contentLength ?? 0, Endian.little)
+      ..setUint32(at + 32, length, Endian.little)
+      ..setUint32(at + 36, 0, Endian.little);
+    _end(at);
+  }
+
+  void _pair(int a, int b) {
+    _ensure(2);
+    _out[_length++] = a;
+    _out[_length++] = b;
+  }
+
+  /// The next part of the answer to [id]; [tell] asks for
+  /// [CoreHttpEvents.flushed].
+  void part(int id, Uint8List bytes, {bool last = false, bool tell = false}) {
+    final length = bytes.length;
+    final at = _begin(2, 24);
+    _bytes(at, bytes, 0, length);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, (last ? 1 : 0) | (tell ? 2 : 0), Endian.little)
+      ..setUint32(at + 20, length, Endian.little);
+    _end(at);
+  }
+
+  /// [bytes] of the body of [id] were taken; 0 when reading begins.
+  void took(int id, int bytes) => _number(11, id, bytes);
+
+  void _number(int op, int id, int number) {
+    final at = _begin(op, 20);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, number, Endian.little);
+    _end(at);
+  }
+
+  void _id(int op, int id) {
+    final at = _begin(op, 16);
+    _outData.setUint64(at + 8, id, Endian.little);
+    _end(at);
+  }
+
+  /// Drops the connection of request [id].
+  void abort(int id) {
+    _id(3, id);
+  }
+
+  /// Accepts no new connection from now on, and closes the idle ones.
+  void stop() {
+    _end(_begin(4, 8));
+    _now();
+  }
+
+  /// Ends the server: every connection closes, answered or not. The sockets
+  /// of clients stay.
+  void end() {
+    _end(_begin(12, 8));
+    _listening = false;
+    _keepAlive();
+    _now();
+  }
+
+  // ---- plain sockets ----
+
+  final Map<int, CoreSocketEvents> _sockets = HashMap<int, CoreSocketEvents>();
+  int _nextSocket = 1;
+
+  /// Sockets with something written and no answer yet.
+  int _waiting = 0;
+
+  int connectSocket(
+    InternetAddress address,
+    int port,
+    Duration timeout,
+    CoreSocketEvents events,
+  ) {
+    _core; // Of a closed one nobody would hear.
+    final id = _nextSocket++;
+    final raw = own(address.rawAddress);
+    final ms = min(timeout.inMilliseconds, 1 << 31);
+    final at = _begin(5, 24);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, ms, Endian.little)
+      ..setUint16(at + 20, port, Endian.little)
+      ..setUint8(at + 22, raw.length)
+      ..setUint8(at + 23, 0);
+    _bytes(at, raw, 0, raw.length);
+    _end(at);
+    _sockets[id] = events;
+    _keepAlive();
+    return id;
+  }
+
+  /// Takes the connection of [request] out of HTTP, after [bytes] in place
+  /// of an answer: a socket with [events], whose id this returns.
+  int detach(int request, Uint8List bytes, CoreSocketEvents events) {
+    final id = _nextSocket++;
+    final length = bytes.length;
+    final at = _begin(13, 32);
+    _bytes(at, bytes, 0, length);
+    _outData
+      ..setUint64(at + 8, request, Endian.little)
+      ..setUint64(at + 16, id, Endian.little)
+      ..setUint32(at + 24, length, Endian.little)
+      ..setUint32(at + 28, 0, Endian.little);
+    _end(at);
+    _sockets[id] = events.._isOpen = true;
+    _keepAlive();
+    return id;
+  }
+
+  void writeSocket(int id, Uint8List bytes, int offset, int count) {
+    final events = _sockets[id];
+    if (events == null) return;
+    final at = _begin(6, 24);
+    _bytes(at, bytes, offset, count);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, count, Endian.little)
+      ..setUint32(at + 20, 0, Endian.little);
+    if (!events._waits) {
+      events._waits = true;
+      _waiting++;
+    }
+    _end(at);
+  }
+
+  void closeSocket(int id) {
+    final events = _sockets.remove(id);
+    if (events == null) return;
+    _answered(events);
+    _keepAlive();
+    _id(7, id);
+    // Not with the next turn: the isolate may end before (`Isolate.exit`),
+    // and the goodbye of a driver and the close must be out by then.
+    _say();
+  }
+
+  /// Ends what this side sends.
+  void shutdownSocket(int id) => _id(9, id);
+
+  /// Asks for [CoreSocketEvents.written].
+  void tellSocket(int id) => _id(10, id);
+
+  void pauseSocket(int id, {required bool paused}) =>
+      _number(8, id, paused ? 1 : 0);
+
+  /// Reads nothing of it any more: the peer is held back once the system's
+  /// buffer is full.
+  void deafenSocket(int id) => _number(8, id, 2);
+
+  /// As with `dart:io`, an open socket or a server keeps the isolate alive.
+  void _keepAlive() {
+    _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
+    // Not from within a turn, whose batch is being read.
+    if (_endsIdle && _sockets.isEmpty) unawaited(_endWhenSent());
+  }
+
+  bool _endsIdle = false;
+  bool _isEnding = false;
+
+  Future<void> _endWhenSent() async {
+    if (_isEnding) return;
+    _isEnding = true;
+    await null;
+    while (_closing > 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    _isEnding = false;
+    if (_sockets.isEmpty && !_listening) close();
+  }
+
+  /// Closes it once it has no socket left and all is sent. Nobody may give it
+  /// a new one.
+  void closeWhenIdle() {
+    _endsIdle = true;
+    _keepAlive();
+  }
+
+  void _answered(CoreSocketEvents events) {
+    if (events._waits) {
+      events._waits = false;
+      _waiting--;
+    }
+  }
+
+  bool _listening = false;
+
+  /// Listens; the port.
+  int listen(
+    InternetAddress address,
+    int port, {
+    required bool shared,
+    required int headBytes,
+    required int headFields,
+    required int inlineBody,
+    required int maxConnections,
+    required Duration idle,
+    required Duration head,
+    required Duration body,
+    required Duration stall,
+  }) {
+    // The end of the server before this one, if it waits to be said.
+    _say();
+    final core = _core;
+    final raw = address.rawAddress;
+    final at = dnAlloc(raw.length);
+    at.asTypedList(raw.length).setAll(0, raw);
+    final n = dnListen(
+      core,
+      at,
+      raw.length,
+      port,
+      shared,
+      headBytes,
+      headFields,
+      inlineBody,
+      maxConnections,
+      idle.inMilliseconds,
+      head.inMilliseconds,
+      body.inMilliseconds,
+      stall.inMilliseconds,
+    );
+    dnFree(at);
+    if (n == _broken) {
+      _failed();
+      throw StateError('The native core failed to listen');
+    }
+    if (n < 0) {
+      throw SocketException(
+        'Failed to create server socket',
+        osError: systemError(-n),
+        address: address,
+        port: port,
+      );
+    }
+    _listening = true;
+    _keepAlive();
+    _schedule();
+    _isBeside = n >> 16 != 0;
+    return n & 0xFFFF;
+  }
+
+  /// Whether another process listened on the port of [listen] before, and
+  /// has its part of the new connections since. True for the first isolate
+  /// of this process on that port only.
+  bool get isBeside => _isBeside;
+  bool _isBeside = false;
+
+  /// Connections of the server that are not idle.
+  int get connections => _connections & 0xFFFFFFFF;
+
+  /// Sockets that were closed here and are not gone yet: what they were sent
+  /// is on its way.
+  int get _closing => _connections >> 32;
+
+  int get _connections {
+    if (_closed) return 0;
+    final n = dnConnections(_core);
+    if (n == _broken) _failed();
+    return max(0, n);
+  }
+
+  // ---- faults of the core itself ----
+
+  static const int _broken = -0x8000000000000000;
+
+  /// Where a failure of the core is told.
+  void Function(String message) log = stderr.writeln;
+
+  /// When it failed last, newest at the end.
+  final List<Duration> _failures = [];
+  static final Stopwatch _clock = Stopwatch()..start();
+
+  /// A fault in the native code was caught before it reached Dart, and the
+  /// core started anew with nothing on it. So this isolate has lost its
+  /// connections: the clients see theirs reset, as the drivers theirs, and
+  /// the server listens again. A core that keeps failing ends the process,
+  /// for its supervisor to start another.
+  void _failed() {
+    final now = _clock.elapsed;
+    _failures
+      ..removeWhere((then) => now - then > const Duration(minutes: 1))
+      ..add(now);
+    log(
+      'The native core failed (the reason is on stderr) and was started '
+      'anew: this isolate lost $openRequests requests and '
+      '${_sockets.length} connections of its clients. Please report it. '
+      'HTTP_NATIVE_BACKEND=relic or DARAVEL_ENGINE=io serves without it.',
+    );
+    if (_failures.length > 3) {
+      log('The native core failed 4 times in a minute: the process ends.');
+      exit(70);
+    }
+    _waiting = 0;
+    _length = 0;
+    _generation++;
+    _cutSockets();
+    _keepAlive();
+    http?.lost();
+    _schedule();
+  }
+
+  /// Tells every socket that it is gone.
+  void _cutSockets() {
+    final sockets = _sockets.values.toList();
+    _sockets.clear();
+    final reset = Platform.isWindows
+        ? 10054
+        : Platform.isMacOS
+        ? 54
+        : 104;
+    for (final events in sockets) {
+      events._isOpen ? events.ended(reset) : events.opened(reset, Uint8List(0));
+    }
+  }
+
+  /// Makes the native side panic, for the tests of [_failed].
+  @visibleForTesting
+  void fail() => _end(_begin(0xDEAD, 8));
+
+  /// As [fail], in the call that listens.
+  @visibleForTesting
+  void failToListen() => listen(
+    InternetAddress.loopbackIPv4,
+    -0xDEAD,
+    shared: false,
+    headBytes: 0,
+    headFields: 0,
+    inlineBody: 0,
+    maxConnections: 0,
+    idle: Duration.zero,
+    head: Duration.zero,
+    body: Duration.zero,
+    stall: Duration.zero,
+  );
+
+  // ---- turns ----
+
+  bool _scheduled = false;
+  bool _closed = false;
+  bool get isClosed => _closed;
+  late final void Function() _turnCallback = _scheduledTurn;
+
+  void _schedule() {
+    if (_scheduled || _closed) return;
+    _scheduled = true;
+    // Through the event loop: the work of the last batch ends first, its
+    // answers go over together, and timers and other ports get a turn. In
+    // the root zone, since it is nobody's work in particular.
+    Zone.root.run(() => Timer.run(_turnCallback));
+  }
+
+  void _scheduledTurn() {
+    _scheduled = false;
+    _turn();
+  }
+
+  /// What was said takes effect before this returns. In answer to a batch,
+  /// whose buffer a turn would write over, nothing is fetched.
+  void _now() => _dispatching ? _say() : _turn();
+
+  /// Hands over what was said and fetches nothing, so no listener hears of
+  /// anything meanwhile: what is ready waits for the turn that is scheduled.
+  void _say() {
+    if (_closed || _length == 0) return;
+    if (_cross(0, 0) == _broken) _failed();
+  }
+
+  int _cross(int capacity, int budget) {
+    final said = _length;
+    _length = 0;
+    final n = dnTurn(_core, _outPointer, said, _in.pointer, capacity, budget);
+    if (_out.length > _outKept) _useOut(DnBuffer(_outSize));
+    return n;
+  }
+
+  bool _dispatching = false;
+
+  /// Counts the ends of what a batch may tell of: [close] and [_failed],
+  /// which a callback can bring about in the middle of one.
+  int _generation = 0;
+
+  /// Turns that do not wait, after waits that brought nothing: a slow
+  /// statement must not hold up timers at every turn.
+  int _rest = 0;
+  int _resting = 0;
+
+  void _turn() {
+    if (_closed) return;
+    // Nothing in Dart can go on before a reply or a request comes: a short
+    // wait here saves two thread switches. A timer or another port waits at
+    // most as long.
+    var budget = 0;
+    if (_length > 0 && _waiting > 0 && openRequests <= _waiting) {
+      if (_resting > 0) {
+        _resting--;
+      } else {
+        budget = _budgetUs;
+      }
+    }
+    final n = _cross(_in.bytes.length, budget);
+    if (budget > 0) {
+      if (n == 0) {
+        _rest = _rest == 0 ? 1 : (_rest < 64 ? _rest * 2 : 64);
+        _resting = _rest;
+      } else {
+        _rest = 0;
+      }
+    }
+    _dispatch(n);
+  }
+
+  void _dispatch(int n) {
+    if (n == 0) return; // The helper posts to the port.
+    if (n == _broken) return _failed();
+    if (n < 0) {
+      _in = DnBuffer(-n);
+      return _dispatch(dnMore(_core, _in.pointer, -n));
+    }
+    // Before the callbacks, so that one that throws loses no turn.
+    _schedule();
+    final b = _in.bytes;
+    final d = _in.data;
+    var at = 0;
+    final generation = _generation;
+    final server = http;
+    _dispatching = true;
+    try {
+      while (at < n && generation == _generation) {
+        final record = at;
+        final kind = d.getUint32(record, Endian.little);
+        at += d.getUint32(record + 4, Endian.little);
+        try {
+          _record(kind, identical(server, http) ? http : null, b, d, record);
+        } on Object catch (error, stackTrace) {
+          // One listener's error is not another's.
+          Zone.current.handleUncaughtError(error, stackTrace);
+        }
+      }
+    } finally {
+      _dispatching = false;
+    }
+  }
+
+  /// [http] is `null` when the server that the record is for has ended.
+  void _record(
+    int kind,
+    CoreHttpEvents? http,
+    Uint8List b,
+    ByteData d,
+    int at,
+  ) {
+    if (kind == 1) {
+      if (http == null) return;
+      openRequests++;
+      http.request(b, d, at);
+      return;
+    }
+    final id = d.getUint64(at + 8, Endian.little);
+    final number = d.getUint32(at + 16, Endian.little);
+    final length = d.getUint32(at + 20, Endian.little);
+    // Copied out of the batch, which the next turn writes over.
+    Uint8List bytes() => Uint8List(length)..setRange(0, length, b, at + 24);
+    switch (kind) {
+      case 2:
+        http?.body(id, number, bytes());
+      case 3:
+        http?.gone(id);
+      case 4:
+        final events = _sockets[id];
+        if (number != 0) {
+          _sockets.remove(id);
+          _keepAlive();
+          if (events != null) _answered(events);
+        } else {
+          events?._isOpen = true;
+        }
+        events?.opened(number, bytes());
+      case 5:
+        final events = _sockets[id];
+        if (events != null) {
+          _answered(events);
+          events.data(bytes());
+        }
+      case 6:
+        final events = _sockets[id];
+        if (events != null) {
+          _answered(events);
+          if (number != 0) {
+            _sockets.remove(id);
+            _keepAlive();
+          }
+          events.ended(number);
+        }
+      case 7:
+        _sockets[id]?.written();
+      case 8:
+        http?.flushed(id);
+    }
+  }
+
+  /// Ends the core, with all that is on it.
+  void close() {
+    if (_closed) return;
+    final pointer = _pointer;
+    _closed = true;
+    _generation++;
+    _port.close();
+    _closer.detach(this);
+    dnClose(pointer);
+    if (isShared) _instance = null;
+    _cutSockets();
+  }
+}
+
+/// The error of the system with the number [code], in its own words.
+OSError systemError(int code) => OSError(dnError(code), code);

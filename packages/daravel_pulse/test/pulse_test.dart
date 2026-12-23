@@ -381,6 +381,16 @@ void main() {
       expect(html, contains("fetch(base+'/api/stats"));
     });
 
+    test('at the root, its polling is not counted, the rest is', () async {
+      app = await boot(path: '/');
+      expect((await get('/')).$1, 200);
+      expect((await get('/api/stats')).$1, 200);
+      final recorder = app.container.make<PulseRecorder>();
+      expect(recorder.requestsTotal, 0);
+      expect((await get('/api/users/1')).$1, 200);
+      expect(recorder.requestsTotal, 1);
+    });
+
     test('404 when off', () async {
       app = await boot(env: {'PULSE_ENABLED': 'false'});
       expect((await get('/pulse')).$1, 404);

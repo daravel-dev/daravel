@@ -1,0 +1,22 @@
+#!/bin/sh
+# Takes each repair of build.rs out, one at a time: the model has to find the
+# fault each time, from what Dart and the peers can see alone.
+set -eu
+cd "$(dirname "$0")"
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+for pair in place:two-sockets unread:one-client ended:one-client pause:one-socket \
+  adopt:client-and-socket half:parts times:slow place-of-upgraded:limit taken:times idle:times \
+  stall:one-client body:one-client parting:limit said:limit \
+  idle-place:limit unserved:limit unserved-unread:limit left:limit reset:limit no-room:full; do
+  name=${pair%:*}
+  # Through cargo, wherever it builds. A run that fails for another reason, or
+  # does not start, has found nothing.
+  BREAK=$name cargo build --release --locked --quiet
+  BREAK=$name OUTSIDE=1 cargo run --release --locked --quiet -- "${pair#*:}" 12 "${1:-1}" > "$log" || true
+  if ! grep -q ": FAULT" "$log"; then
+    echo "without $name: NOT found"
+    exit 1
+  fi
+  sed -n "s/^.*: FAULT/without $name: found/p" "$log"
+done

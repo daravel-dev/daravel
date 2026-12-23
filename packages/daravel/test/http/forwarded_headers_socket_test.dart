@@ -130,7 +130,10 @@ void main() {
       final (engine, _, _) = await serve();
       final reply = await send(
         engine,
-        get('https://other.example/echo', ['Host: app.example']),
+        // Two hosts in one request are a 400 there.
+        get('https://other.example/echo', [
+          onNativeCore ? 'Host: other.example' : 'Host: app.example',
+        ]),
       );
       expect(body(reply), containsPair('scheme', 'http'));
       expect(body(reply), containsPair('host', 'other.example'));

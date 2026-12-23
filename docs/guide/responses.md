@@ -808,6 +808,10 @@ As in Laravel, every error but 401 and 422 is written pretty-printed (four
 spaces, `/` unescaped: `Handler::prepareJsonResponse`), and 401 `Unauthenticated.`
 and 422 bodies are compact, so clients that compare bytes see the same body.
 
+A handler that answers with a status below 200 is a mistake: such a status
+ends no request, and the client would take the next answer on the connection
+for this one. Daravel sends a `500` and logs the status.
+
 Register custom renderers with `withExceptions((e) => e.render<MyError>((error,
 request) => Response.json({...}, status: 409)))`. A renderer may be
 `async`: it can write an audit row or read a translation before it answers.
