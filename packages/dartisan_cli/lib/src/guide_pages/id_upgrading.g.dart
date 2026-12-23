@@ -234,6 +234,11 @@ yang disebutnya.
   `schedule:work`. Worker dengan job yang melewati timeout kini berhenti di
   lebih banyak keadaan, dan dengan nilai bawaan systemd, setelah berhenti lima
   kali dalam 10 detik worker tidak dijalankan lagi.
+- **Baca model beserta key-nya bila hendak menulisnya**
+  (`git grep -n "select(\["`). `save()` yang membawa perubahan, `delete()`,
+  `forceDelete()`, `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar
+  `MissingAttributeException` bila `select`-nya tidak memuat key. Dulu tidak ada
+  baris yang tersentuh, atau baris milik key yang Anda isikan ke model itu.
 
 ### Yang memberi hasil lain, tanpa error
 
@@ -249,6 +254,11 @@ yang disebutnya.
   satu pun key yang disebut itu dikirim, induknya juga tidak ada, dan
   `data.map('user')` melempar error: beri `required` pada salah satu key-nya, atau
   periksa `data.has('user')` dulu.
+- **`relatedKey` yang bukan primary key: periksa tabel pivotnya**
+  (`git grep -n "relatedKey:"`). `attach`, `detach`, `sync`, dan `toggle` mengambil
+  kolom itu dari model yang Anda berikan, seperti di Laravel; dulu yang diambil
+  primary key-nya. Baris yang dulu dipasang lewat model berisi primary key:
+  perbaiki.
 - **`relatedQuery` pada model tanpa key tidak menemukan apa pun**
   (`git grep -n "relatedQuery"`). Dulu yang ditemukan adalah baris yang foreign
   key-nya `NULL`. Untuk mendaftarnya, minta langsung:

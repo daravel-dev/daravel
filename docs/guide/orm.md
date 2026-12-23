@@ -325,6 +325,10 @@ await user.detach('roles', [3]);
 ```
 <!-- /include -->
 
+`attach`, `detach`, `sync`, `toggle` and `updateExistingPivot` take keys or
+models. Of a model they use the column the pivot points at: the relation's
+`relatedKey`, `id` unless you name another.
+
 `load` and `loadMissing` load relations onto models you already have.
 `Model.preventLazyLoading` turns an unloaded relation into an error, which
 catches N+1 queries in tests.

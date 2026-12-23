@@ -340,6 +340,10 @@ await user.detach('roles', [3]);
 ```
 <!-- /include -->
 
+`attach`, `detach`, `sync`, `toggle`, dan `updateExistingPivot` menerima key atau
+model. Dari sebuah model diambil kolom yang ditunjuk pivot: `relatedKey` milik
+relasinya, yaitu `id` kecuali Anda menyebut yang lain.
+
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
 `Model.preventLazyLoading` mengubah relasi yang belum dimuat menjadi error,
 sehingga query N+1 tertangkap di test.

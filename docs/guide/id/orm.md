@@ -299,7 +299,7 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
-<!-- sha256:b2758e5fa6ea -->
+<!-- sha256:ceac08b6b9cf -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi
@@ -345,6 +345,10 @@ await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
 <!-- /include -->
+
+`attach`, `detach`, `sync`, `toggle`, dan `updateExistingPivot` menerima key atau
+model. Dari sebuah model diambil kolom yang ditunjuk pivot: `relatedKey` milik
+relasinya, yaitu `id` kecuali Anda menyebut yang lain.
 
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
 `Model.preventLazyLoading` mengubah relasi yang belum dimuat menjadi error,

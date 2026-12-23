@@ -220,6 +220,10 @@ what it names.
 - **Add `RestartSec=2` to your systemd units** for `queue:work` and
   `schedule:work`. A worker with a job past its timeout now ends in more cases,
   and with systemd's default five ends within 10 seconds are the last.
+- **Read a model with its key to write it** (`git grep -n "select(\["`). `save()`
+  with a change, `delete()`, `forceDelete()`, `restore()`, `refresh()`, `fresh()`
+  and `increment()` throw a `MissingAttributeException` when the `select` left the
+  key out. They reached no row before, or the row of a key you set on the model.
 
 ### What gives another result, without an error
 
@@ -234,6 +238,10 @@ what it names.
   the `boot` of a provider. When none of the named keys was sent, the parent is not
   there either, and `data.map('user')` throws: add `required` to one of the keys,
   or ask `data.has('user')` first.
+- **A `relatedKey` that is not the primary key: check the pivot table**
+  (`git grep -n "relatedKey:"`). `attach`, `detach`, `sync` and `toggle` take that
+  column of the models you give them, as in Laravel; they took the primary key.
+  Rows attached with models before hold the primary key: correct them.
 - **`relatedQuery` on a model without a key finds nothing**
   (`git grep -n "relatedQuery"`). It found the rows whose foreign key is `NULL`. To
   list those, ask for them: `Category.query().whereNull('parent_id')`.

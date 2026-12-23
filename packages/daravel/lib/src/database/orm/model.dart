@@ -2094,7 +2094,7 @@ abstract base class Model implements JsonSerializable, Responsable {
   Future<Map<String, List<Object?>>> toggle(String name, Object ids) =>
       _pivotRelation(name).toggle(this, database, ids);
 
-  /// Updates the pivot row of [id].
+  /// Updates the pivot row of [id], a key or a model.
   Future<int> updateExistingPivot(
     String name,
     Object id,

@@ -814,11 +814,23 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   QueryBuilder _pivot(DatabaseManager db) =>
       db.table(pivotTable, connection: related.connection);
 
-  static List<Object?> _ids(Object ids) => switch (ids) {
-    Model() => [ids.key],
-    List<Object?>() => [for (final id in ids) id is Model ? id.key : id],
-    _ => [ids],
+  List<Object?> _ids(Object ids) => switch (ids) {
+    List<Object?>() => [for (final id in ids) _id(id)],
+    _ => [_id(ids)],
   };
+
+  /// What the pivot holds for [id]: the [relatedKey] of a model, or the key
+  /// itself. A model read without that column has none to give.
+  Object? _id(Object? id) {
+    if (id is! Model) {
+      return id;
+    }
+    final key = id.attributes[relatedKey];
+    if (key == null && id.exists && !id.hasAttribute(relatedKey)) {
+      throw MissingAttributeException(relatedKey, id.table);
+    }
+    return key;
+  }
 
   /// Keys in the `IN` list of one detach statement, as the eager loads
   /// batch theirs ([Relation.chunk]).
@@ -885,9 +897,10 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     return deleted;
   }
 
-  /// Inserts pivot rows linking [parent] to [ids] (keys or models), with
-  /// the extra [pivot] columns. Many rows are inserted in batches the
-  /// database takes, together in one transaction.
+  /// Inserts pivot rows linking [parent] to [ids] (keys, or models, whose
+  /// [relatedKey] is written), with the extra [pivot] columns. Many rows
+  /// are inserted in batches the database takes, together in one
+  /// transaction.
   Future<void> attach(
     Model parent,
     DatabaseManager db,
@@ -994,13 +1007,13 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     return {'attached': changes.attach, 'detached': changes.detach};
   }
 
-  /// Updates the pivot row of [id].
+  /// Updates the pivot row of [id], a key or a model.
   Future<int> updateExistingPivot(
     Model parent,
     DatabaseManager db,
     Object id,
     Map<String, Object?> attributes,
-  ) => _parentPivot(parent, db).where(relatedPivotKey, id).update({
+  ) async => _parentPivot(parent, db).where(relatedPivotKey, _id(id)).update({
     ...attributes,
     if (withTimestamps) 'updated_at': formatNow(),
   });
