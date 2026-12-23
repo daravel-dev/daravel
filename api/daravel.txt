@@ -11852,6 +11852,7 @@ member PusherServer.connect method -> Future<void>
 member PusherServer.connect(0) required WebSocket
 member PusherServer.connect(1) required Request
 member PusherServer.connect(2) required String
+member PusherServer.connect(app:) optional BroadcastApp?
 member PusherServer.events method -> Future<Response>
 member PusherServer.events(0) required Request
 member PusherServer.events(1) required String
