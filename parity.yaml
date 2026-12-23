@@ -514,7 +514,7 @@ sections:
       - { php: "JsonSchema::object([...])", dart: "JsonSchema.object({...})", symbol: JsonSchema.object }
       - { php: "UserResource::collection($users)", dart: "JsonResource.collection(users, UserResource.new)", symbol: JsonResource.collection }
       - { php: "->additional([...])", dart: ".additional({...})", symbol: JsonResource.additional }
-      - { php: "$this->when($cond, $value) / whenLoaded('posts')", dart: "when(cond, value) / whenLoaded('posts')", symbol: JsonResource.whenLoaded }
+      - { php: "$this->when($cond, $value) / whenLoaded('posts')", dart: "when(cond, () => value) / whenLoaded('posts')", symbol: JsonResource.whenLoaded }
       - { php: "public function with($request)", dart: "Map<String, Object?> withMeta(Request? request)", symbol: JsonResource.withMeta, note: "`with` is a reserved word in Dart." }
       - { php: "Storage::disk('public')->put($path, $contents)", dart: "await Storage.disk('public').put(path, contents)", symbol: Storage.disk }
       - { php: "Storage::copy($from, $to) / Storage::move($from, $to)", dart: "await Storage.disk().copy(from, to) / move(from, to)", symbol: normalizeFilePath, note: "Onto the same normalised path, both do nothing once the file is found (Flysystem 3.36: ResolveIdenticalPathConflict::TRY, and its local adapter skips an identical copy), on every disk. A path naming the disk root (an empty one, '.', 'dir/..') is no file: exists is false, reads are not found, writes and URLs throw StorageException." }

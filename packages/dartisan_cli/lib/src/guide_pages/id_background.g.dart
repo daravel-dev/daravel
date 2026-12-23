@@ -40,8 +40,10 @@ milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
 yang sudah dibacanya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
-galat, sedangkan Laravel menjawab `false`; store `memory` dan `file`
-menghitung nilai lain sebagai 0, seperti store array dan file Laravel.
+galat, sedangkan Laravel menjawab `false`; store `memory`,
+`process`, dan `file` membuang pecahan (3.7 dihitung 3) dan menghitung nilai yang
+bukan angka sebagai 0. Itu termasuk string `'5'`, yang dihitung 5 oleh store
+array dan file Laravel.
 Kolom `key` dan `owner` lock pada store `database` menampung 255 karakter:
 `acquireLock`, `add`, dan `increment` menolak kunci yang lebih panjang
 dengan `ArgumentError`, penulisan lain gagal dengan `QueryException`. Nilai

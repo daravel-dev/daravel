@@ -153,7 +153,7 @@ Daravel's `Encrypter` implements **Encrypt-then-MAC** (`AES-256-CBC` + `HMAC-SHA
 * Zero-downtime key rotation is supported using `APP_PREVIOUS_KEYS`: those keys still decrypt and verify signed URLs, but never encrypt or sign. They verify no JWT: a JWT guard reads only `JWT_PREVIOUS_SECRETS`, so an old key verifies tokens only when it is listed there as well ([Authentication](auth.md#rotating-the-hs256-secret)).
 
 ### Dummy Hash Timing Equalizer
-A failed login through `ModelUserProvider` costs one password check. The check runs against the account's stored hash when the account has one a check can run against, and otherwise against a dummy hash of the configured driver and cost. A check costs what the parameters of the hash it runs against cost: an account whose stored hash was made with other parameters than the configured ones is answered in another time, until a successful login rehashes it. A provider that is not a `ModelUserProvider` decides what its own checks cost.
+A failed login through `ModelUserProvider` costs one password check. The check runs against the account's stored hash when the account has one a check can run against, and otherwise against a dummy hash of the configured driver and cost. A check costs what the parameters of the hash it runs against cost: an account whose stored hash was made with other parameters than the configured ones is answered in another time, until a successful login rehashes it. With another provider, a login that finds no account runs that check only when it is sent a string credential whose name contains `password`, on the container's `HashManager`; what the check of an account it finds costs is up to the provider ([Authentication](auth.md#personal-access-tokens-sanctum)).
 
 ---
 

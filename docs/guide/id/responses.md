@@ -137,7 +137,7 @@ schema.toArray();
 `enumValues`.
 
 ## HTML
-<!-- sha256:96354170e966 -->
+<!-- sha256:8b43e82d872d -->
 
 `package:daravel/html.dart` membangun halaman dari fungsi Dart, bukan dari
 template Blade. Teks dan nilai atribut selalu di-escape; markup yang harus
@@ -168,7 +168,8 @@ helper untuk elemen umum (`div`, `span`, `p`, `h1`–`h3`, `a`,
 `link`, `br`, `hr`, …), `el(tag, ...)` untuk elemen lain, dan atribut dengan
 `true` menulis atribut tanpa nilai (`required`) serta `false`/`null`
 menghilangkannya. Setiap helper elemen menerima `id`, `classes`, dan
-`attributes`, dan `attributes` ditulis paling akhir, sehingga
+`attributes` dengan nama (`el()` menerimanya menurut urutan:
+`el('details', [...], null, null, {'open': true})`), dan `attributes` ditulis paling akhir, sehingga
 `link(rel: 'stylesheet', href: ..., attributes: {'integrity': ...})` atau
 `tbody(id: 'rows', [...])` tidak perlu `el()`. Import-nya terpisah karena
 nama seperti `a`, `p`, dan `text` akan bentrok dengan variabel biasa.

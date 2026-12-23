@@ -75,7 +75,7 @@ returns the query, to go on with `.where(...)`, `.get()` or `.first()`.
 | `withAggregates` | `?withAggregates[comments][sum][]=score` | `comments_sum_score` (also `avg`, `min`, `max`, `count`) |
 | `sort` | `?sort=-created_at,title` | `-` for descending |
 | `order[N]`, `order_by` | `?order_by=title&order_direction=desc` | The legacy formats |
-| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | NULLs last |
+| `order_null_bottoms[]` | `?order_null_bottoms[]=published_at` | Rows with a NULL there come last, whatever the other sorts; not with `pagination=cursor`, which then answers 500 |
 | `is_paginate`, `per_page` | `?is_paginate=1&per_page=20` | A page (`LengthAwarePaginator`) instead of every row |
 | `pagination=cursor`, `cursor` | `?pagination=cursor&per_page=20` | A `CursorPaginator` |
 | `max_results` | `?max_results=5` | At most that many rows, without paging |
@@ -83,9 +83,11 @@ returns the query, to go on with `.where(...)`, `.get()` or `.first()`.
 | `visibles[]`, `hiddens[]` | `?hiddens[]=email` | Hides attributes, or shows hidden ones you list in `allowedVisibles` |
 
 Without `is_paginate` or `pagination`, every matching row comes back, as in
-laravel-teorion (10 per page by default once paging, `TEORION_DEFAULT_PER_PAGE`).
-`per_page` and `max_results` are capped at `TEORION_MAX_PER_PAGE` (100, the
-`max:100` of the validation rules); a value below 1 means the default.
+laravel-teorion, unless the request has `per_page` or `max_results`: then at most
+that many do. With both, `max_results` counts. They are capped at
+`TEORION_MAX_PER_PAGE` (100, the `max:100` of the validation rules). A value below
+1 or one that is no number, and a page without either, means the default
+(`TEORION_DEFAULT_PER_PAGE`, 10).
 
 A sort column or scope outside its whitelist answers 400 with
 laravel-teorion's message (`Sort column [password] is not in the allowed
@@ -169,7 +171,9 @@ A sort goes to its `customSorts` entry first, then to `sortScope`, then to
 `ORDER BY column`; the default sort takes the same way, and only
 `allowedSorts` reach any of them. `Filter.scope` keeps laravel-teorion's
 behaviour and passes the request. A scope the model does not define is
-skipped, unless `TEORION_STRICT` refuses it.
+skipped. With `TEORION_STRICT`, `Filter.scopeValue` throws then, while
+`Filter.scope` still skips it. A `sortScope` the model does not define always
+throws, at the first sort.
 
 ## Validation, docs and audit
 

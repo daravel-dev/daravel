@@ -7,7 +7,8 @@ const String pageIdRouting = r'''# Routing
 Route didaftarkan di `routes/api.dart` (di-mount di bawah `/api`) dan
 `routes/web.dart`. Handler menerima `Request` dan mengembalikan sebuah nilai:
 `Response`, resource, model, map atau list (JSON), string (teks), atau
-`null` (204).
+`null` (200 dengan body kosong, seperti di Laravel; `Response.noContent()` menjawab
+204).
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#routing -->
 ```dart

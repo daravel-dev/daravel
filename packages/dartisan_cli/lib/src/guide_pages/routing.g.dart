@@ -7,7 +7,7 @@ const String pageRouting = r'''# Routing
 Routes are registered in `routes/api.dart` (mounted under `/api`) and
 `routes/web.dart`. A handler receives the `Request` and returns a value:
 a `Response`, a resource, a model, a map or list (JSON), a string (text) or
-`null` (204).
+`null` (200 with an empty body, as in Laravel; `Response.noContent()` answers 204).
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#routing -->
 ```dart
