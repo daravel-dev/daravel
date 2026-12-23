@@ -1440,14 +1440,10 @@ final class PostgresDriver
           _waitedFor(now - asked, PoolWaitProbe.current, poolWaits);
           ended?.call(connected: true);
         }
-        // A second try has what the first left of the time.
+        // Never sent, it tries as often as it takes, in the one time it has.
         final left = began == null ? null : _leftOf(began, now);
-        final isAgain = began != null;
         began ??= now;
-        if (!line.connection.isOpen) {
-          if (isAgain) {
-            throw pg.PgException('Connection is closing down');
-          }
+        if (!line.connection.isOpen && (left == null || left > Duration.zero)) {
           continue;
         }
         try {
@@ -1457,9 +1453,6 @@ final class PostgresDriver
             queryTimeout,
           );
         } on PgNotRun catch (error) {
-          if (isAgain) {
-            throw error.cause;
-          }
           if (error.wasSent) {
             lastWord = error.cause;
           }

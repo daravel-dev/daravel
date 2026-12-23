@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -300,6 +301,56 @@ void main() {
     }
   });
 
+  test('A lost answer is seen at once, whatever the statements around it '
+      'close: named, new and nameless ones', () async {
+    // Statements of their own, which the server answers all alike.
+    String shape(int i) => '$read WHERE $i = $i';
+    for (var lost = 0; lost < 6; lost++) {
+      for (var shift = 0; shift < 6; shift++) {
+        final server = _Server();
+        final driver = await open(server);
+        // Shapes 0 and 1 have a name by now, 2 and 3 get one with their next
+        // run, 4 and 5 do not.
+        for (final (i, runs) in [5, 5, 2, 2, 1, 1].indexed) {
+          for (var run = 0; run < runs; run++) {
+            await driver.select(shape(i), [900]);
+          }
+        }
+        for (var i = 0; i < shift % 3; i++) {
+          await ask(driver, 901);
+        }
+        server
+          ..asked.clear()
+          ..hold();
+        final first = ask(driver, 99);
+        await until(() => server.asked.length == 1);
+        final order = [for (var i = 0; i < 6; i++) i]
+          ..shuffle(Random(lost * 6 + shift));
+        final reads = all([
+          for (final i in order)
+            driver.select(shape(i), [i]).then((rows) => rows.single['n']),
+        ]);
+        server
+          ..answers[order[lost]] = ((_) => const [])
+          ..open();
+        expect(await first, 99);
+        if (lost == 5) {
+          // Nothing comes after it that could tell.
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          server.drop();
+        }
+        final got = await reads.timeout(const Duration(seconds: 9));
+        for (final (at, value) in got.indexed) {
+          expect(
+            value,
+            at < lost ? order[at] : isA<Exception>(),
+            reason: 'lost $lost of $order, shift $shift: $got',
+          );
+        }
+      }
+    }
+  });
+
   test(
     'An error at the Sync, after its rows, is that of its own read',
     () async {
@@ -361,6 +412,27 @@ void main() {
         for (var i = 30; i < 40; i++) i,
       ]);
       expect(server.sessions, 2, reason: 'both connections are whole');
+    });
+
+    test('sends the others away as often as it takes: one that was never '
+        'sent has its whole time', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        pool: 2,
+        queryTimeout: const Duration(milliseconds: 600),
+      );
+      server.hold();
+      final heads = all([ask(driver, 1), ask(driver, 2)]);
+      await until(() => server.asked.length == 2);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final rest = all([for (var i = 10; i < 16; i++) ask(driver, i)]);
+      server.holdOnly({1, 2});
+      expect(await heads, everyElement(isA<Exception>()));
+      expect(await rest, [for (var i = 10; i < 16; i++) i]);
+      expect(server.asked.skip(2).toList()..sort(), [
+        for (var i = 10; i < 16; i++) i,
+      ]);
     });
 
     test('is cancelled when it is alone', () async {
@@ -724,10 +796,12 @@ final class _Server {
     // Each session answers one after the other, and reads on meanwhile.
     final last = Expando<Future<void>>();
     final cancelled = <int>{};
+    final known = Expando<Map<String, String>>();
+    final tags = Expando<Uint8List>();
     _fake = await FakePostgres.start(
       onCancel: (_) {
         cancels++;
-        cancelled.add(asked.last);
+        cancelled.addAll(asked.where(_isHeld));
         _set(_isHeld);
       },
       onBatch: (session, type) {
@@ -747,8 +821,36 @@ final class _Server {
           ]);
           return;
         }
-        final parse = messages.lastWhere((m) => m.$1 == 'P').$2;
-        final sql = latin1.decode(parse).split('\x00')[1];
+        final names = known[session] ??= <String, String>{};
+        for (final (type, body) in messages) {
+          if (type == 'P') {
+            final [name, sql, ...] = latin1.decode(body).split('\x00');
+            names[name] = sql;
+          }
+        }
+        final (:name, :first) = _read(
+          messages.lastWhere((m) => m.$1 == 'B').$2,
+        );
+        final sql = names[name]!;
+        if (sql.contains("set_config('application_name'")) {
+          tags[session] = first;
+        } else if (sql.startsWith('SELECT pid')) {
+          // So that the client keeps statements by name.
+          session.send([
+            ...Reply.message('1'),
+            ...Reply.message('2'),
+            ...Reply.columns({'pid': 23, 'started': 25, 'name': 25}),
+            ...Reply.row([
+              Reply.int32(4711),
+              latin1.encode('1.0'),
+              tags[session],
+            ]),
+            ...Reply.done('SELECT 1'),
+            ...Reply.message('3'),
+            ...Reply.ready(),
+          ]);
+          return;
+        }
         if (!sql.startsWith(r'SELECT $1::int8')) {
           final isFirst = sql == 'SELECT 1';
           session.send([
@@ -771,8 +873,9 @@ final class _Server {
           ]);
           return;
         }
-        final bind = messages.lastWhere((m) => m.$1 == 'B').$2;
-        final value = _value(bind);
+        final value = first!.length == 8
+            ? ByteData.sublistView(first).getInt64(0)
+            : int.parse(latin1.decode(first));
         asked.add(value);
         final turn = last[session] ?? Future<void>.value();
         last[session] = turn.then((_) async {
@@ -786,6 +889,9 @@ final class _Server {
             }
             if (cancelled.remove(value)) {
               session.send([
+                // What it closes comes before anything can be cancelled.
+                for (final _ in messages.takeWhile((m) => m.$1 == 'C'))
+                  ...Reply.message('3'),
                 ...Reply.error('57014', 'canceling statement'),
                 ...Reply.ready(),
               ]);
@@ -823,19 +929,19 @@ final class _Server {
     );
   }
 
-  /// The one parameter of a Bind message.
-  static int _value(Uint8List bind) {
-    // Two empty names, the formats, then the count and the value.
+  /// The statement of a Bind message, and its first value.
+  static ({String name, Uint8List? first}) _read(Uint8List bind) {
     final data = ByteData.sublistView(bind);
-    var at = 2;
-    final formats = data.getInt16(at);
-    final isBinary = formats > 0 && data.getInt16(at + 2) == 1;
-    at += 2 + 2 * formats + 2;
-    final length = data.getInt32(at);
-    at += 4;
-    return isBinary && length == 8
-        ? data.getInt64(at)
-        : int.parse(latin1.decode(bind.sublist(at, at + length)));
+    final start = bind.indexOf(0) + 1;
+    final end = bind.indexOf(0, start);
+    // The formats, then the count and the values.
+    final at = end + 1 + 2 + 2 * data.getInt16(end + 1) + 2;
+    return (
+      name: latin1.decode(bind.sublist(start, end)),
+      first: data.getInt16(at - 2) == 0
+          ? null
+          : bind.sublist(at + 4, at + 4 + data.getInt32(at)),
+    );
   }
 
   Future<void> stop() => _fake.stop();

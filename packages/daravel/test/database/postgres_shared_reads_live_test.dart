@@ -34,6 +34,8 @@ void main() {
     int pool = 2,
     int shared = 8,
     String? as,
+    int kept = 100,
+    Duration connectTimeout = const Duration(seconds: 10),
     Duration queryTimeout = const Duration(seconds: 10),
   }) async {
     final driver = PostgresDriver(
@@ -45,6 +47,8 @@ void main() {
       maxConnections: pool,
       sharedReads: shared,
       queryTimeout: queryTimeout,
+      connectTimeout: connectTimeout,
+      statementCacheSize: kept,
       client: PostgresClient.daravel,
     );
     await driver.connect();
@@ -142,6 +146,79 @@ void main() {
         );
       }
     }
+  });
+
+  group('A transaction after reads that shared its connection finds the '
+      'statements it knows', () {
+    const named = 'SELECT id, tenant FROM $table WHERE id = \$1';
+    const other = 'SELECT id, body FROM $table WHERE id = \$1';
+
+    /// [reads] in one line, behind another read; then [named] in a
+    /// transaction, not as its first statement.
+    Future<void> check(
+      PostgresDriver driver,
+      List<Future<Object?>> Function() reads,
+    ) async {
+      final head = own(driver, 3);
+      await Future<void>.delayed(Duration.zero);
+      final behind = reads();
+      expect(await head, isTrue);
+      await Future.wait(behind);
+      await driver.transaction((tx) async {
+        await tx.execute('UPDATE $table SET body = body WHERE false');
+        expect(await own(tx, 5, named), isTrue);
+      });
+    }
+
+    test('when one had a value that is refused', () async {
+      final driver = await open(pool: 1);
+      for (var i = 0; i < 5; i++) {
+        await own(driver, 1, named);
+        await own(driver, 1);
+      }
+      for (var round = 0; round < 5; round++) {
+        // What is kept is old from here on.
+        await driver.unprepared(
+          'ALTER TABLE $table ALTER COLUMN tenant SET STATISTICS 100',
+        );
+        await check(
+          driver,
+          () => [
+            expectLater(
+              driver.select(named, ['abc']),
+              throwsA(isA<pg.ServerException>()),
+            ),
+            expectLater(own(driver, 5, named), completion(isTrue)),
+          ],
+        );
+      }
+    });
+
+    test('when one took the place of another', () async {
+      final driver = await open(pool: 1, kept: 1);
+      for (var i = 0; i < 5; i++) {
+        for (final sql in [named, other]) {
+          await own(driver, 1, sql);
+        }
+      }
+      for (var round = 0; round < 6; round++) {
+        final sqls = round.isEven ? [named, other] : [other, named];
+        // Of no name yet, so that the first of the two is the one kept.
+        final head = '$read AND $round = $round';
+        await own(driver, 1, head);
+        await own(driver, 5, sqls.first);
+        final first = own(driver, 3, head);
+        await Future<void>.delayed(Duration.zero);
+        final behind = [for (final sql in sqls) own(driver, 5, sql)];
+        expect([await first, ...await Future.wait(behind)], [true, true, true]);
+        for (final sql in sqls) {
+          await driver.transaction((tx) async {
+            await tx.execute('UPDATE $table SET body = body WHERE false');
+            expect(await own(tx, 5, sql), isTrue, reason: sql);
+          });
+        }
+      }
+    });
   });
 
   test(
@@ -427,6 +504,68 @@ void main() {
     // is 64 at most; the median, for a busy machine may hold one up.
     expect(waits[waits.length ~/ 2], lessThan(120));
   });
+
+  for (final transactions in [1, 2, 3]) {
+    test('A read that hangs on a lock keeps $transactions '
+        'transaction${transactions == 1 ? '' : 's'} waiting no longer than '
+        'other reads do', () async {
+      await admin.unprepared(
+        'CREATE TABLE IF NOT EXISTS ${table}_locked (id bigint)',
+      );
+      addTearDown(() => admin.unprepared('DROP TABLE ${table}_locked'));
+      const locked = 'SELECT id FROM ${table}_locked WHERE id > \$1';
+      final driver = await open(connectTimeout: const Duration(seconds: 3));
+      // Known to be short, and warm.
+      await driver.select(locked, [0]);
+      final watch = Stopwatch()..start();
+      while (watch.elapsed < const Duration(milliseconds: 1500)) {
+        await many(driver, 60);
+      }
+      final waits = <int>[];
+      for (var round = 0; round < 4; round++) {
+        final unlock = Completer<void>();
+        final isLocked = Completer<void>();
+        final holding = admin.transaction((tx) async {
+          await tx.execute('LOCK TABLE ${table}_locked');
+          isLocked.complete();
+          await unlock.future;
+        });
+        await isLocked.future;
+        // On the first line there is; the second comes after it.
+        final hangs = driver.select(locked, [0]);
+        var goesOn = true;
+        final readers = [
+          for (var i = 0; i < 40; i++)
+            () async {
+              while (goesOn) {
+                expect(await own(driver, 1 + i), isTrue);
+              }
+            }(),
+        ];
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        final asked = Stopwatch()..start();
+        try {
+          await Future.wait([
+            for (var i = 0; i < transactions; i++)
+              driver
+                  .transaction((tx) => own(tx, 7))
+                  .then((_) => waits.add(asked.elapsedMilliseconds)),
+          ]);
+        } finally {
+          goesOn = false;
+          unlock.complete();
+          await holding;
+        }
+        expect(await hangs, isEmpty);
+        await Future.wait(readers);
+        // It has been slow, and shares again only after a rest.
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        await driver.select(locked, [0]);
+      }
+      print('$transactions waited (ms): $waits');
+      expect(waits.reduce((a, b) => a > b ? a : b), lessThan(1000));
+    });
+  }
 
   test('Transactions without an end do not keep the reads waiting for ever, '
       'on one connection', () async {

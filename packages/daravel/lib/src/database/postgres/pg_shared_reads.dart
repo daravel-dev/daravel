@@ -78,6 +78,9 @@ final class PgReadHistory {
 final class PgRoundTrip {
   int _shortest = never;
 
+  /// It, or 0 as long as nothing is known.
+  int get time => _shortest == never ? 0 : _shortest;
+
   /// What is left of [elapsed], a run with one round trip in it, without that.
   int without(int elapsed) {
     // It grows by a thousandth each time: the server may have moved.

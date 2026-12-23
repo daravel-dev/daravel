@@ -359,6 +359,10 @@ final class PgWirePool implements PgPool {
   /// One read less in [line].
   void leave(PgLine line) {
     if (--line._users > 0) {
+      if (_waiters.isNotEmpty) {
+        // Perhaps this line, now that another does not move.
+        _reserve();
+      }
       _fill();
       return;
     }
@@ -418,36 +422,73 @@ final class PgWirePool implements PgPool {
   /// Keeps one line free of new reads for each that waits for a connection of
   /// its own: the one with the fewest. So nobody waits longer than the reads
   /// that were there before.
+  ///
+  /// A line that does not move, because a read on it waits for a lock for one,
+  /// does not count: it stays reserved, and another is as well.
   void _reserve() {
     if (_lines.isEmpty) {
       return;
     }
-    var missing = _waiters.length;
+    if (_waiters.isEmpty) {
+      for (final line in _lines) {
+        line._isReserved = false;
+      }
+      _fill();
+      return;
+    }
+    final now = pgNow();
+    var reserved = 0;
+    var moving = 0;
     for (final line in _lines) {
       if (line._isReserved) {
-        missing--;
-      }
-    }
-    for (; missing > 0; missing--) {
-      PgLine? best;
-      for (final line in _lines) {
-        if (!line._isReserved && line._users < (best?._users ?? _many)) {
-          best = line;
+        reserved++;
+        if (line.connection.moves(now)) {
+          moving++;
         }
       }
-      if (best == null) {
+    }
+    while (moving < _waiters.length) {
+      if (_fewest(now) case final line?) {
+        line._isReserved = true;
+        reserved++;
+        moving++;
+      } else if (reserved < _waiters.length) {
+        // None that moves: then any, for whenever it does.
+        final line = _fewest(null);
+        if (line == null) {
+          return;
+        }
+        line._isReserved = true;
+        reserved++;
+      } else {
         return;
       }
-      best._isReserved = true;
     }
-    if (missing < 0) {
+    if (moving > _waiters.length) {
       for (final line in _lines) {
-        if (line._isReserved && missing++ < 0) {
+        if (line._isReserved &&
+            moving > _waiters.length &&
+            line.connection.moves(now)) {
           line._isReserved = false;
+          moving--;
         }
       }
       _fill();
     }
+  }
+
+  /// The line with the fewest reads that is not reserved yet, of those that
+  /// move at [now], or of all.
+  PgLine? _fewest(int? now) {
+    PgLine? best;
+    for (final line in _lines) {
+      if (!line._isReserved &&
+          line._users < (best?._users ?? _many) &&
+          (now == null || line.connection.moves(now))) {
+        best = line;
+      }
+    }
+    return best;
   }
 
   static const int _many = 1 << 30;

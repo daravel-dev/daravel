@@ -1011,8 +1011,8 @@ Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
 | Server mengakhiri koneksi (`pg_terminate_backend`, restart, failover yang berhenti dengan rapi), 125 kali | 82 query baca gagal | 15 query baca gagal |
 | Satu koneksi macet, atau jaringan memutusnya tanpa pesan apa pun | 1 query baca gagal | sampai 8 query baca gagal |
 
-Pada kasus pertama PostgreSQL berpamitan, dan itu membuktikan query mana yang
-belum ia mulai. Query itu dijalankan sekali lagi, di koneksinya sendiri dan
+Pada kasus pertama PostgreSQL berpamitan, dan dari situ diketahui query mana
+yang belum mulai ia eksekusi (mungkin sudah ia rencanakan). Query itu dijalankan sekali lagi, di koneksinya sendiri dan
 dalam sisa waktunya; `db_pool_reads_sent_again_total` menghitungnya. Pada kasus
 kedua tidak ada yang memberi tahu apakah sebuah query sudah berjalan, dan
 sebuah `SELECT` bisa menulis tanpa terlihat (misalnya lewat view yang memanggil
@@ -1027,7 +1027,8 @@ Dua hal lagi yang perlu diketahui:
   jawabannya dibuang, dan server menyelesaikan query itu.
 
 Transaksi tidak menunggu lebih lama karenanya: begitu ada transaksi yang
-menunggu, satu koneksi tidak menerima query baca baru sampai transaksi itu
+menunggu, satu koneksi tidak menerima query baca baru (dan satu lagi, bila
+sebuah query baca di koneksi itu tertahan lock) sampai transaksi itu
 mendapatkannya.
 
 ### Cara PostgreSQL boleh meminta password

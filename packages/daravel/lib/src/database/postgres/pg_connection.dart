@@ -107,8 +107,10 @@ abstract final class _Call<T> {
   /// and nobody gets it.
   bool isDropped = false;
 
-  /// How many statements are closed in front of it, whether it is parsed and
-  /// described, and how far its answer is ([PgWireConnection._follow]).
+  /// Its number on the line, how many statements and portals are closed in
+  /// front of it, whether it is parsed and described, and how far its answer is
+  /// ([PgWireConnection._follow]).
+  int number = -1;
   int closes = 0;
   bool parses = false;
   int step = 0;
@@ -962,12 +964,18 @@ final class PgWireConnection implements PgConnection {
     }
     if (call.named) {
       if (call.error == null || call.described) {
-        // Also when it failed as it ran: the server keeps it all the same.
-        _prepared[call.statement.sql] = _Kept(
-          call.statement.name,
-          call.columns,
-          call.generation,
-        );
+        // Also when it failed as it ran: the server keeps it all the same. One
+        // that was there before is known, unless a read sent after it has
+        // closed it meanwhile.
+        if (!call.reused) {
+          _prepared[call.statement.sql] = _Kept(
+            call.statement.name,
+            call.columns,
+            call.generation,
+          );
+          // A read before it on the same line may have left it there.
+          _leftOver.remove(call.statement.name);
+        }
       } else if (!call.bound) {
         final code = _staleCode(call);
         final isValue = code != null && code.startsWith('22');
@@ -1377,6 +1385,7 @@ final class PgWireConnection implements PgConnection {
         call
           ..reused = true
           ..columns = kept.columns;
+        _mark(writer, call);
         _pay(writer, owed);
         writer
           ..bind(statement.nameText, parameters)
@@ -1398,12 +1407,18 @@ final class PgWireConnection implements PgConnection {
       // One with this name whose table has changed.
       writer.closeStatement(statement.name);
       call.closes++;
+      _mark(writer, call);
       _pay(writer, owed);
       writer
         ..parse(statement.name, statement.text, parameters)
         ..bind(statement.nameText, parameters);
-      _prepared.remove(oldest);
+      // Both are closed. This one is known again with its answer: until then no
+      // read behind it may take it for one that is there.
+      _prepared
+        ..remove(oldest)
+        ..remove(statement.sql);
     } else {
+      _mark(writer, call);
       _pay(writer, owed);
       writer
         ..parse('', statement.text, parameters)
@@ -1418,6 +1433,20 @@ final class PgWireConnection implements PgConnection {
       ..paying = owed
       ..opens = transaction != null && !transaction.begun;
     transaction?.paid();
+  }
+
+  /// Gives [call], when it shares the connection, its number: it closes the
+  /// empty portal as often as it takes for the count of all it closes to leave
+  /// that number ([_follow]).
+  static void _mark(PgWriter writer, _Call<Object?> call) {
+    final number = call.number;
+    if (number < 0) {
+      return;
+    }
+    while (call.closes % _numbers != number) {
+      writer.closePortal();
+      call.closes++;
+    }
   }
 
   static final Uint8List _unnamed = Uint8List(1);
@@ -1626,6 +1655,15 @@ final class PgWireConnection implements PgConnection {
   bool get takesReads =>
       isOpen && !isSpent && !isDirty && !(_reads?.takesNoMore ?? true);
 
+  /// Whether its reads get on at [now]: the one whose turn it is has not taken
+  /// long yet.
+  bool moves(int now) {
+    final active = _active;
+    return active == null ||
+        now - active.begun <
+            PgReadHistory.doubtfulTime + _statements.roundTrip.time;
+  }
+
   /// Completes once no answer is on its way any more.
   Future<void> get quiet {
     final reads = _reads;
@@ -1634,8 +1672,7 @@ final class PgWireConnection implements PgConnection {
         : (reads.quiet ??= Completer<void>()).future;
   }
 
-  /// How many times the next one closes the empty portal, below [_numbers]
-  /// ([_follow]).
+  /// The number of the next one, below [_numbers] ([_follow]).
   int _number = 0;
   static const int _numbers = 3;
 
@@ -1671,11 +1708,9 @@ final class PgWireConnection implements PgConnection {
         }
         final before = writer.length;
         try {
-          // Its number, as far as the answer can tell it: see [_follow].
-          for (var i = _number; i > 0; i--) {
-            writer.closePortal();
-          }
-          call.closes = _number;
+          call
+            ..closes = 0
+            ..number = _number;
           _writeTo(writer, call);
           _number = (_number + 1) % _numbers;
         } catch (error) {
@@ -1717,8 +1752,10 @@ final class PgWireConnection implements PgConnection {
   /// somebody else. So the first message out of place ends the connection.
   ///
   /// Answers look alike, so one too many or too few would not show in that. For
-  /// this each statement has 0, 1 or 2 more to close in front of it than the
-  /// server needs, in turn, and its answer has to begin with as many.
+  /// this the statements are numbered 0, 1, 2, 0 and so on, and what each closes
+  /// in front, counted, leaves its number when divided by 3 ([_mark]). So its
+  /// answer never begins with as many confirmations as that of the next one or
+  /// two do. Were three answers in a row lost, it would not show.
   static void _follow(_Call<Object?> call, int type) {
     final step = call.step;
     const parsed = 1, bound = 2, described = 3, ran = 4, done = 5;
