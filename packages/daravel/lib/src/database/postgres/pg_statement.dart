@@ -3,7 +3,9 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
 
+import '../column_rows.dart';
 import '../result_buffer.dart';
+import '../statement_cache.dart';
 import 'pg_session_state.dart';
 
 /// The columns of a result, as a RowDescription message gives them.
@@ -44,6 +46,12 @@ final class PgColumns {
   }
 
   final Uint8List _description;
+
+  /// The columns for rows that are read by position, or null when two of them
+  /// have one name.
+  late final ColumnTable? table = names.toSet().length == names.length
+      ? ColumnTable(names)
+      : null;
 
   /// The names, twice where the statement gives one twice.
   final List<String> names;
@@ -136,35 +144,16 @@ final class PgStatement {
 
 /// The statements the connections of a pool have run lately.
 final class PgStatements {
-  /// Keeps at most [_most].
-  PgStatements([this._most = 512]);
-
-  final int _most;
+  /// Keeps those of the last [size] texts, and up to as many older ones.
+  PgStatements([int size = 256]) : _known = StatementCache(size: size);
 
   /// Goes up when a table may have changed: what a connection prepared before
   /// is prepared again. A change made by another process is found out by the
   /// error of the first statement that meets it.
   int generation = 0;
 
-  /// The longest text kept: a longer one is a list of values written out.
-  static const int _longest = 8192;
-
-  final Map<String, PgStatement> _known = <String, PgStatement>{};
+  final StatementCache<PgStatement> _known;
 
   /// The statement with the text [sql].
-  PgStatement of(String sql) {
-    if (_known[sql] case final known?) {
-      return known;
-    }
-    final made = PgStatement(sql);
-    if (sql.length <= _longest) {
-      if (_known.length >= _most) {
-        // The older half, in the order they came: one that is still in use
-        // comes back.
-        _known.keys.take(_most ~/ 2).toList().forEach(_known.remove);
-      }
-      _known[sql] = made;
-    }
-    return made;
-  }
+  PgStatement of(String sql) => _known[sql] ??= PgStatement(sql);
 }

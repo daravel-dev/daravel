@@ -184,6 +184,7 @@ void main() {
       });
       for (cut = 1; cut < reply.length; cut++) {
         isTheReply(await connection.select('select', const []));
+        isTheReply(await connection.selectColumns('select', const []));
       }
     });
 
@@ -515,9 +516,10 @@ void main() {
           );
           await connection.connect();
           try {
-            await connection
-                .select('select', const [])
-                .timeout(const Duration(seconds: 10));
+            final reads = rows.isEven
+                ? connection.select('select', const [])
+                : connection.selectColumns('select', const []);
+            '${await reads.timeout(const Duration(seconds: 10))}';
             rows++;
           } on TimeoutException catch (error) {
             expect(error.duration, isNull, reason: 'it hung');
@@ -690,7 +692,7 @@ void main() {
           );
         },
         keptStatements: 2,
-        statements: PgStatements(4),
+        statements: PgStatements(2),
       );
       connection.backendIs(4711);
       final random = Random(1);

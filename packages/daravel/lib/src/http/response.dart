@@ -577,6 +577,10 @@ final class Response {
   /// Encodes [data] with the framework's JSON conventions.
   static String encodeJson(Object? data) => _encoder.convert(data);
 
+  /// What [Response.json] writes for a [value] that is no JSON value.
+  @internal
+  static Object? jsonValue(Object? value) => _toEncodable(value);
+
   static Object? _toEncodable(Object? value) {
     if (value is DateTime) {
       return jsonDate(value);

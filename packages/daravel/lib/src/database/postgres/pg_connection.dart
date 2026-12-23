@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:postgres/postgres.dart' as pg;
 
+import '../column_rows.dart';
 import '../postgres_infinity.dart';
 import '../result_buffer.dart';
 import 'pg_alarm.dart';
@@ -20,7 +21,9 @@ import 'pg_transport.dart';
 import 'pg_writer.dart';
 
 /// What a call wants of the reply.
-enum _Want { rows, value, count, nothing }
+///
+/// [cells]: rows for `ColumnSelect.selectColumns`.
+enum _Want { rows, cells, value, count, nothing }
 
 /// One statement on its way: queued, sent, or being answered.
 final class _Call {
@@ -73,6 +76,7 @@ final class _Call {
   PgColumns? columns;
   Map<String, Object?>? firstRow;
   List<Map<String, Object?>> rows = <Map<String, Object?>>[];
+  List<List<Object?>> cells = <List<Object?>>[];
   Object? value;
   bool hasValue = false;
   int affected = 0;
@@ -523,7 +527,10 @@ final class PgWireConnection implements PgConnection {
     // value is written over, so no hash table grows (#750).
     final first = call.firstRow;
     final wantsValue = call.want == _Want.value;
-    final Map<String, Object?> map = wantsValue
+    final cells = call.want == _Want.cells && columns.table != null
+        ? List<Object?>.filled(kinds.length, null)
+        : null;
+    final Map<String, Object?> map = wantsValue || cells != null
         ? const {}
         : first == null
         ? <String, Object?>{}
@@ -561,12 +568,20 @@ final class PgWireConnection implements PgConnection {
           ..hasValue = true;
         return;
       }
-      map[names[i]] = value;
+      if (cells != null) {
+        cells[i] = value;
+      } else {
+        map[names[i]] = value;
+      }
     }
     if (at != end) {
       throw const FormatException('A row that is longer than its values.');
     }
     if (wantsValue) {
+      return;
+    }
+    if (cells != null) {
+      call.cells.add(cells);
       return;
     }
     call.firstRow ??= map;
@@ -1071,6 +1086,25 @@ final class PgWireConnection implements PgConnection {
     Duration? timeout,
   }) => _select(sql, parameters, timeout, null);
 
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+  }) => _selectColumns(sql, parameters, timeout, null);
+
+  Future<List<Map<String, Object?>>> _selectColumns(
+    String sql,
+    List<Object?> parameters,
+    Duration? timeout,
+    _WireTransaction? transaction,
+  ) async {
+    final call = _call(sql, parameters, _Want.cells, timeout, transaction);
+    await _run(call);
+    final table = call.columns?.table;
+    return table == null ? call.rows : ColumnRows.of(table, call.cells);
+  }
+
   Future<List<Map<String, Object?>>> _select(
     String sql,
     List<Object?> parameters,
@@ -1301,6 +1335,16 @@ final class _WireTransaction implements PgSession {
   }) async {
     _check();
     return _connection._select(sql, parameters, timeout, this);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> parameters, {
+    Duration? timeout,
+  }) async {
+    _check();
+    return _connection._selectColumns(sql, parameters, timeout, this);
   }
 
   @override

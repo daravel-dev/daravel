@@ -14,6 +14,7 @@ import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
+import 'column_rows.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
 import 'postgres/pg_auth.dart';
@@ -67,6 +68,7 @@ final class PostgresDriver
         SessionTerminatingDriver,
         AdvisoryLockingDriver,
         QueryErrors,
+        ColumnSelect,
         UnpreparedExecutor {
   /// SQLSTATE 23505 (`unique_violation`), as Laravel checks it.
   @override
@@ -1130,6 +1132,13 @@ final class PostgresDriver
     List<Object?> bindings = const [],
   ]) => _measured(sql, bindings, (e) => e.select(sql, bindings));
 
+  @internal
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _measured(sql, bindings, (e) => e.selectColumns(sql, bindings));
+
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) =>
       _measured(sql, bindings, (e) => e.execute(sql, bindings));
@@ -1378,7 +1387,7 @@ final class _TxOutcome<T> {
   }
 }
 
-final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
+final class _PgExecutor implements ColumnSelect, UnpreparedExecutor {
   _PgExecutor(this._session, this._queryTimeout);
 
   final PgSession _session;
@@ -1409,6 +1418,12 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql, [
     List<Object?> bindings = const [],
   ]) => _traced(() => _session.select(sql, bindings, timeout: _limit));
+
+  @override
+  Future<List<Map<String, Object?>>> selectColumns(
+    String sql,
+    List<Object?> bindings,
+  ) => _traced(() => _session.selectColumns(sql, bindings, timeout: _limit));
 
   @override
   Future<void> unprepared(String sql) =>
