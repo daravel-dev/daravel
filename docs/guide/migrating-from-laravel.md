@@ -34,7 +34,9 @@ also works in the other direction.
 never changes it), copies `APP_KEY`, the cipher, the `DB_*` settings and the
 hashing parameters into this project's `.env`, sets a separate
 `CACHE_PREFIX`, and checks the Laravel version, the database driver and the
-shared tables:
+shared tables. It also takes over how Laravel connects to the database: the
+CA, `sslmode` and `DB_URL`, from `config/database.php` too. What it cannot
+take over it names, with the setting to make:
 
 ```bash
 dart run bin/dartisan.dart adopt ../shop --check   # report only

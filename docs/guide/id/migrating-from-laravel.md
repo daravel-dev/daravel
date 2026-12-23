@@ -33,13 +33,15 @@ Laravel bisa dimatikan. Pola ini juga berlaku ke arah sebaliknya.
   `COMPAT_LARAVEL_VERSION` (lihat akhir halaman ini).
 
 ## 1. Bagikan secret dan database
-<!-- sha256:fd6f2076e7e6 -->
+<!-- sha256:c7ea785845ed -->
 
 `dartisan adopt` mengerjakan langkah ini untuk Anda. Command ini membaca proyek
 Laravel (dan tidak pernah mengubahnya), menyalin `APP_KEY`, cipher,
 pengaturan `DB_*`, dan parameter hashing ke `.env` proyek ini, menetapkan
 `CACHE_PREFIX` yang terpisah, lalu mengecek versi Laravel, driver database,
-dan tabel-tabel bersama:
+dan tabel-tabel bersama. Cara Laravel terhubung ke database ikut diambil:
+CA, `sslmode`, dan `DB_URL`, juga dari `config/database.php`. Apa yang tidak
+bisa diambil disebutkan, beserta pengaturan yang perlu Anda isi:
 
 ```bash
 dart run bin/dartisan.dart adopt ../shop --check   # hanya laporan
