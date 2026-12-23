@@ -139,6 +139,17 @@ void main() {
     );
   });
 
+  test('a change of the standard offset has no side to stay on', () {
+    expect(
+      '${at('Asia/Almaty', 2024, 2, 15, 12).endOfMonth}',
+      '2024-02-29 23:59:59.999999+0500',
+    );
+    expect(
+      '${at('Europe/Volgograd', 2020, 11, 27, 1, 30).addMonths(1)}',
+      '2020-12-27 01:30:00.000+0300',
+    );
+  });
+
   test('UTC and local dates answer as before', () {
     final utc = DateTime.utc(2026, 1, 31, 1, 15);
     expect(utc.startOfDay, DateTime.utc(2026, 1, 31));
