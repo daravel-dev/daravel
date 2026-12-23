@@ -1,9 +1,14 @@
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/column_rows.dart';
+import 'package:daravel/src/database/result_buffer.dart';
 import 'package:test/test.dart';
+
+import '../support/wire_rows.dart';
 
 final class Note extends Model {
   Note();
@@ -145,6 +150,88 @@ void main() {
         expect(await Isolate.run(() => body(sent)), here);
       },
     );
+  });
+
+  group('models of a reply as it came', () {
+    ResultBuffer reply(int seed, {int rows = 3}) => wireRows(Random(seed), [
+      'id',
+      'text',
+      'done',
+      'secret',
+      'created_at',
+      'data',
+    ], rows);
+
+    test('are as those of its maps, read and written', () {
+      for (var seed = 0; seed < 2000; seed++) {
+        final random = Random(seed);
+        final wire = reply(seed);
+        final models = Note.definition.hydrateAll(wire);
+        for (final (i, model) in models.indexed) {
+          final row = wire[i];
+          final other = Note.definition.hydrate(row);
+          final name = row.keys.elementAt(random.nextInt(row.length));
+          // In any order: a cell alone first, or the whole row.
+          if (random.nextBool()) {
+            expect('${model.attributes[name]}', '${other.attributes[name]}');
+          }
+          expect(model.attributes.keys, other.attributes.keys);
+          expect('${model.attributes}', '${other.attributes}');
+          expect(model.isDirty(), isFalse);
+          model.setAttr(name, 'x');
+          other.setAttr(name, 'x');
+          expect('${model.getDirty()}', '${other.getDirty()}');
+          expect('${model.original}', '$row');
+          expect('${wire[i]}', '$row');
+        }
+      }
+    });
+
+    test('give the same list each time, so an edit in place is seen', () {
+      final wire = ResultBuffer(
+        ColumnTable([
+          'id',
+          'data',
+        ], Uint8List.fromList([CellKind.int64Le, CellKind.boxed])),
+        1,
+        Uint8List(8)..[0] = 5,
+        Int32List.fromList([0, 8, 0, 0]),
+        boxed: [
+          <Object?>[1, 2],
+        ],
+      );
+      final note = Note.definition.hydrateAll(wire).single;
+      (note.attributes['data']! as List<Object?>).add(3);
+      final plain = Note.definition.hydrate({
+        'id': 5,
+        'data': <Object?>[1, 2],
+      });
+      (plain.attributes['data']! as List<Object?>).add(3);
+      expect(note.getDirty(), plain.getDirty());
+      expect(body(note), body(plain));
+    });
+
+    test('can be sent to another isolate, read before or not', () async {
+      for (final seed in [1, 2, 3, 4]) {
+        final sent = Note.definition.hydrateAll(reply(seed));
+        if (seed.isEven) {
+          sent.first.attributes['text'];
+        }
+        final here = body(sent);
+        expect(await Isolate.run(() => body(sent)), here);
+        expect(
+          await Isolate.run(() => '${[for (final n in sent) n.attributes]}'),
+          '${[for (final n in sent) n.attributes]}',
+        );
+      }
+    });
+
+    test('keep the columns of a pivot apart', () {
+      final wire = wireRows(Random(3), ['id', 'pivot_role'], 2);
+      final notes = Note.definition.hydrateAll(wire);
+      expect(notes.first.attributes.keys, ['id']);
+      expect(notes.first.pivot!.keys, ['role']);
+    });
   });
 
   group('the JSON of a model', () {

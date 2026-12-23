@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'query_executor.dart';
+import 'result_buffer.dart';
 
 /// Optional path for rows that are read by position: a page that is encoded
 /// at once, and the models of a query. An executor without it keeps its
@@ -100,12 +101,26 @@ final class ColumnRows extends ListBase<Map<String, Object?>> {
 /// [ColumnTable] all the rows share. It hashes nothing until a key is read
 /// and copies nothing until it is written to; from then on it is an
 /// ordinary map of its own.
+///
+/// The cells are a list of values, or a row of a [ResultBuffer], whose values
+/// are made when they are read.
 final class RowMap extends MapBase<String, Object?> {
   /// The row of [cells] under [_columns]; nobody writes to [cells].
-  RowMap(this._columns, this._cells);
+  RowMap(this._columns, List<Object?> cells) : _cells = cells, _row = 0;
+
+  /// The [row] of [buffer].
+  RowMap.at(ResultBuffer buffer, int row)
+    : _columns = buffer.columns,
+      _buffer = buffer,
+      _row = row;
 
   final ColumnTable _columns;
-  final List<Object?> _cells;
+
+  /// The values read, null when none was. Those of [_buffer] that were not
+  /// read yet are the buffer itself, which no cell holds.
+  List<Object?>? _cells;
+  ResultBuffer? _buffer;
+  final int _row;
 
   /// The map it became by a write.
   Map<String, Object?>? _own;
@@ -114,13 +129,65 @@ final class RowMap extends MapBase<String, Object?> {
   @internal
   ColumnTable? get columns => _own == null ? _columns : null;
 
-  /// The cells while the row is as it was read ([columns] is not null).
+  /// The buffer with the bytes of the cells, whose row [row] this is, or
+  /// null once there are values only.
   @internal
-  List<Object?> get cells => _cells;
+  ResultBuffer? get buffer => _buffer;
 
-  Map<String, Object?> get _writable => _own ??= {
-    for (var i = 0; i < _cells.length; i++) _columns.names[i]: _cells[i],
+  /// See [buffer].
+  @internal
+  int get row => _row;
+
+  /// Another view of the row as it was read, which a write to this one does
+  /// not change ([columns] is not null).
+  @internal
+  RowMap view() => switch (_buffer) {
+    null => RowMap(_columns, _cells!),
+    final buffer => RowMap.at(buffer, _row).._cells = _cells,
   };
+
+  /// The value of the cell at [index], as it was read.
+  @internal
+  Object? cell(int index) {
+    final buffer = _buffer;
+    if (buffer == null) {
+      return _cells![index];
+    }
+    if (buffer.isPlainNumber(index)) {
+      // As cheap to read again as to keep: a key, mostly.
+      return buffer.value(_row, index);
+    }
+    final cells = _cells ??= List<Object?>.filled(
+      _columns.names.length,
+      buffer,
+    );
+    final known = cells[index];
+    // Kept: a list or bytes have to be the same object each time.
+    return identical(known, buffer)
+        ? cells[index] = buffer.value(_row, index)
+        : known;
+  }
+
+  /// All of them. The buffer is let go.
+  List<Object?> get _values {
+    final buffer = _buffer;
+    if (buffer == null) {
+      return _cells!;
+    }
+    final cells = [for (var i = 0; i < _columns.names.length; i++) cell(i)];
+    _buffer = null;
+    return _cells = cells;
+  }
+
+  Map<String, Object?> get _writable {
+    if (_own case final own?) {
+      return own;
+    }
+    final cells = _values;
+    return _own = {
+      for (var i = 0; i < cells.length; i++) _columns.names[i]: cells[i],
+    };
+  }
 
   @override
   Object? operator [](Object? key) {
@@ -128,7 +195,7 @@ final class RowMap extends MapBase<String, Object?> {
       return own[key];
     }
     final index = _columns.indexOf(key);
-    return index == null ? null : _cells[index];
+    return index == null ? null : cell(index);
   }
 
   @override
@@ -146,15 +213,19 @@ final class RowMap extends MapBase<String, Object?> {
   Iterable<String> get keys => _own?.keys ?? _columns.names;
 
   @override
-  Iterable<Object?> get values => _own?.values ?? _cells;
+  Iterable<Object?> get values => _own?.values ?? _values;
 
   @override
-  Iterable<MapEntry<String, Object?>> get entries =>
-      _own?.entries ??
-      Iterable<MapEntry<String, Object?>>.generate(
-        _cells.length,
-        (i) => MapEntry(_columns.names[i], _cells[i]),
-      );
+  Iterable<MapEntry<String, Object?>> get entries {
+    if (_own case final own?) {
+      return own.entries;
+    }
+    final cells = _values;
+    return Iterable<MapEntry<String, Object?>>.generate(
+      cells.length,
+      (i) => MapEntry(_columns.names[i], cells[i]),
+    );
+  }
 
   @override
   void forEach(void Function(String key, Object? value) action) {
@@ -162,13 +233,14 @@ final class RowMap extends MapBase<String, Object?> {
       return own.forEach(action);
     }
     final names = _columns.names;
+    final cells = _values;
     for (var i = 0; i < names.length; i++) {
-      action(names[i], _cells[i]);
+      action(names[i], cells[i]);
     }
   }
 
   @override
-  int get length => _own?.length ?? _cells.length;
+  int get length => _own?.length ?? _columns.names.length;
 
   @override
   bool get isEmpty => length == 0;

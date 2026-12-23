@@ -154,6 +154,30 @@ stores are of the `cluster` scope (`daravel_redis` or the database, see
 [Architecture](architecture.md)), and each call to them costs a network
 round trip that this benchmark does not measure.
 
+## Models and resources in a response
+
+Return models, collections, paginators and `JsonResource`s as they are:
+
+```dart
+router.get('/chirps', (_) => Chirp.query().with_(['author']).paginate());
+```
+
+A model that is returned writes its JSON into the response without building
+the map of `toJson()` first, and the JSON is the same. `hidden`, `visible`,
+`appends`, casts and accessors all apply. Three things are worth knowing on a
+route that answers often:
+
+- **Calling `toJson()` yourself builds the map after all.** Return the model
+  or the page, not `model.toJson()`.
+- **A model class that overrides `toJson` or `getAttr` is written through
+  them**, so your code always counts. It costs what the map costs. `hidden`,
+  `appends` or a `JsonResource` often do the same job for less.
+- **An accessor may run twice when a model cannot be written.** If one throws,
+  or gives a value JSON has no form for, the model is written again through
+  its `toJson()`, for the error you would get from it. The accessors before
+  the failing one then run a second time. An accessor should only work a
+  value out: do not count, send or save in one.
+
 ## Against Laravel
 
 Daravel against Laravel 12 (Octane and classic) on the same scenarios,
