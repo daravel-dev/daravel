@@ -138,6 +138,21 @@ void main() {
         expect(await tagged.get<String>('Anne'), isNull);
       });
 
+      test('the lists of a Laravel 10 prefix are pruned too', () async {
+        final old = RedisStore(
+          client,
+          prefix: prefix,
+          flushPrefix: 'c_',
+          laravelCompat: 10,
+        );
+        await CacheRepository(old, prefix: 'c_').tags(['news']).forever('a', 1);
+        expect(
+          await client.command(['ZCARD', '${prefix}c_:tag:news:entries']),
+          1,
+        );
+        expect(await old.flushStaleTags(), 1);
+      });
+
       test('stale entries leave the lists', () async {
         Clock.freeze();
         final tagged = cache.tags(['news']);

@@ -96,7 +96,7 @@ final class RedisStore
     final now = Clock.now().toUtc().millisecondsSinceEpoch ~/ 1000;
     var lists = 0;
     await for (final key in client.scan(
-      match: '${_escape('$prefix$flushPrefix')}tag:*:entries',
+      match: '${_escape('$prefix${shapePrefix(flushPrefix)}')}tag:*:entries',
     )) {
       await client.command(['ZREMRANGEBYSCORE', key, 0, now]);
       lists++;
