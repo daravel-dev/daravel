@@ -77,7 +77,14 @@ final class _FlakyTransaction implements QueryExecutor {
   Future<List<Map<String, Object?>>> select(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) => _inner.select(sql, bindings);
+  ]) {
+    // An insert that returns the key of its row.
+    if (sql.startsWith('INSERT INTO "failed_jobs"')) {
+      _FlakySqlite.records++;
+    }
+    return _inner.select(sql, bindings);
+  }
+
   @override
   Future<int> execute(
     String sql, [
@@ -91,12 +98,7 @@ final class _FlakyTransaction implements QueryExecutor {
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) {
-    if (sql.startsWith('INSERT INTO "failed_jobs"')) {
-      _FlakySqlite.records++;
-    }
-    return _inner.insertGetId(sql, bindings);
-  }
+  ]) => _inner.insertGetId(sql, bindings);
 }
 
 /// Counts its runs.

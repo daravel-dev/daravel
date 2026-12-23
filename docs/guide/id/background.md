@@ -296,7 +296,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:ace9369b3f37 -->
+<!-- sha256:023ef19c0eb5 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -308,6 +308,10 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   sudah selesai, kunci idempotensi di kolom unik) atau batasi satu dispatch
   pada satu waktu (`ShouldBeUnique`). SQLite dengan beberapa worker membuat
   galat busy, dan karena itu pengulangan ini, lebih mungkin terjadi.
+  Queue Redis menjanjikan hal yang sama, paling sedikit sekali dan bukan
+  tepat sekali, begitu pula `queue:retry` di sana: retry yang jawaban atau
+  commit-nya hilang setelah push meninggalkan catatannya di `failed_jobs`,
+  dan retry berikutnya menjalankan job itu lagi.
 - Job yang gagal untuk selamanya ditulis ke `failed_jobs` lebih dulu, lalu
   dihapus dari antreannya, dalam satu transaksi bila antrean dan
   `failed_jobs` adalah tabel pada koneksi yang sama; Laravel menghapusnya
@@ -498,8 +502,11 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   `JobProcessed` untuknya, dan membiarkan kunci uniknya dipegang worker yang
   memegang job itu. Bila saat itu worker lain tersebut sudah selesai, job-nya
   sudah tidak ada di antrean, sama seperti setelah `queue:clear`, dan keduanya
-  mengirim `JobProcessed`. Naikkan `retry_after` di atas job terlama bila Anda
-  melihatnya. Antrean database Laravel hanya memeriksa bahwa barisnya ada.
+  mengirim `JobProcessed` (juga bila worker lain itu menggagalkannya). Bila job
+  worker seperti ini gagal, ia tidak mengumumkan apa-apa (`failed()`,
+  `JobFailed`): itu urusan worker yang lain. Naikkan `retry_after` di atas job
+  terlama bila Anda melihatnya. Antrean database Laravel hanya memeriksa bahwa
+  barisnya ada.
 - Antrean database melewati job yang di-push aplikasi Laravel ke antrean
   yang sama dengan sebuah kursor, dan menemukan job di bawah kursor yang
   jatuh tempo, di-release, atau di-reclaim belakangan lewat

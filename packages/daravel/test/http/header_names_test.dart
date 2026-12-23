@@ -1,6 +1,8 @@
 @Tags(['security'])
 library;
 
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -57,5 +59,35 @@ void main() {
     }
     expect(headers.names, ['k']);
     expect(headers.all('K'), ['original']);
+  });
+
+  // What the framework sets by itself goes in unchecked; these come from an
+  // application, by an argument or an option, and never may.
+  group('a value of the application beside those of the framework', () {
+    final ways = <String, FutureOr<Response> Function(String value)>{
+      'the type of bytes': (value) =>
+          Response.bytes(const [], contentType: value),
+      'the type of a download': (value) =>
+          Response.downloadBytes(const [], name: 'a', contentType: value),
+      'the type of a stream': (value) =>
+          Response.stream(const Stream.empty(), contentType: value),
+      for (final MapEntry(key: name, value: make) in {
+        'referrerPolicy': (String value) =>
+            SecurityHeadersMiddleware(referrerPolicy: value),
+        'frameOptions': (String value) =>
+            SecurityHeadersMiddleware(frameOptions: value),
+      }.entries)
+        name: (value) =>
+            make(value)
+                .handle(Request.fake(), (_) async => Response.html('<p>')),
+    };
+    for (final MapEntry(key: what, value: way) in ways.entries) {
+      test('$what is checked', () async {
+        for (final bad in ['a\r\nx-evil: 1', 'a\nb', 'a\rb', 'a\x00b']) {
+          await expectLater(() async => way(bad), throwsArgumentError);
+        }
+        await way('no-referrer');
+      });
+    }
   });
 }

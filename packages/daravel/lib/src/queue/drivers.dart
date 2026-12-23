@@ -245,6 +245,7 @@ final class QueuedJob {
     required this.payload,
     required this.attempts,
     required this.raw,
+    this.reservation,
     this.reservedUntil,
     this.attemptsExhausted = false,
   });
@@ -266,6 +267,13 @@ final class QueuedJob {
 
   /// Attempts including the current one.
   final int attempts;
+
+  /// What tells this reservation from every other one of the job, also after
+  /// the job left the queue and was queued again under the same [id] with its
+  /// [attempts] starting anew: the Redis queue, whose ids are the uuids of the
+  /// jobs. Null when [id] and [attempts] tell, as with the database queue,
+  /// where a job that is queued again is a new row.
+  final String? reservation;
 
   /// Stored JSON (for `failed_jobs`).
   final String raw;
@@ -533,6 +541,23 @@ abstract interface class AttemptReclaimableQueueDriver
     String queue,
     Object jobId, {
     required int attempts,
+  });
+}
+
+/// An [AttemptReclaimableQueueDriver] whose jobs keep their id when they are
+/// queued again, with their `attempts` starting anew: the Redis queue. There
+/// a [QueuedJob.reservation] tells the reservation of the gone worker from a
+/// later one with as many attempts. `daravel_horizon` passes it on.
+abstract interface class ReservationReclaimableQueueDriver
+    implements AttemptReclaimableQueueDriver {
+  /// As [AttemptReclaimableQueueDriver.reclaimReservation], and only while it
+  /// is [reservation] that the job is reserved by, when it is given.
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+    String? reservation,
   });
 }
 
@@ -1763,6 +1788,26 @@ abstract interface class FailedJobProvider {
   Future<int> prune(Duration olderThan);
 }
 
+/// A [FailedJobProvider] that can put a record in the place of an earlier one
+/// in one step. Optional: with a provider that refuses a second record for a
+/// uuid ([UniqueConstraintViolationException]) and cannot do this, the earlier
+/// record of a job that fails again is deleted before the new one is written.
+abstract interface class ReplacingFailedJobProvider
+    implements FailedJobProvider {
+  /// Deletes the failed job with the row id [id], when it is there still, and
+  /// records one as [log] does; both or neither. Returns the new id.
+  ///
+  /// It must not delete the record of the same job under another id: that one
+  /// is another worker's, and the call throws as [log] does.
+  Future<Object> replace(
+    Object id, {
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  });
+}
+
 /// A [FailedJobProvider] that reads its failed jobs a page at a time, by
 /// their integer row ids, so retrying all of them (`queue:retry all`,
 /// Horizon's retry-all) never holds every payload at once. Optional, as
@@ -1792,7 +1837,7 @@ abstract interface class FailedJobPages {
 
 /// In-memory failed job list (sync/memory connections, tests).
 final class MemoryFailedJobProvider
-    implements FailedJobProvider, FailedJobPages {
+    implements ReplacingFailedJobProvider, FailedJobPages {
   final List<FailedJob> _jobs = <FailedJob>[];
   int _nextId = 0;
 
@@ -1853,6 +1898,23 @@ final class MemoryFailedJobProvider
   }
 
   @override
+  Future<Object> replace(
+    Object id, {
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  }) {
+    _jobs.removeWhere((job) => job.id == id);
+    return log(
+      connection: connection,
+      queue: queue,
+      payload: payload,
+      exception: exception,
+    );
+  }
+
+  @override
   Future<List<FailedJob>> all() async => List<FailedJob>.unmodifiable(_jobs);
 
   @override
@@ -1890,7 +1952,7 @@ final class MemoryFailedJobProvider
 
 /// Laravel-compatible `failed_jobs` table.
 final class DatabaseFailedJobProvider
-    implements FailedJobProvider, FailedJobPages {
+    implements ReplacingFailedJobProvider, FailedJobPages {
   /// Failed jobs in the [table] (`failed_jobs`) of [db]; [prune] deletes
   /// [pruneChunkSize] rows at a time.
   DatabaseFailedJobProvider(
@@ -1935,6 +1997,28 @@ final class DatabaseFailedJobProvider
     });
     return id!;
   }
+
+  /// In one transaction.
+  @override
+  Future<Object> replace(
+    Object id, {
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  }) => db.transaction(
+    () async {
+      await _query().where('id', id).delete();
+      return log(
+        connection: connection,
+        queue: queue,
+        payload: payload,
+        exception: exception,
+      );
+    },
+    connection: this.connection,
+    attempts: 3,
+  );
 
   @override
   Future<List<FailedJob>> all() async =>

@@ -158,6 +158,19 @@ final class Headers implements Loggable {
   void set(String name, String value) =>
       _values[_checkName(name)] = <String>[_checkValue(name, value)];
 
+  /// [set] without its checks, for a header of the framework's own: [name]
+  /// is a constant in lower case, and [value] a constant or made of numbers.
+  /// Never for what a client or an application gave.
+  @internal
+  void setOwn(String name, String value) {
+    assert(_isLowerToken(name) && !value.contains(RegExp('[\r\n\x00]')));
+    _values[name] = <String>[value];
+  }
+
+  /// [has] for a [name] in lower case.
+  @internal
+  bool hasLower(String name) => _values.containsKey(name);
+
   /// Appends [value] to [name] (validated like [set]).
   void add(String name, String value) {
     final key = _checkName(name);
@@ -270,8 +283,9 @@ final class Headers implements Loggable {
   void forEachList(void Function(String name, List<String> values) each) =>
       _values.forEach(each);
 
-  /// Whether every name and value in here was checked by [set] or [add]:
-  /// no list was handed out that could have been changed since.
+  /// Whether every name and value in here was checked by [set] or [add], or
+  /// is the framework's own ([setOwn]): no list was handed out that could
+  /// have been changed since.
   @internal
   bool get isChecked => !_handedOut && !_copiedAfterwards;
 

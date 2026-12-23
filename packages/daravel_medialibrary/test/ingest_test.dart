@@ -449,6 +449,22 @@ void main() {
           expect(await queue.size('default'), 0);
           await DB.transaction(add);
           expect(await queue.size('default'), 1);
+
+          // Also from inside a transaction on another connection, which ends
+          // first.
+          Future<void> addInside() =>
+              DB.transaction(() async => add(), connection: 'legacy');
+          await expectLater(
+            DB.transaction(() async {
+              await addInside();
+              expect(await queue.size('default'), 1, reason: 'not yet');
+              throw StateError('no');
+            }),
+            throwsStateError,
+          );
+          expect(await queue.size('default'), 1);
+          await DB.transaction(addInside);
+          expect(await queue.size('default'), 2);
         });
       },
     );

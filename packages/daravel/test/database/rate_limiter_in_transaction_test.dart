@@ -131,13 +131,17 @@ void _tests(String? postgres) {
       await app.run(() async {
         await call(limiter());
         await DB.transaction(() => call(limiter()), connection: 'other');
-        // The limiter's query runs beside the outer transaction here.
+        // Inside the one on `other`, the limiter's query is part of the outer
+        // transaction, whose connection it is on.
         if (postgres != null) {
-          await DB.transaction(() async {
-            await DB.transaction(() => call(limiter()), connection: 'other');
-            await add();
-          });
-          expect(await added(), 1);
+          await expectLater(
+            DB.transaction(() async {
+              await add();
+              await DB.transaction(() => call(limiter()), connection: 'other');
+            }),
+            cause,
+          );
+          expect(await added(), 0);
         }
         // Work that a committed transaction left behind is not part of it.
         await DB.transaction(() => DB.afterCommit(() async => call(limiter())));

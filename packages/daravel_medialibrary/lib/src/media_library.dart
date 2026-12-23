@@ -198,24 +198,30 @@ abstract final class MediaLibrary {
       maxQueue: maxQueue,
     );
     if (queued.isNotEmpty) {
-      final pending = Queue.dispatch(
-        PerformConversionsJob(
-          media.id,
-          conversions: queued,
-          onlyMissing: onlyMissing,
-          // Run while the upload is added, as its check counted them.
-          forCheckedUpload: checkedUpload && _conversionJobsRunInline(),
-        ),
+      final job = PerformConversionsJob(
+        media.id,
+        conversions: queued,
+        onlyMissing: onlyMissing,
+        // Run while the upload is added, as its check counted them.
+        forCheckedUpload: checkedUpload && _conversionJobsRunInline(),
       );
+      final queue = config.queueName;
+      PendingDispatch dispatch() => queue == null
+          ? Queue.dispatch(job)
+          : Queue.dispatch(job).onQueue(queue);
       // The job needs the row: it waits for the commit of that, not for a
       // transaction on another connection, whose rollback leaves the media.
-      final dispatch =
-          // ignore: invalid_use_of_internal_member (asked for this row)
-          DB.manager.callbacksWaitElsewhere(Media.definition.connection)
-          ? pending.beforeCommit()
-          : pending;
-      final queue = config.queueName;
-      await (queue == null ? dispatch : dispatch.onQueue(queue));
+      final connection = Media.definition.connection;
+      // ignore: invalid_use_of_internal_member (asked for this row)
+      if (DB.manager.callbacksWaitElsewhere(connection)) {
+        // ignore: invalid_use_of_internal_member (asked for this row)
+        await DB.manager.afterCommitOn(
+          connection,
+          () => dispatch().beforeCommit(),
+        );
+      } else {
+        await dispatch();
+      }
     }
   }
 

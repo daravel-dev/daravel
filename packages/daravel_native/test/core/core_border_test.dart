@@ -503,6 +503,59 @@ void main() {
     }
   });
 
+  test('a body that changes the headers while it is read: the answer is one '
+      'of them, whole', () async {
+    for (final handedOut in [false, true]) {
+      var tries = 0;
+      for (var acted = true; acted; tries++) {
+        late _Meddler body;
+        final server = await serve((exchange) {
+          final headers = Headers({'x-mine': 'first', 'connection': 'x'});
+          body = _Meddler('hello', tries, () {
+            headers
+              ..set('x-late', 'late')
+              ..set('connection', 'close');
+            if (handedOut) headers.entries.first.value[0] = 'second';
+          });
+          exchange.respond(
+            ServerTransportResponse(
+              status: 200,
+              headers: headers,
+              bytes: body,
+              contentLength: 5,
+            ),
+          );
+        });
+        // To the end, or until nothing more comes for a while.
+        final got = await say(server.port, 'GET / HTTP/1.1\r\nhost: x\r\n\r\n');
+        acted = body.acted;
+        final reason = '$handedOut, ask $tries: $got';
+        // It closes the connection when it says so.
+        expect(
+          got,
+          endsWith('\r\n\r\nhello${acted ? '' : '<nothing more>'}'),
+          reason: reason,
+        );
+        expect(got, contains('\r\ncontent-length: 5\r\n'), reason: reason);
+        expect(got.contains('\r\nx-late: late\r\n'), acted, reason: reason);
+        expect(
+          got,
+          contains('\r\nconnection: ${acted ? 'close' : 'x'}\r\n'),
+          reason: reason,
+        );
+        expect(
+          got,
+          contains(
+            '\r\nx-mine: ${acted && handedOut ? 'second' : 'first'}\r\n',
+          ),
+          reason: reason,
+        );
+        await server.forceClose();
+      }
+      expect(tries, greaterThan(2));
+    }
+  });
+
   group('the socket of an upgraded connection takes a stream that delivers '
       'before listen returns', () {
     // More than it takes at once.

@@ -74,6 +74,13 @@ that address the harness prints
 the nightly workflow, which runs these four against a PostgreSQL service
 container, does not fail when the database is missing.
 
+## The storm
+
+[`bench/storm/`](storm/README.md) asks another question: whether a server
+compiled as in production stands when far too much arrives at once, its
+database or Redis goes away, an isolate dies, or a release is swapped under
+load. It checks promises and ends with an exit code.
+
 ## Reading the results
 
 Absolute requests per second depend on the machine, and the load generator

@@ -840,6 +840,29 @@ void main() {
     });
   });
 
+  test('DB_MYSQL_SHARED_READS=1, which does nothing, does not hide a bad key '
+      'from the boot check', () {
+    ConfigIssue check(Map<String, String> more) {
+      final env = Env.fromMap({
+        'DB_CONNECTION': 'mysql',
+        'DB_MYSQL_SHARED_READS': '1',
+        ...more,
+      });
+      return DatabaseConfig.check(
+        env,
+        ConfigRepository()..register<DatabaseConfig>(
+          DatabaseConfig.fromEnv(env, basePath: '/srv'),
+        ),
+      ).single;
+    }
+
+    expect(check(const {}).level, ConfigIssueLevel.warning);
+    expect(check(const {}).message, startsWith('DB_MYSQL_SHARED_READS=1 does'));
+    final wrong = check(const {'DB_MYSQL_SERVER_PUBLIC_KEY': '/no/such.pem'});
+    expect(wrong.level, ConfigIssueLevel.error);
+    expect(wrong.message, contains('DB_MYSQL_SERVER_PUBLIC_KEY'));
+  });
+
   test('the boot check reports a bad value on a MySQL or MariaDB default '
       'connection only', () {
     Iterable<ConfigIssue> check(Map<String, String> env) {

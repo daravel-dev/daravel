@@ -100,6 +100,19 @@ Future<void> otherIsolate(List<Object> args) async {
   (args[1] as SendPort).send(control.sendPort);
 }
 
+/// Says that it begins, sends 400 requests, each on a connection of its own,
+/// and says what came back.
+Future<void> _ask((SendPort, int) to) async {
+  final (said, port) = to;
+  said.send(null);
+  said.send(
+    await Future.wait([
+      for (var n = 0; n < 400; n++)
+        requestWhen(port, Future<void>.value(), path: '/ping'),
+    ]),
+  );
+}
+
 Application drainApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -379,6 +392,31 @@ void main() {
       final answers = await Future.wait(pending);
       await stopping;
       expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(answers.where((a) => !a.contains('200 OK')), isEmpty);
+      expect(
+        answers.every((a) => a.toLowerCase().contains('connection: close')),
+        isTrue,
+      );
+    });
+
+    test('connections that wait in the kernel when it stops are answered as '
+        'well, with Connection: close', () async {
+      final (_, engine) = await serving();
+      final ports = ReceivePort();
+      final clients = await Isolate.spawn(_ask, (ports.sendPort, engine.port!));
+      addTearDown(() {
+        clients.kill(priority: Isolate.immediate);
+        ports.close();
+      });
+      final said = StreamIterator(ports);
+      await said.moveNext();
+      // Busy, as under load: it accepts none of them before it stops.
+      sleep(const Duration(milliseconds: 800));
+      final stopping = engine.stop();
+      await said.moveNext();
+      await stopping;
+      final answers = said.current as List<String>;
+      expect(answers, hasLength(400));
       expect(answers.where((a) => !a.contains('200 OK')), isEmpty);
       expect(
         answers.every((a) => a.toLowerCase().contains('connection: close')),

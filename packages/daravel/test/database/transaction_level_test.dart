@@ -130,7 +130,7 @@ void main() {
         expect(db.applicationTransactionLevel(connection: 'a'), 1);
         expect(db.applicationTransactionLevel(connection: 'b'), 1);
         expect(db.inApplicationTransaction, isTrue);
-        expect(db.inTransaction, isFalse);
+        expect(db.inTransaction, isTrue);
       });
       expect(db.transactionLevel(connection: 'a'), 1);
       expect(db.transactionLevel(connection: 'b'), 0);

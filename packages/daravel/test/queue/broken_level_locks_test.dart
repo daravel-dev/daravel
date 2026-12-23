@@ -89,43 +89,10 @@ void main() {
     );
   }
 
-  // One connection, which the broken transaction holds: no dispatch inside it
-  // can take a lock there.
-  test('sqlite, the database store of the broken transaction: the dispatch '
-      'fails, and is not skipped', () async {
-    final app = await boot(sqlite('database'));
-    addTearDown(app.shutdown);
-    await app.run(() async {
-      Future<int> queued() => app.container
-          .make<QueueManager>()
-          .connection('database')
-          .size('default');
-      await expectLater(
-        DB.transaction(() async {
-          await breakTransaction();
-          for (var i = 0; i < 2; i++) {
-            await expectLater(
-              DB.transaction(
-                () => Queue.dispatch(const Only('7')),
-                connection: 'legacy',
-              ),
-              throwsA(
-                isA<QueryException>().having(
-                  (e) => '${e.previous}',
-                  'previous',
-                  contains('database is locked'),
-                ),
-              ),
-            );
-          }
-        }),
-        throwsStateError,
-      );
-      expect(await queued(), 0);
-      await Queue.dispatch(const Only('7'));
-      expect(await queued(), 1, reason: 'no lock was left behind');
-    });
-  });
+  brokenLevelStoreTest(
+    'sqlite, the database store',
+    () => boot(sqlite('database')),
+  );
 
   test('a push that fails in the broken transaction gives the lock back '
       'at once', () async {
@@ -213,7 +180,14 @@ void main() {
       setUpAll(() async {
         own = await ownPostgresDatabase(url, 'broken_level_locks');
       });
-      for (final store in ['process', 'database', 'locks']) {
+      brokenLevelStoreTest(
+        'the database store',
+        () => boot({
+          ...databaseEnvironment('pgsql', own),
+          'QUEUE_UNIQUE_LOCK_STORE': 'database',
+        }),
+      );
+      for (final store in ['process', 'locks']) {
         group(
           'the $store store:',
           () => brokenLevelLockTests(
