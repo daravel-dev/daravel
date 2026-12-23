@@ -1,3 +1,8 @@
+// A port that refuses takes two seconds to say so on Windows, and a test here
+// asks for up to twenty.
+@Timeout(Duration(minutes: 3))
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -164,19 +169,28 @@ void main() {
         if (!timer.cancelled) duration.inSeconds,
     ];
 
-    /// The restart that waits is due: until its process is started, or the
-    /// try has failed and the next one waits. Whether another program has the
-    /// port is asked over a real connection.
-    Future<void> restart() async {
-      final (started, waiting) = (children.length, delays().length);
-      timers.last.$2.fire();
-      for (
-        var i = 0;
-        i < 50 && children.length == started && delays().length == waiting;
-        i++
-      ) {
+    /// How many crashes were told of; each is, once it is known what follows.
+    int told() =>
+        log.records.where((record) => record.level == LogLevel.error).length;
+
+    /// Not by [delays]: a real connection asks for a port meanwhile, and its
+    /// limit is one of them for as long as that takes.
+    Future<void> until(bool Function() isSo) async {
+      final watch = Stopwatch()..start();
+      while (!isSo()) {
+        if (watch.elapsed > const Duration(seconds: 20)) {
+          fail('Nothing was told of the crash, and nothing started.');
+        }
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
+    }
+
+    /// The restart that waits is due: until its process is started, or the
+    /// try has failed and the next one waits.
+    Future<void> restart() async {
+      final (started, before) = (children.length, told());
+      timers.last.$2.fire();
+      await until(() => children.length > started || told() > before);
       await pumpEventQueue();
     }
 
@@ -190,7 +204,7 @@ void main() {
         gone = true;
         await listener.close();
         children.single.exit(1);
-        await pumpEventQueue();
+        await until(() => told() > 0);
         expect(delays(), [1]);
         await restart();
         expect(delays(), [1, 2]);
@@ -213,7 +227,7 @@ void main() {
         gone = true;
         await listener.close();
         children.single.exit(1);
-        await pumpEventQueue();
+        await until(() => told() > 0);
         for (var i = 0; i < 4; i++) {
           await restart();
         }
@@ -253,12 +267,9 @@ void main() {
           await listeners[closes]!.close();
         }
         now += const Duration(minutes: 1);
-        final waiting = delays().length;
+        final before = told();
         children[child].exit(1);
-        // The question whether another process serves is a real connection.
-        for (var i = 0; i < 50 && delays().length == waiting; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
+        await until(() => told() > before);
       }
 
       /// The process whose restart waits is started, and exits in its boot.
@@ -322,13 +333,15 @@ void main() {
           }
           await restart();
           await listen(0);
-          await Future<void>.delayed(const Duration(milliseconds: 300));
+          // Until it is seen: the question before has half a second for its
+          // answer, and Windows takes longer to refuse.
+          for (var i = 0; i < 3; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+          }
           // Process 1, whose restart has waited since the beginning.
           final before = children.length;
           timers.firstWhere((timer) => !timer.$2.cancelled).$2.fire();
-          for (var i = 0; i < 50 && children.length == before; i++) {
-            await Future<void>.delayed(const Duration(milliseconds: 10));
-          }
+          await until(() => children.length > before);
           await pumpEventQueue();
           await exits(children.length - 1);
           expect(log.hasLogged(LogLevel.error, 'Crash loop'), isFalse);
@@ -364,7 +377,7 @@ void main() {
           await restart();
           final fifth = children.length - 1;
           final swap = server.swap();
-          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await until(() => children.length >= fifth + 3);
           expect(children, hasLength(fifth + 3));
           await exits(fifth);
           expect(server.exitCode, 0);

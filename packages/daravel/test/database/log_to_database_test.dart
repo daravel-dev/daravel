@@ -118,7 +118,7 @@ void _tests({required bool postgres}) {
         'database${how.isEmpty ? '' : ' of a server that stops'}', () async {
       expect(await run(how: how), 'ended');
       expect(await lines(), contains('the last line'));
-    });
+    }, testOn: how.isEmpty ? null : '!windows'); // No SIGTERM there.
   }
 
   test('one that fails afterwards is the failure of the shutdown', () async {
@@ -140,6 +140,6 @@ void _tests({required bool postgres}) {
         'to stop', () async {
       await run(then: then, how: 'served', timeout: '1s');
       expect(await lines(), contains('the last line'));
-    });
+    }, testOn: '!windows'); // No SIGTERM there.
   }
 }

@@ -285,7 +285,8 @@ void main() {
           expect(long.codeUnitAt(long.length - 1), 0x7a);
           expect(values.last, 'next');
         }
-      });
+        // Up to 17 replies of 33 MB.
+      }, timeout: const Timeout(Duration(minutes: 5)));
     }
   });
 
