@@ -254,6 +254,6 @@ final class Headers implements Loggable {
   @override
   Object? toLogValue() => <String, Object?>{
     for (final MapEntry(:key, :value) in _values.entries)
-      key: value.length == 1 ? value.single : value,
+      key: value.length == 1 ? value.single : List.of(value),
   };
 }

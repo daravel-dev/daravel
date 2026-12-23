@@ -888,6 +888,11 @@ final class _Deadlines {
     CancellationToken? token,
   ) {
     final short = timeout < _coarseFrom;
+    if (!short) {
+      // Before the work: one that holds up the isolate past its timeout and
+      // waits only then finds the sweep due.
+      _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
+    }
     if (token == null) {
       final at = _clock.elapsedMicroseconds + timeout.inMicroseconds;
       final work = run(request);
@@ -930,9 +935,6 @@ final class _Deadlines {
 
   /// [work], unless [deadline], pending already, comes first.
   Future<Response> _watch(_Deadline deadline, Future<Response> work) {
-    if (deadline.timer == null) {
-      _sweeper ??= Zone.root.run(() => Timer.periodic(_interval, _sweep));
-    }
     work.then(
       (response) {
         if (_finished(deadline)) {

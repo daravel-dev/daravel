@@ -38,6 +38,7 @@ void main() {
   const hosts = [
     null, <String>[], ['example.com'], ['EXAMPLE.com:80'], //
     ['example.com:443'], ['example.com:8080'], ['[::1]:9'], ['[::1]'],
+    ['[::FFFF:1.2.3.4]:81'], ['[FE80::1]'],
     ['127.0.0.1'], ['a/b'], ['u@h'], [''], ['x_y.test'], ['a.test', 'b.test'],
   ];
 

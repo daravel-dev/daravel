@@ -589,6 +589,21 @@ void main() {
     });
   }
 
+  test('observe: work that holds up the isolate past its timeout, and waits '
+      'only then, is a 503', () async {
+    app = await boot((router) {
+      router
+          .get('/busy', (_) async {
+            final clock = Stopwatch()..start();
+            while (clock.elapsedMilliseconds < 2100) {}
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            return 'late';
+          })
+          .timeout(const Duration(seconds: 2));
+    }, mode: 'observe');
+    expect((await get('/busy')).status, 503);
+  });
+
   test('observe never cancels', () async {
     app = await boot((router) {
       router

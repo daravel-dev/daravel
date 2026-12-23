@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show HttpDate;
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
@@ -53,6 +54,22 @@ void main() {
     }
     expect(phpRawUrlEncode(''), '');
     expect(phpRawUrlEncode('😀/x'), '%F0%9F%98%80%2Fx');
+  });
+
+  test('the date of a cookie is that of its second, before 1970 too', () {
+    addTearDown(Clock.restore);
+    for (final milliseconds in [-1500, -1000, -500, -1, 0, 500, 999, 1000]) {
+      final now = DateTime.fromMillisecondsSinceEpoch(
+        milliseconds,
+        isUtc: true,
+      );
+      Clock.travelTo(now);
+      expect(
+        formatSetCookie('a', 'v', maxAge: Duration.zero),
+        contains('expires=${HttpDate.format(now)}'),
+        reason: '$milliseconds',
+      );
+    }
   });
 
   test('a cookie name is refused for the characters PHP refuses', () {

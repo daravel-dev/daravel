@@ -95,7 +95,8 @@ final class _LastDate {
   String _text = '';
 
   String format(DateTime moment) {
-    final second = moment.millisecondsSinceEpoch ~/ 1000;
+    // Down, before 1970 too.
+    final second = (moment.millisecondsSinceEpoch / 1000).floor();
     if (second != _second) {
       _text = HttpDate.format(moment);
       _second = second;

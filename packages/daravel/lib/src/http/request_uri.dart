@@ -25,10 +25,11 @@ Uri requestUri(
 }) {
   if (!target.hasScheme) {
     final raw = target.toString();
-    if (_isPlain(raw)) {
-      final host = hosts == null || hosts.isEmpty
-          ? listenerAuthority
-          : hosts.first;
+    final host = hosts == null || hosts.isEmpty
+        ? listenerAuthority
+        : hosts.first;
+    // Of an IPv6 address, parsing changes the case and building does not.
+    if (_isPlain(raw) && !host.startsWith('[')) {
       return Uri.parse('${_origin.of(host, secure: secure)}$raw');
     }
   }

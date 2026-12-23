@@ -351,8 +351,9 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
   }
 
   /// What a response held in memory completes with: relic writes it as it
-  /// is handed over.
-  static final Future<void> _done = Future<void>.value();
+  /// is handed over. Of the root zone: a future keeps the zone it was made
+  /// in, and that of the first request would keep the request.
+  static final Future<void> _done = Zone.root.run(Future<void>.value);
 
   void _respond(daravel.ServerTransportResponse response) {
     if (_responding || _result.isCompleted) {

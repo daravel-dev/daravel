@@ -9,14 +9,12 @@ import '../foundation/utf8_json.dart';
 /// it, and a response or a stored row holding one could no longer be
 /// encoded as JSON (a lasting 500).
 Object? decodeJsonBody(List<int> bytes) {
-  try {
-    final value = decodeUtf8Json(bytes);
-    if (_isFinite(value)) {
-      return value;
+  if (!_mayOverflow(bytes)) {
+    try {
+      return decodeUtf8Json(bytes);
+    } on FormatException {
+      // Below, which names the first thing wrong with the body.
     }
-  } on FormatException {
-    // Below, which names the first thing wrong with the body, the number or
-    // the text.
   }
   return jsonDecode(utf8.decode(bytes), reviver: _finiteNumbers);
 }
@@ -28,33 +26,25 @@ Object? _finiteNumbers(Object? key, Object? value) {
   return value;
 }
 
-/// Whether every number in [root] is finite. Without recursion: a body may
-/// nest as deep as the application's limit allows.
-bool _isFinite(Object? root) {
-  List<Object>? open;
-  Object? current = root;
-  while (true) {
-    final Iterable<Object?> values;
-    switch (current) {
-      case final Map<Object?, Object?> map:
-        values = map.values;
-      case final List<Object?> list:
-        values = list;
-      default:
-        return current is! double || current.isFinite;
-    }
-    for (final value in values) {
-      if (value is double) {
-        if (!value.isFinite) {
-          return false;
-        }
-      } else if (value is Map || value is List) {
-        (open ??= []).add(value!);
+/// Whether a number in [bytes] can be outside the double range: only one
+/// with an exponent or with more than 308 digits. Asked of the bytes, not of
+/// the decoded value, where a number whose key comes again is no longer
+/// (`{"a":1e309,"a":1}`). A text that looks like one counts too.
+bool _mayOverflow(List<int> bytes) {
+  var digits = 0;
+  for (var i = 0; i < bytes.length; i++) {
+    final byte = bytes[i];
+    if (byte >= 0x30 && byte <= 0x39) {
+      if (++digits > 308) {
+        return true;
       }
+    } else {
+      // 'e' or 'E' right behind a digit.
+      if (digits > 0 && (byte | 0x20) == 0x65) {
+        return true;
+      }
+      digits = 0;
     }
-    if (open == null || open.isEmpty) {
-      return true;
-    }
-    current = open.removeLast();
   }
+  return false;
 }

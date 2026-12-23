@@ -66,6 +66,20 @@ void main() {
     expect(copy.all('vary'), ['Origin']);
   });
 
+  test('a list kept from toLogValue reaches neither the headers nor a '
+      'copy, made earlier or later', () {
+    final headers = Headers({
+      'vary': ['Origin', 'Accept'],
+    });
+    final earlier = headers.copy();
+    final logged = headers.toLogValue()! as Map<String, Object?>;
+    final later = headers.copy();
+    (logged['vary']! as List<String>).add('Cookie');
+    for (final each in [headers, earlier, later]) {
+      expect(each.all('vary'), ['Origin', 'Accept']);
+    }
+  });
+
   test('a value put into a list of entries is checked before it is sent', () {
     for (final copied in [false, true]) {
       final headers = Headers({'x-a': 'fine'});

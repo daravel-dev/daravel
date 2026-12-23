@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/validation/rule_names.dart';
 import 'package:test/test.dart';
 
 final class _Later extends Rule {
@@ -55,6 +57,80 @@ void main() {
     final validator = Validator({'a': 'x'}, {'a': dsl});
     validator.rules['a']!.add(Rules.integer());
     expect(Validator({'a': 'x'}, {'a': dsl}).rules['a'], hasLength(3));
+  });
+
+  test('the arguments of a rule are the caller\'s own too', () {
+    const dsl = 'required|in:red,blue';
+    final values = (RuleParser.parse(dsl)[1] as InRule).values;
+    values[0] = 'green';
+    expect((RuleParser.parse(dsl)[1] as InRule).values, ['red', 'blue']);
+    final modes = (RuleParser.parse('email:rfc').single as EmailRule).modes;
+    modes.clear();
+    expect((RuleParser.parse('email:rfc').single as EmailRule).modes, {'rfc'});
+  });
+
+  test('a rule that is kept has nothing in it that can be changed', () {
+    final source = [
+      for (final name in ['rules', 'rule'])
+        File('lib/src/validation/$name.dart').readAsStringSync(),
+    ].join('\n');
+    // The fields a class declares, and those of what it extends.
+    List<String> fieldsOf(String type) {
+      final declared = RegExp(
+        'class $type(?:<.*?>)?(?: extends (\\w+))?[^{]*\\{(.*?)\n\\}',
+        dotAll: true,
+      ).firstMatch(source);
+      if (declared == null) {
+        fail('$type is not in the sources read here');
+      }
+      return [
+        for (final field in RegExp(
+          r'^  (?!static |const |.* get )((?:late |final |var )?[A-Z_a-z][\w<>?, ]*) '
+          r'\w+(?: =.*)?;$',
+          multiLine: true,
+        ).allMatches(declared[2]!))
+          field[1]!,
+        if (declared[1] case final parent?) ...fieldsOf(parent),
+      ];
+    }
+
+    const unchanging = {
+      'final String', 'final String?', 'final num', 'final num?', //
+      'final int', 'final int?', 'final bool',
+    };
+    final shared = <String>{};
+    for (final name in RuleNames.all) {
+      for (final arguments in [
+        '',
+        ':1',
+        ':1,2',
+        ':a',
+        ':a,b',
+        ':a,b,c,d,e,f',
+      ]) {
+        final Rule first;
+        try {
+          first = RuleParser.parse('$name$arguments').single;
+        } on Object {
+          continue;
+        }
+        // A constant is the same object without being kept, and nothing in it
+        // can be changed.
+        final made = RuleParser.parseOne('$name$arguments');
+        if (identical(made, RuleParser.parseOne('$name$arguments'))) {
+          continue;
+        }
+        if (identical(first, RuleParser.parse('$name$arguments').single)) {
+          shared.add(name);
+          expect(
+            fieldsOf('${first.runtimeType}').toSet().difference(unchanging),
+            isEmpty,
+            reason: '$name$arguments is a ${first.runtimeType}',
+          );
+        }
+      }
+    }
+    expect(shared, containsAll(['max', 'between', 'digits']));
   });
 
   test('a text that is refused is refused every time', () {

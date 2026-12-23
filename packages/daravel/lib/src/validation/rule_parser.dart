@@ -45,25 +45,47 @@ abstract final class RuleParser {
   static List<Rule> parse(String dsl) {
     final kept = _kept[dsl];
     if (kept != null) {
-      return List.of(kept);
+      return [for (final (segment, rule) in kept) rule ?? parseOne(segment)];
     }
-    final rules = [
+    final segments = [
       for (final part in dsl.split('|'))
-        if (part.trim().isNotEmpty) parseOne(part.trim()),
+        if (part.trim().isNotEmpty) part.trim(),
     ];
+    final rules = [for (final segment in segments) parseOne(segment)];
     if (dsl.length <= _longestKept) {
       if (_kept.length == _mostKept) {
         _kept.remove(_kept.keys.first);
       }
-      _kept[dsl] = List.of(rules);
+      _kept[dsl] = [
+        for (final (i, segment) in segments.indexed)
+          (
+            segment,
+            _unchanging.contains(segment.split(':').first) ? rules[i] : null,
+          ),
+      ];
     }
     return rules;
   }
 
-  /// The rules of a text parsed before: the same few texts come with every
-  /// request, and a rule holds nothing of the request it ran for. Bounded,
-  /// as a text can have a value of the request in it (`unique:users,email,7`).
-  static final Map<String, List<Rule>> _kept = {};
+  /// The parts of a text parsed before, each with its rule when that is one
+  /// of the [_unchanging]: the same few texts come with every request, and
+  /// a rule holds nothing of the request it ran for. Bounded, as a text can
+  /// have a value of the request in it (`unique:users,email,7`).
+  static final Map<String, List<(String, Rule?)>> _kept = {};
+
+  /// The rules with nothing in them that can be changed, so that one can
+  /// serve every request. Any other has a list, a map or a set of its
+  /// arguments (`in:a,b`), which is its caller's to change: it is made anew.
+  static const Set<String> _unchanging = {
+    'required', 'nullable', 'sometimes', 'bail', 'present', 'filled', //
+    'prohibited', 'missing', 'exclude', 'string',
+    'integer', 'int', 'numeric', 'boolean', 'bool', 'list', 'url', 'uuid',
+    'ulid', 'ip', 'ipv4', 'ipv6', 'json', 'alpha', 'alpha_num', 'alpha_dash',
+    'ascii', 'lowercase', 'uppercase', 'hex_color', 'mac_address', 'base64',
+    'date', 'min', 'max', 'between', 'size', 'digits', 'digits_between',
+    'min_digits', 'max_digits', 'max_bytes', 'decimal', 'gt', 'gte', 'lt',
+    'lte', 'confirmed',
+  };
   static const int _mostKept = 512;
   static const int _longestKept = 512;
 
