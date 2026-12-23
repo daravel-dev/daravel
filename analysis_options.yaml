@@ -21,6 +21,9 @@ analyzer:
     # Code written against removed APIs, for `dart fix` (fix_data_test.dart
     # of each package): it has errors by design.
     - "packages/*/test_fixes/**"
+    # Models that run a source of lib/ with its imports replaced: they build only
+    # beside the copy that their make.dart writes.
+    - "packages/*/test_models/**"
 
 linter:
   rules:
