@@ -1,3 +1,4 @@
 ### Fixed
 
 - On macOS too, of several calls of `Cache.forget` for one key of the `file` store at the same moment, one alone answers true, and of several requests that end one session of the `file` driver, one alone does. They go one after the other there now, as on Windows since 1.29.3, also between isolates and processes. So a logout with sessions in files is no longer undone on macOS by a request that changes the session's id at that moment. Where the lock file for that cannot be opened (another user made it) or the file system knows no locks, the delete goes on as before, and only the calls of one isolate wait for each other.
+- On Windows, `Cache.forget` on the `file` store and the end of a session of the `file` driver threw when the lock file for that could not be opened (another user made it), so such a logout never succeeded. The delete goes on there too now, and only the calls of one isolate wait for each other.

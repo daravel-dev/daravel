@@ -1542,6 +1542,9 @@ final class FileStore
   /// A file that a reader has open cannot be deleted for that moment. That is
   /// tried again; it is not "already gone", which would leave the entry. The
   /// whole call gives up after [_replaceTimeout].
+  ///
+  /// Where the lock file cannot be opened, the deletes of this isolate alone
+  /// go one after the other, as [oneAtATime] does elsewhere.
   Future<bool> _deleteInTurn(File file, String hash) async {
     final turns = File(p.join(directory, _mutexName, _forgetName));
     final byte = int.parse(hash.substring(0, 8), radix: 16);
@@ -1552,7 +1555,7 @@ final class FileStore
         handle = await turns.open(mode: FileMode.append);
       } on FileSystemException {
         if (attempt >= _attempts) {
-          rethrow;
+          return oneAtATime(turns, () => _delete(file));
         }
       }
     }
@@ -1736,7 +1739,9 @@ final class FileStore
 
   @override
   Future<bool> forget(String key) async {
-    if (!debugDeletesInTurn) {
+    // Windows takes its turn in [_deleteInTurn], also in a test that sets
+    // this: a second one with the same lock file would wait for the first.
+    if (!debugDeletesInTurn || Platform.isWindows) {
       return _forget(key);
     }
     final type = await FileSystemEntity.type(_path(key), followLinks: false);
