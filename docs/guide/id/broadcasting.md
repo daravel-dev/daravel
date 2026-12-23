@@ -572,7 +572,7 @@ Relay yang gagal dijalankan (Redis mati) dijalankan lagi oleh client
 berikutnya.
 
 ## Beberapa aplikasi
-<!-- sha256:65a599d2a4c6 -->
+<!-- sha256:9a3c25b2dde1 -->
 
 Satu server dapat melayani beberapa aplikasi Pusher, seperti
 `reverb.apps.apps` di Reverb: masing-masing punya key, secret, origin yang
@@ -621,6 +621,11 @@ Setiap entri atau baris dibaca dengan aturan yang tersirat dari pengaturan
 Reverb. Angka berupa bilangan bulat (`60`, atau `60.0` seperti PHP menulis
 float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
 minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
+`max_message_size` sebuah aplikasi boleh melebihi
+`REVERB_APP_MAX_MESSAGE_SIZE`. Pesan di atas batas aplikasinya dijawab
+dengan `pusher:error` `4200`; yang juga melebihi pengaturan itu menutup
+koneksi dengan `1009` (dengan `REVERB_APPS`: yang melebihi batas terbesar
+dari semua aplikasi).
 `rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
 boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
 `"off"`), begitu pula `terminate_on_limit`; bila menyala, `max_attempts` dan

@@ -604,7 +604,11 @@ and warns of secrets under 32 bytes.
 Each entry or row is read with the rules Reverb's settings imply. Numbers
 are whole numbers (`60`, or `60.0` as PHP writes a float), or their text
 (`"60"`); `max_message_size` and `activity_timeout` are at least 1;
-`max_connections` of 0 or less is no quota. `rate_limiting.enabled` is
+`max_connections` of 0 or less is no quota. An application's
+`max_message_size` may be above `REVERB_APP_MAX_MESSAGE_SIZE`. A message
+above its application's limit is answered with `pusher:error` `4200`; one
+above the setting as well closes the connection with `1009` (with
+`REVERB_APPS`, one above the largest limit of all). `rate_limiting.enabled` is
 `true` or `false`, or what the environment's booleans accept (`1`, `0`,
 `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`), and so is
 `terminate_on_limit`; when it is on, `max_attempts` and `decay_seconds` are

@@ -295,12 +295,19 @@ final class PusherServer {
   // ---------------------------------------------------------------------
   // WebSocket connections (`/app/{key}`).
 
-  /// Serves one client connection until it closes.
-  Future<void> connect(WebSocket socket, Request request, String appKey) async {
+  /// Serves one client connection until it closes. [app] is the application
+  /// with [appKey], when the caller has it already; otherwise [apps] is
+  /// asked.
+  Future<void> connect(
+    WebSocket socket,
+    Request request,
+    String appKey, {
+    BroadcastApp? app,
+  }) async {
     final ended = Completer<void>();
     _serving.add(ended.future);
     try {
-      await _connect(socket, request, appKey);
+      await _connect(socket, request, appKey, app);
     } finally {
       _serving.remove(ended.future);
       ended.complete();
@@ -311,10 +318,11 @@ final class PusherServer {
     WebSocket socket,
     Request request,
     String appKey,
+    BroadcastApp? known,
   ) async {
     final BroadcastApp? app;
     try {
-      app = await apps.byKey(appKey);
+      app = known ?? await apps.byKey(appKey);
     } on BroadcastAppRefused {
       // Its settings are refused (a `reverb_apps` row that cannot work):
       // the provider reported it. 4100, so the client comes back after a

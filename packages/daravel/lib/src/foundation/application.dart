@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show max;
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:meta/meta.dart';
@@ -2329,8 +2330,8 @@ final class Application {
     if (setup == null || !(broadcasting.serves || apps != null)) {
       return;
     }
-    // The largest message any application allows, when the provider says
-    // (an application's own limit is checked on each message).
+    // The largest message any application allows, when the provider can
+    // list them (an application's own limit is checked on each message).
     final maxMessageSize = switch (apps) {
       final ListAppProvider list => list.apps.fold(
         broadcasting.maxMessageSize,
@@ -2338,6 +2339,19 @@ final class Application {
       ),
       _ => broadcasting.maxMessageSize,
     };
+    // Another provider (a table) is asked for the application before the
+    // upgrade, so the connection takes messages up to its own limit and one
+    // with an unknown key no more than the setting. What it throws, it
+    // throws again in [PusherServer.connect], which answers it.
+    final perApp = apps != null && apps is! ListAppProvider;
+    Future<BroadcastApp?> appOf(String key) async {
+      try {
+        return await apps!.byKey(key);
+      } on Object {
+        return null;
+      }
+    }
+
     final server = container.make<BroadcastManager>().server!;
     _broadcastPublishPrefixes.add(prefix);
     final channels = ChannelRegistry();
@@ -2347,27 +2361,39 @@ final class Application {
       channels,
       container.make<AuthManager>(),
     );
+    target.match(const ['GET'], '$prefix/app/{key}', (request) async {
+        if (!isWebSocketUpgrade(request)) {
+          return Response.json(
+            const {'message': 'Upgrade Required'},
+            status: 426,
+            headers: const {'upgrade': 'websocket'},
+          );
+        }
+        final key = request.param<String>('key');
+        final app = perApp ? await appOf(key) : null;
+        return Response.webSocket(
+          (socket, request) => server.connect(socket, request, key, app: app),
+          // As Reverb: no permessage-deflate, so no zlib state per
+          // connection.
+          compress: false,
+          // As Reverb (Ratchet's MessageBuffer, maxMessagePayloadSize): a
+          // message above the largest application's max_message_size, all
+          // its fragments together, closes the connection with 1009 before
+          // it is buffered. An application with a smaller limit still
+          // answers pusher:error 4200 between its limit and this one.
+          maxPayloadBytes: max(maxMessageSize, app?.maxMessageSize ?? 0),
+          // A client too slow to read what it is sent is closed with 4100
+          // ("over capacity"): Pusher clients reconnect after a backoff.
+          maxBufferedBytes: broadcasting.maxBufferedBytes,
+          slowClientCode: PusherServer.slowClientCode,
+          // Closed at random moments of REVERB_DRAIN_SPREAD at shutdown, so
+          // the clients do not all reconnect to the next server at once.
+          drainSpread: broadcasting.drainSpread,
+        );
+      })
+      ..markWebSocket()
+      ..name('daravel.broadcasting.connect');
     target
-      ..ws(
-        '$prefix/app/{key}',
-        (socket, request) =>
-            server.connect(socket, request, request.param<String>('key')),
-        // As Reverb: no permessage-deflate, so no zlib state per connection.
-        compress: false,
-        // As Reverb (Ratchet's MessageBuffer, maxMessagePayloadSize): a
-        // message above the largest application's max_message_size, all
-        // its fragments together, closes the connection with 1009 before
-        // it is buffered. An application with a smaller limit still answers
-        // pusher:error 4200 between its limit and this one.
-        maxPayloadBytes: maxMessageSize,
-        // A client too slow to read what it is sent is closed with 4100
-        // ("over capacity"): Pusher clients reconnect after a backoff.
-        maxBufferedBytes: broadcasting.maxBufferedBytes,
-        slowClientCode: PusherServer.slowClientCode,
-        // Closed at random moments of REVERB_DRAIN_SPREAD at shutdown, so
-        // the clients do not all reconnect to the next server at once.
-        drainSpread: broadcasting.drainSpread,
-      ).name('daravel.broadcasting.connect')
       ..post(
         '$prefix/apps/{appId}/events',
         (request) => server.events(request, request.param<String>('appId')),
