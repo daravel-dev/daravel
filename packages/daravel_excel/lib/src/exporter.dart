@@ -262,6 +262,9 @@ Stream<Object?> _queryRows(Object query, int size, bool Function() cancelled) {
   controller = StreamController<Object?>(
     onListen: () async {
       try {
+        if (cancelled()) {
+          return;
+        }
         switch (query) {
           case ModelQuery<Model>():
             await query.chunk(size, (models, _) => push(models));
@@ -277,9 +280,10 @@ Stream<Object?> _queryRows(Object query, int size, bool Function() cancelled) {
         if (!gone) {
           controller.addError(error, stack);
         }
+      } finally {
+        done.complete();
+        unawaited(controller.close());
       }
-      done.complete();
-      await controller.close();
     },
     onResume: resume,
     // Done when no query runs any more.

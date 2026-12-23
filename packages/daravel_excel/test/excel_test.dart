@@ -653,6 +653,16 @@ void main() {
       });
     }
 
+    test('asks for nothing when it is cancelled at once', () async {
+      await run(() async {
+        await Excel.stream(
+          StudentsExport(),
+          ExcelType.csv,
+        ).listen((_) {}).cancel();
+        expect(queries, isEmpty);
+      });
+    });
+
     test('ends while its reader is paused', () async {
       await run(() async {
         final chunks = StreamIterator(
