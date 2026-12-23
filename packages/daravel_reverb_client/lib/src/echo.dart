@@ -164,19 +164,24 @@ final class Echo {
   }
 
   /// Closes the connection for good; channels are kept, for [connect].
+  ///
+  /// The client is [EchoConnectionState.disconnected] at once, and the
+  /// future ends when the WebSocket is closed: a [connect] in between opens
+  /// a connection that this call leaves alone.
   Future<void> disconnect() async {
     _closing = true;
     _reconnectTimer?.cancel();
     _stopTimers();
     final socket = _socket;
     _socket = null;
+    final subscription = _subscription;
+    _subscription = null;
     final socketId = _socketId;
     _socketId = null;
     _release(socketId);
-    await _subscription?.cancel();
-    _subscription = null;
-    await socket?.sink.close(1000);
     _setState(EchoConnectionState.disconnected);
+    await subscription?.cancel();
+    await socket?.sink.close(1000);
   }
 
   /// A public channel ([name] as it is: `orders`, `cache-prices`).

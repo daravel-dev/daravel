@@ -350,6 +350,31 @@ void main() {
     ]);
   });
 
+  test('connect() right after disconnect(), without waiting for it, opens '
+      'a new connection that stays', () async {
+    final echo = Echo.reverb(key: 'k', host: server.host);
+    addTearDown(echo.disconnect);
+    final news = echo.channel('news');
+    await until(() => news.subscribed, 'subscribed');
+    final states = <EchoConnectionState>[];
+    echo.onConnectionStateChange.listen(states.add);
+
+    final closing = echo.disconnect();
+    expect(echo.connectionState, EchoConnectionState.disconnected);
+    echo.connect();
+    await closing;
+    await until(() => news.subscribed, 'subscribed again');
+    expect(states, [
+      EchoConnectionState.disconnected,
+      EchoConnectionState.connecting,
+      EchoConnectionState.connected,
+    ]);
+    expect(echo.socketId, '2.1002');
+    // disconnect() still finds the new connection to close.
+    await echo.disconnect();
+    await until(() => server.sockets.isEmpty, 'closed');
+  });
+
   test('disconnect() leaves no channel subscribed or pending', () async {
     final echo = Echo.reverb(key: 'k', host: server.host);
     addTearDown(echo.disconnect);
