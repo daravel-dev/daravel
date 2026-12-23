@@ -79,7 +79,8 @@ abstract final class CoordinatorErrorKind {
 /// Bulk calls of one worker sent as one message (Blueprint #141 K1b): the
 /// calls its credit window held back, sent together once credit came back.
 /// Each is served as if sent alone; the answers that are ready at once come
-/// back together in one [CoordinatorBatchReply].
+/// back together in one [CoordinatorBatchReply]. A batch of none is answered
+/// with none: everything the worker sent before it was taken off the port.
 final class CoordinatorBatch {
   /// [requests], answered on [replyTo].
   const CoordinatorBatch(this.requests, this.replyTo);
@@ -672,7 +673,9 @@ final class Coordinator {
       }
       _serve(message, CoordinatorPriority.bulk, into: ready);
     }
-    if (ready.isEmpty) {
+    // An empty batch asks whether the calls before it were taken off the
+    // port: they were.
+    if (ready.isEmpty && batch.requests.isNotEmpty) {
       return;
     }
     try {
@@ -795,15 +798,18 @@ final class Coordinator {
   }
 
   /// Serves up to [drainBatch] calls put off, normal ones first, then lets
-  /// the messages that arrived meanwhile through before the next batch.
+  /// the messages that arrived meanwhile through before the next batch. One
+  /// call in [_bulkEvery] is a bulk one while any waits: under normal calls
+  /// that keep coming it would never be dealt with otherwise.
   void _drain() {
     var served = 0;
     while (deferred > 0 && served < drainBatch) {
       served++;
+      final bulk =
+          _deferredNormal.isEmpty ||
+          (served % _bulkEvery == 0 && _deferredBulk.isNotEmpty);
       _serveDeferred(
-        _deferredNormal.isNotEmpty
-            ? _deferredNormal.removeFirst()
-            : _deferredBulk.removeFirst(),
+        bulk ? _deferredBulk.removeFirst() : _deferredNormal.removeFirst(),
       );
     }
     if (deferred > 0) {
@@ -815,6 +821,9 @@ final class Coordinator {
 
   /// Calls put off that are served in one turn of the event loop.
   static const int drainBatch = 64;
+
+  /// Bulk calls get 4 places in each [drainBatch] of 64.
+  static const int _bulkEvery = 16;
 
   /// While healthy, one served call in this many is classified by priority
   /// for [stats] (`served_by_priority`, counted for all of them): working
@@ -1173,6 +1182,10 @@ final class Coordinator {
     _probePort = null;
     _port?.close();
     _port = null;
+    // Put off for workers that have stopped waiting, or are gone: done now,
+    // it would change what a server that has stopped leaves behind.
+    _deferredNormal.clear();
+    _deferredBulk.clear();
   }
 }
 
@@ -1313,8 +1326,19 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// Bulk calls waiting for credit now.
   int get bulkWaiting => _bulkWaiting.length;
 
-  /// Bulk calls sent and not answered yet.
+  /// Bulk calls sent and not answered yet; one that timed out counts until
+  /// the coordinator has come to it.
   int get bulkInFlight => _bulkInFlight;
+
+  /// The credits of calls that timed out ([_askWhetherTaken]).
+  int _bulkTimedOut = 0;
+
+  /// How many of [_bulkTimedOut] the question under way is about; 0 when
+  /// there is none.
+  int _bulkAsked = 0;
+
+  /// Bulk calls whose callers still wait.
+  int get _bulkAwaited => _bulkInFlight - _bulkTimedOut;
 
   /// Bulk calls dropped or refused by a full buffer, and the batches sent.
   ({int dropped, int batches}) get bulkStats =>
@@ -1323,7 +1347,8 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// Calls [op] on [service] as a bulk call (broadcast fan-out, metrics,
   /// worker reports, records): sent at once while fewer than [bulkWindow]
   /// are unanswered, else kept, in order, until credit comes back (a reply,
-  /// or a call's timeout), then sent with the others waiting as one
+  /// or, for a call that timed out, once the coordinator has taken it off
+  /// its port), then sent with the others waiting as one
   /// [CoordinatorBatch]. Ordering holds between the bulk calls of this
   /// channel, not against its other calls. A full buffer applies
   /// [overflow]. The timeout counts from this call, in the buffer too.
@@ -1369,7 +1394,29 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     return waiting.completer.future;
   }
 
-  /// A bulk credit back (a reply, or a timeout). What waits is sent once
+  /// Asks the coordinator to answer an empty batch. Its port is a queue, so
+  /// the answer says that it has taken the calls which timed out before off
+  /// it, and their credits are free ([_onTaken]). Given back at the timeout
+  /// itself, they would let another window of calls onto the port of a
+  /// coordinator that does not come to them, at each timeout.
+  void _askWhetherTaken() {
+    if (_bulkAsked == 0 && _bulkTimedOut > 0) {
+      _bulkAsked = _bulkTimedOut;
+      _target.send(CoordinatorBatch(const [], _replies.sendPort));
+    }
+  }
+
+  void _onTaken() {
+    final free = _bulkAsked;
+    _bulkAsked = 0;
+    _bulkTimedOut -= free;
+    for (var i = 0; i < free; i++) {
+      _creditBack();
+    }
+    _askWhetherTaken();
+  }
+
+  /// A bulk credit back (a reply, or [_onTaken]). What waits is sent once
   /// half the window is free (or nothing is in flight), as one batch: a
   /// call per credit would send as many messages as before.
   void _creditBack() {
@@ -1468,7 +1515,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// coordinator.
   Future<void> flush({Duration timeout = const Duration(seconds: 2)}) async {
     final deadline = DateTime.now().add(timeout);
-    while ((_bulkWaiting.isNotEmpty || _bulkInFlight > 0) &&
+    while ((_bulkWaiting.isNotEmpty || _bulkAwaited > 0) &&
         !_closed &&
         DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -1601,7 +1648,6 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
 
   void _sweep() {
     final now = ProcessClock.now;
-    var credits = 0;
     _pending.removeWhere((_, call) {
       if (now < call.deadline) {
         return false;
@@ -1611,7 +1657,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       );
       onCallTimeout?.call(call.service);
       if (call.bulk) {
-        credits++;
+        _bulkTimedOut++;
       }
       return true;
     });
@@ -1630,11 +1676,9 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         return true;
       });
     }
-    // A timed-out call gives its credit back (ACK 206: not a refill on a
-    // timer, which would fire exactly when the coordinator is slow).
-    for (var i = 0; i < credits; i++) {
-      _creditBack();
-    }
+    // Not a refill on a timer (ACK 206), which would fire exactly when the
+    // coordinator is slow.
+    _askWhetherTaken();
     if (_pending.isEmpty && _bulkWaiting.isEmpty) {
       _sweeper?.cancel();
       _sweeper = null;
@@ -1647,6 +1691,10 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       return;
     }
     if (message is CoordinatorBatchReply) {
+      if (message.replies.isEmpty) {
+        _onTaken();
+        return;
+      }
       var credits = 0;
       for (final reply in message.replies) {
         if (_answer(reply)) {
@@ -1664,8 +1712,8 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   }
 
   /// Completes the call [reply] answers; whether it held a bulk credit
-  /// (given back by the caller). A call that timed out already is gone,
-  /// and gave its credit back then.
+  /// (given back by the caller). A call that timed out already is gone, and
+  /// its credit comes back by [_onTaken].
   bool _answer(CoordinatorReply reply) {
     final call = _pending.remove(reply.id);
     if (call == null) {
@@ -1803,7 +1851,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
         const CoordinatorException('Coordinator channel closed.'),
       );
     }
-    _bulkInFlight = 0;
+    _bulkInFlight = _bulkTimedOut = _bulkAsked = 0;
   }
 }
 
@@ -1904,7 +1952,7 @@ final class _PendingCall {
   final int started;
 
   /// Whether it holds one of the channel's bulk credits (K1b), given back
-  /// once: by its reply, or by its timeout.
+  /// once: by its reply, or after its timeout ([RemoteCoordinatorChannel._onTaken]).
   final bool bulk;
   final Completer<Object?> completer;
 }

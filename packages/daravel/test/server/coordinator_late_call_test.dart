@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -149,4 +150,54 @@ void main() {
     expect(await b.ask(['refresh', 'report', 'b', long]), isTrue);
     expect(await values.get('total'), 2);
   });
+
+  test(
+    'what a coordinator has put off is not done once it is closed',
+    () async {
+      final a = await worker();
+      coordinator.observeLag(const Duration(seconds: 1));
+      gate.holdCall = (_) => true;
+      a.ask(['put', 'total', 1]).ignore();
+      await until(() => gate.calls.length == 1, 'the write');
+      // Closed by the message after the write, before anything put off is done.
+      coordinator.register(_Closes(coordinator));
+      gate.open();
+      final answers = RawReceivePort();
+      addTearDown(answers.close);
+      coordinator.listen().send(
+        CoordinatorRequest(
+          id: 0,
+          service: 'closes',
+          op: 'x',
+          args: const <String, Object?>{},
+          replyTo: answers.sendPort,
+        ),
+      );
+      await until(() => !coordinator.isListening, 'the close');
+      await pumpEventQueue();
+      expect(await values.get('total'), isNull);
+    },
+  );
+}
+
+/// Closes the coordinator, as a critical call.
+final class _Closes with PrioritizedService implements CoordinatorService {
+  _Closes(this.coordinator);
+
+  final Coordinator coordinator;
+
+  @override
+  CoordinatorPriority get priority => CoordinatorPriority.critical;
+
+  @override
+  String get name => 'closes';
+
+  @override
+  Object? handle(String op, Map<String, Object?> args) {
+    coordinator.close();
+    return null;
+  }
+
+  @override
+  Map<String, Object?> stats() => const {};
 }

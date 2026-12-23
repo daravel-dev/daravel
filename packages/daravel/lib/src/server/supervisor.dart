@@ -261,7 +261,8 @@ final class _Worker {
   _Worker(this.index);
 
   /// Between `Isolate.spawn` and its answer: no isolate yet, and stop()
-  /// waits for it.
+  /// waits for it. Also while the end of one that failed to start is waited
+  /// for.
   bool spawning = false;
 
   final int index;
@@ -413,6 +414,11 @@ final class Supervisor {
   /// opened before it is killed: a little more than the application gives
   /// itself ([Application.failedStartTimeout]).
   static const Duration _releaseAllowance = Duration(seconds: 12);
+
+  /// How long the end of a killed isolate is waited for. It ends at the next
+  /// step of its Dart code, so only one that stands in a native call takes
+  /// longer.
+  static const Duration _killAllowance = Duration(seconds: 2);
   late final ReceivePort _inbox;
   late final SendPort _coordinatorPort;
   bool _stopping = false;
@@ -609,13 +615,22 @@ final class Supervisor {
         );
       }
     });
-    // Killed before it was ready: of its end only the listener matters.
+    // Killed before it was ready: of its end only the listener matters, and
+    // that it has come.
     var givenUp = false;
+    // It may have bound the port, and has not closed it.
+    var unclosed = false;
+    final ended = Completer<void>();
     exitPort.listen((_) {
+      if (!ended.isCompleted) {
+        ended.complete();
+      }
       if (givenUp) {
         _ending.remove(exitPort);
         exitPort.close();
-        _onUnclosed(worker);
+        if (unclosed) {
+          _onUnclosed(worker);
+        }
         return;
       }
       if (!worker.drained) {
@@ -631,13 +646,12 @@ final class Supervisor {
       // Not ready: it timed out (still booting, or hung) or it reported
       // WorkerFailed. Either way the caller reports this failure (start()
       // throws, a respawn counts it), so its exit must not be counted
-      // again as a crash: the ports are closed first, and the isolate is
+      // again as a crash: it is marked given up first, and the isolate is
       // killed. Without the kill a worker that timed out went on, bound
       // the port once ready and served as a worker nobody tracked,
       // drained or counted, next to the one spawned in its place.
       _ready.remove(worker.index);
-      // It may have bound the port, and has not closed it.
-      var unclosed = error is TimeoutException;
+      unclosed = error is TimeoutException;
       if (worker.releasing case final releasing?) {
         await releasing.future.timeout(
           _releaseAllowance,
@@ -652,20 +666,22 @@ final class Supervisor {
         );
         worker.releasing = null;
       }
-      if (unclosed && !_stopping && _keepsEndedListeners) {
-        givenUp = true;
-        _ending.add(exitPort);
-      } else {
-        exitPort.close();
-      }
+      givenUp = true;
+      _ending.add(exitPort);
       errorPort.close();
       worker.exitPort = null;
       worker.errorPort = null;
       worker.isolate = null;
+      worker.spawning = true;
       isolate.kill(priority: Isolate.immediate);
-      // Its exit is not reported (the ports are closed): what it opened
-      // while it booted is ended here.
+      // Its exit is not reported: what it opened while it booted is ended
+      // here.
       _endSessionsLater(worker, 'killed before it was ready');
+      // What it registered goes too, once it has ended: until then it may
+      // register more, and what it sent before is still on its way.
+      await ended.future.timeout(_killAllowance, onTimeout: () {});
+      worker.spawning = false;
+      _forget(worker);
       if (_stopping) {
         // Its exit is not reported: the stop must not wait for it.
         _checkAllStopped();
@@ -803,10 +819,7 @@ final class Supervisor {
     worker.port = null;
     worker.exited?.complete();
     worker.exited = null;
-    // Its presence members and broadcast ports would otherwise outlive it:
-    // ghosts in every presence channel, and a port per respawn that only
-    // ever grew.
-    coordinator.forgetWorker('daravel-worker-${worker.index}');
+    _forget(worker);
     // Died before ready without a WorkerFailed (an uncaught asynchronous
     // error, Isolate.exit): nothing else would complete its readiness
     // before the ready timeout, so its exit does (#442).
@@ -857,6 +870,12 @@ final class Supervisor {
     });
     _respawns.add(timer);
   }
+
+  /// Has the coordinator forget [worker], whose isolate has ended. Its
+  /// presence members and broadcast ports would otherwise outlive it: ghosts
+  /// in every presence channel, and a port per respawn that only ever grew.
+  void _forget(_Worker worker) =>
+      coordinator.forgetWorker('daravel-worker-${worker.index}');
 
   /// Stops the server, with exit code 1 as after a crash loop, when
   /// [worker] is gone without [transport] having let go of it.
@@ -1174,17 +1193,29 @@ final class Supervisor {
     // deadline below.
     _checkAllStopped();
     final deadline = options.shutdownTimeout + const Duration(seconds: 2);
-    await done.timeout(
+    await _finishing.future.timeout(
       deadline,
       onTimeout: () {
         for (final worker in _workers) {
-          if (worker.isolate != null) {
+          if (worker.isolate case final isolate?) {
             logger.warning('Killing worker ${worker.index} after timeout.');
-            worker.isolate?.kill(priority: Isolate.immediate);
-            worker.isolate = null;
+            worker.killed = true;
+            isolate.kill(priority: Isolate.immediate);
             // An application that goes on after stop() (a test, a host
             // embedding the server) would otherwise keep its sessions.
             _endSessionsLater(worker, 'killed at the stop');
+          }
+        }
+      },
+    );
+    // The last exit finishes the stop ([_onWorkerExit]).
+    await _finishing.future.timeout(
+      _killAllowance,
+      onTimeout: () {
+        for (final worker in _workers) {
+          if (worker.isolate != null) {
+            worker.isolate = null;
+            _forget(worker);
           }
         }
         _finish();
@@ -1385,11 +1416,16 @@ final class Supervisor {
     }
   }
 
+  /// Completes when every worker has ended, before what is left to do for
+  /// [done].
+  final Completer<void> _finishing = Completer<void>();
+
   void _finish() {
     if (_finished) {
       return;
     }
     _finished = true;
+    _finishing.complete();
     _inbox.close();
     for (final port in _ending) {
       port.close();

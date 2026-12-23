@@ -24,6 +24,7 @@ final class CallGate {
 
   final List<CoordinatorRequest> calls = [];
   final List<(SendPort, Object?)> answers = [];
+  final List<SendPort> _questions = [];
 
   /// Where the workers send.
   SendPort get port => _calls.sendPort;
@@ -42,6 +43,15 @@ final class CallGate {
           pass(call);
         }
       case CoordinatorBatch(:final requests, :final replyTo):
+        if (requests.isEmpty && calls.isNotEmpty) {
+          // It stays behind the calls that it asks about.
+          _questions.add(replyTo);
+          return;
+        }
+        if (holdCall != null && requests.any((r) => holdCall!(opOf(r)))) {
+          calls.addAll(requests);
+          return;
+        }
         _coordinator.send(
           CoordinatorBatch([
             for (final r in requests) _through(r),
@@ -84,6 +94,10 @@ final class CallGate {
     calls
       ..forEach(pass)
       ..clear();
+    for (final worker in _questions) {
+      _coordinator.send(CoordinatorBatch(const [], _of(worker)));
+    }
+    _questions.clear();
     for (final (worker, answer) in answers) {
       worker.send(answer);
     }

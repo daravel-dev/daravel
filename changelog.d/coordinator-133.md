@@ -7,6 +7,9 @@
 - `Cache.flushLocks()` on the `process` store no longer releases a lock that was acquired after it. A saturated coordinator put it off and served the acquisition first.
 - A read or a write of the `process` cache whose caller got a timeout is no longer done later. A saturated coordinator could write the value after the caller had released the lock around it, over the value of the next owner. `forget`, `flush` and revoked JWT ids are still done however late.
 - The coordinator grants no lease of a rate limit to a worker that has stopped waiting for it after 50 ms: it did so for five seconds, only to get it back. A worker and the coordinator now read one deadline on one clock, which a change of the system's time does not move.
+- Under calls to the `process` cache or presence channels that never pause, a saturated coordinator also deals with the broadcasts, metrics and reports it had put off: they get one place in 16. They waited until their callers gave up.
+- A broadcast, metrics publish or report that timed out holds its place among the 16 that a worker may have unanswered until the coordinator has come to it. Before, each timeout let 16 more onto the queue of a coordinator that did not answer.
+- What a worker isolate registered (presence members, subscriptions, reports) is forgotten when the supervisor kills it: because it did not get ready, or at a stop. `Supervisor.done` completes once such an isolate has ended, after two seconds at the latest when it stands in a native call. Nothing that a coordinator has put off is done after `Coordinator.close()`.
 
 ### Upgrade notes
 
