@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- Breaking: `daravel_mysql`: in `client` mode the `previous` of that `QueryException` is a `StatementTimeoutException`, no longer a `MySQLClientException`. Catch the former in both modes.
+- Breaking: `daravel_mysql`: with `statement_timeout_mode` `client`, the `previous` of the `QueryException` of a statement that ran past `DB_QUERY_TIMEOUT` is a `StatementTimeoutException`, no longer a `MySQLClientException`. Catch the former in both modes.

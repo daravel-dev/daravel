@@ -5,5 +5,5 @@
 
 ### Fixed
 
-- The `StateError` of a transaction rolled back because of a nested `DB.transaction` that late work called after its body had returned (while it still waited for the unique lock of a job, or for a cache write in the database) now says so. It said that the nested one was open when the body returned.
+- When late work starts a nested `DB.transaction` after the body of the outer one has returned, the outer one rolls back, and its `StateError` now says why. It said that the nested one was open when the body returned.
 - A `Queue.dispatch` that is the last statement of a transaction and that nothing awaits takes the unique lock of its job before the commit, as every other dispatch in a transaction does. It could take it only after the commit, too late to roll back.
