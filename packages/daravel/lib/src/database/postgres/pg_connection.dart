@@ -1286,6 +1286,10 @@ final class PgWireConnection implements PgConnection {
             : _transactionOver,
       );
     }
+    if (transaction != null && !transaction.isOfMigration) {
+      // Asked here, in the call: a statement that waits is written elsewhere.
+      transaction.isOfMigration = Zone.current[#daravelMigration] != null;
+    }
   }
 
   void _checkOpen() {
@@ -1304,8 +1308,8 @@ final class PgWireConnection implements PgConnection {
   static const String _endedItself =
       'The body of the transaction has ended it with a statement of its own '
       '(COMMIT, ROLLBACK or the like), and nothing more of it is sent: that '
-      'would be saved alone. A migration with such a script needs '
-      '`withinTransaction` false.';
+      'would be saved alone. Return from the body to commit, and throw to '
+      'roll back.';
 
   void _next() {
     while (_active == null && _queue.isNotEmpty && !_isBlocked) {
@@ -1334,7 +1338,7 @@ final class PgWireConnection implements PgConnection {
         _unsentOf(call);
         return;
       }
-      if (transaction.begun && _status == _idle) {
+      if (transaction.begun && _status == _idle && !transaction.isOfMigration) {
         // Asked here, for it may have waited behind the one that ended it. The
         // transaction fails too, though its body catches this.
         call.error = transaction.lost ??= pg.PgException(_endedItself);
@@ -2370,6 +2374,11 @@ final class _WireTransaction implements PgSession, PgSavepoints {
 
   /// Whether BEGIN was sent.
   bool begun = false;
+
+  /// Whether its body is a migration's: one whose script ends the transaction,
+  /// as a dump with a COMMIT in it does, goes on, or it would have run and not
+  /// be recorded.
+  bool isOfMigration = false;
 
   /// The error of something that was owed. Only the ROLLBACK of the whole
   /// transaction is sent after it. Without its BEGIN every statement would
