@@ -1052,7 +1052,8 @@ final class FileStore
   static const String _locksName = 'locks';
   static const String _mutexName = 'mutex';
 
-  /// The lock file of [_deleteInTurn], beside the mutexes of the keys.
+  /// The lock file of the forgets that go one after the other (Windows and
+  /// macOS), beside the mutexes of the keys.
   static const String _forgetName = 'forget.lock';
 
   /// Runs [body] holding the OS mutex of the lock [name] (apart from the
@@ -1426,7 +1427,7 @@ final class FileStore
   /// gone", it let `forget` answer true and leave the entry (#617).
   ///
   /// Whether this call deleted [file]: of several at once, one alone did,
-  /// except on Windows ([_deleteInTurn]).
+  /// except on Windows ([_deleteInTurn]) and macOS ([debugDeletesInTurn]).
   static Future<bool> _delete(File file) async {
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
@@ -1453,6 +1454,53 @@ final class FileStore
     final code = error.osError?.errorCode;
     return (Platform.isWindows || debugTreatAsWindows) &&
         (code == 5 || code == 32);
+  }
+
+  /// Whether several deletes of one file at the same moment can all succeed
+  /// here, as on macOS, so that [forget] makes them [oneAtATime]. Windows,
+  /// where they can too, has a way of its own ([_deleteInTurn]).
+  @visibleForTesting
+  static bool debugDeletesInTurn = Platform.isMacOS;
+
+  /// The last call of [oneAtATime] in this isolate, per lock file.
+  static final Map<String, Future<void>> _turns = <String, Future<void>>{};
+
+  /// Runs [body] while no other call for the same [lock] file does, in this
+  /// isolate, another one or another process; an error when that takes longer
+  /// than [timeout]. Also for the session files of `daravel_session`.
+  ///
+  /// The calls of this isolate queue first, so one of them at a time has the
+  /// file open. A [FileMutex], not the lock of a [RandomAccessFile]: except on
+  /// Windows that one belongs to the process, and its isolates share it.
+  @internal
+  static Future<T> oneAtATime<T>(
+    File lock,
+    Future<T> Function() body, {
+    Duration timeout = _lockTimeout,
+  }) async {
+    final previous = _turns[lock.path];
+    final done = Completer<void>();
+    final turn = _turns[lock.path] = done.future;
+    try {
+      await previous;
+      final mutex = await FileMutex.open(lock);
+      try {
+        if (!await mutex.lock(timeout)) {
+          throw FileSystemException(
+            'The lock file was held for longer than $timeout',
+            lock.path,
+          );
+        }
+        return await body();
+      } finally {
+        await mutex.close();
+      }
+    } finally {
+      done.complete();
+      if (identical(_turns[lock.path], turn)) {
+        unawaited(_turns.remove(lock.path));
+      }
+    }
   }
 
   /// [_delete] on Windows, where two deletes of one file at the same moment
@@ -1662,6 +1710,18 @@ final class FileStore
 
   @override
   Future<bool> forget(String key) async {
+    if (!debugDeletesInTurn) {
+      return _forget(key);
+    }
+    final type = await FileSystemEntity.type(_path(key), followLinks: false);
+    return type != FileSystemEntityType.notFound &&
+        await oneAtATime(
+          File(p.join(directory, _mutexName, _forgetName)),
+          () => _forget(key),
+        );
+  }
+
+  Future<bool> _forget(String key) async {
     final path = _path(key);
     // Whatever is there: a link that leads nowhere does not "exist".
     switch (await FileSystemEntity.type(path, followLinks: false)) {
