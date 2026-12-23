@@ -16,9 +16,9 @@ void main() {
   test('the usual names stay, whatever an application makes up', () {
     final names = FieldNames();
     final usual = names.length;
-    expect(utf8.decode(names['content-type']!), 'content-type: ');
+    expect(utf8.decode(names['content-type']!.bytes), 'content-type: ');
     names.keep('x-mine');
-    expect(utf8.decode(names['x-mine']!), 'x-mine: ');
+    expect(utf8.decode(names['x-mine']!.bytes), 'x-mine: ');
     for (var i = 0; i < 10000; i++) {
       names.keep('x-$i');
     }
@@ -30,6 +30,20 @@ void main() {
       expect(names[name], isNotNull, reason: name);
     }
     expect(usual, lessThan(FieldNames.most ~/ 2));
+  });
+
+  test('a whole line only for a constant of the framework, itself', () {
+    final names = FieldNames();
+    const value = 'nosniff';
+    final line = names['x-content-type-options']!.line(value);
+    expect(utf8.decode(line!), 'x-content-type-options: nosniff\r\n');
+    // The same text from anywhere else is checked and written as any value.
+    final made = String.fromCharCodes(value.codeUnits);
+    expect(names['x-content-type-options']!.line(made), isNull);
+    expect(names['x-content-type-options']!.line('DENY'), isNull);
+    expect(names['x-frame-options']!.line(value), isNull);
+    names.keep('x-mine');
+    expect(names['x-mine']!.line(value), isNull);
   });
 
   test('a long name is not kept', () {

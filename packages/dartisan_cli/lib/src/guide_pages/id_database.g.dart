@@ -586,7 +586,54 @@ final class LegacyOrder extends Model {
 Transaksi berlaku per koneksi, seperti di Laravel. Query di koneksi lain di
 dalam `DB.transaction(...)` tidak ikut bergabung, jadi tetap ter-commit
 meskipun transaksinya di-rollback. `DB.transaction(..., connection:
-'legacy')` memulai transaksinya sendiri di koneksi itu.
+'legacy')` memulai transaksinya sendiri di koneksi itu. Di dalamnya, koneksi
+default tetap mengenal transaksinya sendiri: query di koneksi itu menjadi
+bagian dari transaksi luar, `DB.transaction` di koneksi itu menjadi savepoint
+di sana, dan `DB.inTransaction` bernilai true.
+
+```dart
+await DB.transaction(() async {
+  final order = await Order.create({'total': 100});
+  await DB.transaction(() async {
+    await DB.table('orders', connection: 'legacy').insert({'id': order.id});
+    // Part of the outer transaction, as a query on the default connection.
+    await order.update({'exported': true});
+  }, connection: 'legacy');
+});
+```
+
+Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
+
+- Transaksi dalam di-commit saat body-nya selesai. Sesudah itu transaksi luar
+  masih bisa di-rollback, bersama semua yang dilakukan di koneksinya.
+- `attempts:` mengulang transaksi, bukan savepoint. Saat transaksi dalam
+  diulang, body-nya berjalan lagi, dan apa yang ditulis percobaan yang gagal di
+  koneksi luar tetap ada. Tulislah di sana setelah transaksi dalam selesai.
+  Transaksi hanya diulang untuk error di koneksinya sendiri: deadlock di
+  koneksi luar diteruskan ke transaksi luar, sedangkan untuk deadlock di
+  koneksi dalam, transaksi dalam itulah yang memerlukan `attempts:`.
+- Savepoint di koneksi luar berakhir bersama body transaksi dalam yang
+  membukanya. Jika body itu dihentikan (`timeout:`-nya terlampaui, atau
+  dibatalkan), gagal, atau selesai tanpa meng-`await` savepoint tersebut,
+  savepoint itu di-rollback dan transaksi luar berjalan terus tanpanya. Apa pun
+  yang masih diminta body itu dari koneksi luar akan melempar
+  `TransactionTimeoutException`, `OperationCancelledException`, atau
+  `StateError`. Body yang dihentikan mendapat error itu dari semua koneksi,
+  kecuali di dalam `CancellationToken.uncancellable`: yang berjalan di sana
+  tetap bisa memakai koneksi tanpa transaksi, sehingga lock yang diambil di
+  situ tetap dilepas.
+- Jika transaksi luar berakhir lebih dulu (`timeout:`-nya terlampaui, atau
+  body-nya tidak meng-`await` transaksi dalam), transaksi dalam tetap berjalan
+  dan di-commit atau di-rollback sendiri. Apa pun di sana yang menyebut koneksi
+  luar akan melempar error yang sama, termasuk savepoint di koneksi itu yang
+  sedang ditunggu body transaksi dalam.
+- Query di koneksi luar yang sudah dipanggil body transaksi dalam tanpa
+  `await` tetap diselesaikan, dan transaksi luar menunggunya. Jika query itu
+  gagal, transaksi luar di-rollback, sedangkan transaksi dalam mungkin sudah
+  di-commit.
+- Pakai urutan koneksi yang sama di cabang-cabang yang berjalan bersamaan
+  (`Future.wait`). Dengan SQLite atau pool berisi satu koneksi, dua cabang yang
+  mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
 
 ### Membandingkan migrasi dengan database
 
@@ -2034,7 +2081,8 @@ Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
 pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
 pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
 transaksi: yang pertama mengunci barisnya, yang kedua menulisnya. Di dalam
-`DB.transaction`, keduanya berjalan dalam sebuah savepoint. Penguncian itu
+`DB.transaction`, keduanya berjalan dalam sebuah savepoint, dan tetap dihitung
+sebagai satu query bila body tidak meng-`await`-nya. Penguncian itu
 memerlukan `SELECT` pada tabelnya dan `UPDATE` pada paling sedikit satu kolomnya,
 juga untuk `delete`: role yang hanya boleh menghapus mendapat `QueryException`
 (`permission denied`). Dengan row level security, `delete` dengan limit melewati
@@ -2249,6 +2297,13 @@ gagal dengan `UniqueConstraintViolationException`. Di MySQL dan MariaDB, penulis
 bersamaan bisa deadlock. `insert` mengulanginya sendiri, tetapi di dalam transaksi
 Anda seluruh transaksi hilang, jadi berikan `attempts:`.
 
+Bila database yang membuat key-nya, `insertGetId(row, idColumn: 'code')`
+mengembalikannya. Di PostgreSQL dan SQLite hasilnya adalah isi `idColumn` pada baris
+itu, termasuk key berupa teks atau nilai default; di MySQL dan MariaDB hasilnya selalu
+`AUTO_INCREMENT` terakhir. Tabel tanpa kolom itu menolak insert-nya. Kecuali di
+SQLite, bila `INTEGER PRIMARY KEY` tabel itu bernama lain: key itulah yang
+dikembalikan.
+
 ## Kolom vector
 
 Di PostgreSQL dengan [pgvector](https://github.com/pgvector/pgvector) dan di MariaDB
@@ -2385,6 +2440,11 @@ sudah membuatnya lebih dulu, mengembalikan baris itu; `firstOrCreate` dan
 `updateOrCreate` memakainya, seperti di Laravel 12. Di dalam transaksi,
 insert-nya berjalan dalam savepoint, sehingga insert yang ditolak tidak
 membatalkan transaksi (PostgreSQL akan membatalkannya bila tidak begitu).
+Observer `created` atau `saved` termasuk dalam proses create itu, seperti di
+Laravel: bila insert milik observer melanggar unique index, di luar transaksi
+baris barunya tetap ada dan dikembalikan sebagai baris yang sudah ada,
+sedangkan di dalam transaksi savepoint-nya menghapus baris itu dan
+exception-nya dilempar.
 
 Berbeda dengan Laravel, pesannya mempertahankan placeholder `?` dan hanya
 baris pertama dari error driver, sehingga nilai binding (hash password,
@@ -2981,6 +3041,15 @@ halaman sebelumnya. Laravel menambahkan batas itu setelah kondisinya apa
 adanya. `OR` yang ditulis di dalam SQL mentah (`whereRaw`) tidak dapat
 dikenali: tulis di dalam tanda kurung, atau penelusuran dapat mengulang
 halaman.
+
+`chunkById()` membaca nilai untuk melanjutkan dari baris terakhir setiap
+halaman. Query yang tidak memilih kolom itu, atau baris terakhir yang berisi
+`NULL` di sana, menghasilkan `StateError` setelah callback menerima halaman
+tersebut, juga bila itu satu-satunya halaman, seperti di Laravel: `The
+chunkById operation was aborted because the [id] column is not present in the
+query result.` Bila kolom itu bernama lain di baris hasil, sebutkan namanya:
+`select(['posts.id as post_id'])` dengan
+`chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
 
 `?cursor=` yang bukan cursor dari query tersebut dibaca sebagai tidak ada
 cursor, sehingga hasilnya halaman pertama: cursor yang bukan base64 dari

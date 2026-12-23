@@ -607,6 +607,41 @@ void databaseOutageTests(
     }
   });
 
+  test('a write in a transaction on another connection goes by the '
+      'transaction of its own connection', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(server, proxy: proxy, env: env);
+    await outage.expectBack();
+    proxy.cutAfter = 'book';
+    await outage.expectUnavailable('/write-in-other');
+    expect(proxy.cutAfter, isNull);
+    expect(await outage.countOf(server, null), 0);
+    // Here that one has committed, and the innermost is still open.
+    await outage.expectBack();
+    proxy.cutAfter = 'stool';
+    await outage.expectMayHaveRun('/write-in-other-after-commit-sql');
+    expect(proxy.cutAfter, refusesAfterCommit ? isNotNull : isNull);
+    proxy.cutAfter = null;
+    expect(await outage.countOf(server, 'stool'), refusesAfterCommit ? 0 : 1);
+  });
+
+  test('a transaction inside one on another connection is a 500 when its own '
+      'body has committed it', () async {
+    final proxy = await server.proxy();
+    final outage = await _Outage.boot(
+      server,
+      otherProxy: proxy,
+      env: env,
+      cut: () {
+        proxy.away();
+        Timer(const Duration(milliseconds: 50), proxy.back);
+      },
+    );
+    await outage.expectBack();
+    await outage.expectMayHaveRun('/other-cut-after-commit-sql');
+    expect(await outage.countOf(server, 'stand'), 1);
+  });
+
   test('a write the server ends is a 503 when it says so', () async {
     final outage = await _Outage.boot(server, env: env, sleep: slowWrite);
     final admin = await server.boot();
@@ -708,6 +743,7 @@ final class _Outage {
   static Future<_Outage> boot(
     StoreServer server, {
     ServerProxy? proxy,
+    ServerProxy? otherProxy,
     Map<String, String> env = const {},
     String sleep = 'SELECT 1',
     void Function()? cut,
@@ -715,207 +751,259 @@ final class _Outage {
     final app = await server.boot(
       proxy: proxy,
       env: env,
-      build: (builder) => builder.withRouting(
-        web: (router) => router
-          ..get('/read', (_) => DB.select('SELECT 1 AS one'))
-          ..get('/sleep', (_) => DB.select(sleep))
-          ..get('/slow-write', (_) async {
-            await DB.statement(sleep);
-            return 'done';
+      // A second connection to the same server.
+      build: (builder) => builder
+          .withDatabaseConnection('other', (_) {
+            final uri = Uri.parse(server.address);
+            final url = otherProxy == null
+                ? uri
+                : uri.replace(host: '127.0.0.1', port: otherProxy.port);
+            return ConnectionConfig.fromUrl('$url');
           })
-          ..get('/orders', (_) => DB.table('orders').get())
-          ..get('/count', (_) async => '${await DB.table('orders').count()}')
-          ..get(
-            '/with',
-            (_) =>
-                DB.select('WITH o AS (SELECT * FROM orders) SELECT * FROM o'),
-          )
-          ..get(
-            '/find/{item}',
-            (request) => DB
-                .table('orders')
-                .where('item', request.param('item'))
-                .limit(5)
-                .get(),
-          )
-          // The client does not see that its statements are gone.
-          ..get('/forget', (_) async {
-            await DB.unprepared(
-              r"DO $$ BEGIN EXECUTE 'DEALLOCATE ALL'; END $$",
-            );
-            return 'done';
-          })
-          ..get('/insert', (_) async {
-            await DB.table('orders').insert({'item': 'lamp'});
-            return 'done';
-          })
-          ..get('/insert-two', (_) async {
-            await DB.table('orders').insert([
-              {'item': 'lamp'},
-              {'item': 'lamp'},
-            ]);
-            return 'done';
-          })
-          ..get(
-            '/insert-id',
-            (_) async =>
-                '${await DB.table('orders').insertGetId({'item': 'desk'})}',
-          )
-          ..get('/statement', (_) async {
-            await DB.statement('INSERT INTO orders (item) VALUES (?)', [
-              'chair',
-            ]);
-            return 'done';
-          })
-          ..get('/script', (_) async {
-            await DB.unprepared("INSERT INTO orders (item) VALUES ('shelf')");
-            return 'done';
-          })
-          ..get(
-            '/write-nested',
-            (_) => DB.transaction(
-              () => DB.transaction(
-                () => DB.table('orders').insert({'item': 'book'}),
-              ),
-            ),
-          )
-          ..get(
-            '/transaction',
-            (_) => DB.transaction(() => DB.select('SELECT 1 AS one')),
-          )
-          ..get('/lost', (_) {
-            return DB.transaction(() async {
-              await DB.select('SELECT 1');
-              cut!();
-              return DB.select('SELECT 2');
-            });
-          })
-          ..get('/cut-at-the-end', (_) {
-            return DB.transaction(() async {
-              await DB.table('orders').insert({'item': 'stand'});
-              cut!();
-              // Work that is not the database's, until the loss is known.
-              await Future<void>.delayed(const Duration(milliseconds: 100));
-              return 'done';
-            });
-          })
-          ..get('/cut-after-commit-sql', (_) {
-            return DB.transaction(() async {
-              await DB.table('orders').insert({'item': 'stand'});
-              await DB.unprepared('COMMIT');
-              cut!();
-              await Future<void>.delayed(const Duration(milliseconds: 100));
-              return 'done';
-            });
-          })
-          ..get('/api-gone', (_) {
-            return DB.transaction<String>(() async {
-              await DB.table('orders').insert({'item': 'stand'});
-              throw const SocketException('Connection refused');
-            });
-          })
-          ..get('/lost-nested', (_) {
-            return DB.transaction(() async {
-              await DB.select('SELECT 1');
-              return DB.transaction(() async {
-                cut!();
-                return DB.select('SELECT 2');
-              });
-            });
-          })
-          ..get('/lost-caught', (_) {
-            return DB.transaction(() async {
-              await DB.select('SELECT 1');
-              try {
-                await DB.transaction(() async {
+          .withRouting(
+            web: (router) => router
+              ..get('/read', (_) => DB.select('SELECT 1 AS one'))
+              ..get('/sleep', (_) => DB.select(sleep))
+              ..get('/slow-write', (_) async {
+                await DB.statement(sleep);
+                return 'done';
+              })
+              ..get('/orders', (_) => DB.table('orders').get())
+              ..get(
+                '/count',
+                (_) async => '${await DB.table('orders').count()}',
+              )
+              ..get(
+                '/with',
+                (_) => DB.select(
+                  'WITH o AS (SELECT * FROM orders) SELECT * FROM o',
+                ),
+              )
+              ..get(
+                '/find/{item}',
+                (request) => DB
+                    .table('orders')
+                    .where('item', request.param('item'))
+                    .limit(5)
+                    .get(),
+              )
+              // The client does not see that its statements are gone.
+              ..get('/forget', (_) async {
+                await DB.unprepared(
+                  r"DO $$ BEGIN EXECUTE 'DEALLOCATE ALL'; END $$",
+                );
+                return 'done';
+              })
+              ..get('/insert', (_) async {
+                await DB.table('orders').insert({'item': 'lamp'});
+                return 'done';
+              })
+              ..get('/insert-two', (_) async {
+                await DB.table('orders').insert([
+                  {'item': 'lamp'},
+                  {'item': 'lamp'},
+                ]);
+                return 'done';
+              })
+              ..get(
+                '/insert-id',
+                (_) async =>
+                    '${await DB.table('orders').insertGetId({'item': 'desk'})}',
+              )
+              ..get('/statement', (_) async {
+                await DB.statement('INSERT INTO orders (item) VALUES (?)', [
+                  'chair',
+                ]);
+                return 'done';
+              })
+              ..get('/script', (_) async {
+                await DB.unprepared(
+                  "INSERT INTO orders (item) VALUES ('shelf')",
+                );
+                return 'done';
+              })
+              ..get(
+                '/write-nested',
+                (_) => DB.transaction(
+                  () => DB.transaction(
+                    () => DB.table('orders').insert({'item': 'book'}),
+                  ),
+                ),
+              )
+              ..get(
+                '/transaction',
+                (_) => DB.transaction(() => DB.select('SELECT 1 AS one')),
+              )
+              ..get('/lost', (_) {
+                return DB.transaction(() async {
+                  await DB.select('SELECT 1');
                   cut!();
-                  await DB.select('SELECT 2');
+                  return DB.select('SELECT 2');
                 });
-              } on Exception {
-                // The body goes on without it.
-              }
-              return DB.select('SELECT 3');
-            });
-          })
-          ..get(
-            '/write',
-            (_) => DB.transaction(
-              () => DB.table('orders').insert({'item': 'book'}),
-            ),
-          )
-          ..get(
-            '/after-schema',
-            (_) => DB.transaction(() async {
-              await DB.unprepared('CREATE INDEX by_item ON orders (item)');
-              return DB.table('orders').insert({'item': 'stool'});
-            }),
-          )
-          ..get(
-            '/after-commit-sql',
-            (_) => DB.transaction(() async {
-              await DB.table('orders').insert({'item': 'bench'});
-              await DB.unprepared('COMMIT');
-              return DB.table('orders').insert({'item': 'stool'});
-            }),
-          )
-          ..get(
-            '/read-after-commit-sql',
-            (_) => DB.transaction(() async {
-              await DB.table('orders').insert({'item': 'bench'});
-              await DB.unprepared('COMMIT');
-              // With a value: MySQL has a text without one checked first.
-              return DB.select('SELECT * from orders WHERE id > ?', [0]);
-            }),
-          )
-          ..get(
-            '/write-after-error',
-            (_) => DB.transaction(() async {
-              await DB.select('SELECT 1');
-              try {
-                await DB.transaction(() => DB.select('SELECT no_such_column'));
-              } on QueryException {
-                // The savepoint is rolled back.
-              }
-              return DB.table('orders').insert({'item': 'book'});
-            }),
-          )
-          ..get('/after-commit', (_) {
-            return DB
-                .transaction(() async {
-                  await DB.table('orders').insert({'item': 'sofa'});
-                  await DB.afterCommit(() async {
-                    cut!();
-                    for (var i = 0; i < 6; i++) {
-                      // Until no connection is left that was open.
-                      await DB
-                          .select('SELECT 1')
-                          .then<void>((_) {}, onError: (_) {});
-                    }
-                    await DB.table('orders').insert({'item': 'sofa'});
-                  });
-                })
-                .then((_) => 'done');
-          })
-          ..get('/after-nested', (_) {
-            return DB
-                .transaction(() async {
-                  await DB.transaction(() async {
-                    await DB.table('orders').insert({'item': 'sofa'});
-                    await DB.afterCommit(() async {
-                      cut!();
-                      await DB.transaction(() => DB.select('SELECT 1'));
+              })
+              ..get('/cut-at-the-end', (_) {
+                return DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'stand'});
+                  cut!();
+                  // Work that is not the database's, until the loss is known.
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  return 'done';
+                });
+              })
+              ..get('/cut-after-commit-sql', (_) {
+                return DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'stand'});
+                  await DB.unprepared('COMMIT');
+                  cut!();
+                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  return 'done';
+                });
+              })
+              ..get('/other-cut-after-commit-sql', (_) {
+                return DB.transaction(
+                  () => DB.transaction(() async {
+                    await DB.table('orders', connection: 'other').insert({
+                      'item': 'stand',
                     });
+                    await DB.manager.unprepared('COMMIT', 'other');
+                    cut!();
+                    await Future<void>.delayed(
+                      const Duration(milliseconds: 100),
+                    );
+                    return 'done';
+                  }, connection: 'other'),
+                );
+              })
+              ..get('/write-in-other', (_) {
+                return DB.transaction(
+                  () => DB.transaction(() async {
+                    await DB.table('orders', connection: 'other').insert({
+                      'item': 'stand',
+                    });
+                    return DB.table('orders').insert({'item': 'book'});
+                  }, connection: 'other'),
+                );
+              })
+              ..get('/write-in-other-after-commit-sql', (_) {
+                return DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'bench'});
+                  await DB.unprepared('COMMIT');
+                  return DB.transaction(
+                    () => DB.table('orders').insert({'item': 'stool'}),
+                    connection: 'other',
+                  );
+                });
+              })
+              ..get('/api-gone', (_) {
+                return DB.transaction<String>(() async {
+                  await DB.table('orders').insert({'item': 'stand'});
+                  throw const SocketException('Connection refused');
+                });
+              })
+              ..get('/lost-nested', (_) {
+                return DB.transaction(() async {
+                  await DB.select('SELECT 1');
+                  return DB.transaction(() async {
+                    cut!();
+                    return DB.select('SELECT 2');
                   });
-                })
-                .then((_) => 'done');
-          })
-          ..get('/own-commit', (_) async {
-            await DB.unprepared(
-              "BEGIN; INSERT INTO orders (item) VALUES ('pen'); COMMIT",
-            );
-            return 'done';
-          }),
-      ),
+                });
+              })
+              ..get('/lost-caught', (_) {
+                return DB.transaction(() async {
+                  await DB.select('SELECT 1');
+                  try {
+                    await DB.transaction(() async {
+                      cut!();
+                      await DB.select('SELECT 2');
+                    });
+                  } on Exception {
+                    // The body goes on without it.
+                  }
+                  return DB.select('SELECT 3');
+                });
+              })
+              ..get(
+                '/write',
+                (_) => DB.transaction(
+                  () => DB.table('orders').insert({'item': 'book'}),
+                ),
+              )
+              ..get(
+                '/after-schema',
+                (_) => DB.transaction(() async {
+                  await DB.unprepared('CREATE INDEX by_item ON orders (item)');
+                  return DB.table('orders').insert({'item': 'stool'});
+                }),
+              )
+              ..get(
+                '/after-commit-sql',
+                (_) => DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'bench'});
+                  await DB.unprepared('COMMIT');
+                  return DB.table('orders').insert({'item': 'stool'});
+                }),
+              )
+              ..get(
+                '/read-after-commit-sql',
+                (_) => DB.transaction(() async {
+                  await DB.table('orders').insert({'item': 'bench'});
+                  await DB.unprepared('COMMIT');
+                  // With a value: MySQL has a text without one checked first.
+                  return DB.select('SELECT * from orders WHERE id > ?', [0]);
+                }),
+              )
+              ..get(
+                '/write-after-error',
+                (_) => DB.transaction(() async {
+                  await DB.select('SELECT 1');
+                  try {
+                    await DB.transaction(
+                      () => DB.select('SELECT no_such_column'),
+                    );
+                  } on QueryException {
+                    // The savepoint is rolled back.
+                  }
+                  return DB.table('orders').insert({'item': 'book'});
+                }),
+              )
+              ..get('/after-commit', (_) {
+                return DB
+                    .transaction(() async {
+                      await DB.table('orders').insert({'item': 'sofa'});
+                      await DB.afterCommit(() async {
+                        cut!();
+                        for (var i = 0; i < 6; i++) {
+                          // Until no connection is left that was open.
+                          await DB
+                              .select('SELECT 1')
+                              .then<void>((_) {}, onError: (_) {});
+                        }
+                        await DB.table('orders').insert({'item': 'sofa'});
+                      });
+                    })
+                    .then((_) => 'done');
+              })
+              ..get('/after-nested', (_) {
+                return DB
+                    .transaction(() async {
+                      await DB.transaction(() async {
+                        await DB.table('orders').insert({'item': 'sofa'});
+                        await DB.afterCommit(() async {
+                          cut!();
+                          await DB.transaction(() => DB.select('SELECT 1'));
+                        });
+                      });
+                    })
+                    .then((_) => 'done');
+              })
+              ..get('/own-commit', (_) async {
+                await DB.unprepared(
+                  "BEGIN; INSERT INTO orders (item) VALUES ('pen'); COMMIT",
+                );
+                return 'done';
+              }),
+          ),
     );
     final log = MemoryHandler();
     app.container.make<ExceptionHandler>().logger = Logger(handlers: [log]);

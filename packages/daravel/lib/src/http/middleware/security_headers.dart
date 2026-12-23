@@ -22,6 +22,9 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
     this.contentSecurityPolicy,
   });
 
+  /// The default of [referrerPolicy].
+  static const String _referrerPolicy = 'strict-origin-when-cross-origin';
+
   /// `X-Frame-Options` applied to HTML responses.
   final String frameOptions;
 
@@ -57,17 +60,20 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
     // Copied for the first header that is missing, once for all of them;
     // changed in place in a response of the framework's own.
     Headers? changed;
-    void setIfAbsent(String name, String value) {
-      if (!current.has(name)) {
-        (changed ??= response.isOwn ? current : current.copy()).set(
-          name,
-          value,
-        );
+    void setIfAbsent(String name, String value, {bool isOwn = false}) {
+      if (current.hasLower(name)) {
+        return;
       }
+      final headers = changed ??= response.isOwn ? current : current.copy();
+      isOwn ? headers.setOwn(name, value) : headers.set(name, value);
     }
 
-    setIfAbsent('x-content-type-options', 'nosniff');
-    setIfAbsent('referrer-policy', referrerPolicy);
+    setIfAbsent('x-content-type-options', 'nosniff', isOwn: true);
+    setIfAbsent(
+      'referrer-policy',
+      referrerPolicy,
+      isOwn: identical(referrerPolicy, _referrerPolicy),
+    );
     final contentType = current.contentType;
     if (contentType != null &&
         contentType != 'application/json' &&
@@ -85,10 +91,11 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
       setIfAbsent(
         'strict-transport-security',
         'max-age=${hstsMaxAge.inSeconds}; includeSubDomains',
+        isOwn: true,
       );
     }
     if (noStoreWhenAuthenticated && request.headers.has('authorization')) {
-      setIfAbsent('cache-control', 'no-store');
+      setIfAbsent('cache-control', 'no-store', isOwn: true);
     }
     final headers = changed;
     return headers == null || identical(headers, current)

@@ -27,6 +27,7 @@ ctor Heartbeat.new(jobId:) optional String?
 ctor Heartbeat.new(jobMaxExceptions:) optional int?
 ctor Heartbeat.new(jobMaxTries:) optional int?
 ctor Heartbeat.new(jobName:) optional String?
+ctor Heartbeat.new(jobReservation:) optional String?
 ctor Heartbeat.new(jobReservedAtMs:) optional int?
 ctor Heartbeat.new(jobReservedUntilMs:) optional int?
 ctor Heartbeat.new(jobRetryAfterMs:) optional int?
@@ -346,6 +347,7 @@ member Heartbeat.jobId field final String?
 member Heartbeat.jobMaxExceptions field final int?
 member Heartbeat.jobMaxTries field final int?
 member Heartbeat.jobName field final String?
+member Heartbeat.jobReservation field final String?
 member Heartbeat.jobReservedAtMs field final int?
 member Heartbeat.jobReservedUntilMs field final int?
 member Heartbeat.jobRetryAfterMs field final int?

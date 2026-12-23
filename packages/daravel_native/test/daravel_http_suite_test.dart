@@ -21,6 +21,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_native/src/native_transport.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/http/answer_headers_wire_test.dart'
+    as http_answer_headers_wire;
 import '../../daravel/test/http/body_default_limit_socket_test.dart'
     as http_body_default_limit_socket;
 import '../../daravel/test/http/body_limit_ceiling_test.dart'
@@ -259,6 +261,7 @@ void main() {
     'http/body_default_limit_socket_test.dart',
     http_body_default_limit_socket.main,
   );
+  group('http/answer_headers_wire_test.dart', http_answer_headers_wire.main);
   group('http/body_limit_ceiling_test.dart', http_body_limit_ceiling.main);
   group('http/cache_headers_test.dart', http_cache_headers.main);
   group('http/chunked_body_limit_test.dart', http_chunked_body_limit.main);
