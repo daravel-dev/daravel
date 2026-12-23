@@ -185,6 +185,11 @@ pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
         }
         headers.push((range(b, n), range(b, v)));
     }
+    // Lines behind the words of Connection.
+    // Whoever writes them down has 16 bits for their number.
+    if headers.len() > fields.min(u16::MAX as usize) {
+        return Err(431);
+    }
     // One reader would take the length, another the chunks.
     if coded != chunked || chunked && (length.is_some() || minor == 0) || (host.is_none() && minor == 1) {
         return Err(400);
@@ -391,6 +396,10 @@ mod tests {
         assert_eq!(head(of(9).as_bytes(), 10).unwrap().headers.len(), 10);
         assert_eq!(head(of(10).as_bytes(), 10).unwrap_err(), 431);
         assert_eq!(head(of(100_000).as_bytes(), 65_535).unwrap_err(), 431);
+        // With those behind them.
+        let and = |n: usize| of(5).replace("\r\n\r\n", &format!("\r\n{}\r\n", "a: b\r\n".repeat(n)));
+        assert_eq!(head(and(4).as_bytes(), 10).unwrap().headers.len(), 10);
+        assert_eq!(head(and(5).as_bytes(), 10).unwrap_err(), 431);
     }
 
     #[test]

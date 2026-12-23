@@ -46,6 +46,9 @@ const LINGER: Duration = Duration::from_secs(10);
 /// WebSocket) may be lost.
 const PARTING: Duration = Duration::from_secs(2);
 
+/// And for so many bytes: what may have been on its way, not a flood.
+const PARTED: usize = 512 << 10;
+
 #[derive(PartialEq)]
 enum State {
     Connecting,
@@ -77,6 +80,8 @@ struct Pipe {
     broken: bool,
     /// [PARTING] runs.
     parts: bool,
+    /// Bytes that came since Dart closed it.
+    late: usize,
     tell: bool,
     /// It was a connection of HTTP.
     adopted: bool,
@@ -87,9 +92,10 @@ impl Pipe {
         if self.adopted { Lane::Upgraded } else { Lane::Client }
     }
 
-    /// Whether the peer may be sending still when Dart has said all.
+    /// Whether the peer may be sending still when Dart has said all, and has
+    /// not sent too much.
     fn may_send_on(&self) -> bool {
-        self.adopted && !self.ended
+        self.adopted && !self.ended && self.late <= PARTED
     }
 
     /// Sends what waits: whether the peer took any of it. If so, it has its
@@ -180,6 +186,7 @@ impl Pipes {
             shut: false,
                     broken: false,
                     parts: false,
+                    late: 0,
             tell: false,
             adopted: true,
         });
@@ -224,6 +231,7 @@ impl Pipes {
                     shut: false,
                     broken: false,
                     parts: false,
+                    late: 0,
                     tell: false,
                     adopted: false,
                 });
@@ -427,6 +435,15 @@ impl Pipes {
                 Ok(n) if p.state == State::Closing => {
                     total += n;
                     *cx.budget = cx.budget.saturating_sub(n);
+                    p.late += n;
+                    if p.late > PARTED {
+                        // It may still read what waits.
+                        p.paused = true;
+                        if p.out.is_empty() {
+                            self.drop(k, cx);
+                        }
+                        return;
+                    }
                 }
                 Ok(n) => {
                     cx.batch.told(DATA, p.id, 0, &cx.scratch[..n]);
@@ -447,6 +464,10 @@ impl Pipes {
 
     pub fn count(&self, adopted: bool) -> usize {
         self.list.iter().flatten().filter(|p| p.adopted == adopted).count()
+    }
+
+    pub fn closing(&self) -> usize {
+        self.list.iter().flatten().filter(|p| p.state == State::Closing).count()
     }
 
     pub fn token_of(&self, id: u64) -> Option<usize> {
@@ -474,8 +495,15 @@ impl Pipes {
             }
             // An event tells of room only once a good part of the system's
             // buffer is free; a slow peer may have read a little.
-            if p.state == State::Closing && p.go_on(cx.now) && !p.out.is_empty() {
-                continue;
+            if p.state == State::Closing {
+                let moves = p.go_on(cx.now);
+                if p.out.is_empty() && !p.parts {
+                    self.part(k, cx);
+                    continue;
+                }
+                if moves && !p.out.is_empty() {
+                    continue;
+                }
             }
             self.lost(k, OPENED, TIMED_OUT, cx);
         }

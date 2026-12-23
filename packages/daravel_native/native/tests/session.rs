@@ -845,9 +845,9 @@ fn a_crowd_of_floods_leaves_everybody_a_turn() {
         let mut sent = 0;
         for c in &mut crowd {
             c.set_nonblocking(true).unwrap();
-            for _ in 0..8 {
-                sent += c.write(&vec![b'x'; 1 << 20]).unwrap_or_default();
-            }
+            let n: usize = (0..8).map(|_| c.write(&vec![b'x'; 1 << 20]).unwrap_or_default()).sum();
+            // Of one that Dart closed no more is read.
+            sent += if kind == 1 { n.min(512 << 10) } else { n };
         }
         let mut turns = turns_for_one_more(&mut lab);
         assert!(turns <= 6, "kind {kind}: {turns}");
@@ -1548,6 +1548,78 @@ fn a_reset_is_heard_though_bytes_waited_to_be_sent() {
         said.extend(lab.turn().into_iter().filter(|s| s.id == 9 && s.kind == 6));
     }
     assert_eq!(said.iter().map(|s| s.number != 0).collect::<Vec<_>>(), [true]);
+}
+
+/// Nor may a client that sends on be read for as long as it likes.
+#[test]
+fn a_flood_after_the_close_is_cut_off() {
+    // With all sent, and with bytes that the client does not take.
+    for unsent in [0, 16 << 20] {
+        let mut lab = Lab::new();
+        let mut c = lab.client();
+        c.write_all(GET).unwrap();
+        let id = lab.until(1).id;
+        lab.say = record(13, &[&id.to_le_bytes()[..], &5u64.to_le_bytes(), &[0; 8]].concat());
+        lab.turn();
+        let b = [&5u64.to_le_bytes()[..], &(unsent as u32).to_le_bytes(), &[0; 4], &vec![b'x'; unsent]].concat();
+        lab.say = [record(6, &b), record(7, &5u64.to_le_bytes())].concat();
+        c.set_nonblocking(true).unwrap();
+        let (mut sent, began) = (0, Instant::now());
+        while began.elapsed() < Duration::from_millis(1500) {
+            lab.turn();
+            match c.write(&[b'y'; 65536]) {
+                Ok(n) => sent += n,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(_) => break,
+            }
+        }
+        // What the buffers of both systems hold, and little more.
+        assert!(sent < 24 << 20, "{} MB with {unsent} unsent", sent >> 20);
+        assert_eq!(unsent == 0, lab.core.sockets(true) == 0);
+    }
+}
+
+/// The system says that there is room only once a good part of its buffer is
+/// free, so the last bytes may go out when the time to close has run out.
+#[test]
+fn the_last_word_arrives_though_only_the_clock_sent_it() {
+    // What the system takes for a peer that does not read.
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut from = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let _to = l.accept().unwrap().0;
+    from.set_nonblocking(true).unwrap();
+    let mut takes = 0;
+    while let Ok(n) = from.write(&[b'x'; 65536]) {
+        takes += n;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    lab.say = record(13, &[&id.to_le_bytes()[..], &5u64.to_le_bytes(), &[0; 8]].concat());
+    lab.turn();
+    let all = takes;
+    let b = [&5u64.to_le_bytes()[..], &(all as u32).to_le_bytes(), &[0; 4], &vec![b'x'; all]].concat();
+    lab.say = [record(6, &b), record(7, &5u64.to_le_bytes())].concat();
+    pause(&mut lab, Duration::from_millis(9500));
+    let mut got = vec![0; 100 << 10];
+    c.read_exact(&mut got).unwrap();
+    pause(&mut lab, Duration::from_millis(1000));
+    // Nobody reads this any more, and it must not cost the rest.
+    let _ = c.write_all(b"still here");
+    pause(&mut lab, Duration::from_millis(100));
+    let mut n = got.len();
+    loop {
+        lab.turn();
+        match c.read(&mut got) {
+            Ok(0) => break,
+            Ok(m) => n += m,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) => panic!("{e} after {n} of {all}"),
+        }
+    }
+    assert_eq!(n, all);
 }
 
 #[test]

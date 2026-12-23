@@ -215,15 +215,11 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   }
 
   bool _released = false;
-  bool _isForced = false;
 
   @override
   Future<void> forceClose() async {
-    if (_released) {
-      if (!_core.isShared) _core.close();
-      return;
-    }
-    _isStopping = _isForced = true;
+    if (_released) return;
+    _isStopping = true;
     // Told one by one that their client is gone.
     _core.end();
     _open.values.toList().forEach(_gone);
@@ -237,8 +233,8 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
     _core.http = null;
     if (_core.isShared) return;
     // One of its own ends with it, or with the last connection that it
-    // upgraded.
-    _isForced ? _core.close() : _core.closeWhenIdle();
+    // upgraded: as on the isolate's, those are not the server's any more.
+    _core.closeWhenIdle();
   }
 }
 

@@ -181,6 +181,42 @@ void main() {
     );
   });
 
+  for (final how in ['close', 'close, then forceClose', 'forceClose']) {
+    test('$how of the second server of an isolate: what an upgraded '
+        'connection was sent last arrives', () async {
+      await serve((_) {}); // Has the isolate's core, so the next is another.
+      final upgraded = Completer<Socket>();
+      final server = await serve(
+        (exchange) => upgraded.complete(
+          (exchange as ServerTransportUpgradable).detach(const []),
+        ),
+      );
+      final client = await Socket.connect('127.0.0.1', server.port);
+      addTearDown(client.destroy);
+      client.write(get);
+      final socket = await upgraded.future.timeout(_soon);
+      Future<void> stop() async {
+        if (how != 'forceClose') await server.close();
+        if (how != 'close') await server.forceClose();
+      }
+
+      // Before the connection ends, or with it.
+      await stop().timeout(_soon);
+      // Nobody reads this, which the system answers with a reset.
+      client.add(Uint8List(500 << 10));
+      await client.flush();
+      socket.write('bye');
+      await socket.flush();
+      socket.destroy();
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        client.add(Uint8List(1 << 10));
+      }
+      client.done.ignore();
+      expect(await latin1.decodeStream(client).timeout(_soon), 'bye');
+    });
+  }
+
   test('a core of its own ends with the last connection it upgraded', () async {
     await serve((_) {});
     final own = NativeCore.forServer()!;

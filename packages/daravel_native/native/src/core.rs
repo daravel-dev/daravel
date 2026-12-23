@@ -78,6 +78,12 @@ impl Core {
         self.http.open()
     }
 
+    /// Sockets that Dart closed and that are still here: for what is to go
+    /// out, or for a last word that a reset would undo.
+    pub fn closing(&self) -> usize {
+        self.pipes.closing()
+    }
+
     /// Whether a socket (an odd token) or the connection of a request waits
     /// for its turn, for the tests.
     pub fn is_queued(&self, id: u64, is_socket: bool) -> bool {

@@ -440,12 +440,24 @@ final class NativeCore implements Finalizable {
   void _keepAlive() {
     _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
     // Not from within a turn, whose batch is being read.
-    if (_endsIdle && _sockets.isEmpty) scheduleMicrotask(close);
+    if (_endsIdle && _sockets.isEmpty) unawaited(_endWhenSent());
   }
 
   bool _endsIdle = false;
+  bool _isEnding = false;
 
-  /// Closes it once it has no socket left. Nobody may give it a new one.
+  Future<void> _endWhenSent() async {
+    if (_isEnding) return;
+    _isEnding = true;
+    await null;
+    while (_closing > 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    close();
+  }
+
+  /// Closes it once it has no socket left and all is sent. Nobody may give it
+  /// a new one.
   void closeWhenIdle() {
     _endsIdle = true;
     _keepAlive();
@@ -515,7 +527,13 @@ final class NativeCore implements Finalizable {
   }
 
   /// Connections of the server that are not idle.
-  int get connections {
+  int get connections => _connections & 0xFFFFFFFF;
+
+  /// Sockets that were closed here and are not gone yet: what they were sent
+  /// is on its way.
+  int get _closing => _connections >> 32;
+
+  int get _connections {
     if (_closed) return 0;
     final n = dnConnections(_core);
     if (n == _broken) _failed();
