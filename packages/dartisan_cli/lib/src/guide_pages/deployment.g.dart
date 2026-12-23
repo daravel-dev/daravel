@@ -1097,6 +1097,23 @@ Not served on this engine yet:
   says.
 - `ServerEngine.acceptedConnections` stays 0.
 
+The native library writes lines of its own to stderr, as plain text and not
+through Daravel's log: `warning(zio): unexpected error: .PIPE (32) - please
+file a bug report: ...` for some of the clients that break off their
+connection. They are no fault of the application, and no setting turns them
+off. In a run where 12 clients a second broke off it wrote about 3,000 an
+hour, so limit that log. Under systemd 253 or newer,
+`LogFilterPatterns=~^warning[(]zio[)]:` in the unit's `[Service]` section
+drops only these lines; on an older one, `SystemMaxUse=` in `journald.conf`
+bounds the whole journal. With Docker's `json-file` driver, which keeps
+everything by default, set `--log-opt max-size=10m --log-opt max-file=3`
+(`logging:` in Compose).
+
+On this engine the Dart heap of a server under steady load can climb for about
+half an hour after the start, until its first full collection, and then stays
+level: that is not a leak. In a run of two hours with two isolates per process
+it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
+
 ### What it saves
 
 The CPU time of the server process per request, for the same AOT build on

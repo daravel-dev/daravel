@@ -558,6 +558,9 @@ ctor CurrentPasswordVerifier.new generative
 ctor Cursor.new const generative
 ctor Cursor.new(0) required Map<String, Object?>
 ctor Cursor.new(pointsToNext:) optional bool = true
+ctor CursorOrderError.new generative
+ctor CursorOrderError.new(0) required String
+ctor CursorOrderError.new(1) optional OrderClause?
 ctor CursorPaginator.new generative
 ctor CursorPaginator.new(cursorName:) optional String = 'cursor'
 ctor CursorPaginator.new(items:) required List<T>
@@ -3105,6 +3108,7 @@ lib daravel.dart Csp
 lib daravel.dart CurrentPasswordRule
 lib daravel.dart CurrentPasswordVerifier
 lib daravel.dart Cursor
+lib daravel.dart CursorOrderError
 lib daravel.dart CursorPaginator
 lib daravel.dart CustomCast
 lib daravel.dart DB
@@ -3947,6 +3951,7 @@ lib database.dart CompiledQuery
 lib database.dart ConnectionConfig
 lib database.dart ConnectionWaits
 lib database.dart Cursor
+lib database.dart CursorOrderError
 lib database.dart CursorPaginator
 lib database.dart CustomCast
 lib database.dart DaravelQueryException
@@ -6692,6 +6697,7 @@ member Cursor.decode(0) required String?
 member Cursor.encode method -> String
 member Cursor.pointsToNext field final bool
 member Cursor.values field final Map<String, Object?>
+member CursorOrderError.order field final OrderClause?
 member CursorPaginator.cursorName field final String
 member CursorPaginator.items field final List<T>
 member CursorPaginator.nextCursor field final Cursor?
@@ -17081,6 +17087,7 @@ type Csp final class
 type CurrentPasswordRule final class extends Rule
 type CurrentPasswordVerifier abstract interface class
 type Cursor final class
+type CursorOrderError final class extends StateError
 type CursorPaginator <T> final class implements JsonSerializable, Responsable
 type CustomCast <T> final class extends Cast
 type DB abstract final class

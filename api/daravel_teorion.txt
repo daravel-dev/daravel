@@ -1,3 +1,10 @@
+ctor CursorPaginationException.list generative
+ctor CursorPaginationException.list(0) required String
+ctor CursorPaginationException.list(1) required String
+ctor CursorPaginationException.parameter generative
+ctor CursorPaginationException.parameter(0) required String
+ctor CursorPaginationException.sort generative
+ctor CursorPaginationException.sort(0) required String
 ctor DisallowedScopeException.new generative
 ctor DisallowedScopeException.new(0) required String
 ctor DisallowedSortException.new generative
@@ -43,6 +50,7 @@ ctor TeorionConfig.new(paginateKey:) optional String = 'is_paginate'
 ctor TeorionConfig.new(paginationModeKey:) optional String = 'pagination'
 ctor TeorionConfig.new(perPageKey:) optional String = 'per_page'
 ctor TeorionConfig.new(strict:) optional bool = false
+lib daravel_teorion.dart CursorPaginationException
 lib daravel_teorion.dart DisallowedScopeException
 lib daravel_teorion.dart DisallowedSortException
 lib daravel_teorion.dart DisallowedVisibleException
@@ -192,6 +200,7 @@ member TeorionConfig.paginationModeKey field final String
 member TeorionConfig.perPageKey field final String
 member TeorionConfig.strict field final bool
 member TeorionConfig.toMap method -> Map<String, Object?>
+type CursorPaginationException final class extends HttpException
 type DisallowedScopeException final class extends HttpException
 type DisallowedSortException final class extends HttpException
 type DisallowedVisibleException final class extends HttpException

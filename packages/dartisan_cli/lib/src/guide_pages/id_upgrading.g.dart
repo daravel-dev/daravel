@@ -84,6 +84,14 @@ memakai apa yang disebutnya.
   menemukan lebih dari ini). Panggilan yang meninggalkan transaksi terbuka, juga
   sebuah procedure, kini menjadi `QueryException`; `autocommit` tidak lagi
   berlaku untuk query berikutnya.
+- **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
+  meninggalkan query di dalam handler.** Query yang dimulai handler, tidak
+  di-await, dan tidak ditunggu sebelum menjawab kini dihentikan pada timeout
+  request: query itu dikirim sebelum jawaban, sedangkan dulu dikirim tepat
+  sesudahnya dan berjalan sampai selesai. Lint `unawaited_futures` menemukan
+  yang ada di handler `async`. Await query itu, atau mulai di `request.defer`,
+  job antrean, atau `CancellationToken.uncancellable`
+  ([Operasional](operations.md#request-yang-melewati-timeout)).
 - **Teobiefy: biarkan `encryptResponse` memutuskan berdasarkan route**, bukan
   dari apa yang diatur handler: fungsi itu kini juga ditanya sebelum handler.
   Request tulis yang body-nya bukan objek dan membawa `X-Session-Id` yang tidak

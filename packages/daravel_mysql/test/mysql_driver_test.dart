@@ -402,7 +402,7 @@ void main() {
       'of the query or of a write', () {
     final driver = MySqlDriver(host: 'x', database: 'y');
     // Truncated incorrect value, incorrect value, cannot convert string.
-    for (final code in [1292, 1525, 3854]) {
+    for (final code in [1292, 1525, 3854, 3988]) {
       expect(
         driver.isRefusedValue(MySQLServerException('refused', code)),
         isTrue,

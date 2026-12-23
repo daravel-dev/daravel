@@ -250,10 +250,13 @@ class MySQLConnectionPool {
     int attempt = 0;
     while (true) {
       attempt++;
-      final pooled = await _getFreeConnection();
+      final pooled = _takeReadyConnection() ?? await _getFreeConnection();
       try {
         final result = await callback(pooled.connection);
-        await _releaseConnection(pooled);
+        final releasing = _releaseConnection(pooled);
+        if (releasing != null) {
+          await releasing;
+        }
         return result;
       } catch (e) {
         await _releaseConnection(pooled, hadError: true);
@@ -271,6 +274,25 @@ class MySQLConnectionPool {
     return withConnection((conn) {
       return conn.transactional(callback);
     });
+  }
+
+  /// The idle connection next in turn when it needs neither the `SELECT 1`
+  /// of [idleTestThreshold] nor replacing, taken without waiting; null
+  /// otherwise.
+  _PooledConnection? _takeReadyConnection() {
+    if (_idleConnections.isEmpty) {
+      return null;
+    }
+    final pooled = _idleConnections.first;
+    if (!pooled.connection.connected ||
+        _shouldRecycle(pooled) ||
+        pooled.idleAge >= idleTestThreshold) {
+      return null;
+    }
+    _idleConnections.removeAt(0);
+    _activeConnections.add(pooled);
+    pooled.markBorrowed();
+    return pooled;
   }
 
   Future<_PooledConnection> _getFreeConnection() async {
@@ -361,43 +383,46 @@ class MySQLConnectionPool {
     }
   }
 
-  Future<void> _releaseConnection(_PooledConnection pooled,
-      {bool hadError = false}) async {
+  /// Gives [pooled] back; null when that is done, else a future for the
+  /// checks after an error or for closing the connection.
+  Future<void>? _releaseConnection(_PooledConnection pooled,
+      {bool hadError = false}) {
     pooled.markReleased();
 
     if (pooled.connection.closeOnRelease) {
-      await _retireConnection(pooled);
-      _wakeNextWaiter();
-      return;
+      return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
     if (hadError) {
       pooled.errorCount++;
+      return _releaseAfterError(pooled);
     }
+    return _returnConnection(pooled);
+  }
 
+  Future<void> _releaseAfterError(_PooledConnection pooled) async {
     // Still active (counted) while the SELECT 1 decides its fate.
-    if (hadError && !await _canReuseAfterError(pooled)) {
+    if (!await _canReuseAfterError(pooled)) {
       await _retireConnection(pooled);
       _wakeNextWaiter();
       return;
     }
+    await _returnConnection(pooled);
+  }
 
+  Future<void>? _returnConnection(_PooledConnection pooled) {
     // As the server's last answer said, which after an error is the one to
     // the SELECT 1 above: the server rolls back when the connection ends.
     // With autocommit off, the next one's first write would open one.
     if (pooled.connection.openedInAutocommit &&
         (pooled.connection.transactionOpen || !pooled.connection.autocommit)) {
-      await _retireConnection(pooled);
-      _wakeNextWaiter();
-      return;
+      return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
     _activeConnections.remove(pooled);
 
     if (_shouldRecycle(pooled)) {
-      await _retireConnection(pooled);
-      _wakeNextWaiter();
-      return;
+      return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
     if (_waiters.isNotEmpty) {
@@ -405,10 +430,11 @@ class MySQLConnectionPool {
       pooled.markBorrowed();
       _activeConnections.add(pooled);
       waiter.complete(pooled);
-      return;
+      return null;
     }
 
     _idleConnections.add(pooled);
+    return null;
   }
 
   bool _shouldRetry(Object error, int attempt) {
