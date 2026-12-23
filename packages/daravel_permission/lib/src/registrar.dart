@@ -311,7 +311,9 @@ final class PermissionRegistrar {
   /// Inside a transaction, this isolate's cache is dropped at once, and the
   /// others are told once it commits: told before, they would read what is
   /// committed then, without the change, and keep it. A rollback tells
-  /// nobody.
+  /// nobody. When nobody knows whether it committed
+  /// ([UnknownCommitException]), they are told as after a commit, and again
+  /// for some minutes, as the change may appear only then.
   Future<void> forgetCachedPermissions() async {
     if (Container.currentOrNull?.bound<DatabaseManager>() != true) {
       // A standalone registrar has no transaction to wait for.
@@ -319,8 +321,40 @@ final class PermissionRegistrar {
     }
     _local.clear();
     _allPermissions.clear();
+    DB.manager.afterRollback(() async {
+      // ignore: invalid_use_of_internal_member (asked for this)
+      if (DatabaseManager.isRollbackUnknown) {
+        _forgetAgain(const Duration(seconds: 1));
+        await _forget();
+      }
+    });
     // The body may have ended while COMMIT is still pending.
-    await DB.manager.afterCommit(_forget);
+    // ignore: invalid_use_of_internal_member (the rows are on this one)
+    await DB.manager.afterCommitOn(null, _forget);
+  }
+
+  Detached<Timer>? _again;
+
+  /// Forgets everything after [wait], and again after twice as long, for
+  /// about four minutes: the server may still be at its COMMIT, and whoever
+  /// checks a role before that is over keeps what was there before. So a
+  /// change that takes a while to appear is not known for about as long
+  /// again. After that [PermissionConfig.cacheTtl] ends what was kept.
+  ///
+  /// Not kept out of the cache for that long instead: every server would have
+  /// to know of it, those of an earlier release too, and each check would be a
+  /// query.
+  void _forgetAgain(Duration wait) {
+    unawaited(_again?.cancel());
+    _again = wait > const Duration(minutes: 3)
+        ? null
+        : runDetached(
+            () => Timer(wait, () {
+              _forgetAgain(wait * 2);
+              unawaited(_forget());
+            }),
+            name: 'permission cache after an unknown COMMIT',
+          );
   }
 
   /// Also in cancelled work: the change is in the database already, and
@@ -576,6 +610,8 @@ final class PermissionRegistrar {
 
   /// Stops listening (at shutdown).
   Future<void> close() async {
+    await _again?.cancel();
+    _again = null;
     await _subscription?.cancel();
     _subscription = null;
     _broadcaster = null;

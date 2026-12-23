@@ -287,14 +287,17 @@ String replaceLinks(
   return (value.substring(start, nameEnd), value.substring(lt + 1, gt));
 }
 
-/// The groups of `RegExp(r'([\w-]+)="([^"]*)"').allMatches(source)`, in
-/// order: the attributes of a component tag.
+/// The name and value of each match of
+/// `([\w-]+)=(?:"([^"]*)"|'([^']*)')` in [source], in order: the attributes
+/// of a component tag.
 ///
 /// From any start inside a run of `[\w-]` the name reaches the end of the
-/// run, and only there can `="` follow, so the run matches from its first
-/// character or not at all; the value ends at the first `"` after it.
+/// run, and only there can `="` or `='` follow, so the run matches from its
+/// first character or not at all; the value ends at the first such quote
+/// after it. Without one, none is looked for again.
 List<(String, String)> attributePairs(String source) {
   final pairs = <(String, String)>[];
+  final unclosed = <String>{};
   var at = 0;
   while (at < source.length) {
     if (!_isNameChar(source.codeUnitAt(at))) {
@@ -305,17 +308,24 @@ List<(String, String)> attributePairs(String source) {
     while (end < source.length && _isNameChar(source.codeUnitAt(end))) {
       end++;
     }
-    if (source.startsWith('="', end)) {
-      final quote = source.indexOf('"', end + 2);
-      if (quote < 0) {
-        // No `"` after this one: no later `="` can close either.
-        break;
+    final mark = source.startsWith('="', end)
+        ? '"'
+        : source.startsWith("='", end)
+        ? "'"
+        : null;
+    if (mark != null && !unclosed.contains(mark)) {
+      final quote = source.indexOf(mark, end + 2);
+      if (quote >= 0) {
+        pairs.add((
+          source.substring(at, end),
+          source.substring(end + 2, quote),
+        ));
+        at = quote + 1;
+        continue;
       }
-      pairs.add((source.substring(at, end), source.substring(end + 2, quote)));
-      at = quote + 1;
-    } else {
-      at = end;
+      unclosed.add(mark);
     }
+    at = end;
   }
   return pairs;
 }

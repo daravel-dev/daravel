@@ -9,6 +9,21 @@ import 'package:test/test.dart';
 /// null input, strict `in_array` for a bool or null input and PHP's loose
 /// `==` otherwise, and a missing other field never requiring the field.
 void main() {
+  test("under a boolean rule 'false' is false, as for prohibited_if", () async {
+    for (final (rule, required) in [
+      ('required_if:flag,false', true),
+      ('required_if:flag,true', false),
+      ('required_unless:flag,false', false),
+      ('required_unless:flag,true', true),
+    ]) {
+      final errors = await Validator(
+        {'flag': 'false'},
+        {'flag': 'boolean', 'x': rule},
+      ).run();
+      expect(errors.keys, required ? ['x'] : isEmpty, reason: rule);
+    }
+  });
+
   Future<bool> requires(
     Map<String, Object?> data,
     String rule, {

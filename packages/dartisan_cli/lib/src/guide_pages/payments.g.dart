@@ -96,9 +96,9 @@ final checkout = await Payment.checkout(
 ```
 
 Code that may run inside a transaction of its caller can wait for the commit with
-`DB.afterCommit(() async { ... })`. That follows the transaction on the
-default connection, and an error of the checkout then reaches the caller of a
-transaction that has committed. Work that goes on after a transaction ended
+`DB.afterCommit(() async { ... })`. That follows the transaction it
+is called in, on whatever connection, and an error of the checkout then
+reaches the caller of a transaction that has committed. Work that goes on after a transaction ended
 without a commit (its `timeout` passed, it was cancelled) is refused too. The transaction of a `refreshDatabase` test does
 not count.
 

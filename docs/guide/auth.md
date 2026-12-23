@@ -450,6 +450,14 @@ apart. `algorithms` narrows the RS256, ES256 and EdDSA accepted by default;
 the presets take RS256 only. `validate:` is for any further claim: it may be
 asynchronous, and throws `JwtException` to refuse.
 
+An `aud` that is a list passes when your `audience` is in it (the presets
+refuse a list). Such a token is for others too, and `azp`, where the provider
+writes it, names the client it was issued to. `verify` does not check `azp`,
+because another client there can be right: when a mobile app signs in with
+Google, `aud` is the client id of your server and `azp` that of the app. If
+only some clients may call you, compare `azp` in `validate:` with the ids of
+all of them.
+
 **What kind of token.** An ID token tells an application who signed in, and
 its `aud` is the OAuth client. An access token opens an API, and its `aud` is
 that API. Do not accept one for the other: `verify` checks who signed a token

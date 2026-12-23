@@ -106,7 +106,11 @@ A guest gets a 401 (`?? abort(401)`), and a user who has not connected
 the calendar, or whose token lacks its scope, a 409 with
 `{"message": "Connect Google Calendar first."}`.
 
-Requests that need a refresh at the same time share one. A refresh token
+Requests of one worker isolate that need a refresh at the same time share
+one, and each is given the new token in its `onRefresh`. Isolates and
+servers share none: each of them may refresh the same token once, which
+Google allows; the refresh token stays valid, and the last access token
+saved is as good as the others. A refresh token
 the user revoked fails with a `GoogleException` whose `reason` is
 `invalid_grant`: ask the user to connect again. `Google.oauth.revoke(token)`
 disconnects.
@@ -157,12 +161,14 @@ Google emails the guests (`sendUpdates: SendUpdates.all`, the default; also
 in a zone (`Clock.nowIn('Asia/Tokyo')`), whose zone the event gets unless you
 name a `timeZone`; any other is a wall clock time in the event's `timeZone`
 or the calendar's (`APP_TIMEZONE`); `EventTime.date(day)` is an all-day event.
+The `from:` and `to:` of `list` are read the same way, so "from now on" is
+`from: Clock.nowUtc()`: `DateTime.now()` is the wall clock of the server.
 
 | Call | Does |
 | :-- | :-- |
 | `create(event)` | adds the event; `meet: true` creates a Meet link |
 | `get(id)` | one event |
-| `list(from:, to:, query:)` | the events in a period, each occurrence of a recurring one, in order of start, every page |
+| `list(from:, to:, query:)` | the events in a period, each occurrence of a recurring one, in order of start, every page; `max: 50` stops after 50 |
 | `patch(id, changes)` | changes only the fields set; the guests and the Meet link stay unless set |
 | `replace(id, event)` | replaces the whole event (PUT): what is left out is cleared |
 | `delete(id)` | deletes it; one already deleted is fine |

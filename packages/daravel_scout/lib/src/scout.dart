@@ -241,17 +241,19 @@ final class ScoutBuilder<T extends Model> {
   }
 
   /// The matching models.
-  Future<ModelCollection<T>> get() async {
+  Future<ModelCollection<T>> get() => _get(_limit);
+
+  Future<ModelCollection<T>> _get(int? limit) async {
     if (_hybrid != null) {
-      return ModelCollection<T>(await _fused((_limit ?? 1000).clamp(0, 1000)));
+      return ModelCollection<T>(await _fused((limit ?? 1000).clamp(0, 1000)));
     }
-    return (await _query()).get();
+    return (await _query(limit)).get();
   }
 
-  /// The first matching model, or null.
+  /// The first matching model, or null. The search stays as it is, for
+  /// another [get].
   Future<T?> first() async {
-    _limit = 1;
-    final results = await get();
+    final results = await _get(_limit == 0 ? 0 : 1);
     return results.isEmpty ? null : results.first;
   }
 
@@ -264,8 +266,7 @@ final class ScoutBuilder<T extends Model> {
     int page = 1,
   }) async {
     if (_hybrid == null) {
-      return (await _query(paginating: true))
-          .paginate(perPage: perPage, page: page);
+      return (await _query(null)).paginate(perPage: perPage, page: page);
     }
     final all = await _fused(1000);
     final from = ((page - 1) * perPage).clamp(0, all.length);
@@ -284,18 +285,19 @@ final class ScoutBuilder<T extends Model> {
 
   SqlDialect get _dialect => DB.manager.dialectOf(definition.connection);
 
-  Future<ModelQuery<T>> _query({bool paginating = false}) async {
+  /// The query of at most [limit] models; a page sets its own.
+  Future<ModelQuery<T>> _query(int? limit) async {
     final query = definition.query();
     if (_semantic) {
       await _addSemantic(query);
-      if (!paginating && _limit != null) {
-        query.take(_limit!);
+      if (limit != null) {
+        query.take(limit);
       }
       return _constrained(query);
     }
     _addText(query);
-    if (!paginating && _limit != null) {
-      query.take(_limit!);
+    if (limit != null) {
+      query.take(limit);
     }
     for (final (column, direction) in _orders) {
       query.orderBy(column, direction);
@@ -410,11 +412,12 @@ final class ScoutBuilder<T extends Model> {
       for (final c in columns)
         "coalesce(to_tsvector(?::regconfig, ${grammar.wrap(_qualify(c))}), '')",
     ].join(' || ');
-    // As Scout: the rank's query takes no language.
-    query.builder.orderByRaw('ts_rank($vectors, $_tsquery(?)) desc', [
-      for (final _ in columns) _language,
-      this.query,
-    ]);
+    // The language of the condition, as Scout 11: with the session's default
+    // the words would be stemmed otherwise and rank 0.
+    query.builder.orderByRaw(
+      'ts_rank($vectors, $_tsquery(?::regconfig, ?)) desc',
+      [for (final _ in columns) _language, _language, this.query],
+    );
   }
 
   double get _similarity {

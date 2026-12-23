@@ -683,7 +683,18 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   lewat `DB`, mendorong job ke queue `database`, atau memicu event yang
   listener-nya menulis, menulis ke database scratch, tidak pernah ke
   database yang dibandingkan. Migrasi yang menyebut koneksi lain
-  (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2.
+  (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2. Tabel
+  Horizon, activity log, session, broadcasting, dan Pulse, yang dibuat di koneksi
+  dari pengaturannya (`HORIZON_STORE_CONNECTION`), juga dibuat di database
+  scratch. Bila yang dibandingkan adalah koneksi default dan pengaturannya
+  menyebut koneksi lain, tabel yang tidak ada di sana bukan perbedaan: satu
+  baris menyebut tabel itu, koneksinya, dan apa yang harus dijalankan untuk
+  membandingkannya di sana (`--connection=<koneksi itu> --tables=<tabel>`).
+  Dengan `--connection` lain, terutama sebuah URL, tabel yang tidak ada selalu
+  menjadi perbedaan, juga bila pengaturannya menempatkan tabel itu di koneksi
+  lain: command tidak bisa tahu untuk apa database itu. Barisnya lalu menyebut
+  di mana pengaturan itu menempatkannya. Pengaturan yang menyebut koneksi
+  default sama dengan tidak diisi.
 - **Tanpa `--scratch`**, migrasi dijalankan di database sementara pada
   server database yang dibandingkan: `<database>_schema_diff_<suffix>`,
   yang di-drop di akhir, juga saat Ctrl-C atau `SIGTERM` (command lalu
@@ -739,9 +750,11 @@ database.
 
 - **Skema.** Target lebih dulu dimigrasi dengan migrasi dari aplikasi
   (`--no-migrate` bila sudah). Setiap database mendapat tipe kolomnya
-  sendiri, bukan terjemahan DDL dari sumber. Tabel yang tidak dibuat oleh
-  migrasi mana pun dicantumkan lalu dilewati, dan catatan `migrations` tidak
-  pernah disalin.
+  sendiri, bukan terjemahan DDL dari sumber. Tabel yang oleh sebuah
+  pengaturan ditempatkan di koneksi lain (`ACTIVITY_LOGGER_DB_CONNECTION`)
+  juga dibuat di target, dan tidak ada yang dibuat di koneksi itu. Tabel
+  yang tidak dibuat oleh migrasi mana pun dicantumkan lalu dilewati, dan
+  catatan `migrations` tidak pernah disalin.
 - **Urutan dan atomisitas.** Tabel disalin mulai dari induknya, mengikuti
   foreign key di target, dalam satu transaksi di target. Kegagalan
   membiarkan target seperti semula. Di PostgreSQL, foreign key ditunda
@@ -911,8 +924,11 @@ membaca jawabannya sekali jalan, dengan CPU kira-kira setengah dari
 `package:postgres` tetap melayani `LISTEN` dan lock migrasi.
 
 `DB_PGSQL_CLIENT=package` kembali ke `package:postgres` untuk semuanya
-(`client` di opsi koneksi). Pakai bila Anda menemukan perbedaan, dan mohon
-laporkan.
+(`client` di opsi koneksi). Pakai untuk membandingkan bila Anda menemukan
+perbedaan, dan mohon laporkan. Jangan dipakai seterusnya: beberapa batas waktu
+milik client Daravel tidak ada di sana. Bila koneksi berhenti menjawab pada
+`BEGIN` sebuah transaksi, client itu menunggu tanpa batas, dan
+`DB_QUERY_TIMEOUT` tidak menolong.
 
 Koneksi me-prepare sebuah statement dengan nama setelah statement itu
 berjalan beberapa kali, dan sejak itu server tidak mem-parse atau
@@ -933,6 +949,9 @@ perlu Anda pikirkan:
   *tipe* masih bisa menggagalkan satu transaksi per koneksi, dengan `0A000`
   atau error tentang tipenya; transaksi berikutnya berjalan.
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
+- **`search_path` atau role yang lain, tabel sementara.** Statement yang
+  disimpan membaca tabel yang ditunjuk namanya saat itu, sama seperti statement
+  baru.
 
 PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
 setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang
@@ -974,6 +993,69 @@ sebelum body-nya berjalan. Yang mungkin Anda lihat:
 
 Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
+
+### Query baca pendek yang berbagi koneksi
+
+Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
+bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
+menunggu itu: sampai delapan query memakai satu koneksi. Query yang datang
+selagi server bekerja dikirim bersama dalam satu write, dan masing-masing tetap
+mendapat jawabannya sendiri atau error-nya sendiri. Default-nya mati, dan
+setelan ini menghemat CPU dan waktu hanya bila banyak query baca pendek datang
+bersamaan:
+
+| Aplikasi Anda | `DB_PGSQL_SHARED_READS=8` |
+|---|---|
+| Request bersamaan lebih banyak dari koneksi di pool (di atas sekitar 16 per isolate dengan pool 10), kebanyakan query baca pendek | untung. Dalam pengujian kami dengan 64 request bersamaan, satu isolate memakai CPU 19 sampai 25 % lebih sedikit, waktu jawab median 22 sampai 26 % lebih singkat, dan 24 sampai 32 % lebih banyak request terlayani; 1 % yang paling lambat tidak menjadi lebih cepat. Dengan 256 request bersamaan, CPU-nya 13 sampai 20 % lebih sedikit |
+| Request bersamaan sebanyak koneksi, atau sedikit lebih | tetap sama: koneksi yang bebas selalu dipakai lebih dulu |
+| Penulisan, transaksi, laporan panjang, hasil yang besar | tetap sama: masing-masing mendapat koneksi sendiri, seperti biasa |
+| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | tetap sama: tidak ada yang berbagi |
+
+Hanya query yang tampak aman yang berbagi: satu `SELECT` biasa di luar
+transaksi, tanpa `FOR UPDATE` atau `FOR SHARE`, `WITH`, atau komentar, dan
+tanpa memanggil fungsi selain fungsi PostgreSQL yang sudah dikenal seperti `count` atau
+`lower`. Query itu juga harus terbukti pendek: pertama kali ia berjalan
+sendiri, dan sendiri lagi selama satu detik setelah ia berjalan lama (lebih
+dari 100 ms, atau dua kali lebih dari 10 ms) atau memberi lebih dari 64 KB.
+Yang lain berjalan seolah setelan ini mati. Query baca biasa buatan query
+builder selalu dipahami; SQL yang ditulis sendiri sering tidak, misalnya alias
+tanpa `AS`, `CAST(a AS int)` (tulis `a::int`), atau `date '2026-01-01'`, dan
+query seperti itu berjalan sendiri. Row-level security dengan `set_config` aman: koneksi yang setelannya berubah tidak pernah dibagi.
+
+Daravel hanya membaca teks query-nya. Fungsi di balik view, operator, cast,
+atau `row.function` tidak terlihat olehnya. Ia juga tidak tahu bahwa `lower(id)`
+adalah fungsi Anda sendiri bila Anda membuat `lower(integer)` di samping milik
+PostgreSQL. Biarkan setelan ini mati bila lewat salah satu jalan itu query Anda
+mencapai fungsi buatan sendiri yang menulis, mengambil lock, atau mengubah
+setelan (fungsi `VOLATILE`).
+
+Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
+
+| Yang terjadi, dengan 64 pembaca | Mati | `8` |
+|---|---|---|
+| Server mengakhiri koneksi (`pg_terminate_backend`, restart, failover yang berhenti dengan rapi), 125 kali | 82 query baca gagal | 15 query baca gagal |
+| Satu koneksi macet, atau jaringan memutusnya tanpa pesan apa pun | 1 query baca gagal | sampai 8 query baca gagal |
+
+Pada kasus pertama PostgreSQL berpamitan, dan dari situ diketahui query mana
+yang belum mulai ia eksekusi (mungkin sudah ia rencanakan). Query itu
+dijalankan sekali lagi, di koneksinya sendiri dan dalam sisa waktunya;
+`db_pool_reads_sent_again_total` menghitungnya. Pada kasus
+kedua tidak ada yang memberi tahu apakah sebuah query sudah berjalan, dan
+sebuah `SELECT` bisa menulis tanpa terlihat (misalnya lewat view yang memanggil
+fungsi). Jadi Daravel tidak mengirimnya lagi, dan Anda mendapat error-nya.
+
+Dua hal lagi yang perlu diketahui:
+
+- Sebuah query baca bisa menunggu yang di depannya. Bila salah satunya ternyata
+  lambat, misalnya tertahan lock, yang dikirim bersamanya ikut menunggu.
+- Query baca yang melewati batas waktunya dibatalkan di server hanya bila ia
+  sendirian. Bila tidak, pemanggilnya mendapat error tepat pada batas waktunya,
+  jawabannya dibuang, dan server menyelesaikan query itu.
+
+Transaksi tidak menunggu lebih lama karenanya: begitu ada transaksi yang
+menunggu, satu koneksi tidak menerima query baca baru (dan satu lagi, bila
+sebuah query baca di koneksi itu tertahan lock) sampai transaksi itu
+mendapatkannya.
 
 ### Cara PostgreSQL boleh meminta password
 
@@ -1609,7 +1691,19 @@ callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
 dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
 di-commit, dan langsung berjalan di luar transaksi. `DB.afterRollback(callback)`
 adalah kebalikannya: membatalkan pekerjaan di luar database saat level-nya
-di-rollback.
+di-rollback. Keduanya mengikuti transaksi tempat mereka dipanggil, di koneksi
+mana pun (`DB.transaction(..., connection: 'legacy')`). Di transaksi yang
+berada di dalam transaksi koneksi lain, yang diikuti adalah transaksi yang
+paling dalam, seperti di Laravel. Pekerjaan itu lalu berjalan di dalam
+transaksi luar: dengan queue `database` di koneksi transaksi luar, worker baru
+melihat job setelah transaksi luar di-commit, dan rollback transaksi luar
+membuang job itu lagi, walaupun transaksi dalam sudah di-commit. Lock milik
+unique job ikut dilepas. Jika saat itu transaksi luar sudah berakhir karena
+`timeout:`-nya terlampaui, pekerjaan berjalan di luar transaksi tersebut dan job
+tetap masuk queue. Jika sebuah savepoint di transaksi luar gagal di-rollback
+(deadlock di MySQL, disk penuh di SQLite), transaksi luar hanya bisa di-rollback,
+tetapi body-nya masih berjalan: pekerjaan itu baru dijalankan setelah transaksi
+luar berakhir.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,
@@ -2290,6 +2384,61 @@ yang lambat. Nilainya nol di dalam transaksi, yang memegang koneksinya
 sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
 driver ber-pool mengukurnya.
 
+### Saat tidak ada yang tahu apakah sudah di-commit
+
+Koneksi bisa putus setelah `COMMIT` dikirim dan sebelum server menjawab.
+Database lalu memiliki seluruh transaksi atau tidak sama sekali, dan aplikasi
+tidak bisa tahu yang mana. Di PostgreSQL, MySQL, dan MariaDB, `DB.transaction`
+melempar `UnknownCommitException` untuk itu. Error ini juga termasuk class yang
+dipakai driver untuk koneksi yang putus, jadi kode yang menangkap class itu
+tetap menangkapnya.
+
+```dart
+try {
+  await DB.transaction(() => placeOrder(number));
+} on UnknownCommitException {
+  // Ada: sudah di-commit. Tidak ada: mungkin belum.
+  if (!await DB.table('orders').where('number', number).exists()) {
+    rethrow;
+  }
+}
+```
+
+Cari baris yang ditulis transaksi itu dengan kunci milik Anda sendiri, lalu
+putuskan. Baris yang ada sudah pasti: transaksinya sudah di-commit. Baris yang
+tidak ada belum pasti: server mungkin masih mengerjakan `COMMIT` itu, misalnya
+menunggu replika, dan selama server belum mengakhiri koneksi itu barisnya masih
+bisa muncul. Jadi jangan membatalkan apa pun hanya karena
+barisnya tidak ada. Periksa lagi nanti, atau pasang unique index pada kunci itu
+dan ulangi pekerjaannya: pengulangan itu berhasil mengerjakannya, atau gagal
+dengan `UniqueConstraintViolationException` karena pekerjaannya sudah selesai.
+
+- `attempts:` tidak menjalankan body lagi: hasil kerjanya mungkin sudah ada.
+  Karena alasan yang sama, beri pekerjaan yang diulang dari luar (job dengan
+  `tries`, client yang mengirim ulang request-nya) kunci seperti itu juga.
+- Route dengan [`.idempotent()`](routing.md#percobaan-ulang-yang-aman) tidak
+  menjalankan handler-nya lagi untuk `Idempotency-Key` yang sama. Pengulangan
+  mendapat `409` yang meminta client mencari tahu dulu, atau jawaban handler itu
+  bila transaksinya dibuka oleh handler sendiri.
+- Callback `afterCommit` tidak dijalankan. Email tentang pesanan yang tidak ada
+  lebih buruk daripada email yang tidak terkirim, dan Anda bisa mengirimnya
+  setelah tahu hasilnya.
+- Callback `afterRollback` dijalankan. Callback ini mengembalikan apa yang
+  dipegang transaksi di luar database, misalnya lock dari unique job, yang tanpa
+  itu tertahan sampai kedaluwarsa. Jangan menghapus sesuatu yang dimiliki
+  sebuah baris (misalnya file) di sana: callback tidak diberi tahu mengapa ia
+  dijalankan, dan barisnya masih bisa muncul. Lakukan itu di tempat Anda
+  menangkap error-nya, dan jangan untuk error ini. Media library membiarkan
+  file-nya dan menyebutkannya di log.
+- Listener mendapat `DbTransactionRolledBack` (`TransactionRolledBack`), supaya
+  setiap awal punya akhir. `error`-nya adalah `UnknownCommitException` itu.
+
+Server yang menolak `COMMIT` (constraint yang ditunda, kegagalan serialisasi)
+sudah melakukan rollback, dan server yang sudah mengonfirmasinya sudah
+melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu statement
+di luar transaksi yang koneksinya putus sama tidak pastinya, dan tidak punya
+tipe sendiri.
+
 ## Transaksi yang tertinggal terbuka
 
 Koneksi yang pemiliknya berhenti di tengah transaksi tetap terbuka di server,
@@ -2439,7 +2588,10 @@ Tanpa listener, query tidak diukur waktunya dan tidak dilaporkan. Daftarkan
 listener sekali saja, di `boot` sebuah service provider: setiap listener
 berjalan untuk setiap query di isolate itu. `DB.listen`,
 `DB.listenTransactions`, dan `DB.whenQueryingForLongerThan` mengembalikan
-fungsi yang menghapus listener tersebut.
+fungsi yang menghapus listener tersebut. Error yang dilempar listener
+`DB.listen` menjadi error query itu, seperti di Laravel, padahal database
+sudah selesai mengerjakannya: tangkap di dalam listener apa pun yang tidak
+boleh menggagalkan `INSERT` yang sudah tertulis.
 
 Saat semua koneksi di pool tetap sibuk selama `DB_CONNECT_TIMEOUT`, query
 atau transaksi melempar `PoolExhaustedException` (sebuah `QueryException`)

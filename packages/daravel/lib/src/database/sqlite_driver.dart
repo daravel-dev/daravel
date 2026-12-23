@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Pointer;
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -32,6 +34,7 @@ final class SqliteDriver
         DatabaseDriver,
         ColumnSelect,
         QueryErrors,
+        MissingTableErrors,
         RetryableErrors,
         AdvisoryLockingDriver,
         UnpreparedExecutor {
@@ -41,6 +44,20 @@ final class SqliteDriver
   bool isUniqueConstraintError(Object error) =>
       error is SqliteException &&
       (error.extendedResultCode == 2067 || error.extendedResultCode == 1555);
+
+  /// SQLite has no code of its own for it, only SQLITE_ERROR (1) with the
+  /// message `no such table: activity_log` (`main.activity_log` when a
+  /// trigger or a view asks for it).
+  @override
+  bool isMissingTableError(Object error, String table) =>
+      error is SqliteException &&
+      error.resultCode == 1 &&
+      !table.contains('.') &&
+      const ['', 'main.', 'temp.'].any(
+        (schema) =>
+            error.message.toLowerCase() ==
+            'no such table: $schema$table'.toLowerCase(),
+      );
 
   /// `SQLITE_BUSY` (5, including `SQLITE_BUSY_SNAPSHOT`, 517) and
   /// `SQLITE_LOCKED` (6): another connection held the lock past the busy
@@ -109,7 +126,8 @@ final class SqliteDriver
   Future<void> _transactionQueue = Future<void>.value();
 
   /// Zone key holding the token of the transaction a zone runs in.
-  static final Object _zoneKey = Object();
+  @internal
+  static final Object transactionZoneKey = Object();
 
   /// Token and completion of the open transaction, if any.
   Object? _activeToken;
@@ -122,7 +140,8 @@ final class SqliteDriver
     final token = CancellationToken.current;
     while (true) {
       final done = _activeDone;
-      if (done == null || identical(Zone.current[_zoneKey], _activeToken)) {
+      if (done == null ||
+          identical(Zone.current[transactionZoneKey], _activeToken)) {
         return;
       }
       try {
@@ -143,7 +162,8 @@ final class SqliteDriver
   }
 
   bool get _mustWait =>
-      _activeDone != null && !identical(Zone.current[_zoneKey], _activeToken);
+      _activeDone != null &&
+      !identical(Zone.current[transactionZoneKey], _activeToken);
 
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
@@ -330,6 +350,46 @@ final class SqliteDriver
       );
     }
     return db;
+  }
+
+  /// Runs [body] and interrupts its statement once [limit] is over: it then
+  /// fails with `SQLITE_INTERRUPT`. A statement holds this isolate until it
+  /// ends, so another isolate keeps the time.
+  @internal
+  Future<T> interruptAfter<T>(Duration limit, Future<T> Function() body) async {
+    final ended = ReceivePort();
+    try {
+      final timer = await Isolate.spawn(
+        _interrupt,
+        (_database.handle.address, limit),
+        onExit: ended.sendPort,
+        debugName: 'daravel sqlite limit',
+      );
+      try {
+        return await body();
+      } finally {
+        // Waited for, so no interrupt meets a later statement or a closed
+        // connection.
+        timer.kill(priority: Isolate.immediate);
+        await ended.first;
+      }
+    } finally {
+      ended.close();
+    }
+  }
+
+  static Future<void> _interrupt((int, Duration) connection) async {
+    final (address, limit) = connection;
+    final db = sqlite3.fromPointer(
+      Pointer.fromAddress(address),
+      borrowed: true,
+    );
+    await Future<void>.delayed(limit);
+    while (true) {
+      db.interrupt();
+      // Again: an interrupt does nothing to a statement not begun yet.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
   }
 
   @override
@@ -530,7 +590,7 @@ final class SqliteDriver
             try {
               final result = await runZoned(
                 () => body(this),
-                zoneValues: <Object?, Object?>{_zoneKey: token},
+                zoneValues: <Object?, Object?>{transactionZoneKey: token},
               );
               _database.execute('COMMIT');
               return result;

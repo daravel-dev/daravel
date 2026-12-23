@@ -80,12 +80,18 @@ final class _RequestPath {
 final class RadixTree<T extends Object> {
   final _Node<T> _root = _Node<T>();
 
+  /// The nodes of the paths without a parameter or a wildcard, by the path
+  /// as a client that spells it plainly sends it (`/a/b`). Only [insert]
+  /// adds to it, never a lookup: what clients ask for would fill it.
+  final Map<String, _Node<T>> _literals = <String, _Node<T>>{};
+
   static bool _acceptAll<T extends Object>(T value, Map<String, String> p) =>
       true;
 
   /// Registers [value] for [path].
   void insert(String path, T value) {
     final segments = splitPath(path);
+    var literal = true;
     var node = _root;
     for (var i = 0; i < segments.length; i++) {
       final segment = segments[i];
@@ -104,6 +110,7 @@ final class RadixTree<T extends Object> {
           );
         }
         node = node.wildcard ??= (_Node<T>()..name = wildcard);
+        literal = false;
         continue;
       }
       final param = paramName(segment);
@@ -120,11 +127,26 @@ final class RadixTree<T extends Object> {
           node.params.add(child);
         }
         node = child;
+        literal = false;
         continue;
       }
       node = node.statics.putIfAbsent(segment, _Node<T>.new);
     }
     node.values.add(value);
+    if (literal) {
+      _literals['/${segments.join('/')}'] = node;
+    }
+  }
+
+  /// What [lookupTrusted] finds for a [path] that is written as one without
+  /// parameters was inserted, or null: it may find something then too. The
+  /// search looks at that node before any other, since a static segment
+  /// goes before a parameter and a wildcard. [accept] may be asked again
+  /// by the search that follows.
+  @internal
+  RouteMatch<T>? lookupLiteral(String path, MatchPredicate<T> accept) {
+    final node = _literals[path];
+    return node == null ? null : _select(node, <String, String>{}, accept);
   }
 
   /// Finds the first route matching [path] whose [accept] predicate passes.

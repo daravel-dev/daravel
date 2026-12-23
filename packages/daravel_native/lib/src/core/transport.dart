@@ -1,15 +1,21 @@
 // The engine implements Daravel's transport interface, experimental
 // while this package is (#762).
 // ignore_for_file: experimental_member_use
+// The headers are read as they are, without a copy of each list.
+// ignore_for_file: invalid_use_of_internal_member
 
 import 'dart:async';
 import 'dart:collection';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart' as daravel;
+import 'package:meta/meta.dart';
 
+import '../hook/core_pins.dart';
+import '../hook/core_release.dart';
 import '../preflight.dart' show platformText;
 import '../version.dart';
 import 'core.dart';
@@ -48,9 +54,24 @@ final class CoreTransport implements daravel.ServerTransport {
   final int maxConnections;
   final Duration sendTimeout;
 
-  static const String _missing =
-      'this build has no library of the native core for the platform; build '
-      'the server with `dart build cli` on one that has.';
+  /// Why there is no library in this build: the platform has none ([pins]
+  /// says which have), or the application did not ask for it.
+  @visibleForTesting
+  static String missing({Abi? abi, CorePins? pins = corePins}) {
+    final target = '${abi ?? Abi.current()}'.replaceFirst('_', '-');
+    const place =
+        'under `hooks: user_defines: daravel_native:` in the pubspec.yaml of '
+        'the application (of the workspace, in one)';
+    return pins?.sums[target] == null
+        ? "Daravel's own native core (experimental) has no released library "
+              'for $target in this version of daravel_native, so `core: true` '
+              'adds nothing here; `core_lib:` $place names one of your own.'
+        : "this build has no library of Daravel's own native core "
+              '(experimental), which it gets only when the application asks '
+              'for it: write `core: true` $place, and build again with `dart '
+              'build cli`. A `core_lib:` there has to be a library of this '
+              'version of daravel_native.';
+  }
 
   /// Gives the plain sockets of this isolate's database clients to its
   /// core, where there is one, and the plain columns of its models' JSON.
@@ -74,7 +95,7 @@ final class CoreTransport implements daravel.ServerTransport {
     void Function(daravel.ServerTransportExchange exchange) onExchange,
   ) async {
     if (NativeCore.instance == null) {
-      throw const daravel.ServerTransportUnavailable(_missing);
+      throw daravel.ServerTransportUnavailable(missing());
     }
     final address =
         InternetAddress.tryParse(options.host) ??
@@ -117,7 +138,19 @@ final class CoreTransport implements daravel.ServerTransport {
       server._release();
       rethrow;
     }
+    if (core.isBeside) {
+      _warn(
+        'Port ${server.port}: another process of this user serves on it too, '
+        'and the two share the requests from now on. That is right only '
+        'during a handover, until the old one has been stopped (SIGTERM).',
+      );
+    }
     return server;
+  }
+
+  static void _warn(String message) {
+    final logger = daravel.Container.currentOrNull?.tryMake<daravel.Logger>();
+    logger == null ? stderr.writeln(message) : logger.warning(message);
   }
 
   @override
@@ -127,11 +160,14 @@ final class CoreTransport implements daravel.ServerTransport {
     backend: 'its own core',
     backendVersion: daravelNativeVersion,
     platform: platformText(),
+    // The finalizer of [NativeCore] ends the loop with the isolate, and its
+    // part of the port with that.
+    closesWithIsolate: true,
   );
 
   @override
   Future<String?> unavailableReason() async =>
-      NativeCore.instance == null ? _missing : null;
+      NativeCore.instance == null ? missing() : null;
 }
 
 final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
@@ -162,18 +198,29 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
         ..answer(
           data.getUint64(at + 8, Endian.little),
           400,
-          const {
-            'content-type': ['application/json; charset=utf-8'],
-            'cache-control': ['no-store'],
-          }.entries,
-          '{"message":"Bad Request"}'.codeUnits,
+          CoreFields()
+            ..add('content-type', 'application/json; charset=utf-8')
+            ..add('cache-control', 'no-store'),
+          NativeCore.own('{"message":"Bad Request"}'.codeUnits),
           contentLength: 25,
           close: true,
         );
       return;
     }
     _open[exchange._id] = exchange;
-    _zone.runUnary(_onExchange, exchange);
+    // An error is the application's, in the zone it serves in, as with
+    // `dart:io`.
+    _zone.runUnaryGuarded(_hand, exchange);
+  }
+
+  static void _hand(_Exchange exchange) {
+    try {
+      exchange._server._onExchange(exchange);
+    } catch (_) {
+      // Nobody is left who would answer.
+      if (!exchange._responding) exchange.abort();
+      rethrow;
+    }
   }
 
   @override
@@ -196,12 +243,17 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
     if (!_isStopping && port != 0) _listen(port);
   }
 
+  /// The end of [exchange], whoever brought it about: see [_Exchange].
   void _settled(_Exchange exchange) {
-    if (_open.remove(exchange._id) != null) _core.openRequests--;
+    if (_open.remove(exchange._id) == null) return;
+    _core.openRequests--;
+    exchange._incoming?.cutShort();
   }
 
   @override
   Future<void> close() async {
+    // The core may be the next server's by now.
+    if (_released) return;
     _isStopping = true;
     _core.stop();
     while (!_released && (_open.isNotEmpty || _core.connections > 0)) {
@@ -229,6 +281,9 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   static void _gone(_Exchange exchange) => exchange._gone();
 
   void _release() {
+    // What the last turn of a server tells an application may stop it too,
+    // and start the next.
+    if (_released) return;
     _released = true;
     _core.http = null;
     if (_core.isShared) return;
@@ -238,6 +293,24 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   }
 }
 
+/// A request, and the way back for its answer.
+///
+/// **When it ends, every future and every stream of it ends**, whoever ends
+/// it (the client that leaves, [abort], an answer given before the body was
+/// read, a handler that throws, a time limit, the end of the server) and
+/// whatever is open then: nothing comes from the core for it any more, so
+/// what waits would wait for ever. There are three of them:
+///
+/// - the body ([_Incoming]): an error, as with `dart:io`, and its end, unless
+///   the core has given all of it;
+/// - the future of [respond];
+/// - the source of the answer ([_Outgoing]), which is cancelled.
+///
+/// Two places see to it. [_gone] is for an exchange that lost its client,
+/// which a handler may still answer; [_Server._settled], which every way to
+/// an end comes through, is for one that is over. Both may run code of the
+/// application, so what they change is changed before. The table in
+/// `test/core/core_exchange_end_test.dart` has each end against each state.
 final class _Exchange implements daravel.ServerTransportUpgradable {
   _Exchange._(
     this._server,
@@ -268,17 +341,8 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     p += methodLength;
     final target = _uri(String.fromCharCodes(b, p, p + targetLength));
     p += targetLength;
-    final headers = daravel.Headers();
-    for (var i = 0; i < count; i++) {
-      final name = d.getUint32(p, Endian.little);
-      final value = d.getUint32(p + 4, Endian.little);
-      p += 8;
-      headers.add(
-        String.fromCharCodes(b, p, p + name),
-        String.fromCharCodes(b, p + name, p + name + value),
-      );
-      p += name + value;
-    }
+    final headers = daravel.Headers.unread(b, from: p, count: count);
+    p += headers.unreadLength;
     return _Exchange._(
       server,
       id,
@@ -293,7 +357,13 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
           : bodyLength == 0
           ? const <int>[]
           : (Uint8List(bodyLength)..setRange(0, bodyLength, b, p)),
-      streams ? _Incoming(server._core, id) : null,
+      streams
+          ? _Incoming(
+              server._core,
+              id,
+              isChunked: headers.has('transfer-encoding'),
+            )
+          : null,
     );
   }
 
@@ -370,33 +440,44 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         response.close ||
         response.status == 413 ||
         (_incoming != null && !_incoming.isReadToEnd);
-    final fields = response.headers.entries.where((field) {
-      switch (field.key) {
+    final fields = CoreFields();
+    response.headers.forEachList((name, values) {
+      switch (name) {
         case 'connection':
-          if (!field.value.any(_saysClose)) return !close;
-          close = true;
-          return false;
+          if (values.any(_saysClose)) {
+            close = true;
+            return;
+          }
+          if (close) return;
         case 'content-length' || 'transfer-encoding':
-          return false;
+          return;
       }
-      return true;
-    }).toList();
-    final bytes = response.bytes;
-    if (!response.hasBody ||
-        method == 'HEAD' ||
-        (response.stream == null &&
-            (declared == null || declared == (bytes?.length ?? 0)))) {
-      final whole = response.hasBody && method != 'HEAD';
+      for (final value in values) {
+        fields.add(name, value);
+      }
+    });
+    final whole = response.hasBody && method != 'HEAD';
+    final Uint8List? bytes;
+    final int length;
+    try {
+      final body = response.bytes;
+      bytes = whole && body != null ? NativeCore.own(body) : null;
+      length = (bytes ?? body)?.length ?? 0;
+    } catch (_) {
+      _responding = false;
+      rethrow;
+    }
+    if (!whole ||
+        (response.stream == null && (declared == null || declared == length))) {
       if (!_isGone) {
         try {
           core.answer(
             _id,
             response.status,
             fields,
-            whole ? bytes ?? const <int>[] : const <int>[],
+            bytes ?? NativeCore.none,
             contentLength: response.hasBody
-                ? declared ??
-                      (response.stream == null ? bytes?.length ?? 0 : null)
+                ? declared ?? (response.stream == null ? length : null)
                 : null,
             close: close,
           );
@@ -406,14 +487,14 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
           rethrow;
         }
       }
-      if (response.stream case final stream?) _letGo(stream);
       _server._settled(this);
+      if (response.stream case final stream?) _letGo(stream);
       return _done;
     }
     final stream = response.stream ?? Stream<List<int>>.fromIterable([?bytes]);
     if (_isGone) {
-      _letGo(stream);
       _server._settled(this);
+      _letGo(stream);
       return _done;
     }
     try {
@@ -421,7 +502,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         _id,
         response.status,
         fields,
-        const <int>[],
+        NativeCore.none,
         contentLength: declared,
         close: close,
         inParts: true,
@@ -430,10 +511,11 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       _responding = false;
       rethrow;
     }
-    return (_outgoing = _Outgoing(
-      this,
-      declared,
-    )..start(stream))._written.future;
+    // Known before it starts: the source may end the exchange as it is
+    // listened to.
+    final outgoing = _outgoing = _Outgoing(this, declared);
+    outgoing.start(stream);
+    return outgoing._written.future;
   }
 
   @override
@@ -483,7 +565,6 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   void abort() {
     _responding = true;
     if (!_isGone && _server._open.containsKey(_id)) _server._core.abort(_id);
-    _incoming?.cutShort();
     _outgoing?.end(
       const SocketException('The response was given up'),
       StackTrace.current,
@@ -495,12 +576,12 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
 /// A request body that streams. The core stops reading the connection when
 /// too much of it waits to be taken.
 final class _Incoming {
-  _Incoming(this._core, this._id) {
+  _Incoming(this._core, this._id, {required this.isChunked}) {
     _controller = StreamController<List<int>>(
       sync: true,
       // The client may wait for a `100 Continue`.
       onListen: () {
-        _core.took(_id, 0);
+        if (!_controller.isClosed) _core.took(_id, 0);
         _take();
       },
       onResume: _take,
@@ -510,11 +591,15 @@ final class _Incoming {
 
   final NativeCore _core;
   final int _id;
+  final bool isChunked;
   late final StreamController<List<int>> _controller;
 
   /// Bytes in the controller that the core does not know as taken.
   int _untold = 0;
   bool _isLetGo = false;
+
+  /// Whether the core has given all of it, or the reason why not.
+  bool _isOver = false;
 
   /// Whether the application read the body to its end.
   bool isReadToEnd = false;
@@ -528,7 +613,8 @@ final class _Incoming {
   }
 
   void add(int end, Uint8List bytes) {
-    if (_controller.isClosed || _isLetGo) return;
+    if (_isOver || _isLetGo) return;
+    _isOver = end != 0;
     // Before the listener hears the last of it, who may answer at once; also
     // when what was read last is still being worked on.
     if (end == 1 && _controller.hasListener && !_controller.isPaused) {
@@ -548,15 +634,30 @@ final class _Incoming {
       case 408:
         _fail(const daravel.HttpException(408, 'Request Timeout'));
       default:
-        _fail(const HttpException('Malformed chunked body'));
+        // Also for a client that stops once an answer has begun, which it may
+        // still read. Only one of these can be true of a body with a length,
+        // and nobody says which it is of one in chunks.
+        _fail(
+          isChunked
+              ? const HttpException(
+                  'Malformed chunked body, or one that stopped half way',
+                )
+              : _stopped,
+        );
     }
   }
 
+  /// No more of it comes.
   void cutShort() {
-    if (!_controller.isClosed) {
-      _fail(const HttpException('Connection closed while receiving data'));
-    }
+    if (_isOver) return;
+    _isOver = true;
+    _fail(_stopped);
   }
+
+  /// In the words of `dart:io`, by which the framework knows it.
+  static const HttpException _stopped = HttpException(
+    'Connection closed while receiving data',
+  );
 
   void _fail(Object error) {
     if (!_isLetGo) _controller.addError(error, StackTrace.empty);
@@ -595,7 +696,7 @@ final class _Outgoing {
       );
       // It may have delivered before there was a subscription.
       if (_isEnded) {
-        unawaited(_subscription!.cancel());
+        _cancel();
       } else if (_waits) {
         _subscription!.pause();
       }
@@ -608,12 +709,16 @@ final class _Outgoing {
 
   void _add(List<int> chunk) {
     if (_isEnded) return;
-    final int length;
+    final Uint8List bytes;
     try {
-      length = chunk.length;
+      bytes = NativeCore.own(chunk);
     } on Object catch (error, stackTrace) {
+      // A chunk that is no bytes.
       return _failed(error, stackTrace);
     }
+    // A list of an application's making may have ended it meanwhile.
+    if (_isEnded) return;
+    final length = bytes.length;
     if (length == 0) return;
     _sent += length;
     if (_declared case final declared? when _sent > declared) {
@@ -628,9 +733,9 @@ final class _Outgoing {
     _unflushed += length;
     final wait = _unflushed >= _most && !_waits;
     try {
-      _exchange._server._core.part(_exchange._id, chunk, tell: wait);
+      _exchange._server._core.part(_exchange._id, bytes, tell: wait);
     } on Object catch (error, stackTrace) {
-      // A chunk that is no bytes.
+      // More of them than a record can say.
       return _failed(error, stackTrace);
     }
     if (wait) {
@@ -657,7 +762,7 @@ final class _Outgoing {
         StackTrace.current,
       );
     }
-    _exchange._server._core.part(_exchange._id, const <int>[], last: true);
+    _exchange._server._core.part(_exchange._id, NativeCore.none, last: true);
     end();
   }
 
@@ -670,12 +775,22 @@ final class _Outgoing {
   void end([Object? error, StackTrace? stackTrace]) {
     if (_isEnded) return;
     _isEnded = true;
-    unawaited(_subscription?.cancel());
-    _exchange._server._settled(_exchange);
     if (error == null) {
       _written.complete();
     } else {
       _written.completeError(error, stackTrace);
+    }
+    _exchange._server._settled(_exchange);
+    _cancel();
+  }
+
+  /// Lets go of the source. How that fails is the application's to hear: it
+  /// holds up nothing of the exchange, nor the end of the others.
+  void _cancel() {
+    try {
+      unawaited(_subscription?.cancel());
+    } on Object catch (error, stackTrace) {
+      _exchange._server._zone.handleUncaughtError(error, stackTrace);
     }
   }
 }

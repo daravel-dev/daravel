@@ -11,6 +11,8 @@ import 'package:daravel/src/database/result_buffer.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
+import 'support/chaos_client.dart';
+
 /// Both clients of the PostgreSQL driver, Daravel's own and
 /// `package:postgres`, against one server: they give the same values and the
 /// same errors, and keep the same rules for sessions and transactions. Runs
@@ -33,6 +35,7 @@ void main() {
     int pool = 1,
     int kept = 0,
     Duration queryTimeout = const Duration(seconds: 20),
+    Duration connectTimeout = const Duration(seconds: 10),
     List<String> searchPath = const [],
   }) async {
     final uri = Uri.parse(through ?? url);
@@ -44,6 +47,7 @@ void main() {
       password: Uri.decodeComponent(uri.userInfo.split(':').last),
       maxConnections: pool,
       queryTimeout: queryTimeout,
+      connectTimeout: connectTimeout,
       searchPath: searchPath,
       client: client,
       statementCacheSize: kept,
@@ -65,6 +69,112 @@ void main() {
   };
 
   for (final client in PostgresClient.values) {
+    test('a COMMIT without an answer is unknown, and nothing else is '
+        '(${client.name})', () async {
+      final uri = Uri.parse(url);
+      final proxy = await ChaosProxy.start(uri.host, uri.port);
+      addTearDown(proxy.stop);
+      final driver = await open(
+        client,
+        through: uri.replace(host: '127.0.0.1', port: proxy.port).toString(),
+        queryTimeout: const Duration(seconds: 1),
+        connectTimeout: const Duration(seconds: 1),
+      );
+      final eye = await open(client);
+      const table = 'clients_commit';
+      await eye.execute('DROP TABLE IF EXISTS $table');
+      await eye.execute(
+        'CREATE TABLE $table (id int PRIMARY KEY, '
+        'other int REFERENCES $table DEFERRABLE INITIALLY DEFERRED)',
+      );
+      addTearDown(() => eye.execute('DROP TABLE $table'));
+      Future<bool> isThere(int id) async =>
+          (await eye.select('SELECT id FROM $table WHERE id = $id')).isNotEmpty;
+
+      Future<void> insert(
+        int id, {
+        String other = 'NULL',
+        Future<void> Function(QueryExecutor tx)? then,
+      }) => driver.transaction((tx) async {
+        await tx.execute('INSERT INTO $table VALUES ($id, $other)');
+        await then?.call(tx);
+      });
+      Future<Object> errorOf(Future<void> work) =>
+          work.then((_) => 'none', onError: (Object error) => error);
+
+      // `C` of COMMIT has 12 bytes and `Z` 6: the first of them arrives.
+      for (final (id, act) in [(10, 'cut'), (20, 'hole')]) {
+        await insert(id);
+        await proxy.arm(const Chaos());
+        await insert(id + 1);
+        final down = (await proxy.stats())['down']! as int;
+        await proxy.arm(Chaos(act: act, at: down - 17));
+        final error = await errorOf(insert(id + 2));
+        await proxy.heal();
+        expect(error, isA<UnknownCommitException>(), reason: act);
+        expect(
+          error,
+          act == 'cut' ? isA<pg.PgException>() : isA<TimeoutException>(),
+        );
+        expect(await isThere(id + 2), isTrue);
+      }
+
+      // The server refuses the COMMIT.
+      final refused = await errorOf(insert(30, other: '999'));
+      expect(refused, isA<pg.ServerException>());
+      expect(refused, isNot(isA<UnknownCommitException>()));
+      // It was sent a ROLLBACK, after an error that the body caught.
+      final failed = await errorOf(
+        insert(40, then: (tx) => errorOf(tx.execute('SELECT 1 / 0'))),
+      );
+      expect(failed, isNot(anyOf('none', isA<UnknownCommitException>())));
+      // The same without the rest of the answer: a refusal is one, and what
+      // was sent a ROLLBACK is not there. `Z` has 6 bytes, and `C` of
+      // ROLLBACK 14.
+      Future<Object> failing(int id) => errorOf(
+        insert(id, then: (tx) => errorOf(tx.execute('SELECT 1 / 0'))),
+      );
+      for (final (act, id) in [('cut', 60), ('hole', 70)]) {
+        for (final (index, (run, first)) in [
+          ((int id) => errorOf(insert(id, other: '999')), 5),
+          (failing, 19),
+        ].indexed) {
+          await run(id + index);
+          await proxy.arm(const Chaos());
+          await run(id + index);
+          final down = (await proxy.stats())['down']! as int;
+          await proxy.arm(Chaos(act: act, at: down - first));
+          final error = await run(id + index);
+          await proxy.heal();
+          // The package has read the refusal, and tells of its timeout only.
+          final isHidden =
+              client == PostgresClient.package && act == 'hole' && index == 0;
+          expect(
+            error,
+            isHidden
+                ? isA<UnknownCommitException>()
+                : isNot(anyOf('none', isA<UnknownCommitException>())),
+            reason: '$act $index',
+          );
+          expect(await isThere(id + index), isFalse);
+        }
+      }
+      // Lost before the COMMIT, which was never sent.
+      final lost = await errorOf(
+        insert(
+          50,
+          then: (tx) async {
+            await proxy.drop();
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          },
+        ),
+      );
+      expect(lost, isNot(anyOf('none', isA<UnknownCommitException>())));
+      for (final id in [30, 40, 50]) {
+        expect(await isThere(id), isFalse, reason: '$id');
+      }
+    });
+
     test('a transaction has everything or nothing of what its body did not '
         'wait for (${client.name})', () async {
       final driver = await open(client);

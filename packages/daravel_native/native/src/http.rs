@@ -120,11 +120,16 @@ struct Conn {
     served: bool,
     /// The client sends no more. What it sent before is still answered.
     ended: bool,
+    /// For what is waited for from the client.
     deadline: Instant,
+    /// For the client to take some of what waits in `out`.
+    stall: Instant,
 }
 
 pub struct Https {
     listener: Option<(TcpListener, Lease)>,
+    /// Whether another process listened on the port before.
+    pub beside: bool,
     limits: Limits,
     list: Vec<Option<Conn>>,
     free: Vec<usize>,
@@ -170,6 +175,7 @@ impl Default for Https {
         let none = Duration::ZERO;
         Https {
             listener: None,
+            beside: false,
             limits: Limits {
                 head_bytes: 0,
                 head_fields: 0,
@@ -203,10 +209,11 @@ impl Https {
     }
 
     pub fn listen(&mut self, addr: SocketAddr, shared: bool, limits: Limits, cx: &mut Cx) -> io::Result<u16> {
-        let (mut l, lease) = listener::bind(addr, shared)?;
+        let (mut l, lease, beside) = listener::bind(addr, shared)?;
         cx.registry.register(&mut l, LISTENER, Interest::READABLE)?;
         let port = l.local_addr()?.port();
         self.listener = Some((l, lease));
+        self.beside = beside;
         self.limits = limits;
         self.draining = false;
         Ok(port)
@@ -264,6 +271,7 @@ impl Https {
                         served: false,
                         ended: false,
                         deadline: cx.now + self.limits.idle,
+                        stall: cx.now,
                     });
                 }
                 // One that left before its turn is no reason to stop.
@@ -378,7 +386,7 @@ impl Https {
             w(b"connection: keep-alive\r\n");
         }
         c.out.send(&mut c.sock, &[&head[..n], lines, b"\r\n", body]);
-        c.deadline = cx.now + stall;
+        c.stall = cx.now + stall;
         if !parts {
             self.answered(k, cx);
         } else if let Some(c) = self.conn(k) {
@@ -398,21 +406,24 @@ impl Https {
         let stall = self.limits.stall;
         let Some((k, c)) = self.find(id) else { return Some(()) };
         let last = flags & 1 != 0;
-        if c.out.is_empty() {
-            c.deadline = cx.now + stall;
-        }
-        match c.tx {
+        let was_empty = c.out.is_empty();
+        let moves = match c.tx {
             Tx::None => return None,
             Tx::Plain => c.out.send(&mut c.sock, &[b]),
             Tx::Chunks => {
                 let (at, size) = hex(n);
                 let end: &[u8] = if last { b"0\r\n\r\n" } else { b"" };
                 if n == 0 {
-                    c.out.send(&mut c.sock, &[end]);
+                    c.out.send(&mut c.sock, &[end])
                 } else {
-                    c.out.send(&mut c.sock, &[&size[at..], b, b"\r\n", end]);
+                    c.out.send(&mut c.sock, &[&size[at..], b, b"\r\n", end])
                 }
             }
+        };
+        // This may take the room that the client made, and then no event finds
+        // that it reads.
+        if moves || was_empty {
+            c.stall = cx.now + stall;
         }
         if last {
             c.tx = Tx::None;
@@ -512,12 +523,13 @@ impl Https {
 
     /// Dart took `n` bytes of a body that streams; 0 when it begins to read.
     pub fn took(&mut self, id: u64, n: usize, cx: &mut Cx) {
-        let body = self.limits.body;
+        let (body, stall) = (self.limits.body, self.limits.stall);
         if let Some((k, c)) = self.find(id)
             && let Rx::Stream(_, waiting) = &mut c.rx
         {
             if std::mem::take(&mut c.expects) && c.tx == Tx::None {
                 c.out.send(&mut c.sock, &[http1::CONTINUE]);
+                c.stall = cx.now + stall;
                 c.deadline = cx.now + body;
             }
             let full = *waiting >= WINDOW;
@@ -546,16 +558,14 @@ impl Https {
         self.accepting = true;
         if let Some((mut l, _lease)) = self.listener.take() {
             let _ = cx.registry.deregister(&mut l);
+            drop(l); // Before the lease.
         }
         for k in 0..self.list.len() {
             if self.between(k) {
                 // What it sent may wait to be read.
                 self.read(k, true, cx);
             }
-            if self.between(k)
-                && self.list[k].as_ref().is_some_and(|c| c.served)
-                && !cx.queue.has(Self::token(k).0)
-            {
+            if self.between(k) && self.list[k].as_ref().is_some_and(|c| c.served) && !cx.queue.has(Self::token(k).0) {
                 self.drop(k, cx);
                 continue;
             }
@@ -579,6 +589,7 @@ impl Https {
     pub fn end(&mut self, cx: &mut Cx) {
         if let Some((mut l, _lease)) = self.listener.take() {
             let _ = cx.registry.deregister(&mut l);
+            drop(l); // Before the lease.
         }
         self.accepting = true;
         self.more = false;
@@ -606,7 +617,7 @@ impl Https {
                 c.deadline = now + LINGER;
             } else {
                 // As long as the client reads on.
-                c.deadline = now + stall;
+                c.stall = now + stall;
             }
         }
     }
@@ -626,13 +637,11 @@ impl Https {
     fn write(&mut self, k: usize, cx: &mut Cx) {
         let stall = self.limits.stall;
         let Some(c) = self.conn(k) else { return };
-        let before = c.out.left();
-        if before == 0 {
+        if c.out.is_empty() {
             return;
         }
-        c.out.send(&mut c.sock, &[]);
-        if c.out.left() < before {
-            c.deadline = cx.now + stall;
+        if c.out.send(&mut c.sock, &[]) {
+            c.stall = cx.now + stall;
         }
         if c.out.is_empty() {
             if std::mem::take(&mut c.tell) {
@@ -658,6 +667,7 @@ impl Https {
     fn read(&mut self, k: usize, closed: bool, cx: &mut Cx) {
         let mut scratch = std::mem::take(cx.scratch);
         let mut total = 0;
+        let body = self.limits.body;
         if let Some(c) = self.conn(k) {
             c.unread = false;
         }
@@ -688,6 +698,12 @@ impl Https {
                         _ => false,
                     } {
                         c.ended = true;
+                    } else if matches!(c.rx, Rx::Stream(..)) && c.tx != Tx::None {
+                        // The rest of its body never comes, and it still
+                        // reads the answer that began.
+                        c.ended = true;
+                        cx.batch.told(BODY, c.id, 400, &[]);
+                        c.broken(cx.now + body);
                     } else {
                         self.drop(k, cx);
                     }
@@ -852,21 +868,24 @@ impl Https {
     // ---- time ----
 
     pub fn tick(&mut self, cx: &mut Cx) {
-        let body = self.limits.body;
+        let (now, body) = (cx.now, self.limits.body);
+        let is_stuck = |c: &Option<Conn>| c.as_ref().is_some_and(|c| !c.out.is_empty() && now >= c.stall);
         for k in 0..self.list.len() {
-            if self.list[k].as_ref().is_none_or(|c| cx.now < c.deadline) {
-                continue;
+            if is_stuck(&self.list[k]) {
+                // An event tells of room only once a good part of the
+                // system's buffer is free; a slow client may have read a
+                // little.
+                self.write(k, cx);
+                if is_stuck(&self.list[k]) {
+                    // The client does not read its answer.
+                    self.drop(k, cx);
+                }
             }
-            // An event tells of room only once a good part of the system's
-            // buffer is free; a slow client may have read a little.
-            self.write(k, cx);
             let Some(c) = self.list[k].as_mut() else { continue };
             if cx.now < c.deadline {
                 continue;
             }
             match &c.rx {
-                // The client does not read its answer.
-                _ if !c.out.is_empty() => self.drop(k, cx),
                 // It waits for us, not we for it.
                 rx if !matches!(rx, Rx::Closing) && cx.queue.has(Self::token(k).0) => {}
                 Rx::Stream(_, waiting) => {
@@ -877,6 +896,8 @@ impl Https {
                         c.broken(cx.now + body);
                     }
                 }
+                // What is to go out has a time of its own.
+                _ if !c.out.is_empty() => {}
                 // Its body broke, and Dart, which was told, says nothing.
                 Rx::Closing if c.id != 0 && c.tx == Tx::None => self.drop(k, cx),
                 // A request Dart works on has Dart's own timeout.

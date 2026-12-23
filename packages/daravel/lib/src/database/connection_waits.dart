@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'connection_waits_slot.dart';
+
 /// Who wants to know that work in this zone waits for a connection of a
 /// pool: the handler limit of `HTTP_MAX_CONCURRENCY=auto`, which counts
 /// the handlers of its worker that wait for one right now, and
@@ -24,21 +26,21 @@ import 'dart:async';
 /// A driver that reports nothing works as before, and neither setting sees
 /// its pool.
 abstract interface class ConnectionWaits {
-  static final Object _key = Object();
-
   /// The one of this zone, if any: work that no request handler does
   /// (a queue worker, a command, a WebSocket session) has none.
-  static ConnectionWaits? get current =>
-      _ran ? Zone.current[_key] as ConnectionWaits? : null;
-
-  /// Whether [run] was ever called: until then no zone has one, and to find
-  /// that out a query would look through every zone around it.
-  static bool _ran = false;
+  static ConnectionWaits? get current {
+    if (!ConnectionWaitsSlot.isUsed) {
+      return null;
+    }
+    final value = Zone.current[ConnectionWaitsSlot.key];
+    return (value is ConnectionWaitsSlot ? value.waits : value)
+        as ConnectionWaits?;
+  }
 
   /// Runs [body] with [waits] as [current].
   static R run<R>(ConnectionWaits waits, R Function() body) {
-    _ran = true;
-    return runZoned(body, zoneValues: {_key: waits});
+    ConnectionWaitsSlot.isUsed = true;
+    return runZoned(body, zoneValues: {ConnectionWaitsSlot.key: waits});
   }
 
   /// A query or a transaction asks [pool] for one of its [connections].

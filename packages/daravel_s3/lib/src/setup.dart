@@ -12,7 +12,9 @@ extension S3ApplicationBuilder on ApplicationBuilder {
     // By application: one builder can create several.
     final opened = Expando<List<S3Disk>>();
     return withConfig<S3Config>(S3Config.fromEnv)
-        .withConfigCheck(S3Config.check)
+        .withConfigCheck(
+          (env, config) => S3Config.check(env, config, disk: disk),
+        )
         .withBindings(
           (container) => container.extend<StorageManager>(
             (manager, c) => manager

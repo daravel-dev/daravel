@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:0120aaa194ca -->
+<!-- sha256:eee4b5bc4138 -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -127,7 +127,17 @@ sehingga aplikasi yang di-upgrade ke 13 bisa saja masih memakai `php`.
 Dengan beberapa isolate atau server, pakai `database` atau `redis` (atau
 driver `file` di satu mesin): driver `array` hanya memori satu isolate.
 `CreateSessionsTable` membuat tabel Laravel dan tidak berbuat apa-apa bila
-tabelnya sudah ada.
+tabelnya sudah ada. Dengan driver `database`, tabelnya dibuat di
+`SESSION_CONNECTION`; tabel `migrations` tetap di koneksi default. Bila itu
+koneksi lain, rollback menghapus tabelnya hanya bila kosong. Bila berisi
+baris, tabelnya dibiarkan, dan log menyebut nama tabel, koneksinya, dan
+perintah untuk menghapusnya. Aplikasi yang menjalankan migrasi ini sebelum
+memilih koneksi tersebut punya tabelnya di koneksi default dan migrasinya
+sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: request lalu
+gagal, dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from
+migrations where migration = '2026_10_29_000000_create_sessions_table'` di
+koneksi default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
+menghapusnya.
 
 Seperti di Laravel, 2 dari 100 request membersihkan sesi yang kedaluwarsa.
 Pembersihan driver `database` adalah satu `DELETE` di request itu, di dalam

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/cancellation.dart';
 import '../../foundation/exceptions.dart';
 import '../advisory_lock.dart';
@@ -97,6 +99,14 @@ final class Migrator {
 
   /// Zone key of the lock [locked] holds, for the calls inside it.
   static const Symbol _lockKey = #daravel.migrationLock;
+
+  /// Zone key of the database whose migration runs.
+  static const Symbol _migratingKey = #daravel.migrating;
+
+  /// The database of the migrator that runs a migration in this zone.
+  @internal
+  static DatabaseManager? get migrating =>
+      Zone.current[_migratingKey] as DatabaseManager?;
 
   /// Runs [body] while this process alone migrates the database: a second
   /// process waits until [body] ends. [run], [rollback], [reset] and [fresh]
@@ -391,14 +401,28 @@ final class Migrator {
     Migration migration,
     Future<void> Function() body, {
     required bool whenRecorded,
+  }) => runZoned(
+    () => _applyHere(migration, body, whenRecorded: whenRecorded),
+    zoneValues: <Object?, Object?>{_migratingKey: _db},
+  );
+
+  Future<bool> _applyHere(
+    Migration migration,
+    Future<void> Function() body, {
+    required bool whenRecorded,
   }) async {
     final held = _heldLock();
     if (!migration.withinTransaction) {
       await body();
       return true;
     }
+    // `daravel_mysql` asks for it: a migration that ends the transaction, by
+    // a dump with a COMMIT in it for one, goes on and is recorded, as after a
+    // CREATE TABLE.
+    Future<void> run() =>
+        runZoned(body, zoneValues: const {#daravelMigration: true});
     if (held == null) {
-      await _db.transaction(body);
+      await _db.transaction(run);
       return true;
     }
     var skipped = false;
@@ -413,7 +437,7 @@ final class Migrator {
         // take two names for one.
         final recorded = (await _ranNames()).contains(migration.name);
         if (recorded == whenRecorded) {
-          await body();
+          await run();
         } else {
           skipped = true;
         }

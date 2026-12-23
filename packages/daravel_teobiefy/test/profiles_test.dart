@@ -335,6 +335,75 @@ void main() {
     }
   });
 
+  group('the config check of the keys given in code', () {
+    Future<List<ConfigIssue>> issues(
+      ApplicationBuilder Function(ApplicationBuilder builder) setup, [
+      Map<String, String> env = const {},
+    ]) async {
+      final base = Directory.systemTemp.createTempSync('daravel_teobiefy');
+      final app = setup(
+        Application.configure(basePath: base.path)
+            .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:', ...env}),
+      ).create();
+      await app.boot();
+      try {
+        return [
+          for (final check in app.configChecks)
+            for (final issue in check(app.env, app.config))
+              if (issue.message.contains('TEOBIEFY')) issue,
+        ];
+      } finally {
+        await app.shutdown();
+        base.deleteSync(recursive: true);
+      }
+    }
+
+    final keys = {'v1': _php.key, 'v2': _php.key};
+
+    test(
+      'keys without the id of the one in use: the variable is named',
+      () async {
+        final found = await issues(
+          (b) => b.withTeobiefyProfiles(keys: keys, signingKeys: keys),
+        );
+        expect(found.map((i) => i.message), [
+          allOf(contains('TEOBIEFY_ENCRYPTION_ACTIVE_KID'), contains('v1, v2')),
+          contains('TEOBIEFY_SIGNING_ACTIVE_KID'),
+        ]);
+        expect('$found', isNot(contains(_php.key)));
+      },
+    );
+
+    test('an id that no key has', () async {
+      final found = await issues((b) => b.withTeobiefyProfiles(keys: keys), {
+        'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v3',
+      });
+      expect(
+        found.single.message,
+        allOf(
+          contains('TEOBIEFY_ENCRYPTION_ACTIVE_KID=v3'),
+          contains('v1, v2'),
+        ),
+      );
+    });
+
+    test('nothing to say: an id of a key, the single key, no keys', () async {
+      expect(
+        await issues((b) => b.withTeobiefyProfiles(keys: keys), {
+          'TEOBIEFY_ENCRYPTION_ACTIVE_KID': 'v2',
+        }),
+        isEmpty,
+      );
+      expect(
+        await issues((b) => b.withTeobiefyProfiles(keys: keys), {
+          'TEOBIEFY_ENCRYPTION_KEY': _php.key,
+        }),
+        isEmpty,
+      );
+      expect(await issues((b) => b.withTeobiefyProfiles()), isEmpty);
+    });
+  });
+
   group('replay protection', () {
     late Directory base;
     late Application app;

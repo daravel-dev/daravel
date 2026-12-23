@@ -1,0 +1,17 @@
+[package]
+name = "daravel_native_model"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Every order of events, up to a depth, on the loop as it is; see VERIFYING.md."
+
+[dependencies]
+httparse = "=1.10.1"
+memchr = "=2.8.4"
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+debug = "line-tables-only"
+
+[workspace]

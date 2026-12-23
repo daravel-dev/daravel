@@ -300,7 +300,8 @@ mod tests {
         }
         assert_eq!(one(DATE_TEXT, b"2026-01-02 03:04:05.12").unwrap(), "\"2026-01-02T03:04:05.120000Z\"");
         assert_eq!(one(DATE_TEXT, b"2026-01-02").unwrap(), "\"2026-01-02T00:00:00.000000Z\"");
-        for no in [&b"0000-00-00 00:00:00"[..], b"0000-01-01", b"2026-02-29", b"2026-01-02 03:04:05.", b"2026-01-02 0"] {
+        for no in [&b"0000-00-00 00:00:00"[..], b"0000-01-01", b"2026-02-29", b"2026-01-02 03:04:05.", b"2026-01-02 0"]
+        {
             assert_eq!(one(DATE_TEXT, no), None);
         }
         assert_eq!(one(DATE_MYSQL, &[0xea, 7, 1, 2]).unwrap(), "\"2026-01-02T00:00:00.000000Z\"");
@@ -317,6 +318,67 @@ mod tests {
             one(DATE_PG_MICROS, &(-63_082_281_600_000_000i64).to_be_bytes()).unwrap(),
             "\"0001-01-01T00:00:00.000000Z\""
         );
+    }
+
+    /// Every text of one byte and of two, in every room: what `dart:convert`
+    /// writes, or nothing.
+    #[test]
+    #[cfg_attr(miri, ignore = "a million texts")]
+    fn every_short_text() {
+        let plain = |b: &[u8]| -> Option<String> {
+            let mut s = String::from("\"");
+            for c in std::str::from_utf8(b).ok()?.chars() {
+                match c {
+                    '"' => s += "\\\"",
+                    '\\' => s += "\\\\",
+                    '\u{8}' => s += "\\b",
+                    '\t' => s += "\\t",
+                    '\n' => s += "\\n",
+                    '\u{c}' => s += "\\f",
+                    '\r' => s += "\\r",
+                    c if c < ' ' => s += &format!("\\u{:04x}", c as u32),
+                    c => s.push(c),
+                }
+            }
+            Some(s + "\"")
+        };
+        for n in 0..=0x1_00ffu32 {
+            let b = if n < 0x100 { vec![n as u8] } else { ((n - 0x100) as u16).to_le_bytes().to_vec() };
+            let want = plain(&b);
+            for room in 0..=15 {
+                let mut to = [0; 15];
+                let mut out = To { b: &mut to[..room], at: 0 };
+                let done = string(&b, &mut out).is_some();
+                let end = out.at;
+                let fits = want.as_ref().is_some_and(|w| w.len() <= room);
+                assert_eq!(done, fits, "{b:?} {room}");
+                assert!(!done || &to[..end] == want.as_ref().unwrap().as_bytes(), "{b:?}");
+            }
+        }
+    }
+
+    /// Every day there is, against a calendar that goes on day by day.
+    #[test]
+    #[cfg_attr(miri, ignore = "3.6 million days")]
+    fn every_day_of_postgres() {
+        let (mut y, mut mo, mut d) = (1u32, 1u32, 1u32);
+        for days in -730_119..=2_921_939i32 {
+            let mut b = [0; 29];
+            pg(days as i64, 0, &mut To { b: &mut b, at: 0 }).unwrap();
+            let two = |i: usize| (b[i] - b'0') as u32 * 10 + (b[i + 1] - b'0') as u32;
+            assert_eq!((two(1) * 100 + two(3), two(6), two(9)), (y, mo, d), "{days}");
+            let leap = y % 4 == 0 && y % 100 != 0 || y % 400 == 0;
+            let long = [31, 28 + leap as u32, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo as usize - 1];
+            (y, mo, d) = match (mo, d) {
+                (12, 31) => (y + 1, 1, 1),
+                _ if d == long => (y, mo + 1, 1),
+                _ => (y, mo, d + 1),
+            };
+        }
+        assert_eq!((y, mo, d), (10_000, 1, 1));
+        for days in [i32::MIN, -730_120, 2_921_940, i32::MAX] {
+            assert_eq!(one(forms::DATE_PG_DAYS, &days.to_be_bytes()), None);
+        }
     }
 
     #[test]
@@ -340,5 +402,52 @@ mod tests {
         assert_eq!(columns(&plan, bytes, &[0, 9], 0, &mut out, 0), (0, 0));
         assert_eq!(columns(&plan, bytes, &[1, 0], 0, &mut out, 0), (0, 0));
         assert_eq!(columns(&plan, bytes, &[], 0, &mut out, 0), (0, 0));
+    }
+}
+
+/// Run with `cargo kani`; the bound of each is the size of its arrays.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Any bytes MySQL sends as a date, of any length up to 12, are that date
+    /// or Dart's: no overflow, no figure above 9.
+    #[kani::proof]
+    fn any_date_of_mysql_is_a_date_or_nothing() {
+        let all: [u8; 12] = kani::any();
+        let len: usize = kani::any_where(|n| *n <= 12);
+        let mut b = [0u8; 29];
+        let mut out = To { b: &mut b, at: 0 };
+        if date(forms::DATE_MYSQL, &all[..len], &mut out).is_some() {
+            assert!(matches!(len, 4 | 7 | 11));
+            let y = u16::from_le_bytes([all[0], all[1]]) as u32;
+            let two = |i: usize| (b[i] - b'0') as u32 * 10 + (b[i + 1] - b'0') as u32;
+            assert!(two(1) * 100 + two(3) == y && two(6) == all[2] as u32 && two(9) == all[3] as u32);
+        }
+    }
+
+    /// The figures of any number up to 16 bits say that number, and those of
+    /// any other fit where they are written.
+    #[kani::proof]
+    #[kani::unwind(21)]
+    fn a_number_is_written_as_it_is() {
+        let v: i16 = kani::any();
+        let mut b = [0u8; 20];
+        let mut out = To { b: &mut b, at: 0 };
+        assert!(int(v as i64, &mut out).is_some());
+        let len = out.at;
+        let digits = b[..len].strip_prefix(b"-").unwrap_or(&b[..len]);
+        assert!((digits.len() < len) == (v < 0) && (1..=5).contains(&digits.len()));
+        assert!(digits.iter().all(u8::is_ascii_digit) && (digits[0] != b'0' || digits.len() == 1));
+        let n = digits.iter().fold(0i32, |n, c| n * 10 + (c - b'0') as i32);
+        assert!(if v < 0 { -n } else { n } == v as i32);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(21)]
+    fn the_longest_number_fits() {
+        let mut b = [0u8; 20];
+        let mut out = To { b: &mut b, at: 0 };
+        assert!(int(kani::any(), &mut out).is_some() && out.at <= 20);
     }
 }

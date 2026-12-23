@@ -105,7 +105,9 @@ do. A refusal is a `LivekitException` with Twirp's `code` (`not_found`,
 `permission_denied`) and the HTTP status. A call whose connection failed
 before anything was sent (refused, reset), or that LiveKit answered 502
 or 503 (a node restarting), is sent again up to `retries` (2) more
-times after `retryDelay` (200 ms) doubled each time with jitter; a timeout
+times. The longest wait is `retryDelay` (200 ms), doubled each time up to 5
+seconds, and each wait is a random time between half of it and all of it:
+100 to 200 ms, then 200 to 400 ms. A timeout
 or any other answer is final, since the call may have been processed and
 `sendData` twice is two messages. The client sends through the
 application's HTTP client, so `Http.fake()` stubs it in tests.
@@ -133,19 +135,20 @@ void webhookRoutes(Router router) {
 ```
 <!-- /include -->
 
-`Livekit.webhook` checks the `Authorization` token (signature, an `exp`
-that has not passed, issued under the API key) and that its `sha256`
-claim is the base64 SHA-256 of the exact body, as LiveKit's SDKs do, and,
-beyond them, that the event has an id and a `created_at` within `maxAge`
-(five minutes, 30 s of skew either way), since a captured webhook could
-otherwise be sent again for as long as its token lives, and that the
-event's id was not received already (each id is kept in the application's
-cache for as long as an event is accepted, six minutes); anything else is
-a 401 `LivekitWebhookException`. An empty `LIVEKIT_API_KEY` or
-`LIVEKIT_API_SECRET` is a configuration error (500), and a token's
-identity may not hold control characters. There is no switch to skip that check: a
+`Livekit.webhook` checks the `Authorization` token (signature, an `exp` that
+has not passed, issued under the API key) and that its `sha256` claim is the
+base64 SHA-256 of the exact body, as LiveKit's SDKs do, and, beyond them, that
+the event has an id and a `created_at` within `maxAge` (five minutes, 30 s of
+skew either way), since a captured webhook could otherwise be sent again for
+as long as its token lives, and that the event's id was not received already
+(each id is kept for as long as an event is accepted, six minutes); anything
+else is a 401 `LivekitWebhookException`. An empty `LIVEKIT_API_KEY` or
+`LIVEKIT_API_SECRET` is a configuration error (500), and a token's identity
+may not hold control characters. There is no switch to skip that check: a
 webhook route that accepts unsigned events lets anyone mark a meeting as
-finished.
+finished. The ids are kept in the default cache store, or in the `process`
+store when each isolate has the default one for itself (`memory`); several
+servers need a store they share, such as Redis.
 
 ## With Laravel
 

@@ -10,7 +10,12 @@ import 'support.dart';
 
 /// A stdio session: lines in, lines out.
 final class StdioHarness {
-  StdioHarness(Application app, McpServerDefinition server, {Member? user}) {
+  StdioHarness(
+    Application app,
+    McpServerDefinition server, {
+    Member? user,
+    int? maxLineBytes = 4096,
+  }) {
     _sink.stream.transform(utf8.decoder).transform(const LineSplitter()).listen(
       (line) {
         lines.add(line);
@@ -20,7 +25,7 @@ final class StdioHarness {
     done = app.run(
       () => McpStdioRunner(
         server,
-        maxLineBytes: 4096,
+        maxLineBytes: maxLineBytes,
         actingAs: user == null ? null : () => user,
       ).serve(_input.stream, IOSink(_sink)),
     );
@@ -39,7 +44,7 @@ final class StdioHarness {
 
   void raw(String text) => _input.add(utf8.encode(text));
 
-  Future<Map<String, Object?>> response(Object id) async {
+  Future<Map<String, Object?>> response(Object? id) async {
     final deadline = DateTime.now().add(const Duration(seconds: 10));
     while (true) {
       for (final message in messages) {
@@ -103,6 +108,46 @@ void main() {
     expect(jsonEncode(call), contains('Sum: 42'));
     await stdio.close();
     expect(stdio.lines, hasLength(3), reason: 'no line for the notification');
+  });
+
+  test('the limits are those of the endpoint', () async {
+    final small = buildApp(
+      server: server,
+      env: const {
+        'MCP_MAX_BODY': '2000',
+        'MCP_MAX_BATCH': '2',
+        'MCP_MAX_JSON_DEPTH': '8',
+      },
+    );
+    await small.boot();
+    addTearDown(small.shutdown);
+    final stdio = StdioHarness(small, server, maxLineBytes: null)
+      ..send(request(1, 'initialize', {'protocolVersion': '2025-03-26'}));
+    await stdio.response(1);
+    Future<Map<String, Object?>> refusal() async {
+      stdio.lines.clear();
+      return (await stdio.response(null))['error']! as Map<String, Object?>;
+    }
+
+    stdio.send([for (var i = 2; i < 5; i++) request(i, 'ping')]);
+    var error = await refusal();
+    expect(error['code'], -32600);
+    expect(error['message'], 'A batch holds 1 to 2 messages.');
+    stdio.raw('${'[' * 9}${']' * 9}\n');
+    error = await refusal();
+    expect(error['code'], -32600);
+    expect(error['message'], 'The JSON nests deeper than 8 levels.');
+    stdio.send(request(5, 'ping', {'x': 'y' * 2000}));
+    error = await refusal();
+    expect(error['code'], -32700);
+    expect(error['message'], contains('longer than 2000 bytes'));
+    stdio.lines.clear();
+    stdio.send([request(6, 'ping'), request(7, 'ping')]);
+    while (stdio.lines.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(stdio.messages.single, hasLength(2));
+    await stdio.close();
   });
 
   test('progress notifications are written before the response', () async {

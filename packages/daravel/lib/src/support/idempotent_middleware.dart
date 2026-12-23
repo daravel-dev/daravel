@@ -39,7 +39,9 @@ import '../logging/logger.dart';
 /// key expires after [lockFor] and a repeat runs the handler again. Inside a
 /// transaction that a middleware opened around the route, it is written, and
 /// the key given back, once that has committed; after a rollback there is no
-/// record, and a repeat runs the handler.
+/// record, and a repeat runs the handler. When nobody knows whether it
+/// committed ([UnknownCommitException]), the record says that, and a repeat
+/// gets a 409.
 final class IdempotentMiddleware implements Middleware {
   /// See `RouteEntry.idempotent` for the arguments.
   const IdempotentMiddleware({
@@ -368,9 +370,14 @@ final class IdempotentMiddleware implements Middleware {
       // of the try before did is undone.
       request.handlerBegan = false;
       request.attributes[runningAttribute] = true;
-      Future<void> settle(Response response) async {
+      Future<void> settle(Response response, [Object? error]) async {
         request.attributes.remove(runningAttribute);
-        if (!_isFinal(request, response)) {
+        // Of the handler's own transaction: no refusal, whatever it is shown
+        // as.
+        final isUnknown =
+            request.handlerBegan &&
+            DatabaseManager.isUnknownCommit(error ?? response.exception);
+        if (!isUnknown && !_isFinal(request, response)) {
           return;
         }
         // From here a second run would be a second order: until the record
@@ -378,26 +385,38 @@ final class IdempotentMiddleware implements Middleware {
         // The same when the request was cancelled at its timeout meanwhile.
         final value = _encode(response, fingerprint);
         settled = true;
+        Future<void> keep(String value) async {
+          running = false;
+          if (await _store(cache, record, value, longest, logger)) {
+            await giveBack();
+          } else {
+            _storeLater(
+              cache,
+              record,
+              value,
+              heartbeat,
+              giveBack,
+              longest,
+              logger,
+            );
+          }
+        }
+
+        // Once no transaction is left around it, whatever becomes of them:
+        // one that rolls back would take the record with it.
+        Future<void> keepUnknown() => DatabaseManager.afterOutcome(
+          committed: () => keep(_unknown(fingerprint)),
+          rolledBack: keepUnknown,
+        );
+
         await CancellationToken.uncancellable(
           () => DatabaseManager.afterOutcome(
-            committed: () async {
-              running = false;
-              if (await _store(cache, record, value, longest, logger)) {
-                await giveBack();
-              } else {
-                _storeLater(
-                  cache,
-                  record,
-                  value,
-                  heartbeat,
-                  giveBack,
-                  longest,
-                  logger,
-                );
-              }
-            },
-            // The order is gone with the transaction, so a repeat must run.
-            rolledBack: giveBack,
+            committed: () => keep(value),
+            // The order is gone with the transaction, so a repeat must run;
+            // unless it may be there.
+            rolledBack: () => isUnknown || DatabaseManager.isRollbackUnknown
+                ? keepUnknown()
+                : giveBack(),
           ),
         );
       }
@@ -412,6 +431,7 @@ final class IdempotentMiddleware implements Middleware {
           Response.json(const {
             'message': 'Server Error',
           }, status: error is HttpException ? error.status : 500),
+          error,
         );
         rethrow;
       }
@@ -733,6 +753,11 @@ final class IdempotentMiddleware implements Middleware {
     });
   }
 
+  /// The record of a request that may have been carried out or not (`u`).
+  /// A server of an older version reads it as an answer that was not stored.
+  static String _unknown(String fingerprint) =>
+      jsonEncode({'f': fingerprint, 's': 500, 'u': true});
+
   /// The record that [value] is, null when it is none (any more).
   static Map<String, Object?>? _decode(Object? value) {
     try {
@@ -782,10 +807,14 @@ final class IdempotentMiddleware implements Middleware {
     final body = stored['b'] as String?;
     if (body == null) {
       // Without Retry-After: coming back later changes nothing.
-      throw const HttpException(
+      throw HttpException(
         409,
-        'This request was completed before; its answer was not stored.',
-        headers: {replayedHeader: 'true'},
+        stored['u'] == true
+            ? 'This Idempotency-Key was used before, and it is not known '
+                  'whether the request was carried out. Find out before you '
+                  'send it again with a new key.'
+            : 'This request was completed before; its answer was not stored.',
+        headers: const {replayedHeader: 'true'},
       );
     }
     final headers = Headers({

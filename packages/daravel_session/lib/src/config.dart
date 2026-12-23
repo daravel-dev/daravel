@@ -48,7 +48,10 @@ final class SessionConfig implements ConfigSection {
       lifetime: Duration(minutes: env.integer('SESSION_LIFETIME', 120)),
       expireOnClose: env.boolean('SESSION_EXPIRE_ON_CLOSE', false),
       files: env.string('SESSION_FILES', 'storage/framework/sessions'),
-      connection: env.maybeString('SESSION_CONNECTION'),
+      connection: switch (env.maybeString('SESSION_CONNECTION')) {
+        null || '' => null,
+        final name => name,
+      },
       store: switch (env.maybeString('SESSION_STORE')) {
         null || '' => null,
         final store => store,

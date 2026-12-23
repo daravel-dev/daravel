@@ -6,7 +6,7 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 /// Must be what `dn_abi` answers.
-const int coreAbi = 4;
+const int coreAbi = 5;
 
 @Native<Int32 Function()>(symbol: 'dn_abi', isLeaf: true)
 external int dnAbi();

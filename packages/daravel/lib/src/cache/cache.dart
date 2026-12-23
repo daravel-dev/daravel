@@ -443,10 +443,9 @@ final class CacheConfig implements ConfigSection {
   factory CacheConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
     return CacheConfig(
-      defaultStore: switch (env.string('CACHE_STORE', 'process')) {
-        CacheManager.arrayStore => 'memory',
-        final store => store,
-      },
+      // `array` as it is: [CacheManager.store] knows whether a store of that
+      // name is registered.
+      defaultStore: env.string('CACHE_STORE', 'process'),
       prefix: env.string(
         'CACHE_PREFIX',
         '${appName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}_cache_',

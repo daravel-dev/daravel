@@ -54,11 +54,15 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
   @override
   Response after(Request request, Response response) {
     final current = response.headers;
-    // Copied for the first header that is missing, once for all of them.
+    // Copied for the first header that is missing, once for all of them;
+    // changed in place in a response of the framework's own.
     Headers? changed;
     void setIfAbsent(String name, String value) {
       if (!current.has(name)) {
-        (changed ??= current.copy()).set(name, value);
+        (changed ??= response.isOwn ? current : current.copy()).set(
+          name,
+          value,
+        );
       }
     }
 
@@ -87,6 +91,8 @@ final class SecurityHeadersMiddleware implements MiddlewareStep {
       setIfAbsent('cache-control', 'no-store');
     }
     final headers = changed;
-    return headers == null ? response : response.withOwnHeaders(headers);
+    return headers == null || identical(headers, current)
+        ? response
+        : response.withOwnHeaders(headers);
   }
 }

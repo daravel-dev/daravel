@@ -148,6 +148,8 @@ import '../../daravel/test/http/live_doctor_shed_test.dart'
 import '../../daravel/test/http/load_shedding_test.dart' as http_load_shedding;
 import '../../daravel/test/http/max_concurrency_test.dart'
     as http_max_concurrency;
+import '../../daravel/test/http/request_path_socket_test.dart'
+    as http_request_path_socket;
 import '../../daravel/test/http/request_peer_test.dart' as http_request_peer;
 import '../../daravel/test/http/request_refused_body_events_test.dart'
     as http_request_refused_body_events;
@@ -217,6 +219,8 @@ import '../../daravel_session/test/read_only_session_test.dart'
 import '../../daravel_session/test/session_depth_test.dart'
     as session_session_depth;
 import '../../daravel_session/test/session_test.dart' as session_session;
+import '../../daravel_session/test/shared_response_test.dart'
+    as session_shared_response;
 import '../../daravel_session/test/test_client_test.dart'
     as session_test_client;
 import '../../daravel_session/test/user_id_outage_test.dart'
@@ -378,6 +382,7 @@ void main() {
   group('http/live_doctor_shed_test.dart', http_live_doctor_shed.main);
   group('http/load_shedding_test.dart', http_load_shedding.main);
   group('http/max_concurrency_test.dart', http_max_concurrency.main);
+  group('http/request_path_socket_test.dart', http_request_path_socket.main);
   group('http/request_peer_test.dart', http_request_peer.main);
   group(
     'http/request_refused_body_events_test.dart',
@@ -452,6 +457,7 @@ void main() {
   group('session/read_only_session_test.dart', session_read_only_session.main);
   group('session/session_depth_test.dart', session_session_depth.main);
   group('session/session_test.dart', session_session.main);
+  group('session/shared_response_test.dart', session_shared_response.main);
   group('session/test_client_test.dart', session_test_client.main);
   group('session/user_id_outage_test.dart', session_user_id_outage.main);
   group(

@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
 import 'guard.dart';
+import 'migration.dart';
 import 'session.dart';
 import 'session_file.dart';
 
@@ -324,7 +325,13 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
 
   @override
   Future<String?> read(String id) async {
-    final row = await _query.where('id', id).first();
+    final Map<String, Object?>? row;
+    try {
+      row = await _query.where('id', id).first();
+    } on QueryException catch (error) {
+      _sayMissingTable(error);
+      rethrow;
+    }
     if (row == null) {
       return null;
     }
@@ -340,6 +347,26 @@ final class DatabaseSessionHandler implements ReplacingSessionHandler {
       return null;
     }
     return utf8.decode(base64.decode('$payload'));
+  }
+
+  bool _said = false;
+
+  /// Logs, once, what to do when [error] is the table missing on a
+  /// [connection] of its own.
+  void _sayMissingTable(QueryException error) {
+    final container = Container.current;
+    final db = container.tryMake<DatabaseManager>();
+    // CreateSessionsTable makes the table of this name.
+    if (_said || db == null || table != 'sessions') {
+      return;
+    }
+    final advice = const CreateSessionsTable()
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        .whenMissing(error, db, connection);
+    if (advice != null) {
+      _said = true;
+      container.tryMake<Logger>()?.error(advice);
+    }
   }
 
   /// Inserts the row, or updates the one with this id, and never another

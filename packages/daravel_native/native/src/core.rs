@@ -49,7 +49,14 @@ pub struct Core {
 /// The core's fields as a [Cx], next to the others.
 macro_rules! cx {
     ($s:ident) => {
-        &mut Cx { registry: $s.poll.registry(), batch: &mut $s.batch, scratch: &mut $s.scratch, budget: &mut $s.budget, queue: &mut $s.queue, now: $s.now }
+        &mut Cx {
+            registry: $s.poll.registry(),
+            batch: &mut $s.batch,
+            scratch: &mut $s.scratch,
+            budget: &mut $s.budget,
+            queue: &mut $s.queue,
+            now: $s.now,
+        }
     };
 }
 
@@ -72,6 +79,13 @@ impl Core {
 
     pub fn listen(&mut self, addr: SocketAddr, shared: bool, limits: Limits) -> io::Result<u16> {
         self.http.listen(addr, shared, limits, cx!(self))
+    }
+
+    /// Whether another process listened on the port of [listen] before.
+    ///
+    /// [listen]: Core::listen
+    pub fn beside(&self) -> bool {
+        self.http.beside
     }
 
     pub fn open_connections(&self) -> usize {
@@ -231,7 +245,12 @@ impl Core {
                 1 => self.http.answer(rec, cx!(self))?,
                 2 => self.http.part(rec, cx!(self))?,
                 3 => self.http.abort(of.u64()?, cx!(self)),
-                4 => self.http.stop(cx!(self)),
+                4 => {
+                    // One that left HTTP may have ended in the last turn: who
+                    // waits for its place is taken in now or never.
+                    self.http.upgraded = self.pipes.adopted();
+                    self.http.stop(cx!(self));
+                }
                 5 => self.pipes.connect(rec, cx!(self))?,
                 6 => self.pipes.write(rec)?,
                 7 => self.pipes.close(of.u64()?, cx!(self)),

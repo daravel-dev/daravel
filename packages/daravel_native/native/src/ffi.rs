@@ -18,7 +18,7 @@ use crate::http::Limits;
 use crate::json;
 
 /// Changes with every change of a signature or a record.
-pub const ABI: i32 = 4;
+pub const ABI: i32 = 5;
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
 static POST: OnceLock<Post> = OnceLock::new();
@@ -206,13 +206,23 @@ impl Link {
 
     /// Whether the poll has an event, waiting at most `wait`: [Link::arm] ends
     /// it when something is due before.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(miri)))]
     fn ready(&self, wait: Option<Duration>) -> bool {
         let ms = wait.map_or(-1, |w| w.as_micros().div_ceil(1000).min(60_000) as i32);
         let mut p = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: one pollfd, which lives until the call returns; the
         // descriptor is open as long as this thread holds the link.
         unsafe { libc::poll(&mut p, 1, ms) > 0 }
+    }
+
+    /// Miri has no `poll`. This takes the event with it, which only a test
+    /// without sockets may do.
+    #[cfg(miri)]
+    fn ready(&self, wait: Option<Duration>) -> bool {
+        let ms = wait.map_or(-1, |w| w.as_micros().div_ceil(1000).min(60_000) as i32);
+        let mut e = libc::epoll_event { events: 0, u64: 0 };
+        // SAFETY: as above, with one event.
+        unsafe { libc::epoll_wait(self.fd, &mut e, 1, ms) > 0 }
     }
 
     /// Windows has no descriptor of the poll to wait on. To be written with
@@ -276,7 +286,8 @@ pub unsafe extern "C" fn dn_more(l: i64, to: *mut u8, cap: i64) -> i64 {
     l.with(|core| core.more(to))
 }
 
-/// Listens; the port, or minus the error number of the system.
+/// Listens; the port in the lower 16 bits, and in the next whether another
+/// process listened on it before; or minus the error number of the system.
 ///
 /// # Safety
 /// `ip` points to `ip_len` (4 or 16) bytes.
@@ -323,7 +334,7 @@ pub unsafe extern "C" fn dn_listen(
         connections: usize::try_from(max_connections).ok().filter(|n| *n > 0).unwrap_or(usize::MAX),
     };
     l.with(|core| match core.listen(SocketAddr::new(ip, port), shared, limits) {
-        Ok(port) => port as i64,
+        Ok(port) => port as i64 | (core.beside() as i64) << 16,
         Err(e) => -(e.raw_os_error().unwrap_or(5) as i64),
     })
 }
@@ -469,29 +480,33 @@ mod tests {
             let _ = Arc::into_raw(link);
             weak
         };
-        let pause = || std::thread::sleep(Duration::from_millis(50));
+        // How long something takes says nothing on a busy machine: only that
+        // it comes.
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !is_so() {
+                assert!(Instant::now() < end, "never: {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let polls = || unsafe { link(handle) }.parked.lock().unwrap().polls.is_some();
         // It waits for as long as it takes, then for 100 ms.
         unsafe { link(handle) }.arm(None);
-        pause();
-        let start = Instant::now();
-        unsafe { link(handle) }.arm(Some(start + Duration::from_millis(100)));
-        posts.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
+        until("it waits", &polls);
+        unsafe { link(handle) }.arm(Some(Instant::now() + Duration::from_millis(100)));
+        posts.recv_timeout(Duration::from_secs(30)).expect("it waits as long as before");
         // The end while it waits: it leaves, and posts nothing.
         let mut to = [0; 1024];
         unsafe { dn_turn(handle, std::ptr::null(), 0, to.as_mut_ptr(), 1024, 0) };
-        while posts.try_recv().is_ok() {}
-        unsafe { link(handle) }.arm(None);
-        pause();
+        until("it waits again", &polls);
         unsafe { dn_close(handle as *const c_void) };
-        pause();
-        assert!(weak.upgrade().is_none());
+        until("it leaves", &|| weak.upgrade().is_none());
         assert!(posts.try_recv().is_err());
     }
 
     #[test]
     fn memory_frees_by_its_address() {
-        for n in [0, 1, 17, 1 << 20] {
+        for n in [0, 1, 17, if cfg!(miri) { 1 << 12 } else { 1 << 20 }] {
             let p = dn_alloc(n);
             assert!(!p.is_null() && (p as usize).is_multiple_of(16));
             unsafe {
@@ -502,5 +517,219 @@ mod tests {
         }
         assert!(dn_alloc(-1).is_null() && dn_alloc(i64::MAX).is_null());
         unsafe { dn_free(std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn a_length_or_a_pointer_that_makes_no_sense_is_no_bytes() {
+        let cells = [1i32, 2, 3];
+        let p = cells.as_ptr();
+        unsafe {
+            assert_eq!(slice(p, 3), [1, 2, 3]);
+            for n in [0, -1, i64::MIN, i64::MAX, isize::MAX as i64 / 4 + 1] {
+                assert!(slice(p, n).is_empty(), "{n}");
+            }
+            assert!(slice(std::ptr::null::<i32>(), 3).is_empty());
+            assert!(slice(p.byte_add(1), 2).is_empty());
+            let mut b = [7u8; 4];
+            assert_eq!(slice_mut(b.as_mut_ptr(), 4).len(), 4);
+            for n in [0, -1, i64::MIN] {
+                assert!(slice_mut(b.as_mut_ptr(), n).is_empty(), "{n}");
+            }
+            assert!(slice_mut(std::ptr::null_mut(), 4).is_empty());
+        }
+    }
+
+    /// Each buffer is as long as the call says, and no byte longer: Miri sees
+    /// a read or a write past it.
+    #[test]
+    fn json_stays_in_its_buffers() {
+        use json::forms::*;
+        let mut plan = Vec::new();
+        let mut bytes = Vec::new();
+        let mut cells = Vec::new();
+        for (form, value) in [
+            (TEXT, &b"0123456789abcdef\"\n\xc3\xa9"[..]),
+            (DIGITS, b"-120"),
+            (INT64_BE, &i64::MIN.to_be_bytes()),
+            (HIDDEN, b""),
+            (DATE_TEXT, b"2026-01-02 03:04:05.12"),
+            (DATE_MYSQL, &[0xea, 7, 1, 2, 3, 4, 5, 1, 0, 0, 0]),
+            (DATE_PG_MICROS, &[0; 8]),
+        ] {
+            plan.extend_from_slice(&[form, 0, 2, 0, b',', b'k']);
+            cells.extend_from_slice(&[bytes.len() as i32, (bytes.len() + value.len()) as i32]);
+            bytes.extend_from_slice(value);
+        }
+        let call = |plan: &[u8], bytes: &[u8], cells: &[i32], first: i64, from: i64, out: &mut [u8], at: i64| {
+            let of = |n: usize| n as i64;
+            let end = unsafe {
+                dn_json(
+                    plan.as_ptr(),
+                    of(plan.len()),
+                    bytes.as_ptr(),
+                    of(bytes.len()),
+                    cells.as_ptr(),
+                    of(cells.len()),
+                    first,
+                    from,
+                    out.as_mut_ptr(),
+                    of(out.len()),
+                    at,
+                )
+            };
+            (end >> 40, (end & 0xff_ffff_ffff) as usize)
+        };
+        let mut out = vec![0; 256];
+        let (n, len) = call(&plan, &bytes, &cells, 0, 0, &mut out, 0);
+        assert_eq!(n, 7);
+        let whole = out[..len].to_vec();
+        // Every size of `out`, and going on from where it was full.
+        for room in 0..=len {
+            let mut out = vec![0; room];
+            let (n, at) = call(&plan, &bytes, &cells, 0, 0, &mut out, 0);
+            assert!(at <= room && out[..at] == whole[..at], "{room}");
+            let mut rest = vec![0; len];
+            rest[..at].copy_from_slice(&out[..at]);
+            assert_eq!(call(&plan, &bytes, &cells, 0, n, &mut rest, at as i64), (7, len));
+            assert_eq!(rest, whole);
+        }
+        // Every buffer cut short, and offsets of nowhere.
+        for cut in 0..plan.len() {
+            call(&plan[..cut], &bytes, &cells, 0, 0, &mut out, 0);
+        }
+        for cut in 0..bytes.len() {
+            call(&plan, &bytes[..cut], &cells, 0, 0, &mut out, 0);
+        }
+        for cut in 0..cells.len() {
+            call(&plan, &bytes, &cells[..cut], 0, 0, &mut out, 0);
+        }
+        for (first, from, at) in [(-1, -1, -1), (i64::MAX, i64::MAX, i64::MAX), (i64::MIN, 6, 255), (13, 0, 256)] {
+            call(&plan, &bytes, &cells, first, from, &mut out, at);
+        }
+        for (i, no) in [(0, i32::MAX), (1, i32::MAX), (1, -1), (4, i32::MAX), (5, i32::MIN)] {
+            let mut cells = cells.clone();
+            cells[i] = no;
+            call(&plan, &bytes, &cells, 0, 0, &mut out, 0);
+        }
+    }
+
+    #[test]
+    fn the_words_of_an_error_are_cut_to_the_buffer() {
+        for room in [0, 1, 200] {
+            let mut to = vec![0u8; room];
+            let n = unsafe { dn_error(2, to.as_mut_ptr(), room as i64) } as usize;
+            assert!(n <= room && std::str::from_utf8(&to[..n]).is_ok());
+            assert_eq!(n == 0, room == 0);
+        }
+    }
+
+    /// `dn_init` walks a table that Dart gives it.
+    #[test]
+    fn the_table_of_dart_is_read_to_its_end() {
+        type Entry = (*const c_char, *const c_void);
+        #[repr(C)]
+        struct Row(Entry);
+        #[repr(C)]
+        struct Api(c_int, c_int, *const Row);
+        let of = |major, rows: *const Row| {
+            let api = Api(major, 0, rows);
+            unsafe { dn_init((&raw const api).cast()) }
+        };
+        let other = c"Dart_Other".as_ptr();
+        let end = Row((std::ptr::null(), std::ptr::null()));
+        let rows = [Row((other, post as *const c_void)), end];
+        assert_eq!(unsafe { dn_init(std::ptr::null()) }, -1);
+        assert_eq!(of(2, std::ptr::null()), -1);
+        assert_eq!(of(1, rows.as_ptr()), -1);
+        assert_eq!(of(2, rows.as_ptr()), -1);
+        let name = c"Dart_PostInteger".as_ptr();
+        let none = [Row((name, std::ptr::null())), Row((std::ptr::null(), std::ptr::null()))];
+        assert_eq!(of(2, none.as_ptr()), -1);
+        let rows = [
+            Row((other, post as *const c_void)),
+            Row((name, post as *const c_void)),
+            Row((std::ptr::null(), std::ptr::null())),
+        ];
+        assert_eq!(of(2, rows.as_ptr()), 0);
+    }
+}
+
+/// Run with `cargo kani`. The calls that need a [Core] are left out: its
+/// poll and its sockets are the system's. All they do with a pointer is
+/// [slice] and [slice_mut], which are here for any length.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Any length and any place, as long as the caller keeps its promise: `n`
+    /// readable elements, or `n` is 0 or less.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn a_slice_is_what_the_caller_promised_or_empty() {
+        let all: [u8; 16] = kani::any();
+        let (at, n): (usize, i64) = (kani::any_where(|at| *at <= 16), kani::any());
+        kani::assume(n <= (16 - at) as i64);
+        // SAFETY: as assumed.
+        let s = unsafe { slice(all.as_ptr().add(at), n) };
+        assert!(s.len() as i64 == n.max(0));
+        assert!(s.is_empty() || s[0] == all[at] && s[s.len() - 1] == all[at + s.len() - 1]);
+        // SAFETY: as above; one that does not lie on a cell's border is none.
+        let cells: &[i32] = unsafe { slice(all.as_ptr().add(at).cast(), n.min((16 - at) as i64 / 4)) };
+        if !cells.is_empty() {
+            let i: usize = kani::any_where(|i| *i < cells.len());
+            let b: [u8; 4] = [0, 1, 2, 3].map(|j| all[at + 4 * i + j]);
+            assert!(cells[i] == i32::from_ne_bytes(b));
+        }
+        kani::cover!(cells.len() == 3);
+    }
+
+    /// The length alone, which may be anything when the pointer is null.
+    #[kani::proof]
+    fn no_pointer_is_no_bytes() {
+        let n: i64 = kani::any();
+        // SAFETY: nothing is read.
+        unsafe {
+            assert!(slice(std::ptr::null::<u8>(), n).is_empty());
+            assert!(slice(std::ptr::null::<i32>(), n).is_empty());
+            assert!(slice_mut(std::ptr::null_mut(), n).is_empty());
+        }
+    }
+
+    #[kani::proof]
+    fn a_buffer_to_write_is_as_long_as_promised() {
+        let mut all = [0u8; 16];
+        let (at, n): (usize, i64) = (kani::any_where(|at| *at <= 16), kani::any());
+        kani::assume(n <= (16 - at) as i64);
+        // SAFETY: as assumed.
+        let s = unsafe { slice_mut(all.as_mut_ptr().add(at), n) };
+        assert!(s.len() as i64 == n.max(0));
+        if let Some(last) = s.last_mut() {
+            *last = 1;
+            assert!(all[at + n as usize - 1] == 1);
+        }
+    }
+
+    /// Any size: null, or zeros that hold as many bytes and are freed whole.
+    #[kani::proof]
+    fn memory_is_as_large_as_asked_for() {
+        let n: i64 = kani::any();
+        kani::assume(!(33..=isize::MAX as i64 - 64).contains(&n));
+        let p = dn_alloc(n);
+        assert!(n >= 0 || p.is_null());
+        // `Layout` allows no size above `isize::MAX - 15`.
+        assert!(n <= 32 || n <= isize::MAX as i64 - 31 || p.is_null());
+        if (1..=32).contains(&n) && !p.is_null() {
+            let i: usize = kani::any_where(|i| *i < n as usize);
+            // SAFETY: `i` lies in it.
+            unsafe {
+                assert!(p.add(i).read() == 0);
+                p.add(i).write(1);
+            }
+        }
+        if n <= 32 {
+            // SAFETY: from [dn_alloc], once.
+            unsafe { dn_free(p) };
+        }
+        kani::cover!(n == 32 && !p.is_null());
     }
 }

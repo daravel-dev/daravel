@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
+import '../config.dart';
 import 'horizon_store.dart';
 import 'process_store.dart';
 
@@ -11,18 +13,51 @@ import 'process_store.dart';
 /// `daravel_session`. Laravel Horizon keeps everything in Redis and
 /// creates no table, so a database shared with Laravel has no `horizon_*`
 /// table of its own to collide with.
-final class CreateHorizonTables extends Migration {
+///
+/// With `HORIZON_STORE=database` they are made on `HORIZON_STORE_CONNECTION`,
+/// where the store reads and writes them, else on the connection of the
+/// migrations.
+// ignore: invalid_use_of_internal_member (the framework's own)
+final class CreateHorizonTables extends Migration with ConnectionTables {
   /// The migration creating `horizon_jobs`, `horizon_job_counts`,
   /// `horizon_job_tags`,
   /// `horizon_monitored_tags` and `horizon_snapshots`.
   const CreateHorizonTables();
 
-  @override
-  String get name => '0001_01_01_000010_create_horizon_tables';
+  static const String _name = '0001_01_01_000010_create_horizon_tables';
 
   @override
-  Future<void> up(SchemaBuilder schema) async {
-    await schema.create('horizon_jobs', (table) {
+  String get name => _name;
+
+  @internal
+  @override
+  String get connectionSetting => 'HORIZON_STORE_CONNECTION';
+
+  /// That of a store other than `database` is no database connection.
+  @internal
+  @override
+  String? configuredConnection(ConfigRepository config) {
+    if (!config.hasSection<HorizonConfig>()) {
+      return null;
+    }
+    final horizon = config.section<HorizonConfig>();
+    return horizon.store == 'database' ? horizon.storeConnection : null;
+  }
+
+  @internal
+  @override
+  List<String> get connectionTables => const [
+    'horizon_jobs',
+    'horizon_job_counts',
+    'horizon_job_tags',
+    'horizon_monitored_tags',
+    'horizon_snapshots',
+  ];
+
+  @internal
+  @override
+  Future<void> createTables(SchemaBuilder schema) async {
+    await schema.createIfNotExists('horizon_jobs', (table) {
       table.id();
       table.string('uuid').unique();
       table.string('name');
@@ -38,7 +73,7 @@ final class CreateHorizonTables extends Migration {
     });
     // What the counts read (rates, summary, snapshots): every job that
     // finished, once per uuid and status, never replaced by a later record.
-    await schema.create('horizon_job_counts', (table) {
+    await schema.createIfNotExists('horizon_job_counts', (table) {
       table.id();
       table.string('uuid');
       table.string('status', length: 16);
@@ -52,7 +87,7 @@ final class CreateHorizonTables extends Migration {
       // index alone: without duration_ms, MySQL scanned the whole table.
       table.index(['queue', 'at', 'duration_ms']);
     });
-    await schema.create('horizon_job_tags', (table) {
+    await schema.createIfNotExists('horizon_job_tags', (table) {
       table.id();
       table.string('tag');
       table.string('job_uuid');
@@ -61,10 +96,10 @@ final class CreateHorizonTables extends Migration {
       table.unique(['tag', 'job_uuid']);
       table.index(['tag', 'at']);
     });
-    await schema.create('horizon_monitored_tags', (table) {
+    await schema.createIfNotExists('horizon_monitored_tags', (table) {
       table.string('tag').primary();
     });
-    await schema.create('horizon_snapshots', (table) {
+    await schema.createIfNotExists('horizon_snapshots', (table) {
       table.id();
       table.string('kind', length: 8);
       table.string('key');
@@ -73,19 +108,6 @@ final class CreateHorizonTables extends Migration {
       table.doublePrecision('avg_ms').nullable();
       table.index(['kind', 'key', 'taken_at']);
     });
-  }
-
-  @override
-  Future<void> down(SchemaBuilder schema) async {
-    for (final table in const [
-      'horizon_snapshots',
-      'horizon_monitored_tags',
-      'horizon_job_tags',
-      'horizon_job_counts',
-      'horizon_jobs',
-    ]) {
-      await schema.dropIfExists(table);
-    }
   }
 }
 
@@ -523,9 +545,13 @@ final class DatabaseHorizonStore implements BufferedHorizonStore {
     final last = _lastDropLog;
     if (last == null || now.difference(last) >= const Duration(minutes: 1)) {
       _lastDropLog = now;
+      final advice = const CreateHorizonTables()
+          // ignore: invalid_use_of_internal_member (the framework's own)
+          .whenMissing(error, database, connection);
       logger?.warning(
         'Horizon dropped $count record(s) of its database store '
-        '(${reason.name})${error == null ? '' : ': $error'}.',
+        '(${reason.name})${error == null ? '' : ': $error'}.'
+        '${advice == null ? '' : ' $advice'}',
       );
     }
   }

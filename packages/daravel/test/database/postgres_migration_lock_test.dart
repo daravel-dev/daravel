@@ -75,6 +75,33 @@ void main() {
     await SchemaBuilder(await connect(url).executor()).dropAllTables();
   });
 
+  test(
+    'a migration with a COMMIT of its own goes on, and is recorded',
+    () async {
+      for (final up in <Future<void> Function(DatabaseManager db)>[
+        // What `pg_dump` in one transaction, or an older script, holds.
+        (db) => db.unprepared(
+          'BEGIN; CREATE TABLE dumped (n INT); '
+          'INSERT INTO dumped VALUES (1); COMMIT;',
+        ),
+        (db) async {
+          await db.statement('CREATE TABLE dumped (n INT)');
+          await db.statement('COMMIT');
+          await db.statement('INSERT INTO dumped VALUES (1)');
+        },
+      ]) {
+        final db = connect(url);
+        Future<List<String>> migrate() =>
+            Migrator(db, [_Do('create_dumped', () => up(db))]).run();
+        expect(await migrate(), ['create_dumped']);
+        expect(await db.table('dumped').count(), 1);
+        expect(await db.table('migrations').count(), 1);
+        expect(await migrate(), isEmpty);
+        await SchemaBuilder(await db.executor()).dropAllTables();
+      }
+    },
+  );
+
   const holders =
       "FROM pg_locks WHERE locktype = 'advisory' AND granted AND database = "
       '(SELECT oid FROM pg_database WHERE datname = current_database())';

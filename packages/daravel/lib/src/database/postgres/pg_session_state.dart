@@ -6,18 +6,22 @@
 /// leave behind. The hints are only used together with the command tag the
 /// server answers with (see [SessionStateTracker]), so they are deliberately
 /// cheap: one pass over the code units, no regular expressions, and no
-/// handling of quotes or comments. A false hint costs at most one extra reset.
+/// handling of quotes or comments: a word in one of these counts like any
+/// other. So a word may only ever add a hint. One that takes a hint away, as
+/// `LOCAL` does, counts where nothing but blanks stand between, and what is not
+/// understood is a hint. A false hint costs at most one extra reset.
 class SqlSessionHints {
-  /// A `SET` that is not `SET LOCAL` or `SET TRANSACTION`.
+  /// A `SET` that is not for certain `SET LOCAL` or `SET TRANSACTION`.
   final bool sessionSet;
 
   /// A cursor `WITH HOLD`, which outlives its transaction.
   final bool hold;
 
-  /// `TEMP` or `TEMPORARY`.
+  /// `TEMP`, `TEMPORARY`, or the schema `pg_temp`.
   final bool temp;
 
-  /// An `INTO` clause (`SELECT ... INTO TEMP`).
+  /// An `INTO` clause (`SELECT ... INTO TEMP`), or a `CREATE`: the server
+  /// answers `CREATE TEMP TABLE ... AS SELECT` with `SELECT 3` as well.
   final bool into;
 
   /// A call of `set_config(...)` or `lo_*(...)`.
@@ -27,6 +31,9 @@ class SqlSessionHints {
   /// release themselves).
   final bool sessionLock;
 
+  /// `LISTEN`, `RESET` and the like: a tag of their own, but not in a block.
+  final bool stateWord;
+
   const SqlSessionHints({
     this.sessionSet = false,
     this.hold = false,
@@ -34,13 +41,38 @@ class SqlSessionHints {
     this.into = false,
     this.stateFunction = false,
     this.sessionLock = false,
+    this.stateWord = false,
   });
 
   static const none = SqlSessionHints();
+
+  /// Of a text that may hide any name.
+  static const all = SqlSessionHints(
+    sessionSet: true,
+    hold: true,
+    temp: true,
+    into: true,
+    stateFunction: true,
+    sessionLock: true,
+    stateWord: true,
+  );
+
+  /// Whether the statement, completed with [tag], has made something
+  /// temporary: `CREATE TEMP TABLE|VIEW|SEQUENCE ...`,
+  /// `CREATE TEMP TABLE ... AS ...` or `SELECT ... INTO TEMP ...`, or one of
+  /// these in a `DO` block or a `CALL`, whose tag does not tell what ran, or
+  /// behind an `EXPLAIN ANALYZE`.
+  bool makesTemporary(String tag) =>
+      temp &&
+      (tag.startsWith('CREATE') ||
+          (tag.startsWith('SELECT') || tag == 'EXPLAIN') && into ||
+          tag == 'DO' ||
+          tag == 'CALL');
 }
 
 const _a = 0x61, _z = 0x7a, _upperA = 0x41, _upperZ = 0x5a;
 const _zero = 0x30, _nine = 0x39, _underscore = 0x5f, _paren = 0x28;
+const _quote = 0x22, _slash = 0x2f, _star = 0x2a, _minus = 0x2d;
 
 bool _isWordChar(int c) =>
     (c >= _a && c <= _z) ||
@@ -62,6 +94,52 @@ bool _startsWith(String sql, int start, int end, String lower) {
   return true;
 }
 
+/// Where the blanks that begin at [i] end.
+int _afterSpace(String sql, int i) {
+  while (i < sql.length && _isSpace(sql.codeUnitAt(i))) {
+    i++;
+  }
+  return i;
+}
+
+/// Whether a `SET` that ends at [end] is for certain `SET LOCAL` or
+/// `SET TRANSACTION`: such a word follows after nothing but blanks, and behind
+/// it, again after blanks, a name. In `SET local.tenant = 1` it is a name
+/// itself.
+bool _isLimited(String sql, int end) {
+  final start = _afterSpace(sql, end);
+  final stop =
+      start +
+      (_startsWith(sql, start, sql.length, 'local')
+          ? 5
+          : _startsWith(sql, start, sql.length, 'transaction')
+          ? 11
+          : 0);
+  final next = _afterSpace(sql, stop);
+  if (stop == start || next == stop || next == sql.length) {
+    return false;
+  }
+  final c = sql.codeUnitAt(next);
+  return _isWordChar(c) || c == _quote;
+}
+
+/// Whether the name that ends at [end] may be called there: a parenthesis
+/// follows, or a comment that may have one behind it.
+bool _isCalled(String sql, int end) {
+  final n = sql.length;
+  // The end of a quoted name.
+  final i = _afterSpace(
+    sql,
+    end < n && sql.codeUnitAt(end) == _quote ? end + 1 : end,
+  );
+  if (i >= n) return false;
+  final c = sql.codeUnitAt(i);
+  final after = i + 1 < n ? sql.codeUnitAt(i + 1) : 0;
+  return c == _paren ||
+      c == _slash && after == _star ||
+      c == _minus && after == _minus;
+}
+
 bool _wordEquals(String sql, int start, int end, String lower) =>
     end - start == lower.length && _startsWith(sql, start, end, lower);
 
@@ -73,10 +151,10 @@ SqlSessionHints scanSessionHints(String sql) {
   var into = false;
   var stateFunction = false;
   var sessionLock = false;
+  var stateWord = false;
 
-  // The previous word was `set` / `without`.
-  var afterSet = false;
-  var afterWithout = false;
+  // Where the `hold` of a `without hold` begins.
+  var noHold = -1;
 
   final n = sql.length;
   var i = 0;
@@ -91,34 +169,44 @@ SqlSessionHints scanSessionHints(String sql) {
     }
     final len = i - start;
 
-    final wasAfterSet = afterSet;
-    final wasAfterWithout = afterWithout;
-    afterSet = false;
-    afterWithout = false;
-
-    // A word right after `set` decides whether the `set` is session-wide.
-    if (wasAfterSet &&
-        !_wordEquals(sql, start, i, 'local') &&
-        !_wordEquals(sql, start, i, 'transaction')) {
-      sessionSet = true;
-    }
-
     switch (len) {
+      case 1:
+        // U&"set\005fconfig": a name that cannot be read here.
+        if (_wordEquals(sql, start, i, 'u') && sql.startsWith('&"', i)) {
+          return SqlSessionHints.all;
+        }
       case 3:
-        if (_wordEquals(sql, start, i, 'set')) afterSet = true;
+        if (_wordEquals(sql, start, i, 'set') && !_isLimited(sql, i)) {
+          sessionSet = true;
+        }
       case 4:
         if (_wordEquals(sql, start, i, 'temp')) {
           temp = true;
         } else if (_wordEquals(sql, start, i, 'into')) {
           into = true;
-        } else if (_wordEquals(sql, start, i, 'hold') && !wasAfterWithout) {
+        } else if (_wordEquals(sql, start, i, 'hold') && start != noHold) {
           hold = true;
+        } else if (_wordEquals(sql, start, i, 'load')) {
+          stateWord = true;
         }
+      case 5:
+        if (_wordEquals(sql, start, i, 'reset')) stateWord = true;
+      case 6:
+        if (_wordEquals(sql, start, i, 'create')) into = true;
+        if (_wordEquals(sql, start, i, 'listen')) stateWord = true;
       case 7:
-        if (_wordEquals(sql, start, i, 'without')) afterWithout = true;
+        if (_wordEquals(sql, start, i, 'without')) noHold = _afterSpace(sql, i);
+        if (_wordEquals(sql, start, i, 'pg_temp')) temp = true;
+        if (_wordEquals(sql, start, i, 'discard') ||
+            _wordEquals(sql, start, i, 'prepare')) {
+          stateWord = true;
+        }
       case 9:
         if (_wordEquals(sql, start, i, 'temporary')) temp = true;
     }
+
+    // `pg_temp_3`, the schema by its own name.
+    temp = temp || len > 8 && _startsWith(sql, start, i, 'pg_temp_');
 
     // Function-like hints only count when called, so that a column named
     // `lo_value` does not.
@@ -127,18 +215,18 @@ SqlSessionHints scanSessionHints(String sql) {
         _wordEquals(sql, start, i, 'set_config') ||
         _startsWith(sql, start, i, 'pg_advisory_lock') ||
         _startsWith(sql, start, i, 'pg_try_advisory_lock');
-    if (isFunction) {
-      var j = i;
-      while (j < n && _isSpace(sql.codeUnitAt(j))) {
-        j++;
-      }
-      if (j < n && sql.codeUnitAt(j) == _paren) {
-        stateFunction = true;
-        if (_startsWith(sql, start, i, 'pg_')) sessionLock = true;
-      }
+    if (isFunction && _isCalled(sql, i)) {
+      stateFunction = true;
+      if (_startsWith(sql, start, i, 'pg_')) sessionLock = true;
     }
   }
-  return (sessionSet || hold || temp || into || stateFunction || sessionLock)
+  return (sessionSet ||
+          hold ||
+          temp ||
+          into ||
+          stateFunction ||
+          sessionLock ||
+          stateWord)
       ? SqlSessionHints(
           sessionSet: sessionSet,
           hold: hold,
@@ -146,6 +234,7 @@ SqlSessionHints scanSessionHints(String sql) {
           into: into,
           stateFunction: stateFunction,
           sessionLock: sessionLock,
+          stateWord: stateWord,
         )
       : SqlSessionHints.none;
 }
@@ -250,17 +339,19 @@ class SessionStateTracker {
     if (hints.stateFunction) return true;
     switch (tag) {
       case 'SET':
-        return hints.sessionSet;
+        // With `pg_temp` in it, what is made after it may be temporary.
+        return hints.sessionSet || hints.temp;
+      case 'DO' || 'CALL'
+          when hints.sessionSet || hints.hold || hints.stateWord:
+        return true;
       case 'LISTEN' || 'PREPARE' || 'LOAD':
+        return true;
+      case 'RESET' || 'DISCARD ALL':
+        // What the connection itself has set is gone too.
         return true;
       case 'DECLARE CURSOR':
         return hints.hold;
     }
-    if (hints.temp) {
-      // `CREATE TEMP TABLE|VIEW|SEQUENCE ...`, or `SELECT ... INTO TEMP ...`.
-      if (tag.startsWith('CREATE')) return true;
-      if (tag.startsWith('SELECT') && hints.into) return true;
-    }
-    return false;
+    return hints.makesTemporary(tag);
   }
 }

@@ -12,7 +12,7 @@ dart pub add daravel_scout
 ```
 
 ## Mencari
-<!-- sha256:80d84a8781e8 -->
+<!-- sha256:95c4f53a7567 -->
 
 Tambahkan `Searchable` ke model dan sebutkan kolom yang dicari. Model baru belum
 punya attribute, jadi `toSearchableArray` harus mencantumkannya, seperti di Scout.
@@ -40,14 +40,18 @@ final posts = await Scout.search(
 ```
 
 Setiap kolom dicocokkan dengan `LIKE` (`ILIKE` di PostgreSQL), dan `query%` untuk
-kolom prefix. Query berupa angka juga dicocokkan dengan key. Hasil diurutkan dari
-yang terbaru; dengan kolom full text di PostgreSQL, berdasarkan relevansi. `whereIn`,
-`whereNotIn`, `orderBy`, `first`, `keys`, `paginate`, dan `constrain` untuk menambah
-query database bekerja seperti di Scout.
+kolom prefix. Query berupa angka juga dicocokkan dengan key bila
+`toSearchableArray` memuat key itu (`{'id': null, 'title': null, 'body': null}`) dan
+key-nya bilangan bulat yang dihitung database. Hasil diurutkan dari yang terbaru;
+dengan kolom full text di PostgreSQL, berdasarkan relevansi; dengan kolom full text di
+MySQL atau MariaDB, sesuai urutan database menemukannya, jadi tentukan sendiri dengan
+`orderBy` bila urutan itu penting. Semua ini sama seperti di Scout, begitu juga
+`whereIn`, `whereNotIn`, `orderBy`, `first`, `keys`, `paginate`, dan `constrain` untuk
+menambah query database.
 
 `searchUsingFullText` adalah `#[SearchUsingFullText]` di Scout: `tsvector` di
-PostgreSQL dan `MATCH` di MySQL atau MariaDB. `fullTextOptions` mengatur `language`
-dan `mode`. SQLite tidak punya full text search, jadi kolom full text melempar error
+PostgreSQL dan `MATCH` di MySQL atau MariaDB. `fullTextOptions` mengatur `mode` dan, di
+PostgreSQL, `language` (`english`), baik untuk pencocokan maupun untuk urutannya. SQLite tidak punya full text search, jadi kolom full text melempar error
 di sana.
 
 Di PostgreSQL, sebuah baris tidak cocok bila salah satu dari beberapa kolom full
@@ -56,7 +60,7 @@ Laravel: index atas gabungan kolom hanya terpakai untuk bentuk kondisi ini. Jadi
 kolomnya `NOT NULL DEFAULT ''`, atau cari di satu kolom saja.
 
 ## Mencari berdasarkan makna
-<!-- sha256:74cf621d880d -->
+<!-- sha256:91859ae9fd0b -->
 
 Tentukan kolom vector dan apa yang di-embed, lalu berikan Scout fungsi yang mengubah
 teks menjadi vector. Scout memakai `laravel/ai` untuk itu; di sini Anda yang
@@ -85,7 +89,9 @@ final both = await Scout.search(
 
 `semantic` menyisakan baris yang setidaknya semirip itu (default 0,6), yang terdekat
 lebih dulu. `hybrid` menggabungkan peringkat teks dan makna dengan reciprocal rank
-fusion, seperti Scout. Keduanya tidak bisa digabung dengan `orderBy`. Kolomnya
+fusion, seperti Scout; yang diperingkat adalah 1 000 pertama dari masing-masing, dan
+`get()` mengembalikan paling banyak 1 000 model, juga dengan `take` yang lebih besar.
+Keduanya tidak bisa digabung dengan `orderBy`. Kolomnya
 berasal dari `table.vector` ([Database](database.md#kolom-vector)); di SQLite
 keduanya melempar error.
 

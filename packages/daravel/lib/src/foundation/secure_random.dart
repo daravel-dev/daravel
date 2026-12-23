@@ -110,14 +110,17 @@ final class KernelRandom implements Finalizable {
 /// a token, a key or a nonce of a cipher comes from [secureRandomBytes] or
 /// `Random.secure()`.
 final class IdRandom {
-  IdRandom._();
+  /// A generator whose keys come from [_source].
+  @visibleForTesting
+  IdRandom.from(this._source);
 
   /// The generator of this isolate: each isolate seeds its own.
-  static final IdRandom instance = IdRandom._();
+  static final IdRandom instance = IdRandom.from(_system);
 
   static const int _blocks = 4;
   static const int _refillsPerSeed = 1 << 14;
 
+  final Random _source;
   final Uint32List _key = Uint32List(8);
   final Uint32List _output = Uint32List(16 * _blocks);
   final Uint32List _block = Uint32List(16);
@@ -150,15 +153,18 @@ final class IdRandom {
   static const String _digits = '0123456789abcdef';
 
   void _refill() {
-    if (_refills++ % _refillsPerSeed == 0) {
-      for (var i = 0; i < _key.length; i++) {
-        _key[i] = _system.nextInt(1 << 32);
-      }
+    if (_refills % _refillsPerSeed == 0) {
+      // Whole or not at all: a source that fails must not leave a key that
+      // anyone knows, nor count as asked.
+      final key = [for (var i = 0; i < 8; i++) _source.nextInt(1 << 32)];
+      _key.setAll(0, key);
     }
+    _refills++;
     for (var i = 0; i < _blocks; i++) {
       chaCha20Block(_key, i, 0, 0, 0, _block);
       _output.setRange(16 * i, 16 * (i + 1), _block);
     }
+    _block.fillRange(0, _block.length, 0);
     _key.setRange(0, 8, _output);
     _output.fillRange(0, 8, 0);
     _next = 8;

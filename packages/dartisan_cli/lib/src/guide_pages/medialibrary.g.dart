@@ -473,7 +473,8 @@ result of the one before, as in Spatie:
 | `fit(Fit.stretch, w, h)` | Exactly the box, aspect ratio ignored |
 | `crop(w, h, CropPosition.top)` | A cut-out at a position |
 | `quality(85)` | JPEG quality (75 by default, as GD) |
-| `format(ImageFormat.png)`, `keepOriginalImageFormat()` | PNG, GIF, BMP or TIFF instead of JPEG |
+| `format(ImageFormat.png)` | PNG, GIF, BMP or TIFF instead of JPEG |
+| `keepOriginalImageFormat()` | PNG from a PNG and GIF from a GIF; the conversion's `format` from any other file |
 | `greyscale()`, `blur(10)` | Filters |
 
 JPEG, PNG, GIF, WebP, BMP and TIFF files are converted, after their EXIF

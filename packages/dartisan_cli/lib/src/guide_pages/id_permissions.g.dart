@@ -233,6 +233,13 @@ mengetahuinya. Mereka mengetahuinya setelah store kembali dan sebuah role
 atau permission dicek di server yang membuat perubahan. Setelah perintah
 yang gagal dengan cara ini, jalankan `dartisan permission:cache-reset`.
 
+Perubahan di dalam transaksi diberitahukan kepada yang lain setelah
+transaksi itu commit, dan rollback tidak memberi tahu siapa pun. Bila
+[tidak ada yang tahu apakah transaksi itu sudah commit](database.md#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit),
+mereka juga membaca ulang, seketika dan delapan kali lagi dalam empat menit
+berikutnya, karena perubahannya bisa saja baru muncul saat itu. Pembacaan
+ulang ini berhenti bila proses yang membuat perubahan berakhir.
+
 ## Teams
 
 Dengan `PERMISSION_TEAMS=true` (`permission.teams` di Spatie), role dan

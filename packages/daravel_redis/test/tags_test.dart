@@ -10,6 +10,40 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
+int get _seconds => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+/// A way to the Redis server that runs a function once, when the server has
+/// answered a `SET ... NX` and before the next command goes to it.
+final class _Proxy {
+  _Proxy._(this._server);
+  final ServerSocket _server;
+  bool ran = false;
+  int get port => _server.port;
+
+  static Future<_Proxy> start(Uri to, Future<void> Function() between) async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final proxy = _Proxy._(server);
+    server.listen((client) async {
+      final redis = await Socket.connect(to.host, to.port);
+      redis.listen(client.add, onDone: client.destroy);
+      var set = false;
+      await for (final bytes in client) {
+        if (set && !proxy.ran) {
+          proxy.ran = true;
+          await between();
+        }
+        redis.add(bytes);
+        final text = latin1.decode(bytes);
+        set = text.contains('\r\nSET\r\n') && text.contains('\r\nNX\r\n');
+      }
+      redis.destroy();
+    });
+    return proxy;
+  }
+
+  Future<void> close() => _server.close();
+}
+
 /// Tagged entries in Laravel 12's layout, on one server
 /// (`DARAVEL_TEST_REDIS`) and a cluster (`DARAVEL_TEST_REDIS_CLUSTER`).
 void main() {
@@ -106,6 +140,93 @@ void main() {
           await client.command(['EXISTS', '${prefix}c_tag:people:entries']),
           0,
         );
+      });
+
+      test('add lists the key it writes, and no other', () async {
+        Clock.freeze();
+        final now = Clock.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+        final tagged = cache.tags(['people']);
+        final list = '${prefix}c_tag:people:entries';
+        Future<Object?> score(String key) => client.command([
+          'ZSCORE',
+          list,
+          '${namespace(['people'])}:$key',
+        ]);
+        expect(await tagged.add('John', 'x'), isTrue);
+        expect(await score('John'), '-1');
+        const minute = Duration(minutes: 1);
+        expect(await tagged.add('Anne', 'x', ttl: minute), isTrue);
+        expect(await score('Anne'), '${now + 60}');
+        // Neither is written, so neither expires sooner, or never.
+        const second = Duration(seconds: 1);
+        expect(await tagged.add('John', 'y', ttl: second), isFalse);
+        expect(await score('John'), '-1');
+        expect(await tagged.add('Anne', 'y'), isFalse);
+        expect(await score('Anne'), '${now + 60}');
+        // Listed since a value that has expired: the new one counts.
+        await tagged.forget('Anne');
+        expect(await tagged.add('Anne', 'z'), isTrue);
+        expect(await score('Anne'), '-1');
+        await tagged.flush();
+        expect(await tagged.get<String>('John'), isNull);
+        expect(await tagged.get<String>('Anne'), isNull);
+      });
+
+      test('an add with a ttl does not shorten what is written beside it, so '
+          'a flush finds that', () async {
+        final tagged = cache.tags(['people']);
+        final list = '${prefix}c_tag:people:entries';
+        for (final (key, ttl, score) in <(String, Duration?, Matcher)>[
+          ('kept', null, equals('-1')),
+          (
+            'longer',
+            const Duration(hours: 1),
+            predicate((s) => int.parse('$s') > _seconds + 1800),
+          ),
+        ]) {
+          final proxy = await _Proxy.start(
+            Uri.parse(url),
+            () => tagged.put(key, 'theirs', ttl: ttl),
+          );
+          final late_ = RedisClient(
+            RedisConnectionConfig.fromUrl('redis://127.0.0.1:${proxy.port}'),
+          );
+          final adding = CacheRepository(
+            RedisStore(late_, prefix: prefix, flushPrefix: 'c_'),
+            prefix: 'c_',
+          ).tags(['people']);
+          expect(
+            await adding.add(key, 'ours', ttl: const Duration(minutes: 1)),
+            isTrue,
+          );
+          expect(proxy.ran, isTrue);
+          await late_.close();
+          await proxy.close();
+          expect(await tagged.get<String>(key), 'theirs');
+          final entry = '${namespace(['people'])}:$key';
+          expect(await client.command(['ZSCORE', list, entry]), score);
+        }
+        Clock.freeze();
+        Clock.travel(const Duration(minutes: 2));
+        await (tagged.store as TaggedCacheStore).flushStale();
+        await tagged.flush();
+        expect(await tagged.get<String>('kept'), isNull);
+        expect(await tagged.get<String>('longer'), isNull);
+      }, skip: name == 'cluster' ? 'the proxy is of one server' : null);
+
+      test('the lists of a Laravel 10 prefix are pruned too', () async {
+        final old = RedisStore(
+          client,
+          prefix: prefix,
+          flushPrefix: 'c_',
+          laravelCompat: 10,
+        );
+        await CacheRepository(old, prefix: 'c_').tags(['news']).forever('a', 1);
+        expect(
+          await client.command(['ZCARD', '${prefix}c_:tag:news:entries']),
+          1,
+        );
+        expect(await old.flushStaleTags(), 1);
       });
 
       test('stale entries leave the lists', () async {

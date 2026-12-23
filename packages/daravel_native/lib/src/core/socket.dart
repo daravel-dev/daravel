@@ -194,10 +194,11 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     required InternetAddress remoteAddress,
     required int remotePort,
   }) {
+    final head = NativeCore.own(bytes);
     final socket = CoreSocket._(core, remoteAddress, remotePort, address, port);
     socket._id = core.detach(
       request,
-      bytes,
+      head,
       CoreSocketEvents(
         opened: (_, _) {},
         data: socket._arrived,
@@ -397,7 +398,9 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     final room = _mostUnsent - _unsent;
     final n = count <= room ? count : room;
     if (n > 0) {
-      _core.writeSocket(_id, buffer, offset, n);
+      buffer is Uint8List
+          ? _core.writeSocket(_id, buffer, offset, n)
+          : _core.writeSocket(_id, NativeCore.own(buffer, offset, n), 0, n);
       _unsent += n;
       if (_asked) _sinceAsked += n;
       if (_unsent > _mostUnsent ~/ 4 && !_asked) {
