@@ -135,6 +135,78 @@ void main() {
     });
   });
 
+  group('the log context has the ids of the start of the request', () {
+    const given = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+    const other = '00-11111111111111111111111111111111-2222222222222222-01';
+
+    Future<(Map<String, Object?>, String?)> logged(
+      String? sent,
+      void Function(Headers headers) change,
+    ) async {
+      final memory = MemoryHandler();
+      final logger = Logger(minimumLevel: .warning, handlers: [memory]);
+      String? seen;
+      String? id;
+      final engine = await serve(
+        (router) => router.get('/x', (request) async {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          seen = request.traceContext?.traceId;
+          id = request.id;
+          request.defer(() => logger.warning('late'));
+          return 'ok';
+        }),
+        logger: logger,
+        middleware: (middleware) => middleware.prepend(
+          FunctionalMiddleware((request, next) {
+            change(request.headers);
+            return next(request);
+          }),
+        ),
+      );
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}/x'),
+      );
+      if (sent != null) {
+        request.headers.set('traceparent', sent);
+      }
+      await (await request.close()).drain<void>();
+      await settled(engine);
+      final context = memory.matching(.warning, 'late').single.context;
+      expect(context['request_id'], id);
+      return (context, seen);
+    }
+
+    test('whatever a middleware makes of the headers', () async {
+      final (context, seen) = await logged(
+        given,
+        (headers) => headers.set('traceparent', other),
+      );
+      expect(context['trace_id'], '0af7651916cd43dd8448eb211c80319c');
+      expect(context['parent_span_id'], 'b7ad6b7169203331');
+      expect(context['span_id'], matches(r'^[0-9a-f]{16}$'));
+      expect(seen, '0af7651916cd43dd8448eb211c80319c');
+    });
+
+    test('and no trace when none came', () async {
+      final (context, seen) = await logged(
+        null,
+        (headers) => headers.set('traceparent', other),
+      );
+      expect(context.keys, isNot(contains('trace_id')));
+      expect(seen, isNull);
+    });
+  });
+
+  test('a LogContext keeps a copy of what it was given', () {
+    final given = {'a': 1};
+    final context = LogContext(given);
+    given['a'] = 2;
+    expect(context.values, {'a': 1});
+    context.values['b'] = 3;
+    expect(given, {'a': 2});
+    expect(LogContext().values, isEmpty);
+  });
+
   group('with a handler limit that the worker sets itself', () {
     const auto = ServeOptions(
       host: '127.0.0.1',
