@@ -30,6 +30,16 @@ exists, so a database that ran Spatie's migrations keeps it. Spatie v5
 changed the table (`attribute_changes`, no `batch_uuid`); this package
 follows v4 (4.x), which Laravel 12 supports alongside v5.
 
+With `ACTIVITY_LOGGER_DB_CONNECTION` the table is made on that connection,
+and a rollback drops it there; the `migrations` table stays on the default
+connection. An application that ran the migration before it chose the
+connection has the table on the default one and the migration recorded as
+run, so `migrate` has nothing to do: logging an activity then fails, and
+the log says what to run. Run `delete from migrations where migration =
+'2026_10_28_000000_create_activity_log_table'` on the default connection,
+then `dartisan migrate`. The old table stays, with its activities, until
+you move or drop it.
+
 ## Logging model changes
 
 A model mixes in `LogsActivity`, says what to record, and lists
@@ -238,7 +248,7 @@ confirmation.
 | :-- | :-- | :-- |
 | `ACTIVITY_LOGGER_ENABLED` | `true` | `false` writes nothing |
 | `ACTIVITY_LOGGER_TABLE_NAME` | `activity_log` | |
-| `ACTIVITY_LOGGER_DB_CONNECTION` | the default | |
+| `ACTIVITY_LOGGER_DB_CONNECTION` | the default | The connection of the table, and of `CreateActivityLogTable` |
 | `ACTIVITY_LOGGER_DEFAULT_LOG_NAME` | `default` | |
 | `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS` | `365` | for `activitylog:clean` |
 | `ACTIVITY_LOGGER_AUTH_GUARD` | the request's guard | Spatie's `default_auth_driver` |

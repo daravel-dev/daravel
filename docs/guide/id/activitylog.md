@@ -1,5 +1,5 @@
 <!-- source: activitylog.md -->
-<!-- sha256:512a2833d2c0 -->
+<!-- sha256:77b3abaa9ee9 -->
 # Activity log
 
 `daravel_activitylog` mencatat siapa mengubah apa pada model Anda, juga
@@ -32,6 +32,16 @@ bila tabelnya sudah ada, sehingga database yang sudah menjalankan migration
 Spatie tetap memakainya. Spatie v5 mengubah tabel ini (`attribute_changes`,
 tanpa `batch_uuid`); paket ini mengikuti v4 (4.x), yang didukung Laravel
 12 bersama v5.
+
+Dengan `ACTIVITY_LOGGER_DB_CONNECTION`, tabelnya dibuat di koneksi itu dan
+rollback menghapusnya di sana; tabel `migrations` tetap di koneksi default.
+Aplikasi yang menjalankan migration ini sebelum memilih koneksi tersebut
+punya tabelnya di koneksi default dan migration-nya sudah tercatat,
+sehingga `migrate` tidak mengerjakan apa pun: mencatat aktivitas lalu
+gagal, dan log menyebut apa yang harus dijalankan. Jalankan `delete from
+migrations where migration = '2026_10_28_000000_create_activity_log_table'`
+di koneksi default, lalu `dartisan migrate`. Tabel lama beserta isinya
+tetap ada sampai Anda memindahkan atau menghapusnya.
 
 ## Mencatat perubahan model
 <!-- sha256:ac3186a0f67f -->
@@ -245,13 +255,13 @@ Di production, command ini butuh `--force`, karena versi Spatie meminta
 konfirmasi.
 
 ## Konfigurasi
-<!-- sha256:57dde80ebc5a -->
+<!-- sha256:f20be42a8c3a -->
 
 | Variabel | Default | |
 | :-- | :-- | :-- |
 | `ACTIVITY_LOGGER_ENABLED` | `true` | `false` tidak menulis apa pun |
 | `ACTIVITY_LOGGER_TABLE_NAME` | `activity_log` | |
-| `ACTIVITY_LOGGER_DB_CONNECTION` | koneksi default | |
+| `ACTIVITY_LOGGER_DB_CONNECTION` | koneksi default | Koneksi tabelnya, dan koneksi untuk `CreateActivityLogTable` |
 | `ACTIVITY_LOGGER_DEFAULT_LOG_NAME` | `default` | |
 | `ACTIVITY_LOGGER_DELETE_RECORDS_OLDER_THAN_DAYS` | `365` | untuk `activitylog:clean` |
 | `ACTIVITY_LOGGER_AUTH_GUARD` | guard request | `default_auth_driver` di Spatie |

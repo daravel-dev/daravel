@@ -6,6 +6,7 @@ import 'package:daravel/daravel.dart';
 import 'activity.dart';
 import 'config.dart';
 import 'logs_activity.dart';
+import 'migration.dart';
 
 const Object _disabledKey = #daravelActivityLogDisabled;
 const Object _causerKey = #daravelActivityLogCauser;
@@ -282,8 +283,41 @@ final class ActivityLogger {
     if (_subject case final LogsActivity subject) {
       subject.tapActivity(activity, _event ?? '');
     }
-    await activity.save();
+    try {
+      await activity.save();
+    } on QueryException catch (error) {
+      _sayMissingTable(error);
+      rethrow;
+    }
     return activity;
+  }
+
+  static final RegExp _missingTable = RegExp(
+    "no such table|doesn't exist|does not exist",
+    caseSensitive: false,
+  );
+
+  /// Logs what to do when [error] is the table missing on a connection of
+  /// its own: `migrate` leaves out a migration it has recorded, also one that
+  /// made the table on the default connection, as it once did.
+  static void _sayMissingTable(QueryException error) {
+    final ActivityLogConfig(:connection, :tableName) = ActivityLog.config;
+    final container = Container.current;
+    if (connection == null ||
+        connection ==
+            container.tryMake<DatabaseManager>()?.config.defaultConnection ||
+        !_missingTable.hasMatch('${error.previous}')) {
+      return;
+    }
+    container.tryMake<Logger>()?.error(
+      'The table [$tableName] is missing on the connection [$connection] '
+      '(ACTIVITY_LOGGER_DB_CONNECTION): list CreateActivityLogTable in the '
+      'migrations and run `dartisan migrate`. If it says there is nothing to '
+      'migrate, an earlier release made the table on the default connection: '
+      'run `delete from migrations where migration = '
+      "'${const CreateActivityLogTable().name}'` there, then "
+      '`dartisan migrate`. The old table stays until you drop it.',
+    );
   }
 
   /// `:subject.name`, `:causer.email`, `:properties.ip`: Spatie's pattern,
