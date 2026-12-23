@@ -1,60 +1,58 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'bindings.dart';
-import 'result.dart';
-
-/// A statement the server or the native client refused.
-final class CoreDatabaseError implements Exception {
-  CoreDatabaseError(
-    this.message,
-    this.code,
-    this.sqlState, {
-    required this.server,
-  });
-
-  final String message;
-  final int code;
-  final String sqlState;
-  final bool server;
-
-  @override
-  String toString() => server ? '$message ($code, $sqlState)' : message;
-}
 
 /// What a socket of the core hears.
 final class CoreSocketEvents {
   CoreSocketEvents({
     required this.opened,
     required this.data,
-    required this.closed,
+    required this.ended,
+    required this.written,
   });
 
-  /// The connect ended: an error number of the system, or 0.
-  final void Function(int error, int localPort) opened;
+  /// The connect ended: an error number of the system, or 0 and the local
+  /// port and address.
+  final void Function(int error, Uint8List local) opened;
   final void Function(Uint8List bytes) data;
 
-  /// The end, once: 0 when the peer closed.
-  final void Function(int error) closed;
+  /// Error 0: the peer sends no more. Any other: the socket is gone.
+  final void Function(int error) ended;
+
+  /// Everything written until [NativeCore.tellSocket] is on its way.
+  final void Function() written;
 
   /// Something was written that nothing has come back for yet.
   bool _waits = false;
 }
 
-/// One request as the native side read it.
-typedef CoreRequest = void Function(Uint8List batch, ByteData data, int at);
+/// What a server on the core hears.
+abstract interface class CoreHttpEvents {
+  /// A request, at [at] in the batch, which the next turn writes over.
+  void request(Uint8List batch, ByteData data, int at);
 
-/// The native event loop of this isolate: HTTP and database sockets on one
-/// poll, worked on this thread in [_turn]. What Dart has to say (answers,
-/// statements) collects in one buffer and goes over with the next turn; what
-/// is ready comes back in one batch.
+  /// The next part of the body of request [id]. [end] is 0 when more comes,
+  /// 1 with the last, or the status that refuses it.
+  void body(int id, int end, Uint8List bytes);
+
+  /// The client of request [id] left.
+  void gone(int id);
+
+  /// What was written of the answer to [id] is on its way.
+  void flushed(int id);
+}
+
+/// The native event loop of this isolate: HTTP and the plain sockets of its
+/// clients on one poll, worked on this thread in [_turn]. What Dart has to
+/// say (answers, bytes) collects in one buffer and goes over with the next
+/// turn; what is ready comes back in one batch.
 final class NativeCore {
-  NativeCore._(this._core, this._port, this._budgetUs, this._micro);
+  NativeCore._(this._core, this._port);
 
   static NativeCore? _instance;
   static bool? _loaded;
@@ -64,7 +62,7 @@ final class NativeCore {
   static NativeCore? get instance {
     if (_instance case final core?) return core;
     if (!(_loaded ??= _load())) return null;
-    return _instance = open();
+    return _instance = _open();
   }
 
   static bool _load() {
@@ -75,10 +73,16 @@ final class NativeCore {
     }
   }
 
-  /// Another core, with a poll and a helper thread of its own (to measure
-  /// what sharing one is worth).
-  static NativeCore? open() {
-    if (!(_loaded ??= _load())) return null;
+  /// A core that has no server: that of the isolate, or, for one more
+  /// server in it (as tests start), another, which [close] ends.
+  static NativeCore? forServer() {
+    final core = instance;
+    return core == null || core.http == null ? core : _open();
+  }
+
+  bool get isShared => identical(this, _instance);
+
+  static NativeCore? _open() {
     late final NativeCore core;
     final port = RawReceivePort((Object? _) => core._turn(), 'daravel_native');
     final handle = dnOpen(port.sendPort.nativePort);
@@ -86,26 +90,24 @@ final class NativeCore {
       port.close();
       return null;
     }
-    final env = Platform.environment;
-    core = NativeCore._(
-      handle,
-      port,
-      int.parse(env['DN_BUDGET'] ?? '1000'),
-      env['DN_PUMP'] == 'micro',
-    );
+    core = NativeCore._(handle, port);
     port.keepIsolateAlive = false;
     return core;
   }
 
   final int _core;
   final RawReceivePort _port;
-  final int _budgetUs;
-  final bool _micro;
 
-  /// Called for each request.
-  CoreRequest? onRequest;
+  /// The server of this isolate, while there is one.
+  CoreHttpEvents? http;
 
-  /// Requests handed to Dart and not answered.
+  /// The longest wait for a reply inside a turn, in microseconds: less than
+  /// what a switch to the helper thread and back costs under load, and too
+  /// short to be seen by a timer.
+  static const int _budgetUs = 1000;
+
+  /// Requests that Dart works on: counted here as they come, and down by
+  /// the server ([http]).
   int openRequests = 0;
 
   // ---- to native ----
@@ -141,29 +143,42 @@ final class NativeCore {
     _outData = ByteData.sublistView(grown);
   }
 
-  void _ascii(String text) {
+  /// The characters of a field name (RFC 9110, `tchar`).
+  static final Uint8List _isToken = () {
+    final table = Uint8List(256);
+    for (final unit in "!#\$%&'*+-.^_`|~0123456789".codeUnits) {
+      table[unit] = 1;
+    }
+    for (var unit = 0x41; unit <= 0x5A; unit++) {
+      table[unit] = table[unit | 0x20] = 1;
+    }
+    return table;
+  }();
+
+  void _name(String text) {
     _ensure(text.length);
     final out = _out;
     var at = _length;
     for (var i = 0; i < text.length; i++) {
       final unit = text.codeUnitAt(i);
-      if (unit > 0xff || unit == 0x0D || unit == 0x0A || unit == 0) {
-        throw ArgumentError.value(text, 'text', 'does not fit a header');
-      }
+      if (unit > 0x7f || _isToken[unit] == 0) at = -1;
+      if (at < 0) break;
       out[at++] = unit;
+    }
+    if (at < 0 || text.isEmpty) {
+      throw const FormatException('Invalid HTTP header field name');
     }
     _length = at;
   }
 
-  void _utf8(String text) {
+  void _value(String name, String text) {
     _ensure(text.length);
     final out = _out;
     var at = _length;
     for (var i = 0; i < text.length; i++) {
       final unit = text.codeUnitAt(i);
-      if (unit >= 0x80) {
-        _bytes(utf8.encode(text));
-        return;
+      if ((unit < 0x20 && unit != 0x09) || unit == 0x7f || unit > 0xff) {
+        throw FormatException('Invalid HTTP header field value of $name');
       }
       out[at++] = unit;
     }
@@ -189,7 +204,9 @@ final class NativeCore {
     _schedule();
   }
 
-  /// Answers request [id].
+  /// Answers request [id]: whole, or with [part]s to follow. Throws a
+  /// [FormatException], and has sent nothing, for a field that cannot be
+  /// written.
   void answer(
     int id,
     int status,
@@ -197,15 +214,16 @@ final class NativeCore {
     List<int> body, {
     required int? contentLength,
     required bool close,
+    bool inParts = false,
   }) {
     if (status < 100 || status > 999) throw ArgumentError.value(status);
     final at = _begin(1, 40);
     try {
       for (final MapEntry(key: name, value: values) in headers) {
         for (final value in values) {
-          _ascii(name);
+          _name(name);
           _pair(0x3A, 0x20);
-          _ascii(value);
+          _value(name, value);
           _pair(0x0D, 0x0A);
         }
       }
@@ -220,14 +238,13 @@ final class NativeCore {
       ..setUint16(at + 16, status, Endian.little)
       ..setUint16(
         at + 18,
-        (close ? 1 : 0) | (contentLength == null ? 2 : 0),
+        (close ? 1 : 0) | (contentLength == null ? 2 : 0) | (inParts ? 4 : 0),
         Endian.little,
       )
       ..setUint32(at + 20, lines, Endian.little)
       ..setUint64(at + 24, contentLength ?? 0, Endian.little)
       ..setUint32(at + 32, body.length, Endian.little)
       ..setUint32(at + 36, 0, Endian.little);
-    openRequests--;
     _end(at);
   }
 
@@ -237,47 +254,53 @@ final class NativeCore {
     _out[_length++] = b;
   }
 
-  /// Drops the connection of request [id].
-  void abort(int id) {
-    final at = _begin(3, 16);
+  /// The next part of the answer to [id]; [tell] asks for
+  /// [CoreHttpEvents.flushed].
+  void part(int id, List<int> bytes, {bool last = false, bool tell = false}) {
+    final at = _begin(2, 24);
+    _bytes(bytes);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, (last ? 1 : 0) | (tell ? 2 : 0), Endian.little)
+      ..setUint32(at + 20, bytes.length, Endian.little);
+    _end(at);
+  }
+
+  /// [bytes] of the body of [id] were taken; 0 when reading begins.
+  void took(int id, int bytes) => _number(11, id, bytes);
+
+  void _number(int op, int id, int number) {
+    final at = _begin(op, 20);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, number, Endian.little);
+    _end(at);
+  }
+
+  void _id(int op, int id) {
+    final at = _begin(op, 16);
     _outData.setUint64(at + 8, id, Endian.little);
     _end(at);
   }
 
-  /// Accepts no new connection, closes the idle ones.
-  void stop() => _end(_begin(4, 8));
+  /// Drops the connection of request [id].
+  void abort(int id) {
+    _id(3, id);
+  }
 
-  final Map<int, Completer<CoreResult>> _pending =
-      HashMap<int, Completer<CoreResult>>();
-  int _next = 1;
+  /// Accepts no new connection from now on, and closes the idle ones.
+  void stop() {
+    _end(_begin(4, 8));
+    _now();
+  }
 
-  /// Runs [sql] on the core's pool.
-  Future<CoreResult> query(
-    String sql,
-    List<Object?> bindings, {
-    int timeoutMs = 30000,
-  }) {
-    final id = _next++;
-    final at = _begin(2, 32);
-    _utf8(sql);
-    final sqlEnd = _length;
-    try {
-      for (final value in bindings) {
-        _param(value);
-      }
-    } catch (_) {
-      _length = at;
-      rethrow;
-    }
-    _outData
-      ..setUint64(at + 8, id, Endian.little)
-      ..setUint32(at + 16, sqlEnd - at - 32, Endian.little)
-      ..setUint32(at + 20, bindings.length, Endian.little)
-      ..setUint32(at + 24, _length - sqlEnd, Endian.little)
-      ..setUint32(at + 28, timeoutMs, Endian.little);
-    _end(at);
-    if (_pending.isEmpty && onRequest == null) _port.keepIsolateAlive = true;
-    return (_pending[id] = Completer<CoreResult>()).future;
+  /// Ends the server: every connection closes, answered or not. The sockets
+  /// of clients stay.
+  void end() {
+    _end(_begin(12, 8));
+    _listening = false;
+    _keepAlive();
+    _now();
   }
 
   // ---- plain sockets ----
@@ -305,6 +328,7 @@ final class NativeCore {
       ..setUint8(at + 23, 0);
     _bytes(raw);
     _sockets[id] = events;
+    _keepAlive();
     _end(at);
     return id;
   }
@@ -331,18 +355,22 @@ final class NativeCore {
     final events = _sockets.remove(id);
     if (events == null) return;
     _answered(events);
-    final at = _begin(7, 16);
-    _outData.setUint64(at + 8, id, Endian.little);
-    _end(at);
+    _keepAlive();
+    _id(7, id);
   }
 
-  void pauseSocket(int id, {required bool paused}) {
-    final at = _begin(8, 20);
-    _outData
-      ..setUint64(at + 8, id, Endian.little)
-      ..setUint32(at + 16, paused ? 1 : 0, Endian.little);
-    _end(at);
-  }
+  /// Ends what this side sends.
+  void shutdownSocket(int id) => _id(9, id);
+
+  /// Asks for [CoreSocketEvents.written].
+  void tellSocket(int id) => _id(10, id);
+
+  void pauseSocket(int id, {required bool paused}) =>
+      _number(8, id, paused ? 1 : 0);
+
+  /// As with `dart:io`, an open socket or a server keeps the isolate alive.
+  void _keepAlive() =>
+      _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;
 
   void _answered(CoreSocketEvents events) {
     if (events._waits) {
@@ -351,47 +379,20 @@ final class NativeCore {
     }
   }
 
-  void _param(Object? value) {
-    switch (value) {
-      case null:
-        _ensure(1);
-        _out[_length++] = 0;
-      case final int v:
-        _ensure(9);
-        _out[_length] = 1;
-        _outData.setInt64(_length + 1, v, Endian.little);
-        _length += 9;
-      case final double v:
-        _ensure(9);
-        _out[_length] = 2;
-        _outData.setFloat64(_length + 1, v, Endian.little);
-        _length += 9;
-      case final Uint8List v:
-        _ensure(5);
-        _out[_length] = 4;
-        _outData.setUint32(_length + 1, v.length, Endian.little);
-        _length += 5;
-        _bytes(v);
-      default:
-        _ensure(5);
-        final at = _length;
-        _out[at] = 3;
-        _length += 5;
-        _utf8('$value');
-        _outData.setUint32(at + 1, _length - at - 5, Endian.little);
-    }
-  }
+  bool _listening = false;
 
-  void listen(
+  /// Listens; the port.
+  int listen(
     InternetAddress address,
     int port, {
     required bool shared,
-    required int maxBody,
+    required int headBytes,
+    required int headFields,
+    required int inlineBody,
     required int maxConnections,
     required Duration idle,
     required Duration head,
     required Duration body,
-    required void Function(int port) bound,
   }) {
     final raw = address.rawAddress;
     final at = dnAlloc(raw.length);
@@ -402,7 +403,9 @@ final class NativeCore {
       raw.length,
       port,
       shared,
-      maxBody,
+      headBytes,
+      headFields,
+      inlineBody,
       maxConnections,
       idle.inMilliseconds,
       head.inMilliseconds,
@@ -411,23 +414,16 @@ final class NativeCore {
     dnFree(at, raw.length);
     if (n < 0) {
       throw SocketException(
-        'Failed to listen',
-        osError: OSError('', -n),
+        'Failed to create server socket',
+        osError: systemError(-n),
         address: address,
         port: port,
       );
     }
-    _port.keepIsolateAlive = true;
-    bound(n);
+    _listening = true;
+    _keepAlive();
     _schedule();
-  }
-
-  void usePool(Uint8List config) {
-    final at = dnAlloc(config.length);
-    at.asTypedList(config.length).setAll(0, config);
-    final n = dnPool(_core, at, config.length);
-    dnFree(at, config.length);
-    if (n != 0) throw StateError('The native core refused the pool ($n)');
+    return n;
   }
 
   int get connections => dnConnections(_core);
@@ -436,25 +432,34 @@ final class NativeCore {
 
   bool _scheduled = false;
   bool _closed = false;
-  int _chain = 0;
   late final void Function() _turnCallback = _scheduledTurn;
 
   void _schedule() {
     if (_scheduled || _closed) return;
     _scheduled = true;
-    if (_micro && ++_chain & 15 != 0) {
-      scheduleMicrotask(_turnCallback);
-    } else {
-      // Through the event loop: the work of the last batch ends first, its
-      // answers go over together, and timers and other ports get a turn.
-      Timer.run(_turnCallback);
-    }
+    // Through the event loop: the work of the last batch ends first, its
+    // answers go over together, and timers and other ports get a turn. In
+    // the root zone, since it is nobody's work in particular.
+    Zone.root.run(() => Timer.run(_turnCallback));
   }
 
   void _scheduledTurn() {
     _scheduled = false;
     _turn();
   }
+
+  /// What was said takes effect before this returns, unless it is said in
+  /// answer to a batch, whose buffer a turn would write over.
+  void _now() {
+    if (!_dispatching) _turn();
+  }
+
+  bool _dispatching = false;
+
+  /// Turns that do not wait, after waits that brought nothing: a slow
+  /// statement must not hold up timers at every turn.
+  int _rest = 0;
+  int _resting = 0;
 
   void _turn() {
     if (_closed) return;
@@ -463,15 +468,23 @@ final class NativeCore {
     // Nothing in Dart can go on before a reply or a request comes: a short
     // wait here saves two thread switches. A timer or another port waits at
     // most as long.
-    final idle = said > 0 && openRequests <= _pending.length + _waiting;
-    final n = dnTurn(
-      _core,
-      _outPointer,
-      said,
-      _inPointer,
-      _inCapacity,
-      idle ? _budgetUs : 0,
-    );
+    var budget = 0;
+    if (said > 0 && _waiting > 0 && openRequests <= _waiting) {
+      if (_resting > 0) {
+        _resting--;
+      } else {
+        budget = _budgetUs;
+      }
+    }
+    final n = dnTurn(_core, _outPointer, said, _inPointer, _inCapacity, budget);
+    if (budget > 0) {
+      if (n == 0) {
+        _rest = _rest == 0 ? 1 : (_rest < 64 ? _rest * 2 : 64);
+        _resting = _rest;
+      } else {
+        _rest = 0;
+      }
+    }
     _dispatch(n);
   }
 
@@ -491,111 +504,82 @@ final class NativeCore {
       _inData = ByteData.sublistView(_in);
       return _dispatch(dnMore(_core, pointer, -n));
     }
+    // Before the callbacks, so that one that throws loses no turn.
+    _schedule();
     final b = _in;
     final d = _inData;
     var at = 0;
+    _dispatching = true;
     while (at < n) {
-      final length = d.getUint32(at + 4, Endian.little);
-      switch (d.getUint32(at, Endian.little)) {
-        case 1:
-          openRequests++;
-          onRequest?.call(b, d, at);
-        case 2:
-          _result(b, d, at);
-        case 3:
-          openRequests--;
-          gone?.call(d.getUint64(at + 8, Endian.little));
-        case 4:
-          final id = d.getUint64(at + 8, Endian.little);
-          final error = d.getUint32(at + 16, Endian.little);
-          (error == 0 ? _sockets[id] : _sockets.remove(id))?.opened(
-            error,
-            d.getUint16(at + 20, Endian.little),
-          );
-        case 5:
-          final events = _sockets[d.getUint64(at + 8, Endian.little)];
-          if (events != null) {
-            _answered(events);
-            final n = d.getUint32(at + 16, Endian.little);
-            events.data(Uint8List(n)..setRange(0, n, b, at + 24));
-          }
-        case 6:
-          final events = _sockets.remove(d.getUint64(at + 8, Endian.little));
-          if (events != null) {
-            _answered(events);
-            events.closed(d.getUint32(at + 16, Endian.little));
-          }
+      final record = at;
+      final kind = d.getUint32(record, Endian.little);
+      at += d.getUint32(record + 4, Endian.little);
+      try {
+        _record(kind, b, d, record);
+      } on Object catch (error, stackTrace) {
+        // One listener's error is not another's.
+        Zone.current.handleUncaughtError(error, stackTrace);
       }
-      at += length;
     }
-    _schedule();
+    _dispatching = false;
   }
 
-  /// Called with the id of a request whose client left.
-  void Function(int id)? gone;
-
-  final Map<int, ColumnTable> _tables = <int, ColumnTable>{};
-  static final ColumnTable _none = ColumnTable(const [], Uint8List(0));
-
-  void _result(Uint8List b, ByteData d, int at) {
-    final pending = _pending.remove(d.getUint64(at + 8, Endian.little));
-    if (_pending.isEmpty && onRequest == null) _port.keepIsolateAlive = false;
-    final defs = d.getUint32(at + 48, Endian.little);
-    final bytes = d.getUint32(at + 52, Endian.little);
-    if (d.getUint32(at + 16, Endian.little) case final status
-        when status != 0) {
-      pending?.completeError(
-        CoreDatabaseError(
-          utf8.decode(
-            Uint8List.sublistView(b, at + 56, at + 56 + bytes),
-            allowMalformed: true,
-          ),
-          d.getUint64(at + 24, Endian.little),
-          latin1.decode(
-            Uint8List.sublistView(b, at + 56 + bytes, at + 61 + bytes),
-          ),
-          server: status == 1,
-        ),
-      );
+  void _record(int kind, Uint8List b, ByteData d, int at) {
+    if (kind == 1) {
+      openRequests++;
+      http?.request(b, d, at);
       return;
     }
-    final table = d.getUint32(at + 20, Endian.little);
-    final rows = d.getUint32(at + 40, Endian.little);
-    final columns = d.getUint32(at + 44, Endian.little);
-    final cellCount = 2 * rows * columns;
-    final cellsEnd = at + 56 + 4 * cellCount;
-    if (defs > 0) {
-      // The native side names at most the last 4096 of them.
-      if (_tables.length >= 8192) _tables.remove(_tables.keys.first);
-      _tables[table] = ColumnTable.read(
-        b,
-        cellsEnd + bytes,
-        cellsEnd + bytes + defs,
-      );
+    final id = d.getUint64(at + 8, Endian.little);
+    final number = d.getUint32(at + 16, Endian.little);
+    final length = d.getUint32(at + 20, Endian.little);
+    // Copied out of the batch, which the next turn writes over.
+    Uint8List bytes() => Uint8List(length)..setRange(0, length, b, at + 24);
+    switch (kind) {
+      case 2:
+        http?.body(id, number, bytes());
+      case 3:
+        http?.gone(id);
+      case 4:
+        final events = _sockets[id];
+        if (number != 0) {
+          _sockets.remove(id);
+          _keepAlive();
+          if (events != null) _answered(events);
+        }
+        events?.opened(number, bytes());
+      case 5:
+        final events = _sockets[id];
+        if (events != null) {
+          _answered(events);
+          events.data(bytes());
+        }
+      case 6:
+        final events = _sockets[id];
+        if (events != null) {
+          _answered(events);
+          if (number != 0) {
+            _sockets.remove(id);
+            _keepAlive();
+          }
+          events.ended(number);
+        }
+      case 7:
+        _sockets[id]?.written();
+      case 8:
+        http?.flushed(id);
     }
-    // Copied out of the batch, which the next turn writes over. Both lists
-    // are on the Dart heap, which is what makes reading them cheap.
-    final cells = Int32List(cellCount);
-    if (cellCount > 0) {
-      Uint8List.sublistView(cells).setRange(0, 4 * cellCount, b, at + 56);
-    }
-    pending?.complete(
-      CoreResult(
-        columns == 0 ? _none : _tables[table]!,
-        rows,
-        cells,
-        Uint8List(bytes)..setRange(0, bytes, b, cellsEnd),
-        d.getUint64(at + 24, Endian.little),
-        d.getUint64(at + 32, Endian.little),
-      ),
-    );
   }
 
+  /// Ends the core, with all that is on it.
   void close() {
     if (_closed) return;
     _closed = true;
     _port.close();
     dnClose(_core);
-    if (identical(_instance, this)) _instance = null;
+    if (isShared) _instance = null;
   }
 }
+
+/// The error of the system with the number [code], in its own words.
+OSError systemError(int code) => OSError(dnError(code), code);

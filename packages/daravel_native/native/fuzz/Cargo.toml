@@ -20,20 +20,14 @@ test = false
 doc = false
 
 [[bin]]
-name = "mysql"
-path = "fuzz_targets/mysql.rs"
-test = false
-doc = false
-
-[[bin]]
-name = "postgres"
-path = "fuzz_targets/postgres.rs"
-test = false
-doc = false
-
-[[bin]]
 name = "json"
 path = "fuzz_targets/json.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "session"
+path = "fuzz_targets/session.rs"
 test = false
 doc = false
 

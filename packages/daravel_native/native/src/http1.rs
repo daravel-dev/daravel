@@ -3,10 +3,9 @@
 //! the same bytes could disagree on where a request ends.
 use std::ops::Range;
 
-/// The largest request head. The engine's own limit (`HTTP_MAX_HEADERS`) is
-/// below it and answers with a body; this one bounds memory.
-pub const MAX_HEAD: usize = 64 * 1024;
-pub const MAX_HEADERS: usize = 128;
+pub const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+/// Fields that need no memory of their own to be read.
+const USUAL_FIELDS: usize = 64;
 /// The longest line of a chunk size, with its extensions.
 const MAX_CHUNK_LINE: usize = 1024;
 /// The largest trailer section, which is read and dropped.
@@ -17,6 +16,13 @@ pub enum Framing {
     None,
     Length(u64),
     Chunked,
+}
+
+impl Framing {
+    /// Whether the body is known to be longer than `n`.
+    pub fn is_longer_than(&self, n: u64) -> bool {
+        matches!(self, Framing::Length(l) if *l > n)
+    }
 }
 
 #[derive(Debug)]
@@ -57,11 +63,19 @@ fn is_token(list: &[u8], word: &[u8]) -> bool {
     list.split(|c| *c == b',').any(|t| t.trim_ascii().eq_ignore_ascii_case(word))
 }
 
-/// Reads the head in `b`, which holds a whole one ([head_end]). An `Err` is
-/// the status to refuse the request with.
-pub fn head(b: &[u8]) -> Result<Head, u16> {
-    let mut store = [httparse::EMPTY_HEADER; MAX_HEADERS];
-    let mut req = httparse::Request::new(&mut store);
+/// Reads the head in `b`, which holds a whole one ([head_end]), with at most
+/// `fields` fields. An `Err` is the status to refuse the request with.
+pub fn head(b: &[u8], fields: usize) -> Result<Head, u16> {
+    let mut store = [httparse::EMPTY_HEADER; USUAL_FIELDS];
+    let mut more = Vec::new();
+    let lines = memchr::memchr_iter(b'\n', b).count();
+    let store = if lines <= USUAL_FIELDS {
+        &mut store[..]
+    } else {
+        more.resize(lines.min(fields), httparse::EMPTY_HEADER);
+        &mut more[..]
+    };
+    let mut req = httparse::Request::new(store);
     let len = match req.parse(b) {
         Ok(httparse::Status::Complete(n)) => n,
         Err(httparse::Error::TooManyHeaders) => return Err(431),
@@ -152,8 +166,8 @@ enum Part {
 
 impl Chunked {
     /// Reads `b`, adding the data to `out`: how many bytes were used and
-    /// whether the body is complete. `out` never grows past `max`.
-    pub fn feed(&mut self, b: &[u8], out: &mut Vec<u8>, max: u64) -> Result<(usize, bool), u16> {
+    /// whether the body is complete. `out` never grows by more than `b` has.
+    pub fn feed(&mut self, b: &[u8], out: &mut Vec<u8>) -> Result<(usize, bool), u16> {
         let mut i = 0;
         while i < b.len() {
             let c = b[i];
@@ -164,9 +178,6 @@ impl Chunked {
                 }
                 Part::Data(left) => {
                     let n = left.min((b.len() - i) as u64) as usize;
-                    if out.len() as u64 + n as u64 > max {
-                        return Err(413);
-                    }
                     out.extend_from_slice(&b[i..i + n]);
                     i += n;
                     self.at = if left == n as u64 { Part::DataCr } else { Part::Data(left - n as u64) };
@@ -198,8 +209,6 @@ impl Chunked {
                 Part::SizeLf(n) if c == b'\n' => {
                     if n == 0 {
                         Part::Trailer(false)
-                    } else if n > max - out.len() as u64 {
-                        return Err(413);
                     } else {
                         Part::Data(n)
                     }
@@ -241,34 +250,57 @@ pub fn reason(status: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
+        203 => "Non-Authoritative Information",
         204 => "No Content",
+        205 => "Reset Content",
         206 => "Partial Content",
+        300 => "Multiple Choices",
         301 => "Moved Permanently",
         302 => "Found",
         303 => "See Other",
         304 => "Not Modified",
+        305 => "Use Proxy",
         307 => "Temporary Redirect",
         308 => "Permanent Redirect",
         400 => "Bad Request",
         401 => "Unauthorized",
+        402 => "Payment Required",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        407 => "Proxy Authentication Required",
         408 => "Request Timeout",
         409 => "Conflict",
+        410 => "Gone",
         411 => "Length Required",
+        412 => "Precondition Failed",
         413 => "Payload Too Large",
+        414 => "URI Too Long",
         415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
+        418 => "I'm a teapot",
         419 => "Page Expired",
+        421 => "Misdirected Request",
         422 => "Unprocessable Content",
+        423 => "Locked",
+        424 => "Failed Dependency",
+        425 => "Too Early",
         426 => "Upgrade Required",
+        428 => "Precondition Required",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
+        451 => "Unavailable For Legal Reasons",
         500 => "Internal Server Error",
         501 => "Not Implemented",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
+        507 => "Insufficient Storage",
+        508 => "Loop Detected",
+        511 => "Network Authentication Required",
         _ => "Status",
     }
 }
@@ -277,10 +309,19 @@ pub fn reason(status: u16) -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn many_fields() {
+        let of = |n: usize| format!("GET / HTTP/1.1\nhost: a\n{}\n", "a: b\n".repeat(n - 1)).replace('\n', "\r\n");
+        for n in [1, 62, 63, 64, 65, 100] {
+            assert_eq!(head(of(n).as_bytes(), 100).unwrap().headers.len(), n);
+        }
+        assert_eq!(head(of(101).as_bytes(), 100).unwrap_err(), 431);
+    }
+
     fn req(s: &str) -> Result<Head, u16> {
         let b = s.replace('\n', "\r\n");
         assert_eq!(head_end(b.as_bytes(), 0), Some(b.len()));
-        head(b.as_bytes())
+        head(b.as_bytes(), 100)
     }
 
     #[test]
@@ -313,7 +354,7 @@ mod tests {
             assert_eq!(head_end(&b[..cut], 0), None);
             assert_eq!(head_end(b, cut), Some(b.len() - 4), "{cut}");
         }
-        let h = head(b).unwrap();
+        let h = head(b, 100).unwrap();
         assert_eq!(&b[h.target.clone()], b"/a?b");
         assert!(!h.keep_alive);
     }
@@ -323,13 +364,12 @@ mod tests {
         let b = b"5;x=y\r\nhello\r\n1\r\n!\r\n0\r\nx: y\r\n\r\nNEXT";
         for cut in 0..b.len() {
             let (mut c, mut out) = (Chunked::default(), Vec::new());
-            let (n, done) = c.feed(&b[..cut], &mut out, 100).unwrap();
-            let (m, end) = if done { (0, true) } else { c.feed(&b[n..], &mut out, 100).unwrap() };
+            let (n, done) = c.feed(&b[..cut], &mut out).unwrap();
+            let (m, end) = if done { (0, true) } else { c.feed(&b[n..], &mut out).unwrap() };
             assert!(end && out == b"hello!" && &b[n + m..] == b"NEXT", "{cut}");
         }
         for bad in ["x\r\n", "5\nhello", "5\r\nhelloX", "-1\r\n", "fffffffffffffffff\r\n", "\r\n", "0\r\n\n"] {
-            assert!(Chunked::default().feed(bad.as_bytes(), &mut Vec::new(), 1 << 40).is_err(), "{bad:?}");
+            assert!(Chunked::default().feed(bad.as_bytes(), &mut Vec::new()).is_err(), "{bad:?}");
         }
-        assert_eq!(Chunked::default().feed(b"6\r\nhello!", &mut Vec::new(), 5), Err(413));
     }
 }

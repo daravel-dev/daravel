@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 publish = false
-description = "Daravel's own native core: HTTP/1.1, MySQL and PostgreSQL sockets on one event loop per isolate. Prototype."
+description = "Daravel's own native core: HTTP/1.1 and plain client sockets on one event loop per isolate."
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -14,9 +14,6 @@ crate-type = ["cdylib", "rlib"]
 httparse = "=1.10.1"
 mio = { version = "=1.2.6", features = ["os-poll", "net"] }
 socket2 = { version = "=0.6.7", features = ["all"] }
-sha2 = "=0.10.9"
-hmac = "=0.12.1"
-base64 = "=0.22.1"
 memchr = "=2.8.4"
 
 [target.'cfg(unix)'.dependencies]

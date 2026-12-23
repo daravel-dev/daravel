@@ -5,53 +5,76 @@ import 'dart:typed_data';
 
 import 'core.dart';
 
-/// A TCP socket on the native loop, for a client written in Dart: it reads
-/// and writes on the isolate's own thread, together with HTTP, and a batch
-/// of events crosses into Dart at once.
+/// A TCP socket on the native loop: it reads and writes on the isolate's own
+/// thread, together with HTTP and the isolate's other sockets, and what
+/// happened to all of them crosses into Dart at once.
 ///
-/// What a `RawSocket` of `dart:io` does, as far as a database client uses
-/// it. [write] always takes everything: what the peer does not read yet
-/// waits in the core, so a caller has the same bytes in memory once.
+/// It is a `RawSocket` as `dart:io` makes them, in what a client can see:
+/// the order of the events, the end of one direction, partial writes and
+/// errors (`test/core/raw_socket_contract_test.dart` runs against both). The
+/// one difference is time: an event comes within the turn that read it, and
+/// not a microtask later.
+///
+/// Not offered: raw options and control messages.
 final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
-  CoreSocket._(this._core, this._id, this.remoteAddress, this.remotePort) {
+  CoreSocket._(
+    this._core,
+    this.remoteAddress,
+    this.remotePort,
+    this.address,
+    this.port,
+  ) {
     _events
       ..onListen = _more
-      ..onResume = _more;
+      ..onResume = _more
+      ..onCancel = close;
   }
 
-  /// Connects as `RawSocket.connect` does, trying the addresses of a name in
-  /// turn.
+  /// Connects as `RawSocket.connect` does; [host] is a name or an
+  /// [InternetAddress].
   static Future<CoreSocket> connect(
     NativeCore core,
     Object host,
     int port, {
-    Duration timeout = const Duration(seconds: 30),
+    Duration? timeout,
   }) async {
-    final addresses = switch (host) {
-      final InternetAddress address => [address],
-      final String name => switch (InternetAddress.tryParse(name)) {
-        final address? => [address],
-        null => await InternetAddress.lookup(name),
-      },
-      _ => throw ArgumentError.value(host, 'host'),
-    };
     final watch = Stopwatch()..start();
-    Object? failure;
-    for (final address in addresses) {
-      final left = timeout - watch.elapsed;
-      if (left <= Duration.zero) break;
-      try {
-        return await _connect(core, address, port, left);
-      } on SocketException catch (error) {
-        failure ??= error;
+    SocketException timedOut() => SocketException(
+      'Connection timed out, host: $host, port: $port',
+      osError: OSError(
+        'Connection timed out',
+        Platform.isWindows ? 10060 : 110,
+      ),
+    );
+    var addresses = switch (host) {
+      final InternetAddress address => [address],
+      _ => [?InternetAddress.tryParse('$host')],
+    };
+    if (addresses.isEmpty) {
+      final lookup = InternetAddress.lookup('$host');
+      addresses = timeout == null
+          ? await lookup
+          : await lookup.timeout(timeout, onTimeout: () => throw timedOut());
+      if (addresses.isEmpty) {
+        throw SocketException("Failed host lookup: '$host'");
       }
     }
-    throw failure ??
-        SocketException(
-          'Connection timed out',
-          address: addresses.firstOrNull,
-          port: port,
-        );
+    SocketException? first;
+    for (final (i, address) in addresses.indexed) {
+      // As long as Linux tries by itself, when nobody sets a limit.
+      var wait = (timeout ?? const Duration(seconds: 130)) - watch.elapsed;
+      if (wait <= Duration.zero) throw timedOut();
+      // Each address of a name has its share of the time.
+      final rest = addresses.length - i;
+      if (rest > 1) wait ~/= rest;
+      try {
+        return await _connect(core, address, port, wait);
+      } on SocketException catch (error) {
+        first ??= error;
+      }
+    }
+    if (timeout != null && watch.elapsed >= timeout) throw timedOut();
+    throw first!;
   }
 
   static Future<CoreSocket> _connect(
@@ -61,158 +84,180 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     Duration timeout,
   ) {
     late final CoreSocket socket;
-    final done = Completer<CoreSocket>();
-    final id = core.connectSocket(
+    late final int id;
+    final done = Completer<CoreSocket>.sync();
+    id = core.connectSocket(
       address,
       port,
       timeout,
       CoreSocketEvents(
-        opened: (error, localPort) {
+        opened: (error, local) {
           if (error != 0) {
-            socket._isDone = true;
+            final os = systemError(error);
             done.completeError(
               SocketException(
-                'Connection failed',
-                osError: OSError('', error),
+                os.message,
+                osError: os,
                 address: address,
                 port: port,
               ),
               StackTrace.current,
             );
-          } else {
-            socket._port = localPort;
-            done.complete(socket);
+            return;
           }
+          socket = CoreSocket._(
+            core,
+            address,
+            port,
+            InternetAddress.fromRawAddress(Uint8List.sublistView(local, 2)),
+            local[0] | local[1] << 8,
+          ).._id = id;
+          done.complete(socket);
         },
         data: (bytes) => socket._arrived(bytes),
-        closed: (error) => socket._ended(error),
+        ended: (error) => socket._ended(error),
+        written: () => socket._written(),
       ),
     );
-    socket = CoreSocket._(core, id, address, port);
     return done.future;
   }
 
   final NativeCore _core;
-  final int _id;
+  late final int _id;
   final StreamController<RawSocketEvent> _events =
       StreamController<RawSocketEvent>(sync: true);
+  final Completer<RawSocket> _closed = Completer<RawSocket>();
 
   @override
   final InternetAddress remoteAddress;
   @override
   final int remotePort;
-  int _port = 0;
   @override
-  int get port => _port;
+  final InternetAddress address;
   @override
-  InternetAddress get address => remoteAddress.type == InternetAddressType.IPv6
-      ? InternetAddress.anyIPv6
-      : InternetAddress.anyIPv4;
+  final int port;
+
+  /// [close] was called, by the client or for an error.
+  bool _isClosing = false;
+
+  // ---- reading ----
 
   final ListQueue<Uint8List> _chunks = ListQueue<Uint8List>();
+
+  /// What was read of the first chunk.
   int _first = 0;
   int _available = 0;
-  bool _isPaused = false;
-  bool _isDone = false;
-  bool _isEnded = false;
-  int _error = 0;
-  bool _scheduled = false;
 
-  /// Above this much unread, the kernel keeps the rest.
+  /// The peer sends no more, or this side reads no more.
+  bool _isReadClosed = false;
+  bool _toldReadClosed = false;
+  bool _isPaused = false;
+
+  /// Above this much unread, the rest stays in the kernel, and the peer's
+  /// writes wait.
   static const int _mostUnread = 1 << 20;
 
   void _arrived(Uint8List bytes) {
+    if (_isClosing || _isReadClosed) return;
     _chunks.add(bytes);
     _available += bytes.length;
     if (_available > _mostUnread && !_isPaused) {
       _isPaused = true;
       _core.pauseSocket(_id, paused: true);
     }
-    _tell();
+    _tellRead();
   }
 
   void _ended(int error) {
-    _isEnded = true;
-    _error = error;
-    _tell();
+    if (_isClosing) return;
+    if (error == 0) {
+      _isReadClosed = true;
+      _tellRead();
+      return;
+    }
+    _isGone = true;
+    _fail(systemError(error));
   }
 
-  bool get _listens => _events.hasListener && !_events.isPaused;
+  bool _isGone = false;
 
-  void _tell() {
-    // An event for each chunk, as the listener may read one per event.
+  void _fail(OSError os) {
+    _events.addError(
+      SocketException(os.message, osError: os, address: address, port: port),
+      StackTrace.empty,
+    );
+    unawaited(close());
+  }
+
+  bool get _listens => _events.hasListener && !_events.isPaused && !_isClosing;
+
+  /// Read events while there is something, as a listener may take a part at
+  /// each; one that takes nothing is told again with the next bytes.
+  void _tellRead() {
     while (_listens && _readEvents && _available > 0) {
       final before = _available;
       _events.add(RawSocketEvent.read);
-      if (_available >= before) break;
+      if (_available >= before) return;
     }
-    if (_isEnded && _available == 0 && _listens && !_events.isClosed) {
-      if (_error != 0) {
-        _events.addError(
-          SocketException(
-            'The connection failed',
-            osError: OSError('', _error),
-            address: remoteAddress,
-            port: remotePort,
-          ),
-        );
-      } else if (_readEvents) {
-        _events.add(RawSocketEvent.readClosed);
-      }
-      unawaited(close());
+    if (_isReadClosed &&
+        !_toldReadClosed &&
+        _available == 0 &&
+        _listens &&
+        _readEvents) {
+      _toldReadClosed = true;
+      if (_isWriteClosed) unawaited(close());
+      _events.add(RawSocketEvent.readClosed);
     }
   }
 
-  /// Tells, soon, what waits; not within the caller's own work.
+  bool _scheduled = false;
+
+  /// Tells what waits in a microtask, not within the listener's own call.
   void _more() {
     if (_scheduled) return;
     _scheduled = true;
     scheduleMicrotask(() {
       _scheduled = false;
-      if (_writeEvents && _listens && !_isDone) {
-        _writeEvents = false;
-        _events.add(RawSocketEvent.write);
-      }
-      _tell();
+      _tellWrite();
+      _tellRead();
     });
   }
 
-  bool _readEvents = true;
   @override
-  bool get readEventsEnabled => _readEvents;
-  @override
-  set readEventsEnabled(bool value) {
-    _readEvents = value;
-    if (value) _more();
-  }
-
-  bool _writeEvents = true;
-  @override
-  bool get writeEventsEnabled => _writeEvents;
-  @override
-  set writeEventsEnabled(bool value) {
-    _writeEvents = value;
-    if (value) _more();
-  }
-
-  @override
-  int available() => _available;
+  int available() => _isClosing ? 0 : _available;
 
   @override
   Uint8List? read([int? len]) {
-    if (_available == 0) return null;
+    if (len != null && len <= 0) throw ArgumentError('Illegal length $len');
+    if (_isClosing || _available == 0) return null;
+    final want = len == null || len > _available ? _available : len;
     final chunk = _chunks.first;
     final rest = chunk.length - _first;
     final Uint8List out;
-    if (len == null || len >= rest) {
+    if (want == rest) {
       _chunks.removeFirst();
       out = _first == 0 ? chunk : Uint8List.sublistView(chunk, _first);
       _first = 0;
+    } else if (want < rest) {
+      out = Uint8List.sublistView(chunk, _first, _first += want);
     } else {
-      out = Uint8List.sublistView(chunk, _first, _first + len);
-      _first += len;
+      out = Uint8List(want);
+      var at = 0;
+      while (at < want) {
+        final chunk = _chunks.first;
+        final rest = chunk.length - _first;
+        final n = rest <= want - at ? rest : want - at;
+        out.setRange(at, at + n, chunk, _first);
+        at += n;
+        if (n == rest) {
+          _chunks.removeFirst();
+          _first = 0;
+        } else {
+          _first += n;
+        }
+      }
     }
-    _available -= out.length;
+    _available -= want;
     if (_isPaused && _available < _mostUnread ~/ 2) {
       _isPaused = false;
       _core.pauseSocket(_id, paused: false);
@@ -220,36 +265,128 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     return out;
   }
 
+  bool _readEvents = true;
+  @override
+  bool get readEventsEnabled => _readEvents;
+  @override
+  set readEventsEnabled(bool value) {
+    if (value == _readEvents) return;
+    _readEvents = value;
+    if (value) _more();
+  }
+
+  // ---- writing ----
+
+  /// Above this much on its way, [write] takes no more until a write event,
+  /// as when the buffer of a socket is full.
+  static const int _mostUnsent = 1 << 20;
+
+  /// Bytes given to the core since it last said that all is sent, at most,
+  /// and those of them given since it was asked.
+  int _unsent = 0;
+  int _sinceAsked = 0;
+  bool _asked = false;
+  bool _isWriteClosed = false;
+  bool _isFull = false;
+
   @override
   int write(List<int> buffer, [int offset = 0, int? count]) {
-    final n = count ?? buffer.length - offset;
-    if (_isDone || _isEnded || n == 0) return 0;
-    _core.writeSocket(_id, buffer, offset, n);
+    if (count == null) {
+      if (offset > buffer.length) throw RangeError.value(offset);
+      count = buffer.length - offset;
+    }
+    if (offset < 0) throw RangeError.value(offset);
+    if (count < 0) throw RangeError.value(count);
+    if (offset + count > buffer.length) {
+      throw RangeError.value(offset + count);
+    }
+    if (_isClosing || count == 0) return 0;
+    if (_isWriteClosed) {
+      // The system refuses it: the error comes as an event, after this.
+      scheduleMicrotask(() {
+        if (!_isClosing) _fail(systemError(Platform.isWindows ? 10058 : 32));
+      });
+      return 0;
+    }
+    final room = _mostUnsent - _unsent;
+    final n = count <= room ? count : room;
+    if (n > 0) {
+      _core.writeSocket(_id, buffer, offset, n);
+      _unsent += n;
+      if (_asked) _sinceAsked += n;
+      if (_unsent > _mostUnsent ~/ 4 && !_asked) {
+        _asked = true;
+        _sinceAsked = 0;
+        _core.tellSocket(_id);
+      }
+    }
+    if (n < count) _isFull = true;
     return n;
   }
 
-  @override
-  Future<RawSocket> close() async {
-    if (!_isDone) {
-      _isDone = true;
-      _core.closeSocket(_id);
-      _chunks.clear();
-      _available = 0;
-      if (_events.hasListener) {
-        if (!_events.isClosed) {
-          _events.add(RawSocketEvent.closed);
-          unawaited(_events.close());
-        }
-      } else {
-        unawaited(_events.close());
-      }
+  void _written() {
+    _unsent = _sinceAsked;
+    _asked = false;
+    _isFull = false;
+    _tellWrite();
+  }
+
+  void _tellWrite() {
+    if (_writeEvents && !_isFull && !_isWriteClosed && _listens) {
+      // Once, until it is asked for again.
+      _writeEvents = false;
+      _events.add(RawSocketEvent.write);
     }
-    return this;
+  }
+
+  bool _writeEvents = true;
+  @override
+  bool get writeEventsEnabled => _writeEvents;
+  @override
+  set writeEventsEnabled(bool value) {
+    if (value == _writeEvents) return;
+    _writeEvents = value;
+    if (value) _more();
+  }
+
+  // ---- the end ----
+
+  @override
+  Future<RawSocket> close() {
+    if (_isClosing) return _closed.future;
+    _isClosing = true;
+    if (!_isGone) _core.closeSocket(_id);
+    _chunks.clear();
+    _available = 0;
+    scheduleMicrotask(() {
+      _closed.complete(this);
+      _events.add(RawSocketEvent.closed);
+      unawaited(_events.close());
+    });
+    return _closed.future;
   }
 
   @override
   void shutdown(SocketDirection direction) {
-    if (direction != SocketDirection.receive) unawaited(close());
+    if (_isClosing) return;
+    if (direction == SocketDirection.both) {
+      unawaited(close());
+    } else if (direction == SocketDirection.send) {
+      if (_toldReadClosed) {
+        unawaited(close());
+      } else if (!_isWriteClosed) {
+        _core.shutdownSocket(_id);
+      }
+      _isWriteClosed = true;
+    } else {
+      if (_isWriteClosed) {
+        unawaited(close());
+      } else {
+        _isReadClosed = true;
+        _core.pauseSocket(_id, paused: false);
+        _more();
+      }
+    }
   }
 
   @override
@@ -265,22 +402,29 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     cancelOnError: cancelOnError,
   );
 
-  /// TCP_NODELAY is on already, and nothing else is offered.
+  void _checkOpen() {
+    if (_isClosing) throw const SocketException.closed();
+  }
+
+  /// `TCP_NODELAY` is on from the start and stays on, whatever is asked.
   @override
-  bool setOption(SocketOption option, bool enabled) =>
-      option == SocketOption.tcpNoDelay && enabled;
+  bool setOption(SocketOption option, bool enabled) {
+    _checkOpen();
+    return option == SocketOption.tcpNoDelay;
+  }
 
   @override
-  Uint8List getRawOption(RawSocketOption option) =>
-      throw UnsupportedError('Raw options of a native socket');
+  Uint8List getRawOption(RawSocketOption option) {
+    _checkOpen();
+    throw UnsupportedError('A socket of the native engine has no raw options');
+  }
 
   @override
-  void setRawOption(RawSocketOption option) =>
-      throw UnsupportedError('Raw options of a native socket');
+  void setRawOption(RawSocketOption option) => getRawOption(option);
 
   @override
   SocketMessage? readMessage([int? count]) =>
-      throw UnsupportedError('Messages of a native socket');
+      throw UnsupportedError('A socket of the native engine has no messages');
 
   @override
   int sendMessage(
@@ -288,5 +432,5 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     List<int> data, [
     int offset = 0,
     int? count,
-  ]) => throw UnsupportedError('Messages of a native socket');
+  ]) => throw UnsupportedError('A socket of the native engine has no messages');
 }

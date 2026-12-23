@@ -1,0 +1,368 @@
+//! The loop over real connections, driven as Dart drives it.
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use daravel_native::core::{BROKEN, Core};
+use daravel_native::http::Limits;
+
+fn record(op: u32, body: &[u8]) -> Vec<u8> {
+    let mut r = op.to_le_bytes().to_vec();
+    r.extend_from_slice(&(body.len() as u32 + 8).to_le_bytes());
+    r.extend_from_slice(body);
+    r
+}
+
+fn answer(id: u64, flags: u16, length: u64, body: &[u8]) -> Vec<u8> {
+    let mut b = id.to_le_bytes().to_vec();
+    b.extend_from_slice(&200u16.to_le_bytes());
+    b.extend_from_slice(&flags.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(&length.to_le_bytes());
+    b.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(body);
+    record(1, &b)
+}
+
+fn numbered(op: u32, id: u64, number: u32, bytes: Option<&[u8]>) -> Vec<u8> {
+    let mut b = id.to_le_bytes().to_vec();
+    b.extend_from_slice(&number.to_le_bytes());
+    if let Some(bytes) = bytes {
+        b.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        b.extend_from_slice(bytes);
+    }
+    record(op, &b)
+}
+
+#[derive(Debug, Clone)]
+struct Said {
+    kind: u32,
+    id: u64,
+    number: u32,
+    bytes: Vec<u8>,
+}
+
+struct Lab {
+    core: Core,
+    say: Vec<u8>,
+    addr: SocketAddr,
+}
+
+impl Lab {
+    fn new() -> Lab {
+        let mut core = Core::new().unwrap();
+        let s = Duration::from_secs;
+        let limits = Limits {
+            head_bytes: 4096,
+            head_fields: 20,
+            inline: 1000,
+            idle: s(1),
+            head: Duration::from_millis(500),
+            body: Duration::from_millis(500),
+            connections: 100,
+        };
+        let port = core.listen(([127, 0, 0, 1], 0).into(), false, limits).unwrap();
+        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into() }
+    }
+
+    fn client(&self) -> TcpStream {
+        let c = TcpStream::connect(self.addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        c
+    }
+
+    fn turn(&mut self) -> Vec<Said> {
+        let mut to = vec![0; 1 << 20];
+        let n = self.core.turn(&std::mem::take(&mut self.say), &mut to, Duration::from_millis(2));
+        assert_ne!(n, BROKEN);
+        assert!(n >= 0);
+        let (mut at, mut all) = (0, Vec::new());
+        let u32_at = |i: usize| u32::from_le_bytes(to[i..i + 4].try_into().unwrap());
+        while at < n as usize {
+            let kind = u32_at(at);
+            let (number, bytes) = if kind == 1 {
+                let head = u32_at(at + 20) + u32_at(at + 24);
+                assert!(head > 0);
+                let body = u32_at(at + 28) as usize;
+                let mut p = at + 56 + head as usize;
+                for _ in 0..u16::from_le_bytes(to[at + 18..at + 20].try_into().unwrap()) {
+                    p += 8 + (u32_at(p) + u32_at(p + 4)) as usize;
+                }
+                (u32_at(at + 52), to[p..p + body].to_vec())
+            } else {
+                (u32_at(at + 16), to[at + 24..at + 24 + u32_at(at + 20) as usize].to_vec())
+            };
+            all.push(Said { kind, id: u64::from_le_bytes(to[at + 8..at + 16].try_into().unwrap()), number, bytes });
+            at += u32_at(at + 4) as usize;
+        }
+        assert_eq!(at, n as usize);
+        all
+    }
+
+    /// Turns until something of `kind` comes.
+    fn until(&mut self, kind: u32) -> Said {
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        while Instant::now() < end {
+            seen.extend(self.turn());
+            if let Some(s) = seen.iter().find(|s| s.kind == kind) {
+                return s.clone();
+            }
+        }
+        panic!("no {kind}, but {seen:?}");
+    }
+
+    fn read(&mut self, c: &mut TcpStream, whole: impl Fn(&[u8]) -> bool) -> String {
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut got = Vec::new();
+        let mut b = [0; 4096];
+        while !whole(&got) && Instant::now() < end {
+            self.turn();
+            match c.read(&mut b) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&b[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(e) => {
+                    got.extend_from_slice(format!("<{:?}>", e.kind()).as_bytes());
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&got).into_owned()
+    }
+
+    fn rest(&mut self, c: &mut TcpStream) -> String {
+        self.read(c, |_| false)
+    }
+}
+
+#[test]
+fn an_answer_in_parts_and_the_next_request() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"GET /a HTTP/1.1\r\nHost: a\r\n\r\nGET /b HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let a = lab.until(1);
+    lab.say.extend(answer(a.id, 2 | 4, 0, b""));
+    lab.say.extend(numbered(2, a.id, 0, Some(b"hello")));
+    lab.say.extend(numbered(2, a.id, 1, Some(b"0123456789abcdef")));
+    let b = lab.until(1);
+    assert_ne!(a.id, b.id);
+    lab.say.extend(answer(b.id, 1, 2, b"ok"));
+    assert_eq!(
+        lab.rest(&mut c),
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n\
+         HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok"
+    );
+}
+
+#[test]
+fn http_1_0_gets_no_chunks() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n").unwrap();
+    let a = lab.until(1);
+    lab.say.extend(answer(a.id, 2 | 4, 0, b""));
+    lab.say.extend(numbered(2, a.id, 1, Some(b"hello")));
+    assert_eq!(lab.rest(&mut c), "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nhello");
+}
+
+#[test]
+fn a_long_body_goes_over_in_parts_and_waits_for_dart() {
+    let mut lab = Lab::new();
+    let c = lab.client();
+    let size = 3_000_000;
+    let mut w = c.try_clone().unwrap();
+    let sender = std::thread::spawn(move || {
+        w.write_all(format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {size}\r\n\r\n").as_bytes()).unwrap();
+        w.write_all(&vec![b'x'; size]).unwrap();
+        w.write_all(b"GET /next HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    });
+    let a = lab.until(1);
+    assert_eq!((a.number, a.bytes.len()), (1, 0));
+    // Not taken: it stops at the window and at one read more.
+    let mut got = 0;
+    for _ in 0..100 {
+        got += lab.turn().iter().map(|s| s.bytes.len()).sum::<usize>();
+    }
+    assert!((256 * 1024..=320 * 1024).contains(&got), "{got}");
+    lab.say.extend(numbered(11, a.id, got as u32, None));
+    let mut last = false;
+    while !last {
+        for s in lab.turn() {
+            assert_eq!((s.kind, s.id), (2, a.id));
+            got += s.bytes.len();
+            last = s.number == 1;
+            lab.say.extend(numbered(11, a.id, s.bytes.len() as u32, None));
+        }
+    }
+    assert_eq!(got, size);
+    lab.say.extend(answer(a.id, 0, 0, b""));
+    assert_ne!(lab.until(1).id, a.id);
+    sender.join().unwrap();
+}
+
+#[test]
+fn chunks_that_stop_making_sense() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n").unwrap();
+    let a = lab.until(1);
+    assert_eq!(a.number, 1);
+    c.write_all(b"nonsense").unwrap();
+    assert_eq!(lab.until(2).number, 400);
+    lab.say.extend(answer(a.id, 0, 2, b"no"));
+    assert_eq!(lab.rest(&mut c), "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nno");
+}
+
+#[test]
+fn an_expected_continue_comes_when_dart_reads() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\nExpect: 100-continue\r\n\r\n").unwrap();
+    let a = lab.until(1);
+    assert_eq!(c.read(&mut [0; 10]).unwrap_err().kind(), ErrorKind::WouldBlock);
+    lab.say.extend(numbered(11, a.id, 0, None));
+    assert_eq!(lab.read(&mut c, |b| b.ends_with(b"\r\n\r\n")), "HTTP/1.1 100 Continue\r\n\r\n");
+}
+
+#[test]
+fn deadlines() {
+    let mut lab = Lab::new();
+    let (mut idle, mut head, mut body, mut stream) = (lab.client(), lab.client(), lab.client(), lab.client());
+    head.write_all(b"GET / HT").unwrap();
+    body.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nab").unwrap();
+    stream.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\n\r\nab").unwrap();
+    let mut said = Vec::new();
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_millis(1600) {
+        said.extend(lab.turn());
+    }
+    assert!(said.iter().any(|s| s.kind == 2 && s.number == 408), "{said:?}");
+    assert_eq!(lab.rest(&mut idle), "");
+    assert!(lab.rest(&mut head).starts_with("HTTP/1.1 408 "));
+    assert!(lab.rest(&mut body).starts_with("HTTP/1.1 408 "));
+}
+
+#[test]
+fn a_drain_answers_who_is_there() {
+    let mut lab = Lab::new();
+    let (mut busy, mut idle, mut late) = (lab.client(), lab.client(), lab.client());
+    busy.write_all(b"GET /busy HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let a = lab.until(1);
+    late.write_all(b"GET /late HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    lab.say.extend(record(4, b""));
+    let b = lab.until(1);
+    assert!(TcpStream::connect(lab.addr).is_err());
+    assert_eq!(lab.rest(&mut idle), "");
+    lab.say.extend(answer(a.id, 0, 1, b"a"));
+    lab.say.extend(answer(b.id, 0, 1, b"b"));
+    assert!(lab.rest(&mut busy).ends_with("connection: close\r\n\r\na"));
+    assert!(lab.rest(&mut late).ends_with("connection: close\r\n\r\nb"));
+}
+
+#[test]
+fn a_client_that_leaves() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\n\r\nab").unwrap();
+    let a = lab.until(1);
+    drop(c);
+    assert_eq!(lab.until(3).id, a.id);
+    // Dart did not know yet.
+    lab.say.extend(answer(a.id, 0, 1, b"a"));
+    lab.say.extend(numbered(2, a.id, 1, Some(b"x")));
+    lab.turn();
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+// ---- plain sockets ----
+
+fn connect(id: u64, to: SocketAddr, ms: u32) -> Vec<u8> {
+    let mut b = id.to_le_bytes().to_vec();
+    b.extend_from_slice(&ms.to_le_bytes());
+    b.extend_from_slice(&to.port().to_le_bytes());
+    b.extend_from_slice(&[4, 0]);
+    b.extend_from_slice(match &to {
+        SocketAddr::V4(a) => a.ip().octets().to_vec().leak(),
+        SocketAddr::V6(_) => panic!(),
+    });
+    record(5, &b)
+}
+
+fn opened(lab: &mut Lab) -> TcpStream {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    lab.say.extend(connect(9, l.local_addr().unwrap(), 1000));
+    let s = lab.until(4);
+    assert_eq!((s.id, s.number, s.bytes.len()), (9, 0, 6));
+    l.accept().unwrap().0
+}
+
+#[test]
+fn a_socket_ends_one_way_at_a_time() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    peer.write_all(b"hello").unwrap();
+    assert_eq!(lab.until(5).bytes, b"hello");
+    peer.shutdown(Shutdown::Write).unwrap();
+    let s = lab.until(6);
+    assert_eq!((s.id, s.number), (9, 0));
+    let mut write = 9u64.to_le_bytes().to_vec();
+    write.extend_from_slice(&5u32.to_le_bytes());
+    write.extend_from_slice(&0u32.to_le_bytes());
+    write.extend_from_slice(b"still");
+    lab.say.extend(record(6, &write));
+    lab.say.extend(record(9, &9u64.to_le_bytes()));
+    lab.turn();
+    let mut got = String::new();
+    peer.read_to_string(&mut got).unwrap();
+    assert_eq!(got, "still");
+}
+
+#[test]
+fn what_was_written_arrives_after_a_close() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    let size = 8_000_000u32;
+    let mut write = 9u64.to_le_bytes().to_vec();
+    write.extend_from_slice(&size.to_le_bytes());
+    write.extend_from_slice(&0u32.to_le_bytes());
+    write.resize(16 + size as usize, 7);
+    lab.say.extend(record(6, &write));
+    lab.say.extend(record(7, &9u64.to_le_bytes()));
+    let reader = std::thread::spawn(move || {
+        let mut got = Vec::new();
+        peer.read_to_end(&mut got).unwrap();
+        got.len()
+    });
+    while !reader.is_finished() {
+        assert!(lab.turn().is_empty());
+    }
+    assert_eq!(reader.join().unwrap(), size as usize);
+}
+
+#[test]
+fn a_paused_socket_leaves_the_rest_to_the_kernel() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    lab.say.extend(numbered(8, 9, 1, None));
+    lab.turn();
+    peer.write_all(b"wait").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..10 {
+        assert!(lab.turn().is_empty());
+    }
+    lab.say.extend(numbered(8, 9, 0, None));
+    assert_eq!(lab.until(5).bytes, b"wait");
+}
+
+#[test]
+fn a_connect_that_fails() {
+    let mut lab = Lab::new();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = l.local_addr().unwrap();
+    drop(l);
+    lab.say.extend(connect(1, to, 1000));
+    assert_ne!(lab.until(4).number, 0);
+}

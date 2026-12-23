@@ -7,19 +7,18 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::core::{BROKEN, Core, HttpLimits, Kind, Pool};
+use crate::core::{BROKEN, Core};
+use crate::http::Limits;
 use crate::json;
-use crate::wire::Reader;
 
 /// Changes with every change of a signature or a record.
-pub const ABI: i32 = 1;
+pub const ABI: i32 = 2;
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
 static POST: OnceLock<Post> = OnceLock::new();
-static POOLS: Mutex<Vec<(Vec<u8>, Weak<Pool>)>> = Mutex::new(Vec::new());
 
 pub struct Link {
     core: Mutex<Core>,
@@ -271,7 +270,9 @@ pub unsafe extern "C" fn dn_listen(
     ip_len: i64,
     port: i32,
     shared: bool,
-    max_body: i64,
+    head_bytes: i64,
+    head_fields: i64,
+    inline: i64,
     max_connections: i64,
     idle_ms: i64,
     head_ms: i64,
@@ -286,12 +287,14 @@ pub unsafe extern "C" fn dn_listen(
         return -22;
     };
     let ms = |v: i64| Duration::from_millis(v.clamp(1, 86_400_000) as u64);
-    let limits = HttpLimits {
-        max_body: max_body.max(0) as u64,
+    let limits = Limits {
+        head_bytes: head_bytes.max(1024) as usize,
+        head_fields: head_fields.max(1) as usize,
+        inline: inline.max(0) as u64,
         idle: ms(idle_ms),
         head: ms(head_ms),
         body: ms(body_ms),
-        max_connections: if max_connections > 0 { max_connections as usize } else { usize::MAX },
+        connections: if max_connections > 0 { max_connections as usize } else { usize::MAX },
     };
     l.with(|core| match core.listen(SocketAddr::new(ip, port as u16), shared, limits) {
         Ok(port) => port as i64,
@@ -299,59 +302,20 @@ pub unsafe extern "C" fn dn_listen(
     })
 }
 
-/// Gives the core the pool that `config` describes. Isolates that give the
-/// same bytes share one pool. 0, or -1 for a broken description.
-///
-/// The bytes: u8 kind (0 MySQL, 1 PostgreSQL, 2 with named statements),
-/// u8 length of the address, the address, u16 port, u32 connections of the
-/// process, u32 statements on one connection, then user, password, database
-/// a scope (pools of different scopes are apart), and a random text for the
-/// login, each with a u32 length.
+/// The system's words for its error `code`: how many bytes of them went to
+/// `to`.
 ///
 /// # Safety
-/// As [slice].
+/// As [slice_mut].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dn_pool(l: i64, config: *const u8, len: i64) -> i64 {
-    let (l, b) = unsafe { (link(l), slice(config, len)) };
-    let read = || {
-        let mut r = Reader::new(b);
-        let kind = match r.u8()? {
-            0 => Kind::MySql,
-            1 => Kind::Postgres { cached: false },
-            2 => Kind::Postgres { cached: true },
-            _ => return None,
-        };
-        let n = r.u8()? as usize;
-        let ip: IpAddr = match r.take(n)? {
-            b if n == 4 => <[u8; 4]>::try_from(b).ok()?.into(),
-            b => <[u8; 16]>::try_from(b).ok()?.into(),
-        };
-        let port = r.u16()?;
-        let max = r.u32()? as usize;
-        let depth = r.u32()? as usize;
-        let mut text = || {
-            let n = r.u32()? as usize;
-            String::from_utf8(r.take(n)?.to_vec()).ok()
-        };
-        let (user, password, database, _scope, nonce) = (text()?, text()?, text()?, text()?, text()?);
-        // The random text is not part of what makes two pools the same.
-        let key = b[..r.at - nonce.len() - 4].to_vec();
-        let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
-        pools.retain(|p| p.1.strong_count() > 0);
-        if let Some(p) = pools.iter().find(|p| p.0 == key).and_then(|p| p.1.upgrade()) {
-            return Some(p);
-        }
-        let p = Arc::new(Pool::new(kind, SocketAddr::new(ip, port), user, password, database, max, depth, nonce));
-        pools.push((key, Arc::downgrade(&p)));
-        Some(p)
-    };
-    match read() {
-        Some(p) => l.with(|core| {
-            core.use_pool(p.clone());
-            0
-        }),
-        None => -1,
-    }
+pub unsafe extern "C" fn dn_error(code: i32, to: *mut u8, cap: i64) -> i64 {
+    let to = unsafe { slice_mut(to, cap) };
+    let text = std::io::Error::from_raw_os_error(code).to_string();
+    // Rust adds the number, which Dart keeps apart.
+    let text = text.split(" (os error").next().unwrap_or("").as_bytes();
+    let n = text.len().min(to.len());
+    to[..n].copy_from_slice(&text[..n]);
+    n as i64
 }
 
 /// How many HTTP connections are open.

@@ -1,10 +1,11 @@
 /// The C ABI of `native/src/ffi.rs`.
 library;
 
+import 'dart:convert';
 import 'dart:ffi';
 
 /// Must be what `dn_abi` answers.
-const int coreAbi = 1;
+const int coreAbi = 2;
 
 @Native<Int32 Function()>(symbol: 'dn_abi', isLeaf: true)
 external int dnAbi();
@@ -42,6 +43,8 @@ external int dnMore(int core, Pointer<Uint8> to, int capacity);
     Int64,
     Int64,
     Int64,
+    Int64,
+    Int64,
   )
 >(symbol: 'dn_listen', isLeaf: true)
 external int dnListen(
@@ -50,18 +53,30 @@ external int dnListen(
   int ipLength,
   int port,
   bool shared,
-  int maxBody,
+  int headBytes,
+  int headFields,
+  int inlineBody,
   int maxConnections,
   int idleMs,
   int headMs,
   int bodyMs,
 );
 
-@Native<Int64 Function(Int64, Pointer<Uint8>, Int64)>(
-  symbol: 'dn_pool',
+@Native<Int64 Function(Int32, Pointer<Uint8>, Int64)>(
+  symbol: 'dn_error',
   isLeaf: true,
 )
-external int dnPool(int core, Pointer<Uint8> config, int length);
+external int _dnError(int code, Pointer<Uint8> to, int capacity);
+
+/// What the system calls its error [code].
+String dnError(int code) {
+  const size = 256;
+  final at = dnAlloc(size);
+  final n = _dnError(code, at, size);
+  final text = utf8.decode(at.asTypedList(n), allowMalformed: true);
+  dnFree(at, size);
+  return text;
+}
 
 @Native<Int64 Function(Int64)>(symbol: 'dn_connections', isLeaf: true)
 external int dnConnections(int core);

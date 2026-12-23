@@ -8,8 +8,8 @@ fuzz_target!(|b: &[u8]| {
     let Some((&cut, b)) = b.split_first() else { return };
     if let Some(end) = head_end(b, 0) {
         assert!(end <= b.len());
-        if let Ok(h) = head(&b[..end]) {
-            assert!(h.len <= end);
+        if let Ok(h) = head(&b[..end], 100) {
+            assert!(h.len <= end && h.headers.len() <= 100);
             assert!(!h.method.is_empty() && h.method.end <= end && h.target.end <= end);
             for (name, value) in &h.headers {
                 assert!(name.end <= value.start && value.end <= end);
@@ -27,8 +27,8 @@ fn body(b: &[u8], step: usize) -> Result<(Vec<u8>, bool), u16> {
     let (mut c, mut out, mut kept) = (Chunked::default(), Vec::new(), Vec::new());
     for part in b.chunks(step) {
         kept.extend_from_slice(part);
-        let (n, done) = c.feed(&kept, &mut out, 1 << 16)?;
-        assert!(n <= kept.len() && out.len() <= 1 << 16);
+        let (n, done) = c.feed(&kept, &mut out)?;
+        assert!(n <= kept.len() && out.len() <= b.len());
         kept.drain(..n);
         if done {
             return Ok((out, true));

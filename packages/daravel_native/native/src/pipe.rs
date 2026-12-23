@@ -1,53 +1,88 @@
-//! Plain sockets for the clients written in Dart (databases): bytes out,
-//! bytes in, on the core's poll. What the bytes mean is Dart's business.
+//! Plain TCP sockets for clients written in Dart: bytes out, bytes in, on
+//! the core's poll. What the bytes mean is Dart's business.
 use std::collections::HashMap;
-use std::io::{ErrorKind, Read};
-use std::net::{IpAddr, SocketAddr};
+use std::io::{self, ErrorKind, Read};
+use std::net::{IpAddr, Shutdown, SocketAddr};
 use std::time::{Duration, Instant};
 
 use mio::net::TcpStream;
-use mio::{Interest, Registry, Token};
+use mio::{Interest, Token};
 
-use crate::core::{Batch, SCRATCH, put32, put64, send};
+use crate::batch::{Batch, Cx, Out, SCRATCH};
 use crate::wire::Reader;
 
-/// Records for Dart: a connect ended (u64 id, u32 error, u16 local port),
-/// bytes came (u64 id, u32 length, u32 0, bytes), and the end (u64 id, u32
-/// error; 0 when the peer closed). Errors are the system's numbers.
+/// To Dart: a connect ended (u64 id, u32 error, u32 length, then u16 local
+/// port and the local address).
 const OPENED: u32 = 4;
+/// Bytes came.
 const DATA: u32 = 5;
-const CLOSED: u32 = 6;
+/// The end of what the peer sends (error 0; the other way stays open), or
+/// the end of the socket (an error number of the system).
+const ENDED: u32 = 6;
+/// Everything written until [TELL] is with the system.
+const WRITTEN: u32 = 7;
 
-const TIMED_OUT: u32 = if cfg!(target_os = "macos") { 60 } else { 110 };
+#[cfg(windows)]
+const TIMED_OUT: u32 = 10060;
+#[cfg(not(windows))]
+const TIMED_OUT: u32 = 110;
+
+/// How long a socket that Dart closed may take to send what waits.
+const LINGER: Duration = Duration::from_secs(10);
+/// What one socket hands over in a turn before the others have theirs.
+const SHARE: usize = 16 * SCRATCH;
+
+#[derive(PartialEq)]
+enum State {
+    Connecting,
+    Open,
+    /// Dart hears nothing more; what it wrote is still to go out.
+    Closing,
+}
 
 struct Pipe {
     sock: TcpStream,
     id: u64,
-    out: Vec<u8>,
-    sent: usize,
-    /// Until when the connect may take.
-    connecting: Option<Instant>,
+    out: Out,
+    state: State,
+    /// Of the connect, or of the closing.
+    deadline: Instant,
     /// Dart reads nothing for now; what there is stays in the kernel.
     paused: bool,
+    /// There may be more to read, and no event will say so.
     unread: bool,
+    /// The peer has said its last.
+    ended: bool,
+    shut: bool,
+    tell: bool,
 }
 
 #[derive(Default)]
-pub(crate) struct Pipes {
+pub struct Pipes {
     list: Vec<Option<Pipe>>,
     by_id: HashMap<u64, usize>,
-    scratch: Vec<u8>,
 }
 
 impl Pipes {
-    /// The tokens of these sockets are `3 * k + 4`.
-    pub fn token(k: usize) -> Token {
-        Token(3 * k + 4)
+    /// The tokens of these sockets are `2 * k + 3`.
+    fn token(k: usize) -> Token {
+        Token(2 * k + 3)
+    }
+
+    fn find(&mut self, id: u64) -> Option<(usize, &mut Pipe)> {
+        let k = *self.by_id.get(&id)?;
+        Some((k, self.list[k].as_mut()?))
+    }
+
+    fn drop(&mut self, k: usize) -> Option<Pipe> {
+        let p = self.list.get_mut(k)?.take()?;
+        self.by_id.remove(&p.id);
+        Some(p)
     }
 
     /// u64 id, u32 milliseconds, u16 port, u8 length of the address, u8 0,
     /// the address.
-    pub fn connect(&mut self, rec: &[u8], registry: &Registry, batch: &mut Batch, now: Instant) -> Option<()> {
+    pub fn connect(&mut self, rec: &[u8], cx: &mut Cx) -> Option<()> {
         let mut r = Reader::new(rec);
         let id = r.u64()?;
         let ms = r.u32()?;
@@ -66,7 +101,7 @@ impl Pipes {
             self.list.len() - 1
         });
         let made = TcpStream::connect(SocketAddr::new(ip, port)).and_then(|mut sock| {
-            registry.register(&mut sock, Self::token(k), Interest::READABLE | Interest::WRITABLE)?;
+            cx.registry.register(&mut sock, Self::token(k), Interest::READABLE | Interest::WRITABLE)?;
             Ok(sock)
         });
         match made {
@@ -75,14 +110,17 @@ impl Pipes {
                 self.list[k] = Some(Pipe {
                     sock,
                     id,
-                    out: Vec::new(),
-                    sent: 0,
-                    connecting: Some(now + Duration::from_millis(ms as u64)),
+                    out: Out::default(),
+                    state: State::Connecting,
+                    deadline: cx.now + Duration::from_millis(ms as u64),
                     paused: false,
                     unread: false,
+                    ended: false,
+                    shut: false,
+                    tell: false,
                 });
             }
-            Err(e) => told(batch, OPENED, id, code(&e)),
+            Err(e) => cx.batch.told(OPENED, id, code(&e), &[]),
         }
         Some(())
     }
@@ -94,122 +132,169 @@ impl Pipes {
         let n = r.u32()? as usize;
         r.u32()?;
         let b = r.take(n)?;
-        if let Some(p) = self.by_id.get(&id).and_then(|k| self.list[*k].as_mut()) {
-            if p.connecting.is_some() {
-                p.out.extend_from_slice(b);
-            } else {
-                send(&mut p.sock, &mut p.out, &mut p.sent, &[b]);
+        if let Some((_, p)) = self.find(id)
+            && !p.shut
+        {
+            match p.state {
+                State::Connecting => p.out.keep(b),
+                _ => p.out.send(&mut p.sock, &[b]),
             }
         }
         Some(())
     }
 
-    /// Dart closed it and wants to hear nothing more.
-    pub fn close(&mut self, id: u64) {
-        if let Some(k) = self.by_id.remove(&id) {
-            self.list[k] = None;
+    /// Says [WRITTEN] when nothing waits to be sent.
+    pub fn tell(&mut self, id: u64, batch: &mut Batch) {
+        if let Some((_, p)) = self.find(id) {
+            p.tell = true;
+            Self::sent(p, batch);
         }
     }
 
-    pub fn pause(&mut self, id: u64, paused: bool, batch: &mut Batch) {
-        let Some(&k) = self.by_id.get(&id) else { return };
-        if let Some(p) = self.list[k].as_mut() {
+    /// Ends what this side sends, after what waits.
+    pub fn shutdown(&mut self, id: u64, batch: &mut Batch) {
+        if let Some((_, p)) = self.find(id) {
+            p.shut = true;
+            Self::sent(p, batch);
+        }
+    }
+
+    fn sent(p: &mut Pipe, batch: &mut Batch) {
+        if !p.out.is_empty() || p.state == State::Connecting {
+            return;
+        }
+        if std::mem::take(&mut p.tell) {
+            batch.told(WRITTEN, p.id, 0, &[]);
+        }
+        if p.shut {
+            let _ = p.sock.shutdown(Shutdown::Write);
+        }
+    }
+
+    /// Dart closed it and wants to hear nothing more. The peer still gets
+    /// what was written.
+    pub fn close(&mut self, id: u64, now: Instant) {
+        let Some((k, p)) = self.find(id) else { return };
+        if p.state == State::Open && !p.out.is_empty() {
+            p.state = State::Closing;
+            p.deadline = now + LINGER;
+        } else {
+            self.drop(k);
+        }
+    }
+
+    pub fn pause(&mut self, id: u64, paused: bool, cx: &mut Cx) {
+        if let Some((k, p)) = self.find(id) {
             p.paused = paused;
-            if !paused && std::mem::take(&mut p.unread) {
-                self.readable(k, true, batch);
+            if !paused && p.unread {
+                self.readable(k, true, cx);
             }
         }
     }
 
-    pub fn event(&mut self, k: usize, e: &mio::event::Event, batch: &mut Batch) {
+    pub fn event(&mut self, token: usize, e: &mio::event::Event, cx: &mut Cx) {
+        let k = (token - 3) / 2;
         let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) else { return };
-        if p.connecting.is_some() {
-            let failed = match p.sock.take_error() {
-                Ok(Some(e)) => Some(code(&e)),
-                Err(e) => Some(code(&e)),
-                Ok(None) => match p.sock.peer_addr() {
-                    Ok(_) => None,
-                    // Not there yet.
-                    Err(e) if e.kind() == ErrorKind::NotConnected && !e_is_end(&e) => return,
-                    Err(e) => Some(code(&e)),
-                },
+        if p.state == State::Connecting {
+            let ended = match p.sock.take_error() {
+                Ok(Some(e)) | Err(e) => Err(e),
+                Ok(None) => p.sock.peer_addr().map(|_| ()),
             };
-            if let Some(error) = failed {
-                return self.lost(k, OPENED, error, batch);
+            match ended {
+                Ok(()) => {}
+                // Not there yet.
+                Err(e) if e.kind() == ErrorKind::NotConnected => return,
+                Err(e) => return self.lost(k, OPENED, code(&e), cx.batch),
             }
-            p.connecting = None;
+            p.state = State::Open;
             let _ = p.sock.set_nodelay(true);
-            let port = p.sock.local_addr().map_or(0, |a| a.port());
-            let at = batch.begin(OPENED, 24);
-            put64(&mut batch.b, at + 8, p.id);
-            batch.b[at + 20..at + 22].copy_from_slice(&port.to_le_bytes());
-            batch.end(at);
+            let mut local = Vec::with_capacity(18);
+            if let Ok(a) = p.sock.local_addr() {
+                local.extend_from_slice(&a.port().to_le_bytes());
+                match a.ip() {
+                    IpAddr::V4(ip) => local.extend_from_slice(&ip.octets()),
+                    IpAddr::V6(ip) => local.extend_from_slice(&ip.octets()),
+                }
+            }
+            cx.batch.told(OPENED, p.id, 0, &local);
         }
         if e.is_writable() {
-            send(&mut p.sock, &mut p.out, &mut p.sent, &[]);
+            p.out.send(&mut p.sock, &[]);
+            Self::sent(p, cx.batch);
+            if p.state == State::Closing && p.out.is_empty() {
+                self.drop(k);
+                return;
+            }
         }
         if e.is_readable() || e.is_read_closed() || e.is_error() {
-            self.readable(k, e.is_read_closed() || e.is_error(), batch);
+            self.readable(k, e.is_read_closed() || e.is_error(), cx);
         }
     }
 
-    fn readable(&mut self, k: usize, closed: bool, batch: &mut Batch) {
+    fn readable(&mut self, k: usize, closed: bool, cx: &mut Cx) {
         let Some(p) = self.list.get_mut(k).and_then(Option::as_mut) else { return };
         if p.paused {
             p.unread = true;
             return;
         }
+        p.unread = false;
         let mut total = 0;
-        self.scratch.resize(SCRATCH, 0);
         loop {
-            match p.sock.read(&mut self.scratch) {
-                Ok(0) => return self.lost(k, CLOSED, 0, batch),
+            match p.sock.read(cx.scratch) {
+                Ok(0) => {
+                    if p.state == State::Closing {
+                        // It may still read what waits.
+                    } else if !std::mem::replace(&mut p.ended, true) {
+                        cx.batch.told(ENDED, p.id, 0, &[]);
+                    }
+                    return;
+                }
+                Ok(_) if p.state == State::Closing => {}
                 Ok(n) => {
-                    let at = batch.begin(DATA, 24);
-                    put64(&mut batch.b, at + 8, p.id);
-                    put32(&mut batch.b, at + 16, n as u32);
-                    batch.b.extend_from_slice(&self.scratch[..n]);
-                    batch.end(at);
+                    cx.batch.told(DATA, p.id, 0, &cx.scratch[..n]);
                     total += n;
-                    // One read that did not fill the room saw all there was.
-                    if cfg!(unix) && !closed && n < SCRATCH {
+                    // On Unix a short read means there is no more, and the
+                    // next bytes raise a new event.
+                    if cfg!(unix) && !closed && n < cx.scratch.len() {
                         return;
                     }
-                    // A large result goes over in parts, others in between.
-                    if total >= 16 * SCRATCH {
+                    if total >= SHARE {
                         p.unread = true;
                         return;
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
-                Err(e) => return self.lost(k, CLOSED, code(&e), batch),
+                Err(e) => return self.lost(k, ENDED, code(&e), cx.batch),
             }
         }
     }
 
-    /// Goes on with what [readable] left.
-    pub fn resume(&mut self, batch: &mut Batch) {
+    /// Goes on with what [Pipes::readable] left.
+    pub fn resume(&mut self, cx: &mut Cx) {
         for k in 0..self.list.len() {
-            if let Some(p) = self.list[k].as_mut()
-                && !p.paused
-                && std::mem::take(&mut p.unread)
-            {
-                self.readable(k, true, batch);
+            if self.list[k].as_ref().is_some_and(|p| p.unread && !p.paused) {
+                self.readable(k, true, cx);
             }
         }
+    }
+
+    /// Whether [Pipes::resume] has something to do.
+    pub fn unread(&self) -> bool {
+        self.list.iter().flatten().any(|p| p.unread && !p.paused)
     }
 
     fn lost(&mut self, k: usize, kind: u32, error: u32, batch: &mut Batch) {
-        if let Some(p) = self.list[k].take() {
-            self.by_id.remove(&p.id);
-            told(batch, kind, p.id, error);
+        if let Some(p) = self.drop(k)
+            && p.state != State::Closing
+        {
+            batch.told(kind, p.id, error, &[]);
         }
     }
 
     pub fn tick(&mut self, now: Instant, batch: &mut Batch) {
         for k in 0..self.list.len() {
-            if self.list[k].as_ref().is_some_and(|p| p.connecting.is_some_and(|d| d <= now)) {
+            if self.list[k].as_ref().is_some_and(|p| p.state != State::Open && p.deadline <= now) {
                 self.lost(k, OPENED, TIMED_OUT, batch);
             }
         }
@@ -217,25 +302,10 @@ impl Pipes {
 
     /// Whether a deadline can pass while nothing arrives.
     pub fn ticks(&self) -> bool {
-        self.list.iter().flatten().any(|p| p.connecting.is_some())
-    }
-
-    pub fn unread(&self) -> bool {
-        self.list.iter().flatten().any(|p| p.unread && !p.paused)
+        self.list.iter().flatten().any(|p| p.state != State::Open)
     }
 }
 
-fn e_is_end(e: &std::io::Error) -> bool {
-    e.raw_os_error() == Some(22)
-}
-
-fn code(e: &std::io::Error) -> u32 {
+fn code(e: &io::Error) -> u32 {
     e.raw_os_error().map_or(5, |n| n.unsigned_abs().max(1))
-}
-
-fn told(batch: &mut Batch, kind: u32, id: u64, error: u32) {
-    let at = batch.begin(kind, 24);
-    put64(&mut batch.b, at + 8, id);
-    put32(&mut batch.b, at + 16, error);
-    batch.end(at);
 }
