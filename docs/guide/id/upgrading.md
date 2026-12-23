@@ -959,7 +959,7 @@ ganti nama milik Anda.
   [batasannya](deployment.md#engine-http-native-eksperimental).
 
 ## Upgrade ke 1.30
-<!-- sha256:ba6175cb1b2f -->
+<!-- sha256:70fe8164982b -->
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.29.x, baik berhenti di
 1.30 maupun lanjut ke 1.31. Isinya perubahan 1.30 yang paling mungkin
@@ -970,6 +970,16 @@ sebelum deploy: tiga yang pertama mengubah jawaban server tanpa perubahan
 pada kode Anda, dan dengan sebagian pengaturan pada dua butir berikutnya
 server tidak lagi bisa start. Aplikasi yang masih di 1.28 mengerjakan
 [Upgrade ke 1.29](#upgrade-ke-129) di bawah lebih dulu.
+
+`dartisan upgrade` memindahkan semua package Daravel. Bila Anda hanya
+memindahkan sebagian, dari 1.29.2 atau yang lebih lama: upgrade
+`daravel_mysql` bersama `daravel`, juga bila Anda tidak memakai MySQL, karena
+`dartisan_cli` membutuhkannya. `daravel_mysql` 1.29.2 dan yang lebih lama
+tidak bisa dikompilasi di samping `daravel` 1.30 atau yang lebih baru:
+
+```bash
+dart pub upgrade daravel daravel_mysql
+```
 
 ### Sebelum deploy 1.30
 <!-- sha256:e0cfcf82c55b -->
