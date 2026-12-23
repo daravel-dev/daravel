@@ -283,6 +283,26 @@ void main() {
     });
   });
 
+  test('what its owner says is in the way comes before what the server '
+      'holds, which changes while a process comes and goes', () {
+    cannot = 'process 1 does not listen';
+    watch(children: [7001]);
+    for (var i = 0; i < 3; i++) {
+      memory.held = {pid: 40, 7001: 50};
+      read(95, count: 5);
+      memory.held = {pid: 40};
+      read(95, count: 5);
+    }
+    expect(messages().where((m) => m.contains('no restart')), [
+      contains('no restart: process 1 does not listen'),
+    ]);
+    // Once that is out of the way, the memory held counts.
+    cannot = null;
+    read(95);
+    expect(messages().last, contains('holds less than half of it'));
+    expect(restarts, 0);
+  });
+
   group('readiness, when asked for', () {
     test('fails with the warning and passes again when the memory is '
         'down', () {

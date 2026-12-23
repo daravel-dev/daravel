@@ -225,11 +225,16 @@ final class MemoryWatch {
       return 'the server started less than ${_probe.minUptime.inMinutes} '
           'minutes ago, so the limit looks too small for it';
     }
-    // Another program in the container, or a file system in memory.
-    if (_held() * 2 < use.used) {
-      return 'the server itself holds less than half of it';
+    // First what lasts: while a process of the server comes and goes, so does
+    // what the server holds.
+    final cannot = cannotRestart?.call();
+    if (cannot != null) {
+      return cannot;
     }
-    return cannotRestart?.call();
+    // Another program in the container, or a file system in memory.
+    return _held() * 2 < use.used
+        ? 'the server itself holds less than half of it'
+        : null;
   }
 
   int _held() => [
