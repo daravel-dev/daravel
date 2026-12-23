@@ -79,10 +79,23 @@ missing or names no order a 422 or a 404, before any gateway is called.
 Xendit's invoices are what it now calls its legacy payment links, next to
 Payment Sessions; they remain fully supported.
 
-Call `Payment.checkout` after a transaction, not inside it: save the order in
-`DB.transaction`, and start the payment once that has returned, or in
-`DB.manager.afterCommit`. A gateway takes no part in a rollback, so a payment started
-inside is there even when the order is not.
+Call `Payment.checkout` after a transaction. Inside one, on any connection, it
+throws a `StateError` before the gateway is asked: a gateway takes no part in a
+rollback, so the customer could pay for an order that is not there. Save the
+order in `DB.transaction` and start the payment once that has returned:
+
+```dart
+final order = await DB.transaction(() => placeOrder(cart));
+final checkout = await Payment.checkout(
+  PaymentRequest(orderId: order.number, amount: order.total),
+);
+```
+
+Code that may run inside a transaction of its caller can wait for the commit with
+`DB.manager.afterCommit(() async { ... })`. That follows the transaction on the
+default connection, and an error of the checkout then reaches the caller of a
+transaction that has committed. The transaction of a `refreshDatabase` test does
+not count.
 
 What becomes of a checkout that does not end well:
 
@@ -101,8 +114,7 @@ What becomes of a checkout that does not end well:
   `redirect_url` for a day, without asking the gateway, also when the items, the
   methods or the URLs are others now. A second click while the gateway is being
   asked waits for that answer, up to 40 seconds (80 when that call first searches
-  Xendit for an earlier invoice); inside a transaction it throws
-  `UniqueConstraintViolationException` at once. A call whose request takes longer
+  Xendit for an earlier invoice). A call whose request takes longer
   than 40 seconds can be overtaken: it gives the other call's checkout, or throws a
   `DaravelException` when that has none of its amount. When the order is paid
   or over, when that day has passed or when the amount is another one,
@@ -111,28 +123,10 @@ What becomes of a checkout that does not end well:
   the first page was made and is paid, that is a `PaymentAmountMismatch`.
 - **You ask another gateway** after one that did not answer: each has its own
   record, and `Payment.find` gives the one with an answer.
-
-In a transaction the record is only as good as the transaction:
-
-- **The transaction is given up**, by a cancel (a request past its timeout with
-  `HTTP_CANCEL_ON_TIMEOUT=enforce`), by its `timeout`, or by a [rule of
-  `DB.transaction`](database.md#querying) (a callback's transaction that holds up
-  other work for ten seconds, a nested one left open), or its commit fails, also after the checkout has
-  returned: the payment is recorded after the rollback, with a warning in the
-  log. Not when the process ends first, as `queue:work` does after a job that
-  timed out and has tries left. The order and everything else the transaction wrote are
-  gone. A `paid` notification then still answers `applied`, marks the payment
-  paid and dispatches `PaymentPaid`, but your listener finds no order: check that
-  its update changed a row, and refund or repair when it did not.
-- **That record cannot be written** (the database is gone): an error in the log,
-  `Payment made at the gateway but not recorded`, has the gateway, the order id
-  and the gateway's reference. Notifications for it are answered 409.
-- **Your own code rolls the transaction back** after the checkout, by throwing,
-  which includes an error of a nested `DB.transaction` that it does not catch: the record goes with it, and notifications for the order are answered 409.
-- **The transaction is tried again** (`attempts:`): each attempt asks the gateway
-  for a payment of its own, and only the record of the last one stays. For an
-  attempt that failed at its commit, a warning in the log names the payment; for
-  one whose body threw (a deadlock at a later query), nothing does.
+- **The database fails once the gateway has answered.** You still get the
+  checkout, and an error in the log, `Payment started, but the answer of the
+  gateway is not recorded`, has the gateway, the order id and the gateway's
+  reference. The record from before the question finds the order.
 
 ## Notifications
 

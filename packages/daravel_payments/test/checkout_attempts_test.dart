@@ -262,36 +262,6 @@ void _tests(Map<String, String> env) {
     expect(asked, hasLength(1));
   });
 
-  test('one in a transaction does not wait for one outside, whose answer is '
-      'recorded', () async {
-    final asking = Completer<void>();
-    final free = Completer<void>();
-    answer = (n, _) async {
-      asking.complete();
-      await free.future;
-      return session(n);
-    };
-    final first = checkout();
-    await asking.future;
-    final watch = Stopwatch()..start();
-    await expectLater(
-      app.run(
-        () => DB.transaction(
-          () => Payment.checkout(
-            const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
-          ),
-          timeout: const Duration(seconds: 5),
-        ),
-      ),
-      throwsA(isA<UniqueConstraintViolationException>()),
-    );
-    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
-    free.complete();
-    expect((await first).reference, 'cs_1');
-    expect((await find())!.reference, 'cs_1');
-    expect(asked, hasLength(1));
-  });
-
   test('PostgreSQL: one that waits reads the row, and does not insert again '
       'and again', () async {
     answer = (n, _) async {
@@ -373,33 +343,6 @@ void _tests(Map<String, String> env) {
     }
   });
 
-  test('tried again in a transaction that is given up: the record of the '
-      'first try gets the answer', () async {
-    answer = (_, _) => null;
-    await expectLater(checkout(), throwsA(anything));
-    answer = (n, _) async {
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      return session(n);
-    };
-    await expectLater(
-      app.run(
-        () => DB.transaction(
-          () => Payment.checkout(
-            const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
-          ),
-          timeout: const Duration(milliseconds: 150),
-        ),
-      ),
-      throwsA(isA<TransactionTimeoutException>()),
-    );
-    final watch = Stopwatch()..start();
-    while ((await find())!.reference == null &&
-        watch.elapsed < const Duration(seconds: 5)) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    expect((await find())!.reference, 'cs_2');
-  });
-
   test('a duplicate without a row of the order is thrown, not tried for '
       'ever', () async {
     await app.run(
@@ -424,41 +367,6 @@ void _tests(Map<String, String> env) {
     );
     expect(asked, hasLength(1));
   });
-
-  test('PostgreSQL, REPEATABLE READ: the order of a transaction that '
-      'committed since is a duplicate', () async {
-    final started = Completer<void>();
-    final commit = Completer<void>();
-    Future<void> pay() =>
-        Payment.checkout(const PaymentRequest(orderId: 'ORDER-1', amount: 1));
-    final first = app.run(
-      () => DB.transaction(() async {
-        await pay();
-        started.complete();
-        await commit.future;
-      }),
-    );
-    await started.future;
-    final second = expectLater(
-      app
-          .run(
-            () => DB.transaction(() async {
-              await DB.statement(
-                'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ',
-              );
-              await DB.table(PaymentManager.transactionsTable).count();
-              await pay();
-            }),
-          )
-          .timeout(const Duration(seconds: 5)),
-      throwsA(isA<UniqueConstraintViolationException>()),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    commit.complete();
-    await first;
-    await second;
-    expect(asked, hasLength(1));
-  }, skip: env['DB_CONNECTION'] == 'pgsql' ? null : 'PostgreSQL only');
 
   test('another gateway was asked after one gave no answer: its payment is '
       'found, and the order does not fail', () async {
@@ -670,7 +578,7 @@ void _tests(Map<String, String> env) {
   });
 
   /// A checkout that is cancelled once its first transaction has committed.
-  Future<void> cancelled({bool inTransaction = false}) => app.run(() async {
+  Future<void> cancelled() => app.run(() async {
     final token = CancellationToken();
     final remove = DB.listenTransactions((event) {
       if (event is DbTransactionCommitted) {
@@ -679,13 +587,11 @@ void _tests(Map<String, String> env) {
     });
     try {
       await expectLater(
-        token.run(() {
-          Future<PaymentCheckout> start() => Payment.checkout(
-            PaymentRequest(orderId: 'ORDER-1', amount: 50000),
-            gateway: 'stripe',
-          );
-          return inTransaction ? DB.transaction(start) : start();
-        }),
+        token.run(
+          () => Payment.checkout(
+            const PaymentRequest(orderId: 'ORDER-1', amount: 50000),
+          ),
+        ),
         throwsA(isA<OperationCancelledException>()),
       );
     } finally {
@@ -693,20 +599,43 @@ void _tests(Map<String, String> env) {
     }
   });
 
-  for (final inTransaction in [false, true]) {
-    test('cancelled before the gateway is asked'
-        '${inTransaction ? ', in a transaction' : ''}: no record', () async {
-      final log = MemoryHandler();
-      app.container.make<Logger>().addHandler(log);
-      await cancelled(inTransaction: inTransaction);
-      expect(asked, isEmpty);
-      expect(await find(), isNull);
-      expect([
-        for (final record in log.records)
-          if (record.message.contains('payment')) record.message,
-      ], isEmpty);
+  test('cancelled before the gateway is asked: no record', () async {
+    await cancelled();
+    expect(asked, isEmpty);
+    expect(await find(), isNull);
+  });
+
+  test('cancelled while the gateway is asked: recorded all the same', () async {
+    final token = CancellationToken();
+    answer = (n, _) {
+      token.cancel();
+      return session(n);
+    };
+    await token.run(checkout);
+    expect((await find())!.reference, 'cs_1');
+  });
+
+  test('the answer cannot be recorded: the customer gets the page, and the '
+      'log what finds the payment', () async {
+    final log = MemoryHandler();
+    app.container.make<Logger>().addHandler(log);
+    answer = (n, _) async {
+      await app.run(
+        () => DB.statement('DROP TABLE ${PaymentManager.transactionsTable}'),
+      );
+      return session(n);
+    };
+    expect((await checkout()).reference, 'cs_1');
+    final line = log.records.singleWhere((r) => r.level == LogLevel.error);
+    expect(line.message, startsWith('Payment started'));
+    expect(line.context, {
+      ...line.context,
+      'gateway': 'stripe',
+      'order_id': 'ORDER-1',
+      'reference': 'cs_1',
     });
-  }
+    expect('${line.context} ${line.error}', isNot(contains('sk_test')));
+  });
 
   test('cancelled before the gateway is asked again: nobody waits', () async {
     answer = (_, _) => null;

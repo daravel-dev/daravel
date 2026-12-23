@@ -1,0 +1,3 @@
+### Upgrade notes
+
+- Breaking: call `Payment.checkout` after the `DB.transaction` that saves the order has returned, or in `DB.manager.afterCommit`. Inside a transaction, on any connection, it now throws a `StateError`, before the gateway is asked and before anything is written. A payment does not roll back with a transaction: its record or its order could be gone while the customer paid. The recording after a rollback that 1.31 had, with its warning in the log, is no longer needed and gone. A `refreshDatabase` test does not count as a transaction, but a `DB.transaction` of the code under test does.

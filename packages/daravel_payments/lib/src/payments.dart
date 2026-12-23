@@ -441,8 +441,7 @@ final class PaymentManager {
   /// also when the items, methods or URLs are others, since two pages can be
   /// paid twice; while it still asks, this one waits for its answer, up to
   /// 40 seconds, and as long again when that call first looks for an earlier
-  /// payment ([PaymentLookup]); in a transaction it throws
-  /// [UniqueConstraintViolationException] at once; when it has none (the gateway did not answer, the process
+  /// payment ([PaymentLookup]); when it has none (the gateway did not answer, the process
   /// ended), the gateway is asked again in a way that makes no second
   /// payment where it can tell. An order that is paid, has ended, or has a
   /// payment of another amount throws [UniqueConstraintViolationException]
@@ -456,14 +455,10 @@ final class PaymentManager {
   /// A [CancellationToken] cancelled before stops it; one cancelled while
   /// the gateway is asked does not, so that the payment is recorded.
   ///
-  /// Call it after a transaction, not inside: a process that ends there
-  /// leaves no record. When one around it is given up (by a cancel, by its
-  /// own `timeout`, by a rule of `DB.transaction`) or its commit fails, the
-  /// payment is recorded once that transaction has rolled back, and a
-  /// warning names it: the rest of the transaction, such as the order, is
-  /// gone. A transaction whose body throws, also the error of a nested one,
-  /// takes the record with it, and so does an attempt that another follows
-  /// (`attempts:`): that one starts a payment of its own.
+  /// Inside a [DB.transaction] of the application, on any connection, it
+  /// throws a [StateError] and asks nobody: a payment does not roll back, and
+  /// its record or its order would. Call it after that transaction, or in
+  /// [DatabaseManager.afterCommit].
   Future<PaymentCheckout> checkout(
     PaymentRequest request, {
     String? gateway,
@@ -475,10 +470,18 @@ final class PaymentManager {
         'An order id holds at most 255 Unicode characters',
       );
     }
+    // ignore: invalid_use_of_internal_member (asked for payments)
+    if (DB.manager.inAnyApplicationTransaction) {
+      throw StateError(
+        'Payment.checkout cannot run inside DB.transaction: a rollback would '
+        'take the order or the record of the payment, and the customer could '
+        'still pay. Call it after the transaction has returned, or in '
+        'DB.manager.afterCommit(...). The gateway was not asked.',
+      );
+    }
     final target = this.gateway(gateway);
     final caller = CancellationToken.current;
     caller?.throwIfCancelled();
-    final inTransaction = DB.inTransaction;
     var (attempt, :again) = await _start(request, target.name);
     if (attempt.checkout case final checkout?) {
       return checkout;
@@ -516,18 +519,12 @@ final class PaymentManager {
         await _notStarted(request, target.name, attempt, error, again: again);
         rethrow;
       }
-      final save = _saver(request, checkout, target.name, attempt);
       try {
-        final other = await _record(request, checkout, target.name, attempt);
-        if (other != null) {
-          return other;
-        }
+        return await _record(request, checkout, target.name, attempt) ??
+            checkout;
       } on _Superseded {
         rethrow;
       } on Object catch (error, stackTrace) {
-        if (inTransaction) {
-          rethrow;
-        }
         // The customer can pay: the record from before finds the order.
         Container.currentOrNull?.tryMake<Logger>()?.error(
           'Payment started, but the answer of the gateway is not recorded',
@@ -535,24 +532,8 @@ final class PaymentManager {
           stackTrace: stackTrace,
           context: _context(request, checkout, target.name),
         );
-      } finally {
-        // The payment is there whatever becomes of a transaction around
-        // this. When that rolls back and its body did not ask for it (a
-        // cancel, a timeout, a failed COMMIT), the row is written
-        // once more, after the rollback.
-        if (!DB.inTransaction) {
-          DB.afterRollback(save); // None, or given up already.
-        } else {
-          final db = DB.manager;
-          final body = Zone.current;
-          // ignore: invalid_use_of_internal_member (asked for payments)
-          bool givenUp() => body.run(() => db.transactionGivenUp);
-          DB.afterRollback(
-            () => (caller?.isCancelled ?? false) || givenUp() ? save() : null,
-          );
-        }
+        return checkout;
       }
-      return checkout;
     });
   }
 
@@ -575,14 +556,10 @@ final class PaymentManager {
   /// the order has a row, answers the attempt it holds
   /// ([_Attempt.checkout] when that has an answer), waits while another call
   /// asks, or goes on with the attempt when that one has ended.
-  ///
-  /// In a transaction it does not wait but throws: the locks it holds would
-  /// keep the other call from recording its answer.
   Future<(_Attempt, {bool again})> _start(
     PaymentRequest request,
     String gateway,
   ) async {
-    final waits = !DB.manager.inApplicationTransaction;
     (UniqueConstraintViolationException, StackTrace)? taken;
     String? waitedFor;
     var unseen = 0;
@@ -590,7 +567,8 @@ final class PaymentManager {
       if (taken == null) {
         try {
           final first = _Attempt.fresh();
-          // A savepoint in a transaction, which goes on when the row is there.
+          // A savepoint in a refreshDatabase test, which goes on when the row
+          // is there.
           await DB.transaction(() => _insert(request, null, gateway, first));
           return (first, again: false);
         } on UniqueConstraintViolationException catch (error, stackTrace) {
@@ -600,20 +578,15 @@ final class PaymentManager {
       final (error, stackTrace) = taken;
       Never refuse() => Error.throwWithStackTrace(error, stackTrace);
 
-      final (row, attempt) = await DB.transaction(() async {
-        final found = await _takeOver(request, gateway, waitedFor: waitedFor);
-        if (!waits && found.$1 != null && found.$2 == null) {
-          refuse(); // Here, so that the savepoint gives the row free.
-        }
-        return found;
-      });
+      final (row, attempt) = await DB.transaction(
+        () => _takeOver(request, gateway, waitedFor: waitedFor),
+      );
       if (attempt != null) {
         return (attempt, again: true);
       }
       if (row == null) {
         // The gateway refused the payment meanwhile, and this one starts
-        // anew. Or the duplicate is of another unique index, or the
-        // transaction around this reads as of before it (REPEATABLE READ).
+        // anew. Or the duplicate is of another unique index.
         if (++unseen > 3) {
           refuse();
         }
@@ -770,9 +743,6 @@ final class PaymentManager {
         }
       });
     } on Object catch (failure) {
-      if (error == null && failure is OperationCancelledException) {
-        return; // The transaction around this is cancelled: it has no row.
-      }
       // [error] is what the caller has to know; payment:check ends the row.
       Container.currentOrNull?.tryMake<Logger>()?.warning(
         'The record of a payment that did not start stays: $failure',
@@ -790,9 +760,8 @@ final class PaymentManager {
     PaymentRequest request,
     PaymentCheckout checkout,
     String gateway,
-    _Attempt attempt, {
-    bool rolledBack = false,
-  }) => DB.transaction(() async {
+    _Attempt attempt,
+  ) => DB.transaction(() async {
     final row = await _row(gateway, request.orderId).lockForUpdate().first();
     if (row == null) {
       await _insert(request, checkout, gateway, attempt);
@@ -801,10 +770,7 @@ final class PaymentManager {
     final held = _Attempt.of(row);
     final payment = PaymentRecord.fromRow(row);
     final same = _sameAmount(payment, request);
-    // After a rollback the row is as this call found it.
-    final free =
-        rolledBack && payment.starting && same && held!.left <= Duration.zero;
-    if (held?.turn != attempt.turn && !free) {
+    if (held?.turn != attempt.turn) {
       if (held?.checkout case final other?
           when same && payment.status == PaymentStatus.pending) {
         return other;
@@ -839,78 +805,6 @@ final class PaymentManager {
       'created_at': now,
       'updated_at': now,
     });
-  }
-
-  /// [_save], but not for an attempt of the transaction around this that
-  /// another one follows (`attempts:`): that one runs the checkout again. The
-  /// log then names the payment that nobody was given.
-  FutureOr<void> Function() _saver(
-    PaymentRequest request,
-    PaymentCheckout checkout,
-    String gateway,
-    _Attempt attempt,
-    // ignore: invalid_use_of_internal_member (asked for payments)
-  ) => DB.manager.unlessRetried(
-    () => _save(request, checkout, gateway, attempt),
-    dropped: () => Container.currentOrNull?.tryMake<Logger>()?.warning(
-      'Payment not used: the transaction that started it is tried again',
-      _context(request, checkout, gateway),
-    ),
-  );
-
-  /// How long [_save] may take, the wait for a connection included.
-  static const Duration _saveTimeout = Duration(seconds: 10);
-
-  /// [_insert] for a transaction that was given up, once it has rolled back
-  /// and its connection is free. Nobody learns its result: the log tells
-  /// how it ended, with what a person needs to find the payment.
-  Future<void> _save(
-    PaymentRequest request,
-    PaymentCheckout checkout,
-    String gateway,
-    _Attempt attempt,
-  ) async {
-    if (DB.manager.inApplicationTransaction &&
-        DB.manager.transactionUsableOn()) {
-      // Only a savepoint was given up. In the transaction that goes on the
-      // row could still be lost, and a refused one would end it: wait. Not
-      // for one around a transaction on another connection, which takes no
-      // callback from here and lends no connection either.
-      final save = _saver(request, checkout, gateway, attempt);
-      DB.afterRollback(save);
-      return DB.manager.afterCommit(save);
-    }
-    final logger = Container.currentOrNull?.tryMake<Logger>();
-    final context = _context(request, checkout, gateway);
-    final limit = CancellationToken();
-    final timer = Timer(
-      _saveTimeout,
-      () => limit.cancel('no answer in ${_saveTimeout.inSeconds}s'),
-    );
-    try {
-      await limit.run(() async {
-        try {
-          await _insert(request, checkout, gateway, attempt);
-        } on UniqueConstraintViolationException {
-          // From an earlier attempt.
-          await _record(request, checkout, gateway, attempt, rolledBack: true);
-        }
-      });
-      logger?.warning(
-        'Payment recorded for a transaction that was given up: what else it '
-        'wrote is gone',
-        context,
-      );
-    } on Object catch (error, stackTrace) {
-      logger?.error(
-        'Payment made at the gateway but not recorded',
-        error: error,
-        stackTrace: stackTrace,
-        context: context,
-      );
-    } finally {
-      timer.cancel();
-    }
   }
 
   /// The payment of [orderId], if recorded: at [gateway], or else the one
