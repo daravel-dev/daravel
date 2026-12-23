@@ -78,6 +78,12 @@ final class StudentsExport
   Map<String, String> columnFormats() => {'C': NumberFormat.number00};
 }
 
+/// Nothing but a query.
+final class PlainExport implements FromQuery {
+  @override
+  Object query() => Student.definition.query().orderBy('nisn');
+}
+
 /// Rows so wide that each fills a chunk of the CSV.
 final class WideExport extends StudentsExport {
   @override
@@ -655,8 +661,9 @@ void main() {
 
     test('asks for nothing when it is cancelled at once', () async {
       await run(() async {
+        // Without headings: the query is the first thing it asks for.
         await Excel.stream(
-          StudentsExport(),
+          PlainExport(),
           ExcelType.csv,
         ).listen((_) {}).cancel();
         expect(queries, isEmpty);
