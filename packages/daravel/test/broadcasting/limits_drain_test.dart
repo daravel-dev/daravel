@@ -237,6 +237,7 @@ void main() {
         'code': 4300,
         'message': 'Presence channel is full (at most 2 members)',
       });
+      expect((await three.next())['event'], 'pusher:subscription_error');
       three.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
       expect((await three.next())['event'], 'pusher:pong');
       expect(await metrics(), contains('reason="presence_limit"} 1'));
@@ -293,12 +294,14 @@ void main() {
         'code': 4300,
         'message': 'Presence user_id is too long (at most 128 characters)',
       });
+      expect((await client.next())['event'], 'pusher:subscription_error');
       // {"name":"..."} of 1025 bytes.
       final large = await join(client, '1', info: 'x' * (1025 - 11));
       expect(jsonDecode(large['data']! as String), {
         'code': 4300,
         'message': 'Presence user_info is too large (at most 1024 bytes)',
       });
+      expect((await client.next())['event'], 'pusher:subscription_error');
       client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
       expect((await client.next())['event'], 'pusher:pong');
       expect(await metrics(), contains('reason="presence_user"} 2'));

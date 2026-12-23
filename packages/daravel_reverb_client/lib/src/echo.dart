@@ -693,6 +693,12 @@ base class EchoChannel {
         }
         return;
     }
+    // The server confirms a subscription before it sends anything of it:
+    // this belongs to the one before, and was on its way as the channel was
+    // left and joined again.
+    if (!_subscribed) {
+      return;
+    }
     if (_internal(event, raw)) {
       return;
     }
