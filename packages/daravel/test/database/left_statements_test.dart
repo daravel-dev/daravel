@@ -156,6 +156,7 @@ void leftStatementTests(DatabaseOpener open) {
     await db.transaction(() async {
       unawaited(
         insert(1).then<void>((_) async {
+          await Future<void>.delayed(Duration.zero);
           try {
             await insert(2);
             late.complete('it ran');
@@ -164,6 +165,24 @@ void leftStatementTests(DatabaseOpener open) {
           }
         }),
       );
+    });
+    expect(await late.future, isA<StateError>());
+    expect(await ids(), [1]);
+  });
+
+  test('and so it is while the transaction still waits for others', () async {
+    final late = Completer<Object>();
+    final other = Completer<void>();
+    await db.transaction(() async {
+      await insert(1);
+      unawaited(db.holdOpen(() => other.future));
+      unawaited(
+        Future<void>.delayed(Duration.zero, () => insert(2)).then<void>(
+          (_) => late.complete('it ran'),
+          onError: (Object error) => late.complete(error),
+        ),
+      );
+      unawaited(late.future.whenComplete(other.complete));
     });
     expect(await late.future, isA<StateError>());
     expect(await ids(), [1]);

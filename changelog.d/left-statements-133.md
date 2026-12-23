@@ -1,6 +1,6 @@
 ### Fixed
 
-- `DB.transaction` no longer reports success when a query its body started and did not await fails after the body has returned. This was so for a nested transaction on MySQL, MariaDB and SQLite, and on every database for a value that cannot be sent. The level now waits for its own queries, rolls back and throws the error of the query, as a `QueryException`. The outer transaction may catch it and go on.
+- `DB.transaction` no longer reports success when a query its body started and did not await fails after the body has returned. This was so for every transaction on SQLite, for a nested one on MySQL and MariaDB, and on PostgreSQL for a value that cannot be sent. The level now waits for its own queries, rolls back and throws the error of the query, as a `QueryException`. The outer transaction may catch it and go on.
 
 ### Upgrade notes
 

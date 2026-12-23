@@ -1081,7 +1081,10 @@ void main() {
           session.messages.lastWhere((m) => m.$1 == type).$2,
         ).replaceAll(RegExp('[^a-z]'), '');
         expect(
-          [for (final (type, _) in session.messages) type],
+          [
+            for (final (type, _) in session.messages)
+              if (type != '') type,
+          ],
           ['P', 'B', 'D', 'E', 'C', 'S'],
         );
         seen.add('${text('P')} ${text('B')}');
@@ -1409,8 +1412,7 @@ void main() {
           throwsA(anything),
         );
         await lost;
-        expect(seen.last, endsWith(' ROLLBACK;'));
-        expect(seen, isNot(contains('T COMMIT;')));
+        expect(seen, ['I BEGIN', 'T one', 'T ROLLBACK']);
         expect(connection.isIdle, isTrue);
       });
 
@@ -1427,10 +1429,8 @@ void main() {
             // And returns at once.
           }
         });
-        expect(seen, [
-          ...['I BEGIN;', 'T COMMIT;'],
-          ...['I BEGIN;', 'T one', 'T COMMIT;'],
-        ]);
+        // The first one had nothing for the server.
+        expect(seen, ['I BEGIN', 'T one', 'T COMMIT']);
       });
     }
   });
