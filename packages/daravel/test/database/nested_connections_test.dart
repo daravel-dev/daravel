@@ -1277,6 +1277,27 @@ void nestedConnectionTests(TwoConnections open) {
       ]);
     }, timeout: const Timeout(Duration(seconds: 20)));
 
+    test('by returning: none begins while b waits for its own work', () async {
+      late Future<void> late;
+      await on('a', () async {
+        final returned = Completer<void>();
+        final work = Completer<void>();
+        final b = on('b', () async {
+          late = returned.future.then((_) => on('a', () => insert('a', 1)));
+          late.ignore();
+          unawaited(db.holdOpen(() => work.future, connection: 'b'));
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        returned.complete();
+        await late.then((_) {}, onError: (_) {});
+        work.complete();
+        await b;
+        await insert('a', 2);
+      });
+      await expectLater(late, throwsStateError);
+      expect(await ids('a'), [2]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
     test('by returning, but not what b itself waits for', () async {
       await on('a', () async {
         await on('b', () async {
@@ -1334,13 +1355,15 @@ final class _Lost implements pg.ServerException {
   String toString() => 'lost';
 }
 
-/// [inner], whose statements in a transaction are noted in [log], and whose
-/// `COMMIT` takes until [commits].
+/// [inner], whose statements in a transaction are noted in [log], whose
+/// `COMMIT` takes until [commits], and whose `SAVEPOINT` is answered at
+/// [savepoints].
 final class _LoggedDriver implements DatabaseDriver {
-  _LoggedDriver(this.inner, this.log, [this.commits]);
+  _LoggedDriver(this.inner, this.log, [this.commits, this.savepoints]);
   final SqliteDriver inner;
   final List<String> log;
   final Future<void>? commits;
+  final Future<void>? savepoints;
 
   @override
   SqlDialect get dialect => inner.dialect;
@@ -1358,9 +1381,13 @@ final class _LoggedDriver implements DatabaseDriver {
     List<Object?> bindings = const [],
   ]) => inner.select(sql, bindings);
   @override
-  Future<int> execute(String sql, [List<Object?> bindings = const []]) {
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
     log.add('$name $sql');
-    return inner.execute(sql, bindings);
+    final done = await inner.execute(sql, bindings);
+    if (sql.startsWith('SAVEPOINT')) {
+      await savepoints;
+    }
+    return done;
   }
 
   @override
@@ -1458,6 +1485,46 @@ void main() {
       }
     },
   );
+
+  test('no body is called once the level around it has ended', () async {
+    final savepoint = Completer<void>();
+    final db = twoConnections(
+      newSqliteFile(),
+      newSqliteFile(),
+      drivers: {
+        'sqlite': (name, config) => _LoggedDriver(
+          SqliteDriver.fromConfig(name, config),
+          [],
+          null,
+          savepoint.future,
+        ),
+      },
+    );
+    addTearDown(db.closeAll);
+    var called = false;
+    late Future<void> b;
+    await expectLater(
+      db.transaction(
+        connection: 'a',
+        timeout: const Duration(milliseconds: 50),
+        () {
+          b = db.transaction(
+            connection: 'b',
+            () => db.transaction(connection: 'a', () {
+              called = true;
+              return Completer<void>().future;
+            }),
+          );
+          return b;
+        },
+      ),
+      throwsA(isA<TransactionTimeoutException>()),
+    );
+    // The answer to the SAVEPOINT of a comes now.
+    savepoint.complete();
+    await expectLater(b, throwsA(isA<TransactionTimeoutException>()));
+    expect(called, isFalse);
+  }, timeout: const Timeout(Duration(seconds: 20)));
 
   test('a rollback callback at once steps out of b while b commits', () async {
     final commits = Completer<void>();

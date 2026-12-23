@@ -1122,17 +1122,42 @@ final class DatabaseManager {
   /// commits one; the [OperationCancelledException] rolls it back instead.
   /// A nested transaction still open when [body] returns rolls it back too,
   /// once the framework's own work ([holdOpen]) has ended.
+  ///
+  /// A body on one connection may be ended by one on another, at any point.
+  /// There is none at which its caller would not hear of it:
+  ///
+  ///  - Before [body] is called, while `BEGIN` or `SAVEPOINT` is under way,
+  ///    there is no function yet that gives it up. The end closes the scope,
+  ///    and the check here, in the same turn as the call, finds that.
+  ///  - From the call on there is that function: [_bounded] sets it before it
+  ///    calls this. Only a level that nothing but its own connection can end
+  ///    has none; its caller is a body that ends with it.
+  ///
+  /// Nor is there one between the end of [body] and that of the savepoints it
+  /// left open on other connections, at which one of them could be released:
+  ///
+  ///  - What was called before is ended in the turn in which this hears that
+  ///    [body] is through, before any wait, and the savepoint asks
+  ///    ([_TransactionScope.ensureCalled]) in the turn that sends its
+  ///    `RELEASE`. One sent earlier is of a savepoint whose body was through
+  ///    before [body] was: from there to the `RELEASE` are more turns than
+  ///    from the end of [body] to this.
+  ///  - What is called after that is refused ([_Inside.begin]), whether this
+  ///    level is still open for work of its own or not.
   Future<T> Function() _checkedBody<T>(
     Future<T> Function() body,
     _TransactionScope scope,
   ) => () async {
     final token = CancellationToken.current;
     token?.throwIfCancelled();
-    // The body that called it may have ended while it began.
+    // The body that called it may have ended while it began, and so may the
+    // level that it is a savepoint of.
     if (scope._parent == null) {
       scope.around?.ensureNotGivenUp('BEGIN');
     } else {
-      scope.ensureCalled('SAVEPOINT');
+      scope
+        ..ensureOpen('SAVEPOINT')
+        ..ensureCalled('SAVEPOINT');
     }
     final T result;
     try {
@@ -1568,13 +1593,7 @@ final class DatabaseManager {
 
     if (inside != null) {
       parent.ensureReachable('SAVEPOINT');
-      for (
-        _TransactionScope? level = around;
-        level != null && !identical(level, parent);
-        level = level.around
-      ) {
-        level.inside.add(inside);
-      }
+      inside.begin(around);
     }
     // The callbacks run before the next savepoint of the parent starts: it
     // may need what they give back (the lock of a unique job).
@@ -2280,6 +2299,28 @@ final class _Inside {
       held = held.outer;
     }
     return held != null;
+  }
+
+  /// Has the levels from [around] to [parent] end the call with their bodies.
+  /// Throws when one of these has ended already, also while its level waits for
+  /// something that the call is no part of.
+  void begin(_TransactionScope around) {
+    final levels = <_TransactionScope>[];
+    for (
+      _TransactionScope? level = around;
+      level != null && !identical(level, parent);
+      level = level.around
+    ) {
+      if ((level._hasReturned || level._thrown != null) &&
+          !ofQuery &&
+          !isWaitedForBy(level)) {
+        level.throwEnded('SAVEPOINT');
+      }
+      levels.add(level);
+    }
+    for (final level in levels) {
+      level.inside.add(this);
+    }
   }
 
   /// Throws for [sql], a statement of the savepoint, once the call was ended.
