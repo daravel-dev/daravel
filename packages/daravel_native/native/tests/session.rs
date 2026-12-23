@@ -1858,6 +1858,46 @@ fn a_stop_takes_in_who_waited_for_the_place_of_a_connection_that_left_http() {
     assert!(lab.rest(&mut second).ends_with("ok"));
 }
 
+/// The whole answer is with the system, and the client reads it only once its
+/// body is out. It has as long as it sends, but not for ever.
+#[test]
+fn who_still_sends_its_body_reads_the_end_of_its_answer() {
+    let mut lab = Lab::with(|l| (l.body, l.stall) = (Duration::from_secs(30), Duration::from_secs(30)));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    let body = vec![b'x'; 1 << 20];
+    lab.say = answer(id, 0, body.len() as u64, &body);
+    for _ in 0..35 {
+        c.write_all(b"more").unwrap();
+        pause(&mut lab, Duration::from_millis(100));
+    }
+    let got = lab.rest(&mut c);
+    assert!(is_whole(&got, body.len()), "{}", got.len());
+    // One that says nothing more is gone soon.
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    pause(&mut lab, Duration::from_millis(3500));
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
+#[test]
+fn a_body_without_end_keeps_its_connection_for_the_time_of_a_body() {
+    let mut lab = Lab::with(|l| l.body = Duration::from_secs(4));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9000000000000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    let flood = flood(c);
+    pause(&mut lab, Duration::from_millis(3000));
+    assert_eq!(lab.core.open_connections(), 1);
+    pause(&mut lab, Duration::from_millis(1500));
+    assert_eq!(lab.core.open_connections(), 0);
+    flood.join().unwrap();
+}
+
 /// All is said on the only connection there may be, and only the last word of
 /// its client is missing, which may take 2 seconds: a stop does not wait for it.
 #[test]

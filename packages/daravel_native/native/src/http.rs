@@ -120,9 +120,12 @@ struct Conn {
     served: bool,
     /// The client sends no more. What it sent before is still answered.
     ended: bool,
+    /// It is being closed with a part of its body still to come.
+    sends: bool,
     /// For what is waited for from the client.
     deadline: Instant,
-    /// For the client to take some of what waits in `out`.
+    /// For the client to take some of what waits in `out`; then the last that
+    /// `deadline` may become while it [sends](Conn::sends).
     stall: Instant,
 }
 
@@ -273,6 +276,7 @@ impl Https {
                         expects: false,
                         served: false,
                         ended: false,
+                        sends: false,
                         deadline: cx.now + self.limits.idle,
                         stall: cx.now,
                     });
@@ -614,14 +618,16 @@ impl Https {
     }
 
     /// Closes after what waits was sent: the client reads the answer before
-    /// it sees the end.
+    /// it sees the end. One that still sends its body has longer, up to the
+    /// time for a body: a reset would take the end of the answer with it.
     fn linger(&mut self, k: usize, now: Instant) {
-        let stall = self.limits.stall;
+        let (body, stall) = (self.limits.body, self.limits.stall);
         if let Some(c) = self.conn(k) {
+            c.sends = matches!(c.rx, Rx::Stream(..));
             c.rx = Rx::Closing;
             if c.out.is_empty() {
                 let _ = c.sock.shutdown(Shutdown::Write);
-                c.deadline = now + LINGER;
+                (c.deadline, c.stall) = (now + LINGER, now + body.max(LINGER));
             } else {
                 // As long as the client reads on.
                 c.stall = now + stall;
@@ -642,7 +648,7 @@ impl Https {
     }
 
     fn write(&mut self, k: usize, cx: &mut Cx) {
-        let stall = self.limits.stall;
+        let (body, stall) = (self.limits.body, self.limits.stall);
         let Some(c) = self.conn(k) else { return };
         if c.out.is_empty() {
             return;
@@ -659,7 +665,7 @@ impl Https {
                 Rx::Closing if c.id != 0 => {}
                 Rx::Closing => {
                     let _ = c.sock.shutdown(Shutdown::Write);
-                    c.deadline = cx.now + LINGER;
+                    (c.deadline, c.stall) = (cx.now + LINGER, cx.now + body.max(LINGER));
                 }
                 Rx::Busy(_) if c.id == 0 => self.next_request(k, cx),
                 _ => {}
@@ -748,7 +754,13 @@ impl Https {
             let limits = &self.limits;
             let Some(c) = self.list.get_mut(k).and_then(Option::as_mut) else { return };
             match &mut c.rx {
-                Rx::Closing => return,
+                Rx::Closing => {
+                    // A stop does not wait for that.
+                    if c.sends && c.id == 0 && c.out.is_empty() && !self.draining {
+                        c.deadline = c.stall.min(cx.now + LINGER);
+                    }
+                    return;
+                }
                 Rx::Busy(ahead) => {
                     ahead.extend_from_slice(data);
                     return;
