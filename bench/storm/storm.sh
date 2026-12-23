@@ -7,6 +7,8 @@ usage() { cat <<'TXT'
 storm.sh [options]
   --engine native,io      which HTTP engines, one after another (native,io)
   --scenes 1,3,4,2,5      which scenes; scene 6 is checked after each (1,3,4,2)
+                          7, 8, 9 repeat an event of scene 4 and only note what was
+                          lost: 7 the handover, 8 a stop, 9 the swap behind the proxy
   --db pgsql|mysql        the database (pgsql)
   --server-cpus LIST      cores of the server; one HTTP isolate for each (0,1)
   --db-cpus LIST          cores of the database and Redis (2)
@@ -54,7 +56,7 @@ if [ -z "$skip" ]; then
       cd /work/src/bench/storm/app && dart pub get | tail -1 && dart build cli -t bin/server.dart -o /work/server | tail -1'
 fi
 
-down() { docker rm -fv "$prefix-run" "$prefix-proxy" "$prefix-db" "$prefix-redis" "$prefix-net" >/dev/null 2>&1 || true; }
+down() { docker logs "$prefix-proxy" > "$work/results/haproxy.log" 2>&1 || true; docker rm -fv "$prefix-run" "$prefix-proxy" "$prefix-db" "$prefix-redis" "$prefix-net" >/dev/null 2>&1 || true; }
 [ -n "$keep" ] || trap down EXIT
 down; rm -f "$work"/ctl/*
 # No network but its own loopback: no connection of the storm reaches the
@@ -71,7 +73,7 @@ else
 fi
 docker run -d --name "$prefix-redis" $in_net --cpuset-cpus="$db_cpus" -m 512m redis:7 >/dev/null
 docker run -d --name "$prefix-run" $in_net --cpuset-cpus="$cpus" -m 6g -v "$work:/work" -v "$HERE:/kit:ro" -w /work $image sleep infinity >/dev/null
-case ,$scenes, in *,4,*)
+case ,$scenes, in *,4,*|*,9,*)
   docker run -d --name "$prefix-proxy" $in_net --cpuset-cpus="$db_cpus" -m 512m -v "$HERE/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.2-alpine >/dev/null ;;
 esac
 sql() {

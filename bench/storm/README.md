@@ -190,6 +190,34 @@ before the fault began: whether it is the machine or the server is open.
 listening server; the promise is about the accepted ones, and is broken by the
 killed isolate on both engines and by the restart on native.
 
+### Scenes 7, 8 and 9: one event of scene 4, repeated
+
+One stop says little: whether a connection waits to be accepted at the moment
+the port closes is chance. Commit a1c5cefdb merged with 10608cfba (branch
+native-core-133), 1,900 arrivals a second, server on cores 0 and 1, load average
+of the machine 89 to 102. "Own core" is `HTTP_NATIVE_BACKEND=core`, "relic" the
+default library of `native`.
+
+| | Own core | relic | dart:io |
+|---|---|---|---|
+| 8: 12 stops, nobody takes over: accepted and cut | 0 | 28 (1 to 15 in a stop, in nine of the 12) | 70, all in one stop |
+| 7: 12 handovers to a new process on the same port: lost | 0 | not run: cannot share the port (above) | not run: the same |
+| 9: 10 swaps behind HAProxy: lost | 0 | 0 | not run |
+
+Every request that was cut was on a new connection (`cut_fresh`), none on one
+that had served before: they were connections that the system had completed and
+the server had not accepted when it closed the port. So the "none that was
+accepted" of `dart:io` above was the luck of one stop.
+
+Scene 4 on the same machine, an isolate killed under 1,900 arrivals a second,
+requests without an answer of 57,000. Before 92cd77edb a lost isolate ended the
+server on both backends of `native`; since then only on relic:
+
+| | Own core before | Own core since | dart:io |
+|---|---|---|---|
+| the server | ends with exit code 1, started again 2 s later | replaces the isolate, serves on | replaces the isolate, serves on |
+| lost | 5,444: 2 cut, 5,442 refused while nothing listened | 1 and 5 in two runs, cut with the isolate's connections | 32, cut with the isolate's connections |
+
 ### Scene 2
 
 2,000 arrivals a second beside 10,000 connections, opened at 1,000 a second.
@@ -387,3 +415,9 @@ with a reset. Without Daravel, 600 connections at once to a queue of 128: 257 of
 the requests of 64 KB were reset and none of 10 bytes (the kernel's
 `SyncookiesFailed` counted 257); with a queue of 4096 none. The larger queue of
 finding 1 mends it, and `graceful_server_socket_test.dart` has the case.
+
+Not explained: 112 answers `503` without `Retry-After` in the second of the
+`SIGHUP`, in one swap behind HAProxy (scene 4, own core). In 20 more swaps (scene
+9, own core and relic) it did not come back. HAProxy takes a server out after one
+missed check and answers such a `503` itself when it has none left; `storm.sh`
+now keeps its log (`results/haproxy.log`), which would tell.
