@@ -223,11 +223,13 @@ impl Out {
     }
 
     /// Writes what waits and then `parts` (at most 6); keeps what the socket
-    /// does not take. A socket that fails is found by its next read.
-    pub fn send(&mut self, sock: &mut TcpStream, parts: &[&[u8]]) {
+    /// does not take. Whether it took any. A socket that fails is found by its
+    /// next read.
+    pub fn send(&mut self, sock: &mut TcpStream, parts: &[&[u8]]) -> bool {
+        let mut moves = false;
         while self.sent < self.b.len() {
             match sock.write(&self.b[self.sent..]) {
-                Ok(n) if n > 0 => self.sent += n,
+                Ok(n) if n > 0 => (self.sent, moves) = (self.sent + n, true),
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 _ => {
                     // Room for what comes, once half of it is sent.
@@ -236,7 +238,7 @@ impl Out {
                         self.sent = 0;
                     }
                     parts.iter().for_each(|p| self.b.extend_from_slice(p));
-                    return;
+                    return moves;
                 }
             }
         }
@@ -266,11 +268,13 @@ impl Out {
                 _ => break,
             }
         }
+        moves |= done > 0;
         for p in parts {
             let from = done.min(p.len());
             done -= from;
             self.b.extend_from_slice(&p[from..]);
         }
+        moves
     }
 }
 
@@ -310,7 +314,9 @@ mod tests {
                 whole.told(9, 0, 0, &vec![0; first]);
                 texts.iter().enumerate().for_each(|(k, n)| whole.told(k as u32, 0, 0, &[7; 16][..*n]));
                 let mut lead = vec![0; first + 24];
-                for rooms in (0..rooms.len().pow(3)).step_by(if first > 0 { 97 } else { 1 }).map(|i| of(i, &rooms)) {
+                for rooms in
+                    (0..rooms.len().pow(3)).step_by(if first > 0 || cfg!(miri) { 97 } else { 1 }).map(|i| of(i, &rooms))
+                {
                     let mut b = Batch { b: whole.b.clone(), ends: whole.ends.clone(), taken: 0 };
                     assert_eq!(b.take(&mut lead), first as i64 + 24);
                     let mut next = 0;

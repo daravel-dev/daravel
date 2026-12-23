@@ -1857,3 +1857,26 @@ fn a_stop_takes_in_who_waited_for_the_place_of_a_connection_that_left_http() {
     lab.say = answer(id, 0, 2, b"ok");
     assert!(lab.rest(&mut second).ends_with("ok"));
 }
+
+/// Each turn hears Dart first, so what Dart adds takes the room that the
+/// client made, and the event of the system finds nothing to do.
+#[test]
+fn a_client_that_reads_is_not_cut_while_dart_adds_to_its_answer() {
+    let mut lab = Lab::with(|l| l.stall = Duration::from_secs(1));
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 4, 64 << 20, &vec![b'x'; 24 << 20]);
+    lab.turn();
+    let end = Instant::now() + Duration::from_secs(4);
+    let mut b = vec![0; 400_000];
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(c.read(&mut b).unwrap() > 0);
+        // What the client made room for is known to the system by now.
+        std::thread::sleep(Duration::from_millis(10));
+        lab.say = numbered(2, id, 0, Some(b"more"));
+        lab.turn();
+        assert_eq!(lab.core.open_connections(), 1);
+    }
+}

@@ -106,9 +106,7 @@ impl Pipe {
     /// Sends what waits: whether the peer took any of it. If so, it has its
     /// time to close again.
     fn go_on(&mut self, now: Instant) -> bool {
-        let before = self.out.left();
-        self.out.send(&mut self.sock, &[]);
-        let moves = self.out.left() < before;
+        let moves = self.out.send(&mut self.sock, &[]);
         if moves && self.state == State::Closing {
             self.deadline = self.last.min(now + LINGER);
         }
@@ -262,7 +260,9 @@ impl Pipes {
         {
             match p.state {
                 State::Connecting => p.out.keep(b),
-                _ => p.out.send(&mut p.sock, &[b]),
+                _ => {
+                    p.out.send(&mut p.sock, &[b]);
+                }
             }
         }
         Some(())
