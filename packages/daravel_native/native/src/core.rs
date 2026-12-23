@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use mio::{Events, Poll, Token};
 
-use crate::batch::{Batch, Cx, SCRATCH};
+use crate::batch::{Batch, Cx, SCRATCH, TURN};
 use crate::http::{Https, LISTENER, Limits};
 use crate::pipe::Pipes;
 use crate::wire::Reader;
@@ -40,6 +40,8 @@ pub struct Core {
     pipes: Pipes,
     batch: Batch,
     scratch: Vec<u8>,
+    budget: usize,
+    http_first: bool,
     ticked: Instant,
     now: Instant,
 }
@@ -47,7 +49,7 @@ pub struct Core {
 /// The core's fields as a [Cx], next to the others.
 macro_rules! cx {
     ($s:ident) => {
-        &mut Cx { registry: $s.poll.registry(), batch: &mut $s.batch, scratch: &mut $s.scratch, now: $s.now }
+        &mut Cx { registry: $s.poll.registry(), batch: &mut $s.batch, scratch: &mut $s.scratch, budget: &mut $s.budget, now: $s.now }
     };
 }
 
@@ -61,6 +63,8 @@ impl Core {
             pipes: Pipes::default(),
             batch: Batch::default(),
             scratch: vec![0; SCRATCH],
+            budget: TURN,
+            http_first: false,
             ticked: now,
             now,
         })
@@ -97,14 +101,22 @@ impl Core {
     /// that make no sense. With no room in `to` it only takes.
     pub fn turn(&mut self, from: &[u8], to: &mut [u8], budget: Duration) -> i64 {
         self.now = Instant::now();
+        self.budget = TURN;
         if self.submit(from).is_none() {
             self.reset();
             return BROKEN;
         }
         // What the last turn left goes on, each with its share again.
         if !to.is_empty() {
-            self.http.resume(cx!(self));
+            // Each kind first in turn, since they share one budget.
+            self.http_first = !self.http_first;
+            if self.http_first {
+                self.http.resume(cx!(self));
+            }
             self.pipes.resume(cx!(self));
+            if !self.http_first {
+                self.http.resume(cx!(self));
+            }
         }
         let mut wait = Duration::ZERO;
         let until = self.now + budget;
@@ -123,7 +135,7 @@ impl Core {
                 return self.batch.take(to);
             }
             self.now = Instant::now();
-            if self.now >= until || self.http.behind() {
+            if self.now >= until || self.http.behind() || self.pipes.unread() {
                 return 0;
             }
             wait = until - self.now;

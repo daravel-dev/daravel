@@ -112,6 +112,8 @@ struct Conn {
     out: Out,
     /// Reading stopped before the socket was empty.
     unread: bool,
+    /// It is in [Https::again].
+    queued: bool,
     /// Dart waits for [FLUSHED].
     tell: bool,
     /// The client waits for `100 Continue`, which Dart's first read sends.
@@ -139,8 +141,12 @@ pub struct Https {
     pub upgraded: usize,
     /// Connections with more to read than their share of a turn.
     again: Vec<usize>,
+    /// More clients may wait than one turn accepts.
+    more: bool,
 }
 
+/// The most connections accepted in a turn.
+const ACCEPTS: usize = 256;
 /// The bits of a request's id that say which connection it is on. The rest
 /// count requests, so a number comes again after 2^40 of them.
 const SLOT: u32 = 24;
@@ -176,6 +182,7 @@ impl Default for Https {
             next_id: 0,
             upgraded: 0,
             again: Vec::new(),
+            more: false,
         }
     }
 }
@@ -210,7 +217,13 @@ impl Https {
     }
 
     pub fn accept(&mut self, cx: &mut Cx) {
+        let mut accepted = 0;
+        self.more = false;
         while let Some((l, _)) = &self.listener {
+            if accepted == ACCEPTS {
+                self.more = true;
+                return;
+            }
             if self.open + self.upgraded >= self.limits.connections {
                 self.accepting = false;
                 return;
@@ -218,6 +231,7 @@ impl Https {
             self.accepting = true;
             match l.accept() {
                 Ok((mut sock, peer)) => {
+                    accepted += 1;
                     let _ = sock.set_nodelay(true);
                     let k = self.free.pop().unwrap_or_else(|| {
                         self.list.push(None);
@@ -226,7 +240,8 @@ impl Https {
                     let both = Interest::READABLE | Interest::WRITABLE;
                     if k >> SLOT != 0 || cx.registry.register(&mut sock, Self::token(k), both).is_err() {
                         self.free.push(k);
-                        continue;
+                        self.accepting = false;
+                        return;
                     }
                     self.open += 1;
                     self.list[k] = Some(Conn {
@@ -239,6 +254,7 @@ impl Https {
                         http10: false,
                         out: Out::default(),
                         unread: false,
+                        queued: false,
                         tell: false,
                         expects: false,
                         served: false,
@@ -246,7 +262,8 @@ impl Https {
                         deadline: cx.now + self.limits.idle,
                     });
                 }
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                // One that left before its turn is no reason to stop.
+                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::ConnectionAborted) => {}
                 // Nobody waits, or no descriptor is left: the next tick
                 // tries again.
                 Err(e) => {
@@ -597,8 +614,10 @@ impl Https {
         let mut scratch = std::mem::take(cx.scratch);
         let mut total = 0;
         while let Some(c) = self.conn(k) {
-            if total >= SHARE {
-                self.again.push(k);
+            if total >= SHARE || *cx.budget == 0 {
+                if !std::mem::replace(&mut c.queued, true) {
+                    self.again.push(k);
+                }
                 break;
             }
             let full = match &c.rx {
@@ -622,6 +641,7 @@ impl Https {
                 }
                 Ok(n) => {
                     total += n;
+                    *cx.budget = cx.budget.saturating_sub(n);
                     self.data(k, &scratch[..n], cx);
                     // On Unix a short read means there is no more, and the
                     // next bytes raise a new event.
@@ -642,13 +662,27 @@ impl Https {
 
     /// Whether [Https::resume] has something to do.
     pub fn behind(&self) -> bool {
-        !self.again.is_empty()
+        self.more || !self.again.is_empty()
     }
 
     /// Goes on with who had more to read than its share.
     pub fn resume(&mut self, cx: &mut Cx) {
+        // Who gets nothing in this turn is the first in the next.
+        let mut rest = Vec::new();
         for k in std::mem::take(&mut self.again) {
+            if *cx.budget == 0 {
+                rest.push(k);
+                continue;
+            }
+            if let Some(c) = self.conn(k) {
+                c.queued = false;
+            }
             self.read(k, true, cx);
+        }
+        rest.append(&mut self.again);
+        self.again = rest;
+        if self.more {
+            self.accept(cx);
         }
     }
 

@@ -25,7 +25,9 @@ const WRITTEN: u32 = 7;
 
 #[cfg(windows)]
 const TIMED_OUT: u32 = 10060;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const TIMED_OUT: u32 = 60;
+#[cfg(not(any(windows, target_os = "macos")))]
 const TIMED_OUT: u32 = 110;
 
 #[cfg(windows)]
@@ -72,7 +74,7 @@ pub struct Pipes {
     list: Vec<Option<Pipe>>,
     by_id: HashMap<u64, usize>,
     adopted: usize,
-    /// Who is read on first in the next turn.
+    /// Who is read on first: where the last turn had no more to give.
     first: usize,
 }
 
@@ -321,7 +323,7 @@ impl Pipes {
         p.unread = false;
         let mut total = 0;
         loop {
-            if total >= SHARE || cx.batch.left() >= BACKLOG {
+            if total >= SHARE || *cx.budget == 0 || cx.batch.left() >= BACKLOG {
                 p.unread = true;
                 return;
             }
@@ -334,10 +336,14 @@ impl Pipes {
                     }
                     return;
                 }
-                Ok(n) if p.state == State::Closing => total += n,
+                Ok(n) if p.state == State::Closing => {
+                    total += n;
+                    *cx.budget = cx.budget.saturating_sub(n);
+                }
                 Ok(n) => {
                     cx.batch.told(DATA, p.id, 0, &cx.scratch[..n]);
                     total += n;
+                    *cx.budget = cx.budget.saturating_sub(n);
                     // On Unix a short read means there is no more, and the
                     // next bytes raise a new event.
                     if cfg!(unix) && !closed && n < cx.scratch.len() {
@@ -354,8 +360,12 @@ impl Pipes {
     /// Goes on with what [Pipes::readable] left.
     pub fn resume(&mut self, cx: &mut Cx) {
         let n = self.list.len();
-        self.first = (self.first + 1) % n.max(1);
-        for k in (self.first..n).chain(0..self.first) {
+        let first = self.first.min(n);
+        for k in (first..n).chain(0..first) {
+            if *cx.budget == 0 || cx.batch.left() >= BACKLOG {
+                self.first = k;
+                return;
+            }
             if self.list[k].as_ref().is_some_and(|p| p.unread && !p.paused) {
                 self.readable(k, true, cx);
             }

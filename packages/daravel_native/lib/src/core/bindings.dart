@@ -6,7 +6,7 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 /// Must be what `dn_abi` answers.
-const int coreAbi = 3;
+const int coreAbi = 4;
 
 @Native<Int32 Function()>(symbol: 'dn_abi', isLeaf: true)
 external int dnAbi();
@@ -46,6 +46,7 @@ external int dnMore(int core, Pointer<Uint8> to, int capacity);
     Int64,
     Int64,
     Int64,
+    Int64,
   )
 >(symbol: 'dn_listen', isLeaf: true)
 external int dnListen(
@@ -61,6 +62,7 @@ external int dnListen(
   int idleMs,
   int headMs,
   int bodyMs,
+  int stallMs,
 );
 
 @Native<Int64 Function(Int32, Pointer<Uint8>, Int64)>(

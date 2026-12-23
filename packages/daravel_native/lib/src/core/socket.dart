@@ -46,7 +46,11 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       'Connection timed out, host: $host, port: $port',
       osError: OSError(
         'Connection timed out',
-        Platform.isWindows ? 10060 : 110,
+        Platform.isWindows
+            ? 10060
+            : Platform.isMacOS
+            ? 60
+            : 110,
       ),
     );
     var addresses = switch (host) {

@@ -438,6 +438,7 @@ final class NativeCore implements Finalizable {
     required Duration idle,
     required Duration head,
     required Duration body,
+    required Duration stall,
   }) {
     // The end of the server before this one, if it waits to be said.
     _say();
@@ -457,6 +458,7 @@ final class NativeCore implements Finalizable {
       idle.inMilliseconds,
       head.inMilliseconds,
       body.inMilliseconds,
+      stall.inMilliseconds,
     );
     dnFree(at);
     if (n == _broken) throw StateError('The native core failed to listen');

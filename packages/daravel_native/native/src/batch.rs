@@ -13,6 +13,8 @@ pub struct Cx<'a> {
     pub batch: &'a mut Batch,
     /// A buffer of [SCRATCH] bytes to read into.
     pub scratch: &'a mut Vec<u8>,
+    /// What may still be read in this turn, by all together.
+    pub budget: &'a mut usize,
     pub now: Instant,
 }
 
@@ -20,6 +22,8 @@ pub const SCRATCH: usize = 64 * 1024;
 /// What one connection may be read for in a turn before the others have
 /// theirs, whatever becomes of the bytes.
 pub const SHARE: usize = 4 * SCRATCH;
+/// What all connections together may be read for in a turn.
+pub const TURN: usize = 32 * SCRATCH;
 /// Above this much for Dart, sockets are read no further.
 pub const BACKLOG: usize = 8 * SCRATCH;
 

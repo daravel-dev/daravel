@@ -18,11 +18,7 @@ use crate::http::Limits;
 use crate::json;
 
 /// Changes with every change of a signature or a record.
-pub const ABI: i32 = 3;
-
-/// How long a client may take nothing of its answer. `dart:io` waits for
-/// ever, with the whole answer in memory.
-const STALL: Duration = Duration::from_secs(60);
+pub const ABI: i32 = 4;
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
 static POST: OnceLock<Post> = OnceLock::new();
@@ -298,6 +294,7 @@ pub unsafe extern "C" fn dn_listen(
     idle_ms: i64,
     head_ms: i64,
     body_ms: i64,
+    stall_ms: i64,
 ) -> i64 {
     let (l, ip) = unsafe { (link(l), slice(ip, ip_len)) };
     let ip: IpAddr = if let Ok(b) = <[u8; 4]>::try_from(ip) {
@@ -317,7 +314,7 @@ pub unsafe extern "C" fn dn_listen(
         idle: ms(idle_ms),
         head: ms(head_ms),
         body: ms(body_ms),
-        stall: STALL,
+        stall: ms(stall_ms),
         connections: if max_connections > 0 { max_connections as usize } else { usize::MAX },
     };
     l.with(|core| match core.listen(SocketAddr::new(ip, port), shared, limits) {

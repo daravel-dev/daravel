@@ -23,21 +23,30 @@ import 'stream_socket.dart';
 final class CoreTransport implements daravel.ServerTransport {
   /// [inlineBody] is the largest body that is read before the request is
   /// handed over, [maxConnections] the most open connections of an isolate
-  /// (0 for no cap).
-  CoreTransport({this.inlineBody = defaultInlineBody, this.maxConnections = 0});
+  /// (0 for no cap), [sendTimeout] how long a client may take nothing of its
+  /// answer.
+  CoreTransport({
+    this.inlineBody = defaultInlineBody,
+    this.maxConnections = 0,
+    this.sendTimeout = defaultSendTimeout,
+  });
 
-  /// From `HTTP_NATIVE_INLINE_BODY` and `HTTP_NATIVE_MAX_CONNECTIONS`.
+  /// From `HTTP_NATIVE_INLINE_BODY`, `HTTP_NATIVE_MAX_CONNECTIONS` and
+  /// `HTTP_NATIVE_SEND_TIMEOUT`.
   /// `HTTP_NATIVE_CHUNKED_BODIES` is relic's: the core reads the chunks as
   /// strictly as `dart:io`, and takes such a body as that does.
   factory CoreTransport.fromEnv(daravel.Env env) => CoreTransport(
     inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
     maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
+    sendTimeout: env.duration('HTTP_NATIVE_SEND_TIMEOUT', defaultSendTimeout),
   );
 
   static const int defaultInlineBody = 1 << 20;
+  static const Duration defaultSendTimeout = Duration(seconds: 60);
 
   final int inlineBody;
   final int maxConnections;
+  final Duration sendTimeout;
 
   static const String _missing =
       'this build has no library of the native core for the platform; build '
@@ -108,6 +117,7 @@ final class CoreTransport implements daravel.ServerTransport {
       idle: options.idleTimeout,
       head: timeout,
       body: timeout,
+      stall: sendTimeout,
     );
     server._listen = listen;
     try {
