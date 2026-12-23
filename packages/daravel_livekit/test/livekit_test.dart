@@ -652,14 +652,19 @@ void twirpRetryTests() {
 }
 
 void webhookReplayTests() {
-  test('Livekit.webhook refuses an event id it already received', () async {
+  /// An application whose `/hook` takes webhooks, and what sends it the same
+  /// signed one.
+  Future<(Application, Future<Response> Function())> receiving([
+    Map<String, String> env = const {},
+  ]) async {
     Clock.fake(DateTime.utc(2026, 10, 27, 7, 30));
     final app = Application.configure(basePath: '.')
-        .withEnv(const {
+        .withEnv({
           'APP_ENV': 'testing',
           'DB_DATABASE': ':memory:',
           'LIVEKIT_API_KEY': _key,
           'LIVEKIT_API_SECRET': _secret,
+          ...env,
         })
         .withLivekit()
         .withRouting(
@@ -693,10 +698,26 @@ void webhookReplayTests() {
         },
       ),
     );
+    return (app, deliver);
+  }
+
+  test('Livekit.webhook refuses an event id it already received', () async {
+    final (_, deliver) = await receiving();
     final first = await deliver();
     expect(first.status, 200);
     expect(await first.bodyText(), '{"id":"EV_42"}');
     // The same signed body again, inside the window: a replay.
+    final again = await deliver();
+    expect(again.status, 401);
+    expect(await again.bodyText(), contains('already received'));
+  });
+
+  test('another isolate refuses it too with CACHE_STORE=memory, a store each '
+      'isolate has for itself', () async {
+    final (app, deliver) = await receiving({'CACHE_STORE': 'memory'});
+    expect((await deliver()).status, 200);
+    // The `memory` store of an isolate that has not received it.
+    await app.run(() => Cache.store('memory').flush());
     final again = await deliver();
     expect(again.status, 401);
     expect(await again.bodyText(), contains('already received'));

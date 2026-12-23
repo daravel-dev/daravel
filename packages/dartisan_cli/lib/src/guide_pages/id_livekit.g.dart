@@ -144,16 +144,18 @@ void webhookRoutes(Router router) {
 `Livekit.webhook` mengecek token di `Authorization` (signature, `exp` yang
 belum lewat, diterbitkan atas API key) dan bahwa klaim `sha256`-nya adalah
 SHA-256 base64 dari body yang persis sama, seperti SDK LiveKit, dan, lebih
-dari SDK itu, bahwa event-nya punya id dan `created_at` dalam `maxAge`
-(lima menit, toleransi skew 30 detik ke dua arah), karena webhook yang
-tertangkap bisa dikirim ulang selama tokennya masih berlaku, dan bahwa id
-event-nya belum pernah diterima (setiap id disimpan di cache aplikasi
-selama event bisa diterima, enam menit); selain itu dijawab 401 dengan
-`LivekitWebhookException`. `LIVEKIT_API_KEY` atau `LIVEKIT_API_SECRET` yang
-kosong adalah kesalahan konfigurasi (500), dan identity token tidak boleh
-memuat karakter kendali. Tidak ada opsi untuk melewati
-pengecekan itu: route webhook yang menerima event tanpa tanda tangan
-membuat siapa pun bisa menandai sebuah rapat sudah selesai.
+dari SDK itu, bahwa event-nya punya id dan `created_at` dalam `maxAge` (lima
+menit, toleransi skew 30 detik ke dua arah), karena webhook yang tertangkap
+bisa dikirim ulang selama tokennya masih berlaku, dan bahwa id event-nya belum
+pernah diterima (setiap id disimpan selama event bisa diterima, enam menit);
+selain itu dijawab 401 dengan `LivekitWebhookException`. `LIVEKIT_API_KEY`
+atau `LIVEKIT_API_SECRET` yang kosong adalah kesalahan konfigurasi (500), dan
+identity token tidak boleh memuat karakter kendali. Tidak ada opsi untuk
+melewati pengecekan itu: route webhook yang menerima event tanpa tanda tangan
+membuat siapa pun bisa menandai sebuah rapat sudah selesai. Id-id itu disimpan
+di store cache default, atau di store `process` bila store default terpisah
+untuk tiap isolate (`memory`); beberapa server membutuhkan store bersama,
+misalnya Redis.
 
 ## Bersama Laravel
 
