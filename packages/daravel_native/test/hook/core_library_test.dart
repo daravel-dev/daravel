@@ -21,10 +21,14 @@ void main() {
   late List<String> asked;
   late Uri source;
 
+  /// How often the server goes silent in the middle of the file.
+  late int stalls;
+
   setUp(() async {
     body = library;
     statuses = [];
     asked = [];
+    stalls = 0;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     source = Uri.parse('http://127.0.0.1:${server.port}/release/');
@@ -36,6 +40,12 @@ void main() {
         request.response.statusCode = HttpStatus.found;
       } else if (statuses.isNotEmpty) {
         request.response.statusCode = statuses.removeAt(0);
+      } else if (stalls > 0) {
+        stalls--;
+        request.response
+          ..contentLength = body.length
+          ..add(body.sublist(0, 5));
+        return request.response.flush();
       } else {
         request.response.add(body);
       }
@@ -148,6 +158,9 @@ void main() {
   Future<(int, String, Map<String, Object?>, List<String>)> process({
     Object core = true,
     String? pinned,
+    int timeoutMs = 60000,
+    Map<String, String> environment = const {},
+    Uri? from,
   }) async {
     final directory = Directory.systemTemp.createTempSync('native_hook_');
     addTearDown(() => directory.deleteSync(recursive: true));
@@ -178,10 +191,11 @@ void main() {
     Directory('${directory.path}/output_shared').createSync();
     final result = await Process.run(Platform.resolvedExecutable, [
       'test/fixtures/fetching_hook.dart',
-      '$source',
+      '${from ?? source}',
       pinned ?? sum,
+      '$timeoutMs',
       '--config=$config',
-    ]);
+    ], environment: environment);
     return (
       result.exitCode,
       '${result.stderr}',
@@ -212,6 +226,7 @@ void main() {
     expect(output['status'], 'failure');
     expect(output['assets'], anyOf(isNull, isEmpty));
     expect(errors, contains('refused the library'));
+    expect(errors, contains('`core: false`'));
     expect(errors, contains(sum));
     expect(errors, contains('${sha256.convert(body)}'));
     expect(files, isEmpty);
@@ -237,9 +252,76 @@ void main() {
     expect(code, isNot(0));
     expect(output['failure_details'], {'type': 'infra'});
     expect(errors, contains('could not fetch its library'));
+    expect(errors, contains('set `core: false`'), reason: 'the way back');
     expect(files, isEmpty);
     expect(asked, hasLength(2));
   }, testOn: 'posix');
+
+  test('a server that goes silent in the middle: the attempt ends and is '
+      'closed, and the next one has the library', () async {
+    stalls = 1;
+    // The server never ends that answer: a socket left open would keep the
+    // process of the hook, and the build, from ending.
+    final (code, errors, _, files) = await process(timeoutMs: 500);
+    expect(code, 0, reason: errors);
+    expect(files, hasLength(1));
+    expect(asked, hasLength(4));
+  }, testOn: 'posix');
+
+  test('one that is silent every time stops the build, with the way '
+      'back', () async {
+    stalls = 3;
+    final (code, errors, _, files) = await process(timeoutMs: 500);
+    expect(code, isNot(0));
+    expect(errors, contains('TimeoutException'));
+    expect(errors, contains('set `core: false`'));
+    expect(files, isEmpty);
+    expect(asked, hasLength(6), reason: 'three attempts');
+  }, testOn: 'posix');
+
+  test('the proxy of the environment is used', () async {
+    final proxied = <Uri>[];
+    final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => proxy.close(force: true));
+    proxy.listen((request) async {
+      proxied.add(request.requestedUri);
+      request.response.add(library);
+      await request.response.close();
+    });
+    // A name that only the proxy could find.
+    final (code, errors, _, files) = await process(
+      from: Uri.parse('http://release.invalid/'),
+      environment: {
+        'http_proxy': 'http://127.0.0.1:${proxy.port}',
+        'no_proxy': '',
+      },
+    );
+    expect(code, 0, reason: errors);
+    expect(files, hasLength(1));
+    expect(proxied.single.host, 'release.invalid');
+  }, testOn: 'posix');
+
+  test('two builds at once, over a damaged file: both have the library, and '
+      'nothing else is left', () async {
+    final shared = Directory.systemTemp.createTempSync('native_shared_');
+    addTearDown(() => shared.deleteSync(recursive: true));
+    final kept = File(
+      '${shared.path}/core-$sum/${CorePins.fileName('linux-x64')}',
+    );
+    kept.parent.createSync();
+    kept.writeAsStringSync('damaged');
+    final results = await Future.wait([
+      for (var i = 0; i < 8; i++)
+        releasedLibrary(
+          source.resolve(CorePins.fileName('linux-x64')),
+          sum,
+          shared.uri,
+        ),
+    ]);
+    expect(results.toSet(), {kept.uri});
+    expect(kept.readAsBytesSync(), library);
+    expect(kept.parent.listSync().map((entry) => entry.path), [kept.path]);
+  });
 
   test('core: something else than true or false stops the build', () async {
     final (code, errors, _, _) = await process(core: 'yes');

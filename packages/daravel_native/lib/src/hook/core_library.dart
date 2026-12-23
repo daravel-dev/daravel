@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:code_assets/code_assets.dart';
 import 'package:crypto/crypto.dart';
 import 'package:hooks/hooks.dart';
+import 'package:meta/meta.dart';
 
 import 'core_pins.dart';
 
@@ -45,7 +46,11 @@ final class CorePins {
 /// The most a library may weigh; it is under 1 MB.
 const int _mostBytes = 32 << 20;
 
-/// The hook, with [pins] and their [source] (for tests, another one):
+/// How often a file is asked for.
+const int _attempts = 3;
+
+/// The hook, with [pins], their [source] and the [timeout] of a fetch (for
+/// tests, others):
 ///
 /// - `core_lib: <path>` bundles that library, which the application built
 ///   or fetched itself; nothing is checked.
@@ -59,6 +64,7 @@ Future<void> buildCore(
   BuildOutputBuilder output, {
   CorePins? pins = corePins,
   Uri? source,
+  Duration timeout = const Duration(minutes: 2),
 }) async {
   if (!input.config.buildCodeAssets) return;
   final wanted = input.userDefines['core'];
@@ -74,10 +80,11 @@ Future<void> buildCore(
     final code = input.config.code;
     final target = '${code.targetOS.name}-${code.targetArchitecture.name}';
     if (pins.sums[target] case final sum?) {
-      library = await _released(
+      library = await releasedLibrary(
         (source ?? pins.source).resolve(CorePins.fileName(target)),
         sum,
         input.outputDirectoryShared,
+        timeout: timeout,
       );
     }
   }
@@ -97,17 +104,25 @@ Future<void> buildCore(
 /// The file at [url] with the SHA-256 [sum], from [directory] when a build
 /// before kept it there. Bytes with another sum are never written to a
 /// file, so nothing can load them.
-Future<Uri> _released(Uri url, String sum, Uri directory) async {
+@visibleForTesting
+Future<Uri> releasedLibrary(
+  Uri url,
+  String sum,
+  Uri directory, {
+  Duration timeout = const Duration(minutes: 2),
+}) async {
   final kept = File.fromUri(
     directory.resolve('core-$sum/${url.pathSegments.last}'),
   );
-  if (kept.existsSync()) {
+  try {
     if (sha256.convert(kept.readAsBytesSync()).toString() == sum) {
       return kept.uri;
     }
-    kept.deleteSync(); // Damaged since: fetched again, and checked again.
+    // Damaged since: fetched and checked again, and then replaced.
+  } on PathNotFoundException {
+    // The first build.
   }
-  final bytes = await _fetch(url);
+  final bytes = await _fetch(url, timeout);
   final got = sha256.convert(bytes).toString();
   if (got != sum) {
     throw BuildError(
@@ -118,58 +133,67 @@ Future<Uri> _released(Uri url, String sum, Uri directory) async {
           'the release changed the file (a proxy, a mirror), or the release '
           'was tampered with. Do not use the file. If a fetch from another '
           'network is refused too, please report it as SECURITY.md of '
-          'https://github.com/daravel-dev/daravel says. Without `core: true` '
-          'in pubspec.yaml the build does not need the library.',
+          'https://github.com/daravel-dev/daravel says. With `core: false` '
+          'in pubspec.yaml the server is built without the library.',
     );
   }
   kept.parent.createSync(recursive: true);
-  // Whole or not there, also when the build is stopped meanwhile.
-  final part = File('${kept.path}.$pid.part')
-    ..writeAsBytesSync(bytes, flush: true);
-  part.renameSync(kept.path);
+  // Whole or not there, also when the build is stopped meanwhile; and in a
+  // directory of its own, since another build may be at the same place.
+  final own = kept.parent.createTempSync('part-');
+  try {
+    File('${own.path}/library')
+      ..writeAsBytesSync(bytes, flush: true)
+      ..renameSync(kept.path);
+  } finally {
+    own.deleteSync(recursive: true);
+  }
   return kept.uri;
 }
 
 /// The body of [url]; tried again when the network or the server fails.
-Future<List<int>> _fetch(Uri url) async {
-  const attempts = 3;
+Future<List<int>> _fetch(Uri url, Duration timeout) async {
   for (var attempt = 1; ; attempt++) {
+    // Closed after each attempt, also after one that took too long: what is
+    // still open would keep this process alive.
+    // It takes the proxy of the environment by itself.
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 30);
     try {
-      return await _fetchOnce(url).timeout(const Duration(minutes: 2));
+      return await _fetchOnce(client, url).timeout(timeout);
     } on Exception catch (error, stack) {
       final refused =
           error is HttpException && error.message.startsWith('status 4');
-      if (attempt == attempts || refused) {
+      if (attempt == _attempts || refused) {
         throw InfraError(
           message:
               'daravel_native could not fetch its library from $url: $error. '
-              'A build without access to it can name a file with '
-              '`core_lib:`, or leave out `core: true` in pubspec.yaml.',
+              'To build without it, set `core: false` under '
+              '`hooks: user_defines: daravel_native:` in pubspec.yaml: the '
+              'server then runs on another engine. `core_lib: <path>` names a '
+              'file of your own instead.',
           wrappedException: error,
           wrappedTrace: stack,
         );
       }
-      await Future<void>.delayed(Duration(seconds: attempt));
+    } finally {
+      client.close(force: true);
     }
+    await Future<void>.delayed(Duration(seconds: attempt));
   }
 }
 
-Future<List<int>> _fetchOnce(Uri url) async {
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
-  try {
-    final response = await (await client.getUrl(url)).close();
-    if (response.statusCode != HttpStatus.ok) {
-      throw HttpException('status ${response.statusCode}', uri: url);
-    }
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response) {
-      bytes.add(chunk);
-      if (bytes.length > _mostBytes) {
-        throw HttpException('more than $_mostBytes bytes', uri: url);
-      }
-    }
-    return bytes.takeBytes();
-  } finally {
-    client.close(force: true);
+Future<List<int>> _fetchOnce(HttpClient client, Uri url) async {
+  final response = await (await client.getUrl(url)).close();
+  if (response.statusCode != HttpStatus.ok) {
+    throw HttpException('status ${response.statusCode}', uri: url);
   }
+  final bytes = BytesBuilder(copy: false);
+  await for (final chunk in response) {
+    bytes.add(chunk);
+    if (bytes.length > _mostBytes) {
+      throw HttpException('more than $_mostBytes bytes', uri: url);
+    }
+  }
+  return bytes.takeBytes();
 }
