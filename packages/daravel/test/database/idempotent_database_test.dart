@@ -683,6 +683,34 @@ void idempotentDatabaseTests(StoreServer server) {
       );
     }
 
+    test('a server that goes away within the transaction: a 503', () async {
+      final proxy = await server.proxy();
+      final app = await boot(proxy: proxy);
+      Object? lost;
+      around = (route) async {
+        try {
+          return await DB.transaction(() async {
+            await DB.table('orders').count();
+            proxy.away();
+            return route();
+          });
+        } on Object catch (error) {
+          lost = error;
+          rethrow;
+        }
+      };
+      final response = await send(app);
+      expect(
+        (response.status, runs),
+        (503, 0),
+        reason: '${lost.runtimeType}: $lost',
+      );
+      expect(response.headers.has('retry-after'), isTrue);
+      proxy.back();
+      around = (route) => DB.transaction(route);
+      expect(((await send(app)).status, runs), (201, 1));
+    });
+
     test('a refusal gives the key back and leaves nothing', () async {
       final app = await boot();
       answer = () => Response.json(const {}, status: 422);

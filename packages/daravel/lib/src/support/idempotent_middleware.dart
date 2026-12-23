@@ -8,7 +8,6 @@ import '../auth/contracts.dart';
 import '../cache/cache.dart';
 import '../cache/stores.dart';
 import '../database/database_manager.dart';
-import '../database/postgres_driver.dart';
 import '../database/query_executor.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
@@ -193,19 +192,17 @@ final class IdempotentMiddleware implements Middleware {
       _ => false,
     };
 
-    /// The refusal of a request that may come again at once.
-    Future<HttpException> refusal([
+    /// The refusal of a request that may come again at once. What the
+    /// transaction around it fails with then, at the `COMMIT` too, is an
+    /// [Exception] of any driver or client; an [Error] is a mistake of the
+    /// application. One that was lost before has an error of its own.
+    HttpException refusal([
       int status = 503,
       String message = 'Service Unavailable',
-    ]) async {
-      final driver = switch (cache.store) {
-        // Open already, since the transaction is on it.
-        final DatabaseStore store when within => await store.db.connection(
-          store.connection,
-        ),
-        _ => null,
-      };
-      request.lostWithRefusal = (error) => _isOfDatabase(error, driver);
+    ]) {
+      request.lostWithRefusal = (error) =>
+          error is LostTransaction ||
+          within && error is Exception && error is! HttpException;
       return HttpException(
         status,
         message,
@@ -225,7 +222,7 @@ final class IdempotentMiddleware implements Middleware {
           error: error,
           stackTrace: stackTrace,
         );
-        throw await refusal();
+        throw refusal();
       }
     }
 
@@ -258,7 +255,7 @@ final class IdempotentMiddleware implements Middleware {
     final lock = cache.lock('idempotency:lock:$id', ttl: lockFor);
     final held = Stopwatch()..start();
     if (!await reach(lock.acquire)) {
-      throw await refusal(
+      throw refusal(
         409,
         'A request with this Idempotency-Key is still running.',
       );
@@ -312,7 +309,7 @@ final class IdempotentMiddleware implements Middleware {
       if (within && !free && empty) {
         // There is a record, and this transaction cannot see it (PostgreSQL
         // at REPEATABLE READ). The next one does.
-        throw await refusal();
+        throw refusal();
       }
       if (damage != null) {
         // A file that was cut off may not tell when it ends. `add` goes by
@@ -341,7 +338,7 @@ final class IdempotentMiddleware implements Middleware {
         // stays in each case. A delete that comes late would take the answer
         // of the request that ran meanwhile.
         if (!await reach(lock.refresh)) {
-          throw await refusal();
+          throw refusal();
         }
       }
       // After a slow read the lock may be gone all the same (the isolate
@@ -353,7 +350,7 @@ final class IdempotentMiddleware implements Middleware {
           'Idempotency: the cache store was so slow that the lock of a '
           'request expired before it ran; it was refused.',
         );
-        throw await refusal();
+        throw refusal();
       }
       running = true;
       // A transaction around the route may try it again: what the handler
@@ -414,19 +411,6 @@ final class IdempotentMiddleware implements Middleware {
         await giveBack();
       }
     }
-  }
-
-  /// Whether [error] is one of a query, of a transaction that the database
-  /// ended, or, at the `COMMIT`, of the server as [driver] throws it.
-  static bool _isOfDatabase(Object error, DatabaseDriver? driver) {
-    final cause = error is TransactionFailure ? error.cause : error;
-    return cause is LostTransaction ||
-        cause is QueryException ||
-        PostgresDriver.errorCode(cause) != null ||
-        switch (driver) {
-          final RefusedValueErrors errors => errors.errorCode(cause) != null,
-          _ => false,
-        };
   }
 
   /// The key of [request], `null` without one.
