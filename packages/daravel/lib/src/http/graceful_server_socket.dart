@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'server_engine.dart';
+
 /// A [ServerSocket] whose stream of connections ends only when [finish] is
 /// called, while the socket under it can stop accepting earlier
 /// ([stopAccepting]): what a graceful drain needs from `dart:io`.
@@ -26,14 +28,22 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there);
   /// each connection accepted is handed on through [wrap], if given.
+  /// Up to [backlog] connections wait in the kernel to be accepted (it caps
+  /// the number: `net.core.somaxconn` on Linux).
   static Future<GracefulServerSocket> bind(
     Object address,
     int port, {
     bool shared = false,
+    int backlog = ServeOptions.listenBacklog,
     Socket Function(Socket connection)? wrap,
   }) async {
     // Bound first: nothing to leak if it fails.
-    final inner = await ServerSocket.bind(address, port, shared: shared);
+    final inner = await ServerSocket.bind(
+      address,
+      port,
+      shared: shared,
+      backlog: backlog,
+    );
     // Closed by finish() (or close(), which HttpServer.close calls).
     // ignore: close_sinks
     final connections = StreamController<Socket>();

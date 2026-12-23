@@ -590,6 +590,13 @@ final class ServeOptions {
       (embedScheduler ? 1 : 0) +
       embedWorkers.length;
 
+  /// How many connections may wait in the kernel to be accepted, on every
+  /// engine. `dart:io` asks for 128 by itself, and the kernel drops what
+  /// finds the queue full without a word: its client tries again after 1, 3
+  /// and 7 seconds, and no limit of the server sees it. The kernel caps the
+  /// number (`net.core.somaxconn`, 4096 on Linux since 5.4).
+  static const int listenBacklog = 4096;
+
   /// Load shedding (`HTTP_MAX_IN_FLIGHT`, `serve --max-in-flight`): the
   /// most requests one worker isolate handles at once. Beyond it a request
   /// is refused at once with `503 Service Unavailable` and `Retry-After`,
