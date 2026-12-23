@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -923,7 +924,8 @@ final class PgWireConnection implements PgConnection {
         _statementOf('${transaction.owed.join(';')};'),
         const <Object?>[],
         _Want.nothing,
-        deadline: call.deadline,
+        // A script may run without a limit; what goes in front of it may not.
+        deadline: math.min(call.deadline, pgDeadline(_settings.queryTimeout)),
         transaction: transaction,
         simple: true,
       )..paying = _owedBy(transaction);
