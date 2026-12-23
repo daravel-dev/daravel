@@ -378,6 +378,37 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
 
+  test('a damaged ZIP directory is a ZipFormatException', () async {
+    final good = await Excel.raw(
+      ListExport([
+        [1],
+      ]),
+      ExcelType.xlsx,
+    );
+    // The end record is the last 22 bytes; it says where the directory is.
+    final directory = ByteData.sublistView(
+      good,
+      good.length - 6,
+    ).getUint32(0, Endian.little);
+
+    // The name of the first entry runs past the end of the directory.
+    final name = Uint8List.fromList(good)
+      ..fillRange(directory + 28, directory + 30, 0xFF);
+    await expectLater(
+      ZipReader.open(RandomAccessSource.bytes(name)),
+      throwsA(isA<ZipFormatException>()),
+    );
+
+    // The content of the first entry lies past the end of the file.
+    final offset = Uint8List.fromList(good)
+      ..fillRange(directory + 42, directory + 45, 0xFF);
+    final zip = await ZipReader.open(RandomAccessSource.bytes(offset));
+    await expectLater(
+      zip.read(zip.entries.keys.first).drain<void>(),
+      throwsA(isA<ZipFormatException>()),
+    );
+  });
+
   group('CSV', () {
     test('every field enclosed, as PhpSpreadsheet writes', () async {
       final bytes = await Excel.raw(
