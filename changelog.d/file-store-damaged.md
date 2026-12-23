@@ -7,7 +7,7 @@
 
 - `add` of the `file` store answers `false` for a damaged entry, since the key was there, until the file is older than the `ttl` it is given (without one, until a `put` or `forget`); before, it stored the value as if the key had never been seen. A counter still starts over, and a rate limit goes on counting.
 - `Cache.forget` of the `file` store removes whatever is in the entry's place, a directory or a broken link too, and a `put` replaces a directory. `cache:prune-expired` also deletes a cut entry whose file still tells that it has expired.
-- Maintenance mode kept in a cache (`APP_MAINTENANCE_DRIVER=cache`) stays on when its entry is damaged, without the options of `dartisan down`, until `dartisan up`.
+- Maintenance mode kept in a `file` cache store (`APP_MAINTENANCE_DRIVER=cache`) stays on when its entry is damaged, without the options of `dartisan down`, until `dartisan up`.
 
 ### Upgrade notes
 
