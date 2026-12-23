@@ -492,22 +492,43 @@ void idempotentDatabaseTests(StoreServer server) {
       }
     });
 
-    test(
-      'a row that is cut off counts as it does without a transaction',
-      () async {
-        Future<(int, int)> repeat(String key) async {
-          final app = await boot();
-          final before = runs;
-          expect((await send(app, key: key)).status, 201);
-          await app.run(() => DB.table('cache').update({'value': '{"v'}));
-          return ((await send(app, key: key)).status, runs - before);
-        }
+    for (final (where, transaction) in [
+      ('in a transaction', true),
+      ('without one', false),
+    ]) {
+      Future<Application> answered() async {
+        final app = await boot();
+        around = (route) => transaction ? DB.transaction(route) : route();
+        expect((await send(app)).status, 201);
+        return app;
+      }
 
-        final within = await repeat('key-1');
-        around = (route) => route();
-        expect(within, await repeat('key-2'));
-      },
-    );
+      test('a row that is cut off is no record, and the next answer takes its '
+          'place, $where', () async {
+        final app = await answered();
+        await app.run(() => DB.table('cache').update({'value': '{"v'}));
+        final second = await send(app);
+        expect((second.status, replayed(second), runs), (201, false, 2));
+        await expectReplay(app, run: 2);
+        expect(await app.run(() => DB.table('cache_locks').count()), 0);
+      });
+
+      test('a record that is there by the end of the handler stays, '
+          '$where', () async {
+        final app = await answered();
+        final record = await app.run(() => DB.table('cache').first());
+        await app.run(() => DB.table('cache').update({'value': '{"v'}));
+        // As of a request that ran beside this one.
+        answer = () async {
+          await DB.table('cache').update({'value': record!['value']});
+          return Response.created({'run': runs});
+        };
+        expect(((await send(app)).status, runs), (201, 2));
+        final repeat = await send(app);
+        expect((replayed(repeat), runs), (true, 2));
+        expect(jsonDecode(await repeat.bodyText()), {'run': 1});
+      });
+    }
 
     // Two connections that wait for each other. PostgreSQL ends the one that
     // finds out, MySQL and MariaDB the one that wrote less.
