@@ -43,13 +43,27 @@ app=$work/build/bundle/bin/core_smoke
 [ -x "$app" ] || app+=.exe
 "$app"
 
-# The oldest system it is for: the same bundle where glibc is 2.28.
 case $target in
   linux-*)
+    # shellcheck disable=SC2206 # words are meant to split
+    run=(docker run --rm ${DOCKER_ARGS:-} --network none)
+    # The oldest system it is for: the same bundle where glibc is 2.28.
     base=$(sed -n "s/^base_${target#linux-}=//p" "$package/native/release/build.sh")
-    # shellcheck disable=SC2086 # words are meant to split
-    docker run --rm ${DOCKER_ARGS:-} --network none -v "$work/build/bundle:/app:ro" \
-      "$base" sh -ec 'ldd --version | head -n 1; /app/bin/core_smoke' ;;
+    "${run[@]}" -v "$work/build/bundle:/app:ro" "$base" \
+      sh -ec 'ldd --version | head -n 1; /app/bin/core_smoke'
+    # The smallest: nothing but the /runtime of Dart's image (dart:3.14.2, for
+    # both architectures), which that image offers for a `FROM scratch`.
+    dart=dart@sha256:5785392039a40391f13e9c437676e9801b2457e9345d62d262e00b4ac6c4b591
+    image=$(docker build -q -f - "$work/build/bundle" << END
+FROM $dart AS dart
+FROM scratch
+COPY --from=dart /runtime/ /
+COPY . /app/
+END
+)
+    echo "FROM scratch, with Dart's /runtime:"
+    "${run[@]}" "$image" /app/bin/core_smoke
+    docker rmi "$image" > /dev/null ;;
 esac
 sum "$dir/$name" > "$dir/$name.loaded"
 echo "$target: loaded $(cat "$dir/$name.loaded")"

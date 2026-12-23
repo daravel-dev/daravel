@@ -37,18 +37,25 @@ pinned='test "$(rustc --version | cut -d" " -f2)" = "$CHANNEL" || { echo "rustc 
 # in_container <image> <RUSTFLAGS>: the crates are fetched first, by their
 # hashes in Cargo.lock; the build itself, which runs the build scripts of
 # others, has no network. The sources are read-only.
+#
+# libgcc, which unwinds a panic, goes into the library: an image made from
+# Dart's own /runtime has no libgcc_s.so.1, and neither has a plain Alpine.
+# Rust asks the linker for `gcc_s` whatever -static-libgcc says, so it finds a
+# libgcc_s.so here that names the static parts instead.
 in_container() {
   local work
   work=$(mktemp -d)
   # shellcheck disable=SC2064 # the directory of now
   trap "rm -rf '$work'" EXIT
-  mkdir "$work/cargo" "$work/target"
+  mkdir "$work/cargo" "$work/target" "$work/libgcc"
+  echo 'INPUT(-lgcc_eh -lgcc)' > "$work/libgcc/libgcc_s.so"
   # shellcheck disable=SC2206 # words are meant to split
   local run=(docker run --rm ${DOCKER_ARGS:-}
     --user "$(id -u):$(id -g)"
     -v "$native:/src:ro" -v "$work/cargo:/cargo" -v "$work/target:/target"
+    -v "$work/libgcc:/libgcc:ro"
     -w /src -e HOME=/tmp -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target
-    -e CHANNEL="$channel" -e RUSTFLAGS="$2")
+    -e CHANNEL="$channel" -e RUSTFLAGS="$2 -Lnative=/libgcc -Clink-arg=-static-libgcc")
   "${run[@]}" "$1" sh -ec "$pinned; cargo fetch --locked"
   "${run[@]}" --network none "$1" cargo build --release --locked --offline --lib
   cp "$work/target/release/libdaravel_native.so" "$out/libdaravel_native-$target.so"
