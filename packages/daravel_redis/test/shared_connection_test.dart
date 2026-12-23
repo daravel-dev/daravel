@@ -202,15 +202,16 @@ void main() {
             left(key),
             ['PING'],
           ]);
-          final blocked = await client.pipeline([
-            ['WAIT', '0', '1'],
+          final next = await client.pipeline([
             ['GET', key],
             ['MULTI'],
             ['SET', other, '1'],
             ['EXEC'],
           ]);
-          expect(blocked[1], 'secret');
-          expect(blocked.last, ['OK']);
+          expect(next.first, 'secret');
+          expect(next.last, ['OK']);
+          // An open transaction ends with its connection.
+          expect(client.stats['connects'], name == 'MULTI' ? 3 : 2);
         });
       }
 

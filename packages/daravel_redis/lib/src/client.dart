@@ -11,6 +11,7 @@ import 'config.dart';
 import 'connection.dart';
 import 'connection_use.dart';
 import 'resp.dart';
+import 'waiting_line.dart';
 import 'wire.dart';
 
 /// A Lua script, sent by its SHA1 (`EVALSHA`), and by its source to a server
@@ -160,7 +161,9 @@ abstract base class RedisClient {
   /// on a connection of their own, still in their order, and each may take as
   /// long as they block together plus the command timeout. So do those of a
   /// transaction (`WATCH`, `MULTI` ... `EXEC`) or after a `SELECT`, which
-  /// end with the pipeline.
+  /// end with the pipeline. At most eight of these run at a time; the next
+  /// ones wait in line, and past the command timeout they fail with a
+  /// [RedisConnectionException] and nothing is sent.
   ///
   /// In a cluster each command goes to its server by itself: only a blocking
   /// one runs apart, and a transaction throws an [UnsupportedError] before
@@ -522,6 +525,18 @@ final class RedisNodeClient extends RedisClient {
   final List<RedisConnection> _idleBlocking = [];
   static const int _maxIdleBlocking = 4;
 
+  /// How many pipelines with `MULTI`, `WATCH` or `SELECT` run at a time, each
+  /// on a connection that is its own meanwhile; the next ones wait in line.
+  /// Every isolate has a client, and a server its `maxclients` (10,000): in a
+  /// storm a connection for each request would take Redis down. A transaction
+  /// is one round trip, so that eight of them, at half a millisecond, are
+  /// 16,000 a second.
+  static const int _maxTransactions = 8;
+  final WaitingLine _transactions = WaitingLine(_maxTransactions);
+
+  /// Their connections between two of them: no more than there are places.
+  final List<RedisConnection> _idleTransactions = [];
+
   @override
   Future<T> _run<T>(
     RedisArgs args,
@@ -662,70 +677,130 @@ final class RedisNodeClient extends RedisClient {
   }
 
   /// Runs [commands] behind each other on a connection that is theirs
-  /// meanwhile; an error reply is a value. Each may take [timeout], or else as
-  /// long as they block together plus the command timeout, and is without
-  /// limit when one of them blocks without limit or commands have none.
+  /// meanwhile; an error reply is a value.
+  ///
+  /// When one of them blocks, each may take [timeout], or else as long as they
+  /// block together plus the command timeout, and is without limit when one
+  /// blocks without limit or commands have none. When none does, they wait for
+  /// one of [_maxTransactions] places first, and that is part of their time.
   Future<List<Object?>> _apart(
     List<RedisArgs> commands,
     Duration? timeout,
   ) async {
     var limit = config.commandTimeout;
+    var waits = false;
     for (final args in commands) {
-      final blocks = args.blocks;
-      if (blocks != null && limit != Duration.zero) {
-        limit = blocks == Duration.zero ? Duration.zero : limit + blocks;
+      if (args.blocks case final blocks?) {
+        waits = true;
+        if (limit != Duration.zero) {
+          limit = blocks == Duration.zero ? Duration.zero : limit + blocks;
+        }
       }
     }
+    limit = timeout ?? limit;
+    if (waits) {
+      // It may hold its connection for long: it has none of the places.
+      return _onOneOf(_idleBlocking, _maxIdleBlocking, commands, limit);
+    }
+    final waited = Stopwatch()..start();
+    final entered = await _transactions.enter(limit);
+    try {
+      final inLine = waited.elapsed;
+      if (!entered || limit != Duration.zero && inLine >= limit) {
+        throw RedisConnectionException(
+          '${commands.first.text(0)} timed out after '
+          '${limit.inMilliseconds}ms: $_maxTransactions pipelines with a '
+          'connection of their own were under way, and nothing was sent.',
+        );
+      }
+      return await _onOneOf(
+        _idleTransactions,
+        _maxTransactions,
+        commands,
+        limit,
+        inLine: inLine,
+      );
+    } finally {
+      if (entered) {
+        _transactions.leave();
+      }
+    }
+  }
+
+  /// Runs [commands] on one of the [idle] connections, or on a new one, which
+  /// goes there afterwards unless there are [most]. [inLine] of the [limit]
+  /// is over already.
+  Future<List<Object?>> _onOneOf(
+    List<RedisConnection> idle,
+    int most,
+    List<RedisArgs> commands,
+    Duration limit, {
+    Duration inLine = Duration.zero,
+  }) async {
     RedisConnection? connection;
-    while (connection == null && _idleBlocking.isNotEmpty) {
-      final idle = _idleBlocking.removeLast();
-      if (!idle.isClosed) {
-        connection = idle;
+    while (connection == null && idle.isNotEmpty) {
+      final next = idle.removeLast();
+      if (!next.isClosed) {
+        connection = next;
       }
     }
-    connection ??= await dedicated();
+    // Detached, as the shared one: it outlives the request that opens it.
+    connection ??= await runDetachedAsync(
+      dedicated,
+      name: 'redis connection',
+    ).value;
+    RedisCommand<Object?> command(RedisArgs args) => RedisCommand<Object?>(
+      args,
+      RedisClient._asItIs,
+      limit: limit,
+      waited: inLine,
+      refused: _asValue,
+    );
+    final sent = [for (final args in commands) command(args)];
+    final tidying = [for (final args in _tidying(commands)) command(args)];
+    sent.forEach(connection.enqueue);
+    tidying.forEach(connection.enqueue);
+    // What Redis says to them, not what [commands] should have come to: an
+    // EXEC that it refused has left the transaction open, and this is QUEUED.
+    final tidy = Future.wait([for (final command in tidying) command.future])
+        .then(
+          (replies) => replies.every((reply) => reply == 'OK'),
+          onError: (Object _) => false,
+        );
     final List<Object?> replies;
     try {
-      final sent = [
-        for (final args in commands)
-          RedisCommand<Object?>(
-            args,
-            RedisClient._asItIs,
-            limit: timeout ?? limit,
-            refused: _asValue,
-          ),
-      ]..forEach(connection.enqueue);
       replies = await Future.wait([for (final command in sent) command.future]);
     } on Object {
       await connection.close();
       rethrow;
     }
-    if (_leavesChanged(commands) || replies.any(_isFromReplica)) {
-      await connection.close(); // The next one may reach the master.
+    // An error reply leaves the connection in step. The next one may reach
+    // the master when this one is a replica.
+    if (await tidy &&
+        !replies.any(_isFromReplica) &&
+        !_closed &&
+        !connection.isClosed &&
+        idle.length < most) {
+      idle.add(connection);
     } else {
-      // An error reply leaves the connection in step.
-      await _release(connection);
+      await connection.close();
     }
     return replies;
   }
 
-  /// Whether a connection is not as it was after [commands]: in another
-  /// database, in a transaction, or watching keys.
-  static bool _leavesChanged(List<RedisArgs> commands) {
-    var open = false;
-    for (final args in commands) {
-      if (ConnectionUse.of(args) == ConnectionUse.changesNext) {
-        switch (args.text(0).toUpperCase()) {
-          case 'SELECT':
-            return true;
-          case 'MULTI' || 'WATCH':
-            open = true;
-          case 'EXEC' || 'DISCARD':
-            open = false;
-        }
-      }
-    }
-    return open;
+  /// What makes a connection what it was before [commands], sent right behind
+  /// them: it watches no key, and is in its own database.
+  List<RedisArgs> _tidying(List<RedisArgs> commands) {
+    final names = {
+      for (final args in commands)
+        if (ConnectionUse.of(args) == ConnectionUse.changesNext)
+          args.text(0).toUpperCase(),
+    };
+    return [
+      if (names.isNotEmpty) RedisArgs.settled(['UNWATCH']),
+      if (names.contains('SELECT'))
+        RedisArgs.settled(['SELECT', config.database]),
+    ];
   }
 
   /// Makes an error reply the result of its command.
@@ -740,16 +815,6 @@ final class RedisNodeClient extends RedisClient {
 
   static bool _isFromReplica(Object? reply) =>
       reply is RedisUnavailableException && reply.fromReplica;
-
-  Future<void> _release(RedisConnection connection) async {
-    if (_closed ||
-        connection.isClosed ||
-        _idleBlocking.length >= _maxIdleBlocking) {
-      await connection.close();
-    } else {
-      _idleBlocking.add(connection);
-    }
-  }
 
   @override
   Future<List<Object?>> pipeline(List<List<Object?>> commands) async {
@@ -878,6 +943,7 @@ final class RedisNodeClient extends RedisClient {
   @override
   Future<void> close() async {
     _closed = true;
+    _transactions.close(const RedisConnectionException('Client closed.'));
     for (final cancel in [..._cancels]) {
       if (!cancel.isCompleted) {
         cancel.complete();
@@ -887,6 +953,7 @@ final class RedisNodeClient extends RedisClient {
       await subscription.cancel();
     }
     _idleBlocking.clear();
+    _idleTransactions.clear();
     for (final connection in [..._connections]) {
       await connection.close();
     }

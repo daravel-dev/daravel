@@ -258,7 +258,7 @@ maupun hilang di antaranya. Semua listener sebuah channel dalam satu isolate
 berbagi satu koneksi `XREAD BLOCK`.
 
 ## Facade `Redis`
-<!-- sha256:cbff3f4e1b62 -->
+<!-- sha256:c1a3a3bd24fb -->
 
 ```dart
 await Redis.set('greeting', 'halo', ttl: 5.minutes);
@@ -340,6 +340,13 @@ final replies = await Redis.connection().pipeline([
 ]);
 final [stock, orders] = replies.last! as List;
 ```
+
+Di setiap isolate, paling banyak delapan transaksi, atau pipeline dengan
+`SELECT`, berjalan bersamaan, sehingga lonjakan request tidak membuka satu
+koneksi untuk masing-masing. Yang berikutnya mengantre sesuai urutan datang.
+Waktu tunggunya termasuk dalam `REDIS_COMMAND_TIMEOUT`: bila terlewati,
+pipeline gagal dengan `RedisConnectionException` yang menyatakan bahwa tidak
+ada yang dikirim. Pipeline yang memblok tidak ikut antrean ini.
 
 Bila dikirim sendiri, `Redis.command(['MULTI'])` melempar
 `UnsupportedError`: semua pemanggil di satu isolate berbagi koneksinya,

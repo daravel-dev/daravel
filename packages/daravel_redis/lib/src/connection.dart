@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart' show ClientSockets;
 import 'package:meta/meta.dart';
@@ -280,7 +281,7 @@ final class RedisConnection {
     _pending.add(command);
     _unwritten++;
     _scheduleFlush();
-    final limit = command.limit.inMicroseconds;
+    final limit = command._left;
     if (limit > 0) {
       final deadline = command._deadline = now + limit;
       if (_timer == null || deadline < _wakeAt) {
@@ -333,7 +334,7 @@ final class RedisConnection {
         // has not heard of them yet.
         for (final command in _pending.skip(first)) {
           if (command._deadline != 0) {
-            command._deadline = now + command.limit.inMicroseconds;
+            command._deadline = now + command._left;
           }
         }
       }
@@ -617,6 +618,7 @@ final class RedisCommand<T> {
     this.args,
     this._read, {
     required this.limit,
+    this.waited = Duration.zero,
     this.undo,
     this.refused,
   });
@@ -635,6 +637,14 @@ final class RedisCommand<T> {
 
   /// How long the reply may take; zero is without limit.
   final Duration limit;
+
+  /// How much of [limit] was over before it came to its connection.
+  final Duration waited;
+
+  /// What is left of [limit], in microseconds; 0 is without limit.
+  int get _left => limit == Duration.zero
+      ? 0
+      : max(1, limit.inMicroseconds - waited.inMicroseconds);
 
   /// Gives what is sent behind the command when the connection is given
   /// up first.

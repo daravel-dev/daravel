@@ -318,6 +318,13 @@ final replies = await Redis.connection().pipeline([
 final [stock, orders] = replies.last! as List;
 ```
 
+At most eight transactions, or pipelines with a `SELECT`, run at a time in
+each isolate, so that a storm of requests does not open a connection each.
+The next ones wait in line, first come, first served. The wait is part of
+`REDIS_COMMAND_TIMEOUT`: past it the pipeline fails with a
+`RedisConnectionException` that says that nothing was sent. A pipeline that
+blocks does not wait in this line.
+
 Alone, `Redis.command(['MULTI'])` throws an `UnsupportedError`: all callers
 of the isolate share its connection, and the commands of another request
 would run inside the transaction. `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` and
