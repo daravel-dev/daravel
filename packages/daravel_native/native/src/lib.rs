@@ -12,6 +12,7 @@ pub mod ffi;
 pub mod http1;
 pub mod json;
 pub mod mysql;
+mod pipe;
 pub mod postgres;
 pub mod rows;
 pub mod wire;

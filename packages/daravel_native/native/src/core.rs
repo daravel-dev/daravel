@@ -16,13 +16,14 @@ use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Poll, Token, Waker};
 
 use crate::http1::{self, Chunked, Framing};
+use crate::pipe::Pipes;
 use crate::rows::{DbError, Event, Outcome, Rows};
 use crate::wire::Reader;
 use crate::{mysql, postgres};
 
 const LISTENER: Token = Token(0);
 const WAKER: Token = Token(1);
-const SCRATCH: usize = 64 * 1024;
+pub(crate) const SCRATCH: usize = 64 * 1024;
 /// How often deadlines are looked at.
 const TICK: Duration = Duration::from_millis(250);
 /// Bytes a client may send ahead of its answer before it is not read.
@@ -47,18 +48,18 @@ pub struct HttpLimits {
 
 // ---- records to Dart ----
 
-fn put32(b: &mut [u8], at: usize, v: u32) {
+pub(crate) fn put32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
-fn put64(b: &mut [u8], at: usize, v: u64) {
+pub(crate) fn put64(b: &mut [u8], at: usize, v: u64) {
     b[at..at + 8].copy_from_slice(&v.to_le_bytes());
 }
 
 /// The records that wait for Dart, each a multiple of 8 bytes long and
 /// starting with its kind and its length.
 #[derive(Default)]
-struct Batch {
-    b: Vec<u8>,
+pub(crate) struct Batch {
+    pub b: Vec<u8>,
     ends: VecDeque<usize>,
     taken: usize,
 }
@@ -67,13 +68,13 @@ impl Batch {
     fn is_empty(&self) -> bool {
         self.ends.is_empty()
     }
-    fn begin(&mut self, kind: u32, head: usize) -> usize {
+    pub fn begin(&mut self, kind: u32, head: usize) -> usize {
         let at = self.b.len();
         self.b.resize(at + head, 0);
         put32(&mut self.b, at, kind);
         at
     }
-    fn end(&mut self, at: usize) {
+    pub fn end(&mut self, at: usize) {
         self.b.resize(self.b.len().next_multiple_of(8), 0);
         let n = (self.b.len() - at) as u32;
         put32(&mut self.b, at + 4, n);
@@ -376,12 +377,14 @@ pub struct Core {
     pub waker: Arc<Waker>,
     listener: Option<TcpListener>,
     limits: HttpLimits,
-    /// HTTP connections at even tokens from 2, database ones at odd.
+    /// HTTP connections at the tokens 2, 5, ..., database ones at 3, 6, ...,
+    /// plain sockets at 4, 7, ...
     http: Vec<Option<Http>>,
     http_free: Vec<usize>,
     http_open: usize,
     accepting: bool,
     db: Vec<Option<Db>>,
+    pipes: Pipes,
     pool: Option<Arc<Pool>>,
     queue: VecDeque<Query>,
     asked: bool,
@@ -414,6 +417,7 @@ impl Core {
             http_open: 0,
             accepting: true,
             db: Vec::new(),
+            pipes: Pipes::default(),
             pool: None,
             queue: VecDeque::new(),
             asked: false,
@@ -462,7 +466,8 @@ impl Core {
 
     /// Whether a deadline can pass while nothing arrives.
     pub fn ticks(&self) -> bool {
-        self.http_open > 0
+        self.pipes.ticks()
+            || self.http_open > 0
             || !self.accepting
             || !self.queue.is_empty()
             || self.db.iter().flatten().any(|c| c.load() > 0 || !c.ready())
@@ -478,6 +483,9 @@ impl Core {
         }
         self.route();
         self.flush();
+        if self.pipes.unread() {
+            self.pipes.resume(&mut self.batch);
+        }
         let mut wait = Duration::ZERO;
         let until = self.now + budget;
         loop {
@@ -517,8 +525,9 @@ impl Core {
             match e.token() {
                 LISTENER => self.accept(),
                 WAKER => self.asked = false,
-                Token(t) if t % 2 == 0 => {
-                    let k = t / 2 - 1;
+                Token(t) if t % 3 == 1 => self.pipes.event((t - 4) / 3, e, &mut self.batch),
+                Token(t) if t % 3 == 2 => {
+                    let k = (t - 2) / 3;
                     if e.is_writable() {
                         self.http_write(k);
                     }
@@ -527,7 +536,7 @@ impl Core {
                     }
                 }
                 Token(t) => {
-                    let k = t / 2 - 1;
+                    let k = t / 3 - 1;
                     if e.is_writable() {
                         self.db_write(k);
                     }
@@ -555,6 +564,15 @@ impl Core {
                 3 => Reader::new(rec).u64().map(|id| self.abort(id)),
                 4 => {
                     self.stop();
+                    Some(())
+                }
+                5 => self.pipes.connect(rec, self.poll.registry(), &mut self.batch, self.now),
+                6 => self.pipes.write(rec),
+                7 => Reader::new(rec).u64().map(|id| self.pipes.close(id)),
+                8 => {
+                    let mut r = Reader::new(rec);
+                    let (id, paused) = (r.u64()?, r.u32()?);
+                    self.pipes.pause(id, paused != 0, &mut self.batch);
                     Some(())
                 }
                 _ => None,
@@ -698,7 +716,7 @@ impl Core {
                         self.http.push(None);
                         self.http.len() - 1
                     });
-                    let token = Token(2 * k + 2);
+                    let token = Token(3 * k + 2);
                     let both = Interest::READABLE | Interest::WRITABLE;
                     if self.poll.registry().register(&mut sock, token, both).is_err() {
                         self.http_free.push(k);
@@ -1053,7 +1071,7 @@ impl Core {
         let mut db = db;
         db.leaving = false;
         let _ = db.sock.set_nodelay(true);
-        self.poll.registry().register(&mut db.sock, Token(2 * k + 3), Interest::READABLE | Interest::WRITABLE)?;
+        self.poll.registry().register(&mut db.sock, Token(3 * k + 3), Interest::READABLE | Interest::WRITABLE)?;
         self.db[k] = Some(db);
         Ok(Some(k))
     }
@@ -1248,6 +1266,7 @@ impl Core {
         if !self.accepting {
             self.accept();
         }
+        self.pipes.tick(now, &mut self.batch);
         self.share();
     }
 }
@@ -1295,7 +1314,7 @@ fn digits(mut v: u64) -> (usize, [u8; 20]) {
 
 /// Writes what waits in `out` and then `parts`; keeps what the socket does
 /// not take. A socket that fails is found by its next read.
-fn send(sock: &mut TcpStream, out: &mut Vec<u8>, sent: &mut usize, parts: &[&[u8]]) {
+pub(crate) fn send(sock: &mut TcpStream, out: &mut Vec<u8>, sent: &mut usize, parts: &[&[u8]]) {
     while *sent < out.len() {
         match sock.write(&out[*sent..]) {
             Ok(n) if n > 0 => *sent += n,

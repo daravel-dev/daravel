@@ -27,6 +27,25 @@ final class CoreDatabaseError implements Exception {
   String toString() => server ? '$message ($code, $sqlState)' : message;
 }
 
+/// What a socket of the core hears.
+final class CoreSocketEvents {
+  CoreSocketEvents({
+    required this.opened,
+    required this.data,
+    required this.closed,
+  });
+
+  /// The connect ended: an error number of the system, or 0.
+  final void Function(int error, int localPort) opened;
+  final void Function(Uint8List bytes) data;
+
+  /// The end, once: 0 when the peer closed.
+  final void Function(int error) closed;
+
+  /// Something was written that nothing has come back for yet.
+  bool _waits = false;
+}
+
 /// One request as the native side read it.
 typedef CoreRequest = void Function(Uint8List batch, ByteData data, int at);
 
@@ -261,6 +280,77 @@ final class NativeCore {
     return (_pending[id] = Completer<CoreResult>()).future;
   }
 
+  // ---- plain sockets ----
+
+  final Map<int, CoreSocketEvents> _sockets = HashMap<int, CoreSocketEvents>();
+  int _nextSocket = 1;
+
+  /// Sockets with something written and no answer yet.
+  int _waiting = 0;
+
+  int connectSocket(
+    InternetAddress address,
+    int port,
+    Duration timeout,
+    CoreSocketEvents events,
+  ) {
+    final id = _nextSocket++;
+    final raw = address.rawAddress;
+    final at = _begin(5, 24);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, timeout.inMilliseconds, Endian.little)
+      ..setUint16(at + 20, port, Endian.little)
+      ..setUint8(at + 22, raw.length)
+      ..setUint8(at + 23, 0);
+    _bytes(raw);
+    _sockets[id] = events;
+    _end(at);
+    return id;
+  }
+
+  void writeSocket(int id, List<int> bytes, int offset, int count) {
+    final events = _sockets[id];
+    if (events == null) return;
+    final at = _begin(6, 24);
+    _ensure(count);
+    _out.setRange(_length, _length + count, bytes, offset);
+    _length += count;
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, count, Endian.little)
+      ..setUint32(at + 20, 0, Endian.little);
+    if (!events._waits) {
+      events._waits = true;
+      _waiting++;
+    }
+    _end(at);
+  }
+
+  void closeSocket(int id) {
+    final events = _sockets.remove(id);
+    if (events == null) return;
+    _answered(events);
+    final at = _begin(7, 16);
+    _outData.setUint64(at + 8, id, Endian.little);
+    _end(at);
+  }
+
+  void pauseSocket(int id, {required bool paused}) {
+    final at = _begin(8, 20);
+    _outData
+      ..setUint64(at + 8, id, Endian.little)
+      ..setUint32(at + 16, paused ? 1 : 0, Endian.little);
+    _end(at);
+  }
+
+  void _answered(CoreSocketEvents events) {
+    if (events._waits) {
+      events._waits = false;
+      _waiting--;
+    }
+  }
+
   void _param(Object? value) {
     switch (value) {
       case null:
@@ -373,7 +463,7 @@ final class NativeCore {
     // Nothing in Dart can go on before a reply or a request comes: a short
     // wait here saves two thread switches. A timer or another port waits at
     // most as long.
-    final idle = said > 0 && openRequests <= _pending.length;
+    final idle = said > 0 && openRequests <= _pending.length + _waiting;
     final n = dnTurn(
       _core,
       _outPointer,
@@ -415,6 +505,26 @@ final class NativeCore {
         case 3:
           openRequests--;
           gone?.call(d.getUint64(at + 8, Endian.little));
+        case 4:
+          final id = d.getUint64(at + 8, Endian.little);
+          final error = d.getUint32(at + 16, Endian.little);
+          (error == 0 ? _sockets[id] : _sockets.remove(id))?.opened(
+            error,
+            d.getUint16(at + 20, Endian.little),
+          );
+        case 5:
+          final events = _sockets[d.getUint64(at + 8, Endian.little)];
+          if (events != null) {
+            _answered(events);
+            final n = d.getUint32(at + 16, Endian.little);
+            events.data(Uint8List(n)..setRange(0, n, b, at + 24));
+          }
+        case 6:
+          final events = _sockets.remove(d.getUint64(at + 8, Endian.little));
+          if (events != null) {
+            _answered(events);
+            events.closed(d.getUint32(at + 16, Endian.little));
+          }
       }
       at += length;
     }

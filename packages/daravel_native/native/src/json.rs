@@ -3,13 +3,16 @@
 //! cast, accessor or hook are written from their bytes; for the others Dart
 //! hands over finished JSON in a buffer of its own ([RAW]).
 //!
-//! The plan, little endian: a list of steps.
-//! - 1 cell:    u8 1, u8 source, u8 form, u8 0, u32 column, u32 n, n bytes
-//!              written before the value (`{"id":`, `,"text":`)
-//! - 2 literal: u8 2, 0, 0, 0, u32 n, n bytes
-//! - 3 related: u8 3, u8 0, u8 links, u8 0, u32 n, n bytes written before
-//!              the value, u32 m, m bytes of steps for the row the link
-//!              names; `null` when it is -1
+//! The plan, little endian, is a list of steps:
+//!
+//! ```text
+//! cell     u8 1, u8 source, u8 form, u8 0, u32 column, u32 n, n bytes
+//!          written before the value (`{"id":`, `,"text":`)
+//! literal  u8 2, 0, 0, 0, u32 n, n bytes
+//! related  u8 3, u8 0, u8 links, u8 0, u32 n, n bytes written before the
+//!          value, u32 m, m bytes of steps for the row the link names;
+//!          `null` when it is -1
+//! ```
 use crate::wire::Reader;
 
 pub const TEXT: u8 = 0;

@@ -13,6 +13,7 @@ export 'src/core/core.dart' show CoreDatabaseError, NativeCore;
 export 'src/core/driver.dart' show CoreDriver;
 export 'src/core/json.dart' show JsonPlan;
 export 'src/core/result.dart';
+export 'src/core/socket.dart';
 
 /// `withNativeCore()` on the application builder.
 extension NativeCoreApplicationBuilder on ApplicationBuilder {
