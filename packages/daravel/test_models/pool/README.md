@@ -2,7 +2,7 @@
 
 Runs `lib/src/database/postgres/pg_pool.dart` through every order of events, for a few callers and connections. It is for those who work on the pool. It does not make the pool "verified": it says something about the scenes in `play.dart`, and nothing about the rest.
 
-`make.dart` copies the pool and `pg_alarm.dart` as they are. It replaces only the imports, by the simulated connection and clock of `sim.dart`, and the milliseconds by which a timer is rounded. `play.dart` has callers that use the pool as `postgres_driver.dart` does. A connect may also end with the server having no connection left; that the pause after it is over is an event, too. Whatever takes time (a connect, a reset, a statement, an answer, the closing of a socket, the next deadline, `close()`) is an event, and `main.dart` tries each that can come next, from the start each time. In two scenes a caller also comes or leaves, or the pool closes, after any microtask of another event.
+`make.dart` copies the pool and `pg_alarm.dart` as they are. It replaces only the imports, by the simulated connection and clock of `sim.dart`, and the milliseconds by which a timer is rounded. `play.dart` has callers that use the pool as `postgres_driver.dart` does. A connect may also end with the server having no connection left; that the pause after it is over is an event, too, and that the pool then asks again for those that wait. Whatever takes time (a connect, a reset, a statement, an answer, the closing of a socket, the next deadline, `close()`) is an event, and `main.dart` tries each that can come next, from the start each time. In two scenes a caller also comes or leaves, or the pool closes, after any microtask of another event.
 
 After each event:
 

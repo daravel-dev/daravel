@@ -23,6 +23,9 @@ final class World {
   /// is an event, not a time.
   bool isPaused = false;
 
+  /// Whether the pool has yet to ask again after that, an event as well.
+  bool asksAgain = false;
+
   /// What nobody caught.
   final List<Object> uncaught = <Object>[];
 

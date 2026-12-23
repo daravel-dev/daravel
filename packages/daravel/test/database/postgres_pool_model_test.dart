@@ -30,6 +30,7 @@ const Map<String, (String, String)> finds = {
   'refused-counts': ('full', 'places are taken by'),
   'refused-has-room': ('full', 'wait while there is a connection or a place'),
   'grows-for-the-next': ('full', 'wait while there is a connection or a place'),
+  'asks-no-more': ('full', 'wait, and nobody asks the server again'),
   'promised-to-nobody': ('one-line', '1 places are promised to 0 callers'),
   'promise-stays': ('one-line', '1 places are promised to 0 callers'),
 };

@@ -145,4 +145,62 @@ void main() {
       allOf(contains('Too many connections'), contains('DB_POOL_SIZE')),
     );
   });
+
+  test('a pool that lost its connections answers 503 to all that ask at '
+      'once', () async {
+    server.room = 1;
+    final db = driver();
+    await db.connect();
+    server
+      ..room = 0
+      ..drop();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    server.refused = 0;
+    final watch = Stopwatch()..start();
+    final errors = await Future.wait([
+      for (var i = 0; i < 5; i++)
+        db
+            .select('SELECT ? AS n', [i])
+            .then<Object?>((_) => null, onError: (Object error) => error),
+    ]);
+    expect(errors, everyElement(isA<PoolExhaustedException>()));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    // Each asks once, and once more when it had waited for another.
+    expect(server.refused, lessThanOrEqualTo(10));
+  });
+
+  test('who waits gets a connection once the server has room, though nobody '
+      'else asks', () async {
+    server.room = 1;
+    final db = driver();
+    await db.connect();
+    server.before = (value) =>
+        Future<void>.delayed(Duration(milliseconds: value == 1 ? 2500 : 0));
+    final first = db.select('SELECT ? AS n', [1]);
+    final watch = Stopwatch()..start();
+    final second = db.select('SELECT ? AS n', [2]);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(server.refused, 1);
+    server.room = 2;
+    await second;
+    expect(watch.elapsedMilliseconds, inInclusiveRange(900, 2200));
+    await first;
+  });
+
+  test('who has waited longest is next, whoever asked the server '
+      'meanwhile', () async {
+    server
+      ..room = 1
+      ..before = (_) => Future<void>.delayed(const Duration(milliseconds: 700));
+    final db = driver(connectTimeout: const Duration(seconds: 10));
+    await db.connect();
+    final order = <int>[];
+    final asked = <Future<void>>[];
+    for (var i = 0; i < 5; i++) {
+      asked.add(db.select('SELECT ? AS n', [i]).then((_) => order.add(i)));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+    }
+    await Future.wait(asked);
+    expect(order, [0, 1, 2, 3, 4]);
+  });
 }

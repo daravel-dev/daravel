@@ -182,6 +182,11 @@ const Map<String, (String, String)> faults = {
     }
 ''',
   ),
+  // Nobody asks again for those that wait.
+  'asks-no-more': (
+    '          _recovery.by(_growsAt);\n',
+    '          if (_taken < 0) _recovery.by(_growsAt);\n',
+  ),
   // Two that the pool had.
   'promised-to-nobody': (
     'if (line._isReserved && _promised < _waiters.length) {',
@@ -222,6 +227,12 @@ void make(String postgres, String model, String to, {String? fault}) {
   // That the pause after a refusal is over is an event of its own.
   pool = _once(
     pool,
+    '      return _room < _settings.maxConnections ? _growsAt : never;\n',
+    '      return never;\n',
+    'the pause that began anew',
+  );
+  pool = _once(
+    pool,
     '_growsAt = pgNow() + _pause',
     'world.isPaused = true',
     'the pause',
@@ -231,6 +242,12 @@ void make(String postgres, String model, String to, {String? fault}) {
     'pgNow() >= _growsAt',
     '!world.isPaused',
     'the end of the pause',
+  );
+  pool = _once(
+    pool,
+    '_recovery.by(_growsAt)',
+    'world.asksAgain = true',
+    'the alarm after the pause',
   );
   final rest = pool.split('\n').where((line) => !line.startsWith('import '));
   File('$to/pg_pool.dart').writeAsStringSync(

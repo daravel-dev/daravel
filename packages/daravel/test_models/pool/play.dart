@@ -525,6 +525,12 @@ final class Play {
     if (world.isPaused && !pool.isClosing) {
       can['the pause is over'] = () => world.isPaused = false;
     }
+    if (world.asksAgain && !world.isPaused && !pool.isClosing) {
+      can['the pool asks again'] = () {
+        world.asksAgain = false;
+        pool.askAgain();
+      };
+    }
     for (final force in scene.closes) {
       // The driver closes again, with force, when the first takes long.
       if (forced == null || (forced == false && force && !hasClosed)) {
@@ -661,6 +667,9 @@ final class Play {
     final waits = pool.waiting.length + pool.reading.length;
     if (waits > 0 && (free.isNotEmpty || pool.taken < pool.room)) {
       _wrong('$waits wait while there is a connection or a place');
+    }
+    if (waits > 0 && pool.room < scene.max && !world.asksAgain) {
+      _wrong('$waits wait, and nobody asks the server again');
     }
     if (pool.promised > pool.waiting.length && !pool.isClosing) {
       _wrong(
@@ -815,7 +824,7 @@ final class Play {
     final parts = <Object>[
       pool.taken, ' ', pool.promised, ' ', pool.ending, ' ', //
       pool.isClosing, ' ', forced ?? '-', _closing, //
-      ' ', pool.room, world.isPaused,
+      ' ', pool.room, world.isPaused, world.asksAgain,
     ];
     final names = <PgWireConnection, int>{};
     for (final connection in world.all) {

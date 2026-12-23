@@ -209,4 +209,26 @@ void main() {
     expect(errors, everyElement(isNotNull));
     expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
   });
+
+  for (final sharedReads in [0, 8]) {
+    test('who waits gets a connection once the server has room, though nobody '
+        'else asks, sharing $sharedReads', () async {
+      final full = await _Full.start()
+        ..room = 1
+        ..work = Duration.zero;
+      final db = full.driver(sharedReads: sharedReads);
+      await db.connect();
+      full.work = const Duration(milliseconds: 2500);
+      final first = db.transaction((tx) => tx.select('select n'));
+      final watch = Stopwatch()..start();
+      final second = db.transaction((tx) async => watch.elapsedMilliseconds);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(full.refused, 1);
+      full
+        ..room = 2
+        ..work = Duration.zero;
+      expect(await second, inInclusiveRange(900, 2200));
+      await first;
+    });
+  }
 }

@@ -55,6 +55,9 @@ final class PgWirePool implements PgPool {
   int get lines => _lines.length + _ending;
   int _ending = 0;
   late final PgAlarm _alarm = PgAlarm(_waitedTooLong);
+
+  /// Rings when the pause after a refusal is over.
+  late final PgAlarm _recovery = PgAlarm(_askAgain);
   bool _isClosing = false;
 
   static const int _maxAge = 12 * 3600 * 1000000;
@@ -212,6 +215,16 @@ final class PgWirePool implements PgPool {
     }
   }
 
+  /// Those that wait ask the server again, though nobody else comes.
+  int _askAgain(int now) {
+    if (!_mayGrow) {
+      // Refused again meanwhile, or as large as it may be.
+      return _room < _settings.maxConnections ? _growsAt : never;
+    }
+    _grow();
+    return never;
+  }
+
   /// A connection that the pool has, after the server refused another: one that
   /// became free meanwhile, else the next, for whoever stands where this one
   /// would had it waited from the start.
@@ -344,6 +357,7 @@ final class PgWirePool implements PgPool {
           _taken--;
           _room = _taken;
           _growsAt = pgNow() + _pause;
+          _recovery.by(_growsAt);
           _onFull?.call(_taken, error);
           return _haveInstead(deadline);
         }
@@ -587,6 +601,7 @@ final class PgWirePool implements PgPool {
   @override
   Future<void> close({bool force = false}) async {
     _isClosing = true;
+    _recovery.stop();
     _alarm.stop();
     for (final waiting in [_waiters, _readers]) {
       while (waiting.isNotEmpty) {
