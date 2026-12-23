@@ -412,11 +412,12 @@ final class ScoutBuilder<T extends Model> {
       for (final c in columns)
         "coalesce(to_tsvector(?::regconfig, ${grammar.wrap(_qualify(c))}), '')",
     ].join(' || ');
-    // As Scout: the rank's query takes no language.
-    query.builder.orderByRaw('ts_rank($vectors, $_tsquery(?)) desc', [
-      for (final _ in columns) _language,
-      this.query,
-    ]);
+    // The language of the condition, as Scout 11: with the session's default
+    // the words would be stemmed otherwise and rank 0.
+    query.builder.orderByRaw(
+      'ts_rank($vectors, $_tsquery(?::regconfig, ?)) desc',
+      [for (final _ in columns) _language, _language, this.query],
+    );
   }
 
   double get _similarity {
