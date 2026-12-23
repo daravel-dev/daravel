@@ -1236,10 +1236,14 @@ final class DatabaseManager {
   /// either, but its body goes on, holds the connection, and may wait for this
   /// call: [callback] then runs when that transaction has ended, and this
   /// returns before. [failure] is what the log says if it fails there.
+  ///
+  /// With [queries], the connections that [callback] works on, it waits only
+  /// for a broken transaction on one of these, and runs now otherwise.
   @internal
   static Future<void> afterwards(
     FutureOr<void> Function() callback, {
     String failure = _rollbackFailure,
+    List<(DatabaseManager, String?)>? queries,
   }) async {
     var zone = Zone.current;
     var scope = zone[_scopeKey] as _TransactionScope?;
@@ -1249,8 +1253,11 @@ final class DatabaseManager {
       zone = scope.endedIn ?? scope.calledIn;
       scope = zone[_scopeKey] as _TransactionScope?;
     }
-    if (scope != null && !scope.isBaseline && scope.isClosed) {
-      return scope.handOver(callback, failure);
+    if (scope != null &&
+        !scope.isBaseline &&
+        scope.isClosed &&
+        (queries == null || scope.isBrokenOn(queries))) {
+      return scope.handOver(callback, failure, queries);
     }
     if (left.isEmpty) {
       return await callback();
@@ -1670,9 +1677,12 @@ final class DatabaseManager {
   /// remaining callbacks still run. The original rollback error is preserved.
   ///
   /// When the transaction around this one is over by then (its timeout
-  /// passed), the callback runs outside it. When it is broken (this savepoint
-  /// could not roll back), the callback runs once that one has ended: its body
-  /// goes on and holds the connection.
+  /// passed), the callback runs outside it. When it is broken (a savepoint of
+  /// it, this one or another, could not roll back), the callback runs once
+  /// that one has ended, which is after [transaction] has returned or tried
+  /// again: the body goes on and holds the connection, and [callback] may need
+  /// it. The lock of a unique job does not wait for that, unless its store
+  /// works on that connection.
   ///
   /// A callback that waits for the next savepoint of the level never ends.
   /// A query of the level does not wait for callbacks, but it does wait for a
@@ -1693,6 +1703,27 @@ final class DatabaseManager {
     _activeScope(connection)?..ensureReachable('afterRollback'),
     callback,
   );
+
+  /// [afterRollback] for a [callback] that does not wait for a broken
+  /// transaction: it hands over itself what has to ([afterwards]).
+  @internal
+  void afterRollbackAtOnce(FutureOr<void> Function() callback) {
+    _atOnce[callback] = true;
+    afterRollback(callback);
+  }
+
+  /// [afterRollbackAtOnce] as [afterRollbackOn].
+  @internal
+  void afterRollbackAtOnceOn(
+    String? connection,
+    FutureOr<void> Function() callback,
+  ) {
+    _atOnce[callback] = true;
+    afterRollbackOn(connection, callback);
+  }
+
+  /// The callbacks of [afterRollbackAtOnce].
+  static final Expando<bool> _atOnce = Expando();
 
   void _afterRollback(
     _TransactionScope? active,
@@ -1769,7 +1800,12 @@ final class DatabaseManager {
   ) async {
     for (final callback in callbacks) {
       try {
-        await CancellationToken.uncancellable(() => afterwards(callback));
+        await CancellationToken.uncancellable(
+          () => afterwards(
+            callback,
+            queries: _atOnce[callback] == true ? const [] : null,
+          ),
+        );
       } on Object catch (error, stackTrace) {
         _logger?.error(_rollbackFailure, error: error, stackTrace: stackTrace);
       }
@@ -2375,12 +2411,34 @@ final class _TransactionScope implements TransactionLevel {
   /// and its body runs on.
   bool get isOver => endedIn != null || givenUp || (_parent?.isOver ?? false);
 
+  /// Whether this level, or one around it, holds one of [connections] although
+  /// it is closed.
+  bool isBrokenOn(List<(DatabaseManager, String?)> connections) {
+    _TransactionScope? level = this;
+    while (level != null) {
+      if (level.isClosed && !level.isOver) {
+        for (final (db, name) in connections) {
+          if (identical(db, level.owner) &&
+              level.connectionName == (name ?? db.config.defaultConnection)) {
+            return true;
+          }
+        }
+      }
+      level = level.around;
+    }
+    return false;
+  }
+
   /// What waits for this level to end ([handOver]).
   final List<Future<void> Function()> _handedOver = [];
 
   /// Runs [callback] once this level, which is closed, has ended; its error is
   /// logged as [failure].
-  void handOver(FutureOr<void> Function() callback, String failure) {
+  void handOver(
+    FutureOr<void> Function() callback,
+    String failure,
+    List<(DatabaseManager, String?)>? queries,
+  ) {
     // The body of a savepoint may never end when the level around it has.
     var level = this;
     while (level._parent?.isClosed == true) {
@@ -2392,7 +2450,11 @@ final class _TransactionScope implements TransactionLevel {
         ? null
         : Context.current.dehydrate();
     Future<void> run() => CancellationToken.uncancellable(
-      () => DatabaseManager.afterwards(callback, failure: failure),
+      () => DatabaseManager.afterwards(
+        callback,
+        failure: failure,
+        queries: queries,
+      ),
     );
     level._handedOver.add(
       () => zone.run(() async {

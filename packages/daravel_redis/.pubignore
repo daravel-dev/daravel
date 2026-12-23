@@ -2,6 +2,7 @@
 build/
 coverage/
 .dart_tool/
+test/broken_level_locks_test.dart
 test/debounce_undo_test.dart
 test/fixtures/presence_server.dart
 test/presence_stop_test.dart
