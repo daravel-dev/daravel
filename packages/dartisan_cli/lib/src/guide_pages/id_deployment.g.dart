@@ -295,8 +295,9 @@ Di Windows, jalankan beberapa proses berisi satu isolate (`APP_PROCESSES`
 dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)). Dengan beberapa
 isolate dalam satu proses, jalankan ulang server setelah sebuah worker crash
 di sana, atau setelah rolling restart terpaksa mematikan worker yang
-terblokir: sejak itu sebagian koneksi baru tidak pernah dijawab, walaupun
-worker penggantinya sudah berjalan.
+terblokir: sejak itu sebagian koneksi baru menunggu sampai koneksi berikutnya
+datang, walaupun worker penggantinya sudah berjalan. Saat lalu lintas sepi,
+klien sudah menyerah sebelum itu.
 
 ### Isolate yang berjalan pada saat yang sama
 
