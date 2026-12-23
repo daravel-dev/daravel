@@ -288,7 +288,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   the error at `error` level (at most one entry a minute, with the number
   left out), so alert on those entries.
 - `tries` counts every reservation, including a release by middleware
-  (`WithoutOverlapping`, `RateLimitedJob`) or `ctx.release()`. A job reserved
+  (`WithoutOverlapping`, `RateLimitedJob`) or `ctx.release()`. As in Laravel, a
+  worker that dies uses up a try too, even before the handler began: with
+  `tries: 1` (the default) such a job fails without having run. A job reserved
   again after its last try fails with `MaxAttemptsExceededException` without
   running, as in Laravel, and so does a job reserved after its `retryUntil`
   (`queue:retry` starts that window again); a job released until a lock frees
@@ -325,6 +327,12 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   application has shut down, the process ends, with whatever the handler
   still did. The same goes for any command whose jobs ran past their
   timeout.
+- The `timeout` is that of the whole attempt, as in Laravel: job middleware
+  counts towards it, and one that waits for ever fails or releases the job
+  like a handler that does. The handler of an attempt given up in its
+  middleware does not begin any more. Middleware around a handler past its
+  timeout gets the `TimeoutExceededException` from `next()`, and has 5 seconds
+  to clean up.
 - A `timeout` is cooperative: it marks the job and cancels what checks
   `ctx.cancelled` or the cancellation token, but it does not stop
   CPU-bound synchronous work.
@@ -413,9 +421,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   - The master's limit counts from the job's *reservation*, as the driver's
     `retry_after` does; the margin is only a reserve for the master
     deciding late and the kill (about 0.1 ms). The processor's
-    timeout counts from the start of `handle`, so the master's limit comes
-    earlier by `fromJson` and the middleware; `HORIZON_KILL_GRACE` covers
-    the usual difference.
+    timeout counts from the start of the middleware, so the master's limit
+    comes earlier by `fromJson` and the `JobProcessing` listeners;
+    `HORIZON_KILL_GRACE` covers the usual difference.
   - Synchronous work that must not keep a worker silent belongs in an
     isolate of its own (`Concurrency.run`).
   - Known limits: a worker in another process or on another host (another
@@ -430,16 +438,22 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   await) fails the attempt once the handler has returned, never while it
   still runs.
 - The database and Redis queues give a reserved job to another worker after
-  `QUEUE_RETRY_AFTER` (90 seconds). While a job runs, the worker extends its
-  reservation every half `retry_after`, so a long job is not run twice at
-  once; the job of a worker that stops responding waits `retry_after`. As in
+  `QUEUE_RETRY_AFTER` (90 seconds). From the moment it takes a job, the worker
+  extends its reservation every half `retry_after`, so a long job, or one that
+  waits for a slow `JobProcessing` listener, is not run twice at once. Before
+  the handler begins it does so for as long as the job's `timeout`, no longer.
+  The job of a worker that stops responding waits `retry_after`. As in
   Laravel, keep `QUEUE_RETRY_AFTER` above the longest job `timeout`: the
   worker warns when a job's timeout (or `--timeout`) is not below it.
   On Redis and the database queue, a worker that lost its reservation
   anyway (a handler that blocked its isolate past `retry_after`, so the
   extension could not run) no longer deletes or releases the job another
   worker has taken since: the call does nothing, and the worker logs one
-  warning per job ("ran past retry_after"). Raise `retry_after` above the
+  warning per job ("ran past retry_after"). It does not start such a job
+  either, sends no `JobProcessed` for it, and leaves its unique lock to the
+  worker that has the job. When the other worker has finished by then, the job
+  is not in the queue any more, as after a `queue:clear`, and both send
+  `JobProcessed`. Raise `retry_after` above the
   longest job when you see it. Laravel's database queue checks only that
   the row exists.
 - The database queue reads past jobs a Laravel app pushed onto the same
@@ -462,7 +476,10 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   way when the body returns, and then fails before the commit, rolls the
   transaction back whatever handles its future. A push that fails after the
   commit cannot undo it: `DB.transaction` throws its error, and the event
-  `JobPushFailedAfterCommit` is sent.
+  `JobPushFailedAfterCommit` is sent. As in Laravel, a process that dies between
+  the commit and the push loses the job, and leaves its unique lock until
+  `uniqueFor` ends: with the queue in the same database, `beforeCommit()` makes
+  the job part of the transaction.
 
 An idle worker waits up to `--sleep` (3 seconds, as Laravel's) between
 empty polls, but a push wakes it at once: on PostgreSQL the database queue
@@ -768,6 +785,10 @@ The zone database is compiled into
 the binary (about 0.5 MB, with the alias names PHP accepts: `UTC`, `GMT`,
 `US/Eastern`, ...); an unknown zone name throws at boot, and `dartisan lint`
 reports it (`invalid_timezone`).
+
+As in cron and Laravel, a task with both a day of the month and days of the week
+runs on every day that matches either: `monthlyOn(31).weekdays()` runs on each
+weekday and on the 31st. Use `when(...)` for a day that has to match both.
 
 ### Sub-minute tasks
 

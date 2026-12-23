@@ -188,6 +188,7 @@ final class HorizonCommand extends DaravelCommand {
         createApp,
         config,
         driver: queues.connection,
+        defaultConnection: queues.config.defaultConnection,
         logger: app.logger,
         coordinator: coordinator?.listen(),
         store: channel,

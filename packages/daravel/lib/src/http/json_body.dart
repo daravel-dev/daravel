@@ -3,7 +3,8 @@ import 'dart:typed_data';
 
 import '../foundation/utf8_json.dart';
 
-/// The JSON value in the UTF-8 [bytes] of a request body.
+/// The JSON value in the UTF-8 [bytes] of a request body that `JsonReader`
+/// gave up on.
 ///
 /// Throws a [FormatException] for what is no JSON, and for a number outside
 /// the double range (`1e309` decodes to Infinity): `numeric` would accept

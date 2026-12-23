@@ -496,7 +496,7 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 | `GET /metrics/jobs`, `/metrics/jobs/{name}`, `/metrics/queues`, `/metrics/queues/{queue}` | The names that have snapshots, and the snapshots of one |
 | `GET /jobs/pending`, `/jobs/completed`, `/jobs/silenced`, `/jobs/failed` | Lists, paged with `limit` (50, at most 500) and `starting_at` |
 | `GET /jobs/{uuid}`, `GET /jobs/failed/{uuid}` | One recorded job; a failed one with its payload and exception |
-| `POST /jobs/retry/{uuid}` | Pushes a failed job back onto its queue |
+| `POST /jobs/retry/{uuid}` | Pushes a failed job back onto its queue. 409 while the job is still in it (Redis): its worker has not removed it yet |
 | `POST /jobs/retry-all` | Pushes back at most 1 000 failed jobs, or 10 seconds' worth, per request. It answers how many are `remaining`; call again with the `after` and `up_to` it gave. 409 while another one runs |
 
 ## Commands

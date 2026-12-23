@@ -74,8 +74,11 @@ final class _FailingProvider implements FailedJobProvider {
 }
 
 /// A provider (another connection) that finds the job's uuid already in
-/// `failed_jobs`: another worker recorded it.
+/// `failed_jobs`, and does not find the row: another worker recorded it.
 final class _RecordedElsewhere implements FailedJobProvider {
+  @override
+  Future<FailedJob?> find(Object id) async => null;
+
   @override
   Future<Object> log({
     required String connection,
@@ -591,6 +594,20 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
       );
     }
 
+    test('reservationOf: held, ended, lost, gone', () async {
+      final q = queue();
+      await q.push(JobPayload.forJob(const Ping()), queue: 'default');
+      final a = (await q.pop('default'))!;
+      expect(await q.reservationOf(a), ReservationState.held);
+      await q.release(a, Duration.zero);
+      expect(await q.reservationOf(a), ReservationState.ended);
+      final b = (await q.pop('default'))!;
+      expect(await q.reservationOf(a), ReservationState.lost);
+      expect(await q.reservationOf(b), ReservationState.held);
+      await q.delete(b);
+      expect(await q.reservationOf(b), ReservationState.gone);
+    });
+
     test(
       'two reservations at 255 attempts: the second failure finds the '
       "uuid in failed_jobs and is not this worker's (no throw, no hook)",
@@ -635,7 +652,8 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
     );
 
     test('a record refused for its uuid while the job is still this '
-        "worker's: the error is thrown (another provider)", () async {
+        "worker's, and no row to find: the error is thrown (another "
+        'provider)', () async {
       Fails.hooks = 0;
       final q = queue();
       await q.push(JobPayload.forJob(const Fails()), queue: 'default');
@@ -648,8 +666,9 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
       expect(await rows(), 1, reason: 'left for the next try');
     });
 
-    test('failed_jobs holds the uuid of the job this worker runs: the error '
-        "is thrown, not read as another worker's (one transaction)", () async {
+    test('failed_jobs holds the uuid of the job this worker runs: the record '
+        "of this failure takes its place, and it is not read as another "
+        "worker's (one transaction)", () async {
       Fails.hooks = 0;
       final q = queue();
       final failed = DatabaseFailedJobProvider(db, table: failedTable);
@@ -663,15 +682,48 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
         exception: 'earlier',
       );
       final job = (await q.pop('default'))!;
-      await expectLater(
-        processor(failed).process(q, job),
-        throwsA(isA<UniqueConstraintViolationException>()),
-      );
-      expect(await rows(), 1, reason: 'rolled back: the job stays');
-      expect(await db.table(failedTable).count(), 1);
-      expect(Fails.hooks, 0);
+      expect(await processor(failed).process(q, job), JobOutcome.failed);
+      expect(await rows(), 0);
+      expect((await failed.all()).single.exception, isNot('earlier'));
+      expect(Fails.hooks, 1);
       expect(warnings(), 0, reason: 'not "ran past retry_after"');
     });
+  });
+
+  test('two retries of each failed job at once, of two processes: each is '
+      'pushed once', () async {
+    final failed = DatabaseFailedJobProvider(db, table: failedTable);
+    final registry = JobRegistry([JobDefinition('ping', (_) => const Ping())]);
+    final (events, container) = (EventDispatcher(), Container());
+    QueueManager manager() => QueueManager(
+      config: const QueueConfig(defaultConnection: 'database'),
+      registry: registry,
+      events: events,
+      container: container,
+      processor: JobProcessor(
+        registry: registry,
+        events: events,
+        failedJobs: failed,
+        container: container,
+      ),
+    )..extend('database', queue);
+    final ids = [
+      for (var i = 0; i < 20; i++)
+        await failed.log(
+          connection: 'database',
+          queue: 'default',
+          payload: JobPayload.forJob(const Ping()).encode(),
+          exception: 'boom',
+        ),
+    ];
+    final (a, b) = (manager(), manager());
+    final retried = [
+      for (final id in ids)
+        ...await [a.retryFailed(id), b.retryFailed(id)].wait,
+    ];
+    expect(retried.nonNulls, hasLength(20));
+    expect(await rows(), 20);
+    expect(await failed.all(), isEmpty);
   });
 
   group('attempts at 255', () {
@@ -737,7 +789,7 @@ void main() {
   forEachDatabase(databaseQueueRq2Tests);
 
   test('sync connection and database failed_jobs: retrying a job that '
-      'fails again keeps a failed_jobs row, and the error shows', () async {
+      'fails again leaves a failed_jobs row of the new failure', () async {
     final dir = Directory.systemTemp.createTempSync('rq2_sync_retry_');
     final app = Application.configure(basePath: dir.path)
         .withEnv({
@@ -773,15 +825,11 @@ void main() {
       }
       final first = await manager.processor.failedJobs.all();
       expect(first, hasLength(1));
-      Object? thrown;
-      try {
-        await manager.retryFailed(first.single.id);
-      } on Object catch (error) {
-        thrown = error;
-      }
+      await manager.retryFailed(first.single.id);
       final after = await manager.processor.failedJobs.all();
-      expect(after, isNotEmpty, reason: 'never 0 rows: the job is not lost');
-      expect(thrown, isNotNull, reason: 'the error shows');
+      expect(after, hasLength(1), reason: 'never 0 rows: the job is not lost');
+      expect(after.single.id, isNot(first.single.id));
+      expect(after.single.uuid, first.single.uuid);
     });
   });
 }

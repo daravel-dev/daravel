@@ -81,6 +81,57 @@ void main() {
       }
     });
 
+    test(
+      'two retries of each failed job at once: each is pushed once',
+      () async {
+        await app.run(() async {
+          final failed = Queue.manager.processor.failedJobs;
+          for (var i = 0; i < 20; i++) {
+            final id = await failed.log(
+              connection: 'database',
+              queue: 'default',
+              payload: JobPayload.forJob(const Fine()).encode(),
+              exception: 'boom',
+            );
+            final retried = await [
+              Queue.manager.retryFailed(id),
+              Queue.manager.retryFailed(id),
+            ].wait;
+            expect(retried.nonNulls, hasLength(1));
+          }
+          expect(await Queue.size('default'), 20);
+          expect(await failed.all(), isEmpty);
+        });
+      },
+    );
+
+    test('a job that fails while its uuid is in failed_jobs already leaves '
+        'the queue', () async {
+      await app.run(() async {
+        await Queue.push(const Fine());
+        final job = (await Queue.connection().pop('default'))!;
+        final failed = Queue.manager.processor.failedJobs;
+        await failed.log(
+          connection: 'database',
+          queue: 'default',
+          payload: job.raw,
+          exception: 'before',
+        );
+        await Queue.manager.processor.failReserved(
+          Queue.connection(),
+          job,
+          StateError('now'),
+        );
+        expect(await Queue.size('default'), 0);
+        final record = (await failed.all()).single;
+        expect(record.exception, startsWith('Bad state: now'));
+        expect(
+          await (Queue.connection() as DatabaseQueue).reservationOf(job),
+          ReservationState.gone,
+        );
+      });
+    });
+
     test('pages, the bound, an unreadable row skipped', () async {
       final count = rows ?? 3000;
       await app.run(() async {

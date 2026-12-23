@@ -324,6 +324,7 @@ void main() {
       // A short target wait, so a backlog of 20 ms jobs needs workers.
       waits: const {'database:a': Duration(seconds: 1)},
     ),
+    defaultConnection: 'main',
     driver: (connection) {
       final queue = (driverApp ?? app).container
           .make<QueueManager>()
@@ -1188,38 +1189,54 @@ void main() {
     },
   );
 
-  test(
-    'a job that brings its worker down twice is quarantined in failed_jobs',
-    timeout: const Timeout(Duration(minutes: 2)),
-    () async {
-      await app.run(() => Queue.push(const Hang('boom'), queue: 'a'));
-      final m = master(
-        const SupervisorPlan(
-          name: SupervisorName('s'),
-          queues: [QueueName('a')],
-          balance: BalanceStrategy.off,
-          maxProcesses: 1,
-          sleep: Duration(milliseconds: 50),
-        ),
-      );
-      addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
-      await m.start();
-      await until(
-        () => events.any((e) => e.$1 == 'JobQuarantined'),
-        'the quarantine',
-      );
-      final failed = await app.run(
-        () => App.make<QueueManager>().processor.failedJobs.all(),
-      );
-      expect(failed, hasLength(1));
-      expect(failed.single.exception, contains('JobQuarantinedException'));
-      expect(failed.single.queue, 'a');
-      expect(await app.run(() => Queue.size('a')), 0);
-      final quarantined = events.firstWhere((e) => e.$1 == 'JobQuarantined');
-      expect(quarantined.$2['crashes'], 2);
-      await m.stop(timeout: const Duration(seconds: 20));
-    },
-  );
+  // A master can die between the record and the removal of the job.
+  for (final recorded in [false, true]) {
+    test(
+      'a job that brings its worker down twice is quarantined in failed_jobs'
+      '${recorded ? ', also when a master that died has recorded it already' : ''}',
+      timeout: const Timeout(Duration(minutes: 2)),
+      () async {
+        await app.run(() async {
+          await Queue.push(const Hang('boom'), queue: 'a');
+          if (recorded) {
+            final queue = Queue.connection() as DatabaseQueue;
+            await App.make<QueueManager>().processor.failedJobs.log(
+              connection: 'main',
+              queue: 'a',
+              payload: (await queue.pending('a')).single.payload,
+              exception: 'before',
+            );
+          }
+        });
+        final m = master(
+          const SupervisorPlan(
+            name: SupervisorName('s'),
+            queues: [QueueName('a')],
+            balance: BalanceStrategy.off,
+            maxProcesses: 1,
+            sleep: Duration(milliseconds: 50),
+          ),
+        );
+        addTearDown(() => m.stop(timeout: const Duration(seconds: 20)));
+        await m.start();
+        await until(
+          () => events.any((e) => e.$1 == 'JobQuarantined'),
+          'the quarantine',
+        );
+        final failed = await app.run(
+          () => App.make<QueueManager>().processor.failedJobs.all(),
+        );
+        expect(failed, hasLength(1));
+        expect(failed.single.exception, contains('JobQuarantinedException'));
+        expect(failed.single.queue, 'a');
+        expect(failed.single.connection, 'main', reason: 'not the driver');
+        expect(await app.run(() => Queue.size('a')), 0);
+        final quarantined = events.firstWhere((e) => e.$1 == 'JobQuarantined');
+        expect(quarantined.$2['crashes'], 2);
+        await m.stop(timeout: const Duration(seconds: 20));
+      },
+    );
+  }
 
   test(
     'a crashed worker of an auto pool is not replaced past maxProcesses once '
