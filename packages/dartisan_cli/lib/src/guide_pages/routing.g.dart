@@ -579,7 +579,9 @@ connection. With `database` those are `DB_QUERY_TIMEOUT` (30 seconds) and
 before the handler that is one such wait, or two when the store begins to
 hang just after it gave the lock. After the handler the answer is written up
 to three times, with 1.2 seconds of pauses: a store that began to hang
-meanwhile delays a finished answer by about 4 seconds on an open Redis. Then
+meanwhile delays a finished answer by about 4 seconds on an open Redis. A try
+that takes longer than `lockFor:` counts as failed, also with a store that has
+no timeout of its own. Then
 the client has its answer and the server goes on trying once a second, for 30
 times `lockFor:` or the timeout of the request, whichever is longer. A repeat
 meanwhile is a `503` or a `409`, not a second run. Three cases remain in

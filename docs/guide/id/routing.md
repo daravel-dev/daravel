@@ -436,7 +436,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:89d19b4e2ba6 -->
+<!-- sha256:ba720083087a -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -630,7 +630,9 @@ kali tunggu seperti itu, atau dua bila store mulai menggantung tepat setelah
 memberikan lock. Setelah handler, jawaban dicoba ditulis sampai tiga kali
 dengan total jeda 1,2 detik: store yang mulai menggantung di tengah jalan
 menunda jawaban yang sudah selesai sekitar 4 detik pada Redis yang koneksinya
-terbuka. Setelah itu client menerima jawabannya, dan server terus mencoba
+terbuka. Percobaan yang lebih lama dari `lockFor:` dianggap gagal, juga pada
+store yang tidak punya batas waktu sendiri. Setelah itu client menerima
+jawabannya, dan server terus mencoba
 menyimpannya sekali per detik, selama 30 kali `lockFor:` atau selama timeout
 request-nya, mana yang lebih lama. Pengulangan yang datang sementara itu
 mendapat `503` atau `409`, bukan eksekusi kedua. Tersisa tiga keadaan yang

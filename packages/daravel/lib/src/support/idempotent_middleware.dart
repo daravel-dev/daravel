@@ -553,17 +553,41 @@ final class IdempotentMiddleware implements Middleware {
   /// Writes the record, unless a request that ran after this one lost its
   /// lock was first. [_ended] is no record, and neither is a row whose value
   /// is damaged: left there, it would let every repeat run the handler.
+  ///
+  /// Fails after [lockFor]: a store that hangs says nothing, and the write
+  /// has to be tried again. A database stops the statement then, and no
+  /// other step follows, so that a try given up replaces nothing later.
   Future<void> _write(
     CacheRepository cache,
     String record,
     String value,
   ) async {
-    if (await cache.add(record, value, ttl: ttl)) {
-      return;
+    final limit = CancellationToken()
+      ..expireIn(lockFor, 'the answer was not stored in time');
+    final overdue = Completer<void>();
+    final timer = LockExtensions.periodic(lockFor, (timer) {
+      timer.cancel();
+      limit.cancel('the answer was not stored in time');
+      overdue.completeError(
+        TimeoutException('The cache store did not answer', lockFor),
+      );
+    });
+    Future<void> write() async {
+      if (await cache.add(record, value, ttl: ttl)) {
+        return;
+      }
+      limit.throwIfCancelled();
+      final kept = await cache.getStrict<String>(record);
+      if (kept == null || kept == _ended) {
+        limit.throwIfCancelled();
+        await cache.put(record, value, ttl: ttl);
+      }
     }
-    final kept = await cache.getStrict<String>(record);
-    if (kept == null || kept == _ended) {
-      await cache.put(record, value, ttl: ttl);
+
+    try {
+      await Future.any([limit.run(write), overdue.future]);
+    } finally {
+      timer.cancel();
     }
   }
 
