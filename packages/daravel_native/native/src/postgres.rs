@@ -241,6 +241,10 @@ impl Session {
                 rows.rows += 1;
             }
             b'T' => {
+                // Once and before the rows, whose cells count on it.
+                if r.rows.rows > 0 {
+                    return Err(broken());
+                }
                 r.rows.defs.clear();
                 r.rows.cols = columns(p, &mut r.rows.defs).ok_or_else(broken)?;
             }
@@ -384,4 +388,41 @@ fn columns(p: &[u8], defs: &mut Vec<u8>) -> Option<u32> {
         defs.extend_from_slice(&modifier.to_le_bytes());
     }
     Some(n as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(ty: u8, p: &[u8]) -> Vec<u8> {
+        let mut v = vec![ty];
+        v.extend_from_slice(&(p.len() as u32 + 4).to_be_bytes());
+        v.extend_from_slice(p);
+        v
+    }
+
+    fn described(names: &[&str]) -> Vec<u8> {
+        let mut p = (names.len() as u16).to_be_bytes().to_vec();
+        for n in names {
+            p.extend_from_slice(n.as_bytes());
+            p.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 8, 0xff, 0xff, 0xff, 0xff, 0, 1]);
+        }
+        m(b'T', &p)
+    }
+
+    /// Found by the fuzzer: the cells of the rows before it no longer
+    /// matched the number of columns.
+    #[test]
+    fn columns_do_not_change_after_the_first_row() {
+        let login = Login { user: "u".into(), password: "p".into(), database: "d".into(), nonce: "n".into() };
+        let mut s = Session::new(login, false);
+        let mut ev = Vec::new();
+        let ready = [m(b'R', &[0, 0, 0, 0]), m(b'Z', b"I")].concat();
+        s.feed(&ready, &mut ev).unwrap();
+        s.query(1, b"select 1", 0, &[], &mut Vec::new()).unwrap();
+        let row = m(b'D', &[0, 1, 0xff, 0xff, 0xff, 0xff]);
+        let reply = [m(b'1', b""), m(b'2', b""), described(&["a"]), row].concat();
+        s.feed(&reply, &mut ev).unwrap();
+        assert!(s.feed(&described(&["a", "b"]), &mut ev).is_err());
+    }
 }

@@ -8,8 +8,8 @@ import 'package:daravel/daravel.dart';
 import 'core.dart';
 import 'result.dart';
 
-/// Statements outside a transaction through the native core; everything
-/// else through the Dart driver. For measuring: a driver on its own is
+/// Statements outside a transaction through the native core, transactions
+/// through the Dart driver. For measuring: a driver on its own is
 /// step 5 of the plan.
 final class CoreDriver implements DatabaseDriver {
   CoreDriver(this.base, this.dialect, this.core, ConnectionConfig config) {
@@ -105,13 +105,20 @@ final class CoreDriver implements DatabaseDriver {
   Future<int> execute(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) => base.execute(sql, bindings);
+  ]) async => (await rows(sql, bindings)).affected;
 
   @override
   Future<Object?> insertGetId(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) => base.insertGetId(sql, bindings);
+  ]) async {
+    final result = await rows(sql, bindings);
+    if (dialect == SqlDialect.postgres) {
+      // `returning "id"`.
+      return result.length == 0 ? null : result.integer(0, 0);
+    }
+    return result.insertId == 0 ? null : result.insertId;
+  }
 
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
