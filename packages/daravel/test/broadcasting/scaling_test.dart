@@ -30,6 +30,49 @@ void main() {
   }
 }
 
+/// What a server that dies leaves in the shared state, and how the others
+/// find it: one for each scaling driver.
+abstract interface class DyingServers {
+  /// The channel state of a server [name], which shares that of [relay] and
+  /// has said it is alive.
+  Future<ChannelState> start(BroadcastRelay relay, String name);
+
+  /// The server [name] has been silent for longer than is waited for.
+  Future<void> silence(BroadcastRelay relay, String name);
+
+  /// Two minutes of the heartbeats of [relay]'s server.
+  Future<void> twoMinutes(BroadcastRelay relay);
+}
+
+/// [DyingServers] in the database.
+final class DatabaseDyingServers implements DyingServers {
+  const DatabaseDyingServers();
+
+  @override
+  Future<ChannelState> start(BroadcastRelay relay, String name) async {
+    final own = (relay as DatabaseBroadcastRelay).state;
+    final state = DatabaseChannelState(own.db, server: name);
+    await state.beat();
+    return state;
+  }
+
+  @override
+  Future<void> silence(BroadcastRelay relay, String name) =>
+      (relay as DatabaseBroadcastRelay).db
+          .table('broadcast_servers')
+          .where('server', name)
+          .update({'seen_at': 1});
+
+  @override
+  Future<void> twoMinutes(BroadcastRelay relay) async {
+    final state = (relay as DatabaseBroadcastRelay).state;
+    for (var i = 0; i < 12; i++) {
+      await state.beat();
+    }
+    await state.prune();
+  }
+}
+
 /// Also run on MySQL and MariaDB by daravel_mysql/test/orm_matrix_test.dart
 /// ([configure] registers its driver), and through Redis by
 /// daravel_redis/test/scaling_test.dart ([env] picks the driver). With
@@ -40,6 +83,7 @@ void scalingTests({
   ApplicationBuilder Function(ApplicationBuilder builder)? configure,
   Map<String, String> env = const {},
   bool provider = false,
+  DyingServers dying = const DatabaseDyingServers(),
 }) {
   late Directory dir;
   final servers = <(Application, ServerEngine)>[];
@@ -300,6 +344,91 @@ void scalingTests({
       ],
     });
     await watcher.close();
+  });
+
+  BroadcastRelay relayOf(int index) =>
+      servers[index].$1.container.make<BroadcastManager>().server!.relay!;
+
+  Future<void> ghost(ChannelState state, String socket, String user) =>
+      state.call('join', {
+        'channel': 'presence-room',
+        'socket': socket,
+        'user_id': user,
+        'user_info': {'name': user},
+      });
+
+  Future<(String, Object?)> memberEvent(_Client client) async {
+    final frame = await client.next();
+    return (
+      '${frame['event']}'.replaceFirst('pusher_internal:', ''),
+      (jsonDecode(frame['data']! as String) as Map)['user_id'],
+    );
+  }
+
+  for (final comesBack in [false, true]) {
+    test(
+      'the members of a server that was killed leave, and the clients of '
+      'the others are told${comesBack ? ', when it comes back' : ''}',
+      () async {
+        final first = await connect(0); // starts the relays
+        final second = await connect(1);
+        final killed = await dying.start(relayOf(0), 'killed');
+        await ghost(killed, '7.1', '7');
+        await ghost(killed, '7.2', '7'); // two tabs, one member
+        await ghost(killed, '5.1', '5');
+        expect(
+          _presence(
+            await joinPresence(first, 'presence-room', 0, 'zero'),
+          )['ids'],
+          unorderedEquals(['7', '5', '0']),
+        );
+        // User 5 has a connection on a server that lives.
+        await joinPresence(second, 'presence-room', 5, 'five');
+
+        if (comesBack) {
+          await dying.start(relayOf(1), 'killed');
+        } else {
+          await dying.silence(relayOf(0), 'killed');
+          // Every server looks, at the same time.
+          await Future.wait([
+            dying.twoMinutes(relayOf(0)),
+            dying.twoMinutes(relayOf(1)),
+          ]);
+        }
+
+        expect(await memberEvent(first), ('member_removed', '7'));
+        expect(await memberEvent(second), ('member_removed', '7'));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect([...first.pending, ...second.pending], isEmpty);
+        final (_, body) = await api(
+          1,
+          'GET',
+          '/apps/$appId/channels/presence-room/users',
+        );
+        expect(((jsonDecode(body) as Map)['users'] as List).length, 2);
+        await first.close();
+        await second.close();
+      },
+    );
+  }
+
+  test('a server that was silent itself waits for the others before it '
+      'takes them for dead', () async {
+    final client = await connect(0);
+    final other = await dying.start(relayOf(0), 'other');
+    await ghost(other, '7.1', '7');
+    await joinPresence(client, 'presence-room', 0, 'zero');
+    // The database, or Redis, was away for every server: this one is the
+    // first to be back.
+    await dying.silence(relayOf(0), 'other');
+    final back = await dying.start(relayOf(0), 'back');
+    if (back is DatabaseChannelState) {
+      await back.prune();
+    }
+    await back.call('users', {'channel': 'presence-room'});
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(client.pending, isEmpty);
+    await client.close();
   });
 
   test('a cache channel\'s last event reaches a late subscriber of the '

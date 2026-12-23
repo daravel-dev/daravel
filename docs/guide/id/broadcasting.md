@@ -462,7 +462,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:9773ebb3edca -->
+<!-- sha256:6fada4ec058d -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -499,19 +499,22 @@ memuat anggota di server yang sama: `here`, `member_added` (sekali per
 user, di server mana pun tab user itu berada), serta `channels`, `channel`,
 dan `users` dari API HTTP menjawab untuk seluruh cluster, begitu pula event
 terakhir sebuah channel cache. Setiap isolate worker di setiap server
-mengirim heartbeat setiap sepuluh detik; anggota dari isolate yang diam
-selama 30 detik (karena crash) tidak dihitung lagi dan dihapus semenit
-kemudian, dan worker yang dijalankan ulang dengan nama yang sama
-menghapusnya saat mulai. Koneksi yang subscribe lagi ke channel yang sudah
-diikutinya tetap dihitung satu anggota.
+mengirim heartbeat setiap sepuluh detik. Anggota dari isolate yang diam
+selama 30 detik (karena crash) tidak dihitung lagi. Dalam dua menit server
+lain menghapusnya, dan client di semua server menerima `member_removed` untuk
+setiap user yang tidak punya koneksi lain; worker yang dijalankan ulang dengan
+nama yang sama melakukan hal itu saat mulai. Setelah database atau Redis
+sempat mati, tidak ada server yang menganggap server lain mati sebelum ia
+sendiri mengirim heartbeat selama 30 detik. Koneksi yang subscribe lagi ke
+channel yang sudah diikutinya tetap dihitung satu anggota.
 
 Server yang berhenti membawa serta anggotanya: ia menunggu koneksinya
 tertutup (`REVERB_DRAIN_SPREAD`) sebelum menutup Redis atau database,
 sehingga client di server lain menerima `member_removed` untuk setiap anggota
 itu. Server yang dimatikan paksa, atau yang Redis atau database-nya sedang
-mati ketika ia berhenti, tidak bisa melakukannya: anggotanya tidak dihitung
-lagi setelah 30 detik di atas, dan client yang sudah berada di channel itu
-tetap menampilkannya sampai subscribe lagi. Penantian itu berakhir 10 detik
+mati ketika ia berhenti, tidak bisa melakukannya: anggotanya dihapus server
+lain seperti di atas, dan sampai saat itu client yang sudah berada di channel
+itu masih menampilkannya. Penantian itu berakhir 10 detik
 sebelum `SHUTDOWN_TIMEOUT` habis, atau pada setengahnya bila itu lebih lama,
 supaya Redis dan database sempat ditutup: jaga `REVERB_DRAIN_SPREAD` jauh di
 bawah batas itu.

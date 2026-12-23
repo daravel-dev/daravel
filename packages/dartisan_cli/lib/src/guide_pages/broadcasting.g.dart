@@ -488,17 +488,20 @@ the members on the same server: `here`, `member_added` (once per user,
 whichever server the user's tabs are on) and the HTTP API's `channels`,
 `channel` and `users` answer for the whole cluster, and so does the last
 event of a cache channel. Each worker isolate of each server sends a
-heartbeat every ten seconds; the members of one silent for 30 seconds (it
-crashed) stop counting and are deleted a minute later, and a worker
-respawned under the same name deletes them as it starts. A connection that
-subscribes again to a channel it is on is still one member.
+heartbeat every ten seconds. The members of one silent for 30 seconds (it
+crashed) stop counting. Within two minutes another server deletes them, and
+the clients of every server get `member_removed` for each user who has no
+connection elsewhere; a worker respawned under the same name does the same as
+it starts. After an outage of the database or Redis no server takes another
+one for dead before it has sent heartbeats of its own for 30 seconds. A
+connection that subscribes again to a channel it is on is still one member.
 
 A server that stops takes its members with it: it waits for its connections
 to close (`REVERB_DRAIN_SPREAD`) before it closes Redis or the database, so
 the clients on the other servers get `member_removed` for each. One that is
 killed, or whose Redis or database is down as it stops, cannot: its members
-stop counting after the 30 seconds above, and a client already on the channel
-shows them until it subscribes again. The wait ends 10 seconds before
+are deleted by another server as above, and until then a client already on the
+channel shows them. The wait ends 10 seconds before
 `SHUTDOWN_TIMEOUT` does, or at half of it when that is later, which leaves
 Redis and the database the time to close: keep `REVERB_DRAIN_SPREAD` well
 below that.

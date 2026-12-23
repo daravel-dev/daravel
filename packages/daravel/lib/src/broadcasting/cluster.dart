@@ -55,7 +55,7 @@ String defaultBroadcastServerId() => '${Platform.localHostname}:$pid';
 ///
 /// Each server sends a heartbeat ([beat]); members of a server that has
 /// been silent for [liveness] (it crashed) are no longer counted, and
-/// [prune] deletes them.
+/// [prune] deletes them and tells the clients of the others.
 final class DatabaseChannelState implements ChannelState {
   /// Channel state of the server [server] in [db], kept by the isolate
   /// [worker] (`daravel-worker-N` under a supervisor).
@@ -83,6 +83,17 @@ final class DatabaseChannelState implements ChannelState {
   String get instance => worker == null ? server : '$server/$worker';
 
   bool _started = false;
+
+  /// The heartbeats in a row, none later than [liveness] after the one
+  /// before it, and when the last one was (wall clock).
+  int _steady = 0;
+  DateTime? _beaten;
+
+  /// Whether this server may take a silent one for dead. After an outage of
+  /// the database every server was silent, and the first to be back would
+  /// take all the others for dead: it waits for a few heartbeats, in which
+  /// those that live send theirs.
+  bool get _mayBury => _steady > 3;
 
   /// The connection of the tables; the default one when null.
   final String? connection;
@@ -118,17 +129,106 @@ final class DatabaseChannelState implements ChannelState {
   /// replaces it), whose members would otherwise count again.
   Future<void> beat() async {
     if (!_started) {
-      await _table('broadcast_members').where('server', instance).delete();
+      await _bury(instance);
       _started = true;
     }
+    final steady = _steady;
+    _steady = 0; // unless this one arrives
     await _table('broadcast_servers').upsert(
       <String, Object?>{'server': instance, 'seen_at': _now},
       const ['server'],
     );
+    final now = DateTime.now();
+    final last = _beaten;
+    _beaten = now;
+    _steady = last != null && now.difference(last) < liveness ? steady + 1 : 1;
   }
 
-  /// Forgets servers silent for twice [liveness] with their members, relayed
-  /// messages older than a minute and expired cache channels.
+  /// Deletes the members the dead [server] held, and tells every server's
+  /// clients which users left with it: those with no connection elsewhere.
+  Future<void> _bury(String server) async {
+    final channels = [
+      for (final row
+          in await _table('broadcast_members')
+              .where('server', server)
+              .whereNotNull('user_id')
+              .distinct()
+              .select(['channel'])
+              .orderBy('channel')
+              .get())
+        '${row['channel']}',
+    ];
+    const many = 200;
+    for (var i = 0; i < channels.length; i += many) {
+      final some = channels.sublist(i, min(i + many, channels.length));
+      // Deleted and told in one step. Of several servers at it at once the
+      // first deletes the rows, and the others find none.
+      await db.transaction(
+        () async {
+          QueryBuilder held() =>
+              _table('broadcast_members')
+                  .where('server', server)
+                  .whereIn('channel', some);
+          final gone = {
+            for (final row
+                in await held()
+                    .select(['channel', 'user_id'])
+                    .lockForUpdate()
+                    .get())
+              if (row['user_id'] != null)
+                ('${row['channel']}', '${row['user_id']}'),
+          };
+          if (gone.isEmpty) {
+            return;
+          }
+          await held().delete();
+          for (final row
+              in await _table('broadcast_members')
+                  .whereIn('channel', some)
+                  .whereIn('server', await _liveServers())
+                  .select(['channel', 'user_id'])
+                  .get()) {
+            gone.remove(('${row['channel']}', '${row['user_id']}'));
+          }
+          if (gone.isNotEmpty) {
+            await _table('broadcast_messages').insert([
+              for (final (channel, userId) in gone)
+                <String, Object?>{
+                  // No server's own: each one reads it for its clients, this
+                  // one too.
+                  'origin': '',
+                  'channel': channel,
+                  'frame': _memberRemoved(channel, userId),
+                  'created_at': _now,
+                },
+            ]);
+          }
+        },
+        connection: connection,
+        attempts: 5,
+      );
+    }
+    await _table('broadcast_members').where('server', server).delete();
+    if (channels.isNotEmpty) {
+      await db.notify(DatabaseBroadcastRelay.notification, '', connection);
+    }
+  }
+
+  /// What the Pusher server sends when [userId]'s last connection leaves
+  /// [topic], to everybody. Another application's topic is
+  /// `<app id>:<channel>`, and its clients know the channel alone.
+  static String _memberRemoved(String topic, String userId) {
+    final frame = jsonEncode({
+      'event': 'pusher_internal:member_removed',
+      'data': jsonEncode({'user_id': userId}),
+      'channel': topic.substring(topic.indexOf(':') + 1),
+    });
+    return '\n$frame';
+  }
+
+  /// Forgets servers silent for twice [liveness] with their members, whose
+  /// leaving the clients of the others are told, relayed messages older
+  /// than a minute and expired cache channels.
   Future<void> prune() async {
     final now = _now;
     final dead = [
@@ -139,9 +239,15 @@ final class DatabaseChannelState implements ChannelState {
               .get())
         '${row['server']}',
     ];
-    if (dead.isNotEmpty) {
-      await _table('broadcast_members').whereIn('server', dead).delete();
-      await _table('broadcast_servers').whereIn('server', dead).delete();
+    if (_mayBury) {
+      for (final server in dead) {
+        await _bury(server);
+        await _table('broadcast_servers')
+            .where('server', server)
+            // Unless it came back meanwhile.
+            .where('seen_at', '<=', now - 2 * liveness.inSeconds)
+            .delete();
+      }
     }
     await _table('broadcast_messages')
         .where('created_at', '<', now - 60)

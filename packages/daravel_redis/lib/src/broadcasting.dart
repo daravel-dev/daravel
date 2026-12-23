@@ -12,7 +12,8 @@ import 'client.dart';
 ///
 /// A channel's connections are a hash (socket → server, user, join order);
 /// each server keeps a heartbeat key alive ([beat]), and the connections of
-/// a server whose key expired (it crashed) are dropped as they are read.
+/// a server whose key expired (it crashed) are dropped as they are read, or
+/// by the others' heartbeats, and the clients are told who left with it.
 final class RedisChannelState implements ChannelState {
   /// Channel state of the server [server] in Redis, keys prefixed with
   /// [prefix].
@@ -40,6 +41,21 @@ final class RedisChannelState implements ChannelState {
 
   bool _started = false;
 
+  /// The heartbeats in a row, none later than [liveness] after the one
+  /// before it, and when the last one was (wall clock).
+  int _steady = 0;
+  DateTime? _beaten;
+
+  /// Whether this server may take a silent one for dead. After an outage of
+  /// Redis every server was silent, and the first to be back would take all
+  /// the others for dead: it waits for a few heartbeats, in which those that
+  /// live send theirs. Until then their connections only do not count.
+  bool get _mayBury => _steady > 3;
+
+  /// Every how many heartbeats the dead servers are looked for whose
+  /// channels nobody reads.
+  static const int _sweepEvery = 6;
+
   /// The key prefix.
   final String prefix;
 
@@ -54,73 +70,184 @@ final class RedisChannelState implements ChannelState {
   String get _channels => '${_base}channels';
   String get _sequence => '${_base}seq';
   String _server(String name) => '${_base}server:$name';
+
+  /// The names of the servers that were alive, to find those that are not.
+  String get _servers => '${_base}servers';
   String _cache(String channel) => '${_base}cache:$channel';
 
   /// Says this isolate is alive. The first beat also drops what a previous
   /// isolate of the same name left (it crashed and this one replaces it).
+  /// Now and then one looks for servers that died.
   Future<void> beat() async {
     if (!_started) {
       await _forgetPreviousLife();
       _started = true;
     }
+    final steady = _steady;
+    _steady = 0; // unless this one arrives
     await client.set(_server(instance), '1', ttl: liveness);
-  }
-
-  Future<void> _forgetPreviousLife() async {
-    final names = ((await client.command(['SMEMBERS', _channels]))! as List)
-        .cast<String>();
-    for (final name in names) {
-      final reply = (await client.command(['HGETALL', _members(name)]))!;
-      final fields = reply is Map
-          ? [
-              for (final e in reply.entries) ...[e.key, e.value],
-            ]
-          : reply as List;
-      final mine = [
-        for (var i = 0; i + 1 < fields.length; i += 2)
-          if (_Member.decode('${fields[i]}', '${fields[i + 1]}').server ==
-              instance)
-            '${fields[i]}',
-      ];
-      if (mine.isNotEmpty) {
-        await client.command(['HDEL', _members(name), ...mine]);
-      }
+    await client.command(['SADD', _servers, instance]);
+    final now = DateTime.now();
+    final last = _beaten;
+    _beaten = now;
+    _steady = last != null && now.difference(last) < liveness ? steady + 1 : 1;
+    if (_mayBury && _steady % _sweepEvery == 0) {
+      await _sweep();
     }
   }
 
-  /// The live connections of [channel], in join order; drops those of
-  /// servers that stopped beating.
-  Future<List<_Member>> _live(String channel) async {
+  Future<List<String>> _names(String set) async =>
+      ((await client.command(['SMEMBERS', set]))! as List).cast<String>();
+
+  Future<void> _forgetPreviousLife() async {
+    for (final name in await _names(_channels)) {
+      final mine = [
+        for (final m in await _entries(name))
+          if (m.server == instance) m.socket,
+      ];
+      await _drop(name, mine);
+    }
+  }
+
+  /// Drops the connections of the servers that died, on every channel:
+  /// where nobody joins or leaves, nothing else would.
+  Future<void> _sweep() async {
+    final names = (await _names(_servers))..remove(instance);
+    final dead = await _silent(names);
+    if (dead.isEmpty) {
+      return;
+    }
+    // One server at a time goes through the channels; when it dies too,
+    // another one does after a minute.
+    final mine = await client.command([
+      'SET',
+      '${_base}sweep',
+      instance,
+      'NX',
+      'EX',
+      '60',
+    ]);
+    if (mine == null) {
+      return;
+    }
+    for (final channel in await _names(_channels)) {
+      if ((await _live(channel)).isEmpty) {
+        await client.command(['SREM', _channels, channel]);
+      }
+    }
+    // One that came back meanwhile says so again with its next heartbeat.
+    await client.command(['SREM', _servers, ...dead]);
+    await client.del(['${_base}sweep']);
+  }
+
+  /// Those of [servers] whose heartbeat stopped.
+  Future<Set<String>> _silent(List<String> servers) async {
+    if (servers.isEmpty) {
+      return const {};
+    }
+    final alive =
+        (await client.command(['MGET', ...servers.map(_server)]))! as List;
+    return {
+      for (var i = 0; i < servers.length; i++)
+        if (alive[i] == null) servers[i],
+    };
+  }
+
+  /// Every connection of [channel], of dead servers too.
+  Future<List<_Member>> _entries(String channel) async {
     final reply = (await client.command(['HGETALL', _members(channel)]))!;
     final fields = reply is Map
         ? [
             for (final e in reply.entries) ...[e.key, e.value],
           ]
         : reply as List;
-    final members = <_Member>[
+    return [
       for (var i = 0; i + 1 < fields.length; i += 2)
         _Member.decode('${fields[i]}', '${fields[i + 1]}'),
     ];
-    final servers = {for (final m in members) m.server}..remove(instance);
-    if (servers.isEmpty) {
-      return members..sort((a, b) => a.order.compareTo(b.order));
+  }
+
+  /// Drops [sockets] of a dead server from [channel], and tells every
+  /// server's clients which users left with them. Of several servers at it
+  /// at once, one drops an entry and tells it.
+  Future<void> _drop(String channel, List<String> sockets) async {
+    if (sockets.isEmpty) {
+      return;
     }
-    final names = servers.toList();
-    final alive =
-        (await client.command(['MGET', ...names.map(_server)]))! as List;
-    final dead = {
-      for (var i = 0; i < names.length; i++)
-        if (alive[i] == null) names[i],
-    };
-    final gone = [
-      for (final m in members)
-        if (dead.contains(m.server)) m.socket,
-    ];
-    if (gone.isNotEmpty) {
-      await client.command(['HDEL', _members(channel), ...gone]);
+    final gone =
+        (await client.eval(
+              _dropEntries,
+              keys: [_members(channel)],
+              args: sockets,
+            ))!
+            as List;
+    for (final userId in gone) {
+      final frame = jsonEncode({
+        'event': 'pusher_internal:member_removed',
+        'data': jsonEncode({'user_id': '$userId'}),
+        // Another application's is `<app id>:<channel>` here.
+        'channel': channel.substring(channel.indexOf(':') + 1),
+      });
+      // No server's own: each one hands it to its clients, this one too.
+      await client.publish(
+        '${prefix}daravel:broadcast',
+        jsonEncode({'o': '', 'c': channel, 'f': '\n$frame'}),
+      );
     }
-    return members.where((m) => !dead.contains(m.server)).toList()
-      ..sort((a, b) => a.order.compareTo(b.order));
+  }
+
+  /// Drops the entries of the sockets in ARGV; returns the users who had one
+  /// and have none left.
+  static final RedisScript _dropEntries = RedisScript('''
+local gone, some = {}, false
+for _, socket in ipairs(ARGV) do
+  local raw = redis.call('HGET', KEYS[1], socket)
+  if raw then
+    redis.call('HDEL', KEYS[1], socket)
+    local ok, member = pcall(cjson.decode, raw)
+    if ok and type(member) == 'table' and type(member.u) == 'string' then
+      gone[member.u] = true
+      some = true
+    end
+  end
+end
+if not some then
+  return {}
+end
+for _, raw in ipairs(redis.call('HVALS', KEYS[1])) do
+  local ok, member = pcall(cjson.decode, raw)
+  if ok and type(member) == 'table' and type(member.u) == 'string' then
+    gone[member.u] = nil
+  end
+end
+local users = {}
+for user in pairs(gone) do
+  users[#users + 1] = user
+end
+return users
+''');
+
+  /// The live connections of [channel], in join order; drops those of
+  /// servers that stopped beating.
+  Future<List<_Member>> _live(String channel) async =>
+      (await _read(channel)).$1;
+
+  /// [_live], and the servers that stopped beating.
+  Future<(List<_Member>, Set<String>)> _read(String channel) async {
+    final members = await _entries(channel);
+    final dead = await _silent(
+      ({for (final m in members) m.server}..remove(instance)).toList(),
+    );
+    if (dead.isNotEmpty) {
+      if (_mayBury) {
+        await _drop(channel, [
+          for (final m in members)
+            if (dead.contains(m.server)) m.socket,
+        ]);
+      }
+      members.removeWhere((m) => dead.contains(m.server));
+    }
+    return (members..sort((a, b) => a.order.compareTo(b.order)), dead);
   }
 
   /// A presence join under a member limit, atomic: refused (`{0}`) when
@@ -128,12 +255,18 @@ final class RedisChannelState implements ChannelState {
   /// users, else the entry written (`{1, previous entry}`).
   ///
   /// KEYS: the channel's members only, so it runs on a cluster. ARGV:
-  /// the socket, the user, the limit, the entry.
+  /// the socket, the user, the limit, the entry, and the servers whose
+  /// connections do not count.
   static final RedisScript _joinCapped = RedisScript('''
 local users, count, member_already = {}, 0, false
+local dead = {}
+for i = 5, #ARGV do
+  dead[ARGV[i]] = true
+end
 for _, raw in ipairs(redis.call('HVALS', KEYS[1])) do
   local ok, member = pcall(cjson.decode, raw)
-  if ok and type(member) == 'table' and type(member.u) == 'string' then
+  if ok and type(member) == 'table' and type(member.u) == 'string'
+    and not dead[member.s] then
     if member.u == ARGV[2] then
       member_already = true
     end
@@ -170,9 +303,8 @@ return {1, previous}
         if (userId != null && maxMembers > 0) {
           // A new user past the limit is refused, nothing written. The
           // count and the write are one script, so joins at once, on any
-          // server, cannot both take the last place. The members of
-          // stopped servers go first, so they do not count.
-          await _live(channel);
+          // server, cannot both take the last place.
+          final (_, dead) = await _read(channel);
           final order = (await client.command(['INCR', _sequence]))! as int;
           final reply =
               (await client.eval(
@@ -188,6 +320,7 @@ return {1, previous}
                         'i': args['user_info'],
                         'n': order,
                       }),
+                      ...dead,
                     ],
                   ))!
                   as List;
