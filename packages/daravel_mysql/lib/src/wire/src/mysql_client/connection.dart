@@ -23,6 +23,7 @@ import '../mysql_protocol/result_columns.dart';
 import '../mysql_protocol/row_reader.dart';
 import 'caching_sha2_auth.dart';
 import 'raw_socket_adapter.dart';
+import 'time_limit.dart';
 import 'zero_date_behavior.dart';
 
 enum _MySQLConnectionState {
@@ -296,20 +297,21 @@ class MySQLConnection {
 
     // Logger.level = loggingLevel;
     // logger.d("Establishing socket connection");
-    // TLS goes through RawSocket, which the driver can close during a
-    // handshake the server never answers (see RawSocketAdapter).
-    // Daravel: a plain connection may be the native engine's.
-    final opener = ClientSockets.openerFor(
-      host as Object,
-      client: 'MySQL',
-      secure: secure,
-    );
-    final Socket socket = opener != null
-        ? RawSocketAdapter(await opener(host, port, timeout: socketTimeout))
-        : secure
-            ? RawSocketAdapter(
-                await RawSocket.connect(host, port, timeout: socketTimeout))
-            : await Socket.connect(host, port, timeout: socketTimeout);
+    // Through RawSocket, which writes at once, and which the driver can close
+    // during a TLS handshake the server never answers (see RawSocketAdapter).
+    // Daravel: a plain connection may be the native engine's. Who overrides
+    // the sockets of a zone wants those.
+    final Socket socket = !secure && IOOverrides.current != null
+        ? await Socket.connect(host, port, timeout: socketTimeout)
+        : RawSocketAdapter(
+            await ClientSockets.connect(
+              host as Object,
+              port,
+              client: 'MySQL',
+              secure: secure,
+              timeout: socketTimeout,
+            ),
+          );
     // logger.d("Socket connection established");
     if (socket.address.type != InternetAddressType.unix) {
       // no support for extensions on sockets
@@ -417,6 +419,7 @@ class MySQLConnection {
 
   void _handleSocketClose() {
     _connected = false;
+    _timeLimit.stop();
     _failConnectionEstablishedWaiters(
       MySQLClientException("Connection closed"),
     );
@@ -1945,46 +1948,104 @@ class MySQLConnection {
     }
   }
 
+  /// Daravel: the time limit of the running command, on one timer.
+  late final TimeLimit _timeLimit = TimeLimit(
+    decrypting: () =>
+        _secure ? const Duration(milliseconds: 20) : Duration.zero,
+  );
+
   Future<T> _applyQueryTimeout<T>(
     Future<T> future,
     Duration? queryTimeout, [
     MayKill? mayKill,
-  ]) async {
-    if (queryTimeout == null) {
-      return future;
-    }
-    try {
-      return await future.timeout(queryTimeout);
-    } on TimeoutException {
-      // Daravel: the server may still answer with the error that ends the
-      // transaction. The caller gets the timeout then, and
-      // [_inTransactionOf] does not see that error.
-      final answered = future.then<void>((_) {}, onError: (Object error) {
-        if (transactionOpen) _failedWhileOpen = true;
-        if (error is MySQLServerException &&
-            _endsTransaction(error.errorCode) &&
-            _inOwnTransaction) {
-          _transactionEndedBy ??= error;
-        }
-      });
-      // The statement kept running on the server and the connection stayed
-      // "busy" until it finished. Interrupt it and wait for its reply, so the
-      // connection is ready for the next command when the error is thrown.
-      try {
-        if (mayKill == null) {
-          await _killRunningQuery();
-        } else if (!await _killRunningQuery(mayKill).timeout(_stopGrace)) {
-          throw MySQLClientException("Query not stopped");
-        }
-        await _waitForState(_MySQLConnectionState.connectionEstablished)
-            .timeout(const Duration(seconds: 5));
-        // Before the next command's turn.
-        await answered.timeout(_stopGrace);
-      } catch (_) {
-        _forceClose();
+  ]) =>
+      queryTimeout == null
+          ? future
+          : _limited(
+              future,
+              queryTimeout,
+              () => _stopCommand(future, queryTimeout, mayKill),
+            );
+
+  /// [running], or what [stop] throws once [limit] has passed.
+  Future<T> _limited<T>(
+    Future<T> running,
+    Duration limit,
+    Future<Never> Function() stop,
+  ) {
+    final result = Completer<T>();
+    var late = false;
+    _timeLimit.begin(limit, () {
+      late = true;
+      stop().then<void>((_) {}, onError: result.completeError);
+    });
+    running.then<void>((value) {
+      if (!late) {
+        _timeLimit.end();
+        result.complete(value);
       }
-      throw MySQLTimeoutException("Query timed out after $queryTimeout");
+    }, onError: (Object error, StackTrace stackTrace) {
+      if (!late) {
+        _timeLimit.end();
+        result.completeError(error, stackTrace);
+      }
+    });
+    return result.future;
+  }
+
+  /// Daravel: [running], what a command of this connection gives. Once
+  /// [limit] has passed since this call, the socket is closed instead, and
+  /// the future fails with what [late] gives.
+  Future<T> closingAfter<T>(
+    Future<T> running,
+    Duration limit,
+    Object Function() late,
+  ) {
+    Future<Never> stop() async {
+      _socket.destroy();
+      throw late();
     }
+
+    return _timeLimit.isRunning
+        // Behind another command, whose time counts first.
+        ? running.timeout(limit, onTimeout: stop)
+        : _limited(running, limit, stop);
+  }
+
+  /// Ends the running command, whose answer is [future], past its time.
+  Future<Never> _stopCommand<T>(
+    Future<T> future,
+    Duration queryTimeout,
+    MayKill? mayKill,
+  ) async {
+    // Daravel: the server may still answer with the error that ends the
+    // transaction. The caller gets the timeout then, and
+    // [_inTransactionOf] does not see that error.
+    final answered = future.then<void>((_) {}, onError: (Object error) {
+      if (transactionOpen) _failedWhileOpen = true;
+      if (error is MySQLServerException &&
+          _endsTransaction(error.errorCode) &&
+          _inOwnTransaction) {
+        _transactionEndedBy ??= error;
+      }
+    });
+    // The statement kept running on the server and the connection stayed
+    // "busy" until it finished. Interrupt it and wait for its reply, so the
+    // connection is ready for the next command when the error is thrown.
+    try {
+      if (mayKill == null) {
+        await _killRunningQuery();
+      } else if (!await _killRunningQuery(mayKill).timeout(_stopGrace)) {
+        throw MySQLClientException("Query not stopped");
+      }
+      await _waitForState(_MySQLConnectionState.connectionEstablished)
+          .timeout(const Duration(seconds: 5));
+      // Before the next command's turn.
+      await answered.timeout(_stopGrace);
+    } catch (_) {
+      _forceClose();
+    }
+    throw MySQLTimeoutException("Query timed out after $queryTimeout");
   }
 
   /// `KILL QUERY <thread id>` through a short-lived second connection (the
@@ -2748,6 +2809,7 @@ class MySQLConnection {
     _largePacket = null;
 
     _connected = false;
+    _timeLimit.stop();
     _state = _MySQLConnectionState.closed;
 
     for (var element in _onCloseCallbacks) {
@@ -2773,6 +2835,7 @@ class MySQLConnection {
     _largePacket = null;
 
     _connected = false;
+    _timeLimit.stop();
     _state = _MySQLConnectionState.closed;
     _failConnectionEstablishedWaiters(
       _lastError ?? MySQLClientException("Connection closed"),

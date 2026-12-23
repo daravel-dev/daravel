@@ -2141,16 +2141,14 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
       return running;
     }
     final limit = timeout + MySqlDriver.backstopGrace;
-    return running.timeout(
+    return _connection.closingAfter(
+      running,
       limit,
-      onTimeout: () {
-        _connection.getSocket().destroy();
-        throw StatementTimeoutException(
-          'Statement still running $limit after it started; the '
-          'connection was closed.',
-          timeout: timeout,
-        );
-      },
+      () => StatementTimeoutException(
+        'Statement still running $limit after it started; the '
+        'connection was closed.',
+        timeout: timeout,
+      ),
     );
   }
 
@@ -2286,20 +2284,18 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     }
     if (!limited && serverSide && !inTransaction) {
       final limit = timeout! + MySqlDriver.backstopGrace;
-      running = running.timeout(
+      // Past it the server did not stop it (an UPDATE on MySQL, which bounds
+      // only SELECT, or a connection that stopped answering): close this
+      // connection, which the pool then replaces, rather than a KILL through
+      // a second one.
+      running = _connection.closingAfter(
+        running,
         limit,
-        onTimeout: () {
-          // The server did not stop it (an UPDATE on MySQL, which bounds
-          // only SELECT, or a connection that stopped answering): close this
-          // connection, which the pool then replaces, rather than a KILL
-          // through a second one.
-          _connection.getSocket().destroy();
-          throw StatementTimeoutException(
-            'Statement still running $limit after it started; the '
-            'connection was closed.',
-            timeout: timeout,
-          );
-        },
+        () => StatementTimeoutException(
+          'Statement still running $limit after it started; the '
+          'connection was closed.',
+          timeout: timeout,
+        ),
       );
     }
     try {

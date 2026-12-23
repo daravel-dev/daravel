@@ -1,0 +1,101 @@
+// Daravel's own: the one timer for the time limits of a connection's commands.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel_mysql/src/wire/src/mysql_client/time_limit.dart';
+import 'package:test/test.dart';
+
+void main() {
+  TimeLimit make([Duration decrypting = Duration.zero]) {
+    final limit = TimeLimit(decrypting: () => decrypting);
+    addTearDown(limit.stop);
+    return limit;
+  }
+
+  Future<void> wait(int milliseconds) =>
+      Future<void>.delayed(Duration(milliseconds: milliseconds));
+
+  test('a command that ends in time is left alone, and the next one has its '
+      'own time', () async {
+    final limit = make();
+    var first = 0;
+    var second = 0;
+    final watch = Stopwatch()..start();
+    final done = Completer<int>();
+    limit.begin(const Duration(milliseconds: 60), () => first++);
+    await wait(30);
+    limit.end();
+    expect(limit.isRunning, isFalse);
+    // Begins before the timer of the first one fires, and ends after it.
+    final began = watch.elapsedMilliseconds;
+    limit.begin(const Duration(milliseconds: 150), () {
+      second++;
+      done.complete(watch.elapsedMilliseconds - began);
+    });
+    expect(await done.future, greaterThanOrEqualTo(150));
+    expect((first, second), (0, 1));
+    await wait(80);
+    expect((first, second), (0, 1), reason: 'once');
+    expect(limit.isRunning, isFalse);
+  });
+
+  test('a shorter limit than the one before is not late', () async {
+    final limit = make();
+    limit
+      ..begin(const Duration(minutes: 5), () {})
+      ..end();
+    final done = Completer<void>();
+    limit.begin(const Duration(milliseconds: 20), done.complete);
+    await done.future.timeout(const Duration(seconds: 20));
+  });
+
+  test('it is called in the zone of its command', () async {
+    final limit = make();
+    final done = Completer<Object?>();
+    runZoned(
+      () => limit.begin(
+        const Duration(milliseconds: 5),
+        () => done.complete(Zone.current[#request]),
+      ),
+      zoneValues: {#request: 7},
+    );
+    expect(await done.future, 7);
+  });
+
+  test('a busy isolate first reads the answer that has arrived', () async {
+    final limit = make();
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final peer = server.first;
+    final socket = await RawSocket.connect(server.address, server.port);
+    addTearDown(socket.close);
+    final sender = await peer;
+    addTearDown(sender.destroy);
+    var late = false;
+    final answered = Completer<void>();
+    socket.listen((event) {
+      if (event == RawSocketEvent.read && socket.read() != null) {
+        limit.end();
+        answered.complete();
+      }
+    });
+    limit.begin(const Duration(milliseconds: 100), () => late = true);
+    sender.add([1]);
+    await sender.flush();
+    // The answer is there; this isolate has no time to read it.
+    sleep(const Duration(milliseconds: 200));
+    await answered.future;
+    await wait(50);
+    expect(late, isFalse);
+  });
+
+  test('nothing is called once it is stopped', () async {
+    final limit = make();
+    var late = false;
+    limit
+      ..begin(const Duration(milliseconds: 10), () => late = true)
+      ..stop();
+    await wait(60);
+    expect(late, isFalse);
+  });
+}
