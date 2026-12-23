@@ -85,7 +85,8 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 
 `dartisan model:sync` writes `static const List<String> generatedColumns`
 into the model from the table, and warns when the definition passes
-another list or none. Names compare in any letter case.
+another list or none. Names compare in any letter case, and a key with the
+table (`people.full_name`) or a JSON path (`meta->x`) names the column too.
 
 A generated column is never dirty: `isDirty`, `getDirty`, `getChanges` and
 `wasChanged` do not name it, and `replicate()` leaves it out. A value set

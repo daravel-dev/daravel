@@ -68,7 +68,7 @@ keluarnya bergantung pada siapa yang mengisi nilainya:
 `MassAssignmentException` sebagai gantinya.
 
 ### Kolom generated
-<!-- sha256:82db49d89d2f -->
+<!-- sha256:a24c4309e84b -->
 
 `generated:` menyebut kolom yang dihitung database (`virtualAs` dan
 `storedAs` di migration, lihat
@@ -92,7 +92,8 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 `dartisan model:sync` menulis `static const List<String> generatedColumns`
 ke model dari tabelnya, dan memberi peringatan bila definisinya memberi
 daftar lain atau tidak memberi sama sekali. Nama dibandingkan tanpa
-membedakan huruf besar dan kecil.
+membedakan huruf besar dan kecil, dan key dengan nama tabelnya
+(`people.full_name`) atau path JSON (`meta->x`) juga menyebut kolom itu.
 
 Kolom generated tidak pernah dirty: `isDirty`, `getDirty`, `getChanges` dan
 `wasChanged` tidak menyebutnya, dan `replicate()` tidak menyalinnya. Nilai
