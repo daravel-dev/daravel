@@ -1014,12 +1014,14 @@ final class PgWireConnection implements PgConnection {
     }
     final cancelling = _cancelling;
     _cancelling = null;
-    if (cancelling != null && call.cancelSent && !_wasCancelled(call)) {
-      // The cancel may still be on its way, and nobody is told when it has
-      // arrived. So nobody else gets this connection.
-      isSpent = true;
-      if (_transaction != null || _queue.isNotEmpty) {
-        // What follows here waits until the server has at least passed it on.
+    if (cancelling != null && call.cancelSent) {
+      // The cancel may still be on its way, also when the server stopped it: a
+      // `statement_timeout` and an administrator give the same 57014. An answer
+      // does not wait for it, so nobody else gets this connection.
+      final isStopped = _isStopped(call);
+      isSpent = isSpent || !isStopped;
+      if (isStopped || _transaction != null || _queue.isNotEmpty) {
+        // What follows waits until the server has passed it on.
         unawaited(
           cancelling.whenComplete(() {
             if (identical(_active, call)) {
@@ -1033,8 +1035,8 @@ final class PgWireConnection implements PgConnection {
     _finished(call);
   }
 
-  /// Whether the cancel of [call] has done its work, so that none is left.
-  static bool _wasCancelled(_Call<Object?> call) => switch (call.error) {
+  /// Whether the server stopped [call], for its cancel or for another reason.
+  static bool _isStopped(_Call<Object?> call) => switch (call.error) {
     PgServerError(code: '57014') => true,
     _ => false,
   };
@@ -1588,6 +1590,7 @@ final class PgWireConnection implements PgConnection {
         // connection cannot be used again.
         _shut(pg.PgException('Query cancellation failed; connection closed.'));
       }
+      isSpent = isSpent || call.cancelSent; // It may still come.
     } finally {
       gaveUp = true;
       if (socket case final socket?) {

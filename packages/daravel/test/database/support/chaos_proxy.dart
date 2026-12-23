@@ -16,15 +16,21 @@ import 'dart:typed_data';
 /// - `heal`: no faults any more; what a fault held back goes on its way, in
 ///   the pieces that were asked for.
 /// - `drop`: ends every connection.
+/// - `shut`: lets no new connection open until `heal` (Linux): the kernel
+///   leaves its first packet without an answer, and it comes again after a
+///   second.
 /// - `stats`: what passed since `arm`, and what is open.
 Future<void> main(List<String> args) async {
   final proxy = _Proxy(args[0], int.parse(args[1]));
   final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-  server.listen((client) => unawaited(proxy.accept(client)));
+  proxy.listen(server);
   stdout.writeln(jsonEncode({'port': server.port}));
   await for (final line
       in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     final command = jsonDecode(line) as Map<String, Object?>;
+    if (command['do'] == 'shut') {
+      await proxy.shut(server.port);
+    }
     stdout.writeln(jsonEncode(proxy.obey(command)));
   }
   // The test that started it has gone.
@@ -112,6 +118,7 @@ final class _Proxy {
         rules = [];
         cancel = 'pass';
         traces = false;
+        _open();
         _release();
       case 'drop':
         for (final link in links.toList()) {
@@ -130,6 +137,50 @@ final class _Proxy {
       'cancelClients': links.where((l) => !l.clientGone && l.isCancel).length,
       if (command['do'] == 'stats' && traces) 'messages': [...messages],
     };
+  }
+
+  late StreamSubscription<Socket> _door;
+
+  /// While it is [shut]: the port, where nobody is let in, and those that wait
+  /// there, as many as the kernel takes.
+  ServerSocket? _shut;
+  final List<Socket> _crowd = [];
+
+  void listen(ServerSocket server) =>
+      _door = server.listen((client) => unawaited(accept(client)));
+
+  Future<void> shut(int port) async {
+    await _door.cancel();
+    // Dart takes in who comes as soon as somebody listens, paused or not.
+    _shut = await ServerSocket.bind(
+      InternetAddress.loopbackIPv4,
+      port,
+      backlog: 1,
+    );
+    try {
+      while (true) {
+        _crowd.add(
+          await Socket.connect(
+            InternetAddress.loopbackIPv4,
+            port,
+            timeout: const Duration(milliseconds: 100),
+          ),
+        );
+      }
+    } on SocketException {
+      // It is full.
+    }
+  }
+
+  void _open() {
+    if (_shut case final server?) {
+      _shut = null;
+      for (final socket in _crowd) {
+        socket.destroy();
+      }
+      _crowd.clear();
+      listen(server);
+    }
   }
 
   void _release() {

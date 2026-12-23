@@ -892,7 +892,9 @@ final class DatabaseManager {
         final again = attempt < attempts && _isRetryable(driver, error);
         if (attemptScope case final scope?) {
           _noteEnd(scope, error);
-          scope.rolledBack();
+          scope
+            ..isUnknown = scope._hasReturned && isUnknownCommit(error)
+            ..rolledBack();
           await scope.finish();
           if (again) {
             await _undone(scope.traffic);
@@ -1470,7 +1472,7 @@ final class DatabaseManager {
 
   /// Runs [committed] once every transaction around the current zone has
   /// committed, whatever its connection, or [rolledBack] once one of them has
-  /// not: exactly one of the two, and neither may throw. Outside a
+  /// not, or nobody knows ([isRollbackUnknown]): exactly one of the two, and neither may throw. Outside a
   /// transaction, or directly inside [rollbackAfter], [committed] runs now.
   @internal
   static Future<void> afterOutcome({
@@ -1495,13 +1497,31 @@ final class DatabaseManager {
     }
   }
 
+  static const Symbol _unknownKey = #daravel.txUnknown;
+
+  /// In a callback of [afterRollback] or [afterOutcome]: whether nobody knows
+  /// that it was a rollback ([UnknownCommitException]). The work may be there,
+  /// or appear yet, while the server is still at its COMMIT.
+  @internal
+  static bool get isRollbackUnknown => Zone.current[_unknownKey] == true;
+
+  /// Whether [error] is an [UnknownCommitException], or was caused by one.
+  @internal
+  static bool isUnknownCommit(Object? error) =>
+      error != null && _causeOf(error) is UnknownCommitException;
+
   /// Also in cancelled work, whose transaction rolls back because of that.
   Future<void> _runRollbackCallbacks(
-    List<FutureOr<void> Function()> callbacks,
-  ) async {
+    List<FutureOr<void> Function()> callbacks, {
+    required bool isUnknown,
+  }) async {
     for (final callback in callbacks) {
       try {
-        await CancellationToken.uncancellable(callback);
+        await CancellationToken.uncancellable(
+          isUnknown == isRollbackUnknown
+              ? callback
+              : () => runZoned(callback, zoneValues: {_unknownKey: isUnknown}),
+        );
       } on Object catch (error, stackTrace) {
         _logger?.error(
           'A transaction rollback callback failed',
@@ -1679,11 +1699,16 @@ final class DatabaseManager {
   static String _cut(String text, int length) =>
       text.length <= length ? text : '${text.substring(0, length)}...';
 
-  static bool _isRetryable(DatabaseDriver driver, Object error) {
-    // A package may wrap the statement failure with more context.
+  /// What the driver threw. A package may wrap the statement failure with more
+  /// context.
+  static Object _causeOf(Object error) {
     final failure = error is TransactionFailure ? error.cause : error;
     final ended = failure is _TransactionGone ? failure.cause : failure;
-    final cause = ended is QueryException ? ended.previous : ended;
+    return ended is QueryException ? ended.previous : ended;
+  }
+
+  static bool _isRetryable(DatabaseDriver driver, Object error) {
+    final cause = _causeOf(error);
     if (cause is UnknownCommitException) {
       return false; // Its work may be there already.
     }
@@ -1961,6 +1986,9 @@ final class _TransactionScope implements TransactionLevel {
   _Outcome? outcome;
   Zone? endedIn;
 
+  /// Whether it counts as rolled back, but its COMMIT had no answer.
+  bool isUnknown = false;
+
   _TransactionScope get callbackScope =>
       outcome == _Outcome.released ? _parent!.callbackScope : this;
 
@@ -2011,10 +2039,10 @@ final class _TransactionScope implements TransactionLevel {
     endedIn = Zone.current;
     if (_abandoned case final callbacks?) {
       _abandoned = null;
-      await owner._runRollbackCallbacks(callbacks);
+      await owner._runRollbackCallbacks(callbacks, isUnknown: isUnknown);
     }
     if (outcome == _Outcome.rolledBack && rollbacks.isNotEmpty) {
-      await owner._runRollbackCallbacks(rollbacks);
+      await owner._runRollbackCallbacks(rollbacks, isUnknown: isUnknown);
     }
   }
 
@@ -2031,7 +2059,11 @@ final class _TransactionScope implements TransactionLevel {
       // driver finishes. Cleanup must still wait for that boundary.
       (level._abandoned ??= []).add(callback);
     } else {
-      zone.run(() => unawaited(owner._runRollbackCallbacks([callback])));
+      zone.run(
+        () => unawaited(
+          owner._runRollbackCallbacks([callback], isUnknown: isUnknown),
+        ),
+      );
     }
   }
 

@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_pool.dart';
 import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
@@ -297,6 +298,108 @@ void main() {
       expect(await pidOf(driver), pid);
     });
 
+    for (final (what, make) in [
+      ('a table', 'CREATE TEMP TABLE edges_items (name text);'),
+      (
+        'a query',
+        "CREATE TEMP TABLE edges_items AS SELECT 'mine'::text AS name;",
+      ),
+    ]) {
+      test('does not see a temporary table that a DO block made of '
+          '$what', () async {
+        final driver = await open();
+        await driver.execute(
+          'CREATE TABLE IF NOT EXISTS public.edges_items (name text)',
+        );
+        addTearDown(() => driver.execute('DROP TABLE public.edges_items'));
+        for (var i = 0; i < 4; i++) {
+          await driver.select('SELECT name FROM edges_items');
+        }
+        await driver.execute(
+          r'DO $$ BEGIN '
+          '$make'
+          r" INSERT INTO pg_temp.edges_items VALUES ('left'); END $$",
+        );
+        expect(await driver.select('SELECT name FROM edges_items'), isEmpty);
+      });
+    }
+
+    test('a transaction reads the temporary table that its DO block made, with '
+        'a statement that was kept before', () async {
+      final driver = await open();
+      await driver.execute(
+        'CREATE TABLE IF NOT EXISTS public.edges_items (name text)',
+      );
+      addTearDown(() => driver.execute('DROP TABLE public.edges_items'));
+      await driver.transaction((tx) async {
+        // The schema of temporary tables is there already.
+        await tx.execute(
+          'CREATE TEMP TABLE edges_first (n int) ON COMMIT DROP',
+        );
+        for (var i = 0; i < 4; i++) {
+          await tx.select('SELECT name FROM edges_items');
+        }
+        await tx.execute(
+          r'DO $$ BEGIN CREATE TEMP TABLE edges_items ON COMMIT DROP AS '
+          r"SELECT 'mine'::text AS name; END $$",
+        );
+        expect(await tx.select('SELECT name FROM edges_items'), hasLength(1));
+      });
+    });
+
+    for (final (how, change) in [
+      ('SET', 'SET search_path = pg_catalog;'),
+      ('set_config', "PERFORM set_config('search_path', 'pg_catalog', false);"),
+    ]) {
+      test('has the settings of the connection after a $how in a DO '
+          'block', () async {
+        final driver = await open(searchPath: ['edges_nowhere', 'public']);
+        await driver.execute(
+          r'DO $$ BEGIN '
+          '$change'
+          r' END $$',
+        );
+        expect(
+          (await driver.select("SELECT current_setting('search_path') AS path"))
+              .single['path'],
+          contains('edges_nowhere'),
+        );
+      });
+    }
+
+    test('and after a procedure that was called with a SET', () async {
+      final driver = await open(searchPath: ['edges_nowhere', 'public']);
+      await driver.unprepared(
+        'CREATE OR REPLACE PROCEDURE public.edges_run(command text) '
+        r'LANGUAGE plpgsql AS $$ BEGIN EXECUTE command; END $$',
+      );
+      addTearDown(
+        () => driver.unprepared('DROP PROCEDURE public.edges_run(text)'),
+      );
+      await driver.execute("CALL edges_run('SET search_path = pg_catalog')");
+      expect(
+        (await driver.select("SELECT current_setting('search_path') AS path"))
+            .single['path'],
+        contains('edges_nowhere'),
+      );
+    });
+
+    test('a DO block that hints at none of it costs no reset', () async {
+      final driver = await open();
+      const last =
+          "SELECT count(*)::int AS n FROM pg_prepared_statements WHERE name LIKE 'daravel_%'";
+      for (var i = 0; i < 4; i++) {
+        await driver.select(last);
+      }
+      final before = (await driver.select(last)).single['n']! as int;
+      expect(before, greaterThan(0));
+      await driver.execute(r'DO $$ BEGIN PERFORM 1; END $$');
+      expect(
+        (await driver.select(last)).single['n'],
+        greaterThanOrEqualTo(before),
+      );
+    });
+
     for (final reset in ['RESET ALL', 'RESET search_path', 'DISCARD ALL']) {
       test('has the settings of the connection after $reset', () async {
         final driver = await open(searchPath: ['edges_nowhere', 'public']);
@@ -419,10 +522,116 @@ void main() {
       final driver = await open(port: chaos.port);
       final pid = await pidOf(driver);
       await chaos.arm(const Chaos());
-      // Ends by itself before its time is up.
-      await inTime(() => driver.select('SELECT pg_sleep(0.02)::text AS b'));
+      // The connection for the cancel opens after a second at the earliest.
+      await chaos.shut();
+      final watch = Stopwatch()..start();
+      final rows = await inTime(
+        () => driver.select('SELECT 1 AS a, pg_sleep(0.3)::text AS b'),
+      );
+      expect(rows.single['a'], 1);
+      // Nor does the answer wait for that.
+      expect(watch.elapsedMilliseconds, inInclusiveRange(300, 900));
+      await chaos.heal();
+      expect(await pidOf(driver), pid);
+      // It is open by now, and nothing was sent on it.
+      await driver.select('SELECT pg_sleep(2)::text AS b');
       expect((await chaos.stats())['cancels'], 0);
       expect(await pidOf(driver), pid);
+    }, testOn: 'linux');
+
+    group('and that the server stopped by itself', () {
+      late PostgresDriver driver;
+      late ChaosProxy chaos;
+      late int pid;
+
+      /// The server gives a statement 400 ms, the client 300, and its cancel
+      /// goes [cancel]: the 57014 is the server's own.
+      Future<void> begin(String cancel) async {
+        final admin = await open();
+        const role = 'edges_impatient';
+        await admin.unprepared('DROP ROLE IF EXISTS $role');
+        await admin.unprepared("CREATE ROLE $role LOGIN PASSWORD 'secret'");
+        await admin.unprepared("ALTER ROLE $role SET statement_timeout = 400");
+        chaos = await proxy();
+        driver = PostgresDriver(
+          host: uri.host,
+          port: chaos.port,
+          database: database,
+          username: role,
+          password: 'secret',
+          maxConnections: 1,
+          connectTimeout: const Duration(seconds: 1),
+          queryTimeout: const Duration(milliseconds: 300),
+        );
+        await driver.connect();
+        addTearDown(() async {
+          await driver.close();
+          await admin.unprepared('DROP ROLE $role');
+        });
+        pid = await pidOf(driver);
+        await chaos.arm(Chaos(cancel: cancel, cancelMs: 500));
+      }
+
+      /// Longer than the cancel is on its way, in statements that have time.
+      Future<void> goOn(QueryExecutor on) async {
+        for (var i = 0; i < 10; i++) {
+          await on.select('SELECT pg_sleep(0.1)::text AS b');
+        }
+      }
+
+      Future<void> tooLong(QueryExecutor on) => expectLater(
+        on.select('SELECT pg_sleep(5)'),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      test(
+        'is not left to the next user before that cancel is through',
+        () async {
+          await begin('late');
+          await tooLong(driver);
+          await goOn(driver);
+          expect((await chaos.stats())['cancels'], 1);
+          expect(await pidOf(driver), pid);
+        },
+      );
+
+      test('nor after its transaction', () async {
+        await begin('late');
+        await expectLater(
+          driver.transaction((tx) => tx.select('SELECT pg_sleep(5)')),
+          throwsA(isA<TimeoutException>()),
+        );
+        await goOn(driver);
+        expect((await chaos.stats())['cancels'], 1);
+        expect(await pidOf(driver), pid);
+      });
+
+      test('and its transaction goes on from a savepoint', () async {
+        await begin('late');
+        await driver.transaction((tx) async {
+          await tx.execute('SAVEPOINT a');
+          await tooLong(tx);
+          await tx.execute('ROLLBACK TO SAVEPOINT a');
+          await goOn(tx);
+        });
+        expect((await chaos.stats())['cancels'], 1);
+        expect(await pidOf(driver), pid);
+      });
+
+      for (final inTransaction in [false, true]) {
+        test('goes to nobody when that cancel never gets through'
+            '${inTransaction ? ', after its transaction' : ''}', () async {
+          await begin('swallow');
+          await expectLater(
+            inTransaction
+                ? driver.transaction((tx) => tx.select('SELECT pg_sleep(5)'))
+                : driver.select('SELECT pg_sleep(5)'),
+            throwsA(isA<TimeoutException>()),
+          );
+          await goOn(driver);
+          expect(await pidOf(driver), isNot(pid));
+        });
+      }
     });
 
     for (final cancel in ['late', 'swallow']) {
@@ -469,6 +678,77 @@ void main() {
       expect(told, isNotNull);
       expect('$told', isNot(contains('waiting for the connection')));
       expect(next, isNull);
+    });
+  });
+
+  group('A new connection whose first statements ran out of time', () {
+    /// Opens connections of a pool of one through [chaos], and tells the
+    /// process id of each before its settings, which take [seconds].
+    Future<PgWirePool> slow(
+      ChaosProxy chaos,
+      List<Object?> pids,
+      List<double> seconds,
+    ) async {
+      final pool = PgWirePool(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: uri.host,
+            port: chaos.port,
+            database: database,
+            username: username,
+            password: password,
+          ),
+          sslMode: pg.SslMode.disable,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 2),
+          queryTimeout: const Duration(milliseconds: 200),
+          applicationName: 'edges',
+          maxConnections: 1,
+          onOpen: (connection) async {
+            final time =
+                seconds[pids.length < seconds.length
+                    ? pids.length
+                    : seconds.length - 1];
+            pids.add(
+              await connection.value('SELECT pg_backend_pid()', const []),
+            );
+            await connection.value('SELECT 1 AS a, pg_sleep($time)', const []);
+          },
+        ),
+      );
+      addTearDown(() => pool.close(force: true));
+      return pool;
+    }
+
+    test('goes to nobody: another is opened', () async {
+      final chaos = await proxy();
+      await chaos.arm(const Chaos(cancel: 'late', cancelMs: 600));
+      final pids = <Object?>[];
+      final pool = await slow(chaos, pids, [0.3, 0]);
+      final connection = await pool.acquire();
+      expect(pids, hasLength(2));
+      expect(
+        await connection.value('SELECT pg_backend_pid()', const []),
+        pids.last,
+      );
+      for (var i = 0; i < 8; i++) {
+        await connection.value('SELECT 1 AS a, pg_sleep(0.1)', const []);
+      }
+      expect((await chaos.stats())['cancels'], 1);
+    });
+
+    test('is not tried again for ever', () async {
+      final chaos = await proxy();
+      await chaos.arm(const Chaos(cancel: 'late', cancelMs: 600));
+      final pids = <Object?>[];
+      final pool = await slow(chaos, pids, [0.3]);
+      final watch = Stopwatch()..start();
+      await expectLater(pool.acquire(), throwsA(isA<TimeoutException>()));
+      expect(watch.elapsedMilliseconds, lessThan(3500));
+      expect(pids.length, greaterThan(1));
+      // Its place is free again.
+      final next = pool.acquire();
+      await expectLater(next, throwsA(isA<TimeoutException>()));
     });
   });
 

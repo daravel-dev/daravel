@@ -41,9 +41,14 @@ class SqlSessionHints {
 
   /// Whether the statement, completed with [tag], has made something
   /// temporary: `CREATE TEMP TABLE|VIEW|SEQUENCE ...`,
-  /// `CREATE TEMP TABLE ... AS ...` or `SELECT ... INTO TEMP ...`.
+  /// `CREATE TEMP TABLE ... AS ...` or `SELECT ... INTO TEMP ...`, or one of
+  /// these in a `DO` block or a `CALL`, whose tag does not tell what ran.
   bool makesTemporary(String tag) =>
-      temp && (tag.startsWith('CREATE') || tag.startsWith('SELECT') && into);
+      temp &&
+      (tag.startsWith('CREATE') ||
+          tag.startsWith('SELECT') && into ||
+          tag == 'DO' ||
+          tag == 'CALL');
 }
 
 const _a = 0x61, _z = 0x7a, _upperA = 0x41, _upperZ = 0x5a;
@@ -264,6 +269,8 @@ class SessionStateTracker {
     switch (tag) {
       case 'SET':
         return hints.sessionSet;
+      case 'DO' || 'CALL' when hints.sessionSet:
+        return true;
       case 'LISTEN' || 'PREPARE' || 'LOAD':
         return true;
       case 'RESET' || 'DISCARD ALL':
