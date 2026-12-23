@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
 import 'package:daravel_mysql/src/wire/exception.dart';
 import 'package:daravel_mysql/src/wire/mysql_dart.dart';
 import 'package:test/test.dart';
@@ -59,7 +60,7 @@ void main() {
 
   for (final MapEntry(key: name, value: (command, ask)) in asks.entries) {
     for (final when in _Answer.values) {
-      for (final code in [1213, 1020]) {
+      for (final code in [1213, 1020, 1206]) {
         test('$name answered with $code ${when.text}: nothing after it is sent',
             () async {
           server
@@ -95,6 +96,38 @@ void main() {
       expect(server.commands, ['START TRANSACTION', 'LATER', 'COMMIT']);
     });
   }
+
+  // This server never says that a transaction is open, as a proxy might not:
+  // START TRANSACTION before the savepoint would commit what came before.
+  test('a transaction the server does not tell of is not opened again',
+      () async {
+    final driver = MySqlDriver(
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'app',
+      username: 'dart',
+      password: 'dart',
+      secure: false,
+      // Asks for no version, which this server does not tell.
+      strict: false,
+      queryTimeout: null,
+    );
+    addTearDown(driver.close);
+    await connection.close();
+    server.countAll();
+    await driver.connect();
+    server.commands.clear();
+    await driver.transaction((tx) async {
+      await tx.execute('SAVEPOINT daravel_sp_2');
+      await tx.execute('RELEASE SAVEPOINT daravel_sp_2');
+    });
+    expect(server.commands, [
+      'START TRANSACTION',
+      'SAVEPOINT daravel_sp_2',
+      'RELEASE SAVEPOINT daravel_sp_2',
+      'COMMIT',
+    ]);
+  });
 
   // The connection is free for a moment between the two prepares.
   test(
@@ -147,8 +180,11 @@ class _Server {
   int? errorOfNext;
   Socket? _held;
 
-  /// The queries of the first connection that were answered.
+  /// The queries of the first connection that were answered; of every one
+  /// after [countAll].
   final commands = <String>[];
+  bool _all = false;
+  void countAll() => _all = true;
 
   Future<void> close() async {
     for (final client in _clients) {
@@ -220,7 +256,7 @@ class _Server {
               ..._packet(3, [0xfe, 0, 0, 2, 0]),
             ]);
           } else if (command == 0x03) {
-            if (first) {
+            if (first || _all) {
               _query(client, text);
               continue;
             }

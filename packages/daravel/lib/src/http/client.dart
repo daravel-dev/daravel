@@ -738,7 +738,7 @@ final class HttpClientFactory {
     CancellationToken? token, {
     bool keep = true,
   }) {
-    _refuseDeclared(incoming, maxBytes, url, outgoing.method);
+    _refuseDeclared(incoming, maxBytes, url, outgoing);
     final done = Completer<Uint8List>();
     final body = BytesBuilder(copy: false);
     late final StreamSubscription<List<int>> subscription;
@@ -811,15 +811,17 @@ final class HttpClientFactory {
     io.HttpClientResponse incoming,
     int? maxBytes,
     Uri url,
-    String method,
+    io.HttpClientRequest outgoing,
   ) {
-    if (method.toUpperCase() == 'HEAD' || incoming.statusCode == 304) {
+    if (maxBytes == null || incoming.contentLength <= maxBytes) {
+      return;
+    }
+    // Asked only here: a client written by hand may not have it.
+    if (outgoing.method.toUpperCase() == 'HEAD' || incoming.statusCode == 304) {
       return; // Without a body: it says what a GET would give.
     }
-    if (maxBytes != null && incoming.contentLength > maxBytes) {
-      _closeUnread(incoming);
-      throw ResponseTooLargeException(url, maxBytes);
-    }
+    _closeUnread(incoming);
+    throw ResponseTooLargeException(url, maxBytes);
   }
 
   /// Streams [incoming] into [sink] within [timeout], refusing more than
@@ -842,7 +844,7 @@ final class HttpClientFactory {
     CancellationToken? token,
     void Function() onReceived,
   ) async {
-    _refuseDeclared(incoming, maxBytes, url, outgoing.method);
+    _refuseDeclared(incoming, maxBytes, url, outgoing);
     var written = 0;
     Object? fromNetwork;
     StreamSubscription<List<int>>? subscription;

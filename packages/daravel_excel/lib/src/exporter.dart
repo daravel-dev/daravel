@@ -65,12 +65,13 @@ Stream<List<int>> exportStream(Object export, ExcelType type) {
     );
   }
   final zone = Zone.current;
+  var cancelled = false;
   StreamSubscription<List<int>>? subscription;
   late final StreamController<List<int>> controller;
   controller = StreamController<List<int>>(
     onListen: () {
       subscription = zone.run(
-        () => _produce(export, type).listen(
+        () => _produce(export, type, () => cancelled).listen(
           controller.add,
           onError: controller.addError,
           onDone: controller.close,
@@ -79,12 +80,22 @@ Stream<List<int>> exportStream(Object export, ExcelType type) {
     },
     onPause: () => subscription?.pause(),
     onResume: () => subscription?.resume(),
-    onCancel: () => subscription?.cancel(),
+    onCancel: () {
+      cancelled = true;
+      return subscription?.cancel();
+    },
   );
   return controller.stream;
 }
 
-Stream<List<int>> _produce(Object export, ExcelType type) async* {
+/// The file of [export] in chunks. A generator sees that its reader is gone
+/// only at its next `yield`, thousands of rows later, so what reads the rows
+/// asks [cancelled].
+Stream<List<int>> _produce(
+  Object export,
+  ExcelType type,
+  bool Function() cancelled,
+) async* {
   final sheets = export is WithMultipleSheets ? export.sheets() : [export];
   if (type == ExcelType.xlsx) {
     // Every sheet's styles and merges are read and checked first, so a bad
@@ -111,7 +122,10 @@ Stream<List<int>> _produce(Object export, ExcelType type) async* {
         merges: layouts[i].$2,
       );
       var n = 0;
-      await for (final row in sheetRows(sheet)) {
+      await for (final row in sheetRows(sheet, cancelled)) {
+        if (cancelled()) {
+          return;
+        }
         writer.addRow(row);
         if (++n % 500 == 0) {
           yield* Stream.fromIterable(writer.take());
@@ -138,7 +152,10 @@ Stream<List<int>> _produce(Object export, ExcelType type) async* {
   final q = settings.enclosure;
   final separator = '$q${settings.delimiter ?? ','}$q';
   final doubled = '$q$q';
-  await for (final row in sheetRows(sheet)) {
+  await for (final row in sheetRows(sheet, cancelled)) {
+    if (cancelled()) {
+      return;
+    }
     // Write directly into the chunk. A separator closes the previous
     // field and opens the next. An empty row has no fields to enclose.
     var first = true;
@@ -168,8 +185,11 @@ Stream<List<int>> _produce(Object export, ExcelType type) async* {
 }
 
 /// The rows of one sheet of an export: its headings, then its source rows
-/// mapped to cells.
-Stream<List<Object?>> sheetRows(Object sheet) async* {
+/// mapped to cells. No further chunk of a query is read once [cancelled].
+Stream<List<Object?>> sheetRows(
+  Object sheet, [
+  bool Function() cancelled = _never,
+]) async* {
   if (sheet is WithHeadings) {
     final headings = sheet.headings();
     if (headings.isNotEmpty && headings.first is List) {
@@ -180,7 +200,7 @@ Stream<List<Object?>> sheetRows(Object sheet) async* {
       yield headings;
     }
   }
-  await for (final item in _source(sheet)) {
+  await for (final item in _source(sheet, cancelled)) {
     final mapped = sheet is WithMapping
         ? await sheet.map(item)
         : _defaultCells(item);
@@ -194,12 +214,14 @@ Stream<List<Object?>> sheetRows(Object sheet) async* {
   }
 }
 
-Stream<Object?> _source(Object sheet) async* {
+bool _never() => false;
+
+Stream<Object?> _source(Object sheet, bool Function() cancelled) async* {
   switch (sheet) {
     case FromQuery():
       final Object any = sheet;
       final size = any is WithCustomChunkSize ? any.chunkSize : 1000;
-      yield* _queryRows(sheet.query(), size);
+      yield* _queryRows(sheet.query(), size, cancelled);
     case FromCollection():
       yield* Stream.fromIterable(await sheet.collection());
     case FromGenerator():
@@ -213,22 +235,36 @@ Stream<Object?> _source(Object sheet) async* {
 }
 
 /// A query's rows, [size] at a time, as a stream that waits while its
-/// reader is paused.
-Stream<Object?> _queryRows(Object query, int size) {
+/// reader is paused, and stops after the chunk it is in when its reader is
+/// gone or the export is [cancelled].
+Stream<Object?> _queryRows(Object query, int size, bool Function() cancelled) {
   late final StreamController<Object?> controller;
   Completer<void>? resumed;
-  Future<void> push(Iterable<Object?> rows) async {
-    for (final row in rows) {
-      controller.add(row);
+  var gone = false;
+  final done = Completer<void>();
+  void resume() {
+    resumed?.complete();
+    resumed = null;
+  }
+
+  /// Hands [rows] on; false, which ends the query, when nobody reads on.
+  Future<bool> push(Iterable<Object?> rows) async {
+    if (gone || cancelled()) {
+      return false;
     }
-    while (controller.isPaused) {
+    rows.forEach(controller.add);
+    while (controller.isPaused && !gone) {
       await (resumed ??= Completer<void>()).future;
     }
+    return !gone && !cancelled();
   }
 
   controller = StreamController<Object?>(
     onListen: () async {
       try {
+        if (cancelled()) {
+          return;
+        }
         switch (query) {
           case ModelQuery<Model>():
             await query.chunk(size, (models, _) => push(models));
@@ -241,13 +277,20 @@ Stream<Object?> _queryRows(Object query, int size) {
             );
         }
       } on Object catch (error, stack) {
-        controller.addError(error, stack);
+        if (!gone) {
+          controller.addError(error, stack);
+        }
+      } finally {
+        done.complete();
+        unawaited(controller.close());
       }
-      await controller.close();
     },
-    onResume: () {
-      resumed?.complete();
-      resumed = null;
+    onResume: resume,
+    // Done when no query runs any more.
+    onCancel: () {
+      gone = true;
+      resume();
+      return done.future;
     },
   );
   return controller.stream;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -75,6 +76,18 @@ final class StudentsExport
 
   @override
   Map<String, String> columnFormats() => {'C': NumberFormat.number00};
+}
+
+/// Nothing but a query.
+final class PlainExport implements FromQuery {
+  @override
+  Object query() => Student.definition.query().orderBy('nisn');
+}
+
+/// Rows so wide that each fills a chunk of the CSV.
+final class WideExport extends StudentsExport {
+  @override
+  List<Object?> map(Object? row) => ['x' * 70000];
 }
 
 final class ListExport implements FromCollection, WithHeadings {
@@ -190,6 +203,15 @@ final class SecondSheet implements WithMultipleSheetImports {
   final RowsImport rows = RowsImport();
   @override
   Map<Object, Object> sheets() => {'Dua': rows};
+}
+
+/// Where the link at [path] points to; empty when it is gone by now.
+String _target(String path) {
+  try {
+    return Link(path).targetSync();
+  } on FileSystemException {
+    return '';
+  }
 }
 
 void main() {
@@ -329,6 +351,84 @@ void main() {
         throwsA(isA<ZipFormatException>()),
       );
     });
+  });
+
+  test(
+    'shared strings are read up to the limit, whatever their path',
+    () async {
+      final base = await Excel.raw(
+        ListExport([
+          [1],
+        ]),
+        ExcelType.xlsx,
+      );
+      final zip = await ZipReader.open(RandomAccessSource.bytes(base));
+      final writer = ZipStreamWriter.buffered();
+      for (final name in zip.entries.keys) {
+        final content = await utf8.decodeStream(zip.read(name));
+        writer.entry(name)
+          ..addString(
+            name == 'xl/_rels/workbook.xml.rels'
+                ? content.replaceFirst(
+                    '<Relationship ',
+                    '<Relationship Id="strings" Type="http://schemas.'
+                        'openxmlformats.org/officeDocument/2006/relationships/'
+                        'sharedStrings" Target="worksheets/strings.xml"/>'
+                        '<Relationship ',
+                  )
+                : content,
+          )
+          ..close();
+      }
+      final strings = writer.entry('xl/worksheets/strings.xml')
+        ..addString('<sst>');
+      final megabyte = '<a b="${'x' * (4096 - 9)}"/>' * 256;
+      for (var i = 0; i <= XlsxReader.maxPartBytes ~/ megabyte.length; i++) {
+        strings.addString(megabyte);
+      }
+      strings
+        ..addString('</sst>')
+        ..close();
+      writer.finish();
+      await expectLater(
+        XlsxReader.open(
+          RandomAccessSource.bytes([for (final part in writer.take()) ...part]),
+        ),
+        throwsA(isA<ZipFormatException>()),
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test('a damaged ZIP directory is a ZipFormatException', () async {
+    final good = await Excel.raw(
+      ListExport([
+        [1],
+      ]),
+      ExcelType.xlsx,
+    );
+    // The end record is the last 22 bytes; it says where the directory is.
+    final directory = ByteData.sublistView(
+      good,
+      good.length - 6,
+    ).getUint32(0, Endian.little);
+
+    // The name of the first entry runs past the end of the directory.
+    final name = Uint8List.fromList(good)
+      ..fillRange(directory + 28, directory + 30, 0xFF);
+    await expectLater(
+      ZipReader.open(RandomAccessSource.bytes(name)),
+      throwsA(isA<ZipFormatException>()),
+    );
+
+    // The content of the first entry lies past the end of the file.
+    final offset = Uint8List.fromList(good)
+      ..fillRange(directory + 42, directory + 45, 0xFF);
+    final zip = await ZipReader.open(RandomAccessSource.bytes(offset));
+    await expectLater(
+      zip.read(zip.entries.keys.first).drain<void>(),
+      throwsA(isA<ZipFormatException>()),
+    );
   });
 
   group('CSV', () {
@@ -521,6 +621,67 @@ void main() {
     );
   });
 
+  group('a cancelled export', () {
+    late List<String> queries;
+
+    Future<void> run(Future<void> Function() body) async {
+      await seed(12);
+      await app.run(() async {
+        queries = [];
+        DB.listen((query) {
+          if (query.sql.contains('students')) {
+            queries.add(query.sql);
+          }
+        });
+        await body().timeout(const Duration(seconds: 10));
+        final asked = queries.length;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(queries, hasLength(asked), reason: 'no query after cancel()');
+        expect(asked, lessThanOrEqualTo(2), reason: 'of five');
+      });
+    }
+
+    for (final type in [ExcelType.csv, ExcelType.xlsx]) {
+      test('${type.label}: asks for no further rows', () async {
+        await run(() async {
+          // On the first query: SQLite answers so fast that a timer only
+          // fires once the export is done.
+          final cancelled = Completer<void>();
+          late final StreamSubscription<List<int>> subscription;
+          DB.listen((query) {
+            if (!cancelled.isCompleted && queries.isNotEmpty) {
+              cancelled.complete(subscription.cancel());
+            }
+          });
+          subscription = Excel.stream(StudentsExport(), type).listen((_) {});
+          await cancelled.future;
+        });
+      });
+    }
+
+    test('asks for nothing when it is cancelled at once', () async {
+      await run(() async {
+        // Without headings: the query is the first thing it asks for.
+        await Excel.stream(
+          PlainExport(),
+          ExcelType.csv,
+        ).listen((_) {}).cancel();
+        expect(queries, isEmpty);
+      });
+    });
+
+    test('ends while its reader is paused', () async {
+      await run(() async {
+        final chunks = StreamIterator(
+          Excel.stream(WideExport(), ExcelType.csv),
+        );
+        expect(await chunks.moveNext(), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await chunks.cancel();
+      });
+    });
+  });
+
   group('imports', () {
     List<int> sheet(List<List<Object?>> rows) => _xlsx(rows);
 
@@ -685,6 +846,32 @@ void main() {
           reason: 'Dua has one row, before startRow 2',
         );
       });
+    });
+
+    test('a file that a disk cannot read leaves nothing behind', () async {
+      final temp = Directory('${dir.path}/temp')..createSync();
+      await app.run(() async {
+        Storage.fake('uploads');
+        await IOOverrides.runZoned(
+          () => expectLater(
+            Excel.import(StudentsImport(), 'missing.csv', disk: 'uploads'),
+            throwsA(anything),
+          ),
+          getSystemTempDirectory: () => temp,
+        );
+      });
+      expect(temp.listSync(), isEmpty);
+      if (Platform.isLinux) {
+        expect(
+          [
+            for (final fd in Directory('/proc/self/fd').listSync())
+              if (fd is Link || FileSystemEntity.isLinkSync(fd.path))
+                _target(fd.path),
+          ].where((path) => path.startsWith(temp.path)),
+          isEmpty,
+          reason: 'no file is left open',
+        );
+      }
     });
 
     test('a file on a disk, an upload kept on disk', () async {

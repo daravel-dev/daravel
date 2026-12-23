@@ -160,12 +160,22 @@ abstract final class Excel {
         // A file on a disk: copied to a temporary file, since an XLSX is
         // read from its end (the ZIP directory) first.
         final temp = await Directory.systemTemp.createTemp('daravel_excel_');
-        final file = File('${temp.path}${Platform.pathSeparator}import');
-        final sink = file.openWrite();
-        await sink.addStream(Storage.disk(disk).readStream(source));
-        await sink.close();
+        final path = '${temp.path}${Platform.pathSeparator}import';
+        try {
+          final file = await File(path).open(mode: FileMode.writeOnly);
+          try {
+            await for (final chunk in Storage.disk(disk).readStream(source)) {
+              await file.writeFrom(chunk);
+            }
+          } finally {
+            await file.close();
+          }
+        } on Object {
+          await temp.delete(recursive: true);
+          rethrow;
+        }
         return (
-          ImportSource.path(file.path),
+          ImportSource.path(path),
           source,
           () => temp.delete(recursive: true),
         );

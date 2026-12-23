@@ -368,7 +368,8 @@ final class _MemorySource implements RandomAccessSource {
   @override
   Future<Uint8List> read(int offset, int length) async => Uint8List.sublistView(
     _bytes,
-    offset,
+    // Past the end nothing is left to read, as in a file.
+    math.min(_bytes.length, offset),
     math.min(_bytes.length, offset + length),
   );
 
@@ -453,6 +454,9 @@ final class ZipReader {
       final extraLength = data.getUint16(p + 30, Endian.little);
       final commentLength = data.getUint16(p + 32, Endian.little);
       final offset = data.getUint32(p + 42, Endian.little);
+      if (p + 46 + nameLength > dir.length) {
+        throw const ZipFormatException('A ZIP directory entry is malformed.');
+      }
       final name = utf8.decode(
         dir.sublist(p + 46, p + 46 + nameLength),
         allowMalformed: true,

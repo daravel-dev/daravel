@@ -453,7 +453,11 @@ query itu selesai.
 Handler yang menjawab tepat waktu bisa meninggalkan pekerjaan yang tidak
 ditunggunya. Yang dimulai pekerjaan itu setelah jawaban tidak lagi dibatasi
 waktu request, tetapi query atau request `Http` yang sudah berjalan tetap
-memakai sisa waktu request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
+memakai sisa waktu request-nya. Untuk query yang dimulai handler tepat sebelum
+menjawab, hal itu bergantung pada database: PostgreSQL menerimanya sesudah
+jawaban, dan query itu berjalan sampai selesai; di MySQL dan MariaDB query itu bisa
+sudah terkirim sebelum jawaban, dan `enforce` lalu menghentikannya pada timeout
+request. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
 `CancellationToken.uncancellable`.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu

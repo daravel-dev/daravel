@@ -1879,6 +1879,13 @@ final class Application {
     for (final issue in _checkQueueConfig(env, config)) {
       logger.warning('Config: ${issue.message}');
     }
+    // Once, in the main isolate rather than in every worker. A test may
+    // register a guard for its own routes only.
+    if (!_supervised && !appConfig.isTesting) {
+      if (auth.missingDefaultGuard case (:final title, :final advice)?) {
+        logger.warning('Config: $title. $advice');
+      }
+    }
     _checkNotStopped();
     config.freeze();
     Container.pushRoot(container);
