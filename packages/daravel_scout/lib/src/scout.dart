@@ -408,7 +408,7 @@ final class ScoutBuilder<T extends Model> {
     // rank, so unlike the condition (see _fullText) it can be written so.
     final vectors = [
       for (final c in columns)
-        "to_tsvector(?::regconfig, coalesce(${grammar.wrap(_qualify(c))}, ''))",
+        "coalesce(to_tsvector(?::regconfig, ${grammar.wrap(_qualify(c))}), '')",
     ].join(' || ');
     // As Scout: the rank's query takes no language.
     query.builder.orderByRaw('ts_rank($vectors, $_tsquery(?)) desc', [

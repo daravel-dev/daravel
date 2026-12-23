@@ -103,6 +103,18 @@ void main() {
       });
     });
 
+    test('a jsonb column is searched too', () async {
+      final app = await seed(pg ?? pgvector!, vector: false);
+      await app.run(() async {
+        await DB.statement(
+          'ALTER TABLE scout_articles ALTER body TYPE jsonb '
+          'USING to_jsonb(body)',
+        );
+        final found = await Scout.search(Article.definition, 'laravel').get();
+        expect([for (final a in found) a.key], [1, 3]);
+      });
+    });
+
     test('a row without the text ranks last, not first', () async {
       final app = await seed(pg ?? pgvector!, vector: false);
       await app.run(() async {
