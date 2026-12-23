@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../auth/auth_manager.dart';
 import '../auth/contracts.dart';
 import '../cache/cache.dart';
+import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
@@ -149,14 +150,17 @@ final class IdempotentMiddleware implements Middleware {
   static void compareBody(Request request, Object body) =>
       request.attributes[_bodyAttribute] = body;
 
-  /// Takes the place of a damaged record that has ended: nothing has run
-  /// under the key since. A reader takes it for no record, and [_write]
-  /// replaces it, so it never stands for a run nor hides one. Not an empty
-  /// text: a record that was cut off can be that.
+  /// Takes the place of a damaged record that has ended, or of none in a
+  /// transaction around the route: nothing has run under the key since. A
+  /// reader takes it for no record, and [_write] replaces it, so it never
+  /// stands for a run nor hides one. Not an empty text: a record that was
+  /// cut off can be that.
   static const String _ended = 'ended';
 
   @override
   Future<Response> handle(Request request, Next next) async {
+    // Of the try before, in a transaction with `attempts:`.
+    request.refusedInTransaction = false;
     if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
       return next(request);
     }
@@ -181,6 +185,12 @@ final class IdempotentMiddleware implements Middleware {
     final id = await _identify(request, key, container);
     final fingerprint = await _fingerprint(request);
     final record = 'idempotency:$id';
+    bool inTransaction() => switch (cache.store) {
+      final DatabaseStore store => store.db.inTransactionOn(store.connection),
+      _ => false,
+    };
+    // Now: one that is lost counts as none.
+    final within = inTransaction();
 
     Future<T> reach<T>(Future<T> Function() call) async {
       try {
@@ -194,6 +204,9 @@ final class IdempotentMiddleware implements Middleware {
           error: error,
           stackTrace: stackTrace,
         );
+        if (within) {
+          request.refusedInTransaction = true;
+        }
         throw const HttpException(
           503,
           'Service Unavailable',
@@ -205,22 +218,23 @@ final class IdempotentMiddleware implements Middleware {
     // Strictly, both times: a store may take an error for a miss (Redis
     // does), and here a miss runs the handler. What is there and is no
     // record is `damage`: it was written after a run.
-    Future<({Map<String, Object?>? stored, String? damage})> look() =>
-        reach(() async {
-          final Object? value;
-          try {
-            value = await cache.getIntact(record);
-          } on DamagedCacheEntryException catch (error) {
-            return (stored: null, damage: '$error');
-          }
-          final stored = _decode(value);
-          return (
-            stored: stored,
-            damage: value != null && value != _ended && stored == null
-                ? 'it is no record of an answer'
-                : null,
-          );
-        });
+    Future<({Map<String, Object?>? stored, String? damage})> look({
+      bool lock = false,
+    }) => reach(() async {
+      final Object? value;
+      try {
+        value = await cache.getIntact(record, lock: lock);
+      } on DamagedCacheEntryException catch (error) {
+        return (stored: null, damage: '$error');
+      }
+      final stored = _decode(value);
+      return (
+        stored: stored,
+        damage: value != null && value != _ended && stored == null
+            ? 'it is no record of an answer'
+            : null,
+      );
+    });
 
     if ((await look()).stored case final known?) {
       return _replay(request, known, fingerprint);
@@ -236,6 +250,8 @@ final class IdempotentMiddleware implements Middleware {
       );
     }
     var settled = false;
+    // Whether this request put [_ended] there, in the transaction around it.
+    var marked = false;
     var running = false;
     // From here on: the read below may take longer than the lock lasts.
     final timeout =
@@ -261,8 +277,13 @@ final class IdempotentMiddleware implements Middleware {
     }
 
     try {
-      // The holder before this one may have finished since the first look.
-      final (:stored, :damage) = await look();
+      // The holder before this one may have finished since the first look. In
+      // a transaction an insert and a locking read see the rows as they are
+      // now.
+      marked = within && await reach(() => cache.add(record, _ended, ttl: ttl));
+      final (:stored, :damage) = marked
+          ? (stored: null, damage: null)
+          : await look(lock: within);
       if (stored != null) {
         return await _replay(request, stored, fingerprint);
       }
@@ -371,6 +392,13 @@ final class IdempotentMiddleware implements Middleware {
       return response;
     } finally {
       if (!settled) {
+        if (marked && inTransaction()) {
+          try {
+            await cache.forget(record);
+          } on Object {
+            // The transaction is lost, and the marker with it.
+          }
+        }
         await giveBack();
       }
     }

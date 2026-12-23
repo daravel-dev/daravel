@@ -2143,8 +2143,9 @@ final class DatabaseStore
   Future<Object?> getIntact(
     String key, {
     Object? Function(String text)? foreign,
+    bool lock = false,
   }) async {
-    final row = await _row(key);
+    final row = await _row(key, lock: lock);
     if (row == null) {
       return null;
     }
