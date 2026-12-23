@@ -1773,7 +1773,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     required this.mayKill,
     this.serverSide = false,
     this.inTransaction = false,
-  });
+  }) : _told = _connection.transactionOpen;
 
   final my.MySQLConnection _connection;
 
@@ -2161,6 +2161,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql,
     List<Object?> bindings, {
     bool checked = true,
+    bool own = false,
   }) async {
     // The server reads a NUL as the end of the text: SELECT 1 followed by
     // a NUL and junk answered as SELECT 1, and two INSERTs split by a NUL
@@ -2170,6 +2171,9 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       throw const NulInSqlException(
         'MySQL refused SQL holding a NUL character.',
       );
+    }
+    if (inTransaction && !own) {
+      _note(sql, script: !checked);
     }
     final seen = _single[_connection] ??= _SingleStatements();
     final changes = !checked || changesSplitting(sql);
@@ -2421,8 +2425,145 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   }
 
   @override
-  Future<int> execute(String sql, [List<Object?> bindings = const []]) async =>
-      (await _run(sql, bindings)).affectedRows.toInt();
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
+    if (inTransaction && bindings.isEmpty && sql.length <= 48) {
+      if (_nested.firstMatch(sql) case final match?) {
+        return _connection.inOneTurn(
+          () => _executeNested(sql, match[1]!, match[2]!),
+        );
+      }
+    }
+    final locks = _locks;
+    final result = await _run(sql, bindings);
+    if (locks > _unlocked && _unlocksTables(sql)) {
+      _unlocked = locks;
+    }
+    return result.affectedRows.toInt();
+  }
+
+  /// The three statements of a nested `DatabaseManager.transaction`, whole.
+  static final RegExp _nested = RegExp(
+    r'^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) (daravel_sp_\d+)$',
+  );
+
+  /// Whether the server has said that this transaction, which has just begun,
+  /// is open: a proxy that does not pass that on says nothing by its silence.
+  final bool _told;
+
+  /// The savepoints the server took inside a transaction.
+  final Set<String> _savepoints = <String>{};
+
+  /// Those that went when a statement such as `CREATE` committed.
+  final Set<String> _committed = <String>{};
+
+  /// How many statements may have locked tables, and how many of them came
+  /// before the last `UNLOCK TABLES`.
+  int _locks = 0;
+  int _unlocked = 0;
+
+  /// Whether a statement ran that may have ended the transaction in another
+  /// way ([_note]).
+  bool _unknown = false;
+
+  /// Statements that lock no tables and end a transaction, if at all, by the
+  /// commit of a change of the schema.
+  static const Set<String> _ordinary = {
+    'select', 'insert', 'update', 'delete', 'replace', 'with', 'create', //
+    'alter', 'drop', 'truncate', 'rename', 'analyze', 'optimize', 'set', //
+    'show', 'describe', 'desc', 'explain', 'use', 'do', 'savepoint', 'release',
+  };
+
+  /// Remembers of [sql], a statement of the application in a transaction,
+  /// what the server's answers do not tell apart from the commit of a
+  /// `CREATE`. What cannot be read (a script, a procedure, a conditional
+  /// comment) counts as anything.
+  void _note(String sql, {required bool script}) {
+    final start = _skipIgnored(sql, 0);
+    final first = _word(sql, start);
+    if (script || _hasConditional(sql, 0, start)) {
+      _unknown = true;
+    } else if (sql.startsWith('(', start)) {
+      // Only a query starts so, as the union of the query builder does.
+    } else if (first.word == 'lock' || first.word == 'flush') {
+      _locks++;
+    } else if (first.word == 'set') {
+      // MariaDB's SET STATEMENT … FOR runs another statement. With autocommit
+      // off a transaction is open again after any other, also after an error
+      // that ended the one before.
+      final next = _skipIgnored(sql, first.end);
+      if (_hasConditional(sql, first.end, next) ||
+          _word(sql, next).word == 'statement' ||
+          sql.toLowerCase().contains('autocommit')) {
+        _unknown = true;
+      }
+    } else if (first.word != 'unlock' && !_ordinary.contains(first.word)) {
+      _unknown = true;
+    }
+  }
+
+  static bool _unlocksTables(String sql) {
+    final start = _skipIgnored(sql, 0);
+    final first = _word(sql, start);
+    final next = _skipIgnored(sql, first.end);
+    return first.word == 'unlock' &&
+        !_hasConditional(sql, 0, next) &&
+        _word(sql, next).word.startsWith('table');
+  }
+
+  /// Runs [sql], the [verb] of the nested transaction whose savepoint is
+  /// [name].
+  ///
+  /// `CREATE`, `ALTER`, `DROP` and the like commit, and every savepoint goes
+  /// with it. The server then takes a `SAVEPOINT` and forgets it at once, runs
+  /// what follows on its own, and refuses the `RELEASE` (1305). So a nested
+  /// transaction opens the outer one again first, whose `COMMIT` or
+  /// `ROLLBACK` is still to come; and one that has committed that way has
+  /// nothing left to release. Its `ROLLBACK TO` is sent and fails: that can no
+  /// longer be done.
+  ///
+  /// Only where it is known that such a statement committed. Else all three
+  /// are sent and the 1305 tells the application: the server may have rolled
+  /// back at an error, or `START TRANSACTION` would unlock tables. With
+  /// autocommit off there is always a transaction to have savepoints in.
+  Future<int> _executeNested(String sql, String verb, String name) async {
+    Future<int> send(String sql) async =>
+        (await _run(sql, const [], own: true)).affectedRows.toInt();
+    final known = _told && _locks == _unlocked && !_unknown;
+    final committed =
+        known &&
+        _connection.autocommit &&
+        !_connection.transactionOpen &&
+        !_connection.transactionInDoubt;
+    if (committed) {
+      _committed.addAll(_savepoints);
+      _savepoints.clear();
+    }
+    switch (verb) {
+      case 'SAVEPOINT':
+        if (committed) {
+          await send('START TRANSACTION');
+        }
+        final done = await send(sql);
+        _committed.remove(name);
+        if (_connection.transactionOpen) {
+          _savepoints.add(name);
+        }
+        return done;
+      case 'RELEASE SAVEPOINT' when known && _committed.contains(name):
+        if (_connection.transactionInDoubt) {
+          // Something failed since, and only an answer without an error says
+          // whether the transaction opened after the commit is still there.
+          await send('DO 0');
+        }
+        if (_connection.transactionInDoubt) {
+          return send(sql);
+        }
+        _committed.remove(name);
+        return 0;
+      default:
+        return send(sql);
+    }
+  }
 
   @override
   Future<Object?> insertGetId(

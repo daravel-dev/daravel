@@ -521,13 +521,23 @@ class MySQLConnectionPool {
     _activeConnections.remove(pooled);
   }
 
+  /// Whether a task gets a connection without waiting: one is idle, or the
+  /// pool can open one more.
+  bool get _hasRoom =>
+      _idleConnections.isNotEmpty ||
+      allConnectionsQty + _pendingConnections < maxConnections;
+
+  /// Serves the first waiting task, if there is room for it. A connection
+  /// that closes can call this twice, and without room the second task would
+  /// queue again behind all the others. Whoever has the room calls this when
+  /// it is free again.
   void _wakeNextWaiter() {
     if (_waiters.isEmpty) {
       return;
     }
 
     unawaited(() async {
-      while (_waiters.isNotEmpty) {
+      while (_waiters.isNotEmpty && _hasRoom) {
         final waiter = _waiters.removeFirst();
         try {
           final pooled = await _getFreeConnection();
