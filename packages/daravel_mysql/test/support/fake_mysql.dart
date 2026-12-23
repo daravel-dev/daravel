@@ -14,7 +14,17 @@ final class FakeMySql {
     final fake = FakeMySql._(
       await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
     );
-    fake._server.listen((socket) => _Session(fake, socket));
+    fake._server.listen((socket) {
+      if (fake.open >= fake.room) {
+        fake.refused++;
+        socket
+          ..done.ignore()
+          ..add(MySqlReply.error(1040, 'Too many connections', 0))
+          ..close().ignore();
+        return;
+      }
+      _Session(fake, socket);
+    });
     return fake;
   }
 
@@ -47,6 +57,11 @@ final class FakeMySql {
 
   /// How many of them are open now.
   int open = 0;
+
+  /// How many it lets in at once (`max_connections`), and how often it
+  /// refused one more.
+  int room = 1 << 30;
+  int refused = 0;
 
   void drop() {
     for (final socket in _sockets) {

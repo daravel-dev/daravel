@@ -116,6 +116,25 @@ const List<Scene> scenes = [
     closes: [false, true],
     hasTurns: true,
   ),
+  Scene('full', max: 3, ones: 3, connects: ['ok', 'refused'], hasTime: true),
+  Scene(
+    'full-closing',
+    ones: 2,
+    quitters: 1,
+    ends: [End.well, End.dies],
+    connects: ['ok', 'refused', 'fails'],
+    hasTime: true,
+    closes: [false, true],
+  ),
+  Scene(
+    'shared-full',
+    shared: 2,
+    ones: 1,
+    reads: 2,
+    connects: ['ok', 'refused'],
+    hasDeaths: true,
+    hasTime: true,
+  ),
   Scene('reads', shared: 2, ones: 1, reads: 3, hasLateReads: true),
   Scene('many-reads', shared: 2, ones: 1, reads: 5),
   Scene(
@@ -464,7 +483,9 @@ final class Play {
             connection.isSpent = end.endsWith('spent');
             end.startsWith('ok') || end == 'spent'
                 ? waiting.complete()
-                : waiting.completeError(PgException('Refused.'));
+                : waiting.completeError(
+                    PgException(end == 'refused' ? noneLeft : 'Refused.'),
+                  );
           };
         }
       }
@@ -500,6 +521,9 @@ final class Play {
     }
     if (scene.hasTime && world.timers.isNotEmpty) {
       can['time'] = () {};
+    }
+    if (world.isPaused && !pool.isClosing) {
+      can['the pause is over'] = () => world.isPaused = false;
     }
     for (final force in scene.closes) {
       // The driver closes again, with force, when the first takes long.
@@ -631,11 +655,11 @@ final class Play {
         'connections',
       );
     }
-    if (pool.taken > pool.max) {
-      _wrong('${pool.taken} connections, and ${pool.max} are allowed');
+    if (pool.taken > pool.room || pool.room > scene.max) {
+      _wrong('${pool.taken} connections, and ${pool.room} are allowed');
     }
     final waits = pool.waiting.length + pool.reading.length;
-    if (waits > 0 && (free.isNotEmpty || pool.taken < pool.max)) {
+    if (waits > 0 && (free.isNotEmpty || pool.taken < pool.room)) {
       _wrong('$waits wait while there is a connection or a place');
     }
     if (pool.promised > pool.waiting.length && !pool.isClosing) {
@@ -790,7 +814,8 @@ final class Play {
   String look() {
     final parts = <Object>[
       pool.taken, ' ', pool.promised, ' ', pool.ending, ' ', //
-      pool.isClosing, ' ', forced ?? '-', _closing,
+      pool.isClosing, ' ', forced ?? '-', _closing, //
+      ' ', pool.room, world.isPaused,
     ];
     final names = <PgWireConnection, int>{};
     for (final connection in world.all) {

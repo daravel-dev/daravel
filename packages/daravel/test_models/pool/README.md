@@ -2,7 +2,7 @@
 
 Runs `lib/src/database/postgres/pg_pool.dart` through every order of events, for a few callers and connections. It is for those who work on the pool. It does not make the pool "verified": it says something about the scenes in `play.dart`, and nothing about the rest.
 
-`make.dart` copies the pool and `pg_alarm.dart` as they are. It replaces only the imports, by the simulated connection and clock of `sim.dart`, and the milliseconds by which a timer is rounded. `play.dart` has callers that use the pool as `postgres_driver.dart` does. Whatever takes time (a connect, a reset, a statement, an answer, the closing of a socket, the next deadline, `close()`) is an event, and `main.dart` tries each that can come next, from the start each time. In two scenes a caller also comes or leaves, or the pool closes, after any microtask of another event.
+`make.dart` copies the pool and `pg_alarm.dart` as they are. It replaces only the imports, by the simulated connection and clock of `sim.dart`, and the milliseconds by which a timer is rounded. `play.dart` has callers that use the pool as `postgres_driver.dart` does. A connect may also end with the server having no connection left; that the pause after it is over is an event, too. Whatever takes time (a connect, a reset, a statement, an answer, the closing of a socket, the next deadline, `close()`) is an event, and `main.dart` tries each that can come next, from the start each time. In two scenes a caller also comes or leaves, or the pool closes, after any microtask of another event.
 
 After each event:
 
@@ -27,7 +27,7 @@ dart compile exe --enable-asserts /tmp/pool/main.dart -o /tmp/pool/model
 
 `test/database/postgres_pool_model_test.dart` runs it to 7 events, and with each fault of `make.dart` put into the pool: the model has to find every one. Two of them the pool really had.
 
-States that look the same are tried once, so a look that leaves something out would hide orders. `compare` takes every order that leads to a known look and compares the looks of all that can follow at the next event. The first version of the model did merge states that differ. With this one all 13 scenes ran to the end, 353,093 pairs, and none differed. (After that run only checks were added to `play.dart`, nothing that the look or an event depends on.) Run it again after a change of `look()`, of `sim.dart` or of a scene.
+States that look the same are tried once, so a look that leaves something out would hide orders. `compare` takes every order that leads to a known look and compares the looks of all that can follow at the next event. The first version of the model did merge states that differ. With this one the first 13 scenes ran to the end, 353,093 pairs, and none differed; of `full`, `full-closing` and `shared-full`, which came later with what the server refuses, the first 20,000 pairs each. Run it again after a change of `look()`, of `sim.dart` or of a scene.
 
 What that does not prove:
 

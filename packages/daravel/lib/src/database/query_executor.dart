@@ -595,6 +595,10 @@ final class UniqueConstraintViolationException extends QueryException {
 /// transactions short (`DB.transaction(timeout:)`). [sql] is empty when
 /// the connection was wanted for a transaction. A request that does not
 /// catch it is answered `503` with `Retry-After`.
+///
+/// Also when the pool has no connection and the database server refuses it
+/// one ([PoolExhaustedException.refused]): then `DB_POOL_SIZE` is too large
+/// rather than too small.
 final class PoolExhaustedException extends QueryException {
   /// The pool of [connectionName] had no free connection for [waited].
   PoolExhaustedException(
@@ -612,8 +616,50 @@ final class PoolExhaustedException extends QueryException {
          ),
        );
 
+  /// The pool of [connectionName] has no connection, and the server has none
+  /// left to give (`max_connections`): it answered with [refusal].
+  PoolExhaustedException.refused(
+    String connectionName,
+    Object refusal, {
+    String sql = '',
+    List<Object?> bindings = const <Object?>[],
+  }) : waited = Duration.zero,
+       super(connectionName, sql, bindings, _NoConnectionLeft(refusal));
+
   /// How long the caller waited for a connection.
   final Duration waited;
+}
+
+const String _tooManyAdvice =
+    'All pools together want more connections than the server has: lower '
+    'DB_POOL_SIZE, APP_ISOLATES or APP_PROCESSES, or raise its '
+    'max_connections. dartisan doctor does the sum for one server; other '
+    'servers, queue workers and a deploy that runs two versions come on top.';
+
+/// What a driver logs when the database server refused the pool of
+/// [connectionName] another connection with [refusal], and the pool goes on
+/// with the [connections] it has of the [wanted] it may open.
+String fullServerWarning(
+  String connectionName,
+  Object refusal, {
+  required int connections,
+  required int wanted,
+}) =>
+    '[$connectionName] The database server refused another connection '
+    '($refusal). This pool goes on with $connections of $wanted for now, and '
+    'queries wait for these. $_tooManyAdvice';
+
+/// A server that has no connection left to give, in its own words.
+final class _NoConnectionLeft implements Exception {
+  _NoConnectionLeft(this.refusal);
+
+  final Object refusal;
+
+  @override
+  String toString() =>
+      'The database server refused this pool a connection '
+      '(${'$refusal'.split('\n').first.trim()}). '
+      '$_tooManyAdvice';
 }
 
 /// Wraps an executor so a failing query throws [QueryException], or

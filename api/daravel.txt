@@ -1752,6 +1752,11 @@ ctor PoolExhaustedException.new(0) required String
 ctor PoolExhaustedException.new(1) required Duration
 ctor PoolExhaustedException.new(bindings:) optional List<Object?> = const <Object?>[]
 ctor PoolExhaustedException.new(sql:) optional String = ''
+ctor PoolExhaustedException.refused generative
+ctor PoolExhaustedException.refused(0) required String
+ctor PoolExhaustedException.refused(1) required Object
+ctor PoolExhaustedException.refused(bindings:) optional List<Object?> = const <Object?>[]
+ctor PoolExhaustedException.refused(sql:) optional String = ''
 ctor PoolReportingDriver.new generative
 ctor PoolUsage.new const generative
 ctor PoolUsage.new(idle:) optional int?
@@ -4188,6 +4193,7 @@ lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
 lib database_driver.dart StatementCache
 lib database_driver.dart TransactionLevel
+lib database_driver.dart fullServerWarning
 lib foundation.dart App
 lib foundation.dart AppConfig
 lib foundation.dart Application
@@ -16824,6 +16830,11 @@ top formatPhpDate(0) required DateTime
 top formatPhpDate(1) required String
 top fragment function -> Fragment
 top fragment(0) required List<Object?>
+top fullServerWarning function -> String
+top fullServerWarning(0) required String
+top fullServerWarning(1) required Object
+top fullServerWarning(connections:) required int
+top fullServerWarning(wanted:) required int
 top guestRedirectFor function -> String?
 top guestRedirectFor(0) required Request
 top guestRedirectFor(redirectTo:) optional String?

@@ -103,6 +103,10 @@ class MySQLConnectionPool {
   /// connection (see `connectAttributes` in
   /// [MySQLConnection.createConnection]).
   final Map<String, String> Function()? connectAttributes;
+
+  /// Daravel: told when the server has no connection left to give and the pool
+  /// goes on with the [connections] it has or is opening.
+  final void Function(int connections, Object refusal)? onFull;
   final MySQLPoolRetryOptions retryOptions;
   final int autoPreparedStatementCacheCapacity;
   final ZeroDateBehavior zeroDateBehavior;
@@ -154,6 +158,7 @@ class MySQLConnectionPool {
     this.timeZone,
     this.onConnectionOpen,
     this.connectAttributes,
+    this.onFull,
     this.retryOptions = const MySQLPoolRetryOptions(),
     this.autoPreparedStatementCacheCapacity = 32,
     this.zeroDateBehavior = ZeroDateBehavior.convertToNull,
@@ -339,8 +344,18 @@ class MySQLConnectionPool {
       }
 
       // we can still open another connection
-      if (allConnectionsQty + _pendingConnections < maxConnections) {
-        return _createAndTrackConnection();
+      if (_mayOpen) {
+        try {
+          return await _createAndTrackConnection();
+        } on MySQLServerException {
+          // Daravel: refused, and there are others: the next of them is for
+          // this task, which has waited longest.
+          if (_refusedSince == null || _mayOpen) rethrow;
+          if (_idleConnections.isNotEmpty) continue;
+          final waiter = _Waiter(isOver);
+          _waiters.addFirst(waiter);
+          return waiter.turn.future;
+        }
       }
 
       final waiter = _Waiter(isOver);
@@ -409,6 +424,13 @@ class MySQLConnectionPool {
 
       created = true;
       return pooled;
+    } on MySQLServerException catch (error) {
+      if (hasNoConnectionLeft(error)) {
+        _refusedSince = Stopwatch()..start();
+        final others = allConnectionsQty + _pendingConnections - 1;
+        if (others > 0) onFull?.call(others, error);
+      }
+      rethrow;
     } finally {
       if (opening != null) _connecting.remove(opening);
       _pendingConnections--;
@@ -569,9 +591,32 @@ class MySQLConnectionPool {
 
   /// Whether a task gets a connection without waiting: one is idle, or the
   /// pool can open one more.
-  bool get _hasRoom =>
-      _idleConnections.isNotEmpty ||
-      allConnectionsQty + _pendingConnections < maxConnections;
+  bool get _hasRoom => _idleConnections.isNotEmpty || _mayOpen;
+
+  /// Daravel: whether the pool may open one more. Not for a second after the
+  /// server refused one, as long as there are others to wait for: it would
+  /// refuse each task that asks.
+  bool get _mayOpen {
+    final count = allConnectionsQty + _pendingConnections;
+    if (count >= maxConnections) return false;
+    if (_refusedSince case final since? when count > 0) {
+      if (since.elapsed < _pause) return false;
+      _refusedSince = null;
+    }
+    return true;
+  }
+
+  static const Duration _pause = Duration(seconds: 1);
+
+  /// Daravel: since when the server has no connection left to give.
+  Stopwatch? _refusedSince;
+
+  /// Daravel: whether [error] is the server saying that it has no connection
+  /// left to give: `max_connections`, `max_user_connections`, or the limit of
+  /// one user.
+  static bool hasNoConnectionLeft(Object error) =>
+      error is MySQLServerException &&
+      const {1040, 1203, 1226}.contains(error.errorCode);
 
   /// Serves the first waiting task, if there is room for it. A connection
   /// that closes can call this twice, and without room the second task would

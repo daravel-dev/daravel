@@ -15,10 +15,13 @@ import 'pg_statement.dart';
 /// (`DISCARD ALL`) before somebody else gets it, one that is closed or left
 /// inside a transaction is dropped, and each is replaced after half a day.
 final class PgWirePool implements PgPool {
-  /// Opens connections as [_settings] says, each when it is needed.
-  PgWirePool(this._settings);
+  /// Opens connections as [_settings] says, each when it is needed. Tells
+  /// [_onFull] when the server has none left to give and the pool goes on with
+  /// those it has.
+  PgWirePool(this._settings, [this._onFull]);
 
   final PgSettings _settings;
+  final void Function(int connections, Object refusal)? _onFull;
   final PgStatements _statements = PgStatements();
 
   /// Every connection, those still opening too.
@@ -29,6 +32,15 @@ final class PgWirePool implements PgPool {
 
   /// The connections that are open, opening, or promised to a waiter.
   int _taken = 0;
+
+  /// How many there may be: what the settings say, or as many as there are
+  /// while the server has no more to give, until [_growsAt].
+  late int _room = _settings.maxConnections;
+  int _growsAt = 0;
+
+  /// How long the pool stays as it is after the server refused it another
+  /// connection: it asks again once in that time, and not for each query.
+  static const int _pause = 1000000;
 
   /// Those that wait for a connection of their own, and the reads that would
   /// share one.
@@ -183,14 +195,62 @@ final class PgWirePool implements PgPool {
     }
   }
 
+  /// Whether the pool is smaller than it may be, and has waited long enough.
+  bool get _mayGrow => _room < _settings.maxConnections && pgNow() >= _growsAt;
+
+  /// The server may have connections again: the places are for those that
+  /// wait, first.
+  void _grow() {
+    _room = _settings.maxConnections;
+    while (_taken < _room) {
+      final waiter = _nextWaiter();
+      if (waiter == null) {
+        return;
+      }
+      _taken++;
+      waiter.turn.complete(null);
+    }
+  }
+
+  /// A connection that the pool has, after the server refused another: one that
+  /// became free meanwhile, else the next, for whoever stands where this one
+  /// would had it waited from the start.
+  Future<PgWireConnection> _haveInstead(int deadline) async {
+    PgWireConnection? connection;
+    if (_free.isNotEmpty) {
+      connection = _free.removeLast();
+    } else {
+      final waiter = _Waiter(deadline);
+      final later = <_Waiter>[];
+      while (_waiters.isNotEmpty && _waiters.last.deadline > deadline) {
+        later.add(_waiters.removeLast());
+      }
+      _waiters
+        ..add(waiter)
+        ..addAll(later.reversed);
+      _alarm.by(deadline);
+      _reserve();
+      connection = await waiter.turn.future;
+      if (_isClosing) {
+        await _turnedAway(connection);
+      }
+    }
+    return connection != null && !connection.isDirty && _isUsable(connection)
+        ? connection
+        : _madeReady(connection, deadline);
+  }
+
   /// A connection, once there is one, within the connect timeout.
   Future<PgWireConnection> acquire() async {
     _checkOpen();
+    if (_mayGrow) {
+      _grow();
+    }
     final deadline = pgDeadline(_settings.connectTimeout);
     PgWireConnection? connection;
     if (_free.isNotEmpty) {
       connection = _free.removeLast();
-    } else if (_taken < _settings.maxConnections) {
+    } else if (_taken < _room) {
       _taken++;
     } else {
       final waiter = _Waiter(deadline);
@@ -272,7 +332,21 @@ final class PgWirePool implements PgPool {
             _settings.connectTimeout,
           );
         }
-      } catch (_) {
+      } catch (error) {
+        if (hasNoConnectionLeft(error) &&
+            _all.length > 1 &&
+            !_isClosing &&
+            pgNow() < deadline) {
+          // Another is open or opening. Its place is not for the next that
+          // waits: the server would refuse that one too.
+          _all.remove(connection);
+          unawaited(connection.close(force: true));
+          _taken--;
+          _room = _taken;
+          _growsAt = pgNow() + _pause;
+          _onFull?.call(_taken, error);
+          return _haveInstead(deadline);
+        }
         // That cancel may have hit one of them.
         if (!connection.isSpent || _isClosing || pgNow() >= deadline) {
           await _drop(connection);
@@ -338,7 +412,8 @@ final class PgWirePool implements PgPool {
     }
     if (_isClosing ||
         _free.isNotEmpty ||
-        _taken < _settings.maxConnections ||
+        _taken < _room ||
+        _mayGrow ||
         _readers.isNotEmpty) {
       return null;
     }
@@ -348,7 +423,7 @@ final class PgWirePool implements PgPool {
   /// [takeLine], once there is one, within the connect timeout.
   Future<PgLine> waitForLine() async {
     _checkOpen();
-    if (_free.isNotEmpty || _taken < _settings.maxConnections) {
+    if (_free.isNotEmpty || _taken < _room || _mayGrow) {
       return _begin(await acquire());
     }
     final deadline = pgDeadline(_settings.connectTimeout);

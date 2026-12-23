@@ -325,7 +325,18 @@ its own), separate queue workers and other servers.
 When the product is too large, lower `DB_POOL_SIZE` first: a worker rarely
 needs more connections than it has requests waiting on the database at
 once. If you run many instances, put a connection pooler such as PgBouncer
-between them and PostgreSQL.
+between them and PostgreSQL. A deploy that starts the new version before the
+old one stops counts twice.
+
+A server that has none left refuses the connection (`too many clients
+already`, `Too many connections`). A pool that has others goes on with these:
+queries wait for one of them, for `DB_CONNECT_TIMEOUT` at most, as in a full
+pool, the log says so once a minute, and the pool asks the server again after
+a second. A pool that has none answers `503` with `Retry-After`
+(`PoolExhaustedException`, whose message names the settings to change), and
+`/up/ready` fails, so a new version gets no traffic until the old one has let
+go of its connections. The application starts all the same, and needs no
+restart afterwards.
 
 SQLite is a file, not a server: it has no connection limit, and it is the
 wrong choice for production with several isolates (see

@@ -5,7 +5,7 @@ extension PoolLook on PgWirePool {
   int get promised => _promised;
   int get ending => _ending;
   bool get isClosing => _isClosing;
-  int get max => _settings.maxConnections;
+  int get room => _room;
   List<PgWireConnection> get free => _free;
   Set<PgWireConnection> get every => _all;
   List<PgLine> get shared => _lines;

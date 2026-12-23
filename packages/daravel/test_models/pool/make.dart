@@ -163,6 +163,25 @@ const Map<String, (String, String)> faults = {
       }
 ''',
   ),
+  // The server refused another connection: its place is still counted, is
+  // still to be had, or is not for those that wait once the pause is over.
+  'refused-counts': (
+    '          _taken--;\n          _room = _taken;\n',
+    '          _room = _taken;\n',
+  ),
+  'refused-has-room': ('          _room = _taken;\n', ''),
+  'grows-for-the-next': (
+    '''
+      _taken++;
+      waiter.turn.complete(null);
+    }
+''',
+    '''
+      _waiters.addFirst(waiter);
+      return;
+    }
+''',
+  ),
   // Two that the pool had.
   'promised-to-nobody': (
     'if (line._isReserved && _promised < _waiters.length) {',
@@ -199,6 +218,19 @@ void make(String postgres, String model, String to, {String? fault}) {
     'deadline - pgNow() + 999',
     'deadline - pgNow()',
     'a rest',
+  );
+  // That the pause after a refusal is over is an event of its own.
+  pool = _once(
+    pool,
+    '_growsAt = pgNow() + _pause',
+    'world.isPaused = true',
+    'the pause',
+  );
+  pool = _once(
+    pool,
+    'pgNow() >= _growsAt',
+    '!world.isPaused',
+    'the end of the pause',
   );
   final rest = pool.split('\n').where((line) => !line.startsWith('import '));
   File('$to/pg_pool.dart').writeAsStringSync(

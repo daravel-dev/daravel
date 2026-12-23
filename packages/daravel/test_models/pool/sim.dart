@@ -19,6 +19,10 @@ final class World {
   /// The deadlines that count without a timer.
   Iterable<int> Function() deadlines = () => const <int>[];
 
+  /// Whether the server refused a connection a moment ago. That this is over
+  /// is an event, not a time.
+  bool isPaused = false;
+
   /// What nobody caught.
   final List<Object> uncaught = <Object>[];
 
@@ -130,6 +134,12 @@ final class PgException implements Exception {
   @override
   String toString() => message;
 }
+
+/// What a server without a connection left says.
+const String noneLeft = 'No connection left.';
+
+bool hasNoConnectionLeft(Object error) =>
+    error is PgException && error.message == noneLeft;
 
 bool endsConnection(Object error) =>
     error is PgException && error.severity == Severity.fatal;
