@@ -827,6 +827,9 @@ final class ProcessRateLimitStore implements RateLimitStore {
 
   /// Sends [message] typed, or as a map to a channel that is only a
   /// [CoordinatorChannel].
+  ///
+  /// The coordinator does it within [timeout] or not at all; a longer [wait]
+  /// is for the answer.
   Future<Object?> _call(RateLimitMessage message, {Duration? wait}) {
     final target = channel;
     // Always asked, whatever the coordinator's state: a rate limit is
@@ -836,6 +839,15 @@ final class ProcessRateLimitStore implements RateLimitStore {
     // host (Blueprint #141 §6.6); only its own [timeout] applies the
     // limit's failure policy now, as before K1.
     wait ??= target.isRemote ? timeout : const Duration(seconds: 5);
+    if (target is RemoteCoordinatorChannel) {
+      return target.callExpiring(
+        RateLimitService.serviceName,
+        '',
+        message,
+        timeout: wait,
+        expires: timeout,
+      );
+    }
     return target is TypedCoordinatorChannel
         ? target.callTyped(RateLimitService.serviceName, message, timeout: wait)
         : target.call(
@@ -999,9 +1011,10 @@ final class ProcessRateLimitStore implements RateLimitStore {
     try {
       grant = await pending.timeout(timeout) as RateLimitGrant;
     } on TimeoutException {
-      // The request goes through uncounted (or refused, failing closed);
-      // the coordinator may still grant the lease, and its hits then go
-      // back as soon as the late answer arrives instead of being lost.
+      // The request goes through uncounted (or refused, failing closed).
+      // The coordinator grants nothing any more, but it may have done so
+      // already: those hits go back as soon as the late answer arrives
+      // instead of being lost.
       unawaited(
         pending.then<void>((Object? late) {
           if (late is RateLimitGrant && late.granted > 0) {

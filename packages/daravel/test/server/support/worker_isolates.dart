@@ -39,7 +39,7 @@ final class CallGate {
         if (holdCall?.call(opOf(call)) ?? false) {
           calls.add(call);
         } else {
-          _pass(call);
+          pass(call);
         }
       case CoordinatorBatch(:final requests, :final replyTo):
         _coordinator.send(
@@ -52,7 +52,8 @@ final class CallGate {
     }
   }
 
-  void _pass(CoordinatorRequest call) {
+  /// Sends [call] on to the coordinator.
+  void pass(CoordinatorRequest call) {
     if (holdAnswer?.call(opOf(call)) ?? false) {
       _keep.add((call.replyTo, call.id));
     }
@@ -81,7 +82,7 @@ final class CallGate {
   void open() {
     holdCall = holdAnswer = null;
     calls
-      ..forEach(_pass)
+      ..forEach(pass)
       ..clear();
     for (final (worker, answer) in answers) {
       worker.send(answer);

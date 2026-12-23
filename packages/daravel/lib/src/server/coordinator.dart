@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:meta/meta.dart';
 
 import '../foundation/exceptions.dart';
+import '../foundation/process_clock.dart';
 
 /// Where a piece of state lives (ADR-003).
 enum StateScope {
@@ -48,10 +49,12 @@ final class CoordinatorRequest {
   /// Where the reply goes.
   final SendPort replyTo;
 
-  /// When the caller stops waiting, in microseconds since the epoch (wall
-  /// clock, which every isolate of the process shares); 0 for never. Set
-  /// for an [ExpiringCoordinatorMessage]: the coordinator drops such a
-  /// request unanswered once it has passed, instead of doing work nobody
+  /// When the caller stops waiting, in microseconds of the monotonic clock
+  /// that every isolate of the process shares (`Timeline.now`); 0 for never.
+  /// It is the moment at which the caller's own wait ends, read once for
+  /// both. Set for an [ExpiringCoordinatorMessage], and for the calls to the
+  /// `process` cache that only its caller needs: the coordinator drops such
+  /// a request unanswered once it has passed, instead of doing work nobody
   /// waits for any more.
   final int deadline;
 }
@@ -684,15 +687,16 @@ final class Coordinator {
     }
   }
 
-  /// Whether [message] is an [ExpiringCoordinatorMessage] whose caller has
-  /// given up on it (counted as expired): answering would only be work (a
-  /// lock taken, a hit counted) nobody waits for.
+  /// Whether [message] has a deadline and its caller has given up on it
+  /// (counted as expired): answering would only be work (a lock taken, a hit
+  /// counted) nobody waits for. From the deadline on, as the caller's wait
+  /// ends then ([RemoteCoordinatorChannel._sweep]): what the caller does
+  /// next is never followed by this call.
   bool _expiredNow(CoordinatorRequest message) {
     final args = message.args;
     if (message.deadline != 0 &&
-        args is ExpiringCoordinatorMessage &&
-        args.expiresWithCall &&
-        DateTime.now().microsecondsSinceEpoch > message.deadline) {
+        (args is! ExpiringCoordinatorMessage || args.expiresWithCall) &&
+        ProcessClock.now >= message.deadline) {
       _expired++;
       return true;
     }
@@ -1358,7 +1362,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       op,
       args,
       timeout,
-      _clock.elapsedMicroseconds + timeout.inMicroseconds,
+      ProcessClock.now + timeout.inMicroseconds,
     );
     _bulkWaiting.add(waiting);
     _startSweeper();
@@ -1394,7 +1398,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     if (_closed || _bulkWaiting.isEmpty) {
       return false;
     }
-    final now = _clock.elapsedMicroseconds;
+    final now = ProcessClock.now;
     final requests = <CoordinatorRequest>[];
     while (_bulkInFlight < bulkWindow && _bulkWaiting.isNotEmpty) {
       final waiting = _bulkWaiting.removeFirst();
@@ -1482,9 +1486,8 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   int _nextId = 0;
   bool _closed = false;
 
-  /// Monotonic clock for deadlines; one sweep [Timer] enforces every call's
-  /// timeout instead of a timer per call (the happy path allocates none).
-  final Stopwatch _clock = Stopwatch()..start();
+  /// One sweep [Timer] enforces every call's timeout, on the [ProcessClock],
+  /// instead of a timer per call (the happy path allocates none).
   Timer? _sweeper;
 
   /// Starts the timeout sweep, once, outside the request or job whose call
@@ -1515,12 +1518,30 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     Duration timeout = const Duration(seconds: 1),
   }) => _send(service, op, args, timeout);
 
+  /// [call], or [callTyped] when [args] is no map, of which the coordinator
+  /// does nothing any more once [expires] has passed; the answer to what it
+  /// did before that is waited for until [timeout].
+  @internal
+  Future<Object?> callExpiring(
+    String service,
+    String op,
+    Object args, {
+    required Duration timeout,
+    Duration? expires,
+  }) => _send(service, op, args, timeout, expires: expires ?? timeout);
+
   @override
   Future<Object?> callTyped(
     String service,
     Object message, {
     Duration timeout = const Duration(seconds: 1),
-  }) => _send(service, '', message, timeout);
+  }) => _send(
+    service,
+    '',
+    message,
+    timeout,
+    expires: message is ExpiringCoordinatorMessage ? timeout : null,
+  );
 
   Future<Object?> _send(
     String service,
@@ -1528,6 +1549,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     Object args,
     Duration timeout, {
     bool bulk = false,
+    Duration? expires,
   }) {
     // The coordinator refuses this service while saturated: fail on the
     // next turn instead of queueing behind the flood and waiting for the
@@ -1543,7 +1565,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       );
     }
     final id = _nextId++;
-    final now = _clock.elapsedMicroseconds;
+    final now = ProcessClock.now;
     final call = _PendingCall(
       service,
       timeout,
@@ -1561,9 +1583,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
           op: op,
           args: args,
           replyTo: _replies.sendPort,
-          deadline: args is ExpiringCoordinatorMessage
-              ? DateTime.now().microsecondsSinceEpoch + timeout.inMicroseconds
-              : 0,
+          deadline: expires == null ? 0 : now + expires.inMicroseconds,
         ),
       );
     } on Object {
@@ -1580,7 +1600,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   }
 
   void _sweep() {
-    final now = _clock.elapsedMicroseconds;
+    final now = ProcessClock.now;
     var credits = 0;
     _pending.removeWhere((_, call) {
       if (now < call.deadline) {
@@ -1653,7 +1673,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     }
     onCallDuration?.call(
       call.service,
-      Duration(microseconds: _clock.elapsedMicroseconds - call.started),
+      Duration(microseconds: ProcessClock.now - call.started),
     );
     final error = reply.error;
     if (error != null) {
@@ -1697,8 +1717,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
   /// state is not healthy.
   void _expireStaleHealth() {
     if (_state != CoordinatorState.healthy &&
-        _clock.elapsedMicroseconds - _healthAt >
-            staleHealthAfter.inMicroseconds) {
+        ProcessClock.now - _healthAt > staleHealthAfter.inMicroseconds) {
       _state = CoordinatorState.healthy;
       _shedServices = const {};
       onStateChange?.call(CoordinatorState.healthy);
@@ -1722,7 +1741,7 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
       return;
     }
     _epoch = health.epoch;
-    _healthAt = _clock.elapsedMicroseconds;
+    _healthAt = ProcessClock.now;
     _shedServices = health.shedServices.isEmpty
         ? const {}
         : health.shedServices.split(',').toSet();

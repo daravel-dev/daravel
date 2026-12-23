@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:667f7e307e24 -->
+<!-- sha256:1d859d830b51 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -52,7 +52,12 @@ serialisasi sendiri): beri masing-masing `CACHE_PREFIX` sendiri pada tabel
 bersama.
 Di store `process`, lock yang diberikan coordinator setelah jawabannya
 timeout langsung dilepas alih-alih tertahan sampai TTL-nya habis, dan
-`lock.block` menganggap percobaan itu tidak berhasil lalu mencoba lagi.
+`lock.block` menganggap percobaan itu tidak berhasil lalu mencoba lagi. Jawaban
+yang memakan waktu selama `ttl` lock-nya adalah `false`, untuk `acquire`
+maupun `refresh`: lock itu sudah habis di perjalanan. Baca atau tulis yang
+timeout tidak dikerjakan belakangan, sehingga tidak ada tulisan yang masuk
+setelah lock yang melindunginya dilepas; `forget` dan `flush` tetap dikerjakan
+walau terlambat.
 Di bawah `CancellationToken` yang dibatalkan (misalnya job antrean yang
 melewati `timeout`-nya), `lock.block` berhenti menunggu dalam sekitar 10 ms
 dengan `OperationCancelledException`, bukan pada timeout-nya sendiri, dan

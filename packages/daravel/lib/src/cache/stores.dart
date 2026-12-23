@@ -6,6 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../foundation/clock.dart';
+import '../foundation/process_clock.dart';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:meta/meta.dart';
@@ -327,9 +328,13 @@ final class ProcessCacheService
       ? CoordinatorPriority.critical
       : CoordinatorPriority.normal;
 
+  /// A [CacheFlushLocks] too: put off, it would be overtaken by an
+  /// acquisition that came after it, and release that lock.
   @override
   CoordinatorPriority priorityFor(String op, Object args) =>
-      args is LockMessage || LockOp.names.contains(op)
+      args is LockMessage ||
+          LockOp.names.contains(op) ||
+          op == CacheFlushLocks.op
       ? CoordinatorPriority.critical
       : priority;
 
@@ -549,8 +554,20 @@ final class ProcessStore
   TaggedCacheStore tags(List<String> names, {String prefix = ''}) =>
       TagSetCacheStore(this, names, prefix: prefix);
 
-  Future<Object?> _call(CacheOp call) =>
-      channel.call(service, call.name, call.toArgs(), timeout: timeout);
+  Future<Object?> _call(CacheOp call) {
+    final target = channel;
+    // Not on the JWT denylist: a revocation that comes late still counts.
+    return target is RemoteCoordinatorChannel &&
+            service == ProcessCacheService.serviceName &&
+            call.expiresWithCall
+        ? target.callExpiring(
+            service,
+            call.name,
+            call.toArgs(),
+            timeout: timeout,
+          )
+        : target.call(service, call.name, call.toArgs(), timeout: timeout);
+  }
 
   Object? _l1Read(String key) {
     final entry = _l1[key];
@@ -928,10 +945,17 @@ final class ProcessStore
   /// release for [owner] follows at once (the coordinator answers a worker's
   /// messages in order, so it comes after the acquire, and it is a no-op
   /// when the lock is someone else's) before the timeout is rethrown.
+  ///
+  /// An answer that takes as long as [ttl] says nothing any more: the lock
+  /// ran out meanwhile, and another owner may have it. It is false then, by
+  /// this isolate's own measure of the time since the call, and released the
+  /// same way.
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    final sent = ProcessClock.now;
+    final bool taken;
     try {
-      return await _lock(
+      taken = await _lock(
         LockMessage(
           AcquireLock.op,
           name,
@@ -940,28 +964,48 @@ final class ProcessStore
         ),
       ) as bool;
     } on CoordinatorTimeoutException {
-      unawaited(
-        _lock(
-          LockMessage(ReleaseLock.op, name, owner: owner),
-          wait: lostAcquireReleaseTimeout,
-        ).then<void>((_) {}, onError: (Object _) {}),
-      );
+      _releaseLost(name, owner);
       rethrow;
     }
+    if (taken && _ranOut(ttl, sent)) {
+      _releaseLost(name, owner);
+      return false;
+    }
+    return taken;
   }
 
+  /// Whether a lock held for [ttl] by a call that went at [sent] may be over:
+  /// the coordinator counts from later than that. Never for a lock asked for
+  /// no time, which is over at once and is taken all the same ([Lock]).
+  static bool _ranOut(Duration ttl, int sent) =>
+      ttl > Duration.zero && ProcessClock.now - sent >= ttl.inMicroseconds;
+
+  void _releaseLost(String name, String owner) => unawaited(
+    _lock(
+      LockMessage(ReleaseLock.op, name, owner: owner),
+      wait: lostAcquireReleaseTimeout,
+    ).then<void>((_) {}, onError: (Object _) {}),
+  );
+
   /// Refreshes the lock in the coordinator, or throws when it does not
-  /// answer (a refresh it answers late is dropped, not applied).
+  /// answer (a refresh it would do late is dropped). An answer that takes as
+  /// long as [ttl] is false, as for [acquireLock].
+  ///
+  /// Nothing is released when the answer does not come: the lock may have
+  /// been extended, but it is [owner]'s, who releases it as ever.
   @override
-  Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
-      await _lock(
-        LockMessage(
-          RefreshLock.op,
-          name,
-          owner: owner,
-          ttlMs: ttl.inMilliseconds,
-        ),
-      ) as bool;
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    final sent = ProcessClock.now;
+    final refreshed = await _lock(
+      LockMessage(
+        RefreshLock.op,
+        name,
+        owner: owner,
+        ttlMs: ttl.inMilliseconds,
+      ),
+    ) as bool;
+    return refreshed && !_ranOut(ttl, sent);
+  }
 
   @override
   Future<bool> releaseLock(String name, String owner) async =>
