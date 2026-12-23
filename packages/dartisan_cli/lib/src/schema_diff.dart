@@ -939,7 +939,7 @@ final class SchemaDiffCommand extends DaravelCommand {
       stdout.writeln(
         "Comparing the migrations' schema with ${describeConnection(to)}",
       );
-      final differences = await SchemaDiff(
+      final all = await SchemaDiff(
         scratch: scratchDb,
         target: compared,
         migrations: app.container.make<Migrator>().migrations,
@@ -974,6 +974,22 @@ final class SchemaDiffCommand extends DaravelCommand {
           }
         },
       ).run();
+      final elsewhere = _elsewhere(app, to);
+      final differences = [
+        for (final d in all)
+          if (d.kind != SchemaDifferenceKind.missingTable ||
+              !elsewhere.containsKey(d.table))
+            d,
+      ];
+      for (final d in all) {
+        if (d.kind == SchemaDifferenceKind.missingTable &&
+            elsewhere.containsKey(d.table)) {
+          stdout.writeln(
+            '${d.table}: on the connection ${elsewhere[d.table]}, not in this '
+            'comparison.',
+          );
+        }
+      }
       if (differences.isEmpty) {
         stdout.writeln("The database matches the migrations' schema.");
         code = 0;
@@ -1001,6 +1017,29 @@ final class SchemaDiffCommand extends DaravelCommand {
       await unwatch?.call();
     }
     return dropped && snapshotRemoved ? code : 2;
+  }
+
+  /// The tables that the framework's migrations make on a connection of a
+  /// setting, when that is another database than [compared], with that
+  /// connection and setting: the database compared is right not to have them.
+  static Map<String, String> _elsewhere(
+    Application app,
+    ConnectionConfig compared,
+  ) {
+    final connections = app.config.section<DatabaseConfig>().connections;
+    return {
+      for (final migration in app.container.make<Migrator>().migrations)
+        // ignore: invalid_use_of_internal_member (the framework's own)
+        if (migration is ConnectionTables)
+          // ignore: invalid_use_of_internal_member (the framework's own)
+          if (migration.configuredConnection(app.config) case final name?)
+            if (connections[name] case final own?
+                when !sameDatabase(own, compared))
+              // ignore: invalid_use_of_internal_member (the framework's own)
+              for (final table in migration.tables)
+                // ignore: invalid_use_of_internal_member (the framework's own)
+                table: '[$name] (${migration.connectionSetting})',
+    };
   }
 
   /// The files SQLite keeps beside a database.

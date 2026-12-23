@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 
 import '../../foundation/config.dart';
 import '../../foundation/container.dart';
+import '../database_config.dart';
 import '../database_manager.dart';
 import 'migration.dart';
 import 'schema_builder.dart';
@@ -13,7 +14,8 @@ import 'schema_builder.dart';
 /// That holds for the application's own migrations. A [Migrator] of another
 /// database (`dartisan db:transfer`), or a schema of one, is given the tables
 /// itself: the setting names a connection of the application, which such a
-/// run has no business with.
+/// run has no business with. So is an application whose only database is a
+/// scratch one (`dartisan schema:diff`).
 @internal
 mixin ConnectionTables on Migration {
   /// The setting that names the connection.
@@ -58,7 +60,9 @@ mixin ConnectionTables on Migration {
 
   /// The configured connection when it is not the default one of the
   /// application's [DatabaseManager]. Null without an application (a tool, a
-  /// test).
+  /// test), and where a manager of other connections stands in for the
+  /// application's own and does not have this one; the application's own
+  /// refuses a name it does not know.
   String? get _elsewhere {
     final container = Container.currentOrNull;
     final config = container?.tryMake<ConfigRepository>();
@@ -67,7 +71,11 @@ mixin ConnectionTables on Migration {
       return null;
     }
     final name = configuredConnection(config);
-    return name == db.config.defaultConnection ? null : name;
+    final known =
+        db.config.connections.containsKey(name) ||
+        !config.hasSection<DatabaseConfig>() ||
+        identical(db.config, config.section<DatabaseConfig>());
+    return !known || name == db.config.defaultConnection ? null : name;
   }
 
   Future<SchemaBuilder> _schema(SchemaBuilder given) async {

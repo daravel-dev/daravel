@@ -208,4 +208,42 @@ void _tests(TestServer server) {
       expect(await tablesOn(App.make<DatabaseManager>(), 'second'), isEmpty);
     });
   });
+
+  group('schema:diff', () {
+    Future<(int, String)> diff([List<String> args = const []]) =>
+        runCommand(SchemaDiffCommand(createApp), args);
+
+    test('the settings name the default connection: the same schema', () async {
+      _env = {..._env, ..._onto('main')};
+      await within((_) => App.make<Migrator>().run());
+      final (code, out) = await diff();
+      expect(code, 0, reason: out);
+      expect(out, contains("matches the migrations' schema"));
+      await at(_main, (db) => db.statement('DROP TABLE sessions'));
+      final (missing, said) = await diff();
+      expect(missing, 1, reason: said);
+      expect(said, contains('sessions'));
+    });
+
+    test('the settings name another connection: its tables are compared '
+        'there, and named, not missed, on the default one', () async {
+      await within((_) => App.make<Migrator>().run());
+      final (code, out) = await diff();
+      expect(code, 0, reason: out);
+      expect(
+        out,
+        contains('sessions: on the connection [second] (SESSION_CONNECTION)'),
+      );
+      final (there, said) = await diff(['--connection=second']);
+      expect(there, 0, reason: said);
+      expect(said, isNot(contains('on the connection')));
+      await at(_second, (db) => db.statement('DROP TABLE sessions'));
+      final (missing, told) = await diff(['--connection=second']);
+      expect(missing, 1, reason: told);
+      expect(told, contains('sessions'));
+      // Only read: the command made nothing on either.
+      expect(await at(_main, tablesOn), isEmpty);
+      expect(await at(_second, tablesOn), isNot(contains('sessions')));
+    });
+  });
 }

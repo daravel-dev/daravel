@@ -683,7 +683,13 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   lewat `DB`, mendorong job ke queue `database`, atau memicu event yang
   listener-nya menulis, menulis ke database scratch, tidak pernah ke
   database yang dibandingkan. Migrasi yang menyebut koneksi lain
-  (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2.
+  (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2. Tabel
+  Horizon, activity log, session, dan broadcasting, yang dibuat di koneksi
+  dari pengaturannya (`HORIZON_STORE_CONNECTION`), juga dibuat di database
+  scratch. Bila koneksi itu database lain dari yang dibandingkan, satu baris
+  menyebut setiap tabel yang tidak ada di database yang dibandingkan, dan itu
+  bukan perbedaan; `--connection=<koneksi itu>` membandingkannya, dengan
+  `--tables` untuk tabel-tabel itu saja.
 - **Tanpa `--scratch`**, migrasi dijalankan di database sementara pada
   server database yang dibandingkan: `<database>_schema_diff_<suffix>`,
   yang di-drop di akhir, juga saat Ctrl-C atau `SIGTERM` (command lalu
@@ -739,9 +745,11 @@ database.
 
 - **Skema.** Target lebih dulu dimigrasi dengan migrasi dari aplikasi
   (`--no-migrate` bila sudah). Setiap database mendapat tipe kolomnya
-  sendiri, bukan terjemahan DDL dari sumber. Tabel yang tidak dibuat oleh
-  migrasi mana pun dicantumkan lalu dilewati, dan catatan `migrations` tidak
-  pernah disalin.
+  sendiri, bukan terjemahan DDL dari sumber. Tabel yang oleh sebuah
+  pengaturan ditempatkan di koneksi lain (`ACTIVITY_LOGGER_DB_CONNECTION`)
+  juga dibuat di target, dan tidak ada yang dibuat di koneksi itu. Tabel
+  yang tidak dibuat oleh migrasi mana pun dicantumkan lalu dilewati, dan
+  catatan `migrations` tidak pernah disalin.
 - **Urutan dan atomisitas.** Tabel disalin mulai dari induknya, mengikuti
   foreign key di target, dalam satu transaksi di target. Kegagalan
   membiarkan target seperti semula. Di PostgreSQL, foreign key ditunda

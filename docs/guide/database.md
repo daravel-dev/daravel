@@ -648,7 +648,13 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   through `DB`, pushes a job on the `database` queue or fires an event
   whose listener writes, writes into the scratch database, never into the
   database compared. A migration that names another connection
-  (`DB.connection('mysql')`) fails, and the command exits 2.
+  (`DB.connection('mysql')`) fails, and the command exits 2. The tables of
+  Horizon, the activity log, the sessions and broadcasting, which are made on
+  the connection of their setting (`HORIZON_STORE_CONNECTION`), are made in
+  the scratch database too. When that connection is another database than the
+  one compared, a line names each table the latter lacks, and it is no
+  difference; `--connection=<that connection>` compares them, with `--tables`
+  for them alone.
 - **Without `--scratch`**, the migrations run in a temporary database on
   the compared database's server: `<database>_schema_diff_<suffix>`,
   dropped at the end, also on Ctrl-C or `SIGTERM` (the command then
@@ -701,7 +707,9 @@ databases.
 
 - **Schema.** The target is migrated with the application's migrations
   first (`--no-migrate` when it already is). Each database gets its own
-  column types rather than a translation of the source's DDL. Tables that
+  column types rather than a translation of the source's DDL. The tables that
+  a setting puts on another connection (`ACTIVITY_LOGGER_DB_CONNECTION`) are
+  made on the target too, and nothing on that connection. Tables that
   no migration creates are listed and skipped, and the `migrations` ledger
   is never copied.
 - **Order and atomicity.** Tables are copied parents first, following the
