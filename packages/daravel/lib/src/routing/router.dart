@@ -500,10 +500,12 @@ final class Router {
     if (column == definition.primaryKey) {
       key = _keyValue(definition, column, value);
       // A key kept as text (uuid and string keys) may be refused by the
-      // column, as `abc` by a PostgreSQL uuid; an integer key was parsed,
-      // and a ulid column is text. No schema read here: the lookup's SQL
-      // stays the same.
-      refusable = key is String && definition.keyType != KeyType.ulid;
+      // column, as `abc` by a PostgreSQL uuid; a ulid column is text. An
+      // integer key was parsed, and may be too large for a 32-bit column.
+      // No schema read here: the lookup's SQL stays the same.
+      refusable =
+          key is String && definition.keyType != KeyType.ulid ||
+          key is int && (key > 0x7fffffff || key < -0x80000000);
     } else {
       // Another column (`{post:number}`): read the value as the column's
       // type, so a word for an integer column finds no row on every
@@ -609,6 +611,7 @@ final class Router {
   }
 
   /// A word in an integer key can only miss, and PostgreSQL would refuse it.
+  /// An integer is read as for an integer column that is no key.
   Object? _keyValue(
     ModelDefinition<Model> definition,
     String column,
@@ -627,7 +630,9 @@ final class Router {
     final integer =
         column == definition.primaryKey &&
         const {KeyType.autoInt, KeyType.manualInt}.contains(definition.keyType);
-    return integer ? int.tryParse(value) : value;
+    return integer
+        ? const ColumnValueType(ColumnValueKind.integer).parse(value)
+        : value;
   }
 
   Relation<Model> _relationOn(Model parent, String param) {
