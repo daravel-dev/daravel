@@ -90,9 +90,10 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
   }
 
   /// Xendit makes an invoice for every request, also for an external id it
-  /// has one for.
+  /// has one for. One that is paid counts whatever its amount: the amount is
+  /// compared when it is applied. A refund leaves an invoice paid.
   @override
-  Future<PaymentCheckout?> findCheckout(PaymentRequest request) async {
+  Future<PaymentFound?> findPayment(PaymentRequest request) async {
     final response = await _http.get(
       '$baseUrl/v2/invoices',
       query: {'external_id': request.orderId},
@@ -105,25 +106,36 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
       );
     }
     final currency = request.currency.toUpperCase();
-    for (final invoice in jsonDecode(response.body) as List<Object?>) {
+    final invoices = [
+      for (final invoice in jsonDecode(response.body) as List<Object?>)
+        if (invoice case final Map<String, Object?> own
+            when own['external_id'] == request.orderId)
+          own,
+    ];
+    for (final invoice in invoices) {
+      if (mapStatus('${invoice['status']}') == PaymentStatus.paid) {
+        return PaymentFound.paid(_event(invoice, prefix: 'status:'));
+      }
+    }
+    for (final invoice in invoices) {
       if (invoice
           case {
             'id': final String id,
             'invoice_url': final String url,
-            'external_id': final String orderId,
             'status': 'PENDING',
             'amount': final num amount,
           }
-          when orderId == request.orderId &&
-              (invoice['currency'] ?? currency) == currency &&
+          when (invoice['currency'] ?? currency) == currency &&
               toMinorUnits(amount, currency) ==
                   toMinorUnits(request.amount, currency)) {
-        return PaymentCheckout(
-          gateway: name,
-          orderId: orderId,
-          reference: id,
-          redirectUrl: url,
-          raw: invoice.cast(),
+        return PaymentFound.open(
+          PaymentCheckout(
+            gateway: name,
+            orderId: request.orderId,
+            reference: id,
+            redirectUrl: url,
+            raw: invoice,
+          ),
         );
       }
     }

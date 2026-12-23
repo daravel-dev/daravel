@@ -24,7 +24,7 @@ Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
 ### Yang perlu diubah atau diperiksa
-<!-- sha256:75d3e0126fd1 -->
+<!-- sha256:668acc121e6d -->
 
 Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
 memakai apa yang disebutnya.
@@ -95,7 +95,7 @@ memakai apa yang disebutnya.
   `sum(DB.raw('id'))` ditolak sebagai ambigu bila dua tabel memiliki kolom itu.
   Sebutkan yang dimaksud dengan `select(['orders.id'])`. Dengan `distinct()`,
   yang dibaca adalah nilai yang berbeda-beda.
-- **Ganti nama atau sembunyikan kelas Anda** yang bernama `PaymentLookup`,
+- **Ganti nama atau sembunyikan kelas Anda** yang bernama `PaymentFound`, `PaymentLookup`,
   `PaymentPaidTwice`, atau `AuthenticateSessionMiddleware`, bila `dart analyze`
   melaporkan bentrok.
 

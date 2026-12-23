@@ -42,6 +42,10 @@ ctor PaymentExpired.new(1) required PaymentEvent
 ctor PaymentFailed.new const generative
 ctor PaymentFailed.new(0) required PaymentRecord
 ctor PaymentFailed.new(1) required PaymentEvent
+ctor PaymentFound.open const generative
+ctor PaymentFound.open(0) required PaymentCheckout
+ctor PaymentFound.paid const generative
+ctor PaymentFound.paid(0) required PaymentEvent
 ctor PaymentGateway.new generative
 ctor PaymentGatewayException.new const generative
 ctor PaymentGatewayException.new(0) required String
@@ -125,6 +129,7 @@ lib daravel_payments.dart PaymentCustomer
 lib daravel_payments.dart PaymentEvent
 lib daravel_payments.dart PaymentExpired
 lib daravel_payments.dart PaymentFailed
+lib daravel_payments.dart PaymentFound
 lib daravel_payments.dart PaymentGateway
 lib daravel_payments.dart PaymentGatewayException
 lib daravel_payments.dart PaymentItem
@@ -233,6 +238,8 @@ member PaymentExpired.event field final PaymentEvent
 member PaymentExpired.payment field final PaymentRecord
 member PaymentFailed.event field final PaymentEvent
 member PaymentFailed.payment field final PaymentRecord
+member PaymentFound.checkout field final PaymentCheckout?
+member PaymentFound.paid field final PaymentEvent?
 member PaymentGateway.create abstract method -> Future<PaymentCheckout>
 member PaymentGateway.create(0) required PaymentRequest
 member PaymentGateway.name abstract getter -> String
@@ -247,8 +254,8 @@ member PaymentItem.id field final String?
 member PaymentItem.name field final String
 member PaymentItem.price field final num
 member PaymentItem.quantity field final int
-member PaymentLookup.findCheckout abstract method -> Future<PaymentCheckout?>
-member PaymentLookup.findCheckout(0) required PaymentRequest
+member PaymentLookup.findPayment abstract method -> Future<PaymentFound?>
+member PaymentLookup.findPayment(0) required PaymentRequest
 member PaymentManager.apply method -> Future<PaymentOutcome>
 member PaymentManager.apply(0) required PaymentEvent
 member PaymentManager.checkout method -> Future<PaymentCheckout>
@@ -354,8 +361,8 @@ member XenditGateway.baseUrl field final String
 member XenditGateway.callbackToken field final String
 member XenditGateway.create method -> Future<PaymentCheckout>
 member XenditGateway.create(0) required PaymentRequest
-member XenditGateway.findCheckout method -> Future<PaymentCheckout?>
-member XenditGateway.findCheckout(0) required PaymentRequest
+member XenditGateway.findPayment method -> Future<PaymentFound?>
+member XenditGateway.findPayment(0) required PaymentRequest
 member XenditGateway.mapStatus static method -> PaymentStatus?
 member XenditGateway.mapStatus(0) required String
 member XenditGateway.name field final String
@@ -390,6 +397,7 @@ type PaymentCustomer final class
 type PaymentEvent final class
 type PaymentExpired final class
 type PaymentFailed final class
+type PaymentFound final class
 type PaymentGateway abstract interface class
 type PaymentGatewayException final class extends DaravelException
 type PaymentItem final class

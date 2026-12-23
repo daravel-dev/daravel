@@ -95,7 +95,7 @@ memakai apa yang disebutnya.
   `sum(DB.raw('id'))` ditolak sebagai ambigu bila dua tabel memiliki kolom itu.
   Sebutkan yang dimaksud dengan `select(['orders.id'])`. Dengan `distinct()`,
   yang dibaca adalah nilai yang berbeda-beda.
-- **Ganti nama atau sembunyikan kelas Anda** yang bernama `PaymentLookup`,
+- **Ganti nama atau sembunyikan kelas Anda** yang bernama `PaymentFound`, `PaymentLookup`,
   `PaymentPaidTwice`, atau `AuthenticateSessionMiddleware`, bila `dart analyze`
   melaporkan bentrok.
 

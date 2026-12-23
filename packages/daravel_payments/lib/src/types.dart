@@ -286,9 +286,26 @@ abstract interface class PaymentGateway {
 /// that would make a second payment when it is asked twice. Its events should
 /// carry [PaymentEvent.checkoutReference].
 abstract interface class PaymentLookup {
-  /// The payment for [request] that can still be paid, or null. Asked before
-  /// [PaymentGateway.create] when an earlier attempt has no known end.
-  Future<PaymentCheckout?> findCheckout(PaymentRequest request);
+  /// The payment of [request]'s order that is paid, else one for [request]
+  /// that can still be paid, else null. Asked before [PaymentGateway.create]
+  /// when an earlier attempt has no known end.
+  Future<PaymentFound?> findPayment(PaymentRequest request);
+}
+
+/// What a [PaymentLookup] found.
+final class PaymentFound {
+  /// A payment that the customer can still make, at [checkout].
+  const PaymentFound.open(PaymentCheckout this.checkout) : paid = null;
+
+  /// A payment that the customer has made: [paid] says so as a notification
+  /// does, with its amount. `Payment.checkout` applies it and makes no other.
+  const PaymentFound.paid(PaymentEvent this.paid) : checkout = null;
+
+  /// Where the customer pays, of one that is open.
+  final PaymentCheckout? checkout;
+
+  /// The event that marks the order paid, of one that is.
+  final PaymentEvent? paid;
 }
 
 /// Hex SHA-512 of [text].
