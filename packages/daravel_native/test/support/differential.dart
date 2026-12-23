@@ -10,6 +10,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_native/daravel_native.dart';
 import 'package:daravel_native/native_core.dart';
 
+import 'backend.dart';
+
 /// One request as the application got it.
 final class Got {
   Got(Request request, int listenerPort)
@@ -218,6 +220,9 @@ final class Side {
 
   static int _clients = 0;
 
+  /// How many connections these tests opened.
+  static int get connections => _clients;
+
   /// Writes [parts] one after the other on a connection of its own, and
   /// waits until the server closes it or nothing happened for [quiet]. A
   /// part after [untilQuiet] parts waits for that quiet first.
@@ -226,6 +231,7 @@ final class Side {
     Duration quiet = const Duration(milliseconds: 60),
     int? untilQuiet,
   }) async {
+    if (_clients >= _mostOnSharedNetwork) needsOwnNetwork();
     // An address of its own: what the application got is told apart also
     // where nothing in the request can say whose it is.
     final n = _clients = (_clients + 1) % (200 << 16);
@@ -368,13 +374,34 @@ List<Answer> readAnswers(Uint8List bytes, List<String> methods) {
 /// nothing.
 String? differentialUnavailable() {
   if (!Platform.isLinux) return 'needs the addresses 127.x.y.z of Linux';
-  if (NativeCore.instance != null) return null;
+  if (testCore() != null) return null;
   if (Platform.environment['HTTP_NATIVE_BACKEND'] == 'core') {
     throw StateError(
       'HTTP_NATIVE_BACKEND=core without the library of the core',
     );
   }
   return 'no library of the core';
+}
+
+/// What one file of these tests may open where other programs of the
+/// machine use the network too.
+const int _mostOnSharedNetwork = 2500;
+
+final bool _hasOwnNetwork = File('/proc/net/dev')
+    .readAsLinesSync()
+    .skip(2)
+    .every((line) => line.trimLeft().startsWith('lo:'));
+
+/// Throws unless the loopback is the only network here. A long run opens
+/// connections by the hundred thousand; the kernel keeps each for minutes
+/// in a table (nf_conntrack) that all programs of the machine share, and
+/// drops the packets of the others once it is full.
+void needsOwnNetwork() {
+  if (_hasOwnNetwork) return;
+  throw StateError(
+    'So many connections need a network of their own. Run it as\n'
+    "unshare -n -- bash -c 'ip link set lo up && exec \"\$@\"' own dart test …",
+  );
 }
 
 /// [bytes] for a message: printable, one line for each line sent.

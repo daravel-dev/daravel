@@ -1,5 +1,6 @@
 // Requests put together at random, to both engines, by the rule and the
-// tables of differential_test.dart. In the suite a few thousand; for longer:
+// tables of differential_test.dart. In the suite a few hundred; for longer
+// (which asks for a network of its own):
 //
 //     DARAVEL_DIFFERENTIAL_SECONDS=600 DARAVEL_DIFFERENTIAL_SEED=7 \
 //       dart test test/core/differential_generated_test.dart
@@ -30,9 +31,12 @@ void main() {
 
   test('seed $seed: nothing that no table knows', () async {
     print('seed $seed');
+    if (seconds != null) needsOwnNetwork();
     final pair = await Pair.start();
     addTearDown(pair.stop);
     final watch = Stopwatch()..start();
+    // With patience enough that hardly any is asked twice in the suite.
+    final quiet = Duration(milliseconds: seconds == null ? 250 : 60);
     final known = <String, int>{};
     final wrong = <String>[];
     var ran = 0, served = 0;
@@ -42,7 +46,7 @@ void main() {
         return;
       }
       for (var n = 0; wrong.length < 5; n++) {
-        if (seconds == null ? n == 4000 : watch.elapsed.inSeconds >= seconds) {
+        if (seconds == null ? n == 300 : watch.elapsed.inSeconds >= seconds) {
           return;
         }
         yield n;
@@ -51,7 +55,7 @@ void main() {
 
     await eachOf(numbers(), (n) async {
       final (one, cuts) = generated(seed, n);
-      final verdict = await pair.compare(one, cuts: cuts);
+      final verdict = await pair.compare(one, cuts: cuts, quiet: quiet);
       ran++;
       if (verdict.isServedAlike) served++;
       for (final reason in verdict.reasons) {
@@ -64,7 +68,8 @@ void main() {
     });
     print(
       'seed $seed: $ran requests in ${watch.elapsed.inSeconds} s, $served '
-      'served alike by both; known differences:\n'
+      'served alike by both, ${Side.connections} connections; known '
+      'differences:\n'
       '${(known.entries.toList()..sort((a, b) => b.value - a.value)).map((entry) => '  ${entry.value} ${entry.key}').join('\n')}',
     );
     // A generator whose requests are all refused would show nothing.

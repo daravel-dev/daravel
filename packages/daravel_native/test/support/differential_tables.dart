@@ -33,6 +33,12 @@ final class Sent {
   final int before;
   late final String head, body, requestLine;
 
+  /// Whether a line of the head, or the empty one behind it, ends with LF
+  /// alone.
+  late final bool hasBareLf = text
+      .substring(0, text.length - body.length)
+      .contains(RegExp(r'(?<!\r)\n'));
+
   /// Name in lower case, value with what is before it.
   final List<(String, String)> fields = [];
 
@@ -94,11 +100,10 @@ final class Sent {
       }
       if (rest.contains('\r')) return odd..add(Odd.broken);
       if (digits.isEmpty) odd.add(Odd.noSize);
-      if (rest.startsWith(RegExp('[ \t]'))) {
-        odd.add(Odd.spaceAfterSize);
-      } else if (rest.isNotEmpty && !rest.startsWith(';')) {
+      if (rest.isNotEmpty && !rest.startsWith(';')) {
         return odd..add(Odd.broken);
       }
+      if (rest.contains(_control)) odd.add(Odd.control);
       if (digits.length + rest.length > 1000) odd.add(Odd.longLine);
       final size = BigInt.parse('0$digits', radix: 16);
       at = match.end;
@@ -107,8 +112,9 @@ final class Sent {
       if (size == BigInt.zero) {
         final end = RegExp(r'\r*\n').matchAsPrefix(body, at);
         if (end == null) {
-          // Also a last line that never comes, with a second request behind.
-          return odd..add(Odd.trailer);
+          // A trailer, or a last line that never comes, with a second
+          // request behind.
+          return odd..add(Odd.broken);
         }
         if (end[0] == '\n') odd.add(Odd.bareLf);
         if (end[0]!.length > 2) odd.add(Odd.manyCrs);
@@ -130,16 +136,7 @@ final class Sent {
 }
 
 /// What can be odd in a chunked body.
-enum Odd {
-  bareLf,
-  manyCrs,
-  noSize,
-  spaceAfterSize,
-  longLine,
-  largeSize,
-  trailer,
-  broken,
-}
+enum Odd { bareLf, manyCrs, noSize, control, longLine, largeSize, broken }
 
 /// Why a difference is there.
 final class Reason {
@@ -238,6 +235,12 @@ final List<Reason> intended = [
     (sent, d) => _refuses(d) && sent.head.contains(RegExp('\n[ \t]')),
   ),
   Reason(
+    'a line of a head that ends with LF alone',
+    'RFC 9112, 2.2 lets a server take it. A proxy in front that does not '
+        'reads one line where the server reads two, so the core refuses.',
+    (sent, d) => _refuses(d) && sent.hasBareLf,
+  ),
+  Reason(
     'odd byte in a head',
     'RFC 9110, 5.5 and 5.6.2: no control byte but the tab belongs in a '
         'value, none at all in a name or a target, and a method has only '
@@ -287,15 +290,16 @@ final List<Reason> intended = [
   ),
   Reason(
     'chunk lines of another form',
-    'A bare LF, CRs before the last LF, no digit for a size of zero, a line '
-        'of more than 1 KiB: RFC 9112, 7.1 has none of them, and dart:io '
-        'takes them all.',
+    'A bare LF, CRs before the last LF, no digit for a size of zero, a '
+        'control byte in an extension, a line of more than 1 KiB: RFC 9112, '
+        '7.1 has none of them, and dart:io takes them all.',
     (sent, d) =>
         _refuses(d) &&
         const {
           Odd.bareLf,
           Odd.manyCrs,
           Odd.noSize,
+          Odd.control,
           Odd.longLine,
         }.any(sent.chunks.contains),
   ),
@@ -377,32 +381,6 @@ final List<Reason> intended = [
 final List<Finding> findings = [
   Finding(
     1,
-    'anything after a space in the line of a chunk size',
-    'native/src/http1.rs, Chunked::feed, Part::Size: a space or a tab begins '
-        'an extension, so "3 3" is a chunk of 3 and the rest of the line is '
-        'thrown away. dart:io fails.',
-    (sent, d) => _takesChunks(d) && sent.chunks.contains(Odd.spaceAfterSize),
-    cases: const {
-      'chunk size "3 "', r'chunk size "3\t"', 'chunk size "3 ;a"', //
-      'chunk size "3 x"', 'chunk size "3 3"', 'chunk size "3  4;"',
-      'last chunk "0 "', 'last chunk "0 x"', r'last chunk "0\t;"',
-    },
-  ),
-  Finding(
-    2,
-    'trailers',
-    'native/src/http1.rs, Chunked::feed, Part::Trailer: up to 8 KiB of lines '
-        'of any bytes behind the last chunk are thrown away, also when they '
-        'are a request. dart:io fails.',
-    (sent, d) => _takesChunks(d) && sent.chunks.contains(Odd.trailer),
-    cases: const {
-      'no last CRLF', 'a trailer', 'two trailers', 'a length as trailer', //
-      'a coding as trailer', 'a request as trailer',
-      'a trailer that is none', 'a folded trailer',
-    },
-  ),
-  Finding(
-    3,
     'the body of a request that asks for an upgrade',
     'native/src/http1.rs, head: Connection: upgrade means nothing to the '
         'core, so it reads the body and the next request. For dart:io the '
@@ -430,7 +408,7 @@ final List<Finding> findings = [
     },
   ),
   Finding(
-    4,
+    2,
     'targets that begin with //',
     'lib/src/core/transport.dart, _Exchange._uri: the target is parsed as '
         '/.//x, a path; dart:io parses //x as an authority. So they differ '
@@ -442,6 +420,44 @@ final List<Finding> findings = [
     cases: const {
       'target //b/../first', 'target //b:x/y', 'target //[/x', //
       'target //B/first', 'target //b:/first',
+    },
+  ),
+  Finding(
+    3,
+    'sizes that dart:io does not read',
+    'native/src/http1.rs, head (a length of 16 digits; transport_serving.dart '
+        'refuses from 2^53 on) and Chunked::feed, Part::Size (up to 2^60). '
+        'dart:io refuses a length from 10^15 and a chunk from 2^31 on.',
+    (sent, d) =>
+        _takesChunks(d) &&
+        (sent.chunks.contains(Odd.largeSize) ||
+            sent
+                .values('content-length')
+                .any(
+                  (v) =>
+                      (BigInt.tryParse(v.trim()) ?? BigInt.zero) >=
+                      BigInt.from(10).pow(15),
+                )),
+    cases: const {
+      'length 1000000000000000, not read', //
+      'length 9007199254740991, not read',
+    },
+  ),
+  Finding(
+    4,
+    'what the limits of a head count',
+    'daravel/lib/src/http/transport_serving.dart, _handleExchange: an '
+        'absolute target counts without its scheme and authority, and '
+        'Connection as one header; on dart:io the whole target and each '
+        'word count.',
+    (sent, d) =>
+        d.kind == Kind.acceptsMore &&
+        d.at == sent.before &&
+        d.ioAnswer?.status == 431 &&
+        (sent.target.contains('://') || sent.connection.length > 1),
+    cases: const {
+      'absolute target of 393', 'absolute target of 407', //
+      '12 words of connection',
     },
   ),
   Finding(
@@ -467,60 +483,6 @@ final List<Finding> findings = [
   ),
   Finding(
     6,
-    'sizes that dart:io does not read',
-    'native/src/http1.rs, head (a length of 16 digits; transport_serving.dart '
-        'refuses from 2^53 on) and Chunked::feed, Part::Size (up to 2^60). '
-        'dart:io refuses a length from 10^15 and a chunk from 2^31 on.',
-    (sent, d) =>
-        _takesChunks(d) &&
-        (sent.chunks.contains(Odd.largeSize) ||
-            sent
-                .values('content-length')
-                .any(
-                  (v) =>
-                      (BigInt.tryParse(v.trim()) ?? BigInt.zero) >=
-                      BigInt.from(10).pow(15),
-                )),
-    cases: const {
-      'length 1000000000000000, not read', //
-      'length 9007199254740991, not read',
-    },
-  ),
-  Finding(
-    7,
-    'empty lines before a request',
-    'native/src/http.rs, Https::data, Rx::Head: any number of CR and LF '
-        'before a request are skipped, also a CR alone. dart:io fails.',
-    (sent, d) =>
-        const {Kind.acceptsMore, Kind.waits}.contains(d.kind) &&
-        (d.at == sent.before
-            ? sent.text.startsWith(RegExp('[\r\n]'))
-            : sent.behind.startsWith(RegExp('[\r\n]'))),
-    cases: const {
-      'an empty line first', 'two empty lines first', 'a bare LF first', //
-      'a bare CR first', 'a CRLF too much after a body',
-      'a CRLF too much after the chunks',
-    },
-  ),
-  Finding(
-    8,
-    'what the limits of a head count',
-    'daravel/lib/src/http/transport_serving.dart, _handleExchange: an '
-        'absolute target counts without its scheme and authority, and '
-        'Connection as one header; on dart:io the whole target and each '
-        'word count.',
-    (sent, d) =>
-        d.kind == Kind.acceptsMore &&
-        d.at == sent.before &&
-        d.ioAnswer?.status == 431 &&
-        (sent.target.contains('://') || sent.connection.length > 1),
-    cases: const {
-      'absolute target of 393', 'absolute target of 407', //
-      '12 words of connection',
-    },
-  ),
-  Finding(
-    9,
     'the connection goes on',
     'native/src/http1.rs, head, and http.rs, answer: keep-alive is granted '
         'on HTTP/1.0, and after chunks that the application did not read '
@@ -537,7 +499,7 @@ final List<Finding> findings = [
     },
   ),
   Finding(
-    10,
+    7,
     'closed after a body that was read',
     'lib/src/core/transport.dart, _Incoming.add: a body that streams counts '
         'as read to its end only in a later turn, so an application that '

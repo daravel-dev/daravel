@@ -110,7 +110,7 @@ void main() {
                   'chunk size "100000003"',
                 }.contains(name) &&
                 !withFindings
-            ? 'finding 6'
+            ? 'finding 3'
             : null,
       );
     }
@@ -177,5 +177,9 @@ void main() {
     );
   });
 
-  tearDownAll(() => print('[$ran fixed cases on both engines]'));
+  tearDownAll(
+    () => print(
+      '[$ran fixed cases on both engines, ${Side.connections} connections]',
+    ),
+  );
 }
