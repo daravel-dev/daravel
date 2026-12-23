@@ -168,10 +168,11 @@ final class Validator {
   }
 
   /// Validates the attributes of [plan] that are left, up to the first that
-  /// gives a future.
+  /// gives a future. [_stops] is asked after each, never in front of the
+  /// first: a `when` or `forEach` callback can have added an error already.
   FutureOr<void> _next(_Plan plan) {
     final attributes = plan.attributes;
-    while (plan.next < attributes.length && !_stops) {
+    while (plan.next < attributes.length) {
       final _Planned(:path, :pattern, :rules) = attributes[plan.next++];
       if (_isExcluded(path)) {
         continue;
@@ -179,6 +180,9 @@ final class Validator {
       final waiting = _validateAttribute(path, pattern, rules);
       if (waiting is Future<void>) {
         return waiting;
+      }
+      if (_stops) {
+        break;
       }
     }
     return null;
@@ -188,7 +192,7 @@ final class Validator {
   Future<void> _finish(_Plan plan, FutureOr<void> waiting) async {
     while (waiting is Future<void>) {
       await waiting;
-      waiting = _next(plan);
+      waiting = _stops ? null : _next(plan);
     }
     for (final hook in _after) {
       await hook(this);

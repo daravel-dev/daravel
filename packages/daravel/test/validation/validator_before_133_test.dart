@@ -81,6 +81,57 @@ void main() {
     expect((await now.validate()).toMap(), data());
   });
 
+  test('stopOnFirstFailure is asked after an attribute, not in front of the '
+      'first: an error of a callback leaves the first one validated', () async {
+    Map<String, Object> rules(
+      Rule Function(void Function() callback) callback,
+      void Function() addError,
+    ) => {
+      'a': [Rules.string(), callback(addError)],
+      'b': 'string',
+    };
+    final callbacks = <String, Rule Function(void Function())>{
+      'forEach': (addError) => Rules.forEach((_) {
+        addError();
+        return const [];
+      }),
+      'whenInput': (addError) => Rules.whenInput((_) {
+        addError();
+        return true;
+      }, const []),
+      'unlessInput': (addError) => Rules.unlessInput((_) {
+        addError();
+        return true;
+      }, const []),
+    };
+    const data = {'a': 1, 'b': 1};
+    const errors = {
+      'x': ['bad'],
+      'a': ['The a field must be a string.'],
+    };
+    const failed = {
+      'a': ['string'],
+    };
+    for (final MapEntry(key: name, value: callback) in callbacks.entries) {
+      late final before.Validator was;
+      was = before.Validator(
+        data,
+        rules(callback, () => was.addError('x', 'bad')),
+        stopOnFirstFailure: true,
+      );
+      expect(await was.run(), errors, reason: '$name before');
+      expect(was.failed(), failed, reason: '$name before');
+      late final Validator now;
+      now = Validator(
+        data,
+        rules(callback, () => now.addError('x', 'bad')),
+        stopOnFirstFailure: true,
+      );
+      expect(await now.run(), errors, reason: name);
+      expect(now.failed(), failed, reason: name);
+    }
+  });
+
   test('a string is as long as its runes', () {
     final random = Random(133);
     const units = [0x61, 0xE9, 0x4E2D, 0xD83D, 0xDE00, 0xDBFF, 0xDFFF, 0xE000];
@@ -118,6 +169,7 @@ final Map<String, Pattern> _marks = {
   'boolean attributes': RegExp(r'^shown: .*booleans \{\S'),
   'two runs at once': RegExp(r'^at once'),
   'a change while it runs': RegExp(r'^changed at once'),
+  'an error added by a callback': RegExp(r'^adds: '),
 };
 
 Iterable<String> _features(List<String> outcome) => [
@@ -156,6 +208,7 @@ _Subject _now(_Case c) {
     attributes: c.attributes,
     stopOnFirstFailure: c.stopOnFirstFailure,
   );
+  c.addError = v.addError;
   return (
     run: v.run,
     validate: v.validate,
@@ -176,6 +229,7 @@ _Subject _before(_Case c) {
     attributes: c.attributes,
     stopOnFirstFailure: c.stopOnFirstFailure,
   );
+  c.addError = v.addError;
   return (
     run: v.run,
     validate: v.validate,
@@ -363,6 +417,10 @@ final class _Case {
   Map<String, String> attributes = const {};
   bool stopOnFirstFailure = false;
 
+  /// `addError` of the validator the case is given to: a callback or a rule
+  /// of an application can hold it.
+  late void Function(String attribute, String message) addError;
+
   static const _plain = ['a', 'b', 'c', 'name', 'age', 'flag', 'tags', 'user'];
   static const _topLevel = [..._plain, 'items', '', 'a.b', '0', '*', 'x'];
   static const _keys = [
@@ -486,21 +544,30 @@ final class _Case {
         final rules = _objects(depth + 1);
         final otherwise = _objects(depth + 1);
         final key = _pick(_topLevel);
+        final aside = _aside();
         return _one(2)
             ? Rules.whenInput(
-                (input) => input.containsKey(key),
+                (input) {
+                  aside('when');
+                  return input.containsKey(key);
+                },
                 rules,
                 otherwise: otherwise,
               )
             : Rules.unlessInput(
-                (input) => input[key] == null,
+                (input) {
+                  aside('unless');
+                  return input[key] == null;
+                },
                 rules,
                 otherwise: otherwise,
               );
       case 8 || 9:
         final rules = _objects(depth + 1);
+        final aside = _aside();
         return Rules.forEach((item) {
           log.add('each: ${item.attribute} ${item.value} ${item.parent}');
+          aside('each');
           return rules;
         });
       case 10 || 11:
@@ -508,10 +575,26 @@ final class _Case {
           for (final key in _some(const ['b', 'id', 'meta.b', '*', 'x.y'], 2))
             key: _objects(depth + 1),
         };
-        return Rules.forEachNested((_) => rules);
+        final aside = _aside();
+        return Rules.forEachNested((_) {
+          aside('nested');
+          return rules;
+        });
       default:
         return Rules.anyOf([_objects(depth + 1), _objects(depth + 1)]);
     }
+  }
+
+  /// What a callback does besides its answer: now and then it adds an error.
+  void Function(String) _aside() {
+    if (!_one(5)) {
+      return (_) {};
+    }
+    final to = _pick(const ['a', 'items.0', 'added']);
+    return (who) {
+      log.add('adds: $to by $who');
+      addError(to, 'added by $who');
+    };
   }
 
   /// A rule that writes down all it is shown.
