@@ -280,6 +280,49 @@ void main() {
       );
     });
 
+    for (final cut in [true, false]) {
+      test('of the 404 of a file that is not there, '
+          '${cut ? 'cut off' : 'gone quiet'}: it was sent', () async {
+        final port = await serve(
+          (socket) => answer(socket, cut: cut, status: '404 Not Found'),
+        );
+        final s3 = client(
+          'http://127.0.0.1:$port',
+          timeout: cut ? osAnswer : quick,
+        );
+        addTearDown(s3.close);
+        expect(
+          await failure(
+            S3Disk('s3', s3).getBytes('k').timeout(const Duration(seconds: 5)),
+          ),
+          fields(method: 'GET', sent: true, timeout: !cut),
+        );
+      });
+    }
+
+    test('gone quiet: a listener gets the error, then the end, and the '
+        'connection is closed', () async {
+      final ended = Completer<void>();
+      final closed = Completer<void>();
+      final port = await serve(
+        (socket) => socket.listen(
+          (_) => socket.write('HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nx'),
+          onError: (_) {},
+          onDone: closed.complete,
+        ),
+      );
+      final s3 = client('http://127.0.0.1:$port', timeout: quick);
+      addTearDown(s3.close);
+      final errors = <Object>[];
+      // As a listener does by default, it goes on after an error.
+      S3Disk('s3', s3)
+          .readStream('k')
+          .listen((_) {}, onError: errors.add, onDone: ended.complete);
+      await ended.future.timeout(const Duration(seconds: 5));
+      await closed.future.timeout(const Duration(seconds: 5));
+      expect(errors, [fields(method: 'GET', sent: true, timeout: true)]);
+    });
+
     test('read through the disk names GET', () async {
       final port = await serve((socket) => answer(socket, cut: true));
       final s3 = client('http://127.0.0.1:$port');

@@ -270,7 +270,8 @@ final class S3Client {
 
   /// [response]'s body, failing with [ConnectionException] when it goes
   /// quiet for [timeout] (a half-open connection would otherwise hold the
-  /// handler, and the socket, for ever) or is cut off. Cancelling a
+  /// handler, and the socket, for ever) or is cut off. Either ends the
+  /// stream, for a listener that goes on after an error too. Cancelling a
   /// response body's subscription destroys its socket, so an error here
   /// never returns the connection to the pool. The exception carries
   /// [method], the request's, and `mayHaveBeenSent`: an answer came.
@@ -281,15 +282,17 @@ final class S3Client {
   }) => response
       .timeout(
         timeout,
-        onTimeout: (sink) => sink.addError(
-          ConnectionException(
-            'S3 response body from ${_shown(target)} went quiet for '
-            '${_duration(timeout)}.',
-            isTimeout: true,
-            method: method,
-            mayHaveBeenSent: true,
-          ),
-        ),
+        onTimeout: (sink) => sink
+          ..addError(
+            ConnectionException(
+              'S3 response body from ${_shown(target)} went quiet for '
+              '${_duration(timeout)}.',
+              isTimeout: true,
+              method: method,
+              mayHaveBeenSent: true,
+            ),
+          )
+          ..close(),
       )
       .handleError(
         (Object error) => throw ConnectionException(
@@ -339,7 +342,7 @@ final class S3Client {
   Future<HttpClientResponse?> getObject(String key) async {
     final response = await open('GET', key, accept: const {200, 404});
     if (response.statusCode == 404) {
-      await response.drain<void>();
+      await _drain(response, uri(key), 'GET');
       return null;
     }
     return response;
