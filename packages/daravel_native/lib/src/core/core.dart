@@ -341,6 +341,23 @@ final class NativeCore {
     return id;
   }
 
+  /// Takes the connection of [request] out of HTTP, after [bytes] in place
+  /// of an answer: a socket with [events], whose id this returns.
+  int detach(int request, List<int> bytes, CoreSocketEvents events) {
+    final id = _nextSocket++;
+    final at = _begin(13, 32);
+    _bytes(bytes);
+    _outData
+      ..setUint64(at + 8, request, Endian.little)
+      ..setUint64(at + 16, id, Endian.little)
+      ..setUint32(at + 24, bytes.length, Endian.little)
+      ..setUint32(at + 28, 0, Endian.little);
+    _sockets[id] = events.._isOpen = true;
+    _keepAlive();
+    _end(at);
+    return id;
+  }
+
   void writeSocket(int id, List<int> bytes, int offset, int count) {
     final events = _sockets[id];
     if (events == null) return;
@@ -459,20 +476,28 @@ final class NativeCore {
     _failures
       ..removeWhere((then) => now - then > const Duration(minutes: 1))
       ..add(now);
-    final sockets = _sockets.values.toList();
     log(
       'The native core failed (the reason is on stderr) and was started '
       'anew: this isolate lost $openRequests requests and '
-      '${sockets.length} connections of its clients. Please report it. '
+      '${_sockets.length} connections of its clients. Please report it. '
       'HTTP_NATIVE_BACKEND=relic or DARAVEL_ENGINE=io serves without it.',
     );
     if (_failures.length > 3) {
       log('The native core failed 4 times in a minute: the process ends.');
       exit(70);
     }
-    _sockets.clear();
     _waiting = 0;
     _length = 0;
+    _cutSockets();
+    _keepAlive();
+    http?.lost();
+    _schedule();
+  }
+
+  /// Tells every socket that it is gone.
+  void _cutSockets() {
+    final sockets = _sockets.values.toList();
+    _sockets.clear();
     final reset = Platform.isWindows
         ? 10054
         : Platform.isMacOS
@@ -481,9 +506,6 @@ final class NativeCore {
     for (final events in sockets) {
       events._isOpen ? events.ended(reset) : events.opened(reset, Uint8List(0));
     }
-    _keepAlive();
-    http?.lost();
-    _schedule();
   }
 
   /// Makes the native side panic, for the tests of [_failed].
@@ -639,6 +661,7 @@ final class NativeCore {
     _port.close();
     dnClose(_core);
     if (isShared) _instance = null;
+    _cutSockets();
   }
 }
 

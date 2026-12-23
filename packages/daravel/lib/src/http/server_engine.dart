@@ -28,6 +28,7 @@ import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
 import 'server_transport.dart';
+import 'transport_handshake.dart';
 import 'websocket_guard.dart';
 
 part 'transport_serving.dart';

@@ -123,6 +123,31 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     return done.future;
   }
 
+  /// The connection of the HTTP request [request], after [bytes]: from here
+  /// on it is a socket like any other.
+  factory CoreSocket.detached(
+    NativeCore core,
+    int request,
+    List<int> bytes, {
+    required InternetAddress address,
+    required int port,
+    required InternetAddress remoteAddress,
+    required int remotePort,
+  }) {
+    final socket = CoreSocket._(core, remoteAddress, remotePort, address, port);
+    socket._id = core.detach(
+      request,
+      bytes,
+      CoreSocketEvents(
+        opened: (_, _) {},
+        data: socket._arrived,
+        ended: socket._ended,
+        written: socket._written,
+      ),
+    );
+    return socket;
+  }
+
   final NativeCore _core;
   late final int _id;
   final StreamController<RawSocketEvent> _events =

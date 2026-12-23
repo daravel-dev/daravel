@@ -167,7 +167,9 @@ void main() {
 
   test('a chunked body that cannot be parsed is a bad request (400), not a '
       'client that went away', () async {
-    if (dartIoOnly('the native engine refuses a malformed chunked body itself (400)')
+    if (dartIoOnly(
+          'the native engine refuses a malformed chunked body itself (400)',
+        )
         case final why?) {
       markTestSkipped(why);
       return;

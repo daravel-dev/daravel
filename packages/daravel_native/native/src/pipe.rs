@@ -9,6 +9,7 @@ use mio::net::TcpStream;
 use mio::{Interest, Token};
 
 use crate::batch::{Batch, Cx, Out, SCRATCH};
+use crate::http::Https;
 use crate::wire::Reader;
 
 /// To Dart: a connect ended (u64 id, u32 error, u32 length, then u16 local
@@ -26,6 +27,13 @@ const WRITTEN: u32 = 7;
 const TIMED_OUT: u32 = 10060;
 #[cfg(not(windows))]
 const TIMED_OUT: u32 = 110;
+
+#[cfg(windows)]
+const RESET: u32 = 10054;
+#[cfg(target_os = "macos")]
+const RESET: u32 = 54;
+#[cfg(not(any(windows, target_os = "macos")))]
+const RESET: u32 = 104;
 
 /// How long a socket that Dart closed may take to send what waits.
 const LINGER: Duration = Duration::from_secs(10);
@@ -80,6 +88,57 @@ impl Pipes {
         Some(p)
     }
 
+    fn slot(&mut self) -> usize {
+        self.list.iter().position(Option::is_none).unwrap_or_else(|| {
+            self.list.push(None);
+            self.list.len() - 1
+        })
+    }
+
+    /// A connection that was one of HTTP: u64 its request, u64 the id it
+    /// has from now on, u32 length, u32 0, bytes to send.
+    pub fn adopt(&mut self, rec: &[u8], http: &mut Https, cx: &mut Cx) -> Option<()> {
+        let mut r = Reader::new(rec);
+        let request = r.u64()?;
+        let id = r.u64()?;
+        let n = r.u32()? as usize;
+        r.u32()?;
+        let first = r.take(n)?;
+        if self.by_id.contains_key(&id) {
+            return None;
+        }
+        let Some((mut sock, mut out, ahead)) = http.detach(request) else {
+            cx.batch.told(ENDED, id, RESET, &[]);
+            return Some(());
+        };
+        let k = self.slot();
+        let both = Interest::READABLE | Interest::WRITABLE;
+        if let Err(e) = cx.registry.reregister(&mut sock, Self::token(k), both) {
+            cx.batch.told(ENDED, id, code(&e), &[]);
+            return Some(());
+        }
+        let _ = socket2::SockRef::from(&sock).set_keepalive(true);
+        out.send(&mut sock, &[first]);
+        if !ahead.is_empty() {
+            cx.batch.told(DATA, id, 0, &ahead);
+        }
+        self.by_id.insert(id, k);
+        self.list[k] = Some(Pipe {
+            sock,
+            id,
+            out,
+            state: State::Open,
+            deadline: cx.now,
+            paused: false,
+            // HTTP may have left something, or have seen the end.
+            unread: true,
+            ended: false,
+            shut: false,
+            tell: false,
+        });
+        Some(())
+    }
+
     /// u64 id, u32 milliseconds, u16 port, u8 length of the address, u8 0,
     /// the address.
     pub fn connect(&mut self, rec: &[u8], cx: &mut Cx) -> Option<()> {
@@ -96,10 +155,7 @@ impl Pipes {
         if self.by_id.contains_key(&id) {
             return None;
         }
-        let k = self.list.iter().position(Option::is_none).unwrap_or_else(|| {
-            self.list.push(None);
-            self.list.len() - 1
-        });
+        let k = self.slot();
         let made = TcpStream::connect(SocketAddr::new(ip, port)).and_then(|mut sock| {
             cx.registry.register(&mut sock, Self::token(k), Interest::READABLE | Interest::WRITABLE)?;
             Ok(sock)
@@ -228,8 +284,19 @@ impl Pipes {
                 return;
             }
         }
-        if e.is_readable() || e.is_read_closed() || e.is_error() {
-            self.readable(k, e.is_read_closed() || e.is_error(), cx);
+        let broken = e.is_error() || e.is_write_closed();
+        if e.is_readable() || e.is_read_closed() || broken {
+            self.readable(k, e.is_read_closed() || broken, cx);
+        }
+        // A peer that had closed its side and then refused what came: the
+        // read says no more than the end again.
+        if broken
+            && let Some(p) = self.list.get_mut(k).and_then(Option::as_mut)
+            && p.ended
+            && !p.shut
+        {
+            let error = p.sock.take_error().ok().flatten().map_or(RESET, |e| code(&e));
+            self.lost(k, ENDED, error, cx.batch);
         }
     }
 

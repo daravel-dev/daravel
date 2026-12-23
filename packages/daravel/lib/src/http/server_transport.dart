@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show InternetAddress;
+import 'dart:io' show InternetAddress, Socket;
 
 import 'package:meta/meta.dart';
 
@@ -191,6 +191,18 @@ abstract interface class ServerTransportExchange {
 
   /// Drops the connection without an answer, or in the middle of one.
   void abort();
+}
+
+/// A [ServerTransportExchange] whose connection can leave HTTP, as a
+/// WebSocket's does. A request for one on a transport without this is
+/// answered `501`.
+@experimental
+abstract interface class ServerTransportUpgradable
+    implements ServerTransportExchange {
+  /// Writes [head], the status line and the header fields of a `101`, and
+  /// gives the connection away: the socket begins with what the client sent
+  /// after its request. In place of [respond], for a request without a body.
+  Socket detach(List<int> head);
 }
 
 /// A response as it goes on the wire, by the rules the engine applies on

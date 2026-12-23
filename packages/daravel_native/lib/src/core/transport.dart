@@ -14,6 +14,7 @@ import '../preflight.dart' show platformText;
 import '../version.dart';
 import 'core.dart';
 import 'socket.dart';
+import 'stream_socket.dart';
 
 /// HTTP/1.1 through Daravel's own native core (`DARAVEL_ENGINE=native` with
 /// `HTTP_NATIVE_BACKEND=core`). In an isolate it serves, the plain sockets
@@ -217,7 +218,7 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   }
 }
 
-final class _Exchange implements daravel.ServerTransportExchange {
+final class _Exchange implements daravel.ServerTransportUpgradable {
   _Exchange._(
     this._server,
     this._id,
@@ -225,6 +226,7 @@ final class _Exchange implements daravel.ServerTransportExchange {
     this.target,
     this.headers,
     this.remoteAddress,
+    this._remotePort,
     this.protocolVersion,
     this.body,
     this._incoming,
@@ -264,6 +266,7 @@ final class _Exchange implements daravel.ServerTransportExchange {
       target,
       headers,
       _peer(b, at),
+      d.getUint32(at + 32, Endian.little),
       b[at + 16] == 0 ? '1.0' : '1.1',
       streams
           ? null
@@ -316,6 +319,7 @@ final class _Exchange implements daravel.ServerTransportExchange {
   final daravel.Headers headers;
   @override
   final String remoteAddress;
+  final int _remotePort;
   @override
   final String protocolVersion;
   @override
@@ -404,6 +408,27 @@ final class _Exchange implements daravel.ServerTransportExchange {
       this,
       declared,
     )..start(stream))._written.future;
+  }
+
+  @override
+  Socket detach(List<int> head) {
+    if (_responding) throw StateError('Answered already');
+    if (_incoming != null && !_incoming.isReadToEnd) {
+      throw const FormatException('A request to upgrade with a body');
+    }
+    _responding = true;
+    final remote = InternetAddress(remoteAddress);
+    final socket = CoreSocket.detached(
+      _server._core,
+      _id,
+      head,
+      address: _server.address,
+      port: _server.port,
+      remoteAddress: remote,
+      remotePort: _remotePort,
+    );
+    _server._settled(this);
+    return StreamSocket(socket);
   }
 
   static bool _saysClose(String value) =>

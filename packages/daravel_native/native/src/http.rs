@@ -413,6 +413,21 @@ impl Https {
         }
     }
 
+    /// Gives away the connection of request `id`, whose answer Dart writes
+    /// itself: the socket, what waits to be sent, and what the client sent
+    /// after its request.
+    pub fn detach(&mut self, id: u64) -> Option<(TcpStream, Out, Vec<u8>)> {
+        let (k, c) = self.find(id)?;
+        if c.tx != Tx::None || !matches!(c.rx, Rx::Busy(_)) {
+            return None;
+        }
+        let c = self.list[k].take()?;
+        self.free.push(k);
+        self.open -= 1;
+        let Rx::Busy(ahead) = c.rx else { return None };
+        Some((c.sock, c.out, ahead))
+    }
+
     pub fn abort(&mut self, id: u64, batch: &mut Batch) {
         if let Some((k, c)) = self.find(id) {
             // Dart knows.

@@ -170,6 +170,7 @@ impl Core {
                     self.http.took(id, n as usize, cx!(self));
                 }
                 12 => self.http.end(cx!(self)),
+                13 => self.pipes.adopt(rec, &mut self.http, cx!(self))?,
                 // What a fault of ours would do, for the tests of what
                 // happens then. Only our own Dart code writes records.
                 PANIC => panic!("asked for by a test"),

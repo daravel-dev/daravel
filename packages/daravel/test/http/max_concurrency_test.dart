@@ -597,7 +597,7 @@ void main() {
   });
 
   test('an open WebSocket holds a socket, not a handler', () async {
-    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+    if (dartIoOnly('relic_native does not serve WebSockets') case final why?) {
       markTestSkipped(why);
       return;
     }

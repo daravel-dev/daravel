@@ -421,3 +421,32 @@ fn a_connect_that_fails() {
     lab.say.extend(connect(1, to, 1000));
     assert_ne!(lab.until(4).number, 0);
 }
+
+#[test]
+fn a_connection_leaves_http() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: x\r\n\r\nahead").unwrap();
+    let a = lab.until(1);
+    let detach = |request: u64, id: u64, bytes: &[u8]| {
+        let mut b = request.to_le_bytes().to_vec();
+        b.extend_from_slice(&id.to_le_bytes());
+        b.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(bytes);
+        record(13, &b)
+    };
+    lab.say.extend(detach(a.id, 7, b"switched"));
+    let ahead = lab.until(5);
+    assert_eq!((ahead.id, &ahead.bytes[..]), (7, &b"ahead"[..]));
+    assert_eq!(lab.read(&mut c, |b| b.len() == 8), "switched");
+    assert_eq!(lab.core.open_connections(), 0);
+    c.write_all(b"more").unwrap();
+    assert_eq!(lab.until(5).bytes, b"more");
+    drop(c);
+    assert_eq!(lab.until(6).id, 7);
+    // Of a request that is gone: the new socket has ended.
+    lab.say.extend(detach(a.id, 8, b"x"));
+    let gone = lab.until(6);
+    assert_eq!((gone.id, gone.number != 0), (8, true));
+}

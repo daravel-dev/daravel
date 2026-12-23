@@ -7,8 +7,7 @@ part of 'server_engine.dart';
 ///
 /// What [ServerEngine._handle] learns has to be repeated here: the suites
 /// of packages/daravel/test/http that `daravel_native` runs on its
-/// engine tell when it was not. Not here yet: WebSockets, which a transport
-/// request asking for one is refused (`501`).
+/// engine tell when it was not.
 extension _TransportServing on ServerEngine {
   /// Logs [message] at `warning`, once per isolate.
   void _warnEngineOnce(String message) {
@@ -310,10 +309,25 @@ extension _TransportServing on ServerEngine {
                   }
                 }
                 var close = _stopping;
-                if (response.webSocket != null) {
-                  if (isWebSocketUpgrade(request)) {
-                    // Not served on a transport yet: refused, and the
-                    // connection closed, never left waiting for a 101.
+                if (response.webSocket case final onSocket?) {
+                  if (exchange is ServerTransportUpgradable) {
+                    final handshake = TransportHandshake(exchange, request);
+                    if (ServerEngine._upgradeAsk(handshake, request) !=
+                        _UpgradeAsk.none) {
+                      return await _upgradeExchange(
+                        handshake,
+                        request,
+                        response,
+                        onSocket,
+                        release,
+                      );
+                    }
+                    response = Response.json(const <String, Object?>{
+                      'message': 'Upgrade Required',
+                    }, status: 426).withHeader('upgrade', 'websocket');
+                  } else if (isWebSocketUpgrade(request)) {
+                    // The transport cannot let go of a connection: refused,
+                    // and closed, never left waiting for a 101.
                     _warnEngineOnce(
                       'The $_transportName engine does not serve '
                       'WebSockets yet: a WebSocket request is answered '
@@ -392,6 +406,32 @@ extension _TransportServing on ServerEngine {
             );
           }),
     );
+  }
+
+  /// What the server does with a WebSocket request of `dart:io`: [handler]
+  /// until the socket closes, or the refusal.
+  Future<void> _upgradeExchange(
+    TransportHandshake handshake,
+    Request request,
+    Response response,
+    WebSocketHandler handler,
+    void Function() release,
+  ) async {
+    final (:socket, :answered) = await _upgrade(
+      handshake,
+      request,
+      response,
+      request.id,
+    );
+    request.detachBody();
+    if (socket != null) {
+      release();
+      // The session terminates the request when it ends.
+      await _session(socket, request, response, handler, request.id);
+    } else {
+      await kernel.terminate(request, answered!);
+      release();
+    }
   }
 
   /// [ServerEngine._doctorAsked] for a transport.
