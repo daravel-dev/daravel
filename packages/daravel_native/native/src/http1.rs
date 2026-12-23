@@ -389,7 +389,17 @@ mod tests {
         let got: Vec<_> = h.headers.iter().map(|(n, v)| format!("{}={}", text(n), text(v))).collect();
         assert_eq!(
             got,
-            ["Host=a", "Date=2", "Content-Type=b", "X=1", "Connection=keep-alive", "Connection=,\tFoo", "X=2", "If-Modified-Since=2", "Expires=2"]
+            [
+                "Host=a",
+                "Date=2",
+                "Content-Type=b",
+                "X=1",
+                "Connection=keep-alive",
+                "Connection=,\tFoo",
+                "X=2",
+                "If-Modified-Since=2",
+                "Expires=2"
+            ]
         );
         // They count, one by one.
         let of = |n: usize| format!("GET / HTTP/1.1\r\nHost: a\r\nConnection: {}\r\n\r\n", vec!["a"; n].join(","));
@@ -535,7 +545,20 @@ mod tests {
             let (m, end) = if done { (0, true) } else { c.feed(&b[n..], &mut out).unwrap() };
             assert!(end && out == b"hello!" && &b[n + m..] == b"NEXT", "{cut}");
         }
-        for bad in ["x\r\n", "5\nhello", "5\r\nhelloX", "-1\r\n", "fffffffffffffffff\r\n", "\r\n", "0\r\n\n", "0\r\nx: y\r\n", "0\r\n \r\n", "5;\0", "5;\x7f", "5;a\n"] {
+        for bad in [
+            "x\r\n",
+            "5\nhello",
+            "5\r\nhelloX",
+            "-1\r\n",
+            "fffffffffffffffff\r\n",
+            "\r\n",
+            "0\r\n\n",
+            "0\r\nx: y\r\n",
+            "0\r\n \r\n",
+            "5;\0",
+            "5;\x7f",
+            "5;a\n",
+        ] {
             assert!(Chunked::default().feed(bad.as_bytes(), &mut Vec::new()).is_err(), "{bad:?}");
         }
     }

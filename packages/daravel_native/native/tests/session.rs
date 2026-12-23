@@ -110,7 +110,13 @@ impl Lab {
             } else {
                 (u32_at(at + 16), to[at + 24..at + 24 + u32_at(at + 20) as usize].to_vec())
             };
-            all.push(Said { kind, id: u64::from_le_bytes(to[at + 8..at + 16].try_into().unwrap()), number, bytes, target });
+            all.push(Said {
+                kind,
+                id: u64::from_le_bytes(to[at + 8..at + 16].try_into().unwrap()),
+                number,
+                bytes,
+                target,
+            });
             at += u32_at(at + 4) as usize;
         }
         assert_eq!(at, n as usize);
@@ -1130,7 +1136,24 @@ fn crowd(seed: u64) {
             _ => Kind::Requests,
         };
         let (sock, listener) = (None, None);
-        let mut p = Peer { kind, me, sock, listener, id: 0, is_open: false, ended: false, gone: false, paused: false, due: 0, got: 0, asked: None, shut: false, sent: 0, heard: 0, waits: 0 };
+        let mut p = Peer {
+            kind,
+            me,
+            sock,
+            listener,
+            id: 0,
+            is_open: false,
+            ended: false,
+            gone: false,
+            paused: false,
+            due: 0,
+            got: 0,
+            asked: None,
+            shut: false,
+            sent: 0,
+            heard: 0,
+            waits: 0,
+        };
         p.open(&mut lab, &mut next, false);
         peers.push(p);
     }
@@ -1271,7 +1294,13 @@ fn crowd(seed: u64) {
             };
             // To open takes some turns more: accepted, read, handed over; and
             // the head of an upgrade waits in the lane of HTTP.
-            let most = lane + 2 + if p.is_open && p.kind != Kind::Requests { 0 } else { 3 + if p.kind == Kind::Upgraded { http } else { 0 } };
+            let most = lane
+                + 2
+                + if p.is_open && p.kind != Kind::Requests {
+                    0
+                } else {
+                    3 + if p.kind == Kind::Upgraded { http } else { 0 }
+                };
             assert!(
                 p.waits <= most,
                 "seed {seed}, turn {turn}: {:?} waits {} turns, {lane} in its lane",
@@ -1279,7 +1308,9 @@ fn crowd(seed: u64) {
                 p.waits
             );
         }
-        if turn > 300 && peers.iter().all(|p| p.is_open && !p.gone && p.heard == p.sent && p.got == p.due && p.asked.is_none()) {
+        if turn > 300
+            && peers.iter().all(|p| p.is_open && !p.gone && p.heard == p.sent && p.got == p.due && p.asked.is_none())
+        {
             return;
         }
     }
