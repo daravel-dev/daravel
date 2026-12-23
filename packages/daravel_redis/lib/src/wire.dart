@@ -28,6 +28,13 @@ extension type RedisArgs._(List<Object?> _args) implements List<Object?> {
     }
     return RedisArgs._(args);
   }
+
+  /// The argument at [index] as the text the server reads.
+  String text(int index) => switch (_args[index]) {
+    final String text => text,
+    final Uint8List bytes => utf8.decode(bytes, allowMalformed: true),
+    final other => '${other ?? ''}',
+  };
 }
 
 /// The bytes a connection has to write: commands as RESP arrays of bulk

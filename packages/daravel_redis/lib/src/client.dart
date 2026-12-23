@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart' show SharedResult, runDetachedAsync;
@@ -26,8 +27,10 @@ final class RedisScript {
 /// The Redis Cluster hash slot of [key] (0 to 16383): CRC16 of the key, or
 /// of its hash tag (the text between the first `{` and the next `}`, when
 /// not empty), so `{user:7}:a` and `{user:7}:b` share a slot.
-int redisHashSlot(String key) {
-  var bytes = utf8.encode(key);
+int redisHashSlot(String key) => _hashSlot(utf8.encode(key));
+
+int _hashSlot(Uint8List key) {
+  var bytes = key;
   final open = bytes.indexOf(0x7b);
   if (open >= 0) {
     final close = bytes.indexOf(0x7d, open + 1);
@@ -867,6 +870,10 @@ final class RedisClusterClient extends RedisClient {
   @override
   int slot(String key) => redisHashSlot(key);
 
+  /// The slot of [key], an argument: that of the bytes that are sent.
+  static int _slotOf(Object? key) =>
+      key is Uint8List ? _hashSlot(key) : redisHashSlot('${key ?? ''}');
+
   RedisNodeClient _node(String address) {
     if (_closed) {
       // close() has already closed the nodes: nothing would close this one.
@@ -976,11 +983,16 @@ final class RedisClusterClient extends RedisClient {
 
   /// The keys of a command, as far as routing needs them.
   static List<String> keysOf(List<Object?> args) {
+    final now = RedisArgs.of(args, atOnce: true);
+    return [for (final i in _keysAt(now)) now.text(i)];
+  }
+
+  /// Where the keys of [args] are among them.
+  static List<int> _keysAt(RedisArgs args) {
     if (args.length < 2) {
       return const [];
     }
-    String at(int i) => '${args[i]}';
-    switch ('${args.first}'.toUpperCase()) {
+    switch (args.text(0).toUpperCase()) {
       case 'PING' ||
           'ECHO' ||
           'INFO' ||
@@ -1007,18 +1019,19 @@ final class RedisClusterClient extends RedisClient {
           'EVALSHA_RO' ||
           'FCALL' ||
           'FCALL_RO':
-        final count = args.length > 2 ? int.tryParse(at(2)) ?? 0 : 0;
-        return [for (var i = 3; i < 3 + count && i < args.length; i++) at(i)];
+        final count = args.length > 2 ? int.tryParse(args.text(2)) ?? 0 : 0;
+        return [for (var i = 3; i < 3 + count && i < args.length; i++) i];
       case 'BLPOP' || 'BRPOP' || 'BZPOPMIN' || 'BZPOPMAX' || 'BLMPOP'
           when args.length > 2:
-        return [for (var i = 1; i < args.length - 1; i++) at(i)];
+        return [for (var i = 1; i < args.length - 1; i++) i];
       case 'XREAD' || 'XREADGROUP':
-        final streams = args.indexWhere((a) => '$a'.toUpperCase() == 'STREAMS');
-        if (streams < 0) {
-          return const [];
+        var streams = 1;
+        while (streams < args.length &&
+            args.text(streams).toUpperCase() != 'STREAMS') {
+          streams++;
         }
         final count = (args.length - streams - 1) ~/ 2;
-        return [for (var i = streams + 1; i <= streams + count; i++) at(i)];
+        return [for (var i = streams + 1; i <= streams + count; i++) i];
       case 'MGET' ||
           'DEL' ||
           'UNLINK' ||
@@ -1029,13 +1042,13 @@ final class RedisClusterClient extends RedisClient {
           'SUNION' ||
           'SDIFF' ||
           'PFCOUNT':
-        return [for (var i = 1; i < args.length; i++) at(i)];
+        return [for (var i = 1; i < args.length; i++) i];
       case 'MSET' || 'MSETNX':
-        return [for (var i = 1; i < args.length; i += 2) at(i)];
+        return [for (var i = 1; i < args.length; i += 2) i];
       case 'OBJECT' || 'MEMORY' || 'XGROUP' || 'XINFO' when args.length > 2:
-        return [at(2)];
+        return const [2];
       default:
-        return [at(1)];
+        return const [1];
     }
   }
 
@@ -1052,12 +1065,12 @@ final class RedisClusterClient extends RedisClient {
     Duration? timeout,
     RedisUndo? undo,
   ) async {
-    final keys = keysOf(args);
-    final name = '${args.first}'.toUpperCase();
+    final keys = _keysAt(args);
+    final name = args.text(0).toUpperCase();
     if (keys.length > 1 && _splittable.contains(name)) {
       final bySlot = <int, List<int>>{};
       for (var i = 0; i < keys.length; i++) {
-        bySlot.putIfAbsent(slot(keys[i]), () => []).add(i);
+        bySlot.putIfAbsent(_slotOf(args[keys[i]]), () => []).add(i);
       }
       if (bySlot.length > 1) {
         final groups = bySlot.entries.toList();
@@ -1065,7 +1078,10 @@ final class RedisClusterClient extends RedisClient {
           for (final MapEntry(key: slot, value: indexes) in groups)
             _send(
               slot,
-              RedisArgs.own([args.first, for (final i in indexes) keys[i]]),
+              RedisArgs.own([
+                args.first,
+                for (final i in indexes) args[keys[i]],
+              ], atOnce: true),
               timeout,
             ),
         ]);
@@ -1084,7 +1100,7 @@ final class RedisClusterClient extends RedisClient {
       }
     }
     return _send(
-      keys.isEmpty ? null : slot(keys.first),
+      keys.isEmpty ? null : _slotOf(args[keys.first]),
       args,
       timeout,
       undo: undo,
