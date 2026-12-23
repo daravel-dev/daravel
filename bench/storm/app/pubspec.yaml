@@ -13,6 +13,9 @@ dependencies:
   daravel_redis: any
   daravel_session: any
 
+dev_dependencies:
+  lints: ^6.0.0
+
 dependency_overrides:
   daravel: {path: ../../../packages/daravel}
   daravel_mysql: {path: ../../../packages/daravel_mysql}

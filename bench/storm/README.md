@@ -141,12 +141,17 @@ killed isolate on both engines and by the restart on native.
 ### Scene 2
 
 2,000 arrivals a second beside 10,000 connections, opened at 1,000 a second.
+The cores were not quiet for `dart:io`: other work of this machine kept them 32 to 57 %
+busy before the run shown here, and 100 % before the second one (1,784 MB, p99
+beside them 4,972 ms, 108 without an answer). In the first run the generator
+counted an echo that came in two pieces as none; that was its mistake and is
+corrected, so the echoes are from the second.
 
 | | native | dart:io |
 |---|---|---|
 | what was held | 10,000 idle HTTP connections; a WebSocket handshake is answered `501` (documented) | 5,000 WebSockets and 5,000 idle HTTP connections |
 | still open after 35 s | 10,000 | 10,000 |
-| WebSockets that echo at the end | not served | WS_ECHO |
+| WebSockets that echo at the end | not served | 5,000 of 5,000, in 200 ms (second run) |
 | memory, before / with 10,000 open | 107 / 131 MB | 110 / 257 MB |
 | highest memory with 200 slow readers of 8 MB and 200 slow senders | 668 MB | **1,796 MB** |
 | normal traffic, before / beside all of them | p99 26 / 22 ms, nothing refused | p99 36 / **2,337 ms**, 26 of 40,000 **without an answer**; all of it in the first 3 s, while the 200 answers of 8 MB were made |
@@ -186,12 +191,17 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    each request in line, where the page needs three queries. With a number in
    `HTTP_MAX_CONCURRENCY`, `server_engine.dart:2975` looks at how long the
    *first* in line has waited, and at 10,000 arrivals a second for each
-   isolate some 5,000 can be behind it by then. That is read from the code and fits the
+   isolate some 5,000 can be behind it by then (`HTTP_MAX_CONCURRENCY=40`: p99
+   4.0 s, on cores that were 80 % busy already). That is read from the code and fits the
    numbers; it is not proven by a changed build. Reproduction: `storm.sh --engine
    native --scenes 1 --storms 5 --rate 4000`. Proposal: decide at the door with
    the line of that moment, `(waiting + 1) / requests finished a second >
    HTTP_MAX_QUEUE_DELAY`. Until then `HTTP_MAX_IN_FLIGHT` bounds the line:
-   EXP_E
+   with 200 for each isolate native had at 5x a p99 of 466 ms instead of
+   2.6 s and 161 MB instead of 415 MB, with nothing left unanswered, although
+   the cores were 84 to 90 % busy with other work. On `dart:io` it changed nothing at 5x (p99 14.4 s,
+   265,843 without an answer): there the queue is in front of the engine
+   (finding 1).
 
 3. **A database that hands out no connection is not seen as a queue.**
    `server_engine.dart:1361` (`recordPoolWait`) hears of a wait when it is
@@ -207,7 +217,7 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
 
 4. **A stopped database is answered `500`, and each answer writes a stack trace.**
    41,041 and 42,960 requests in 20 s gave 204 MB (native) and 256 MB (`dart:io`)
-   of log, 10 to 13 MB a second: an hour of this fills a disk of 40 GB. Redis down is a `503` with
+   of log, 10 to 13 MB a second: an hour at this rate is about 40 GB. Redis down is a `503` with
    `Retry-After` and one line a second with `suppressed`:
    `packages/daravel/lib/src/foundation/application.dart:169` registers only
    `CacheUnreachableException` as `unavailable`, and
