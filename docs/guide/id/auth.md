@@ -136,7 +136,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:7dd03a5152dc -->
+<!-- sha256:4d154f3b3e8b -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -158,7 +158,8 @@ guard.
 `Auth.jwtGuard().invalidate()` mencabut token sampai kedaluwarsa (ditambah
 leeway): denylist disimpan di cache store default, sehingga dengan
 `CACHE_STORE=database` (atau Redis) semua mesin menolak token itu. Bila
-cache store-nya ada di memori (`memory` atau `process`), id yang dicabut
+cache store-nya `process` atau yang disimpan di setiap isolate (`memory`, atau
+buatan sendiri yang scope-nya isolate), id yang dicabut
 mendapat store tersendiri di coordinator, sehingga semua worker isolate
 menolak token itu dan key yang di-cache aplikasi tidak dapat
 menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000):
