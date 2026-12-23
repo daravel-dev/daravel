@@ -809,6 +809,13 @@ ditolak, serta round trip setiap service untuk server yang sedang
 berjalan, beserta sarannya; baca `coordinator_health`,
 `coordinator_deferred`, dan `coordinator_shed_total` di `/metrics`.
 
+Panggilan cache yang ditolak coordinator karena antreannya penuh, atau
+yang tidak dijawabnya tepat waktu, berakhir dengan error berjenis
+`CacheUnreachableException`: request mendapat `503` dengan `Retry-After`.
+`Cache.remember` dan `Cache.flexible` menghitung nilainya sendiri dan tidak
+menyimpan apa pun. `Cache.get` biasa menghasilkan error, bukan miss, supaya
+server yang sudah kewalahan tidak mengirim setiap pembaca ke database.
+
 Jadi, saat coordinator tertinggal atau jenuh lebih dari sesaat, atau
 `coordinator_expired_total` dan `coordinator_shed_total` terus naik,
 pindahkan state itu darinya alih-alih menambah isolate: `CACHE_LIMITER`

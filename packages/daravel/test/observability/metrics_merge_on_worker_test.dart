@@ -43,6 +43,36 @@ void main() {
     );
   });
 
+  test('a scrape is answered while the coordinator is saturated, with what '
+      'this worker counted since it last published', () async {
+    final service = MetricsService(
+      coordinatorStats: () => const {'messages': 7},
+    );
+    final coordinator = Coordinator()..register(service);
+    addTearDown(coordinator.close);
+    final channel = RemoteCoordinatorChannel(coordinator.listen());
+    addTearDown(channel.close);
+    final metrics = AppMetrics(MetricsRegistry(), channel: channel);
+    metrics.jobs.inc({'status': 'processed'}, 2);
+    final publishing = metrics.startPublishing(
+      every: const Duration(milliseconds: 1),
+    )!;
+    while (service.stats()['workers'] == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    publishing.cancel();
+
+    coordinator.observeLag(const Duration(seconds: 1));
+    while (channel.coordinatorState != CoordinatorState.saturated) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    metrics.jobs.inc({'status': 'processed'}, 3);
+    final text = await metrics.render();
+    // Once, not beside the snapshot it had published.
+    expect(text, contains('queue_jobs_total{status="processed"} 5'));
+    expect(text, contains('coordinator_messages_total'));
+  });
+
   test(
     'render asks for the snapshots, not the merged collect, and shows '
     'what it did: every worker summed, with the coordinator numbers',
@@ -167,7 +197,7 @@ final class _OpsSpy implements CoordinatorService {
   final CoordinatorService inner;
   final List<String> ops;
 
-  /// The latest snapshot each worker published, as it arrived.
+  /// The latest snapshot each worker sent, as it arrived.
   final Map<String, Object?> published;
 
   @override
@@ -176,7 +206,7 @@ final class _OpsSpy implements CoordinatorService {
   @override
   FutureOr<Object?> handle(String op, Map<String, Object?> args) {
     ops.add(op);
-    if (op == 'publish') {
+    if (args.containsKey('snapshot')) {
       published[args['worker']! as String] = args['snapshot'];
     }
     return inner.handle(op, args);

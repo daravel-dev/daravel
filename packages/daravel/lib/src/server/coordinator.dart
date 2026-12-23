@@ -4,6 +4,7 @@ import 'dart:isolate';
 
 import 'package:meta/meta.dart';
 
+import '../cache/cache.dart' show CacheUnreachableException;
 import '../foundation/exceptions.dart';
 import '../foundation/process_clock.dart';
 
@@ -72,7 +73,7 @@ abstract final class CoordinatorErrorKind {
   /// ([CoordinatorOverloaded]).
   static const int overloaded = 2;
 
-  /// The coordinator's queue was full ([CoordinatorException]).
+  /// The coordinator's queue was full ([CoordinatorOverloaded]).
   static const int queueFull = 3;
 }
 
@@ -148,8 +149,11 @@ final class CoordinatorException extends DaravelException {
   const CoordinatorException(super.message);
 }
 
-/// Raised when the coordinator does not answer within the timeout.
-final class CoordinatorTimeoutException extends CoordinatorException {
+/// Raised when the coordinator does not answer within the timeout. For the
+/// `process` cache, which it holds, that is a store that cannot be reached;
+/// a request that fails with it gets a `503`.
+final class CoordinatorTimeoutException extends CoordinatorException
+    implements CacheUnreachableException {
   /// [service] did not answer within [timeout].
   CoordinatorTimeoutException(String service, Duration timeout)
     : super(
@@ -283,15 +287,19 @@ final class CoordinatorHealth implements CoordinatorMessage {
   final String shedServices;
 }
 
-/// A call the coordinator refused because it is saturated, or that the
-/// worker did not send because the coordinator said so (or because its bulk
-/// buffer was full).
+/// A call the coordinator refused because it is saturated or its queue is
+/// full, or that the worker did not send because the coordinator said so (or
+/// because its bulk buffer was full).
+///
+/// For the `process` cache it is a store that cannot be reached; a request
+/// that fails with it gets a `503` with `Retry-After`.
 ///
 /// It means "back off or drop": catch it and do something else, never call
 /// again at once in a loop. A refusal decided in the worker arrives on the
 /// next turn of the event loop, not at once, so even such a loop lets the
 /// isolate's timers and sockets run.
-final class CoordinatorOverloaded extends CoordinatorException {
+final class CoordinatorOverloaded extends CoordinatorException
+    implements CacheUnreachableException {
   /// A refused call to [service].
   const CoordinatorOverloaded(String service)
     : super('Coordinator overloaded: [$service] calls are shed.');
@@ -1725,11 +1733,11 @@ final class RemoteCoordinatorChannel implements TypedCoordinatorChannel {
     );
     final error = reply.error;
     if (error != null) {
-      call.completer.completeError(
-        reply.errorKind == CoordinatorErrorKind.overloaded
-            ? CoordinatorOverloaded(call.service)
-            : CoordinatorException(error),
-      );
+      call.completer.completeError(switch (reply.errorKind) {
+        CoordinatorErrorKind.overloaded ||
+        CoordinatorErrorKind.queueFull => CoordinatorOverloaded(call.service),
+        _ => CoordinatorException(error),
+      });
     } else {
       call.completer.complete(reply.result);
     }

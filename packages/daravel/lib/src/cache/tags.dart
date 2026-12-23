@@ -93,14 +93,16 @@ final class TagSetCacheStore
     return '$prefix${sha1.convert(utf8.encode(ids.join('|')))}:$key';
   }
 
-  /// As [store] reads: a miss while it cannot be reached, and for a tag
-  /// whose id is damaged (a [flush] gives it a new one).
+  /// As [store] reads: a miss while it cannot be reached, unless its own reads
+  /// throw then (`process`), and for a tag whose id is damaged (a [flush] gives
+  /// it a new one).
   @override
   Future<Object?> get(String key) async {
     final String item;
     try {
       item = await itemKey(key);
     } on CacheUnreachableException {
+      if (store is! StrictReadCacheStore) rethrow;
       return null;
     } on DamagedCacheEntryException {
       return null;
@@ -114,6 +116,7 @@ final class TagSetCacheStore
     try {
       items = [for (final key in keys) await itemKey(key)];
     } on CacheUnreachableException {
+      if (store is! StrictReadCacheStore) rethrow;
       return {for (final key in keys) key: null};
     } on DamagedCacheEntryException {
       return {for (final key in keys) key: null};

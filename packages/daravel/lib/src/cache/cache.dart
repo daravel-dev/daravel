@@ -141,8 +141,9 @@ final class DamagedCacheEntryException implements Exception {
 /// What a store throws, from [StrictReadCacheStore.getStrict], a write or a
 /// lock, when it cannot be reached or says that it cannot serve now
 /// (daravel_redis's `RedisConnectionException` and
-/// `RedisUnavailableException`), as opposed to one that refused what it was
-/// asked. [CacheRepository.remember] and [CacheRepository.flexible] then
+/// `RedisUnavailableException`, the [CoordinatorOverloaded] and
+/// [CoordinatorTimeoutException] of the `process` store), as opposed to one
+/// that refused what it was asked. [CacheRepository.remember] and [CacheRepository.flexible] then
 /// compute without the store; a store of your own gets the same by throwing
 /// an exception that implements this.
 abstract interface class CacheUnreachableException implements Exception {}
@@ -815,7 +816,7 @@ final class CacheRepository {
 
   /// A read of the repository's own (a re-check under a lock), not counted.
   Future<T?> _recheck<T>(String key) async {
-    final value = await store.get(_key(key));
+    final (:value, down: _) = await _probe(key);
     return value is T ? value : null;
   }
 
@@ -835,7 +836,11 @@ final class CacheRepository {
         value = await store.get(full); // What the store makes of it.
       }
     } else {
-      value = await store.get(full);
+      try {
+        value = await store.get(full);
+      } on CacheUnreachableException {
+        down = true;
+      }
     }
     return (value: value, down: down);
   }

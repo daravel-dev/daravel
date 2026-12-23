@@ -17415,13 +17415,13 @@ type CoordinatorException final class extends DaravelException
 type CoordinatorHealth final class implements CoordinatorMessage
 type CoordinatorHello final class
 type CoordinatorMessage abstract interface class
-type CoordinatorOverloaded final class extends CoordinatorException
+type CoordinatorOverloaded final class extends CoordinatorException implements CacheUnreachableException
 type CoordinatorPriority enum
 type CoordinatorReply final class
 type CoordinatorRequest final class
 type CoordinatorService abstract interface class
 type CoordinatorState enum
-type CoordinatorTimeoutException final class extends CoordinatorException
+type CoordinatorTimeoutException final class extends CoordinatorException implements CacheUnreachableException
 type CorruptPayloadException final class extends DaravelException
 type CorsConfig final class
 type CorsMiddleware final class implements Middleware
