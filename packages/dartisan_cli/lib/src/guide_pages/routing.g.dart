@@ -388,9 +388,11 @@ itself, so a login that asks before it counts is stopped as well.
 ends.
 
 Inside a `DB.transaction` on the connection of `CACHE_LIMITER=database` the
-limiter throws the error instead, `attempt` too: PostgreSQL refuses every later
-query of that transaction, and `attempts:` can start it again after a deadlock.
-Ask the limiter before the transaction and call `clear` after it.
+limiter, `attempt` too, throws an error that ends the transaction instead: on
+PostgreSQL every error of a query, since it refuses each query after one, and on
+the others a deadlock, a lock timeout or an error at which SQLite rolls back.
+`attempts:` then starts the transaction again where that can help. Ask the
+limiter before the transaction and call `clear` after it.
 
 A limit that must hold over all servers whatever happens can fail closed:
 while its store cannot count, every request gets the `429` with
