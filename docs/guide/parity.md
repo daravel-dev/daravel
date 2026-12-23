@@ -74,7 +74,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `new StreamedEvent(event: 'tick', data: $data)` | `SseEvent(data, event: 'tick')` |  |
 | `A custom WebSocket endpoint (outside Reverb channels)` | `router.ws('/ws/x', (socket, request) {...})` | A plain WebSocket after the route's middleware; Reverb and Pusher channels are under Broadcasting. |
 | `abort(404, $message)` | `abort(404, message)` | Without a message the JSON message is empty, as in Laravel. |
-| `APP_DEBUG=true error page (Ignition)` | `APP_DEBUG=true error page` | For a browser: the exception, the frames with the source around each line, the request (sensitive headers and query values masked), the route, the request's queries, the application, the solutions, and Copy as Markdown. Other clients get more JSON keys (file, line, frames, request, queries, solutions, app). Nothing of it without APP_DEBUG. |
+| `APP_DEBUG=true error page (Ignition)` | `APP_DEBUG=true error page` | For a browser: the exception, the frames with the source around each line, the request (sensitive headers and query values masked), the route, the request's queries, the application, the solutions, and Copy as Markdown. Other clients get JSON with exception, error, trace, file, line and frames (a route that was not found: solutions); the request, the queries and the application are on the page only. Nothing of it without APP_DEBUG. |
 | `Spatie\Ignition ProvidesSolution / solution providers` | `ProvidesSolution / exceptions.solution<T>((error, request) => [Solution(...)])` | Built in: a missing container binding, a missing table (dartisan migrate). |
 | `class StoreUserRequest extends FormRequest` | `final class StoreUserRequest extends FormRequest` |  |
 
