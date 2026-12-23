@@ -41,6 +41,8 @@ import 'package:meta/meta.dart';
 import '../database/column_rows.dart';
 import '../database/orm/model.dart';
 import '../database/result_buffer.dart';
+import '../foundation/clock.dart';
+import 'entry_map.dart';
 
 /// The UTF-8 bytes of `jsonEncode(value, toEncodable: toEncodable)`, written
 /// in one pass without the intermediate string: the bytes of
@@ -48,6 +50,9 @@ import '../database/result_buffer.dart';
 /// and the same errors ([JsonUnsupportedObjectError] with the same cause
 /// chain and partial result, [JsonCyclicError]) for every input it rejects.
 /// Only the nesting depth at which the stack overflows differs a little.
+///
+/// With [dates], [toEncodable] gives `jsonDate` for a [DateTime], and is not
+/// asked for one.
 ///
 /// Not exported: `Response.json` uses it. It follows `dart:convert`'s
 /// `_JsonStringifier` step for step (the order in which values are tested,
@@ -58,19 +63,25 @@ import '../database/result_buffer.dart';
 /// encoder adds every byte through a chunk-boundary check.
 Uint8List encodeJsonUtf8(
   Object? value,
-  Object? Function(Object? nonEncodable) toEncodable,
-) => _written(toEncodable, (writer) {
-  writer._writeObject(value);
+  Object? Function(Object? nonEncodable) toEncodable, {
+  bool dates = false,
+}) => _written(toEncodable, (writer) {
+  writer
+    .._writesDates = dates
+    .._writeObject(value);
   return true;
 })!;
 
 /// The bytes of [model]'s JSON as it writes itself, or null when it is one
 /// that cannot, or when something in it failed: its `toJson` is then what
-/// to encode, and what to throw.
+/// to encode, and what to throw. [toEncodable] gives `jsonDate` for a date.
 Uint8List? encodeModelJson(
   Model model,
   Object? Function(Object? nonEncodable) toEncodable,
-) => _written(toEncodable, (writer) => writer._writeModel(model));
+) => _written(toEncodable, (writer) {
+  writer._writesDates = true;
+  return writer._writeModel(model);
+});
 
 /// The bytes [write] leaves in a writer, or null when it returns false.
 Uint8List? _written(
@@ -155,6 +166,10 @@ final class JsonUtf8Writer {
 
   Object? Function(Object? nonEncodable) _toEncodable = _refuse;
 
+  /// Whether a [DateTime] is written as `jsonDate` gives it, which is what
+  /// [_toEncodable] does with it then.
+  bool _writesDates = false;
+
   /// Whether models may write themselves: not any more once one of them
   /// failed to, so the error is the one [_toEncodable] gives.
   bool _modelsWrite = true;
@@ -173,6 +188,7 @@ final class JsonUtf8Writer {
     _length = 0;
     _seen.clear();
     _toEncodable = _refuse;
+    _writesDates = false;
     _modelsWrite = true;
     _inModel = false;
     modelState = null;
@@ -217,6 +233,9 @@ final class JsonUtf8Writer {
       return;
     }
     if (_writeJsonValue(object)) {
+      return;
+    }
+    if (object is DateTime && _writesDates && _writeDateTime(object)) {
       return;
     }
     _checkCycle(object);
@@ -377,6 +396,11 @@ final class JsonUtf8Writer {
     if (kind == CellKind.pgTimestampTz) {
       end -= 3; // +00
     }
+    if (kind == CellKind.pgTimestamp || kind == CellKind.pgTimestampTz) {
+      // Worked out from a number: no day but one of the calendar.
+      _closeDate(end - at, dateOnly);
+      return true;
+    }
     return _finishDate(end - at, dateOnly);
   }
 
@@ -445,10 +469,19 @@ final class JsonUtf8Writer {
         out[at + 17] > 0x35) {
       return false;
     }
+    _closeDate(length, dateOnly);
+    return true;
+  }
+
+  /// [_finishDate] of a date known to be one, with its time.
+  void _closeDate(int length, bool dateOnly) {
+    final out = _buffer;
+    final at = _length + 1;
     if (dateOnly) {
       _putMidnight(out, at);
     }
     out[at - 1] = 0x22; // "
+    out[at + 10] = 0x54; // T
     out[at + 19] = 0x2E; // .
     for (var i = dateOnly || length <= 19 ? 20 : length; i < 26; i++) {
       out[at + i] = 0x30;
@@ -456,7 +489,6 @@ final class JsonUtf8Writer {
     out[at + 26] = 0x5A; // Z
     out[at + 27] = 0x22;
     _length = at + 28;
-    return true;
   }
 
   /// Writes `T00:00:00` behind the day that starts at [at].
@@ -753,6 +785,12 @@ final class JsonUtf8Writer {
       _writeAscii('{}');
       return true;
     }
+    if (map is EntryMap) {
+      if (map.flat case final flat?) {
+        _writeEntries(flat, map.used);
+        return true;
+      }
+    }
     final keyValueList = List<Object?>.filled(map.length * 2, null);
     var i = 0;
     var allStringKeys = true;
@@ -766,16 +804,47 @@ final class JsonUtf8Writer {
     if (!allStringKeys) {
       return false;
     }
+    _writeEntries(keyValueList, keyValueList.length);
+    return true;
+  }
+
+  /// An object of the first [used] places of [entries]: a key, its value, the
+  /// next key.
+  void _writeEntries(List<Object?> entries, int used) {
     _writeByte(0x7B); // {
-    for (var i = 0; i < keyValueList.length; i += 2) {
+    for (var i = 0; i < used; i += 2) {
       if (i > 0) {
         _writeByte(0x2C); // ,
       }
-      _writeString(keyValueList[i]! as String);
+      _writeString(entries[i]! as String);
       _writeByte(0x3A); // :
-      _writeObject(keyValueList[i + 1]);
+      _writeObject(entries[i + 1]);
     }
     _writeByte(0x7D); // }
+  }
+
+  /// Writes [time] as `jsonDate` gives it; false for one it takes longer
+  /// for.
+  bool _writeDateTime(DateTime time) {
+    if (time is DatabaseDateTime) {
+      _writeString(time.text);
+      return true;
+    }
+    // Not a class of the application, whose getters are its own.
+    if (time.runtimeType != DateTime) {
+      return false;
+    }
+    _ensure(_dateRoom);
+    final at = _length + 1;
+    final end = ResultBuffer.putDateTime(
+      time.microsecondsSinceEpoch,
+      _buffer,
+      at,
+    );
+    if (end < 0) {
+      return false;
+    }
+    _closeDate(end - at, false);
     return true;
   }
 

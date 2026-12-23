@@ -619,12 +619,15 @@ abstract base class Model extends _ModelHooks {
   }
 
   R _read<R>(String key) {
-    final accessor = modelDefinition.accessors[key];
-    if (accessor != null) {
-      return accessor(this) as R;
+    final definition = modelDefinition;
+    if (definition.accessors.isNotEmpty) {
+      final accessor = definition.accessors[key];
+      if (accessor != null) {
+        return accessor(this) as R;
+      }
     }
     var raw = _attributes[key];
-    final cast = modelDefinition.casts[key];
+    final cast = definition.casts[key];
     // A vector cast builds a list of its own.
     if (_isMutable(raw) && cast is! VectorCast) {
       final lent = _lent(raw, _original[key]);

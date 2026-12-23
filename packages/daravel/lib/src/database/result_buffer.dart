@@ -313,6 +313,11 @@ final class ResultBuffer extends ListBase<Map<String, Object?>> {
     return _putNumber(number, out, at);
   }
 
+  /// Writes the moment [micros] since 1970 as [putAscii] writes a timestamp:
+  /// in UTC, without a zone.
+  static int putDateTime(int micros, Uint8List out, int at) =>
+      _putPgTimestamp(micros - _epochMicros, false, out, at);
+
   /// The digits as they are, unless JSON would not take them: a leading
   /// zero (ZEROFILL) or more than fit every `int`.
   int _putDigits(int start, int end, Uint8List out, int at) {
