@@ -12,7 +12,9 @@ import 'package:crypto/crypto.dart';
 /// what Laravel signs for a relative URL (`absolute: false`, verified by
 /// the `signed:relative` middleware), while its default signs the absolute
 /// URL. A URL of a route with a domain also covers its host, which Laravel
-/// signs differently.
+/// signs differently: as `//host/path`. A path that itself begins with `//`
+/// is therefore neither signed nor verified without a host, so the signed
+/// text names one route. No relative URL of Laravel's begins that way.
 ///
 /// [UrlSigner.fromAppKey] keys the HMAC as Laravel does, with `APP_KEY` as
 /// written (`base64:` prefix included), and verifies with the previous
@@ -161,7 +163,22 @@ final class UrlSigner {
   /// [host], the route's host is part of what is signed: a URL signed for
   /// one tenant must not work on another's. The scheme is not, because a
   /// proxy may end TLS in front of the application.
+  ///
+  /// Throws an [ArgumentError] for a path that begins with `//` without a
+  /// [host], and with one for a [host] that holds a `/` or a path that does
+  /// not begin with one: [verify] accepts none of them.
   String sign(String pathAndQuery, {DateTime? expires, String? host}) {
+    if (_bound(pathAndQuery, host) == null) {
+      throw host == null
+          ? ArgumentError(
+              'A path to sign begins with one slash, not two',
+              'pathAndQuery',
+            )
+          : ArgumentError(
+              'For a host, a path to sign begins with a slash, and the host '
+              'holds none',
+            );
+    }
     var base = pathAndQuery;
     if (expires != null) {
       base = _append(
@@ -170,7 +187,7 @@ final class UrlSigner {
         '${expires.toUtc().millisecondsSinceEpoch ~/ 1000}',
       );
     }
-    return _append(base, signatureParam, _signature(_bound(base, host)));
+    return _append(base, signatureParam, _signature(_bound(base, host)!));
   }
 
   /// Whether [uri] carries a valid, unexpired signature made with one of
@@ -200,7 +217,11 @@ final class UrlSigner {
         return false;
       }
     }
-    final data = utf8.encode(_bound(_stripSignature(uri), host));
+    final bound = _bound(_stripSignature(uri), host);
+    if (bound == null) {
+      return false;
+    }
+    final data = utf8.encode(bound);
     for (final hmac in _verifiers) {
       if (_constantTimeEquals(hmac.convert(data).toString(), signature)) {
         return true;
@@ -209,8 +230,18 @@ final class UrlSigner {
     return false;
   }
 
-  static String _bound(String data, String? host) =>
-      host == null ? data : '//${host.toLowerCase()}$data';
+  /// The text that is signed for [data], a path and query: [data] itself,
+  /// or `//host/path` for a route with a domain. `null` for what would read
+  /// as the other of the two: the first `/` after `//` ends the host, and
+  /// nothing but a host follows `//`.
+  static String? _bound(String data, String? host) {
+    if (host == null) {
+      return data.startsWith('//') ? null : data;
+    }
+    return host.contains('/') || !data.startsWith('/')
+        ? null
+        : '//${host.toLowerCase()}$data';
+  }
 
   String _signature(String data) => _hmac.convert(utf8.encode(data)).toString();
 
