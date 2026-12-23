@@ -13,6 +13,7 @@ import '../routing/route_entry.dart';
 import '../routing/route_explanation.dart';
 import '../routing/route_suggestions.dart';
 import '../routing/router.dart';
+import '../server/ready_timeout.dart';
 import '../validation/form_request.dart';
 import 'body_limit_refusal.dart';
 import 'cancel_on_timeout.dart';
@@ -881,7 +882,7 @@ final class _Deadlines {
 
   static ServiceUnavailableHttpException _timedOut(Duration timeout) =>
       ServiceUnavailableHttpException(
-        'The request did not complete within ${timeout.inSeconds}s.',
+        'The request did not complete within ${readyTimeoutText(timeout)}.',
       );
 }
 
