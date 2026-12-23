@@ -996,7 +996,7 @@ bersamaan:
 | Request bersamaan lebih banyak dari koneksi di pool (di atas sekitar 16 per isolate dengan pool 10), kebanyakan query baca pendek | untung. Dalam pengujian kami dengan 64 request bersamaan, satu isolate memakai CPU 19 sampai 25 % lebih sedikit, waktu jawab median 22 sampai 26 % lebih singkat, dan 24 sampai 32 % lebih banyak request terlayani; 1 % yang paling lambat tidak menjadi lebih cepat. Dengan 256 request bersamaan, CPU-nya 13 sampai 20 % lebih sedikit |
 | Request bersamaan sebanyak koneksi, atau sedikit lebih | tetap sama: koneksi yang bebas selalu dipakai lebih dulu |
 | Penulisan, transaksi, laporan panjang, hasil yang besar | tetap sama: masing-masing mendapat koneksi sendiri, seperti biasa |
-| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | tetap sama: tidak ada yang berbagi |
+| `DB_PGSQL_CLIENT=package` | tetap sama: tidak ada yang berbagi |
 
 Hanya query yang tampak aman yang berbagi: satu `SELECT` biasa di luar
 transaksi, tanpa `FOR UPDATE` atau `FOR SHARE`, `WITH`, atau komentar, dan
@@ -1043,6 +1043,56 @@ Transaksi tidak menunggu lebih lama karenanya: begitu ada transaksi yang
 menunggu, satu koneksi tidak menerima query baca baru (dan satu lagi, bila
 sebuah query baca di koneksi itu tertahan lock) sampai transaksi itu
 mendapatkannya.
+
+MySQL dan MariaDB punya setelan sendiri yang cara kerjanya berbeda:
+[Query baca pendek dalam satu write di MySQL dan MariaDB](#query-baca-pendek-dalam-satu-write-di-mysql-dan-mariadb).
+
+### Query baca pendek dalam satu write di MySQL dan MariaDB
+
+Dengan `DB_MYSQL_SHARED_READS=8`, query baca pendek yang menunggu koneksi
+dikirim bersama: query yang mendapat koneksi membawa sampai tujuh query lain
+dalam satu write. Hasilnya dibagikan setelah semua jawaban tiba. Default-nya
+mati, dan setelan ini membantu hanya bila query baca pendek yang datang
+bersamaan lebih banyak dari koneksi di pool. Selama ada koneksi yang bebas,
+tidak ada yang berubah.
+
+Seperti di PostgreSQL, yang berbagi hanya satu `SELECT` biasa di luar
+transaksi, tanpa `FOR UPDATE`, `WITH`, atau komentar, tanpa memanggil fungsi
+selain fungsi yang sudah dikenal, dan hanya bila terakhir kali ia pendek. Query
+itu juga harus memakai binding, dan statement-nya harus sudah di-prepare di
+koneksi itu: aplikasi dengan statement berbeda yang lebih banyak dari
+`DB_STATEMENT_CACHE_SIZE` mendapat untung lebih sedikit. Yang lain berjalan
+seolah setelan ini mati. Daravel tidak melihat fungsi di balik view: biarkan
+setelan ini mati bila query Anda mencapai fungsi buatan sendiri yang menulis,
+mengambil lock, atau mengubah setelan.
+
+Harganya:
+
+- Koneksi yang putus menggagalkan semua query baca di atasnya, sampai delapan,
+  dan Daravel tidak mengirim satu pun lagi. Begitu juga saat server di-restart
+  atau berpindah karena failover.
+- Migrasi yang mengubah kolom tabel di server yang sedang melayani bisa
+  menggagalkan query baca yang sedang di jalan, sekali untuk setiap koneksi dan
+  sampai delapan setiap kalinya. Koneksinya ditutup, dan query baca berikutnya
+  membuka yang baru.
+- Query baca yang pendek menunggu yang paling lambat di antara yang dikirim
+  bersamanya, dan yang berikutnya ikut menunggu.
+- Query baca yang melewati batas waktunya dihentikan di server hanya bila ia
+  sendirian. Bila tidak, pemanggilnya mendapat error tepat pada batas waktunya,
+  dan server menyelesaikan query itu.
+
+Di ujung lain harus ada MySQL atau MariaDB itu sendiri:
+
+| Di antara Daravel dan database | `DB_MYSQL_SHARED_READS` |
+|---|---|
+| ProxySQL, MaxScale | ditolak: keduanya tidak menjawab beberapa command dalam satu write secara berurutan |
+| Amazon Aurora | ditolak: belum dicoba |
+| Amazon RDS Proxy | belum dicoba; biarkan setelan ini mati |
+
+Daravel memeriksanya di setiap koneksi baru. Bila koneksi pertama tidak lolos,
+koneksi gagal dengan `ConfigException` yang menyebut alasannya. Bila koneksi
+berikutnya yang tidak lolos, misalnya setelah failover, sebuah peringatan
+dicatat dan sejak itu setiap query mendapat koneksi sendiri.
 
 ### Cara PostgreSQL boleh meminta password
 

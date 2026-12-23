@@ -124,7 +124,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:bc99711f8d87 -->
+<!-- sha256:357225f2714c -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -165,6 +165,7 @@ setelah boot.
 | `DB_MIGRATION_LOCK_TIMEOUT` | `60` | Berapa detik `migrate` dan command migrasi lain menunggu selama proses lain memigrasi database yang sama (`0` untuk langsung gagal, `off` untuk tanpa lock) ([Database](database.md#migrasi)) |
 | `DB_STATEMENT_CACHE_SIZE` | `32`, PostgreSQL `100` | Prepared statement yang disimpan setiap koneksi pool. Di MySQL dan MariaDB setiap koneksi dari setiap proses berbagi `max_prepared_stmt_count` milik server (default 16.382) ([Database](database.md#prepared-statement-di-mysql-dan-mariadb)); di PostgreSQL `0` berarti tidak menyimpan apa pun ([Database](database.md#client-postgresql)) |
 | `DB_PGSQL_SHARED_READS` | `0` | PostgreSQL: berapa query baca pendek yang boleh memakai satu koneksi sekaligus saat semua koneksi terpakai. `8` untuk banyak query baca pendek pada saat yang sama ([Database](database.md#query-baca-pendek-yang-berbagi-koneksi)) |
+| `DB_MYSQL_SHARED_READS` | `0` | MySQL dan MariaDB: berapa query baca pendek yang sedang menunggu koneksi boleh dikirim dalam satu write. Tidak di belakang ProxySQL, MaxScale, atau di Aurora ([Database](database.md#query-baca-pendek-dalam-satu-write-di-mysql-dan-mariadb)) |
 | `DB_PGSQL_CLIENT` | `daravel` | Kode yang mengirim query ke PostgreSQL: milik Daravel sendiri, atau `package` untuk `package:postgres` ([Database](database.md#client-postgresql)) |
 | `DB_REQUIRE_AUTH` | semua, clear text hanya lewat TLS atau di mesin ini | PostgreSQL: cara login yang boleh diminta server (`scram-sha-256`, `md5`, `password`, `none`), dipisahkan koma ([Database](database.md#cara-postgresql-boleh-meminta-password)) |
 | `DB_IDLE_TRANSACTION_TIMEOUT` | tidak ada | Detik sebuah session PostgreSQL atau MariaDB boleh menganggur di dalam transaksi sebelum server mengakhirinya dan melakukan rollback (`0` untuk tidak ada; MySQL tidak punya pengaturan ini) ([Database](database.md#transaksi-yang-tertinggal-terbuka)) |

@@ -426,6 +426,20 @@ final class DatabaseConfig implements ConfigSection {
           connection.options['statement_cache_size'],
           connection: db.defaultConnection,
         );
+        final sharedReads = mysqlSharedReadsOption(
+          connection.options['shared_reads'],
+          connection: db.defaultConnection,
+        );
+        if (sharedReads == 1) {
+          return const [
+            ConfigIssue(
+              ConfigIssueLevel.warning,
+              'DB_MYSQL_SHARED_READS=1 does nothing: one read on a connection '
+              'is what 0 gives. Use 8 for many short reads at once, or remove '
+              'it.',
+            ),
+          ];
+        }
         serverPublicKeyOption(
           connection.options['server_public_key'],
           connection: db.defaultConnection,
@@ -505,6 +519,26 @@ final class DatabaseConfig implements ConfigSection {
       );
     }
     return size;
+  }
+
+  /// The `shared_reads` option of a MySQL or MariaDB connection
+  /// (`DB_MYSQL_SHARED_READS`): how many short reads may use one connection at
+  /// once, a whole number, given as a number or its text; 0, for none, when it
+  /// is not set. Anything else is a [ConfigException] naming [connection].
+  static int mysqlSharedReadsOption(
+    Object? value, {
+    required String connection,
+  }) {
+    final text = '${value ?? ''}'.trim();
+    final reads = text.isEmpty ? 0 : int.tryParse(text);
+    if (reads == null || reads < 0) {
+      throw ConfigException(
+        'DB_MYSQL_SHARED_READS (shared_reads of connection [$connection]) '
+        'must be a whole number, or 0 to give each query a connection to '
+        'itself, got "$value".',
+      );
+    }
+    return reads;
   }
 
   /// The `server_public_key` option of a MySQL connection
@@ -718,6 +752,8 @@ final class DatabaseConfig implements ConfigSection {
             // Prepared statements each pooled connection keeps; the
             // driver's default (32) applies when unset.
             'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
+            // How many short reads may use one connection at once.
+            'shared_reads': env.maybeString('DB_MYSQL_SHARED_READS'),
             // Laravel's PDO::MYSQL_ATTR_INIT_COMMAND: statements, separated
             // by `;`, run on every new connection.
             'init_commands': env.maybeString('DB_INIT_COMMANDS'),

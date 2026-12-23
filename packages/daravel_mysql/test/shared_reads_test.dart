@@ -1,0 +1,377 @@
+import 'dart:async';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:test/test.dart';
+
+import 'support/fake_mysql.dart';
+
+/// `DB_MYSQL_SHARED_READS` in the driver, with a server that does as it is
+/// told: who goes out with whom, and what each gets.
+void main() {
+  const sql = 'SELECT ? AS n';
+  late FakeMySql server;
+  late MySqlDriver driver;
+  final warnings = <String>[];
+
+  MySqlDriver make({int pool = 1, int shared = 4, Duration? timeout}) =>
+      MySqlDriver(
+        host: '127.0.0.1',
+        port: server.port,
+        database: 'd',
+        username: 'u',
+        password: 'p',
+        maxConnections: pool,
+        sharedReads: shared,
+        connectTimeout: const Duration(seconds: 2),
+        queryTimeout: timeout ?? const Duration(seconds: 20),
+        statementTimeoutMode: StatementTimeoutMode.client,
+        onWarning: warnings.add,
+      );
+
+  Future<Object?> read(int value) async =>
+      (await driver.select(sql, [value])).single['n'];
+
+  /// Opens [made], and lets the statement run once on each connection.
+  Future<void> open(MySqlDriver made) async {
+    driver = made;
+    await driver.connect();
+    await Future.wait([for (var i = 0; i < made.maxConnections; i++) read(0)]);
+    await read(0);
+    server.asked.clear();
+    server.reads = 0;
+  }
+
+  setUp(() async {
+    server = await FakeMySql.start();
+    warnings.clear();
+  });
+  tearDown(() async {
+    server.before = (_) async {};
+    await driver.close();
+    await server.close();
+  });
+
+  /// Holds the answer to 0 until it is told to give it.
+  Completer<void> hold() {
+    final held = Completer<void>();
+    server.before = (value) => value == 0 ? held.future : Future.value();
+    return held;
+  }
+
+  test('reads that wait go out together, in the order they came', () async {
+    await open(make());
+    final held = hold();
+    final answers = [for (var i = 0; i < 10; i++) read(i)];
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(server.asked, [0]);
+    held.complete();
+    expect(await Future.wait(answers), [for (var i = 0; i < 10; i++) i]);
+    expect(server.asked, [
+      0, //
+      ...[1, 2, 3, 4, null], ...[5, 6, 7, 8, null], 9,
+    ]);
+  });
+
+  test('without the setting each goes alone', () async {
+    await open(make(shared: 0));
+    expect(server.texts, isNot(contains(contains('aurora'))));
+    final held = hold();
+    final answers = [for (var i = 0; i < 4; i++) read(i)];
+    held.complete();
+    await Future.wait(answers);
+    expect(server.asked, [0, 1, 2, 3]);
+  });
+
+  test('a transaction that waits has its turn', () async {
+    await open(make());
+    final held = hold();
+    final order = <String>[];
+    final all = [
+      read(0),
+      read(1),
+      driver.transaction((tx) async {
+        order.add('transaction');
+        await tx.select(sql, [50]);
+      }),
+      for (var i = 2; i < 9; i++) read(i),
+    ];
+    held.complete();
+    await Future.wait(all);
+    // 2 to 4 went with 1, and the transaction before those behind them.
+    expect(server.asked, [
+      0,
+      ...[1, 2, 3, 4, null],
+      50,
+      ...[5, 6, 7, 8, null],
+    ]);
+    expect(order, ['transaction']);
+  });
+
+  test('others than short, plain reads with bindings go alone', () async {
+    await open(make());
+    Future<void> alone(Future<void> Function() other) async {
+      final held = hold();
+      server.asked.clear();
+      final all = [read(0), other(), read(1)];
+      held.complete();
+      await Future.wait(all);
+      expect(server.asked, isNot(contains(null)));
+    }
+
+    // Prepared on the connection, so that this is not the reason.
+    for (final other in ['$sql FOR UPDATE', 'SELECT sleep(?) AS n']) {
+      await driver.select(other, [7]);
+      await alone(() => driver.select(other, [7]));
+    }
+    await alone(() => driver.execute(sql, [7]));
+    await alone(() => driver.select('SELECT 1'));
+    // Not yet known to be short.
+    await alone(() => driver.select('SELECT ? AS m', [7]));
+  });
+
+  test('a read that was slow goes alone for a while', () async {
+    await open(make());
+    server.before = (value) => value == 5
+        ? Future<void>.delayed(const Duration(milliseconds: 150))
+        : Future<void>.value();
+    await read(5);
+    server.asked.clear();
+    await Future.wait([for (var i = 10; i < 14; i++) read(i)]);
+    expect(server.asked, [10, 11, 12, 13]);
+  });
+
+  test('an error is the one of its own caller', () async {
+    await open(make());
+    server.answer = (value, right) =>
+        value == 2 ? MySqlReply.error(1213, 'Deadlock') : right;
+    final held = hold();
+    final answers = [
+      for (var i = 0; i < 5; i++)
+        read(i).then<Object?>((n) => n, onError: (Object error) => error),
+    ];
+    held.complete();
+    final got = await Future.wait(answers);
+    expect(got[2], isA<MySQLServerException>());
+    expect([...got]..removeAt(2), [0, 1, 3, 4]);
+    expect(server.connections, 1);
+  });
+
+  test('a connection that is lost fails all on it, and nothing more', () async {
+    await open(make());
+    final held = hold();
+    final answers = [
+      for (var i = 0; i < 7; i++)
+        read(i).then<Object?>((n) => n, onError: (Object error) => error),
+    ];
+    held.complete();
+    server.answer = (value, right) {
+      if (value == 2) {
+        server.drop();
+      }
+      return right;
+    };
+    final got = await Future.wait(answers);
+    expect(got.first, 0);
+    expect(got.sublist(1, 5), everyElement(isA<MySQLClientException>()));
+    expect(got.sublist(5), [5, 6]);
+    // 2 was not sent again.
+    expect(server.asked.where((value) => value == 2), hasLength(1));
+    expect(server.connections, 2);
+  });
+
+  test('an answer too many never goes to a neighbour', () async {
+    await open(make());
+    final held = hold();
+    server.answer = (value, right) => value == 1
+        ? [
+            ...right,
+            ...MySqlReply.row([99]),
+          ]
+        : right;
+    final answers = [
+      for (var i = 0; i < 6; i++)
+        read(i).then<Object?>((n) => n, onError: (Object error) => error),
+    ];
+    held.complete();
+    final got = await Future.wait(answers);
+    expect(got.first, 0);
+    expect(got.sublist(1, 5), everyElement(isA<MySQLClientException>()));
+    expect(got.last, 5);
+  });
+
+  test('who waits too long is told alone, and nobody is killed', () async {
+    await open(make(timeout: const Duration(milliseconds: 150)));
+    final held = hold();
+    final slow = Completer<void>();
+    final got = <int, Object?>{};
+    Future<void> note(int i, Future<Object?> answer) async {
+      try {
+        got[i] = await answer;
+      } on Object catch (error) {
+        got[i] = error;
+      }
+    }
+
+    final all = [
+      note(0, read(0)),
+      note(1, read(1)),
+      note(
+        2,
+        (CancellationToken()
+              // ignore: invalid_use_of_internal_member
+              ..expireIn(const Duration(milliseconds: 60), 'too late'))
+            .run(() => read(2)),
+      ),
+      note(3, read(3)),
+    ];
+    server.before = (value) => switch (value) {
+      0 => held.future,
+      1 => slow.future,
+      _ => Future<void>.value(),
+    };
+    held.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(got.keys, [0, 2]);
+    expect(got[2], isA<Exception>());
+    slow.complete();
+    await Future.wait(all);
+    expect([got[1], got[3]], [1, 3]);
+    expect(server.texts, isNot(contains(contains('KILL'))));
+    expect(server.connections, 1);
+  });
+
+  test('work that was given up while it waited is not sent', () async {
+    await open(make());
+    final held = hold();
+    final token = CancellationToken();
+    final answers = [
+      read(0),
+      read(1),
+      token
+          .run(() => read(2))
+          .then<Object?>((n) => n, onError: (Object error) => error),
+      read(3),
+    ];
+    token.cancel('gone');
+    held.complete();
+    final got = await Future.wait(answers);
+    expect(got[2], isA<OperationCancelledException>());
+    expect(server.asked, [0, 1, 3, null]);
+  });
+
+  test('a statement that is not prepared there is left behind', () async {
+    await open(make(pool: 2));
+    // On one of the two connections only.
+    const other = 'SELECT ? AS m';
+    await driver.select(other, [0]);
+    server.asked.clear();
+    final held = hold();
+    final answers = [
+      read(0),
+      read(0),
+      for (var i = 1; i < 5; i++) ...[
+        read(i),
+        driver.select(other, [i]).then((rows) => rows.single.values.single),
+      ],
+    ];
+    held.complete();
+    expect((await Future.wait(answers)).skip(2), [1, 1, 2, 2, 3, 3, 4, 4]);
+  });
+
+  group('what does not answer in order is refused at once:', () {
+    Future<void> refused(String reason) async {
+      driver = make();
+      await expectLater(
+        driver.connect(),
+        throwsA(
+          isA<ConfigException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('DB_MYSQL_SHARED_READS'), contains(reason)),
+          ),
+        ),
+      );
+      expect(driver.isConnected, isFalse);
+    }
+
+    test('ProxySQL closes the connection', () async {
+      server.other = (command, _) {
+        if (command == 0x7f) {
+          server.drop();
+        }
+        return null;
+      };
+      await refused('in order');
+    });
+
+    test('MaxScale gives the error first', () async {
+      var isFirst = false;
+      server.other = (command, text) {
+        if (text == 'SELECT 1' && server.texts.last == text && isFirst) {
+          return MySqlReply.error(1047, 'Unknown command');
+        }
+        isFirst = text.contains('aurora');
+        return command == 0x7f ? MySqlReply.text('1') : null;
+      };
+      await refused('in order');
+    });
+
+    test('no answer at all', () async {
+      server.other = (command, _) => command == 0x7f ? [] : null;
+      server.answer = (value, right) => value == null ? [] : right;
+      await refused('in order');
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('Aurora', () async {
+      server.other = (_, text) =>
+          text.contains('aurora') ? MySqlReply.text('3.08.0') : null;
+      await refused('Aurora');
+    });
+  });
+
+  for (final (what, answer) in [
+    (
+      'Aurora',
+      (int _, String text) =>
+          text.contains('aurora') ? MySqlReply.text('3.08.0') : null,
+    ),
+    ('ProxySQL', null),
+  ]) {
+    test('after a failover to $what, sharing ends with a word', () async {
+      await open(make());
+      server.other =
+          answer ??
+          (command, _) {
+            if (command == 0x7f) {
+              server.drop();
+            }
+            return null;
+          };
+      server.drop();
+      await expectLater(read(1), throwsA(anything));
+      if (answer == null) {
+        // It also ended the connection that was to find out.
+        await expectLater(read(1), throwsA(anything));
+      }
+      expect(await read(1), 1);
+      server.asked.clear();
+      final held = hold();
+      final answers = [for (var i = 0; i < 4; i++) read(i)];
+      held.complete();
+      await Future.wait(answers);
+      expect(server.asked, [0, 1, 2, 3]);
+      expect(warnings, [contains('connection to itself from now on')]);
+    });
+  }
+
+  test('the setting', () {
+    driver = make();
+    int read(Object? value) =>
+        DatabaseConfig.mysqlSharedReadsOption(value, connection: 'mysql');
+    expect([null, '', '0', '8', 8].map(read), [0, 0, 0, 8, 8]);
+    for (final wrong in ['-1', 'x', '1.5', -2]) {
+      expect(() => read(wrong), throwsA(isA<ConfigException>()));
+    }
+  });
+}
