@@ -283,6 +283,23 @@ void main() {
     expect((observed.subscriptions, observed.unsubscriptions), (0, 0));
   });
 
+  test('many subscriptions at once may take longer together than one may '
+      'alone', () async {
+    pusher.subscriptionLimit = const Duration(milliseconds: 400);
+    state.joinTakes = const Duration(milliseconds: 50);
+    final client = await connect();
+    // More than is read ahead.
+    const channels = 90;
+    final name = 'c' * 150;
+    for (var i = 0; i < channels; i++) {
+      client.subscribe('$name$i');
+    }
+    for (var i = 0; i < channels; i++) {
+      expect((await client.next())['channel'], '$name$i');
+    }
+    await client.socket.close();
+  });
+
   test('what a client sent before it closed is still handled', () async {
     final other = await connect();
     await other.subscribePrivate('private-room');

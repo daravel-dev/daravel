@@ -954,6 +954,11 @@ final class _Connection {
   void _next() {
     final waiting = _waiting;
     if (waiting != null && waiting.isNotEmpty) {
+      if (_reading.isPaused) {
+        // It goes on: each message has that long, not all of them together.
+        _patience?.cancel();
+        _patience = Timer(_server.subscriptionLimit, _fail);
+      }
       _handle(waiting.removeFirst());
       if (waiting.isEmpty) {
         _waitingSize = 0;
