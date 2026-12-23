@@ -199,6 +199,16 @@ resolve from the current zone first, so the authenticated user, the request
 id in log lines or the active transaction belong to the request that is
 running, even while others are suspended at an `await`.
 
+Work that a request starts and does not await (a timer, a future, a stream it
+listens to) keeps that request's scope, never the scope of the request that
+happens to run at that moment. The scope ends with the answer and `terminate()`.
+After that a scoped service, `Auth` and `Context` throw a `StateError`,
+`Request.current` is `null`, the locale is the application's and log lines have
+no request id. Read what such work needs before you start it and pass it on, or
+dispatch a job, which carries the `Context`. For work that goes on for the life
+of the process, use `runDetached`: it has no scope from the start. Do not call
+`App.setLocale` there: outside a scope it sets the locale of the application.
+
 Transactions use the same mechanism: `DB.transaction` puts its executor in
 the zone, nested calls become savepoints, and queued jobs or
 `dispatchAfterCommit` events wait for the outer commit.

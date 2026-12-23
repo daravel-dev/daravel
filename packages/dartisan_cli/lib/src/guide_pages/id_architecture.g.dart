@@ -206,6 +206,18 @@ request id di baris log, atau transaksi yang aktif tetap milik request yang
 sedang berjalan, bahkan ketika request lain sedang tertahan di sebuah
 `await`.
 
+Pekerjaan yang dimulai sebuah request tanpa ditunggu dengan `await` (timer,
+future, stream yang didengarkan) tetap memakai scope request itu, bukan scope
+request lain yang kebetulan sedang berjalan. Scope berakhir setelah jawaban
+dikirim dan `terminate()` selesai. Sesudah itu service scoped, `Auth`, dan
+`Context` melempar `StateError`, `Request.current` bernilai `null`, locale
+kembali ke locale aplikasi, dan baris log tidak punya request id. Baca dulu apa
+yang dibutuhkan pekerjaan itu sebelum memulainya lalu teruskan nilainya, atau
+dispatch sebuah job, yang ikut membawa `Context`. Untuk pekerjaan yang berjalan
+selama proses hidup, pakai `runDetached`: sejak awal ia tidak punya scope. Jangan
+panggil `App.setLocale` di sana: di luar scope, yang berubah adalah locale
+aplikasi.
+
 Transaksi memakai mekanisme yang sama: `DB.transaction` menaruh executor-nya
 di zone, pemanggilan bersarang menjadi savepoint, dan job di queue atau
 event `dispatchAfterCommit` menunggu commit terluar.
