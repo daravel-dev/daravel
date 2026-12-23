@@ -1412,7 +1412,7 @@ input yang masuk ke SQL tetap dijaga oleh binding dan lint
 `no_sql_string_interpolation`.
 
 ## Query
-<!-- sha256:b0a714b904f6 -->
+<!-- sha256:9ad934d4c347 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#query -->
 ```dart

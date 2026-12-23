@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:4db5e94e5025 -->
+<!-- sha256:9ca60d9d382b -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -140,7 +140,7 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   dibuat sebelum gateway ditanya tetap menemukan ordernya.
 
 ## Notifikasi
-<!-- sha256:2c56586c71e3 -->
+<!-- sha256:f5a597338024 -->
 
 Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/<gateway>`:
 `/payments/webhook/midtrans`, `/xendit`, atau `/stripe`. Setiap notifikasi:

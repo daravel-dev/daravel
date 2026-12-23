@@ -6700,6 +6700,8 @@ member CustomCast.get method -> Object?
 member CustomCast.get(0) required Object?
 member CustomCast.set method -> Object?
 member CustomCast.set(0) required Object?
+member DB.afterCommit static method -> Future<void>
+member DB.afterCommit(0) required FutureOr<void> Function()
 member DB.afterRollback static method -> void
 member DB.afterRollback(0) required FutureOr<void> Function()
 member DB.applicationTransactionLevel static method -> int

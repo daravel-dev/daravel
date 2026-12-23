@@ -1347,9 +1347,10 @@ await DB.transaction(() async {
 <!-- /include -->
 
 Transactions follow the zone: nested calls become savepoints, and
-after-commit callbacks (`App.make<DatabaseManager>().afterCommit(...)`, used
-by queued jobs and `Event.dispatchAfterCommit`) run only when the outer
-transaction commits.
+after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
+`Event.dispatchAfterCommit`) run only when the outer transaction commits, and
+at once outside a transaction. `DB.afterRollback(callback)` is the other way
+round: it undoes work outside the database when its level rolls back.
 
 `DB.transactionLevel()` says how many levels are open (Laravel's
 `DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
