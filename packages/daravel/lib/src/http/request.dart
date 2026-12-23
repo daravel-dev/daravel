@@ -1103,9 +1103,7 @@ final class Request {
   /// Deletes the temporary files of the uploads; runs when the request
   /// scope ends (after the response is sent).
   Future<void> deleteUploads() async {
-    for (final upload in _uploads) {
-      await upload.delete();
-    }
+    await deleteUploadedFiles(_uploads);
   }
 
   void _scheduleCleanup() {
