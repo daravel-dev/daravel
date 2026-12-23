@@ -4203,6 +4203,7 @@ lib database_driver.dart ResultBuffer
 lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
 lib database_driver.dart StatementCache
+lib database_driver.dart TransactionEffect
 lib database_driver.dart TransactionLevel
 lib foundation.dart App
 lib foundation.dart AppConfig
@@ -11379,6 +11380,7 @@ member NumericRule.passes(0) required ValidationContext
 member NumericRule.schemaHint getter -> Map<String, Object?>
 member ObjectSchema.properties field final Map<String, SchemaType>
 member ObjectSchema.withoutAdditionalProperties method -> ObjectSchema
+member OpenTransaction.hasEnded abstract getter -> bool
 member OpenTransaction.isStillOpen abstract getter -> bool
 member OperationCancelledException.reason field final Object?
 member OrderClause.column field final Object
@@ -16222,6 +16224,13 @@ member TransactionBeginning.poolWait field final Duration
 member TransactionCommitted.connection field final String
 member TransactionCommitted.depth field final int
 member TransactionCommitted.elapsed field final Duration
+member TransactionEffect.commits getter -> bool
+member TransactionEffect.mayCommit value
+member TransactionEffect.mayReplace value
+member TransactionEffect.maySave getter -> bool
+member TransactionEffect.none value
+member TransactionEffect.rollsBack value
+member TransactionEffect.unknown value
 member TransactionEvent.connectionName field final String
 member TransactionEvent.depth field final int
 member TransactionFailure.cause abstract getter -> Object
@@ -18129,6 +18138,7 @@ type TouchableCacheStore abstract interface class implements CacheStore
 type TraceContext final class
 type TransactionBeginning final class
 type TransactionCommitted final class
+type TransactionEffect enum
 type TransactionEvent sealed class
 type TransactionFailure abstract interface class implements Exception
 type TransactionLevel abstract interface class

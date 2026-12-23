@@ -2380,6 +2380,21 @@ takes its name with it.
   transaction, stays saved after the `503`, and a request that comes again writes
   it again. Keep the writes of a request in one transaction, or make the route
   [`.idempotent()`](routing.md#safe-retries).
+- **A transaction that ended before its own `COMMIT`** is a `500` when it is
+  lost later: the application sent a `COMMIT` itself, or, on MySQL and MariaDB,
+  a statement that commits (`CREATE`, `ALTER`, `TRUNCATE`). So it is when that
+  statement got no answer. A few are a `500` although nothing was saved, for
+  nobody can tell: on MySQL and MariaDB after a `CALL` or `EXECUTE`, after a
+  script that cannot be read for certain, with `autocommit` off, and behind a
+  proxy that does not pass on whether a transaction is open.
+- **Something saved on another connection inside a transaction**, by a single
+  write there or by a transaction of its own that committed, is not rolled back
+  with it. An outage of the transaction around it is then a `500`.
+  Writes to the tables of the `database` cache do not count.
+- **A view that calls a function that writes** is not seen: a `SELECT` from it
+  outside a transaction is taken for one that only reads, and its lost
+  connection is a `503`. A `SELECT` that calls such a function itself counts as
+  a write.
 - **An outage after the commit** is a `500` too, for the rows are saved: in
   `DB.afterCommit`, a job that is queued then, or saving the database session of a
   request other than a `GET`.
@@ -2403,6 +2418,14 @@ errors) run the whole callback again. When an exception implements
 `TransactionFailure`, Daravel checks its `cause` for these errors. Between
 attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
+
+The callback does not run again when its work may be there already: after a
+`COMMIT` in it, or on MySQL and MariaDB a change of the schema; after a write
+or a `COMMIT` in it whose answer was lost, on any connection, also when the
+callback caught that error; and when the error is one of work after a commit.
+A `CALL` does not count, so a procedure that commits must not be in a
+transaction with `attempts:`. Neither does a write on another connection that
+was confirmed: it is done once for each attempt.
 
 Load the models you change inside the callback. A rollback undoes the rows, not
 the objects: a model loaded outside counts as saved after the first attempt, so

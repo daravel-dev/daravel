@@ -2514,7 +2514,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:4b5882f3b016 -->
+<!-- sha256:b9fb53a54fe4 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2551,6 +2551,22 @@ dihentikan ikut membawa namanya.
   lain, tetap tersimpan setelah `503`, dan request yang dikirim ulang akan
   menulisnya lagi. Taruh semua penulisan sebuah request dalam satu transaksi,
   atau jadikan route-nya [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
+- **Transaksi yang berakhir sebelum `COMMIT`-nya sendiri** menjadi `500` bila
+  koneksinya kemudian terputus: aplikasi mengirim `COMMIT` sendiri, atau, di
+  MySQL dan MariaDB, statement yang meng-commit (`CREATE`, `ALTER`,
+  `TRUNCATE`). Begitu juga bila statement itu tidak mendapat jawaban. Beberapa
+  kasus menjadi `500` walaupun tidak ada yang tersimpan, karena tidak ada yang
+  bisa memastikannya: di MySQL dan MariaDB setelah `CALL` atau `EXECUTE`,
+  setelah script yang tidak bisa dibaca dengan pasti, saat `autocommit` mati,
+  dan di belakang proxy yang tidak meneruskan apakah transaksi masih terbuka.
+- **Sesuatu yang tersimpan di koneksi lain di dalam sebuah transaksi**, lewat
+  satu penulisan di sana atau transaksi tersendiri yang sudah di-commit, tidak
+  ikut di-rollback. Gangguan pada transaksi yang membungkusnya lalu menjadi
+  `500`. Penulisan ke tabel cache `database` tidak dihitung.
+- **View yang memanggil function yang menulis** tidak terlihat: `SELECT` dari
+  view itu di luar transaksi dianggap hanya membaca, dan koneksinya yang
+  terputus menjadi `503`. `SELECT` yang memanggil function seperti itu secara
+  langsung dihitung sebagai penulisan.
 - **Gangguan setelah commit** juga menjadi `500`, karena datanya sudah tersimpan:
   di `DB.afterCommit`, saat job yang menunggu commit dimasukkan ke antrean, atau
   saat menyimpan session database dari request selain `GET`.
@@ -2563,7 +2579,7 @@ sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
 
 ## Mengulang transaksi
-<!-- sha256:ae3253a7a4e5 -->
+<!-- sha256:2bc98b8f05f2 -->
 
 ```dart
 await DB.transaction(() async {
@@ -2578,6 +2594,15 @@ satu error tersebut. Di antara
 percobaan ada jeda acak 2 sampai 250 ms tanpa memegang koneksi, sehingga isolate
 yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.
+
+Callback tidak dijalankan lagi bila hasil kerjanya mungkin sudah ada: setelah
+`COMMIT` di dalamnya, atau di MySQL dan MariaDB perubahan skema; setelah
+penulisan atau `COMMIT` di dalamnya yang jawabannya hilang, di koneksi mana
+pun, juga bila callback menangkap error itu; dan bila error-nya berasal dari
+pekerjaan setelah commit. `CALL` tidak dihitung, jadi procedure yang
+meng-commit jangan ditaruh di transaksi dengan `attempts:`. Penulisan di koneksi
+lain yang sudah dikonfirmasi juga tidak dihitung: penulisan itu terjadi sekali
+untuk setiap percobaan.
 
 Muat model yang Anda ubah di dalam callback. Rollback membatalkan baris di
 database, bukan objeknya: model yang dimuat di luar dianggap sudah tersimpan
