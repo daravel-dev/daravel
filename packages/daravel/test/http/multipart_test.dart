@@ -7,6 +7,27 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/multipart.dart';
 import 'package:test/test.dart';
 
+/// The file at [path], outside of the overrides of a test.
+File _realFile(String path) => Zone.root.run(() => File(path));
+
+/// A file the system refuses to delete (root may delete any).
+final class _Undeletable implements File {
+  _Undeletable(this.path);
+
+  @override
+  final String path;
+
+  @override
+  Future<bool> exists() async => true;
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async =>
+      throw FileSystemException('Operation not permitted', path);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   group('content type detection (never from the name)', () {
     test('images, documents and text', () {
@@ -233,6 +254,31 @@ void main() {
         throwsA(isA<PayloadTooLargeHttpException>()),
       );
       expect(temp.listSync(), isEmpty);
+    });
+
+    test('a file that cannot be deleted does not keep the others', () async {
+      final files = [
+        for (final name in ['a', 'b', 'c'])
+          UploadedFile.temporary(
+            path: '${temp.path}/$name',
+            clientName: name,
+            clientMimeType: 'text/plain',
+            size: 1,
+            header: const [0x61],
+          ),
+      ];
+      File(files[0].path!).writeAsStringSync('a');
+      File(files[1].path!).writeAsStringSync('b');
+      File(files[2].path!).writeAsStringSync('c');
+      await IOOverrides.runZoned(
+        () => expectLater(
+          deleteUploadedFiles(files),
+          throwsA(isA<FileSystemException>()),
+        ),
+        createFile: (path) =>
+            path.endsWith('/a') ? _Undeletable(path) : _realFile(path),
+      );
+      expect(temp.listSync().map((f) => f.uri.pathSegments.last), ['a']);
     });
 
     test('files written before the cut are deleted too', () async {

@@ -405,7 +405,7 @@ void main() {
 /// above). None of them reads an attribute or a rule key, except where it
 /// says so.
 const Map<String, (int, String)> _knownDotReaders = {
-  'dns.dart: split on dots': (3, 'the labels of a host name'),
+  'dns.dart: split on dots': (2, 'the labels of a host name'),
   'dns_wire.dart: split on dots': (1, 'the labels of a host name'),
   'rules.dart: split on dots': (
     1,
@@ -434,9 +434,10 @@ const Map<String, (int, String)> _knownDotReaders = {
     'the exponent of a double written as an exponential',
   ),
   'php_date_format.dart: int.parse': (
-    3,
-    'the digits of a date and the hours and minutes of a time zone offset',
+    2,
+    'the hours and minutes of a time zone offset',
   ),
+  'php_date_format.dart: int.tryParse': (1, 'the digits of a date'),
   'php_email_filter.dart: int.parse': (
     1,
     'an octet of an IPv4 address literal',

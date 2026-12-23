@@ -160,7 +160,7 @@ The Daravel security regression suite runs against every commit and has achieved
 * **SQL Injection**: OWASP SQLi vectors rejected safely by `FormRequest` and bound query builders.
 * **HTTP Parameter Pollution**: Duplicate query parameters and null bytes (`%00`) handled cleanly without crash.
 * **Verb Tampering**: Dangerous HTTP methods (`TRACE`, `TRACK`, `CONNECT`, `DEBUG`, `PURGE`) rejected with `405 Method Not Allowed`.
-* **JSON Bomb & ReDoS**: Nesting limited to 64 levels, payload bodies capped at 2 MB, regex patterns evaluated in linear $O(n)$ time.
+* **JSON Bomb & ReDoS**: JSON nesting limited to 64 levels with `BodyLimitsMiddleware`, JSON and form bodies capped at 1 MiB and other bodies at 50 MiB, regex patterns evaluated in linear $O(n)$ time.
 * **Concurrency & Isolation**: Multi-threaded parallel bursts maintain strict isolation across Dart `Zone` boundaries with zero state bleeding.
 
 Run the security regression suite locally:

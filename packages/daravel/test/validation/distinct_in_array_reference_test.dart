@@ -102,6 +102,49 @@ void main() {
     <Object?>[1], <String, Object?>{'a': 1}, <String, Object?>{'a': '1'},
   ];
 
+  test('numbers too large to compare as numbers', () async {
+    // As PHP 8's `==` (accepted_if in fixtures/laravel_dependent_others.json
+    // has the same pairs): parcel numbers of 22 digits differ.
+    Future<bool> fails(List<Object?> items) async => (await Validator(
+      {'items': items},
+      const {'items.*': 'distinct'},
+    ).run()).isNotEmpty;
+    expect(
+      await fails(['9400111899223100000001', '9400111899223100000002']),
+      isFalse,
+    );
+    expect(
+      await fails(['9400111899223100000001', '9400111899223100000001']),
+      isTrue,
+    );
+    expect(await fails(['1e999', '2e999']), isFalse);
+    expect(await fails(['1e999', '1e999']), isTrue);
+    expect(await fails(['1e20', '100000000000000000000']), isTrue);
+    expect(
+      await fails(['9223372036854775807', '9223372036854775808']),
+      isFalse,
+    );
+
+    // The index counts what the comparison of each pair says.
+    final all = <Object?>[
+      '9400111899223100000001', '9400111899223100000002', '1e20', '1.0e20', //
+      '100000000000000000000', '100000000000000000000.0', '1e999', '2e999', //
+      '-1e999', '9223372036854775807', '9223372036854775808', //
+      '9223372036854775809', '9.223372036854775808e18', //
+      '-9223372036854775808', '-9223372036854775808 ', //
+      '-9223372036854775809', '007', '7', '7.0', '7e0', '', 'x', //
+      9223372036854775807, 1e20, 7, 7.0, double.infinity, null, true, false,
+    ];
+    final index = PhpValueIndex(all);
+    for (final value in all) {
+      expect(
+        index.loose(value),
+        all.where((other) => phpLooseEquals(value, other)).length,
+        reason: '$value (${value.runtimeType})',
+      );
+    }
+  });
+
   test('the same failures as the quadratic reference', () async {
     final random = Random(20261112);
     Object? value() => values[random.nextInt(values.length)];

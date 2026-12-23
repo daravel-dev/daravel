@@ -56,6 +56,10 @@ void main() {
           'a@shop.test',
           'a@x.example',
           'a@intranet.corp',
+          'a@foo.LOCALHOST',
+          'a@foo.Example',
+          'a@foo.localhost.',
+          'a@localhost.',
           'a@[127.0.0.1]',
         ]) {
           expect(await valid(email, 'email:dns'), isFalse, reason: email);
