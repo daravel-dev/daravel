@@ -110,6 +110,14 @@ final class MultipartLimits {
   final int maxPartHeaders;
 }
 
+/// [contentType] without its parameters: `application/json` of
+/// `application/json; charset=utf-8`.
+@internal
+String mediaTypeOf(String contentType) {
+  final end = contentType.indexOf(';');
+  return end < 0 ? contentType : contentType.substring(0, end);
+}
+
 /// The boundary of a `multipart/form-data` content type, or `null`.
 String? multipartBoundary(String? contentType) {
   if (contentType == null) {

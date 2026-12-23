@@ -826,7 +826,10 @@ final class Request {
   }
 
   /// Whether the body is JSON.
-  bool get isJson => (headers.contentType ?? '').toLowerCase().contains('json');
+  bool get isJson => _mediaType.contains('json');
+
+  String get _mediaType =>
+      mediaTypeOf((headers.contentType ?? '').toLowerCase());
 
   /// Whether the client expects a JSON response.
   bool get expectsJson {
@@ -1160,7 +1163,7 @@ final class Request {
     if (raw.isEmpty) {
       return _parsedBody = null;
     }
-    final contentType = (headers.contentType ?? '').toLowerCase();
+    final contentType = _mediaType;
     if (contentType.contains('json')) {
       final refuseAbove = maxJsonDepth;
       final emptyFrom = jsonMaxDepth;
