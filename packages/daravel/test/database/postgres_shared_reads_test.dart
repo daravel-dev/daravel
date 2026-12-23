@@ -416,6 +416,45 @@ void main() {
     expect(driver.poolUsage()!.waiting, 0);
   });
 
+  test('The boot check, and with it the doctor, names a value that is wrong or '
+      'does nothing', () {
+    String? found(String? value, [Map<String, String> more = const {}]) {
+      final env = Env.fromMap({
+        'DB_CONNECTION': 'pgsql',
+        'DB_PGSQL_SHARED_READS': ?value,
+        ...more,
+      });
+      final config = ConfigRepository()
+        ..register<DatabaseConfig>(
+          DatabaseConfig.fromEnv(env, basePath: '/srv'),
+        );
+      final issue = DatabaseConfig.check(env, config).singleOrNull;
+      return issue == null ? null : '${issue.level.name}: ${issue.message}';
+    }
+
+    const package = {'DB_PGSQL_CLIENT': 'package'};
+    for (final value in [null, '', '0', '2', '8']) {
+      expect(found(value), isNull, reason: value);
+    }
+    expect(found('0', package), isNull);
+    expect(found('many'), startsWith('error: DB_PGSQL_SHARED_READS "many"'));
+    expect(found('1'), startsWith('warning: DB_PGSQL_SHARED_READS=1 does'));
+    expect(found('8', package), contains('DB_PGSQL_CLIENT=package'));
+    expect(found('8', {'DB_CONNECTION': 'mysql'}), isNull);
+    final options = DatabaseConfig.fromEnv(
+      Env.fromMap({'DB_PGSQL_SHARED_READS': '8'}),
+      basePath: '/srv',
+    ).connections['pgsql']!;
+    expect(
+      PostgresDriver.fromConfig('pgsql', options),
+      isA<PostgresDriver>().having(
+        (driver) => driver.sharedReads,
+        'sharedReads',
+        8,
+      ),
+    );
+  });
+
   test('The setting is a whole number', () {
     expect(PostgresDriver.sharedReadsOption(null), 0);
     expect(PostgresDriver.sharedReadsOption(' 8 '), 8);

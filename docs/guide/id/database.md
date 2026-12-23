@@ -991,6 +991,46 @@ sebelum body-nya berjalan. Yang mungkin Anda lihat:
 Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
 
+### Query baca pendek yang berbagi koneksi
+
+Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
+bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
+menunggu itu: sampai delapan query memakai satu koneksi. Query yang datang
+selagi server bekerja dikirim bersama dalam satu write, dan masing-masing tetap
+mendapat jawabannya sendiri atau error-nya sendiri. Default-nya mati, dan
+setelan ini menghemat CPU dan waktu hanya bila banyak query baca pendek datang
+bersamaan:
+
+| Aplikasi Anda | `DB_PGSQL_SHARED_READS=8` |
+|---|---|
+| Request bersamaan jauh lebih banyak dari koneksi, kebanyakan membaca berdasarkan key | paling terasa: @@GAINID@@ |
+| Request bersamaan sebanyak koneksi, atau kurang | tidak ada: koneksi yang bebas selalu dipakai lebih dulu |
+| Penulisan, transaksi, laporan panjang, hasil yang besar | tidak ada untuk mereka: masing-masing mendapat koneksi sendiri, seperti biasa |
+| `DB_PGSQL_CLIENT=package`, MySQL, MariaDB | tidak ada |
+
+Hanya query yang terbukti aman yang berbagi: satu `SELECT` biasa di luar
+transaksi, tanpa `FOR UPDATE` atau `FOR SHARE`, `WITH`, atau komentar, dan
+tanpa fungsi selain fungsi PostgreSQL yang sudah dikenal seperti `count` atau
+`lower`. Query itu juga harus terbukti pendek: pertama kali ia berjalan
+sendiri, dan sendiri lagi selama satu detik setelah ia berjalan lama (lebih
+dari 100 ms, atau dua kali lebih dari 10 ms) atau memberi lebih dari 64 KB.
+Yang lain berjalan seolah setelan ini mati. Row-level security dengan
+`set_config` aman: koneksi yang setelannya berubah tidak pernah dibagi.
+
+Pertimbangkan ini sebelum menyalakannya:
+
+- Koneksi yang putus menggagalkan semua query baca yang sedang berjalan di
+  sana, paling banyak sejumlah setelan ini, bukan hanya satu.
+- Sebuah query baca bisa menunggu yang di depannya. Bila salah satunya ternyata
+  lambat, misalnya tertahan lock, yang dikirim bersamanya ikut menunggu.
+- Query baca yang melewati batas waktunya dibatalkan di server hanya bila ia
+  sendirian. Bila tidak, pemanggilnya tetap mendapat error tepat waktu,
+  jawabannya dibuang, dan server menyelesaikan query itu.
+
+Transaksi tidak menunggu lebih lama karenanya: begitu ada transaksi yang
+menunggu, satu koneksi tidak menerima query baca baru sampai transaksi itu
+mendapatkannya.
+
 ### Cara PostgreSQL boleh meminta password
 <!-- sha256:7dc77f87b4be -->
 
