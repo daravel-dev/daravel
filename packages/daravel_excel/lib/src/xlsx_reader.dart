@@ -41,6 +41,11 @@ final class XlsxReader {
   /// larger one is a [ZipFormatException].
   static const int maxPartBytes = 256 * 1024 * 1024;
 
+  /// The most relationships of a workbook: one for each sheet and a few more.
+  /// All are kept until the workbook is open. A workbook with more is a
+  /// [ZipFormatException].
+  static const int _maxRelationships = 65536;
+
   /// Opens the workbook in [source]. A legacy `.xls` workbook throws a
   /// [ZipFormatException] that names [XlsReader]; another OLE2 compound
   /// file (a password-protected workbook, a `.doc`),
@@ -69,6 +74,11 @@ final class XlsxReader {
           final target = attributeOf(event, 'Target');
           final type = attributeOf(event, 'Type') ?? '';
           if (id != null && target != null) {
+            if (rels.length == _maxRelationships) {
+              throw const ZipFormatException(
+                'The workbook has more than $_maxRelationships relationships.',
+              );
+            }
             rels[id] = (type, _resolve(target));
           }
         }
