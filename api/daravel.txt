@@ -388,6 +388,7 @@ ctor ClientResponse.new(1) required String
 ctor ClientResponse.new(bodyBytes:) optional Uint8List?
 ctor ClientResponse.new(bytesWritten:) optional int?
 ctor ClientResponse.new(headers:) optional Headers?
+ctor ClientSockets.new generative
 ctor Clock.new generative
 ctor ClosureGuard.new generative
 ctor ClosureGuard.new(name:) required String
@@ -3054,6 +3055,7 @@ lib daravel.dart ClientDisconnectedException
 lib daravel.dart ClientPart
 lib daravel.dart ClientRequest
 lib daravel.dart ClientResponse
+lib daravel.dart ClientSockets
 lib daravel.dart Clock
 lib daravel.dart ClosureGuard
 lib daravel.dart ClosureRule
@@ -3567,6 +3569,7 @@ lib daravel.dart RateLimitedJob
 lib daravel.dart RateLimiter
 lib daravel.dart Raw
 lib daravel.dart RawExpression
+lib daravel.dart RawSocketOpener
 lib daravel.dart RawWhere
 lib daravel.dart ReadThroughDisk
 lib daravel.dart RecentErrors
@@ -6159,6 +6162,19 @@ member ClientResponse.successful getter -> bool
 member ClientResponse.throwIfClientError method -> ClientResponse
 member ClientResponse.throwIfFailed method -> ClientResponse
 member ClientResponse.throwIfServerError method -> ClientResponse
+member ClientSockets.connect static method -> Future<RawSocket>
+member ClientSockets.connect(0) required Object
+member ClientSockets.connect(1) required int
+member ClientSockets.connect(client:) required String
+member ClientSockets.connect(secure:) optional bool = false
+member ClientSockets.connect(timeout:) optional Duration?
+member ClientSockets.openerFor static method -> Future<RawSocket> Function(Object, int, {Duration? timeout})?
+member ClientSockets.openerFor(0) required Object
+member ClientSockets.openerFor(client:) required String
+member ClientSockets.openerFor(secure:) optional bool = false
+member ClientSockets.use static method -> void
+member ClientSockets.use(0) required Future<RawSocket> Function(Object, int, {Duration? timeout})?
+member ClientSockets.use(log:) optional void Function(String)?
 member Clock.at static method <T> -> Future<T>
 member Clock.at(0) required DateTime
 member Clock.at(1) required Future<T> Function()
@@ -17083,6 +17099,7 @@ type ClientDisconnectedException final class extends HttpException
 type ClientPart final class
 type ClientRequest final class
 type ClientResponse final class
+type ClientSockets abstract final class [experimental]
 type Clock abstract final class
 type ClosureGuard <T extends Authenticatable> final class extends RequestGuard<T>
 type ClosureRule final class extends Rule
@@ -17611,6 +17628,7 @@ type RateLimiter final class
 type Raw typedef RawExpression
 type RawExpression final class
 type RawHtml final class extends HtmlNode
+type RawSocketOpener typedef Future<RawSocket> Function(Object, int, {Duration? timeout}) [experimental]
 type RawTextNode final class extends HtmlNode
 type RawWhere final class extends WhereClause
 type ReadThroughDisk final class implements WriteOptionsDisk

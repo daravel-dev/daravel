@@ -106,6 +106,45 @@ void main() {
     });
   }
 
+  test(
+    'The plain socket comes from ClientSockets, one with TLS does not',
+    () async {
+      final asked = <String>[];
+      final told = <String>[];
+      ClientSockets.use((host, port, {timeout}) {
+        asked.add('$host');
+        return RawSocket.connect(host, port, timeout: timeout);
+      }, log: told.add);
+      addTearDown(() => ClientSockets.use(null));
+      final (connection, server) = await open(
+        (session, _) => session.send(reply),
+      );
+      isTheReply(await connection.select('select', const []));
+      expect(asked, ['127.0.0.1']);
+      expect(told, isEmpty);
+      final secure = PgWireConnection(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: '127.0.0.1',
+            port: server.port,
+            database: 'd',
+          ),
+          sslMode: pg.SslMode.require,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 2),
+          queryTimeout: const Duration(seconds: 2),
+          applicationName: 'test',
+          maxConnections: 1,
+          onOpen: (_) async {},
+        ),
+        PgStatements(),
+      );
+      await expectLater(secure.connect(), throwsA(anything));
+      expect(asked, hasLength(1));
+      expect(told.single, contains('PostgreSQL'));
+    },
+  );
+
   group('A server that is asked for TLS', () {
     // What it answers to the SSLRequest, and nothing after that.
     Future<List<int>> connectTo(List<int> answer, Matcher error) async {
