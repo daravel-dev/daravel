@@ -581,7 +581,7 @@ adanya dari driver: angka di SQLite, string untuk hasil `DECIMAL`/`numeric`
 di MySQL dan PostgreSQL, sama seperti PDO di Laravel.
 
 ### Tambahan untuk relasi
-<!-- sha256:b78000a5390d -->
+<!-- sha256:c675c1171a6b -->
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
@@ -607,9 +607,23 @@ Baris dalam jumlah banyak ditulis bertahap sesuai batas database, juga untuk
 `attach` dan `detach`.
 
 `withDefault` menggantikan owner yang tidak ada saat relasi dimuat, dan tidak
-disimpan. `latestOfMany` membaca satu baris per parent saat eager loading, dalam
-satu query, tanpa baris soft delete; baris dengan nilai sama diurutkan menurut
-primary key.
+disimpan.
+
+`latestOfMany`, `oldestOfMany` dan `ofMany` memilih satu baris dari tiap parent,
+seperti di Laravel, dan relasinya hanya berisi baris itu:
+
+- `relatedQuery` membaca, menghitung, mengubah dan menghapus baris terpilih;
+  `whereHas`, `withCount` dan `withSum` hanya melihat baris itu; eager loading
+  membaca baris terpilih dari semua parent dalam satu query.
+- Baris dipilih lebih dulu, baru kondisi Anda menyaringnya:
+  `user.relatedQuery<Order>('latestOrder').where('status', 'paid')` tidak
+  menemukan apa pun bila order terakhir belum dibayar. Query itu tidak mencari
+  order terakhir yang sudah dibayar.
+- Baris dengan nilai sama diurutkan menurut primary key. Baris tanpa nilai
+  (`NULL`) tidak pernah dipilih.
+- Baris yang disembunyikan global scope model terkait, termasuk baris soft
+  delete, tidak ikut dipilih. `withTrashed()` dan `withoutGlobalScopes()` pada
+  query tidak mengubah pilihan itu.
 
 `updateQuietly` dan `deleteQuietly` tidak memicu event, sama seperti
 `saveQuietly`. Global scope di `namedGlobalScopes` dilepas dengan

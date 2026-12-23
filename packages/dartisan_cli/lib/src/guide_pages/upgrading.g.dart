@@ -222,6 +222,24 @@ COMMIT;
   a longer text (`jsonb_build_object('at', ?::text)`) keeps its quotes: correct it
   at its place.
 
+### `latestOfMany` holds one row, in every query
+
+Concerns you when a model has such a relation:
+`git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
+
+Eager loading always gave one row. The relation query did not: it read, updated
+and deleted all rows of the parent, in order. Now it holds the picked row alone,
+as in Laravel, and so do `whereHas`, `withCount` and the other aggregates:
+
+- `user.relatedQuery<Order>('latestOrder').delete()` deletes one order, where it
+  deleted them all.
+- A condition you add filters the picked row. `.where('status', 'paid')` finds
+  nothing when the latest order is not paid; before, `first()` gave the latest
+  paid order. To keep that, ask the `HasMany` relation:
+  `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
+
+See [More on relations](orm.md#more-on-relations).
+
 ## Before you deploy
 
 1. Read [Check your policies](#check-your-policies). The upgrade does not
