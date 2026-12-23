@@ -63,8 +63,7 @@ final class DatabasePulseStorage implements PulseStorage {
   /// of it, gone if it rolls back after the recorder forgot the changes.
   /// So too, for an application that calls [store] directly, inside a
   /// transaction on another connection that itself runs inside one on
-  /// [connection]: the write would wait for that one, which waits for this
-  /// zone (for ever on SQLite). Pulse's own writes run in the root zone,
+  /// [connection]. Pulse's own writes run in the root zone,
   /// outside any transaction. The next write, from the publish timer, has
   /// them.
   @override

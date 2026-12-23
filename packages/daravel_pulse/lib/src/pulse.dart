@@ -575,10 +575,10 @@ abstract final class Pulse {
     (_) => {'count': null, 'recent': const <Object?>[]},
   );
 
-  /// The transaction this read would join. A connection name belongs to
+  /// The transactions this read could join. A connection name belongs to
   /// its manager, which can differ from the application's even when both
   /// connections have the same name.
-  static (DatabaseManager, String)? _transactionFor(
+  static (DatabaseManager, List<String>)? _transactionsFor(
     Container container,
     Object source,
   ) {
@@ -587,22 +587,19 @@ abstract final class Pulse {
           DatabaseQueue(:final db, :final connection) ||
           DatabaseFailedJobProvider(:final db, :final connection):
         return db.inTransactionOn(connection)
-            ? (db, connection ?? db.config.defaultConnection)
+            ? (db, [connection ?? db.config.defaultConnection])
             : null;
       case NonDatabaseQueueDriver() || MemoryFailedJobProvider():
         return null;
       default:
         // An application wrapper could use any configured connection.
-        // Only the innermost transaction is visible to its queries.
         final db = container.tryMake<DatabaseManager>();
-        if (db != null) {
-          for (final name in db.config.connections.keys) {
-            if (db.inTransactionOn(name)) {
-              return (db, name);
-            }
-          }
-        }
-        return null;
+        final open = [
+          if (db != null)
+            for (final name in db.config.connections.keys)
+              if (db.inTransactionOn(name)) name,
+        ];
+        return open.isEmpty ? null : (db!, open);
     }
   }
 
@@ -623,24 +620,34 @@ abstract final class Pulse {
     } on Object catch (error) {
       return fallback(error);
     }
-    final transaction = _transactionFor(container, source);
-    if (transaction == null) {
+    final transactions = _transactionsFor(container, source);
+    if (transactions == null) {
       try {
         return await read(source).timeout(_dashboardRead);
       } on Object catch (error) {
         return fallback(error);
       }
     }
-    final (db, name) = transaction;
+    final (db, names) = transactions;
     try {
-      return await db.transaction(() => read(source), connection: name);
+      // A savepoint on each.
+      var guarded = () => read(source);
+      for (final name in names) {
+        final inner = guarded;
+        guarded = () => db.transaction(inner, connection: name);
+      }
+      return await guarded();
     } on Object catch (error, stack) {
       // Includes a SAVEPOINT refused by an already aborted PostgreSQL
       // transaction and a lost savepoint after a MySQL deadlock. No probe
       // query reaches the application's listeners.
-      if (!db.transactionUsableOn(name)) {
+      final ended = [
+        for (final name in names)
+          if (!db.transactionUsableOn(name)) name,
+      ];
+      if (ended.isNotEmpty) {
         Error.throwWithStackTrace(
-          PulseTransactionEndedException([name], error),
+          PulseTransactionEndedException(ended, error),
           stack,
         );
       }

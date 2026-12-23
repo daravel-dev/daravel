@@ -100,4 +100,40 @@ void main() {
       }, connection: 'other');
     });
   });
+
+  test('a read of an application wrapper that fails leaves nothing behind in '
+      'any of the open transactions', () async {
+    for (final name in ['main', 'other']) {
+      await db.statement('CREATE TABLE seen (id INTEGER)', const [], name);
+    }
+    final container = Container()
+      ..instance(db)
+      ..instance(PulseRecorder(worker: 'test'))
+      ..instance<PulseStorage>(_Writing(db));
+    await db.transaction(() async {
+      await db.transaction(() async {
+        await Pulse.reports(container);
+      }, connection: 'other');
+    });
+    for (final name in ['main', 'other']) {
+      expect(await db.table('seen', connection: name).count(), 0, reason: name);
+    }
+  });
+}
+
+/// A storage of the application, on two connections, whose reads fail.
+final class _Writing implements PulseStorage {
+  _Writing(this.db);
+  final DatabaseManager db;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) async => true;
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) async {
+    for (final name in ['main', 'other']) {
+      await db.table('seen', connection: name).insert({'id': 1});
+    }
+    throw StateError('the read failed');
+  }
 }

@@ -2,6 +2,7 @@
 
 - A connection knows its own transaction inside one on another connection, as in Laravel. In `DB.transaction(() => DB.transaction(body, connection: 'legacy'))`, queries of `body` on the default connection are part of the outer transaction, and a `DB.transaction` on it is a savepoint there. Those queries went outside the transaction, where they stayed after its rollback and did not see its rows, and on SQLite or with a pool of one they waited for the outer transaction for ever. `DB.inTransaction`, `DB.transactionLevel()`, after-commit work, time limits and locks in a database store follow the same rule.
 - Two SQLite connections used one inside the other no longer fail with "A query ran after its transaction finished".
+- `daravel_pulse`: a dashboard read of a storage or queue wrapper of the application is a savepoint in each open transaction, not only in one.
 
 ### Upgrade notes
 
