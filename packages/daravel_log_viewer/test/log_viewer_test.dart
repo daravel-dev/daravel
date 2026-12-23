@@ -713,6 +713,69 @@ void main() {
       expect((await get('/log-viewer/api/entries?file=nope.log')).$1, 404);
     });
 
+    test('a search looks at what the page shows', () async {
+      app = await boot();
+      File(p.join(logs, 'a.log')).writeAsStringSync(
+        '${jsonLine(1, context: {'password': 'hunter2', 'user_id': 7, 'name': 'Zoë'})}\n'
+        '${jsonEncode({'level': 'info', 'message': 'sent Authorization: Bearer abcdef to "h"', 'extra': 'req-9'})}\n'
+        r'{"level":"info","message":"caf\u00e9 pgsql:\/\/app:s3cret@db","n":2}'
+        '\n[2026-10-28 08:00:01] local.ERROR: token=qwerty failed\n#0 {main}\n',
+      );
+      Future<int> hits(String search) async {
+        final (status, _, body) = await get(
+          '/log-viewer/api/entries?file=a.log'
+          '&search=${Uri.encodeQueryComponent(search)}',
+        );
+        expect(status, 200);
+        return ((jsonDecode(body) as Map)['entries'] as List).length;
+      }
+
+      for (final shown in [
+        'message 1',
+        '"user_id":7',
+        '"user_id": 7',
+        'ZOË',
+        'Authorization: ****',
+        'to "h"',
+        'req-9',
+        'café',
+        'local.error: token=',
+        '#0 {main}',
+        '"level":"info","message":"sent',
+      ]) {
+        expect(await hits(shown), 1, reason: shown);
+      }
+      expect(await hits('********'), 3);
+      for (final masked in [
+        'hunter2',
+        'hun',
+        'Bearer',
+        'abcdef',
+        's3cret',
+        'qwerty',
+      ]) {
+        expect(await hits(masked), 0, reason: masked);
+      }
+    });
+
+    test('a live search looks at what the page shows', () async {
+      app = await boot();
+      File(p.join(logs, 'a.log')).writeAsStringSync(
+        '${jsonLine(1, context: {'password': 'needle'})}\n'
+        '${jsonLine(2, context: {'note': 'needle'})}\n',
+      );
+      final response = await app.handle(
+        Request.fake(
+          path: '/log-viewer/api/tail?file=a.log&from=0&search=needle',
+        ),
+      );
+      final data = await (response.body as StreamBody).stream
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .firstWhere((line) => line.startsWith('data: '));
+      expect(data, contains('message 2'));
+    });
+
     test('downloads, deletes, the live tail', () async {
       app = await boot(env: {'LOG_VIEWER_ALLOW_DELETE': 'true'});
       final file = File(p.join(logs, 'daravel-2026-10-28.log'))

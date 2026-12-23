@@ -217,7 +217,7 @@ abstract final class LogViewer {
     final page = await ReverseLogReader(file.path).page(
       before: int.tryParse(request.query['before'] ?? ''),
       limit: perPage,
-      filter: LogFilter(levels: levels, search: search),
+      filter: LogFilter(levels: levels, search: search, masker: masker),
       maxScanBytes: config.maxScanBytes,
     );
     return _json({
@@ -237,7 +237,11 @@ abstract final class LogViewer {
       for (final level in (request.query['levels'] ?? '').split(','))
         if (level.trim().isNotEmpty) level.trim().toLowerCase(),
     };
-    final filter = LogFilter(levels: levels, search: request.query['search']);
+    final filter = LogFilter(
+      levels: levels,
+      search: request.query['search'],
+      masker: masker,
+    );
     return Response.sse(
       ReverseLogReader(file.path)
           .tail(from: from)

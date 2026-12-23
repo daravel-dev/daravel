@@ -6,11 +6,12 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'entry.dart';
+import 'security.dart';
 
 /// Which entries a page keeps.
 final class LogFilter {
   /// Entries of [levels] (any when empty) containing [search].
-  const LogFilter({this.levels = const {}, this.search});
+  const LogFilter({this.levels = const {}, this.search, this.masker});
 
   /// Levels to keep (`error`, `warning`, ...); all when empty.
   final Set<String> levels;
@@ -18,29 +19,90 @@ final class LogFilter {
   /// Text the entry must contain, ignoring case.
   final String? search;
 
+  /// What the entries are shown with: [search] then looks at the masked
+  /// entry; without it, at the text of the file.
+  final Masker? masker;
+
+  /// [search] in lower case, and as the compact JSON of the entry has it
+  /// when it was copied from indented JSON (`"id": 7`).
+  Set<String> get _wanted {
+    final lower = (search ?? '').toLowerCase();
+    return lower.isEmpty ? const {} : {lower, lower.replaceAll('": ', '":')};
+  }
+
   /// A cheap test on the entry's text before it is parsed: false only
   /// when the entry cannot match (the search text or every wanted level
   /// name is missing from it).
   bool mayMatch(String text) {
     final lower = text.toLowerCase();
-    final wanted = search;
-    if (wanted != null &&
-        wanted.isNotEmpty &&
-        !lower.contains(wanted.toLowerCase())) {
+    final wanted = _wanted;
+    if (wanted.isNotEmpty &&
+        !wanted.any(lower.contains) &&
+        !(masker != null && _mayShow(text, wanted.first))) {
       return false;
     }
     return levels.isEmpty || levels.any(lower.contains);
   }
+
+  /// Whether the entry of [text], which does not hold [wanted], may still
+  /// show it: with a character that the JSON escapes, or in the mask.
+  static bool _mayShow(String text, String wanted) =>
+      wanted.contains('*') ||
+      // The one character first: that search is the fast one.
+      (text.contains(r'\') &&
+          (text.contains(r'\u') ||
+              (wanted.contains('"') && text.contains(r'\"')) ||
+              (wanted.contains('/') && text.contains(r'\/')) ||
+              wanted.contains(_escaped)));
+
+  static final RegExp _escaped = RegExp(r'[\\\x00-\x1f]');
 
   /// Whether [entry] passes the filter.
   bool matches(LogEntry entry) {
     if (levels.isNotEmpty && !levels.contains(entry.level)) {
       return false;
     }
-    final text = search;
-    return text == null ||
-        text.isEmpty ||
-        entry.raw.toLowerCase().contains(text.toLowerCase());
+    final wanted = _wanted;
+    if (wanted.isEmpty) {
+      return true;
+    }
+    final masker = this.masker;
+    final texts = masker == null ? [entry.raw] : _shown(entry, masker);
+    return texts
+        .map((text) => text.toLowerCase())
+        .any((text) => wanted.any(text.contains));
+  }
+
+  /// The texts of [entry] as the viewer shows it.
+  static Iterable<String> _shown(LogEntry entry, Masker masker) sync* {
+    final shown = masker.entry(entry);
+    if (!entry.raw.startsWith('{')) {
+      final header = entry.time == null
+          ? ''
+          : '[${entry.time}] ${entry.channel}.${entry.level}: ';
+      final trace = shown['trace'];
+      yield '$header${shown['message']}${trace == null ? '' : '\n$trace'}';
+      return;
+    }
+    for (final name in const [
+      'time',
+      'level',
+      'channel',
+      'message',
+      'error',
+      'trace',
+    ]) {
+      if (shown[name] case final String text) {
+        yield text;
+      }
+    }
+    try {
+      // The context, and the fields of the line that have no place of their
+      // own on the page.
+      yield jsonEncode(masker.json(jsonDecode(entry.raw)));
+    } on FormatException {
+      // Not JSON after all: its text is the message.
+    }
   }
 }
 
