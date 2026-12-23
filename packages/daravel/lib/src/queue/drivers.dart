@@ -887,14 +887,14 @@ final class DatabaseQueue
 
   /// Whether [raw] was pushed by Laravel rather than Daravel.
   ///
-  /// Not a JSON object, a `job` that is not a string, or one with a `\` or
-  /// `@` (a PHP handler such as `Illuminate\Queue\CallQueuedHandler@call`;
-  /// Daravel job names never hold either) is foreign. A `job` that
-  /// [isKnownJob] knows is Daravel's whatever its `data` holds. Otherwise a
-  /// `data` with `commandName`, or a string `command` (Laravel's
-  /// serialized command), is foreign: an unregistered Daravel job with a
-  /// string `command` field is therefore skipped as foreign, never popped;
-  /// register it to have it run. Any other row is Daravel's.
+  /// Not a JSON object, or a `job` that is not a string, is foreign. A `job`
+  /// that [isKnownJob] knows is Daravel's, whatever its name and its `data`
+  /// hold. Otherwise a name with a `\` or `@` (a PHP handler such as
+  /// `Illuminate\Queue\CallQueuedHandler@call`), and a `data` with
+  /// `commandName`, or a string `command` (Laravel's serialized command), is
+  /// foreign: an unregistered Daravel job with a string `command` field is
+  /// therefore skipped as foreign, never popped; register it to have it run.
+  /// Any other row is Daravel's.
   static bool isForeignPayload(
     String raw, {
     bool Function(String jobName)? isKnownJob,
@@ -909,11 +909,14 @@ final class DatabaseQueue
       return true;
     }
     final job = decoded['job'];
-    if (job is! String || job.contains(r'\') || job.contains('@')) {
+    if (job is! String) {
       return true;
     }
     if (isKnownJob != null && isKnownJob(job)) {
       return false;
+    }
+    if (job.contains(r'\') || job.contains('@')) {
+      return true;
     }
     final data = decoded['data'];
     return data is Map<String, Object?> &&
