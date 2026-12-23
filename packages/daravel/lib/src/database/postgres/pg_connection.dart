@@ -1345,16 +1345,20 @@ final class PgWireConnection implements PgConnection {
           _tooLate(call);
           return;
         }
-        _queue.addFirst(call);
-        call = call.payer =
+        final owed = transaction.owed.toList();
+        final payer =
             _ScriptCall(
-                _statements.of('${transaction.owed.join(';')};'),
+                _statements.of('${owed.map((one) => one.sql).join(';')};'),
                 min(call.deadline, latest),
                 transaction,
               )
-              ..paying = _owedBy(transaction)
+              ..paying = owed
               ..work = call.work
               ..latest = latest;
+        // Nothing can fail from here on: the script would wait for ever.
+        call.payer = payer;
+        _queue.addFirst(call);
+        call = payer;
       }
     }
     _active = call;
@@ -1441,7 +1445,7 @@ final class PgWireConnection implements PgConnection {
     }
     final owed = transaction == null || transaction.owed.isEmpty
         ? const <PgStatement>[]
-        : _owedBy(transaction);
+        : transaction.owed.toList(growable: false);
     var parameters = call.isFrozen
         ? call.parameters
         : PgWriter.parametersOf(call.parameters);
@@ -1555,10 +1559,6 @@ final class PgWireConnection implements PgConnection {
         ..execute();
     }
   }
-
-  List<PgStatement> _owedBy(_WireTransaction transaction) => [
-    for (final sql in transaction.owed) _statements.of(sql),
-  ];
 
   /// Whether the statement of [call] is prepared by name: one that comes
   /// again and again, on a connection that has its backend to itself.
@@ -2353,7 +2353,12 @@ final class _WireTransaction implements PgSession, PgSavepoints {
 
   /// What has not been sent yet, in order: BEGIN, savepoints set and released.
   /// The next statement takes it along.
-  final List<String> owed = <String>[PgWireConnection._begin];
+  /// Made here, so a name that cannot be sent fails in the call it came with.
+  late final List<PgStatement> owed = <PgStatement>[
+    _statement(PgWireConnection._begin),
+  ];
+
+  PgStatement _statement(String sql) => _connection._statements.of(sql);
 
   /// Whether BEGIN was sent.
   bool begun = false;
@@ -2381,7 +2386,7 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   Future<void> savepoint(String name) async {
     _connection._check(this, isLast: false);
     if (_connection._mayOwe(this)) {
-      owed.add('SAVEPOINT $name');
+      owed.add(_statement('SAVEPOINT $name'));
     } else {
       await execute('SAVEPOINT $name', const <Object?>[]);
     }
@@ -2396,7 +2401,7 @@ final class _WireTransaction implements PgSession, PgSavepoints {
       // Nothing was done in it, nor in what was set inside it.
       owed.length = at;
     } else {
-      owed.add('RELEASE SAVEPOINT $name');
+      owed.add(_statement('RELEASE SAVEPOINT $name'));
     }
   }
 
@@ -2405,10 +2410,10 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   /// savepoint of the server, and all that were set inside.
   int _owedAt(String name) {
     for (var i = owed.length - 1; i >= 0; i--) {
-      if (owed[i] == 'SAVEPOINT $name') {
+      if (owed[i].sql == 'SAVEPOINT $name') {
         return i;
       }
-      if (owed[i].startsWith('RELEASE ')) {
+      if (owed[i].sql.startsWith('RELEASE ')) {
         break;
       }
     }

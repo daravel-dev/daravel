@@ -150,6 +150,25 @@ void main() {
   }
 
   group('What cannot be sent fails within its own call:', () {
+    test('a savepoint with a NUL in its name', () async {
+      final server = FakeTransactions();
+      final connection = await connected(server);
+      Object? met;
+      await connection
+          .transaction((tx) async {
+            await tx.execute('INSERT 1', const []);
+            try {
+              await (tx as PgSavepoints).savepoint('a\x00b');
+            } catch (error) {
+              met = error;
+            }
+            await tx.script('INSERT 2');
+          })
+          .timeout(const Duration(seconds: 2));
+      expect(met, isA<pg.PgException>());
+      expect(server.committed, [1, 2]);
+    });
+
     test('a value, also of a statement that waits', () async {
       final release = Completer<void>();
       final server = FakeTransactions(
