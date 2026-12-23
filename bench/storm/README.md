@@ -198,6 +198,38 @@ database came back after 4.9 s and all promises held: it is at the limit, not
 safely under it.
 Scenes 1, 2, 4 and 5 were not run on MySQL.
 
+### After finding 4: the database stopped, again
+
+Commit 3f54507d9 (branch db-outage-133), the same scene, arrivals and cores for
+each part, on cores 8-11 this time. Before the start the server's cores were 4 and
+7 % busy with other work for native and 21 to 72 % for `dart:io` (PostgreSQL), and
+33 to 40 % for MySQL.
+
+| Database stopped for 20 s | | native | dart:io |
+|---|---|---|---|
+| PostgreSQL, 2,000 a second | answers before | 38,959 good, 41,041 `500` | 37,040 good, 42,960 `500` |
+| | answers now | 37,323 good, 42,677 `503`, no `500`; longest 0.7 s | 38,318 good, 41,682 `503`, no `500`; longest 0.4 s |
+| | log of the server before / now | 204 MB / **28 KB** | 256 MB / **28 KB** |
+| | `/up/ready` | `503` in 84 of 84, `200` again after 0.2 s | `503` in 84 of 84, `200` again after 0.5 s |
+| MySQL, 400 a second | answers before | 5,991 good, 10,009 `500` | 5,671 good, 10,329 `500` |
+| | answers now | 6,016 good, 9,984 `503`, no `500` | 6,134 good, 9,866 `503`, no `500` |
+| | log of the server now (before: not written down) | 28 KB | 41 KB |
+
+Every `503` had its `Retry-After`. The log names the server's own error
+(`57P01`, then the refused connection), one line a second for each isolate with the
+number of the others.
+
+Two promises broke once each on `dart:io` with PostgreSQL:
+
+- In the run of the table, p99 5 s after the load was 211 ms against 80 ms before
+  it, and the kernel's listen queue overflowed 340 times (finding 1). Run again it
+  held: 28 ms against 46 ms, 38,423 good, 41,577 `503`, a log of 31 KB.
+- In that second run, one job of 3,501 that was answered with success did not run
+  to its end. It ran when the database stopped, and its job class has one attempt
+  (`tries`): that was lost with the connection, and the worker recorded the job in
+  `failed_jobs` after `retry_after`. A job that must survive this needs a second
+  attempt.
+
 ### What was run again
 
 - `dart:io` with the frozen database, on cores 12 to 20 % busy: the same result,
@@ -272,7 +304,9 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    without an answer). Proposal: count the age of the oldest wait still going on
    as a wait of the current window.
 
-4. **A stopped database is answered `500`, and each answer writes a stack trace.**
+4. *(Corrected on branch db-outage-133: `503` with `Retry-After` and one line a
+   second for each isolate, see "After finding 4" below.)*
+   **A stopped database is answered `500`, and each answer writes a stack trace.**
    41,041 and 42,960 requests in 20 s gave 204 MB (native) and 256 MB (`dart:io`)
    of log, 10 to 13 MB a second: an hour at this rate is about 40 GB. Redis down is a `503` with
    `Retry-After` and one line a second with `suppressed`:
@@ -284,15 +318,18 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    --rate 4000`, then look at the size of `results/*-server-*.log`. Proposal: a
    type for "the database cannot be reached", registered there too.
 
-5. **A second process cannot listen on the port of the first.** Both engines end
-   with `Address already in use`. `docs/guide/deployment.md:1635` says that `serve` binds
+5. *(The guide is corrected: "Deploying without a gap" in
+   `docs/guide/deployment.md` shows `APP_PROCESSES` with `SIGHUP` behind HAProxy.)*
+   **A second process cannot listen on the port of the first.** Both engines end
+   with `Address already in use`. `docs/guide/deployment.md:1635` said that `serve` binds
    with `SO_REUSEPORT` and a new server starts beside the old one; Dart 3.14.2's
    `shared: true` shares a socket inside one process only (two `dart` processes
    with `ServerSocket.bind(..., shared: true)` show it). So a plain restart has a
    gap. Proposal: correct the guide; for the new server use `APP_PROCESSES`
    with `SIGHUP` behind a proxy, which lost nothing here.
 
-6. **A killed isolate takes its requests with it.** On `dart:io` 23 of 60,000 requests, on native 1,690 and the 4,277 that found nobody listening. No code can
+6. *(The guide says so now, "What a lost isolate costs"; the engines are as they
+   were.)* **A killed isolate takes its requests with it.** On `dart:io` 23 of 60,000 requests, on native 1,690 and the 4,277 that found nobody listening. No code can
    answer for an isolate that is gone; a proxy that retries `GET` hides most of
    it. On native the whole server ends (`supervisor.dart:856`, documented) and
    every connection until the service manager has started it again is refused.
@@ -304,7 +341,8 @@ Nothing in `packages/*/lib` was changed. Line numbers are those of 1cccc1556.
    took the room of about 1,000 good answers. Proposal: limit the rate in the
    proxy; there is nothing obviously wasteful to point at in the refusal itself.
 
-8. **200 slow readers of an 8 MB answer held 1.8 GB on `dart:io`** (668 MB on native):
+8. *(The guide says so now, "Large answers and slow readers" in
+   `docs/guide/responses.md`; the engines are as they were.)* **200 slow readers of an 8 MB answer held 1.8 GB on `dart:io`** (668 MB on native):
    `Response.text` keeps each body whole in memory until its client has read it.
    While the 200 bodies were made, other requests waited up to 2.9 s. Without the
    slow readers the memory was 317 MB. Large answers belong in a stream or a
