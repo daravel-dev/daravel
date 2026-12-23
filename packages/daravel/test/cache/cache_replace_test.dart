@@ -1,7 +1,19 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+/// Forgets the 200 keys from [start] on; the ones this call deleted.
+Future<List<String>> _forgetAll(String path, DateTime start) async {
+  final cache = CacheRepository(FileStore(path));
+  await Future<void>.delayed(start.difference(DateTime.now()));
+  return [
+    for (var i = 0; i < 200; i++)
+      if (await cache.forget('k$i')) 'k$i',
+  ];
+}
 
 /// `Cache.replace`: a value only where one still is, in every store, so that
 /// what was forgotten meanwhile is not written back.
@@ -59,7 +71,12 @@ void main() {
     final base = Directory.systemTemp.createTempSync('daravel_replace');
     addTearDown(() => base.deleteSync(recursive: true));
     final cache = CacheRepository(FileStore(base.path));
-    int files() => base.listSync(recursive: true).whereType<File>().length;
+    // Windows has one file for the order of all forgets.
+    int files() => base
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((file) => p.basename(file.path) != 'forget.lock')
+        .length;
     for (var i = 0; i < 20; i++) {
       await cache.put('session-$i', 'a');
       expect(await cache.replace('session-$i', 'b'), isTrue);
@@ -82,6 +99,45 @@ void main() {
     }
     expect(await one.forget('k'), isFalse);
   });
+
+  test(
+    'of three isolates one alone forgets an entry of the file store',
+    () async {
+      final base = Directory.systemTemp.createTempSync('daravel_forget');
+      addTearDown(() => base.deleteSync(recursive: true));
+      final path = base.path;
+      final cache = CacheRepository(FileStore(path));
+      for (var i = 0; i < 200; i++) {
+        await cache.put('k$i', i);
+      }
+      final start = DateTime.now().add(const Duration(seconds: 1));
+      final won = await Future.wait([
+        for (var i = 0; i < 3; i++) Isolate.run(() => _forgetAll(path, start)),
+      ]);
+      expect(
+        won.expand((keys) => keys).toList()..sort(),
+        [for (var i = 0; i < 200; i++) 'k$i']..sort(),
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'a file store entry that is being read is forgotten all the same',
+    () async {
+      final base = Directory.systemTemp.createTempSync('daravel_forget');
+      addTearDown(() => base.deleteSync(recursive: true));
+      final cache = CacheRepository(FileStore(base.path));
+      await cache.put('k', 1);
+      final entry = base.listSync(recursive: true).whereType<File>().single;
+      final reader = entry.openSync();
+      final forgotten = cache.forget('k');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      reader.closeSync();
+      expect(await forgotten, isTrue);
+      expect(await cache.get<int>('k'), isNull);
+    },
+  );
 
   test('the ttl is the new one, and an expired value is not there', () async {
     Clock.fake(DateTime.utc(2026, 11, 1, 8));
