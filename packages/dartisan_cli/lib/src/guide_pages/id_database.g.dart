@@ -686,10 +686,15 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   (`DB.connection('mysql')`) gagal, dan command keluar dengan kode 2. Tabel
   Horizon, activity log, session, broadcasting, dan Pulse, yang dibuat di koneksi
   dari pengaturannya (`HORIZON_STORE_CONNECTION`), juga dibuat di database
-  scratch. Bila koneksi itu database lain dari yang dibandingkan, satu baris
-  menyebut setiap tabel yang tidak ada di database yang dibandingkan, dan itu
-  bukan perbedaan; `--connection=<koneksi itu>` membandingkannya, dengan
-  `--tables` untuk tabel-tabel itu saja.
+  scratch. Bila yang dibandingkan adalah koneksi default dan pengaturannya
+  menyebut koneksi lain, tabel yang tidak ada di sana bukan perbedaan: satu
+  baris menyebut tabel itu, koneksinya, dan apa yang harus dijalankan untuk
+  membandingkannya di sana (`--connection=<koneksi itu> --tables=<tabel>`).
+  Dengan `--connection` lain, terutama sebuah URL, tabel yang tidak ada selalu
+  menjadi perbedaan, juga bila pengaturannya menempatkan tabel itu di koneksi
+  lain: command tidak bisa tahu untuk apa database itu. Barisnya lalu menyebut
+  di mana pengaturan itu menempatkannya. Pengaturan yang menyebut koneksi
+  default sama dengan tidak diisi.
 - **Tanpa `--scratch`**, migrasi dijalankan di database sementara pada
   server database yang dibandingkan: `<database>_schema_diff_<suffix>`,
   yang di-drop di akhir, juga saat Ctrl-C atau `SIGTERM` (command lalu

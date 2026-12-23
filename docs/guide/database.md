@@ -651,10 +651,14 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   (`DB.connection('mysql')`) fails, and the command exits 2. The tables of
   Horizon, the activity log, the sessions, broadcasting and Pulse, which are
   made on the connection of their setting (`HORIZON_STORE_CONNECTION`), are made in
-  the scratch database too. When that connection is another database than the
-  one compared, a line names each table the latter lacks, and it is no
-  difference; `--connection=<that connection>` compares them, with `--tables`
-  for them alone.
+  the scratch database too. When the default connection is compared and the
+  setting names another one, a table it lacks is no difference: a line names
+  the table and its connection, and what to run to compare it there
+  (`--connection=<that connection> --tables=<table>`). With any other
+  `--connection`, a URL above all, a table it lacks is always a difference,
+  also when the setting puts it elsewhere: the command cannot tell what that
+  database is for. The line says then where the setting puts it. A setting
+  that names the default connection is as none.
 - **Without `--scratch`**, the migrations run in a temporary database on
   the compared database's server: `<database>_schema_diff_<suffix>`,
   dropped at the end, also on Ctrl-C or `SIGTERM` (the command then

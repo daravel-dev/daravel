@@ -975,18 +975,28 @@ final class SchemaDiffCommand extends DaravelCommand {
         },
       ).run();
       final elsewhere = _elsewhere(app, to);
-      final differences = [
-        for (final d in all)
-          if (d.kind != SchemaDifferenceKind.missingTable ||
-              !elsewhere.containsKey(d.table))
-            d,
-      ];
+      // Only the default connection is right not to have a table that a
+      // setting puts on another one. Another database may be a copy that
+      // takes its place, or the place of that other one: its missing table
+      // stays a difference.
+      final compares = r['connection'] as String? ?? config.defaultConnection;
+      final differences = <SchemaDifference>[];
       for (final d in all) {
-        if (d.kind == SchemaDifferenceKind.missingTable &&
-            elsewhere.containsKey(d.table)) {
+        final own = d.kind == SchemaDifferenceKind.missingTable
+            ? elsewhere[d.table]
+            : null;
+        final counts = own == null || compares != config.defaultConnection;
+        if (counts) {
+          differences.add(d);
+        }
+        if (own case (:final connection, :final setting)) {
+          final where = counts
+              ? 'missing here; $setting puts it on the connection '
+                    '[$connection].'
+              : 'on the connection [$connection] ($setting), not counted here.';
           stdout.writeln(
-            '${d.table}: on the connection ${elsewhere[d.table]}, not in this '
-            'comparison.',
+            '${d.table}: $where To compare it there: '
+            '--connection=$connection --tables=${d.table}',
           );
         }
       }
@@ -1020,25 +1030,30 @@ final class SchemaDiffCommand extends DaravelCommand {
   }
 
   /// The tables that the framework's migrations make on a connection of a
-  /// setting, when that is another database than [compared], with that
-  /// connection and setting: the database compared is right not to have them.
-  static Map<String, String> _elsewhere(
+  /// setting, with that connection and setting. Left out: a setting that
+  /// names the default connection, which is as none, and one whose
+  /// connection is known to be the database [compared].
+  static Map<String, ({String connection, String setting})> _elsewhere(
     Application app,
     ConnectionConfig compared,
   ) {
-    final connections = app.config.section<DatabaseConfig>().connections;
+    final config = app.config.section<DatabaseConfig>();
     return {
       for (final migration in app.container.make<Migrator>().migrations)
         // ignore: invalid_use_of_internal_member (the framework's own)
         if (migration is ConnectionTables)
           // ignore: invalid_use_of_internal_member (the framework's own)
-          if (migration.configuredConnection(app.config) case final name?)
-            if (connections[name] case final own?
+          if (migration.configuredConnection(app.config) case final name?
+              when name != config.defaultConnection)
+            if (config.connections[name] case final own?
                 when !sameDatabase(own, compared))
               // ignore: invalid_use_of_internal_member (the framework's own)
               for (final table in migration.connectionTables)
-                // ignore: invalid_use_of_internal_member (the framework's own)
-                table: '[$name] (${migration.connectionSetting})',
+                table: (
+                  connection: name,
+                  // ignore: invalid_use_of_internal_member (the framework's own)
+                  setting: migration.connectionSetting,
+                ),
     };
   }
 

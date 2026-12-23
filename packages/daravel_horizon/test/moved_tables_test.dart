@@ -30,6 +30,9 @@ Map<String, String> _env = const {};
 String _main = '';
 String _second = '';
 
+/// Another database, `third`: a copy of the default one, say.
+String _third = '';
+
 /// An application whose default connection is `main`, with one more,
 /// `second`; top-level, as `withHorizon` needs.
 Application createApp() => Application.configure(basePath: _env['BASE']!)
@@ -52,6 +55,7 @@ Application createApp() => Application.configure(basePath: _env['BASE']!)
     .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
     .withDatabaseConnection('main', (_) => TestServer.connection(_main))
     .withDatabaseConnection('second', (_) => TestServer.connection(_second))
+    .withDatabaseConnection('third', (_) => TestServer.connection(_third))
     .withBroadcasting()
     .withSession()
     .withMigrations(const [
@@ -83,6 +87,7 @@ void _tests(TestServer server) {
     _env = {'BASE': dir.path, ..._onto('second')};
     _main = await server.database(dir);
     _second = await server.database(dir);
+    _third = await server.database(dir);
   });
 
   Future<T> within<T>(Future<T> Function(MemoryHandler logs) body) async {
@@ -450,5 +455,118 @@ void _tests(TestServer server) {
       expect(await at(_main, tablesOn), isEmpty);
       expect(await at(_second, tablesOn), isNot(contains('sessions')));
     });
+
+    /// `third` with every table but [without].
+    Future<void> copy({String? without}) => within(
+      (_) => at(_third, (db) async {
+        await Migrator(db, App.make<Migrator>().migrations).run();
+        if (without != null) {
+          await db.statement('DROP TABLE $without');
+        }
+      }),
+    );
+
+    test('a setting that names the default connection counts as none: a table '
+        'missing in the database of a URL is a difference', () async {
+      _env = {..._env, ..._onto('main')};
+      await within((_) => App.make<Migrator>().run());
+      await copy();
+      for (final url in [_main, _third]) {
+        final (code, out) = await diff(['--connection=$url']);
+        expect(code, 0, reason: out);
+      }
+      for (final url in [_main, _third]) {
+        await at(url, (db) => db.statement('DROP TABLE sessions'));
+        final (code, out) = await diff(['--connection=$url']);
+        expect(code, 1, reason: out);
+        expect(out, contains('1 difference(s)'));
+        expect(out, isNot(contains('on the connection')));
+      }
+    });
+
+    test('a setting that names another connection: only the default one, by '
+        'its name, is right not to have the table', () async {
+      await within((_) => App.make<Migrator>().run());
+      // The default connection has none of the tables.
+      for (final args in [
+        <String>[],
+        ['--connection=main'],
+      ]) {
+        final (code, out) = await diff(args);
+        expect(code, 0, reason: out);
+        expect(
+          out,
+          contains(
+            'sessions: on the connection [second] (SESSION_CONNECTION), not '
+            'counted here. To compare it there: --connection=second '
+            '--tables=sessions',
+          ),
+        );
+      }
+      await copy(without: 'sessions');
+      for (final connection in [_third, 'third']) {
+        final (code, out) = await diff(['--connection=$connection']);
+        expect(code, 1, reason: out);
+        expect(out, contains('1 difference(s)'));
+        expect(
+          out,
+          contains(
+            'sessions: missing here; SESSION_CONNECTION puts it on the '
+            'connection [second]. To compare it there: --connection=second '
+            '--tables=sessions',
+          ),
+        );
+        expect(out, isNot(contains('horizon_jobs:')));
+      }
+      // The database of the default connection, by its URL.
+      final (code, out) = await diff([
+        '--connection=$_main',
+        '--tables=sessions',
+      ]);
+      expect(code, 1, reason: out);
+      expect(out, contains('sessions: missing here; SESSION_CONNECTION'));
+      // What the line says to run.
+      final (there, said) = await diff([
+        '--connection=second',
+        '--tables=sessions',
+      ]);
+      expect(there, 0, reason: said);
+    });
+
+    if (server.name != 'SQLite') {
+      test('the same server under another host name', () async {
+        String other(String url) {
+          final uri = Uri.parse(url);
+          expect(uri.host, anyOf('127.0.0.1', 'localhost'));
+          return uri
+              .replace(
+                host: uri.host == 'localhost' ? '127.0.0.1' : 'localhost',
+              )
+              .toString();
+        }
+
+        await within((_) => App.make<Migrator>().run());
+        final (code, out) = await diff(['--connection=${other(_second)}']);
+        expect(code, 0, reason: out);
+        await at(_second, (db) => db.statement('DROP TABLE sessions'));
+        final (missing, said) = await diff(['--connection=${other(_second)}']);
+        expect(missing, 1, reason: said);
+        // It is the database of that connection.
+        expect(said, isNot(contains('puts it on')));
+
+        // The default connection, which the settings name.
+        _env = {..._env, ..._onto('main')};
+        await within((_) async {
+          await App.make<DatabaseManager>().table('migrations').delete();
+          await App.make<Migrator>().run();
+        });
+        final (same, told) = await diff(['--connection=${other(_main)}']);
+        expect(same, 0, reason: told);
+        await at(_main, (db) => db.statement('DROP TABLE sessions'));
+        final (lacks, line) = await diff(['--connection=${other(_main)}']);
+        expect(lacks, 1, reason: line);
+        expect(line, isNot(contains('on the connection')));
+      });
+    }
   });
 }
