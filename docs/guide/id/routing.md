@@ -772,7 +772,7 @@ domain boleh membawa port, misalnya `localhost:8000` untuk `{host}`.
 domain itu, dan di sana didahulukan dari fallback tanpa domain.
 
 ## Signed URL
-<!-- sha256:71106eaf80d0 -->
+<!-- sha256:489e94b409b4 -->
 
 ```dart
 router.get('/unsubscribe/{user}', unsubscribe)
@@ -818,8 +818,9 @@ HMAC mengisi kunci dengan byte nol, sehingga placeholder yang seluruhnya nol
 sama dengan kunci kosong, yang dimiliki siapa saja. Entri lain yang tidak
 kosong dilewati, dan boot mencatat peringatan yang menyebut posisinya di
 daftar, bukan nilainya; entri kosong dilewati tanpa peringatan. `APP_KEY`
-yang seluruhnya byte nol tidak meloloskan signed URL apa pun, termasuk yang
-ditandatangani aplikasinya sendiri, dan boot mencatat peringatan.
+yang seluruhnya byte nol hanya bisa boot dengan `APP_ENV=testing`; di sana
+kunci itu tidak meloloskan signed URL apa pun, termasuk yang ditandatangani
+aplikasinya sendiri, dan boot mencatat peringatan.
 
 Daravel 1.28 dan sebelumnya memakai byte hasil decode kunci `base64:` sebagai
 kunci HMAC. URL seperti itu tetap lolos, dengan `APP_KEY` maupun dengan tiap

@@ -421,13 +421,42 @@ final class ModelDefinition<T extends Model> {
     return !guarded.any((column) => column.toLowerCase() == lower);
   }
 
-  /// Whether [key] is one of the [generated] columns, in any letter case.
+  /// Whether [key] names one of the [generated] columns as the grammar
+  /// reads it: trimmed, without a JSON path (`meta->x`), and with or
+  /// without the model's table and schema (`people.full_name`,
+  /// `app.people.full_name`), in any letter case. Another table's prefix
+  /// (`others.full_name`) names another column, as in `Model.increment`'s
+  /// check of the primary key.
   bool isGenerated(String key) {
     if (generated.isEmpty) {
       return false;
     }
-    final lower = key.toLowerCase();
-    return generated.any((column) => column.toLowerCase() == lower);
+    bool listed(String name) {
+      final lower = name.toLowerCase();
+      return generated.any((column) => column.toLowerCase() == lower);
+    }
+
+    if (_plainIdentifier.hasMatch(key)) {
+      return listed(key);
+    }
+    final parts = columnNameParts(key);
+    if (!listed(parts.last)) {
+      return false;
+    }
+    final names = [
+      for (final part in table.split('.')) part.trim().toLowerCase(),
+    ];
+    final prefix = [
+      for (final part in parts.sublist(0, parts.length - 1)) part.toLowerCase(),
+    ];
+    // The table's names and the prefix's agree from the right: `people`,
+    // `app.people` and `people` with the table `app.people`.
+    for (var i = 1; i <= prefix.length && i <= names.length; i++) {
+      if (prefix[prefix.length - i] != names[names.length - i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static final RegExp _plainIdentifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');

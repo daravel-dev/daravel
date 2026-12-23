@@ -130,6 +130,35 @@ void main() {
           'XSRF-TOKEN': 'abc=',
         });
 
+        // A cookie or a token of the test's own, however the header is
+        // spelled.
+        for (final (cookie, token) in [
+          ('cookie', 'x-xsrf-token'),
+          ('Cookie', 'X-XSRF-TOKEN'),
+          ('COOKIE', 'X-Csrf-Token'),
+        ]) {
+          final own = await browser.post(
+            '/echo',
+            headers: {cookie: 'mine=1', token: 'wrong'},
+          );
+          expect(own.jsonMap, {
+            'xsrf': token == 'X-Csrf-Token' ? null : 'wrong',
+            'cookie': 'XSRF-TOKEN=abc%3D; mine=1',
+          }, reason: token);
+          final kept = browser.withHeaders({cookie: 'mine=1', token: 'wrong'});
+          expect((await kept.post('/echo')).jsonMap, own.jsonMap);
+        }
+        // The last one given wins, also in another spelling.
+        final spelled = browser.withHeaders({'accept': 'text/a'}).withHeaders({
+          'Accept': 'text/b',
+        });
+        expect((await spelled.get('/cookies')).jsonMap['accept'], 'text/b');
+        final once = await spelled.get(
+          '/cookies',
+          headers: {'accept': 'text/c'},
+        );
+        expect(once.jsonMap['accept'], 'text/c');
+
         // A plain client keeps nothing and asks for JSON.
         final plain = await client.get('/cookies');
         expect(plain.jsonMap['cookies'], isEmpty);

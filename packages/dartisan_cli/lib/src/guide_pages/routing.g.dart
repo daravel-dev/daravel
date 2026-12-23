@@ -753,8 +753,9 @@ bytes remain once its trailing zero bytes are removed: HMAC pads a key with
 zero bytes, so an all-zero placeholder is the empty key, which anybody has.
 Any other non-blank entry is skipped, and boot logs a warning that names its
 position in the list, not its value; a blank entry is skipped silently.
-An `APP_KEY` that is all zero bytes verifies no signed URL, not even the
-ones the application signs, and boot logs a warning.
+An `APP_KEY` that is all zero bytes boots only with `APP_ENV=testing`; there
+it verifies no signed URL, not even the ones the application signs, and boot
+logs a warning.
 
 Daravel 1.28 and earlier keyed the HMAC with the bytes a `base64:` key
 decodes to. Those URLs still verify, under `APP_KEY` and under each

@@ -120,7 +120,7 @@ final class _Server {
   void configure({required String limiter}) =>
       File(p.join(_directory.path, '.env')).writeAsStringSync('''
 APP_ENV=production
-APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+APP_KEY=base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
 APP_CLUSTERED=true
 APP_ISOLATES=1
 DB_CONNECTION=sqlite

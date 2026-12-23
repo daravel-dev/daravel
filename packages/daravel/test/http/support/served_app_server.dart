@@ -33,7 +33,7 @@ Application createApp() {
       .withEnv({
         'APP_ENV': Platform.environment['SERVED_ENV'] ?? 'production',
         'APP_DEBUG': 'false',
-        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
         // SERVED_DB_CONNECTION=pgsql: configured, never connected to.
         'DB_CONNECTION':
             Platform.environment['SERVED_DB_CONNECTION'] ?? 'sqlite',

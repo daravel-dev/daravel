@@ -5,8 +5,10 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
-final String _key = 'base64:${base64.encode(List<int>.filled(32, 7))}';
-final String _old = 'base64:${base64.encode(List<int>.filled(32, 9))}';
+final String _key =
+    'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}';
+final String _old =
+    'base64:${base64.encode(List<int>.generate(32, (i) => i + 9))}';
 
 ApplicationBuilder _builder(Map<String, String> env) =>
     Application.configure(basePath: Directory.systemTemp.path)

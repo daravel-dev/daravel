@@ -35,7 +35,7 @@ void main() {
   Future<void> boot(Map<String, String> env) async {
     log = MemoryHandler();
     app = Application.configure(basePath: Directory.systemTemp.path).withEnv({
-      'APP_KEY': 'base64:${'A' * 43}=',
+      'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
       'DB_CONNECTION': 'sqlite',
       'DB_DATABASE': ':memory:',
       'LOG_CHANNEL': 'null',

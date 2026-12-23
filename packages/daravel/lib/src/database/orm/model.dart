@@ -2215,7 +2215,8 @@ abstract base class Model implements JsonSerializable, Responsable {
   /// is cast to a `DateTime` only to be written as `jsonDate`: its text is
   /// rewritten instead, without [getAttr] (as Laravel's `attributesToArray`
   /// reads a cast date without `getAttribute`), and any other text goes the
-  /// long way. The cast and the accessors are read from the definition
+  /// long way. The timestamps the model writes go out the same without a
+  /// cast. The cast and the accessors are read from the definition
   /// each time, so a change to them after it was built counts (#750).
   Object? _serializeAttribute(String key, Object? raw) {
     if (raw is String) {
@@ -2240,8 +2241,28 @@ abstract base class Model implements JsonSerializable, Responsable {
         return formatted;
       }
     }
+    // The driver's text of a timestamp the model writes, as the DateTime it
+    // held before the row was read again.
+    if (value is String &&
+        identical(value, raw) &&
+        _isTimestamp(key) &&
+        modelDefinition.casts[key] == null &&
+        !modelDefinition.accessors.containsKey(key)) {
+      return _jsonOfSqlDate(value, dateOnly: false) ??
+          _serialize(
+            // With an offset. Anything else that reads as a date (a zero
+            // date, a number) would come out as another one.
+            _sqlDateStart.hasMatch(value)
+                ? parseDateTime(value) ?? value
+                : value,
+          );
+    }
     return _serialize(value);
   }
+
+  static final RegExp _sqlDateStart = RegExp(
+    r'^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])[ T][0-9]{2}:',
+  );
 
   /// `jsonDate(parseDateTime(text))`, or of its day alone when [dateOnly]
   /// (`Cast.date`), for `Y-m-d` and `Y-m-d H:i:s` (or with `T`) with a

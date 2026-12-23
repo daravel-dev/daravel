@@ -261,6 +261,10 @@ final class _Worker {
   /// its [_TransportClosed]; null on `dart:io`.
   String? transport;
 
+  /// Whether it listens with `dart:io`. True until its [WorkerReady] tells:
+  /// the engine that was named may have fallen back to it.
+  bool sharesListener = true;
+
   /// Whether the supervisor killed it: its server may have drained, but
   /// what it still held (a request in a transaction) stays open.
   bool killed = false;
@@ -525,6 +529,7 @@ final class Supervisor {
     worker.report = null;
     worker.killed = false;
     worker.transport = null;
+    worker.sharesListener = true;
     final generation = ++worker.generation;
     final exitPort = ReceivePort();
     final errorPort = ReceivePort();
@@ -590,7 +595,21 @@ final class Supervisor {
         );
       }
     });
-    exitPort.listen((_) => _onWorkerExit(worker));
+    // Killed before it was ready: of its end only the listener matters.
+    var givenUp = false;
+    exitPort.listen((_) {
+      if (givenUp) {
+        _ending.remove(exitPort);
+        exitPort.close();
+        _onUnclosed(worker);
+        return;
+      }
+      if (!worker.drained) {
+        // Killed once it had drained, it had closed its server.
+        _onUnclosed(worker);
+      }
+      _onWorkerExit(worker);
+    });
     isolate.resume(isolate.pauseCapability!);
     try {
       await ready.future.timeout(options.readyTimeout);
@@ -603,18 +622,28 @@ final class Supervisor {
       // the port once ready and served as a worker nobody tracked,
       // drained or counted, next to the one spawned in its place.
       _ready.remove(worker.index);
+      // It may have bound the port, and has not closed it.
+      var unclosed = error is TimeoutException;
       if (worker.releasing case final releasing?) {
         await releasing.future.timeout(
           _releaseAllowance,
-          onTimeout: () => logger.warning(
-            'Worker ${worker.index} failed to start, and did not close what '
-            'it had opened within ${_releaseAllowance.inSeconds}s; killing '
-            'it. $error',
-          ),
+          onTimeout: () {
+            unclosed = true;
+            logger.warning(
+              'Worker ${worker.index} failed to start, and did not close what '
+              'it had opened within ${_releaseAllowance.inSeconds}s; killing '
+              'it. $error',
+            );
+          },
         );
         worker.releasing = null;
       }
-      exitPort.close();
+      if (unclosed && !_stopping && _keepsEndedListeners) {
+        givenUp = true;
+        _ending.add(exitPort);
+      } else {
+        exitPort.close();
+      }
       errorPort.close();
       worker.exitPort = null;
       worker.errorPort = null;
@@ -667,6 +696,7 @@ final class Supervisor {
         worker.control = message.control;
         worker.port = message.port;
         worker.transport = message.transport;
+        worker.sharesListener = message.transport == null;
         if (_unready) {
           message.control.send('unready');
         }
@@ -821,8 +851,8 @@ final class Supervisor {
   /// not told of an isolate's end: it goes on handing the lost worker its
   /// share of the new connections, and nobody ever answers those, a
   /// replacement notwithstanding. `dart:io` hands them to the isolates
-  /// left. Only the end of the process clears it, so the process manager
-  /// starts the server again.
+  /// left (on Windows with some help, [_onUnclosed]). Only the end of the
+  /// process clears it, so the process manager starts the server again.
   void _lostTransport(_Worker worker, String transport) {
     logger.error(
       'Worker ${worker.index} ended without closing the $transport engine, '
@@ -836,6 +866,67 @@ final class Supervisor {
       ..replaced = null;
     _exitCode = 1;
     unawaited(stop());
+  }
+
+  /// The exit ports of workers killed before they were ready, until their
+  /// isolates have ended.
+  final Set<ReceivePort> _ending = <ReceivePort>{};
+
+  /// The workers whose isolates have ended without closing their server,
+  /// until [_releaseListeners] runs.
+  final Set<int> _unclosed = <int>{};
+
+  /// Whether `dart:io` goes on handing connections to an isolate that has
+  /// ended, as it does on Windows ([_onUnclosed]).
+  bool get _keepsEndedListeners => Platform.isWindows || debugTreatAsWindows;
+
+  /// Has the listener of [worker] released, whose isolate has ended without
+  /// closing its server (it crashed, or was killed).
+  ///
+  /// The isolates share one listener, and `dart:io` hands the new
+  /// connections round among those registered on it. An isolate that ends
+  /// without closing stays registered until its socket object is collected
+  /// as garbage. Linux and macOS pass it over once it has left a few
+  /// connections unaccepted; Windows goes on handing it its share
+  /// (`TokenCounter` in the SDK's `runtime/bin/eventhandler.h`). Such a
+  /// connection waits until the next one comes, which may then wait in its
+  /// place. So the garbage is collected there at once, after the exits that
+  /// have come in by now: one collection serves them all.
+  void _onUnclosed(_Worker worker) {
+    if (_stopping || !worker.sharesListener || !_keepsEndedListeners) {
+      return;
+    }
+    if (_unclosed.isEmpty) {
+      Timer.run(_releaseListeners);
+    }
+    _unclosed.add(worker.index);
+  }
+
+  void _releaseListeners() {
+    final workers = _unclosed.toList()..sort();
+    _unclosed.clear();
+    if (_stopping) {
+      return;
+    }
+    final watch = Stopwatch()..start();
+    final collected = debugCollect();
+    final ended =
+        '${workers.length == 1 ? 'Worker' : 'Workers'} '
+        '${workers.join(' and ')} ended without closing its server';
+    if (collected) {
+      logger.warning(
+        '$ended: collected the garbage of the process, so that Windows hands '
+        'it no more connections (${watch.elapsedMilliseconds} ms).',
+      );
+      return;
+    }
+    logger.error(
+      '$ended, and the garbage collection that releases its listener did not '
+      'run: some new connections wait from now on until another one comes, '
+      'or time out. Restart the server, and run several processes of one '
+      'isolate each on Windows (APP_PROCESSES with APP_ISOLATES=1), which do '
+      'not have this.',
+    );
   }
 
   Future<void> _respawn(_Worker worker) async {
@@ -911,6 +1002,15 @@ final class Supervisor {
   @visibleForTesting
   void Function(int index)? debugBeforeDrain;
 
+  /// Treats this system as Windows when a worker ends without closing its
+  /// server, in tests.
+  @visibleForTesting
+  bool debugTreatAsWindows = false;
+
+  /// Collects the garbage then, and tells whether it did.
+  @visibleForTesting
+  bool Function() debugCollect = collectsGarbage;
+
   /// Handles [message] as one from a worker: a test sends one whose
   /// arrival order it cannot otherwise bring about.
   @visibleForTesting
@@ -928,8 +1028,14 @@ final class Supervisor {
     logger.info('Rolling restart of ${_workers.length} workers.');
     for (final worker in _workers) {
       final started = watch.elapsed;
+      var killed = false;
       WorkerRestartOutcome outcome(WorkerRestartStatus status) =>
-          WorkerRestartOutcome(worker.index, status, watch.elapsed - started);
+          WorkerRestartOutcome(
+            worker.index,
+            status,
+            watch.elapsed - started,
+            killed: killed,
+          );
       final isolate = worker.isolate;
       if (stopped ||
           _stopping ||
@@ -958,7 +1064,7 @@ final class Supervisor {
             logger.warning(
               'Killing worker ${worker.index} after its drain timed out.',
             );
-            worker.killed = true;
+            worker.killed = killed = true;
             isolate.kill(priority: Isolate.immediate);
             return exited.future;
           },
@@ -1269,6 +1375,10 @@ final class Supervisor {
     }
     _finished = true;
     _inbox.close();
+    for (final port in _ending) {
+      port.close();
+    }
+    _ending.clear();
     if (ownsCoordinator) {
       coordinator.close();
     }
@@ -1543,7 +1653,12 @@ enum WorkerRestartStatus {
 /// One worker's part of a [RollingRestart].
 final class WorkerRestartOutcome {
   /// Worker [index] ended as [status] after [elapsed].
-  const WorkerRestartOutcome(this.index, this.status, this.elapsed);
+  const WorkerRestartOutcome(
+    this.index,
+    this.status,
+    this.elapsed, {
+    this.killed = false,
+  });
 
   /// The worker's index.
   final int index;
@@ -1553,6 +1668,11 @@ final class WorkerRestartOutcome {
 
   /// From its turn to its replacement's readiness (or the round's end).
   final Duration elapsed;
+
+  /// Whether its isolate had to be killed because its drain timed out, which
+  /// cuts off the requests it was still answering. [status] tells how its
+  /// replacement fared.
+  final bool killed;
 }
 
 /// The outcome of [Supervisor.rollingRestart].
@@ -1572,12 +1692,22 @@ final class RollingRestart {
       workers.isNotEmpty &&
       workers.every((w) => w.status == WorkerRestartStatus.restarted);
 
-  /// How many workers ended in each status (`restarted 3`, ...).
-  String get summary => [
-    for (final status in WorkerRestartStatus.values)
-      if (workers.any((w) => w.status == status))
-        '${status.name} ${workers.where((w) => w.status == status).length}',
-  ].join(', ');
+  /// How many workers ended in each status, and how many of those had to be
+  /// killed (`restarted 3 (1 killed), failed 1`).
+  String get summary {
+    final parts = <String>[];
+    for (final status in WorkerRestartStatus.values) {
+      final ended = workers.where((w) => w.status == status);
+      final killed = ended.where((w) => w.killed).length;
+      if (ended.isNotEmpty) {
+        parts.add(
+          '${status.name} ${ended.length}'
+          '${killed == 0 ? '' : ' ($killed killed)'}',
+        );
+      }
+    }
+    return parts.join(', ');
+  }
 }
 
 /// Dispatched in the main isolate after each [Supervisor.rollingRestart]

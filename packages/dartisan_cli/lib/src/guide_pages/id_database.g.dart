@@ -1838,6 +1838,12 @@ sama seperti kolom yang tidak valid. Update mempertahankan key lain dan tipe JSO
 nilainya, juga pada kolom `NULL`. Path bersarang butuh induknya di PostgreSQL dan
 MySQL, sama seperti Laravel; SQLite membuatnya.
 
+`whereJsonContains` menerima sebuah nilai, list yang semua elemennya harus ada
+(`['admin', 'editor']`), atau map yang harus menjadi bagian dari objeknya
+(`{'address': {'city': 'Bandung'}}`), di SQLite juga. Baris yang kolom atau
+path-nya `NULL` tidak cocok dengan kondisi itu maupun kebalikannya
+(`not: true`).
+
 Satu kolom utuh menerima `Map` sebagai JSON di semua driver, pada `insert`,
 `update`, `upsert`, dan binding, sehingga baris yang sama menyimpan hal yang
 sama di SQLite saat test dan di MySQL saat production:
@@ -1986,6 +1992,13 @@ Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash
 MySQL (`'it\'s'`) atau komentar: di SQL seperti itu, jangan menulis literal
 ber-`\'` atau `:name` di dalam komentar, dan kirim nilai sebagai binding.
+
+Di PostgreSQL `?` juga operator milik `jsonb`. Tulis sebagai `??` di SQL mentah,
+seperti dengan PDO di Laravel; `??|` dan `??&` adalah `?|` dan `?&`:
+
+```dart
+await DB.table('users').whereRaw("meta ?? 'admin' AND id = ?", [42]).get();
+```
 
 - MySQL dan MariaDB memeriksa setiap teks statement baru yang dikirim tanpa
   binding dengan sebuah prepare yang langsung ditutup, lalu mengingat teks
@@ -2303,7 +2316,11 @@ DB.listenTransactions((event) {
 
 Aplikasi juga mengirimnya sebagai event `TransactionBeginning`,
 `TransactionCommitted`, dan `TransactionRolledBack`, untuk `Event.listen`. Listener
-yang gagal tidak memengaruhi transaksi.
+yang gagal tidak memengaruhi transaksi; error-nya dicatat di log sebagai
+warning. Callback `DB.listenTransactions` berjalan langsung di tempat: yang
+melempar error saat transaksi atau savepoint dimulai membuatnya di-rollback, dan
+yang melempar error setelah commit membuat `DB.transaction` melempar error,
+sementara barisnya sudah ter-commit.
 
 Listener yang menulis ke database sebaiknya melakukannya setelah transaksi
 terluar berakhir (`depth` 1). Event dengan `depth` lebih tinggi datang saat

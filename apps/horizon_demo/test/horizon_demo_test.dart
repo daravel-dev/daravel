@@ -80,7 +80,7 @@ void main() {
     HorizonDashboard.auth(null);
     await boot({
       'APP_ENV': 'production',
-      'APP_KEY': 'base64:${base64.encode(List.filled(32, 3))}',
+      'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 3))}',
     });
     expect((await client.get('/horizon')).status, 403);
     expect((await client.get('/horizon/api/stats')).status, 403);
