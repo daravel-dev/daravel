@@ -135,6 +135,102 @@ void main() {
     });
   });
 
+  test(
+    'on the native core nobody reads all headers before the handler does',
+    () async {
+      final unread = <bool>[];
+      final engine = await serve((router) {
+        router.get('/', (request) {
+          unread.add(request.headers.unreadLength > 0);
+          request.headers.first('cookie');
+          unread.add(request.headers.unreadLength > 0);
+          request.headers.names;
+          unread.add(request.headers.unreadLength > 0);
+          return 'ok';
+        });
+      });
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}/'),
+      );
+      request.headers.add('cookie', 'a=b');
+      await (await request.close()).drain<void>();
+      expect(
+        unread,
+        onNativeCore ? [true, true, false] : [false, false, false],
+      );
+    },
+  );
+
+  test(
+    'the headers of a request stay its own, whenever they are read',
+    () async {
+      final kept = <Request>[];
+      final late = <Object?>[];
+      final session = Completer<Object?>();
+      final go = Completer<void>();
+      final engine = await serve((router) {
+        router
+          ..get('/keep', (request) {
+            kept.add(request);
+            request.defer(() => late.add(request.headers.all('x-mine')));
+            return 'ok';
+          })
+          ..get(
+            '/socket',
+            (request) => Response.webSocket((socket, _) async {
+              await go.future;
+              session.complete([
+                request.headers.all('x-mine'),
+                request.headers.toSingleValueMap()['x-other'],
+              ]);
+              await socket.close();
+            }),
+          );
+      });
+      Future<void> ask(int i) async {
+        final request = await client.getUrl(
+          Uri.parse('http://127.0.0.1:${engine.port}/keep'),
+        );
+        request.headers
+          ..add('X-Mine', 'mine $i')
+          ..add('x-other', 'other $i ${'x' * (i + 1)}');
+        await (await request.close()).drain<void>();
+      }
+
+      WebSocket? socket;
+      if (testEngine == 'io' || onNativeCore) {
+        socket = await WebSocket.connect(
+          'ws://127.0.0.1:${engine.port}/socket',
+          headers: {'x-mine': 's, t', 'x-other': 'of the session'},
+        );
+      } else {
+        session.complete(null);
+      }
+      for (var i = 0; i < 50; i++) {
+        await ask(i);
+      }
+      go.complete();
+      if (socket != null) {
+        expect(await session.future, [
+          ['s, t'],
+          'of the session',
+        ]);
+        await socket.close();
+      }
+      await settled(engine);
+      expect(kept, hasLength(50));
+      for (final (i, request) in kept.indexed) {
+        expect(late[i], ['mine $i']);
+        expect(request.headers.first('X-Other'), 'other $i ${'x' * (i + 1)}');
+        expect(
+          request.headers.toSingleValueMap(),
+          containsPair('x-mine', 'mine $i'),
+        );
+        expect(request.headers.all('x-mine'), ['mine $i']);
+      }
+    },
+  );
+
   test('the URI is the one the request came with, whenever it is asked '
       'for', () async {
     final engine = await serve(
