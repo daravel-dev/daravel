@@ -57,7 +57,9 @@ jobs:
   test:
     name: Tests of the core
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The suites of the last step take about ten minutes: two files, most of
+    # it in one of them.
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
