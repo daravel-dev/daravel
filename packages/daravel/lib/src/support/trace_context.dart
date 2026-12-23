@@ -1,5 +1,4 @@
-import 'dart:math';
-
+import '../foundation/secure_random.dart';
 import '../http/headers.dart';
 
 /// The W3C Trace Context a request arrived with: `traceparent` per
@@ -213,15 +212,11 @@ final class TraceContext {
 
   static bool _isOws(int unit) => unit == 0x20 || unit == 0x09;
 
-  static final Random _random = Random.secure();
-
   static String _newSpanId() {
     while (true) {
-      final high = _random.nextInt(1 << 32);
-      final low = _random.nextInt(1 << 32);
-      if (high != 0 || low != 0) {
-        return high.toRadixString(16).padLeft(8, '0') +
-            low.toRadixString(16).padLeft(8, '0');
+      final id = IdRandom.instance.hex(2);
+      if (!_isZero(id)) {
+        return id;
       }
     }
   }

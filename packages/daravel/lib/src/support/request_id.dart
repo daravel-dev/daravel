@@ -1,21 +1,15 @@
-import 'dart:math';
-
 import '../foundation/env.dart';
+import '../foundation/secure_random.dart';
 
 /// Generates opaque, URL-safe request identifiers, and checks the ones a
 /// trusted proxy sends (`REQUEST_ID_TRUST_HEADER`).
 final class RequestId {
   const RequestId._();
 
-  static final Random _random = Random.secure();
-
-  /// 24 hex characters (96 bits of entropy), drawn as three 32-bit values:
-  /// each `Random.secure()` call reads from the OS, so fewer calls matter on
-  /// a per-request path.
-  static String generate() => _word() + _word() + _word();
-
-  static String _word() =>
-      _random.nextInt(1 << 32).toRadixString(16).padLeft(8, '0');
+  /// 24 hex characters (96 bits), as unpredictable as those of
+  /// `Random.secure()`: from [IdRandom], which asks the system once for
+  /// many requests, not three times for each.
+  static String generate() => IdRandom.instance.hex(3);
 
   static final RegExp _valid = RegExp(r'^[A-Za-z0-9._-]{8,128}$');
 

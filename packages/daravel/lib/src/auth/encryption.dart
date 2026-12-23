@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -7,6 +6,7 @@ import 'package:cryptography/cryptography.dart' as cg;
 
 import '../foundation/exceptions.dart';
 import '../foundation/php_serialize.dart';
+import '../foundation/secure_random.dart';
 import 'hashing.dart' show constantTimeEquals;
 
 /// Symmetric ciphers supported by [Encrypter].
@@ -120,7 +120,8 @@ final class Encrypter {
   }
 
   /// Generates a fresh `base64:<32 random bytes>` key.
-  static String generateKey() => 'base64:${base64.encode(_randomBytes(32))}';
+  static String generateKey() =>
+      'base64:${base64.encode(secureRandomBytes(32))}';
 
   /// Serializes [value] as PHP `serialize()` would (Laravel's
   /// `Crypt::encrypt`) then encrypts it: maps and lists become PHP arrays,
@@ -166,7 +167,7 @@ final class Encrypter {
     final Map<String, String> payload;
     switch (cipher) {
       case .aes256gcm:
-        final iv = _randomBytes(12);
+        final iv = secureRandomBytes(12);
         final box = await cg.AesGcm.with256bits().encrypt(
           plain,
           secretKey: secret,
@@ -179,7 +180,7 @@ final class Encrypter {
           'tag': base64.encode(box.mac.bytes),
         };
       case .aes256cbc:
-        final iv = _randomBytes(16);
+        final iv = secureRandomBytes(16);
         final box = await cg.AesCbc.with256bits(
           macAlgorithm: cg.MacAlgorithm.empty,
         ).encrypt(plain, secretKey: secret, nonce: iv);
@@ -285,11 +286,4 @@ final class Encrypter {
 
   static String _hmac(List<int> key, String data) =>
       crypto.Hmac(crypto.sha256, key).convert(utf8.encode(data)).toString();
-
-  static Uint8List _randomBytes(int length) {
-    final random = Random.secure();
-    return Uint8List.fromList(
-      List<int>.generate(length, (_) => random.nextInt(256)),
-    );
-  }
 }
