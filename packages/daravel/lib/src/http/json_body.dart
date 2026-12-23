@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../foundation/utf8_json.dart';
+import 'json_reader.dart';
 
 /// The JSON value in the UTF-8 [bytes] of a request body.
 ///
@@ -10,6 +11,13 @@ import '../foundation/utf8_json.dart';
 /// it, and a response or a stored row holding one could no longer be
 /// encoded as JSON (a lasting 500).
 Object? decodeJsonBody(List<int> bytes) {
+  if (bytes is Uint8List) {
+    final reader = JsonReader(bytes);
+    final value = reader.read();
+    if (!reader.gaveUp) {
+      return value;
+    }
+  }
   if (!_mayOverflow(bytes)) {
     try {
       return decodeUtf8Json(bytes);

@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/src/http/json_body.dart';
+import 'package:daravel/src/http/json_reader.dart';
 import 'package:test/test.dart';
 
 /// How a body was decoded before: its text first, each value revived.
@@ -79,6 +80,80 @@ void main() {
         }
       }
       same(bytes);
+    }
+  });
+
+  test('and for generated bodies, as they are and with a byte changed', () {
+    final random = Random(133);
+    T one<T>(List<T> from) => from[random.nextInt(from.length)];
+    String space() => random.nextInt(6) == 0 ? one([' ', '\n', '\t ']) : '';
+    String digits(int most) =>
+        [for (var n = random.nextInt(most); n >= 0; n--) random.nextInt(10)]
+            .join();
+    String number() => [
+      one(['', '', '-']),
+      one([
+        '0',
+        '${1 + random.nextInt(9)}${one(['', digits(20)])}',
+      ]),
+      one(['', '', '.${digits(18)}']),
+      one([
+        '',
+        '',
+        '',
+        'e${one(['', '-', '+'])}${digits(3)}',
+      ]),
+    ].join();
+    String text() =>
+        '"${[
+          for (var n = random.nextInt(4); n > 0; n--) one(['name', 'a', 'é', '€', '😀', '\u{feff}', '\u007f', r'\n', r'\\', r'\"', r'\/', r'\b\f\r\t', r'\u00e9', r'\uD83D\uDE00', r'\ud83d', r'\u0000', ' ', '*.x', 'k' * 40]),
+        ].join()}"';
+    String value(int depth) => switch (random.nextInt(depth > 5 ? 5 : 9)) {
+      0 => one(['true', 'false', 'null']),
+      1 || 2 => number(),
+      3 || 4 => text(),
+      5 || 6 =>
+        '[${space()}${[for (var n = random.nextInt(4); n > 0; n--) '${value(depth + 1)}${space()}'].join(',${space()}')}]',
+      _ =>
+        '{${space()}${[for (var n = random.nextInt(4); n > 0; n--) '${text()}${space()}:${space()}${value(depth + 1)}${space()}'].join(',${space()}')}}',
+    };
+    var read = 0;
+    for (var i = 0; i < 40000; i++) {
+      final bytes = utf8.encode('${space()}${value(0)}${space()}');
+      same(bytes);
+      final reader = JsonReader(bytes)..read();
+      read += reader.gaveUp ? 0 : 1;
+      final changed = [...bytes]
+        ..[random.nextInt(bytes.length)] = random.nextInt(256);
+      same(changed);
+    }
+    // Most of them by the reader itself, and not all.
+    expect(read, inInclusiveRange(20000, 39000));
+  });
+
+  test('the maps and lists are those of jsonDecode, to change as well', () {
+    final body = decodeJsonBody(
+      Uint8List.fromList(utf8.encode('{"b":[1,{"c":2.50}],"a":"x","b":[3]}')),
+    );
+    final expected = jsonDecode('{"b":[1,{"c":2.50}],"a":"x","b":[3]}');
+    expect(body.runtimeType, expected.runtimeType);
+    final map = body! as Map<String, dynamic>;
+    expect(map.keys, ['b', 'a']);
+    expect(map['b'].runtimeType, <dynamic>[].runtimeType);
+    (map['b'] as List<dynamic>).add('more');
+    map['c'] = null;
+    expect(map, {
+      'b': [3, 'more'],
+      'a': 'x',
+      'c': null,
+    });
+  });
+
+  test('a nesting on both sides of where the reader stops', () {
+    for (final depth in [1, 63, 64, 65, 66, 200]) {
+      same(utf8.encode('${'[' * depth}1${']' * depth}'));
+      same(utf8.encode('${'{"a":' * depth}[]${'}' * depth}'));
+      same(utf8.encode('[' * depth));
     }
   });
 
