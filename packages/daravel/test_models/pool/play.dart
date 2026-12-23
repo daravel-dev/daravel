@@ -525,9 +525,14 @@ final class Play {
     if (world.isPaused && !pool.isClosing) {
       can['the pause is over'] = () => world.isPaused = false;
     }
-    if (world.asksAgain && !world.isPaused && !pool.isClosing) {
+    if (world.asksAgain &&
+        world.asked < 2 &&
+        !world.isPaused &&
+        !pool.isClosing) {
       can['the pool asks again'] = () {
-        world.asksAgain = false;
+        world
+          ..asksAgain = false
+          ..asked += 1;
         pool.askAgain();
       };
     }
@@ -824,7 +829,7 @@ final class Play {
     final parts = <Object>[
       pool.taken, ' ', pool.promised, ' ', pool.ending, ' ', //
       pool.isClosing, ' ', forced ?? '-', _closing, //
-      ' ', pool.room, world.isPaused, world.asksAgain,
+      ' ', pool.room, world.isPaused, world.asksAgain, world.asked,
     ];
     final names = <PgWireConnection, int>{};
     for (final connection in world.all) {

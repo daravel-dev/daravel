@@ -601,13 +601,13 @@ final class PgWirePool implements PgPool {
   @override
   Future<void> close({bool force = false}) async {
     _isClosing = true;
-    _recovery.stop();
     _alarm.stop();
     for (final waiting in [_waiters, _readers]) {
       while (waiting.isNotEmpty) {
         waiting.removeFirst().turn.completeError(_closing(), StackTrace.empty);
       }
     }
+    _recovery.stop();
     final free = _free.toList();
     _free.clear();
     final ending = [
