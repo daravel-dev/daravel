@@ -112,9 +112,11 @@ becomes the HTML part inside the mail theme (header with `APP_NAME`, a
 white card, the footer), and the text part unless `text:` is given.
 Laravel's components are written as in Blade, or with `mailButton` and
 `mailPanel`, which escape what they are given. In a `mailPanel` markdown
-still works (`**bold**`), and HTML is shown as it is written; for HTML or a
-button in a panel, write the `<x-mail::panel>` tag as below and escape other
-people's text yourself:
+still works (`**bold**`, links and images too), and HTML is shown as it is
+written; for HTML or a button in a panel, write the `<x-mail::panel>` tag as
+below and escape other people's text yourself. As in Laravel, a markdown link
+or image to `javascript:`, `vbscript:`, `file:` or `data:` (a PNG, GIF, JPEG or
+WebP image excepted) gets no address:
 
 ```dart
 @override
