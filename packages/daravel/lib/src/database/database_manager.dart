@@ -535,9 +535,11 @@ final class DatabaseManager {
   @internal
   QueryExecutor? readyExecutor([String? name]) {
     final connectionName = name ?? config.defaultConnection;
-    var executor = _activeScope(name)?.executor;
+    // Looked for once: most queries are outside every transaction.
+    final scope = Zone.current[_scopeKey] as _TransactionScope?;
+    var executor = scope?.levelOn(this, connectionName)?.executor;
     if (executor == null) {
-      _ensureNotGivenUp('a query on another connection');
+      scope?.ensureNotGivenUp('a query on another connection');
       executor = _connections[connectionName];
     }
     return executor == null
