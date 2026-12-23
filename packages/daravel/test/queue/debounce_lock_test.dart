@@ -196,6 +196,16 @@ void debounceLockTests(
     );
   }
 
+  Future<bool> refusesOldReads() async {
+    if (environment()['DB_CONNECTION'] != 'mysql') {
+      return false;
+    }
+    final setting = await DB.select(
+      "SHOW VARIABLES LIKE 'innodb_snapshot_isolation'",
+    );
+    return setting.isNotEmpty && setting.single.values.last == 'ON';
+  }
+
   Future<List<Map<String, Object?>>> counters() => app.run(
     () => DB.table('cache').where('key', 'like', '%debounced_job_order%').get(),
   );
@@ -355,6 +365,47 @@ void debounceLockTests(
       }
       await work();
       expect(_ran, hasLength(1));
+    });
+  }
+
+  // MariaDB 11.6 and later refuse to write a row that changed since the
+  // transaction first read (error 1020), here the counter, and undo the whole
+  // transaction.
+  for (final attempts in [1, 2]) {
+    test('a transaction that read before another one dispatched the job can '
+        'dispatch it too, on MariaDB at its next attempt '
+        '(attempts: $attempts)', () async {
+      await push(0, 'a');
+      final outside = Zone.current;
+      var tried = 0;
+      Object? refused;
+      await app.run(() async {
+        try {
+          await DB.transaction(() async {
+            await DB.table('cache').count();
+            if (++tried == 1) {
+              await outside.run(() => push(1, 'a'));
+            }
+            await Queue.manager.push(const Sync(2, 'a'), afterCommit: false);
+          }, attempts: attempts);
+        } on QueryException catch (error) {
+          refused = error;
+        }
+      });
+      final refuses = await app.run(refusesOldReads);
+      expect(tried, refuses ? attempts : 1);
+      expect(
+        refused,
+        refuses && attempts == 1
+            ? isA<QueryException>().having(
+                (e) => '$e',
+                'message',
+                contains('1020'),
+              )
+            : isNull,
+      );
+      await work();
+      expect(_ran, [refused == null ? 2 : 1]);
     });
   }
 

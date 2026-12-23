@@ -584,6 +584,13 @@ Horizon):
   menunggu di antara percobaan seperti job `WithoutOverlapping`, dan job pada
   percobaan terakhirnya dijalankan, sudah digantikan atau belum: dengan
   `tries: 1`, nilai default, itu berarti langsung.
+  Di MariaDB 11.6 atau lebih baru, dengan lock di tabel `cache`, dispatch
+  debounced yang tidak menunggu commit (`beforeCommit()`,
+  `QUEUE_AFTER_COMMIT=false`) bisa membatalkan transaction tempat ia berada:
+  bila transaction itu sudah membaca sesuatu, dan job yang sama di-dispatch di
+  tempat lain sejak itu, server menolak dengan error 1020. Biarkan dispatch
+  menunggu commit seperti bawaannya, beri transaction itu `attempts:`, atau
+  taruh lock-nya di Redis (`QUEUE_UNIQUE_LOCK_STORE`).
 
 ### Memangkas job gagal dan batch
 

@@ -285,7 +285,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:cf91498dc0bd -->
+<!-- sha256:b2c61cf5eeca -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -586,6 +586,13 @@ Horizon):
   menunggu di antara percobaan seperti job `WithoutOverlapping`, dan job pada
   percobaan terakhirnya dijalankan, sudah digantikan atau belum: dengan
   `tries: 1`, nilai default, itu berarti langsung.
+  Di MariaDB 11.6 atau lebih baru, dengan lock di tabel `cache`, dispatch
+  debounced yang tidak menunggu commit (`beforeCommit()`,
+  `QUEUE_AFTER_COMMIT=false`) bisa membatalkan transaction tempat ia berada:
+  bila transaction itu sudah membaca sesuatu, dan job yang sama di-dispatch di
+  tempat lain sejak itu, server menolak dengan error 1020. Biarkan dispatch
+  menunggu commit seperti bawaannya, beri transaction itu `attempts:`, atau
+  taruh lock-nya di Redis (`QUEUE_UNIQUE_LOCK_STORE`).
 
 ### Memangkas job gagal dan batch
 <!-- sha256:3a9d378141a4 -->
