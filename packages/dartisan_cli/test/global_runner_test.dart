@@ -4,6 +4,8 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// The global `dartisan` inside a project that does not compile: a project
 /// of one package without dependencies, so `dart run` needs no network.
 void main() {
@@ -22,7 +24,7 @@ void main() {
     ], workingDirectory: root.path);
     expect(got.exitCode, 0, reason: '${got.stderr}');
   });
-  tearDown(() => root.delete(recursive: true));
+  tearDown(() => deleteTempDirectory(root));
 
   void projectCli(String source) =>
       File(p.join(root.path, 'bin', 'dartisan.dart')).writeAsStringSync(source);

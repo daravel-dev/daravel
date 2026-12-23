@@ -291,6 +291,13 @@ yang kelima dalam satu menit adalah crash loop: server berhenti, dan
 `Application.serveWith` mengembalikan exit code 1, yang dipasang
 `bin/server.dart` hasil generate sebagai exit code proses.
 
+Di Windows, jalankan beberapa proses berisi satu isolate (`APP_PROCESSES`
+dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)). Dengan beberapa
+isolate dalam satu proses, jalankan ulang server setelah sebuah worker crash
+di sana, atau setelah rolling restart terpaksa mematikan worker yang
+terblokir: sejak itu sebagian koneksi baru tidak pernah dijawab, walaupun
+worker penggantinya sudah berjalan.
+
 ### Isolate yang berjalan pada saat yang sama
 
 Semua isolate dalam satu proses adalah satu grup bagi Dart VM: isolate
