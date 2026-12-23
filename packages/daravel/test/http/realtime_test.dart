@@ -439,6 +439,23 @@ void main() {
       await pumpEventQueue();
       expect(made, lessThan(20));
       await body.cancel();
+
+      // Nor does it take a burst of one turn.
+      var taken = 0;
+      final burst = StreamController<Object?>(sync: true);
+      final stalled = sseStream(
+        burst.stream,
+        heartbeat: null,
+        maxBufferedBytes: 10000,
+      ).listen((_) {})..pause();
+      await pumpEventQueue();
+      while (taken < 100000 && burst.hasListener) {
+        taken++;
+        burst.add('x' * 1000);
+      }
+      expect(taken, lessThan(20));
+      await stalled.cancel();
+      await burst.close();
     });
 
     test('finished SSE streams leave no DrainSignal listener (#150)', () async {
