@@ -108,6 +108,36 @@ void main() {
         );
       });
 
+      test('add lists the key it writes, and no other', () async {
+        Clock.freeze();
+        final now = Clock.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+        final tagged = cache.tags(['people']);
+        final list = '${prefix}c_tag:people:entries';
+        Future<Object?> score(String key) => client.command([
+          'ZSCORE',
+          list,
+          '${namespace(['people'])}:$key',
+        ]);
+        expect(await tagged.add('John', 'x'), isTrue);
+        expect(await score('John'), '-1');
+        const minute = Duration(minutes: 1);
+        expect(await tagged.add('Anne', 'x', ttl: minute), isTrue);
+        expect(await score('Anne'), '${now + 60}');
+        // Neither is written, so neither expires sooner, or never.
+        const second = Duration(seconds: 1);
+        expect(await tagged.add('John', 'y', ttl: second), isFalse);
+        expect(await score('John'), '-1');
+        expect(await tagged.add('Anne', 'y'), isFalse);
+        expect(await score('Anne'), '${now + 60}');
+        // Listed since a value that has expired: the new one counts.
+        await tagged.forget('Anne');
+        expect(await tagged.add('Anne', 'z'), isTrue);
+        expect(await score('Anne'), '-1');
+        await tagged.flush();
+        expect(await tagged.get<String>('John'), isNull);
+        expect(await tagged.get<String>('Anne'), isNull);
+      });
+
       test('stale entries leave the lists', () async {
         Clock.freeze();
         final tagged = cache.tags(['news']);

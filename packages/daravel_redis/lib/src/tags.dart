@@ -110,12 +110,20 @@ final class RedisTaggedCacheStore
           put(key, value, ttl: ttl),
       ]);
 
+  /// Listed before the value is there, so that a flush finds it whatever
+  /// happens in between. The expiry on the lists is that of the value: one
+  /// that was there already keeps its own.
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    if (ttl != null && ttl > Duration.zero) {
-      await _addEntry(key, ttl: ttl);
+    if (ttl != null && ttl <= Duration.zero) {
+      return store.add(_value(key), value, ttl: ttl);
     }
-    return store.add(_value(key), value, ttl: ttl);
+    await _addEntry(key, ttl: ttl, onlyNew: true);
+    if (!await store.add(_value(key), value, ttl: ttl)) {
+      return false;
+    }
+    await _addEntry(key, ttl: ttl);
+    return true;
   }
 
   /// A key that is there is on the tags' lists already; its expiry there
