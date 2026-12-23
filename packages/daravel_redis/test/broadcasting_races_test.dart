@@ -452,7 +452,9 @@ final class _Proxy {
   final List<Socket> _sockets = [];
   final List<_Hold> _holds = [];
 
-  String get url => 'redis://127.0.0.1:${_listener.port}';
+  /// With the user and the database of the server's own.
+  String get url =>
+      _redis.replace(host: '127.0.0.1', port: _listener.port).toString();
 
   /// The connection ends at a command that matches it.
   Pattern? cut;

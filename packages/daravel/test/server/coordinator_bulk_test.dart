@@ -5,6 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 import '../support/in_time.dart';
+import 'support/worker_isolates.dart';
 
 /// A bulk service whose answers wait until the test lets them go: what it
 /// received, in order, and how many it holds unanswered.
@@ -103,6 +104,45 @@ final class _OrderedBulk with PrioritizedService implements CoordinatorService {
     (byWorker[args['w']] ??= []).add(args['n']! as int);
     return null;
   }
+
+  @override
+  Map<String, Object?> stats() => const {};
+}
+
+/// Calls [onCall] for each call, a normal one.
+final class _Again implements CoordinatorService {
+  _Again(this.onCall);
+
+  final void Function() onCall;
+
+  @override
+  String get name => 'again';
+
+  @override
+  Object? handle(String op, Map<String, Object?> args) {
+    onCall();
+    return null;
+  }
+
+  @override
+  Map<String, Object?> stats() => const {};
+}
+
+/// Another service, served at once in every state.
+final class _Critical with PrioritizedService implements CoordinatorService {
+  _Critical(this.inner);
+
+  final CoordinatorService inner;
+
+  @override
+  CoordinatorPriority get priority => CoordinatorPriority.critical;
+
+  @override
+  String get name => 'critical';
+
+  @override
+  FutureOr<Object?> handle(String op, Map<String, Object?> args) =>
+      inner.handle(op, args);
 
   @override
   Map<String, Object?> stats() => const {};
@@ -314,6 +354,37 @@ void main() {
     held.hold = false;
     held.releaseAll();
     expect(await next, 1);
+  });
+
+  test('a call that times out while the coordinator has not come to it holds '
+      'its place: no more than the window lie on the port', () async {
+    final gate = CallGate(coordinator.listen())..holdCall = (_) => true;
+    addTearDown(gate.close);
+    final remote = RemoteCoordinatorChannel(gate.port, bulkWindow: 2);
+    addTearDown(remote.close);
+    held.hold = false;
+    final first = [
+      for (var n = 0; n < 2; n++)
+        remote.callBulk('held', 'x', {
+          'n': n,
+        }, timeout: const Duration(milliseconds: 30)),
+    ];
+    final next = [
+      for (var n = 2; n < 6; n++)
+        remote.callBulk('held', 'x', {
+          'n': n,
+        }, timeout: const Duration(seconds: 30)),
+    ];
+    for (final call in first) {
+      await expectLater(call, throwsA(isA<CoordinatorTimeoutException>()));
+    }
+    await until(() => gate.calls.length == 2, 'the calls on the port');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(gate.calls, hasLength(2));
+    // It comes to them: the places are free again.
+    gate.open();
+    expect(await Future.wait(next), [2, 3, 4, 5]);
+    expect(remote.bulkInFlight, 0);
   });
 
   test('flush waits for the bulk calls waiting and unanswered', () async {
@@ -601,6 +672,46 @@ void main() {
     for (final MapEntry(key: w, value: ns) in ordered.byWorker.entries) {
       expect(ns, [for (var n = 0; n < ns.length; n++) n], reason: 'worker $w');
     }
+  });
+
+  test('under normal traffic that never pauses, a bulk call put off is dealt '
+      'with too (coordinator saturated)', () async {
+    // Lagging when the bulk call comes, saturated from the next message on.
+    final flip = _Ordered()
+      ..onServed = () => coordinator.observeLag(const Duration(seconds: 1));
+    final remote = channel();
+    var served = 0;
+    var running = true;
+    final again = _Again(() {
+      served++;
+      if (running) {
+        remote.call('again', 'x', const {}).ignore();
+      }
+    });
+    coordinator
+      ..register(_Critical(flip))
+      ..register(again);
+    for (var i = 0; i < 3; i++) {
+      coordinator.observeLag(const Duration(milliseconds: 10));
+    }
+    var dealtWith = false;
+    // Refused, as the coordinator is saturated by now: told so at once
+    // rather than left to its timeout.
+    final bulk = remote
+        .callBulk('held', 'x', {'n': 0}, timeout: const Duration(minutes: 1))
+        .then<void>((_) {}, onError: (Object _) {})
+        .whenComplete(() => dealtWith = true);
+    remote.call('critical', 'x', const {}).ignore();
+    for (var i = 0; i < Coordinator.drainBatch * 4; i++) {
+      remote.call('again', 'x', const {}).ignore();
+    }
+    await until(
+      () => dealtWith || served > Coordinator.drainBatch * 200,
+      'traffic',
+    );
+    running = false;
+    expect(dealtWith, isTrue, reason: '$served normal calls went before it');
+    await bulk;
   });
 
   test('the evidence of a queue counts every call of a batch', () async {

@@ -76,7 +76,7 @@ final class HandlerGate {
   void _letIn() {
     while (_line.isNotEmpty && _hasTurn) {
       _running++;
-      _line.removeFirst().$2.complete(true);
+      _line.removeFirst().turn.complete(true);
       onWaiting?.call(-1);
     }
     _ended();
@@ -103,23 +103,20 @@ final class HandlerGate {
   /// not one.
   void _turnAway(int longestUs) {
     while (waitedUs > longestUs) {
-      _line.removeFirst().$2.complete(false);
+      _line.removeFirst().turn.complete(false);
       onWaiting?.call(-1);
     }
     _ended();
   }
 
-  /// When each waiting request joined the line, by the clock, and what it
-  /// waits for.
-  final ListQueue<(int, Completer<bool>)> _line =
-      ListQueue<(int, Completer<bool>)>();
+  final ListQueue<_InLine> _line = ListQueue<_InLine>();
 
   /// Requests in line.
   int get waiting => _line.length;
 
   /// How long the first in line has waited, in microseconds: zero with no
   /// line.
-  int get waitedUs => _line.isEmpty ? 0 : _clock() - _line.first.$1;
+  int get waitedUs => _line.isEmpty ? 0 : _clock() - _line.first.since;
 
   /// How long the next request would wait for a turn, in microseconds, as far
   /// as that is known: by the line there is and the pace at which handlers
@@ -194,10 +191,10 @@ final class HandlerGate {
     final now = _clock();
     _tellEmpty(now);
     _emptyUs = null;
-    final turn = Completer<bool>();
-    _line.add((now, turn));
+    final waiting = _InLine(now);
+    _line.add(waiting);
     onWaiting?.call(1);
-    return turn.future;
+    return waiting.turn.future;
   }
 
   /// The caller goes on without its turn, which the first in line gets.
@@ -220,4 +217,17 @@ final class HandlerGate {
     }
     _letIn();
   }
+}
+
+/// A request that waits in line at a [HandlerGate]. Not a record: a queue
+/// checks the type of what is added, and with a record that goes to the
+/// runtime each time, for thousands of instructions.
+final class _InLine {
+  _InLine(this.since);
+
+  /// When it joined the line, by the clock of the gate.
+  final int since;
+
+  /// Whether it gets a handler, once that is known.
+  final Completer<bool> turn = Completer<bool>();
 }
