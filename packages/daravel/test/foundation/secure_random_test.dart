@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/src/foundation/secure_random.dart';
@@ -230,4 +231,43 @@ void main() {
       expect(merged, everyElement(0xff));
     }
   });
+
+  test('ids wait for a key: a source that fails gives none of its own', () {
+    // It gives four of the eight words, then fails; later it works.
+    final source = _Failing(failures: 3, after: 4);
+    final ids = IdRandom.from(source);
+    for (var i = 0; i < 3; i++) {
+      expect(ids.nextWord, throwsUnsupportedError);
+    }
+    // The words 8 to 10 of the block of a key that is all zeroes
+    // (RFC 8439, A.1, test vector 1).
+    expect(ids.hex(3), isNot('7c5941da8d4857513fe02477'));
+    expect(source.words, 8, reason: 'the key is drawn whole, once');
+  });
+}
+
+/// Fails [failures] times, each time after [after] words.
+final class _Failing implements Random {
+  _Failing({required this.failures, required this.after});
+
+  int failures;
+  final int after;
+  int words = 0;
+
+  @override
+  int nextInt(int max) {
+    if (failures > 0 && words == after) {
+      failures--;
+      words = 0;
+      throw UnsupportedError('No source of random numbers.');
+    }
+    words++;
+    return 0x01020304 * words;
+  }
+
+  @override
+  bool nextBool() => throw UnimplementedError();
+
+  @override
+  double nextDouble() => throw UnimplementedError();
 }
