@@ -119,6 +119,7 @@ member MySqlDriver.poolUsage method -> PoolUsage?
 member MySqlDriver.port field final int
 member MySqlDriver.probeGrace field static const Duration
 member MySqlDriver.queryTimeout field final Duration?
+member MySqlDriver.queryWaited field var void Function(Duration)?
 member MySqlDriver.retrievesServerPublicKey getter -> bool
 member MySqlDriver.secure field final bool
 member MySqlDriver.securityContext field final SecurityContext?
@@ -199,6 +200,6 @@ type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, MissingTableErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
+type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, MissingTableErrors, PoolReportingDriver, PoolWaitTeller, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum

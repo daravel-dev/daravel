@@ -238,6 +238,7 @@ final class DatabaseManager {
               );
             }
             _connections[connectionName] = driver;
+            _askForWaits(driver);
             if (config.logConnections) {
               _logger?.debug(
                 'Database connection ${_described(connectionName)} opened.',
@@ -272,6 +273,62 @@ final class DatabaseManager {
       for (final other in _queryListeners)
         if (!identical(other, listener)) other,
     ];
+  }
+
+  List<_WaitListener> _waitListeners = const <_WaitListener>[];
+
+  /// Calls [listener] with the time that each query which succeeded outside a
+  /// transaction waited for a connection of its pool. Cheaper than [listen],
+  /// which makes an event of every query: a server asks for this all the time.
+  /// The query has its result by then, so an error of [listener] is logged.
+  /// The returned function removes it.
+  ///
+  /// [onlyCounts] says that [listener] neither throws nor starts anything: it
+  /// is then called without a look at the zone, for each query pays for that.
+  @internal
+  void Function() listenPoolWaits(
+    void Function(Duration waited) listener, {
+    bool onlyCounts = false,
+  }) {
+    final entry = _WaitListener(listener, onlyCounts: onlyCounts);
+    _waitListeners = [..._waitListeners, entry];
+    _connections.values.forEach(_askForWaits);
+    return () {
+      _waitListeners = [
+        for (final other in _waitListeners)
+          if (!identical(other, entry)) other,
+      ];
+      _connections.values.forEach(_askForWaits);
+    };
+  }
+
+  void _askForWaits(DatabaseDriver driver) {
+    if (driver case final PoolWaitTeller teller) {
+      teller.queryWaited = _waitListeners.isEmpty ? null : _tellWait;
+    }
+  }
+
+  void _tellWait(Duration waited) {
+    for (final entry in _waitListeners) {
+      if (entry.onlyCounts) {
+        entry.listener(waited);
+        continue;
+      }
+      try {
+        // What it starts is no part of the query, nor of work it belongs to.
+        PoolWaitProbe.outside(
+          () => _outsideHeldWork(() => entry.listener(waited)),
+        );
+      } catch (error) {
+        _logger?.warning('A listener of the pool waits failed: $error');
+      }
+    }
+  }
+
+  void _tellWaitOf(QueryExecuted event) {
+    if (event.poolWaitMeasured) {
+      _tellWait(event.poolWait);
+    }
   }
 
   List<void Function(TransactionEvent event)> _transactionListeners =
@@ -497,17 +554,29 @@ final class DatabaseManager {
           },
         );
 
-  QueryExecutor _observed(QueryExecutor executor, String connectionName) =>
-      !_observing || executor is ListeningQueryExecutor
-      ? executor
-      : ListeningQueryExecutor(
-          executor,
-          connectionName,
-          [_dispatch],
-          before: _obstacles.isEmpty
-              ? null
-              : () => _meetObstacles(connectionName),
-        );
+  QueryExecutor _observed(QueryExecutor executor, String connectionName) {
+    if (executor is ListeningQueryExecutor) {
+      return executor;
+    }
+    final tells = _waitListeners.isNotEmpty && _mustTellWaitsOf(executor);
+    return !tells && !_observing
+        ? executor
+        : ListeningQueryExecutor(
+            executor,
+            connectionName,
+            [if (tells) _tellWaitOf, _dispatch],
+            before: _obstacles.isEmpty
+                ? null
+                : () => _meetObstacles(connectionName),
+          );
+  }
+
+  /// Whether [executor] is a driver of somebody else that has a pool perhaps,
+  /// and whose waits only an event of each query tells.
+  static bool _mustTellWaitsOf(QueryExecutor executor) =>
+      executor is DatabaseDriver &&
+      executor is! PoolWaitTeller &&
+      executor is! SqliteDriver;
 
   /// Whether the default connection has an open transaction body in this
   /// zone. This becomes false before COMMIT completes. Use [afterCommit]
@@ -2850,4 +2919,12 @@ final class _DurationHandler {
 
   final Duration threshold;
   final void Function(QueryExecuted event) handler;
+}
+
+/// One registration of [DatabaseManager.listenPoolWaits].
+final class _WaitListener {
+  const _WaitListener(this.listener, {required this.onlyCounts});
+
+  final void Function(Duration waited) listener;
+  final bool onlyCounts;
 }

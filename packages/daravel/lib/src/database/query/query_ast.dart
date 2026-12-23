@@ -472,6 +472,32 @@ final class QueryAst {
   /// The aggregate the query computes, when it is an aggregate query.
   AggregateClause? aggregate;
 
+  /// The condition of this query when that is all that was asked of it: rows
+  /// of [table] `WHERE` one comparison, and nothing else. A field added to
+  /// this class belongs in here.
+  @internal
+  BasicWhere? get onlyWhere =>
+      wheres.length == 1 &&
+          tableAlias == null &&
+          fromSubQuery == null &&
+          columns.isEmpty &&
+          !distinct &&
+          joins.isEmpty &&
+          groups.isEmpty &&
+          havings.isEmpty &&
+          orders.isEmpty &&
+          limit == null &&
+          offset == null &&
+          groupLimit == null &&
+          lock == LockMode.none &&
+          unions.isEmpty &&
+          aggregate == null
+      ? switch (wheres.first) {
+          final BasicWhere where => where,
+          _ => null,
+        }
+      : null;
+
   /// A copy whose lists can change without touching this one.
   QueryAst clone() {
     final copy = QueryAst(table)

@@ -269,6 +269,17 @@ final class PoolWaitMetrics {
   forConnection;
 }
 
+/// A pooled driver that says itself how long each query waited for its
+/// connection. A server asks for that all the time (`HTTP_MAX_QUEUE_DELAY`);
+/// of a driver without this it learns it from an event of every query
+/// ([PoolWaitProbe]), which costs more.
+abstract interface class PoolWaitTeller {
+  /// Called after each query that succeeded outside a transaction, with the
+  /// time it waited, once its connection has been given back; null when nobody
+  /// asks.
+  abstract void Function(Duration waited)? queryWaited;
+}
+
 /// Filled by a pooled driver with the time a query waited for a connection.
 /// It sits in the zone of a query only while a listener wants the number.
 final class PoolWaitProbe {
@@ -302,6 +313,12 @@ final class PoolWaitProbe {
     _ran = true;
     return runZoned(body, zoneValues: {_key: this});
   }
+
+  /// Runs [body] where no query has a probe: a query that [body] starts would
+  /// else write its wait into that of the query around it.
+  @internal
+  static void outside(void Function() body) =>
+      current == null ? body() : runZoned(body, zoneValues: {_key: null});
 }
 
 /// Wraps an executor to report every query to [listeners]. Only used while
@@ -648,39 +665,70 @@ final class QueryExceptionExecutor
       ? UniqueConstraintViolationException(connectionName, sql, bindings, error)
       : QueryException(connectionName, sql, bindings, error);
 
+  // One future for a query. An error is thrown on at once, never a turn later:
+  // of two queries that fail together, whoever awaits the first must be able
+  // to listen to the second in time.
   Future<T> _guarded<T>(
     String sql,
     List<Object?> bindings,
     Future<T> Function() run,
-  ) async {
-    // Work that was given up (a job past its timeout) starts nothing more.
-    CancellationToken.current?.throwIfCancelled();
-    final mark = WaitMark.enter(WaitKind.query, connectionName);
+  ) {
+    WaitMark? mark;
+    final Future<T> running;
     try {
-      return await run();
-    } on QueryException {
-      rethrow;
-    } on TransactionTimeoutException {
-      // Not the query's failure: the transaction it was part of timed out.
-      rethrow;
-    } on OperationCancelledException {
-      // Nor this: the work it was part of was given up.
-      rethrow;
-    } on Exception catch (error, stack) {
-      // Stopped by the driver because the work ran out of time, or failed
-      // in work given up meanwhile: whatever it says, nobody waits for it.
+      // Work that was given up (a job past its timeout) starts nothing more.
       CancellationToken.current?.throwIfCancelled();
+      mark = WaitMark.enter(WaitKind.query, connectionName);
+      running = run();
+    } catch (error, stack) {
+      return Future<T>.sync(
+        () => _failed(sql, bindings, mark, error, stack, null),
+      );
+    }
+    // Leads a trace taken in `onError` on to who awaits the query.
+    @pragma('vm:awaiter-link')
+    late final Future<T> told;
+    return told = running.then(
+      (result) {
+        mark?.leave();
+        return result;
+      },
+      onError: (Object error, StackTrace stack) =>
+          _failed(sql, bindings, mark, error, stack, told),
+    );
+  }
+
+  /// Throws what the caller of a query that failed with [error] is told.
+  /// [told] is the future of that caller: the closure that calls this has to
+  /// hold it, for the trace.
+  Never _failed(
+    String sql,
+    List<Object?> bindings,
+    WaitMark? mark,
+    Object error,
+    StackTrace stack,
+    Future<Object?>? told,
+  ) {
+    mark?.leave();
+    if (error is! Exception ||
+        error is QueryException ||
+        // Not the query's failure: the transaction it was part of timed out.
+        error is TransactionTimeoutException ||
+        // Nor this: the work it was part of was given up.
+        error is OperationCancelledException) {
+      Error.throwWithStackTrace(error, stack);
+    }
+    // Stopped by the driver because the work ran out of time, or failed
+    // in work given up meanwhile: whatever it says, nobody waits for it.
+    CancellationToken.current?.throwIfCancelled();
+    Error.throwWithStackTrace(
+      explain(sql, bindings, error),
       // A driver that completes a query from a socket callback may fail it
       // without a stack trace, and the exception would then say which SQL
       // failed but not which code ran it: the trace of this call, with the
       // callers awaiting it, stands in.
-      final trace = identical(stack, StackTrace.empty)
-          ? StackTrace.current
-          : stack;
-      Error.throwWithStackTrace(explain(sql, bindings, error), trace);
-    } finally {
-      mark?.leave();
-    }
+      identical(stack, StackTrace.empty) ? StackTrace.current : stack,
+    );
   }
 
   @override
