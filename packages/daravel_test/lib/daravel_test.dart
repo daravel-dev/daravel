@@ -58,7 +58,7 @@ final class TestClient {
     TestTransport? transport,
     this.cookieJar,
     this.followRedirects = false,
-  }) : _defaultHeaders = <String, String>{...?defaultHeaders},
+  }) : _defaultHeaders = _byLowerName([defaultHeaders]),
        transport = transport ?? TestTransport.fromEnvironment,
        _cookies = const <String, String>{},
        _unencryptedCookies = const <String, String>{},
@@ -79,6 +79,15 @@ final class TestClient {
     required this._session,
     required this._xsrf,
   });
+
+  /// The headers of all [maps] under their names in lower case, so that the
+  /// last one given wins however each is spelled.
+  static Map<String, String> _byLowerName(List<Map<String, String>?> maps) => {
+    for (final map in maps)
+      if (map != null)
+        for (final MapEntry(key: name, :value) in map.entries)
+          name.toLowerCase(): value,
+  };
 
   /// The application under test.
   final Application app;
@@ -123,7 +132,7 @@ final class TestClient {
     bool? xsrf,
   }) => TestClient._with(
     app,
-    defaultHeaders: <String, String>{..._defaultHeaders, ...?headers},
+    defaultHeaders: _byLowerName([_defaultHeaders, headers]),
     user: user ?? this.user,
     guard: guard ?? this.guard,
     handleExceptions: handleExceptions ?? this.handleExceptions,
@@ -186,12 +195,11 @@ final class TestClient {
   /// Returns a client whose session holds [data] (Laravel `withSession`):
   /// the session middleware (`daravel_session`'s `web` group) puts each
   /// entry into the session it starts. A [browser] client seeds the
-  /// session of its next request only, which then lives on in the cookie;
-  /// any other client seeds every request, since each one starts a new
-  /// session.
-  TestClient withSession(Map<String, Object?> data) => _copy(
-    session: _SessionSeed(<String, Object?>{...?_session?.data, ...data}),
-  );
+  /// session of its next request only, which then lives on in the cookie
+  /// (data given to `withSession` later is added to it); any other client
+  /// seeds every request, since each one starts a new session.
+  TestClient withSession(Map<String, Object?> data) =>
+      _copy(session: _SessionSeed(data, _session));
 
   /// Returns a client that always sends [headers].
   TestClient withHeaders(Map<String, String> headers) =>
@@ -334,13 +342,15 @@ final class TestClient {
     final target = Uri.parse(
       uri.startsWith('/') ? 'http://localhost$uri' : 'http://localhost/$uri',
     );
-    final requestHeaders = <String, String>{
-      'accept': jar == null || json != null
-          ? 'application/json'
-          : browserAccept,
-      ..._defaultHeaders,
-      ...?headers,
-    };
+    final requestHeaders = _byLowerName([
+      {
+        'accept': jar == null || json != null
+            ? 'application/json'
+            : browserAccept,
+      },
+      _defaultHeaders,
+      headers,
+    ]);
     final cookies = await _cookiePairs(target);
     if (cookies.isNotEmpty) {
       final own = requestHeaders.remove('cookie');
@@ -354,16 +364,7 @@ final class TestClient {
         !requestHeaders.containsKey('x-csrf-token')) {
       requestHeaders['x-xsrf-token'] = xsrfCookie;
     }
-    final seed = _session;
-    final Map<String, Object?>? sessionData;
-    if (seed != null && (jar == null || !seed.applied)) {
-      sessionData = seed.data;
-      if (jar != null) {
-        seed.applied = true;
-      }
-    } else {
-      sessionData = null;
-    }
+    final sessionData = jar == null ? _session?.all : _session?.take();
     final request = Request.fake(
       method: method,
       path: uri,
@@ -452,10 +453,27 @@ Future<String> encryptCookieValue(String name, String value) {
 
 /// The data of [TestClient.withSession], seeded once by a browser client.
 final class _SessionSeed {
-  _SessionSeed(this.data);
+  _SessionSeed(this._data, this._before);
 
-  final Map<String, Object?> data;
-  bool applied = false;
+  final Map<String, Object?> _data;
+
+  /// What an earlier [TestClient.withSession] of the same client gave.
+  final _SessionSeed? _before;
+  bool _applied = false;
+
+  /// Everything given, for a client that starts a new session each time.
+  Map<String, Object?> get all => {...?_before?.all, ..._data};
+
+  /// What no request of a browser has taken yet, now taken; `null` for
+  /// nothing.
+  Map<String, Object?>? take() {
+    final before = _before?.take();
+    if (_applied) {
+      return before;
+    }
+    _applied = true;
+    return {...?before, ..._data};
+  }
 }
 
 /// What a test client learns inside the request scope: the server's
@@ -887,20 +905,21 @@ final class TestResponse {
 
   /// Asserts the JSON has every key of [structure] (`assertJsonStructure`):
   /// a list of keys, nested maps for objects and `'*'` for every element.
+  /// With [path], something has to be there, also for an empty [structure].
   TestResponse assertJsonStructure(Object structure, [String? path]) {
     final resolved = path == null ? null : resolveJsonPath(json, path);
+    if (resolved != null && !resolved.found) {
+      fail(
+        'JSON structure mismatch: JSON path [$path] is missing: '
+        '${resolved.failure}.\nBody: $body',
+      );
+    }
     final mismatch = _structureMismatch(
       resolved == null ? json : resolved.value,
       structure,
       path ?? r'$',
     );
     if (mismatch != null) {
-      if (resolved != null && !resolved.found) {
-        fail(
-          'JSON structure mismatch: JSON path [$path] is missing: '
-          '${resolved.failure}.\nBody: $body',
-        );
-      }
       fail('JSON structure mismatch: $mismatch\nBody: $body');
     }
     return this;

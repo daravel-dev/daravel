@@ -275,6 +275,27 @@ void main() {
             .assertSessionMissing('cart')
             .assertSessionHas('status', 'Cart emptied');
         (await browser.get('/session')).assertJsonPath('cart', null);
+        // More data later does not bring the first back.
+        final noticed = browser.withSession({'visits': 10});
+        (await noticed.get('/session'))
+            .assertJsonPath('cart', null)
+            .assertJsonPath('visits', 11);
+        // Until a request is made, the data adds up.
+        final both = client()
+            .browser()
+            .withSession({
+              'cart': ['pear'],
+            })
+            .withSession({'visits': 5});
+        (await both.get('/session'))
+            .assertJsonPath('cart', ['pear'])
+            .assertJsonPath('visits', 6);
+        final again = seeded.withSession({'visits': 7});
+        for (var i = 0; i < 2; i++) {
+          (await again.get('/session'))
+              .assertJsonPath('cart', ['apple'])
+              .assertJsonPath('visits', 8);
+        }
         expect(
           () => TestResponse(
             status: 200,
