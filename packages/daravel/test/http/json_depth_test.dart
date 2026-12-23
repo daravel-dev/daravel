@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/json_body.dart';
 import 'package:daravel/src/http/json_nesting.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
@@ -188,6 +190,64 @@ void main() {
       expect(await within.all(), contains('a'));
     });
   });
+
+  test(
+    'both limits answer as if every body was counted, then decoded',
+    () async {
+      final random = Random(512);
+      String value(int left) => switch (random.nextInt(left == 0 ? 3 : 7)) {
+        0 => ['1', '-2.50', '1e3', '1e309', 'null'][random.nextInt(5)],
+        1 => ['"a"', '"[[["', r'"\"[{"', '"é"', '" '][random.nextInt(5)],
+        2 => ['true', '', '01', '[[', ']'][random.nextInt(5)],
+        3 || 4 => '[${value(left - 1)}${random.nextBool() ? ',[]' : ''}]',
+        _ => '{"a":${value(left - 1)}${random.nextBool() ? ',"b":{}' : ''}}',
+      };
+      const limits = [null, 0, 1, 2, 3, 5, 8, 64, 512];
+      final seen = <String, int>{};
+      for (var i = 0; i < 20000; i++) {
+        final sent = i % 50 == 0
+            ? body('mixed', 60 + random.nextInt(8), '1')
+            : value(random.nextInt(8));
+        final refuseAbove = limits[random.nextInt(limits.length)];
+        final emptyFrom = limits[random.nextInt(limits.length)];
+        final bytes = utf8.encode(sent);
+        String expected;
+        final nesting = jsonNesting(bytes);
+        if (bytes.isEmpty) {
+          expected = 'null';
+        } else if (refuseAbove != null && nesting > refuseAbove) {
+          expected =
+              'JSON body nesting exceeds the limit of $refuseAbove levels.';
+        } else if (emptyFrom != null && nesting >= emptyFrom) {
+          expected = '{}';
+        } else {
+          try {
+            expected = jsonEncode(decodeJsonBody(bytes));
+          } on FormatException catch (error) {
+            expected = 'Malformed JSON body: ${error.message}';
+          }
+        }
+        final request =
+            Request.fake(
+                method: 'POST',
+                body: sent,
+                headers: {'content-type': 'application/json'},
+              )
+              ..maxJsonDepth = refuseAbove
+              ..jsonMaxDepth = emptyFrom;
+        String actual;
+        try {
+          actual = jsonEncode(await request.body());
+        } on BadRequestHttpException catch (error) {
+          actual = error.message;
+        }
+        expect(actual, expected, reason: '$sent $refuseAbove $emptyFrom');
+        final kind = expected.split(' ').first;
+        seen[kind.length > 5 ? kind.substring(0, 4) : kind] = 1;
+      }
+      expect(seen.keys, containsAll(['JSON', '{}', 'Malf', 'null']));
+    },
+  );
 
   group('HTTP_JSON_MAX_DEPTH', () {
     test('unset is 512, 0 no limit, negative an error', () {

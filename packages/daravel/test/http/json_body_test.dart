@@ -23,12 +23,21 @@ String _outcome(Object? Function() decode) {
   }
 }
 
+/// As `Request` does: by the reader, and by the decoder what it leaves.
+Object? _decode(List<int> body) {
+  final bytes = Uint8List.fromList(body);
+  final reader = JsonReader(bytes);
+  final value = reader.read();
+  return reader.gaveUp ? decodeJsonBody(bytes) : value;
+}
+
 void main() {
-  void same(List<int> bytes) => expect(
-    _outcome(() => decodeJsonBody(Uint8List.fromList(bytes))),
-    _outcome(() => _reference(bytes)),
-    reason: '$bytes ${latin1.decode(bytes)}',
-  );
+  void same(List<int> bytes) {
+    final expected = _outcome(() => _reference(bytes));
+    final reason = '$bytes ${latin1.decode(bytes)}';
+    expect(_outcome(() => _decode(bytes)), expected, reason: reason);
+    expect(_outcome(() => decodeJsonBody(bytes)), expected, reason: reason);
+  }
 
   test('gives what jsonDecode gives, and refuses with its words', () {
     for (final text in [
@@ -132,9 +141,7 @@ void main() {
   });
 
   test('the maps and lists are those of jsonDecode, to change as well', () {
-    final body = decodeJsonBody(
-      Uint8List.fromList(utf8.encode('{"b":[1,{"c":2.50}],"a":"x","b":[3]}')),
-    );
+    final body = _decode(utf8.encode('{"b":[1,{"c":2.50}],"a":"x","b":[3]}'));
     final expected = jsonDecode('{"b":[1,{"c":2.50}],"a":"x","b":[3]}');
     expect(body.runtimeType, expected.runtimeType);
     final map = body! as Map<String, dynamic>;
@@ -157,9 +164,24 @@ void main() {
     }
   });
 
+  test('gives up before the first level that is not below the limit', () {
+    for (final below in [1, 2, 3, 63, 64, 65, 66, 512]) {
+      for (final depth in [0, 1, 2, 3, 62, 63, 64, 65, 66]) {
+        for (final (open, close) in [('[', ']'), ('{"a":', '}')]) {
+          final reader = JsonReader(
+            utf8.encode('${open * depth}1${close * depth}'),
+            below: below,
+          )..read();
+          final reason = '$depth levels, below $below';
+          expect(reader.gaveUp, depth >= min(below, 65), reason: reason);
+        }
+      }
+    }
+  });
+
   test('a deep body needs no stack to be checked', () {
     const deep = 200000;
     final bytes = utf8.encode('${'[' * deep}1.5${']' * deep}');
-    expect(decodeJsonBody(bytes), isA<List<Object?>>());
+    expect(_decode(bytes), isA<List<Object?>>());
   });
 }

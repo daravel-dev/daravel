@@ -9,8 +9,10 @@ import 'dart:typed_data';
 /// `jsonDecode`, which also has the words for what is wrong. What it does
 /// read is what `jsonDecode` makes of the same bytes.
 final class JsonReader {
-  /// Reads [_bytes], a whole body.
-  JsonReader(this._bytes);
+  /// Reads [_bytes], a whole body. It gives up before it opens an array or
+  /// object that nests [below] levels deep or deeper.
+  JsonReader(this._bytes, {int? below})
+    : _deepest = below == null || below > _most ? _most : below - 1;
 
   final Uint8List _bytes;
   int _at = 0;
@@ -19,8 +21,9 @@ final class JsonReader {
   bool get gaveUp => _gaveUp;
   bool _gaveUp = false;
 
-  /// The nesting from which on it gives up: the calls nest as the body does.
-  static const int _deepest = 64;
+  /// The deepest nesting it reads: the calls nest as the body does.
+  final int _deepest;
+  static const int _most = 64;
 
   /// The value, or null when it [gaveUp].
   Object? read() {
@@ -38,6 +41,7 @@ final class JsonReader {
 
   /// The first byte from [_at] on that is no white space, which is then
   /// [_at]; -1 at the end.
+  @pragma('vm:prefer-inline')
   int _next() {
     final bytes = _bytes;
     var at = _at;

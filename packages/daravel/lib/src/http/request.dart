@@ -30,6 +30,7 @@ import 'headers.dart';
 import 'http_exceptions.dart';
 import 'json_body.dart';
 import 'json_nesting.dart';
+import 'json_reader.dart';
 import 'multipart.dart';
 import 'request_uri.dart';
 import 'server_transport.dart';
@@ -478,9 +479,10 @@ final class Request {
   /// This is PHP's count, checked against Laravel 13.40; it is not off by
   /// one.
   ///
-  /// The nesting is counted on the bytes before they are decoded, in one
-  /// pass without recursion. A body past it never reaches code that walks
-  /// the input by calling itself for every level. Measured on Dart 3.13
+  /// The nesting is counted on the bytes: while a plain body is read, which
+  /// stops before the first level too many, and for any other in one pass
+  /// without recursion before it is decoded. A body past it never reaches
+  /// code that walks the input by calling itself for every level. Measured on Dart 3.13
   /// with the limit off, when the rules that walk or compare whole values
   /// still did: the stack overflowed (a 500) from a few thousand nested
   /// levels, between about 2 000 and 20 000 in our runs, depending on the
@@ -492,10 +494,10 @@ final class Request {
   /// `same`, `confirmed` and `different` now keep to the pattern's depth
   /// or their own stack. That is said of those five rules only: other
   /// code that reads a whole value may still call itself for every level.
-  /// So `dartisan doctor` warns in production above 1 024. Counting costs
-  /// about 1 ms per MiB (AOT), a tenth of decoding a typical body; a body
-  /// shorter than the limit, which cannot nest that deep, and a request
-  /// with no limit are not counted.
+  /// So `dartisan doctor` warns in production above 1 024. The pass of its
+  /// own costs about 1 ms per MiB (AOT), a tenth of decoding a typical body;
+  /// a body shorter than the limit, which cannot nest that deep, and a
+  /// request with no limit go without it.
   ///
   /// The default, [defaultJsonMaxDepth], applies to every request, served
   /// or synthetic; the kernel sets the application's (`HTTP_JSON_MAX_DEPTH`,
@@ -1289,8 +1291,17 @@ final class Request {
       final lowest = refuseAt == null || emptyFrom == null
           ? refuseAt ?? emptyFrom
           : math.min(refuseAt, emptyFrom);
+      // The reader looks at the depth before each array and object it opens,
+      // and gives up at the lowest limit: what it has read is within both.
+      if (raw is Uint8List && (lowest == null || lowest > 0)) {
+        final reader = JsonReader(raw, below: lowest);
+        final value = reader.read();
+        if (!reader.gaveUp) {
+          return _parsedBody = value;
+        }
+      }
       if (lowest != null && raw.length >= lowest) {
-        // Counted on the bytes, before decoding: nothing that walks the
+        // Counted on the bytes, before the decoder: nothing that walks the
         // decoded value recursively ever sees a nesting past the limits.
         final nesting = jsonNesting(
           raw,
