@@ -1025,7 +1025,7 @@ What it costs is that a connection in trouble has more than one read on it:
 | What happens, with 64 readers | Off | `8` |
 |---|---|---|
 | The server ends a connection (`pg_terminate_backend`, a restart, a failover that shuts down cleanly), 125 times | 82 reads failed | 15 reads failed |
-| One connection freezes, or the network drops it without a word | 1 read fails | up to 8 reads fail |
+| One connection freezes or is cut without a goodbye (the network, a crash of the server, a pooler that closes it) | 1 read fails | up to 8 reads fail |
 
 In the first case PostgreSQL says goodbye, and that tells which reads it had
 not begun to execute (it may have planned them). Those run once more, on a
@@ -1033,7 +1033,7 @@ connection of their own and within the time they had;
 `db_pool_reads_sent_again_total` counts them. In the second case
 nothing tells whether a read has run, and a `SELECT` can write without showing it
 (through a view that calls a function, say). So Daravel does not send it again,
-and you get the error.
+and you get the error. With the setting off, no read is ever sent again.
 
 Two more things to know:
 
