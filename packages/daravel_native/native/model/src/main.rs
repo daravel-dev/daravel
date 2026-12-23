@@ -5,7 +5,7 @@ mod sim;
 /// The core's own sources, as `build.rs` took them.
 macro_rules! core {
     ($($name:ident)*) => {$(
-        #[allow(dead_code, unused_imports)]
+        #[allow(dead_code, unused_imports, clippy::drop_non_drop)]
         #[rustfmt::skip]
         mod $name {
             include!(concat!(env!("OUT_DIR"), "/", stringify!($name), ".rs"));
@@ -129,6 +129,10 @@ fn main() {
     if std::env::var_os("LOUD").is_none() {
         std::panic::set_hook(Box::new(|_| {}));
     }
-    let all_well = scenes.into_iter().fold(true, |well, s| explore(s, depth, threads) && well);
+    // Every scene runs, also after one that found a fault.
+    let mut all_well = true;
+    for scene in scenes {
+        all_well &= explore(scene, depth, threads);
+    }
     std::process::exit(!all_well as i32);
 }

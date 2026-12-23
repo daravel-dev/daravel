@@ -76,3 +76,16 @@ Not in it: Windows and macOS, bodies in chunks, `100 Continue`, heads
 that come in pieces and their time, the helper thread, failures of the
 system such as no more descriptors, and more events in one poll in another
 order than they came. The flags of its poll are those we saw on Linux 6.8.
+
+## Tried and not used: Anneal
+
+`cargo-anneal` 0.2.0-alpha.19 checks proofs in Lean about Rust functions. We
+proved two small functions written for the trial, which are not in the core: a
+number rounded up to a multiple of 8, and a chunk size with one more figure and
+its limit. The core has the same arithmetic in lines of its own, so these
+proofs say nothing about the core. This version takes only functions on
+numbers, without pointers, and by its own words it is experimental and leaves
+open whether the built library matches the source. Kani proves the chunk size
+on the core's own lines, and a test covers the rounding. It would be worth
+another look once it can take the core's own functions, those with pointers
+above all.
