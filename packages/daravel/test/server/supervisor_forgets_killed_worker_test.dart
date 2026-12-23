@@ -61,6 +61,36 @@ Application neverReadyApp() => _app(const _Joins(hangs: true));
 Application standsStillApp() =>
     _app(const _Joins(stands: Duration(milliseconds: 3500)));
 
+/// Written by the first boot of [_FailsNextTime] (one path per process).
+final String bootedOnce =
+    '${Directory.systemTemp.path}/daravel_booted_once_$pid';
+
+/// Boots and crashes; from then on it fails to boot, and its isolate ends
+/// while it releases what it had opened.
+final class _FailsNextTime extends ServiceProvider {
+  @override
+  Future<void> boot(Container container) async {
+    if (!Isolate.current.debugName!.startsWith('daravel-worker')) {
+      return;
+    }
+    if (File(bootedOnce).existsSync()) {
+      throw StateError('the database is down');
+    }
+    Timer(const Duration(milliseconds: 200), () {
+      File(bootedOnce).writeAsStringSync('booted');
+      Isolate.exit();
+    });
+  }
+}
+
+Application failsNextTimeApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withProviders([_FailsNextTime()])
+        .withShutdown((_) => Isolate.exit())
+        .create();
+
 /// What a worker registered at a coordinator that outlives the supervisor
 /// (`ownsCoordinator: false`, or a respawn that failed) goes with it, on
 /// every way it can end.
@@ -115,4 +145,23 @@ void main() {
     await server.stop();
     expect(await members(), isEmpty);
   });
+
+  test('a worker that ends by itself while it gives up its start is not '
+      'waited for', () async {
+    addTearDown(() {
+      if (File(bootedOnce).existsSync()) {
+        File(bootedOnce).deleteSync();
+      }
+    });
+    final server = await supervisor(failsNextTimeApp);
+    addTearDown(server.stop);
+    await server.start();
+    final watch = Stopwatch()..start();
+    // The second spawn has failed once there is a third.
+    while (server.debugGeneration(0) < 3) {
+      expect(watch.elapsed, lessThan(const Duration(seconds: 30)));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(server.debugEnding, 0);
+  }, timeout: const Timeout(Duration(minutes: 1)));
 }

@@ -667,7 +667,12 @@ final class Supervisor {
         worker.releasing = null;
       }
       givenUp = true;
-      _ending.add(exitPort);
+      if (ended.isCompleted) {
+        // It ended by itself meanwhile: no other message will come.
+        exitPort.close();
+      } else {
+        _ending.add(exitPort);
+      }
       errorPort.close();
       worker.exitPort = null;
       worker.errorPort = null;
@@ -1055,6 +1060,10 @@ final class Supervisor {
   /// test can name an earlier spawn.
   @visibleForTesting
   int debugGeneration(int index) => _workers[index].generation;
+
+  /// How many workers killed before they were ready have not ended yet.
+  @visibleForTesting
+  int get debugEnding => _ending.length;
 
   Future<RollingRestart> _roll(Duration readyTimeout) async {
     final watch = Stopwatch()..start();

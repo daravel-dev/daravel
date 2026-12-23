@@ -151,6 +151,30 @@ void main() {
     expect(await values.get('total'), 2);
   });
 
+  group('a call that a worker gave up on is done all the same', () {
+    Future<void> late(List<Object?> what, String error) async {
+      final a = await worker(timeout: const Duration(milliseconds: 50));
+      gate.holdCall = (op) => op == 'put';
+      expect(await a.ask(what), contains(error));
+      gate.open();
+    }
+
+    test('when it flushes a tag', () async {
+      final b = await worker();
+      expect(await b.ask(['putTagged', 'people', 'k', 1]), isNull);
+      expect(await b.ask(['tagged', 'people', 'k']), 1);
+      await late(['flushTag', 'people'], 'did not answer within 50ms');
+      expect(await b.ask(['tagged', 'people', 'k']), isNull);
+    });
+
+    test('when it revokes a token id in this cache', () async {
+      await late(['revoke', 'id'], 'ServiceUnavailable');
+      final b = await worker();
+      expect(await b.ask(['refresh', 'none', 'b', long]), isFalse);
+      expect(await values.get('jwt_denylist:id'), isTrue);
+    });
+  });
+
   test(
     'what a coordinator has put off is not done once it is closed',
     () async {

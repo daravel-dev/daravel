@@ -57,8 +57,8 @@ timeout langsung dilepas alih-alih tertahan sampai TTL-nya habis, dan
 yang memakan waktu selama `ttl` lock-nya adalah `false`, untuk `acquire`
 maupun `refresh`: lock itu sudah habis di perjalanan. Baca atau tulis yang
 timeout tidak dikerjakan belakangan, sehingga tidak ada tulisan yang masuk
-setelah lock yang melindunginya dilepas; `forget` dan `flush` tetap dikerjakan
-walau terlambat.
+setelah lock yang melindunginya dilepas; `forget` dan `flush`, juga dari tag, tetap
+dikerjakan walau terlambat.
 Di bawah `CancellationToken` yang dibatalkan (misalnya job antrean yang
 melewati `timeout`-nya), `lock.block` berhenti menunggu dalam sekitar 10 ms
 dengan `OperationCancelledException`, bukan pada timeout-nya sendiri, dan

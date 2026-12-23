@@ -554,12 +554,12 @@ final class ProcessStore
   TaggedCacheStore tags(List<String> names, {String prefix = ''}) =>
       TagSetCacheStore(this, names, prefix: prefix);
 
-  Future<Object?> _call(CacheOp call) {
+  Future<Object?> _call(CacheOp call, {bool? expires}) {
     final target = channel;
     // Not on the JWT denylist: a revocation that comes late still counts.
     return target is RemoteCoordinatorChannel &&
             service == ProcessCacheService.serviceName &&
-            call.expiresWithCall
+            (expires ?? call.expiresWithCall)
         ? target.callExpiring(
             service,
             call.name,
@@ -824,11 +824,29 @@ final class ProcessStore
   }
 
   @override
-  Future<void> put(String key, Object? value, {Duration? ttl}) async {
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      _put(key, value, ttl);
+
+  /// [put], done however late the coordinator comes to it, as a [forget] is
+  /// ([CacheOp.expiresWithCall]): for a value that takes something out of
+  /// use, the new id of a flushed tag or a revoked token id.
+  @internal
+  Future<void> putHoweverLate(String key, Object? value, {Duration? ttl}) =>
+      _put(key, value, ttl, expires: false);
+
+  Future<void> _put(
+    String key,
+    Object? value,
+    Duration? ttl, {
+    bool? expires,
+  }) async {
     final wire = encodeWire(value);
     await _keyed(
       key,
-      () => _call(CachePut(key, wire, ttlMs: ttl?.inMilliseconds)),
+      () => _call(
+        CachePut(key, wire, ttlMs: ttl?.inMilliseconds),
+        expires: expires,
+      ),
       write: true,
       keep: (_, since) => _l1Write(key, wire, since, ttl),
     );

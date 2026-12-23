@@ -184,6 +184,14 @@ final class TestWorker {
           ['release', final String name, final String owner] =>
             cache.releaseLock(name, owner),
           ['flushLocks'] => cache.flushLocks(),
+          ['tagged', final String tag, final String key] =>
+            cache.tags([tag]).get(key),
+          ['putTagged', final String tag, final String key, final value] =>
+            cache.tags([tag]).put(key, value),
+          ['flushTag', final String tag] => cache.tags([tag]).flush(),
+          ['revoke', final String id] => CacheJwtDenylist(
+            () => cache,
+          ).add(id, DateTime.utc(9999)),
           ['put', final String key, final Object? value] => cache.put(
             key,
             value,

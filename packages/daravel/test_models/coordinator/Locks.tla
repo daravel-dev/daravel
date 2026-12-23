@@ -28,12 +28,12 @@ drop ==
   /\ pc = "port" /\ op # "release" /\ t >= 2 /\ pc' = "dropped"
   /\ UNCHANGED <<params,t,owner,until,client,undo,crossed,after,stale,revived>>
 serve ==
-  LET ok == IF op = "acquire" THEN ~Live ELSE Mine
+  LET ok == IF op = "acquire" THEN ~Live \/ Mine ELSE Mine
   IN /\ pc = "port"
      /\ (op = "release" \/ t < 2) \* deadline fence
      /\ pc' = IF ok THEN "yes" ELSE "no"
      /\ after' = (ok /\ client = "timeout" /\ op # "release")
-     /\ crossed' = (op # "acquire" /\ ok /\ owner = "B")
+     /\ crossed' = (ok /\ Live /\ owner = "B")
      /\ owner' = IF ~ok THEN owner ELSE IF op = "release" THEN "-"
                   ELSE IF op = "refresh" THEN owner ELSE "A"
      /\ until' = IF ok /\ op # "release" THEN t+ttl ELSE until

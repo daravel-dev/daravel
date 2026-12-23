@@ -866,14 +866,7 @@ final class ProcessRateLimitStore implements RateLimitStore {
   ) async {
     try {
       if (!channel.isRemote || maxAttempts < leaseThreshold) {
-        return await _call(
-          RateLimitMessage(
-            'attempt',
-            key,
-            max: maxAttempts,
-            decayMs: decay.inMilliseconds,
-          ),
-        ) as RateLimitResult;
+        return await _direct(key, maxAttempts, decay);
       }
       return await _leased(key, maxAttempts, decay);
     } on CoordinatorException catch (error) {
@@ -883,6 +876,20 @@ final class ProcessRateLimitStore implements RateLimitStore {
           : _own.attemptSync(key, maxAttempts, decay).asDegraded();
     }
   }
+
+  /// One attempt counted by the coordinator itself.
+  Future<RateLimitResult> _direct(
+    String key,
+    int maxAttempts,
+    Duration decay,
+  ) async => await _call(
+    RateLimitMessage(
+      'attempt',
+      key,
+      max: maxAttempts,
+      decayMs: decay.inMilliseconds,
+    ),
+  ) as RateLimitResult;
 
   Future<RateLimitResult> _leased(
     String key,
@@ -921,6 +928,11 @@ final class ProcessRateLimitStore implements RateLimitStore {
       // Not before a hit is spent: it may give back thousands of leases,
       // and the time read above has to hold for the hit.
       _sweep(now);
+      if (decay < const Duration(milliseconds: 1)) {
+        // A window of no length has nothing to lease: every lease of it
+        // would be over as it came.
+        return _direct(key, maxAttempts, decay);
+      }
       // Single flight: concurrent misses wait for the request in flight
       // and spend its lease, instead of each leasing (and overwriting) its
       // own batch.

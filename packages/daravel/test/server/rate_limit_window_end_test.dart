@@ -92,6 +92,12 @@ void main() {
           .timeout(const Duration(seconds: 5));
       expect(answer, (1, 1), reason: 'counted by the worker itself');
     });
+
+    test('and one of no length refuses nothing', () async {
+      host(MemoryRateLimitStore());
+      final a = await worker();
+      expect(await a.attempts(max + 1, 'k', max, Duration.zero), max + 1);
+    });
   });
 
   group('a clear starts the count again', () {

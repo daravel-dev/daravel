@@ -50,7 +50,7 @@ timed out is released at once rather than held until its TTL, and
 that takes as long as the lock's `ttl` is `false`, for `acquire` and for
 `refresh`: the lock ran out on the way. A read or a write that timed out is not
 done later, so no write lands after the lock around it was released; `forget`
-and `flush` are done however late.
+and `flush`, also of tags, are done however late.
 Under a cancelled `CancellationToken` (a queued job past its `timeout`, for
 one), `lock.block` stops waiting within about 10 ms with
 `OperationCancelledException` instead of at its own timeout, and does not

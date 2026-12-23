@@ -33,7 +33,7 @@ No test suite and no CI job runs any of this.
 | `Clear` | 33,275 | the same with one `clear`, 3 ticks |
 | `Direct` | 111 | one attempt, one competitor, a limit of 1, five moments in time |
 | `Timing` | 64 | one lease, one refusal or one call |
-| `Locks` | 2,235 | one lock, two owners, a call that acquires, refreshes or releases |
+| `Locks` | 2,264 | one lock, two owners, a call that acquires, refreshes or releases |
 | `Order` | 246 | two calls of one worker, every pair of priorities, every change of health |
 | `Bulk` | 613 | four bulk calls, a window and a buffer of 2 |
 | `Drain` | 11 | up to three bulk calls, normal ones without end |
@@ -57,7 +57,8 @@ No test suite and no CI job runs any of this.
   lock lasts is a no, and the lock is given back.
 - `FlushFirst`, `CriticalFIFO`, `NormalFIFO`, `BulkFIFO`: `flushLocks` keeps its
   place among the lock calls, and calls of one priority keep theirs.
-- `Served`: bulk calls that were put off are done though normal ones never stop.
+- `Served`: bulk calls that were put off get their turn though normal ones never
+  stop. (While the coordinator is saturated, their turn is a refusal.)
 - `PortBound`, `Returned`: however often bulk calls time out, no more of them
   than the window wait on the coordinator's port, and every credit comes back
   when it goes on.
