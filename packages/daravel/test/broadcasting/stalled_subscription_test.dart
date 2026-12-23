@@ -18,11 +18,13 @@ void main() {
   final errors = <String>[];
   final sessions = <Future<void>>[];
   final observed = _CountingObserver();
+  late WebSocket Function(WebSocket socket) wrap;
 
   setUp(() async {
     errors.clear();
     sessions.clear();
     observed.reset();
+    wrap = (socket) => socket;
     coordinator = createStandardCoordinator();
     final channel = LocalCoordinatorChannel(coordinator);
     broadcaster = Broadcaster(channel);
@@ -43,9 +45,12 @@ void main() {
     );
     http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     http.listen((request) async {
-      final socket = await WebSocketTransformer.upgrade(request);
       sessions.add(
-        pusher.connect(socket, Request.fake(path: '/app/key'), 'key'),
+        pusher.connect(
+          wrap(await WebSocketTransformer.upgrade(request)),
+          Request.fake(path: '/app/key'),
+          'key',
+        ),
       );
     });
   });
@@ -259,6 +264,75 @@ void main() {
     await client.socket.close();
     await other.socket.close();
   });
+
+  test('binary messages that wait are measured as well: the rest stays in '
+      'the socket', () async {
+    var handed = 0;
+    wrap = (socket) => _CountedSocket(socket, () => handed++);
+    final client = await connect();
+    state.hang('join');
+    client.subscribe('news');
+    await state.reached;
+    const messages = 300;
+    for (var i = 0; i < messages; i++) {
+      client.socket.add(List.filled(5000, 0));
+    }
+    client.socket.add('{"event":"pusher:ping"}');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // The subscription, and two or three of them.
+    expect(handed, inInclusiveRange(2, 5));
+
+    state.release();
+    expect(
+      (await client.next())['event'],
+      'pusher_internal:subscription_succeeded',
+    );
+    for (var i = 0; i < messages; i++) {
+      expect((await client.next())['event'], 'pusher:error');
+    }
+    expect((await client.next())['event'], 'pusher:pong');
+    await client.socket.close();
+  });
+}
+
+/// A server's socket that tells of each message it hands on.
+final class _CountedSocket extends Stream<dynamic> implements WebSocket {
+  _CountedSocket(this._inner, this._onMessage);
+
+  final WebSocket _inner;
+  final void Function() _onMessage;
+
+  @override
+  StreamSubscription<dynamic> listen(
+    void Function(dynamic event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _inner.listen(
+    (event) {
+      _onMessage();
+      onData?.call(event);
+    },
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  void add(dynamic data) => _inner.add(data);
+
+  @override
+  Future<dynamic> close([int? code, String? reason]) =>
+      _inner.close(code, reason);
+
+  @override
+  int? get closeCode => _inner.closeCode;
+
+  @override
+  set pingInterval(Duration? interval) => _inner.pingInterval = interval;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// The coordinator's channel state, one operation of which hangs on demand.

@@ -915,7 +915,13 @@ final class _Connection {
       return;
     }
     (_waiting ??= ListQueue<Object?>()).add(message);
-    _waitingSize += 1 + (message is String ? message.length : 0);
+    _waitingSize +=
+        1 +
+        switch (message) {
+          final String text => text.length,
+          final List<int> bytes => bytes.length,
+          _ => 0,
+        };
     // About one of the largest messages is read ahead; the rest waits in
     // the socket, as all of it would without the look for its end.
     if (_waitingSize > _app.maxMessageSize && !_reading.isPaused) {
