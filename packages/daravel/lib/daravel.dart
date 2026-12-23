@@ -101,7 +101,6 @@ export 'src/support/mail_facade.dart';
 export 'src/support/facades.dart';
 export 'src/support/brand.dart';
 export 'src/support/dashboard_gate.dart';
-export 'src/foundation/client_sockets.dart';
 export 'src/support/collection.dart';
 export 'src/support/helpers.dart';
 export 'src/support/idempotent_middleware.dart';
