@@ -8,4 +8,4 @@
 
 ### Upgrade notes
 
-- Breaking: SMTP no longer logs in on a server that does not list `AUTH` in its answer to `EHLO` (over TLS, its answer after `STARTTLS`). A server that wants a login and does not say so refuses the message now (often `530`): correct its settings, or give `withMailTransport` a transport of your own.
+- Breaking: SMTP no longer logs in on a server that does not list `AUTH`, with a method, in its answer to `EHLO` (over TLS, its answer after `STARTTLS`). A server that wants a login and does not say so refuses the message now (often `530`): correct its settings, or give `withMailTransport` a transport of your own.
