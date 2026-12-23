@@ -60,7 +60,7 @@ daravel() { # name port extra-env...
     -v "$WORK/pub-cache:/root/.pub-cache" -w /src/bench -e APP_ENV=local \
     -e APP_HOST=127.0.0.1 -e APP_PORT="$port" -e DB_DATABASE=/tmp/interop.sqlite \
     -e APP_ISOLATES="${ISOLATES:-1}" \
-    -e APP_KEY="base64:$(head -c 32 /dev/zero | base64)" -e LOG_LEVEL=warning \
+    -e APP_KEY="base64:$(printf 'interop-key-%020d' 1 | base64)" -e LOG_LEVEL=warning \
     "${KEYS[@]}" "$@" dart:stable \
     sh -c 'dart pub get >/dev/null 2>&1; dart run bin/interop_server.dart' >/dev/null
   for _ in $(seq 1 120); do

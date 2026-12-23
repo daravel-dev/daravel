@@ -16,7 +16,7 @@ Application createApp() =>
         .withNativeEngine()
         .withEnv(const {
           'APP_ENV': 'local',
-          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
           // Never opened; SQLite, the default, would hold it to one.
           'DB_CONNECTION': 'pgsql',
           'QUEUE_CONNECTION': 'sync',

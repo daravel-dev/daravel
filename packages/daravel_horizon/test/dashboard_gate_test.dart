@@ -27,7 +27,7 @@ Application _gateApp(
         )
         .withEnv({
           'APP_ENV': 'production',
-          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
           'DB_DATABASE': ':memory:',
           'QUEUE_CONNECTION': 'database',
           'HORIZON_ALLOW_SQLITE': 'true',
@@ -196,7 +196,7 @@ void main() {
         Application.configure(basePath: base.path)
             .withEnv({
               'APP_ENV': env,
-              'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+              'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
               'DB_DATABASE': ':memory:',
               'QUEUE_CONNECTION': 'database',
               'HORIZON_ALLOW_SQLITE': 'true',
