@@ -172,7 +172,19 @@ final class Session implements SessionStore {
 
   /// 40 alphanumeric characters (Laravel's `isValidId`).
   static bool isValidId(String id) =>
-      id.length == idLength && RegExp(r'^[A-Za-z0-9]+$').hasMatch(id);
+      id.length == idLength && _isAlphanumeric(id);
+
+  static bool _isAlphanumeric(String text) {
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (!((unit >= 0x61 && unit <= 0x7a) ||
+          (unit >= 0x41 && unit <= 0x5a) ||
+          (unit >= 0x30 && unit <= 0x39))) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// A new random session id.
   static String generateId() => Str.random(idLength);
@@ -209,7 +221,8 @@ final class Session implements SessionStore {
     _started = true;
   }
 
-  static bool _isLogin(String key) => _login.hasMatch(key);
+  static bool _isLogin(String key) =>
+      key.startsWith('login_') && _login.hasMatch(key);
 
   static Map<String, Object?> _logins(Map<String, Object?> attributes) => {
     for (final MapEntry(:key, :value) in attributes.entries)

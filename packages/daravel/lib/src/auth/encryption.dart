@@ -1,12 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart' as crypto;
-import 'package:cryptography/cryptography.dart' as cg;
-
 import '../foundation/exceptions.dart';
+import '../foundation/hmac_sha256.dart';
+import '../foundation/native_cipher.dart';
 import '../foundation/php_serialize.dart';
+import '../foundation/secure_random.dart';
+import 'aes.dart';
 import 'hashing.dart' show constantTimeEquals;
 
 /// Symmetric ciphers supported by [Encrypter].
@@ -96,6 +97,17 @@ final class Encrypter {
 
   final List<List<int>> _keys;
 
+  /// The HMAC under each of [_keys], made at its first use.
+  late final List<HmacSha256?> _macs = List.filled(_keys.length, null);
+
+  HmacSha256 _macOf(int index) {
+    final key = _keys[index];
+    final known = _macs[index];
+    return known != null && known.isFor(key)
+        ? known
+        : _macs[index] = HmacSha256(key);
+  }
+
   /// The cipher: AES-256-CBC (Laravel's default) or AES-256-GCM.
   final EncryptionCipher cipher;
 
@@ -120,7 +132,8 @@ final class Encrypter {
   }
 
   /// Generates a fresh `base64:<32 random bytes>` key.
-  static String generateKey() => 'base64:${base64.encode(_randomBytes(32))}';
+  static String generateKey() =>
+      'base64:${base64.encode(secureRandomBytes(32))}';
 
   /// Serializes [value] as PHP `serialize()` would (Laravel's
   /// `Crypt::encrypt`) then encrypts it: maps and lists become PHP arrays,
@@ -162,37 +175,73 @@ final class Encrypter {
   /// Encrypts [value] with the active key.
   Future<String> encryptString(String value) async {
     final plain = utf8.encode(value);
-    final secret = cg.SecretKey(key);
-    final Map<String, String> payload;
     switch (cipher) {
       case .aes256gcm:
-        final iv = _randomBytes(12);
-        final box = await cg.AesGcm.with256bits().encrypt(
-          plain,
-          secretKey: secret,
-          nonce: iv,
-        );
-        payload = <String, String>{
+        final iv = secureRandomBytes(12);
+        final sealed = aesGcmEncrypt(NativeCipher.instance, key, iv, plain);
+        final (:cipherText, :tag) = sealed is Future<AesGcmBox>
+            ? await sealed
+            : sealed;
+        final payload = <String, String>{
           'iv': base64.encode(iv),
-          'value': base64.encode(box.cipherText),
+          'value': base64.encode(cipherText),
           'mac': '',
-          'tag': base64.encode(box.mac.bytes),
+          'tag': base64.encode(tag),
         };
+        return base64.encode(utf8.encode(jsonEncode(payload)));
       case .aes256cbc:
-        final iv = _randomBytes(16);
-        final box = await cg.AesCbc.with256bits(
-          macAlgorithm: cg.MacAlgorithm.empty,
-        ).encrypt(plain, secretKey: secret, nonce: iv);
-        final ivB64 = base64.encode(iv);
-        final valueB64 = base64.encode(box.cipherText);
-        payload = <String, String>{
-          'iv': ivB64,
-          'value': valueB64,
-          'mac': _hmac(key, '$ivB64$valueB64'),
-          'tag': '',
-        };
+        final iv = secureRandomBytes(16);
+        final value = aesCbcEncrypt(NativeCipher.instance, key, iv, plain);
+        return _cbcPayload(
+          iv,
+          value is Future<Uint8List> ? await value : value,
+        );
     }
-    return base64.encode(utf8.encode(jsonEncode(payload)));
+  }
+
+  /// The payload of a CBC box: `jsonEncode` of the four texts, none of
+  /// which has a character it escapes, put together as bytes.
+  String _cbcPayload(Uint8List iv, Uint8List cipherText) {
+    final ivText = base64.encode(iv);
+    final valueText = base64.encode(cipherText);
+    final signed = Uint8List(ivText.length + valueText.length);
+    _put(valueText, signed, _put(ivText, signed, 0));
+    final mac = _macOf(0).hex(signed);
+    final json = Uint8List(
+      _ivOpens.length +
+          ivText.length +
+          _valueOpens.length +
+          valueText.length +
+          _macOpens.length +
+          mac.length +
+          _tagEmpty.length,
+    );
+    var at = 0;
+    for (final part in [
+      _ivOpens,
+      ivText,
+      _valueOpens,
+      valueText,
+      _macOpens,
+      mac,
+      _tagEmpty,
+    ]) {
+      at = _put(part, json, at);
+    }
+    return base64.encode(json);
+  }
+
+  static const String _ivOpens = '{"iv":"';
+  static const String _valueOpens = '","value":"';
+  static const String _macOpens = '","mac":"';
+  static const String _tagEmpty = '","tag":""}';
+
+  /// Puts [text], all ASCII, into [bytes] from [at], and returns its end.
+  static int _put(String text, Uint8List bytes, int at) {
+    for (var i = 0; i < text.length; i++) {
+      bytes[at + i] = text.codeUnitAt(i);
+    }
+    return at + text.length;
   }
 
   /// Decrypts [payload], trying the active key first and then every
@@ -200,8 +249,9 @@ final class Encrypter {
   /// [DecryptException].
   Future<String> decryptString(String payload) async {
     final parsed = _parsePayload(payload);
-    for (final candidate in _keys) {
-      final result = await _tryDecrypt(parsed, candidate);
+    for (var i = 0; i < _keys.length; i++) {
+      final answer = _tryDecrypt(parsed, i);
+      final result = answer is Future<String?> ? await answer : answer;
       if (result != null) {
         return result;
       }
@@ -211,60 +261,69 @@ final class Encrypter {
     );
   }
 
-  Future<String?> _tryDecrypt(
-    Map<String, Object?> payload,
-    List<int> candidate,
-  ) async {
+  /// The text of [payload] under the key at [index]; null when that is not
+  /// its key or it was changed, whichever part does not fit.
+  FutureOr<String?> _tryDecrypt(_Payload payload, int index) {
+    final candidate = _keys[index];
     final Uint8List iv;
     final Uint8List value;
     try {
-      iv = base64.decode(payload['iv']! as String);
-      value = base64.decode(payload['value']! as String);
+      iv = base64.decode(payload.iv);
+      value = base64.decode(payload.value);
     } on FormatException {
       throw const DecryptException('The payload is invalid.');
     }
-    // Both checked by _parsePayload.
-    final tag = payload['tag'] as String? ?? '';
-    final mac = payload['mac']! as String;
-    final secret = cg.SecretKey(candidate);
-    try {
-      if (tag.isNotEmpty) {
-        if (iv.length != 12) {
-          return null;
-        }
-        final plain = await cg.AesGcm.with256bits().decrypt(
-          cg.SecretBox(value, nonce: iv, mac: cg.Mac(base64.decode(tag))),
-          secretKey: secret,
-        );
-        return utf8.decode(plain);
+    final (iv: ivText, value: valueText, :mac, :tag) = payload;
+    final library = NativeCipher.instance;
+    final FutureOr<Uint8List?> clear;
+    if (tag.isNotEmpty) {
+      final Uint8List tagBytes;
+      try {
+        tagBytes = base64.decode(tag);
+      } on FormatException {
+        return null;
       }
+      if (iv.length != 12 || tagBytes.length != 16) {
+        return null;
+      }
+      clear = aesGcmDecrypt(library, candidate, iv, value, tagBytes);
+    } else {
       if (iv.length != 16) {
         return null;
       }
-      final expected = _hmac(candidate, '${payload['iv']}${payload['value']}');
-      if (!constantTimeEquals(expected, mac)) {
+      // Base64 was read out of both: they are ASCII.
+      final signed = Uint8List(ivText.length + valueText.length);
+      _put(valueText, signed, _put(ivText, signed, 0));
+      // Nothing is decrypted, and no padding looked at, before the MAC is
+      // right.
+      if (!constantTimeEquals(_macOf(index).hex(signed), mac)) {
         return null;
       }
-      final plain =
-          await cg.AesCbc.with256bits(macAlgorithm: cg.MacAlgorithm.empty)
-              .decrypt(
-                cg.SecretBox(value, nonce: iv, mac: cg.Mac.empty),
-                secretKey: secret,
-              );
-      return utf8.decode(plain);
-    } on cg.SecretBoxAuthenticationError {
+      clear = aesCbcDecrypt(library, candidate, iv, value);
+    }
+    return clear is Future<Uint8List?> ? clear.then(_textOf) : _textOf(clear);
+  }
+
+  static String? _textOf(Uint8List? clear) {
+    if (clear == null) {
       return null;
-    } on cg.SecretBoxPaddingError {
-      return null;
+    }
+    try {
+      return utf8.decode(clear);
     } on FormatException {
       return null;
     }
   }
 
-  static Map<String, Object?> _parsePayload(String payload) {
+  static _Payload _parsePayload(String payload) {
     Object? decoded;
     try {
-      decoded = jsonDecode(utf8.decode(base64.decode(payload)));
+      final bytes = base64.decode(payload);
+      final plain = _plainPayload(bytes);
+      if (plain != null) {
+        return plain;
+      }
+      decoded = jsonDecode(utf8.decode(bytes));
     } on FormatException {
       throw const DecryptException('The payload is invalid.');
     }
@@ -280,16 +339,50 @@ final class Encrypter {
         (tag != null && tag is! String)) {
       throw const DecryptException('The payload is invalid.');
     }
-    return decoded;
+    return (
+      iv: decoded['iv']! as String,
+      value: decoded['value']! as String,
+      mac: decoded['mac']! as String,
+      tag: tag as String? ?? '',
+    );
   }
 
-  static String _hmac(List<int> key, String data) =>
-      crypto.Hmac(crypto.sha256, key).convert(utf8.encode(data)).toString();
-
-  static Uint8List _randomBytes(int length) {
-    final random = Random.secure();
-    return Uint8List.fromList(
-      List<int>.generate(length, (_) => random.nextInt(256)),
+  /// What [_cbcPayload] made, read as it was written: any other shape, an
+  /// escape or a character outside base64 and hex is null, and left to
+  /// the JSON decoder.
+  static _Payload? _plainPayload(Uint8List bytes) {
+    for (final byte in bytes) {
+      // Printable ASCII without the backslash.
+      if (byte < 0x20 || byte > 0x7e || byte == 0x5c) {
+        return null;
+      }
+    }
+    final text = String.fromCharCodes(bytes);
+    if (!text.startsWith(_ivOpens)) {
+      return null;
+    }
+    const iv = _ivOpens.length;
+    final ivEnd = text.indexOf('"', iv);
+    if (ivEnd < 0 || !text.startsWith(_valueOpens, ivEnd)) {
+      return null;
+    }
+    final value = ivEnd + _valueOpens.length;
+    final valueEnd = text.indexOf('"', value);
+    if (valueEnd < 0 || !text.startsWith(_macOpens, valueEnd)) {
+      return null;
+    }
+    final mac = valueEnd + _macOpens.length;
+    final macEnd = text.indexOf('"', mac);
+    if (macEnd < 0 || text.substring(macEnd) != _tagEmpty) {
+      return null;
+    }
+    return (
+      iv: text.substring(iv, ivEnd),
+      value: text.substring(value, valueEnd),
+      mac: text.substring(mac, macEnd),
+      tag: '',
     );
   }
 }
+
+typedef _Payload = ({String iv, String value, String mac, String tag});

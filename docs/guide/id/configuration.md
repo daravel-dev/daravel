@@ -124,7 +124,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:64c86ce56632 -->
+<!-- sha256:ebbad3b32d3e -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -187,7 +187,7 @@ setelah boot.
 | `SHUTDOWN_DRAIN_DELAY` | `0s` | Berapa lama penghentian tetap menerima koneksi, dengan `/up/ready` menjawab `503`, sebelum menutup port: isi dengan interval health check proxy atau load balancer, agar request yang dikirimnya sebelum menyadarinya dijawab, bukan di-reset ([Operasional](operations.md#graceful-shutdown)) |
 | `SERVER_READY_TIMEOUT` | `30s` | Berapa lama worker isolate (`APP_ISOLATES` di atas 1) atau proses `APP_PROCESSES` boleh mem-boot aplikasi sampai siap, saat server start, setelah dijalankan ulang, dan saat swap; harus lebih dari 0 ([Deployment](deployment.md#konkurensi)) |
 | `SERVER_MEMORY_WARN_PERCENT`, `SERVER_MEMORY_RESTART_PERCENT`, `SERVER_MEMORY_FAIL_READINESS` | `80`, `0` (mati), `false` | Sejak bagian ini dari batas memori container, server mencatat peringatan, melakukan drain dan keluar dengan kode 12 untuk dijalankan lagi (`APP_PROCESSES`: mengganti satu proses), dan, hanya bila ada instance lain, menggagalkan `/up/ready` sejak peringatan itu, sejak 1.31.0 ([Operasional](operations.md#mendekati-batas-memori)) |
-| `HTTP_IDLE_TIMEOUT` | `60s` | Koneksi keep-alive yang menganggur selama ini di antara request ditutup oleh server. Di dalam request, body yang tidak dibaca aplikasi tidak ditunggu: server langsung menjawab (setelah paling lama 1 detik untuk body sampai 256 KiB, agar koneksi tetap terbuka) dan menutup koneksi jika body belum tiba |
+| `HTTP_IDLE_TIMEOUT` | `60s` | Koneksi keep-alive yang menganggur selama ini di antara request ditutup oleh server. Pada `dart:io`, nilai ini juga mengakhiri koneksi yang bagian awal request-nya (baris request dan header) belum lengkap, setelah 1 sampai 2 kali nilainya: pasang [reverse proxy](deployment.md#topologi) di depannya, atau turunkan nilainya. Di dalam request, body yang tidak dibaca aplikasi tidak ditunggu: server langsung menjawab (setelah paling lama 1 detik untuk body sampai 256 KiB, agar koneksi tetap terbuka) dan menutup koneksi jika body belum tiba |
 | `HTTP_MAX_BODY` | `52428800` (50 MiB) | Batas body yang dimiliki setiap request sejak awal (`413` di atasnya; `0` untuk tanpa batas). Body JSON dan form mendapat batas sendiri yang lebih rendah, di bawah. `BodyLimitsMiddleware` tidak pernah melampauinya; `bodyLimit` pada route boleh |
 | `HTTP_MAX_JSON_BODY` | `1048576` (1 MiB) | Body JSON terbesar (`application/json` dan `+json`), sejak 1.28.0; tidak pernah di atas `HTTP_MAX_BODY`. `BodyLimitsMiddleware` menggantinya dengan batasnya sendiri (juga yang lebih besar, tetapi tidak pernah di atas `HTTP_MAX_BODY`); `bodyLimit` pada route mengganti semuanya dan boleh lebih besar daripada `HTTP_MAX_BODY`. `0` membuat JSON tanpa batas sendiri (hanya `HTTP_MAX_BODY`), seperti sebelum 1.28.0: satu body besar lalu membuat worker mengurai dan memvalidasi seluruhnya (lihat catatan rilis) |
 | `HTTP_MAX_FORM_BODY` | `1048576` (1 MiB) | Sama, untuk body `application/x-www-form-urlencoded` |

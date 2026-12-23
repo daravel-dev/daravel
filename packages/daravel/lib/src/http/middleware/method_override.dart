@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../../routing/route_entry.dart';
 import '../../routing/router.dart';
 import '../http_exceptions.dart';
 import '../middleware.dart';
+import '../middleware_chain.dart';
 import '../request.dart';
 import '../response.dart';
 
@@ -31,7 +34,7 @@ import '../response.dart';
 /// catch-all `PUT`, `PATCH` or `DELETE` route (`any('/{path}')`) gives
 /// every path a candidate, so form bodies are then read everywhere, under
 /// that route's limit.
-final class MethodOverrideMiddleware implements Middleware {
+final class MethodOverrideMiddleware implements MiddlewareStep {
   /// Reads `_method` from a `POST` form, as Laravel does for HTML forms.
   ///
   /// [keepRawBody] (set by `withUpstream`) keeps a form's bytes before they
@@ -63,15 +66,25 @@ final class MethodOverrideMiddleware implements Middleware {
   final Duration? Function()? defaultTimeout;
 
   @override
-  Future<Response> handle(Request request, Next next) async {
-    if (request.method == 'POST') {
-      final target = await _target(request);
-      if (allowed.contains(target)) {
-        request.overrideMethod(target!);
-      }
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @internal
+  @override
+  FutureOr<Response?> before(Request request) =>
+      request.method == 'POST' ? _override(request) : null;
+
+  Future<Response?> _override(Request request) async {
+    final target = await _target(request);
+    if (allowed.contains(target)) {
+      request.overrideMethod(target!);
     }
-    return next(request);
+    return null;
   }
+
+  @internal
+  @override
+  Response after(Request request, Response response) => response;
 
   Future<String?> _target(Request request) async {
     final header = request.headers.first('x-http-method-override');

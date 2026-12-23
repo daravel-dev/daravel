@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -10,6 +11,8 @@ import 'package:cryptography/cryptography.dart' as cg;
 
 import '../foundation/exceptions.dart';
 import '../foundation/hmac_keys.dart';
+import '../foundation/hmac_sha256.dart';
+import '../foundation/utf8_json.dart';
 import '../http/request.dart';
 import 'contracts.dart';
 import 'ed25519_key_pairs.dart';
@@ -103,6 +106,17 @@ final class HmacJwtKey extends JwtKey {
 
   /// The shared secret.
   final Uint8List secret;
+
+  HmacSha256? _made;
+
+  /// The HMAC under [secret], made once for as long as it holds the same
+  /// bytes.
+  HmacSha256 get _mac {
+    final made = _made;
+    return made != null && made.isFor(secret)
+        ? made
+        : _made = HmacSha256(secret);
+  }
 
   @override
   JwtAlgorithm get algorithm => JwtAlgorithm.hs256;
@@ -569,7 +583,7 @@ final class JwtCodec {
     final Map<String, Object?> payload;
     final List<int> signature;
     try {
-      header = _json(parts[0]);
+      header = _headers.read(parts[0]);
       payload = _json(parts[1]);
       signature = _segment(parts[2]);
     } on FormatException {
@@ -612,7 +626,8 @@ final class JwtCodec {
     final input = utf8.encode('${parts[0]}.${parts[1]}');
     var valid = false;
     for (final key in candidates) {
-      if (await _verify(key, input, signature)) {
+      final verified = _verify(key, input, signature);
+      if (verified is Future<bool> ? await verified : verified) {
         valid = true;
         break;
       }
@@ -701,10 +716,10 @@ final class JwtCodec {
     }
   }
 
-  Future<List<int>> _sign(JwtKey key, List<int> input) async {
+  Future<List<int>> _sign(JwtKey key, Uint8List input) async {
     switch (key) {
       case HmacJwtKey():
-        return crypto.Hmac(crypto.sha256, key.secret).convert(input).bytes;
+        return key._mac.convert(input);
       case Ed25519JwtKey():
         final seed = key.seed;
         if (seed == null) {
@@ -730,32 +745,27 @@ final class JwtCodec {
     }
   }
 
-  Future<bool> _verify(JwtKey key, List<int> input, List<int> signature) {
+  FutureOr<bool> _verify(JwtKey key, Uint8List input, List<int> signature) {
     switch (key) {
       case HmacJwtKey():
-        final expected = crypto.Hmac(
-          crypto.sha256,
-          key.secret,
-        ).convert(input).bytes;
-        return Future<bool>.value(constantTimeBytesEquals(expected, signature));
+        final expected = key._mac.convert(input);
+        return constantTimeBytesEquals(expected, signature);
       case Ed25519JwtKey():
         if (signature.length != 64) {
-          return Future<bool>.value(false);
+          return false;
         }
         return verifyEd25519(key.publicKey, input, signature);
       case Es256JwtKey():
-        return Future<bool>.value(
-          es256Verify(key._publicKey, input, signature),
-        );
+        return es256Verify(key._publicKey, input, signature);
       case RsaJwtKey():
-        return Future<bool>.value(
-          rs256Verify(key.modulus, key.exponent, input, signature),
-        );
+        return rs256Verify(key.modulus, key.exponent, input, signature);
     }
   }
 
+  static final _LastHeader _headers = _LastHeader();
+
   static Map<String, Object?> _json(String segment) {
-    final decoded = jsonDecode(utf8.decode(_segment(segment)));
+    final decoded = decodeUtf8Json(_segment(segment));
     if (decoded is! Map<String, Object?>) {
       throw const FormatException('JWT segment is not a JSON object.');
     }
@@ -769,19 +779,47 @@ final class JwtCodec {
   /// §2), so that a token has one spelling. The decoder of `dart:convert`
   /// alone reads the standard alphabet and padding too.
   static List<int> _segment(String segment) {
-    if (!_base64Url.hasMatch(segment)) {
-      throw const FormatException('Not unpadded base64url.');
+    for (var i = 0; i < segment.length; i++) {
+      final unit = segment.codeUnitAt(i);
+      final ok =
+          (unit >= 0x61 && unit <= 0x7a) ||
+          (unit >= 0x41 && unit <= 0x5a) ||
+          (unit >= 0x30 && unit <= 0x39) ||
+          unit == 0x2d ||
+          unit == 0x5f;
+      if (!ok) {
+        throw const FormatException('Not unpadded base64url.');
+      }
     }
     return _decode(segment);
   }
-
-  static final RegExp _base64Url = RegExp(r'^[A-Za-z0-9_-]*$');
 
   /// The bytes of a member of a JSON Web Key, padded or not.
   static List<int> _decode(String segment) =>
       base64Url.decode(segment.padRight((segment.length + 3) ~/ 4 * 4, '='));
 
   static DateTime _utcNow() => Clock.now().toUtc();
+}
+
+/// The header of the token before, read again only when the next token has
+/// another: the tokens of one key begin with the same text.
+final class _LastHeader {
+  String? _segment;
+  Map<String, Object?> _fields = const <String, Object?>{};
+
+  /// The fields of the header [segment], in a map of the caller's own.
+  Map<String, Object?> read(String segment) {
+    if (segment != _segment) {
+      final fields = JwtCodec._json(segment);
+      if (fields.values.any((value) => value is Map || value is List)) {
+        // Not one of ours, and not to be shared between two callers.
+        return fields;
+      }
+      _fields = fields;
+      _segment = segment;
+    }
+    return <String, Object?>{..._fields};
+  }
 }
 
 /// Revoked token ids (`jti`) until their expiry.

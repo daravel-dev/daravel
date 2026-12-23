@@ -1243,8 +1243,12 @@ final class ThrottleMiddleware implements RunsBeforeBindings {
       if (limit.isUnlimited) {
         continue;
       }
-      final key =
-          '$prefix${name ?? ''}:${limit.key ?? await _signature(request)}';
+      var signature = limit.key;
+      if (signature == null) {
+        final found = _signature(request);
+        signature = found is Future<String> ? await found : found;
+      }
+      final key = '$prefix${name ?? ''}:$signature';
       final result = await limiter.attempt(
         key,
         limit.maxAttempts,
@@ -1287,13 +1291,16 @@ final class ThrottleMiddleware implements RunsBeforeBindings {
   /// a different `Host` per request would get a bucket per value. Every
   /// route under one `throttle:` limit and domain shares the client's
   /// bucket, as in Laravel; give a route its own with a named limiter.
-  Future<String> _signature(Request request) async {
-    final user = await userKeyResolver?.call(request);
-    if (user != null) {
-      return 'user:$user';
-    }
-    return '${request.route?.domainPattern?.source ?? ''}|${request.ip}';
+  FutureOr<String> _signature(Request request) {
+    final user = userKeyResolver?.call(request);
+    return user is Future<Object?>
+        ? user.then((user) => _signatureOf(user, request))
+        : _signatureOf(user, request);
   }
+
+  static String _signatureOf(Object? user, Request request) => user != null
+      ? 'user:$user'
+      : '${request.route?.domainPattern?.source ?? ''}|${request.ip}';
 
   static final RateLimiter _defaultLimiter = RateLimiter();
 }
