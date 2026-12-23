@@ -5,6 +5,7 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
 import 'support/fake_mysql.dart';
+import 'support/given_up.dart';
 
 /// `DB_MYSQL_SHARED_READS` in the driver, with a server that does as it is
 /// told: who goes out with whom, and what each gets.
@@ -350,6 +351,41 @@ void main() {
     final got = await Future.wait(answers);
     expect(got[2], isA<OperationCancelledException>());
     expect(server.asked, [0, 1, 3, null]);
+  });
+
+  for (final place in [1, 2, 3]) {
+    test('a read of a body on another connection that was given up while it '
+        'waited is not sent, and the others are: number $place', () async {
+      await open(make());
+      final held = hold();
+      final answers = [read(0)];
+      late Future<Object?> given;
+      for (var i = 1; i < 4; i++) {
+        i == place
+            ? given = await givenUp(() => read(i))
+            : answers.add(read(i));
+      }
+      held.complete();
+      await expectLater(given, throwsA(isA<TransactionTimeoutException>()));
+      final others = [1, 2, 3]..remove(place);
+      expect(await Future.wait(answers), [0, ...others]);
+      expect(server.asked, [0, ...others, null]);
+      expect(await read(7), 7);
+    });
+  }
+
+  test('one that such a body must still do is sent with the others', () async {
+    await open(make());
+    final held = hold();
+    final answers = [read(0), read(1)];
+    final given = await givenUp(
+      () => CancellationToken.uncancellable(() => read(2)),
+    );
+    answers.add(read(3));
+    held.complete();
+    expect(await given, 2);
+    expect(await Future.wait(answers), [0, 1, 3]);
+    expect(server.asked, [0, 1, 2, 3, null]);
   });
 
   test('a statement that is not prepared there is left behind', () async {

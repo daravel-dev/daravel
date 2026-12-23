@@ -10,6 +10,8 @@ import 'package:daravel/database_driver.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
+import 'support/given_up.dart';
+
 /// Short reads that share a connection (`DB_MYSQL_SHARED_READS`) on a real
 /// server, with more of them at once than connections. Every read asks for a
 /// value of its own and looks at what it got. Runs when `DARAVEL_TEST_MYSQL`
@@ -289,6 +291,42 @@ void main() {
       expect(await isOwn(db, 5, 0), isTrue);
     }
   }, timeout: const Timeout(Duration(seconds: 90)));
+
+  for (final mustDo in [false, true]) {
+    test('a read of a body on another connection that was given up while it '
+        'waited ${mustDo ? 'is sent when the body must still do it' : 'is not '
+                  'sent, and those beside it get theirs'}', () async {
+      final driver = await open(pool: 1);
+      Future<Object?> read(int id) async => (await driver.select(
+        'SELECT id FROM $table WHERE id = ?',
+        [id],
+      )).single['id'];
+      Future<int> sent() async => int.parse(
+        '${(await driver.select("SHOW SESSION STATUS LIKE 'Com_stmt_execute'")).single['Value']}',
+      );
+      // Until it is known to be short.
+      for (var id = 0; id < 5; id++) {
+        await read(id);
+      }
+      final (sentBefore, pingsBefore) = (await sent(), await pings());
+      final end = Completer<void>();
+      final alone = driver.transaction((_) => end.future);
+      final before = read(1);
+      final given = await givenUp(
+        () => mustDo ? CancellationToken.uncancellable(() => read(2)) : read(2),
+      );
+      final after = read(3);
+      end.complete();
+      await alone;
+      await expectLater(
+        given,
+        mustDo ? completion(2) : throwsA(isA<TransactionTimeoutException>()),
+      );
+      expect(await Future.wait([before, after]), [1, 3]);
+      expect(await sent() - sentBefore, mustDo ? 3 : 2);
+      expect(await pings() - pingsBefore, 1, reason: 'in one batch');
+    });
+  }
 
   test('whatever happens, nobody gets the answer of another', () async {
     final seconds =
