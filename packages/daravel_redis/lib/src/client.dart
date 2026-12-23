@@ -12,7 +12,12 @@ import 'connection.dart';
 import 'resp.dart';
 import 'wire.dart';
 
-/// A Lua script, sent by its SHA1 (`EVALSHA`) and loaded on `NOSCRIPT`.
+/// A Lua script, sent by its SHA1 (`EVALSHA`), and by its source to a server
+/// that does not know it.
+///
+/// Redis says so with an error that begins with `NOSCRIPT`, and a script can
+/// return such an error of its own once it has written: one whose source
+/// holds that word is always sent by its source.
 final class RedisScript {
   /// A Lua script, sent by its SHA once Redis knows it.
   RedisScript(this.source) : sha = sha1.convert(utf8.encode(source)).toString();
@@ -22,6 +27,8 @@ final class RedisScript {
 
   /// The SHA-1 of [source], for `EVALSHA`.
   final String sha;
+
+  late final bool _saysNoScript = source.contains('NOSCRIPT');
 }
 
 /// The Redis Cluster hash slot of [key] (0 to 16383): CRC16 of the key, or
@@ -265,24 +272,37 @@ abstract base class RedisClient {
     List<Object?> args,
     T Function(Object? reply) read,
   ) async {
-    final sent = _byItsSha(script, keys, args);
+    final sent = _evalOf(script, keys, args);
     try {
       return await _run(sent, read);
     } on RedisCommandException catch (error) {
-      if (error.code != 'NOSCRIPT') {
+      if (!_isUnknown(sent, error)) {
         rethrow;
       }
       return _run(_byItsSource(script, sent), read);
     }
   }
 
-  static RedisArgs _byItsSha(
+  static RedisArgs _evalOf(
     RedisScript script,
     List<String> keys,
     List<Object?> args,
-  ) => RedisArgs.own(['EVALSHA', script.sha, keys.length, ...keys, ...args]);
+  ) => RedisArgs.own([
+    script._saysNoScript ? 'EVAL' : 'EVALSHA',
+    script._saysNoScript ? script.source : script.sha,
+    keys.length,
+    ...keys,
+    ...args,
+  ]);
 
-  /// The command [sent] of [_byItsSha], for a server that does not know
+  /// Whether [error] is the server's own, that it does not know the script
+  /// of the command [sent], which then has not run. By its words: the code
+  /// alone may be that of an error the script returned after it wrote.
+  static bool _isUnknown(RedisArgs sent, RedisCommandException error) =>
+      sent[0] == 'EVALSHA' &&
+      error.message.startsWith('NOSCRIPT No matching script.');
+
+  /// The command [sent] of [_evalOf], for a server that does not know
   /// [script].
   static RedisArgs _byItsSource(RedisScript script, RedisArgs sent) => sent
     ..[0] = 'EVAL'
@@ -614,7 +634,7 @@ final class RedisNodeClient extends RedisClient {
       RedisCommand<Object?> command,
       RedisCommandException error,
     ) {
-      if (error.code != 'NOSCRIPT') {
+      if (!RedisClient._isUnknown(command.args, error)) {
         return false;
       }
       RedisClient._byItsSource(script, command.args);
@@ -625,7 +645,7 @@ final class RedisNodeClient extends RedisClient {
 
     final RedisArgs sent;
     try {
-      sent = RedisClient._byItsSha(script, keys, args);
+      sent = RedisClient._evalOf(script, keys, args);
     } on Object catch (error, stack) {
       return Future.error(error, stack);
     }
