@@ -372,7 +372,11 @@ final class ScoutBuilder<T extends Model> {
     _ => 'plainto_tsquery',
   };
 
-  /// Laravel's `whereFullText` for the dialect.
+  /// Laravel's `whereFullText` for the dialect. On PostgreSQL a row with a
+  /// NULL in one of [columns] does not match, as in Laravel: with a
+  /// `coalesce` around the column it would, but then the index on the same
+  /// expression, which Laravel's `$table->fullText()` creates, is not used
+  /// any more.
   (String, List<Object?>) _fullText(List<String> columns) {
     final grammar = DB.manager.grammarFor(definition.connection);
     final wrapped = [for (final c in columns) grammar.wrap(_qualify(c))];
@@ -399,9 +403,12 @@ final class ScoutBuilder<T extends Model> {
 
   void _orderByRelevance(ModelQuery<T> query, List<String> columns) {
     final grammar = DB.manager.grammarFor(definition.connection);
+    // An empty column counts as empty text: without that the rank of its row
+    // is NULL, which PostgreSQL sorts before every other. No index serves the
+    // rank, so unlike the condition (see _fullText) it can be written so.
     final vectors = [
       for (final c in columns)
-        'to_tsvector(?::regconfig, ${grammar.wrap(_qualify(c))})',
+        "coalesce(to_tsvector(?::regconfig, ${grammar.wrap(_qualify(c))}), '')",
     ].join(' || ');
     // As Scout: the rank's query takes no language.
     query.builder.orderByRaw('ts_rank($vectors, $_tsquery(?)) desc', [

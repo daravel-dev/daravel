@@ -45,6 +45,11 @@ in Scout.
 and MySQL or MariaDB `MATCH`. `fullTextOptions` sets the `language` and the
 `mode`. SQLite has no full text search, so a full text column throws there.
 
+On PostgreSQL a row does not match when one of several full text columns is
+`NULL`, even if another holds the word, as in Laravel: the index on the joined
+columns only serves this form of the condition. Make the columns
+`NOT NULL DEFAULT ''`, or search a single one.
+
 ## Search by meaning
 
 Set the vector column and what to embed, and give Scout a function that turns

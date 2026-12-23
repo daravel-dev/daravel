@@ -61,7 +61,7 @@ aplikasi punya session.
 `LOG_VIEWER_ENABLED=false` mematikannya (404) di mana pun.
 
 ## Yang ditampilkan
-<!-- sha256:074cbf731484 -->
+<!-- sha256:e5757bf8faf8 -->
 
 - **File.** Semua file `.log` di folder tersebut, terbaru lebih dulu,
   beserta ukurannya; file `daravel-YYYY-MM-DD.log` dari Daravel dan
@@ -72,7 +72,8 @@ aplikasi punya session.
   dibanding frame framework dan SDK.
 - **Level dan pencarian.** Chip level (`emergency` sampai `debug`) dan
   pencarian di seluruh isi entri: request id, user id, nama class
-  exception.
+  exception. Yang dicari adalah entri seperti yang ditampilkan, dengan
+  data rahasianya disembunyikan.
 - **Live.** Entri baru muncul saat ditulis, lewat server-sent events,
   dengan filter yang sama.
 - **Entri lama.** Halaman berikutnya mundur menelusuri file tanpa
@@ -82,18 +83,30 @@ Daravel menulis satu objek JSON per baris (`time`, `level`, `channel`,
 `message`, `context`, `error`, `trace`); Laravel menulis baris Monolog
 (`[2026-10-28 08:00:00] production.ERROR: ...`) diikuti stack trace.
 Keduanya terbaca. Baris yang bukan kedua format itu ditampilkan apa
-adanya.
+adanya: bersama entri di atasnya, atau, mulai 1 MB, sebagai entri
+tersendiri. Baris yang lebih panjang dari 4 MB dipotong di situ.
 
 ## Data rahasia
-<!-- sha256:ba6606097821 -->
+<!-- sha256:0017b6419c59 -->
 
 Logger sudah mengganti nilai key `LOG_REDACT` saat entri ditulis. Viewer
 juga menyembunyikan, sebelum entri keluar dari server, nilai key
 `LOG_VIEWER_MASK_KEYS` (default `password`, `secret`, `token`,
 `authorization`, `cookie`, `api_key`, `app_key`, `credit_card`, dicocokkan
-sebagai bagian dari key, tanpa membedakan huruf besar-kecil): di context
+sebagai bagian dari key, tanpa membedakan huruf besar-kecil dan tanpa
+memperhitungkan `-` dan `_`, seperti `LOG_REDACT`: `api_key` mencakup
+`X-Api-Key` dan `apiKey`): di context
 pada kedalaman berapa pun, dan di teks seperti `password=...`,
-`"token": "..."`, atau `Authorization: ...`.
+`"token": "..."`, `Authorization: Bearer ...`, atau `Cookie: a=1; b=2`.
+Password di dalam URL (`pgsql://app:...@db/shop`) juga disembunyikan,
+kecuali `LOG_VIEWER_MASK_KEYS` kosong.
+
+Di dalam teks, nilai yang diapit tanda kutip atau kurung disembunyikan
+sampai akhir, sedangkan nilai tanpa keduanya hanya sampai spasi, koma, atau
+`;` pertama: sisa password yang mengandung spasi di `password: dua kata`
+tetap terlihat. Taruh nilai di context, bukan di pesan. Download memberikan
+file persis seperti saat ditulis; `LOG_VIEWER_ALLOW_DOWNLOAD=false`
+mematikannya.
 
 Halaman ini tidak memuat apa pun dari host lain: script dan style-nya
 inline, diizinkan oleh nonce baru di `Content-Security-Policy` yang tidak
@@ -136,7 +149,7 @@ dipakai tool lain (di balik middleware yang sama):
 | `DELETE /log-viewer/api/files?file=` | menghapus file (bila diizinkan) |
 
 ## File besar
-<!-- sha256:2af5bbc1dc78 -->
+<!-- sha256:59de8182857b -->
 
 `bench/bin/log_viewer_bench.dart` (build AOT, Windows 11, Dart 3.13.4):
 
@@ -146,5 +159,6 @@ dipakai tool lain (di balik middleware yang sama):
 | 500 MB | 0,6 ms | 0,9 s | 17 MB |
 
 Angka memori adalah puncak seluruh proses, termasuk runtime. Membaca satu
-halaman atau mengikuti file hanya menyimpan satu blok 64 KB dan satu entri
-setiap saat.
+halaman menyimpan satu blok 64 KB, satu entri setiap saat, dan entri-entri
+halaman itu, yang penuh pada 16 MB teks meskipun isinya belum mencapai
+`per_page` entri.

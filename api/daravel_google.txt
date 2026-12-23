@@ -263,6 +263,7 @@ member ServiceAccountCredentials.account field final GoogleServiceAccount
 member ServiceAccountCredentials.scopes field final List<String>
 member ServiceAccountCredentials.subject field final String?
 member ServiceAccountCredentialsCache.account field final GoogleServiceAccount
+member ServiceAccountCredentialsCache.maxCredentials field static const int
 member ServiceAccountCredentialsCache.of method -> ServiceAccountCredentials
 member ServiceAccountCredentialsCache.of(scopes:) required List<String>
 member ServiceAccountCredentialsCache.of(subject:) optional String?

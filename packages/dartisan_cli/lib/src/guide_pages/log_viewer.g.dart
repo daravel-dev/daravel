@@ -68,7 +68,8 @@ defaults to the `web` group when the application has sessions.
   the error and the stack trace, where the application's frames stand out
   from the framework's and the SDK's.
 - **Levels and search.** Level chips (`emergency` to `debug`) and a search
-  over the whole entry: a request id, a user id, an exception's class.
+  over the whole entry: a request id, a user id, an exception's class. It
+  looks at the entry as it is shown, with its secrets hidden.
 - **Live.** New entries appear as they are written, over server-sent
   events, filtered the same way.
 - **Older entries.** Pages go back through the file without reading it
@@ -77,7 +78,9 @@ defaults to the `web` group when the application has sessions.
 Daravel writes one JSON object per line (`time`, `level`, `channel`,
 `message`, `context`, `error`, `trace`); Laravel writes Monolog lines
 (`[2026-10-28 08:00:00] production.ERROR: ...`) followed by the stack
-trace. Both are read. A line in neither format is shown as it is.
+trace. Both are read. Lines in neither format are shown as they are: with
+the entry above them, or, from 1 MB on, as entries of their own. A line
+longer than 4 MB is cut there.
 
 ## Secrets
 
@@ -85,8 +88,17 @@ The logger already replaces the values of `LOG_REDACT` keys when it writes
 an entry. The viewer also hides, before an entry leaves the server, the
 values of `LOG_VIEWER_MASK_KEYS` keys (`password`, `secret`, `token`,
 `authorization`, `cookie`, `api_key`, `app_key`, `credit_card` by default,
-matched as parts of a key, ignoring case): in the context at any depth, and
-in text such as `password=...`, `"token": "..."` or `Authorization: ...`.
+matched as parts of a key, ignoring case, `-` and `_` as `LOG_REDACT` does:
+`api_key` covers `X-Api-Key` and `apiKey`): in the context at any depth, and
+in text such as `password=...`, `"token": "..."`, `Authorization: Bearer ...`
+or `Cookie: a=1; b=2`. The password in a URL (`pgsql://app:...@db/shop`) is
+hidden too, unless `LOG_VIEWER_MASK_KEYS` is empty.
+
+In a text, a value in quotes or brackets is hidden to its end, one without
+them up to the first space, comma or `;`: the rest of a password with a space
+in `password: two words` stays. Put values into the context, not the message.
+Download gives the file as it was written; `LOG_VIEWER_ALLOW_DOWNLOAD=false`
+turns it off.
 
 The page loads nothing from other hosts: its script and styles are inline,
 allowed by a fresh nonce in a `Content-Security-Policy` that permits
@@ -135,5 +147,6 @@ The page uses JSON endpoints under its path, which tools can use too
 | 500 MB | 0.6 ms | 0.9 s | 17 MB |
 
 The memory is the process's whole peak, the runtime included. Reading a
-page or following a file holds a 64 KB block and one entry at a time.
+page holds a 64 KB block, one entry at a time and the entries of the page,
+which is full at 16 MB of text even with fewer than `per_page` entries.
 ''';
