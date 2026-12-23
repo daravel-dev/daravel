@@ -356,6 +356,20 @@ void nestedConnectionTests(TwoConnections open) {
       ]);
     });
 
+    test('also when it waits behind a savepoint of a', () async {
+      await on('a', () async {
+        final wait = Completer<void>();
+        final savepoint = on('a', () async {
+          await wait.future;
+          await insert('a', 1);
+        });
+        await on('b', () async => unawaited(insert('a', 2)));
+        wait.complete();
+        await savepoint;
+      });
+      expect(await ids('a'), [1, 2]);
+    });
+
     test('and that fails rolls a back; b has committed', () async {
       await expectLater(
         on('a', () async {
@@ -575,24 +589,277 @@ void nestedConnectionTests(TwoConnections open) {
     ]);
   });
 
-  test('late work of b finds a that is still open', () async {
-    await on('a', () async {
-      final wait = Completer<void>();
-      late Future<void> late;
-      await on('b', () async {
-        late = wait.future.then((_) async {
-          expect(levels(), (1, 0));
-          await expectLater(insert('b', 1), throwsStateError);
+  group('an error of a inside b', () {
+    /// A statement on a that fails as the loser of a deadlock does. SQLite
+    /// has none of its own: null there.
+    Future<void> Function()? deadlock() => switch (db.dialectOf('a')) {
+      SqlDialect.postgres => () => db.unprepared(
+        r"DO $$ BEGIN RAISE EXCEPTION 'lost' USING ERRCODE = '40P01'; END $$",
+        'a',
+      ),
+      SqlDialect.mysql || SqlDialect.mariadb => () => db.unprepared(
+        "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213",
+        'a',
+      ),
+      _ => null,
+    };
+
+    test('is tried again by a, not by b', () async {
+      final fail = deadlock();
+      if (fail == null) {
+        markTestSkipped('no deadlock on SQLite');
+        return;
+      }
+      final begun = <String>[];
+      await db.transaction(connection: 'a', attempts: 2, () async {
+        begun.add('a');
+        await db.transaction(connection: 'b', attempts: 3, () async {
+          begun.add('b');
+          if (begun.length < 3) {
+            await fail();
+          }
           await insert('a', 1);
+          await insert('b', 1);
         });
       });
-      wait.complete();
-      await late;
+      expect(begun, ['a', 'b', 'a', 'b']);
+      expect(await rows(), [
+        [1],
+        [1],
+      ]);
     });
-    expect(await rows(), [
-      [1],
-      <Object?>[],
-    ]);
+  });
+
+  group('what the body of b began ends with b:', () {
+    /// How the body of b is given up.
+    final ways = <String, Future<void> Function(Future<void> Function() body)>{
+      'its timeout': (body) =>
+          on('b', body, timeout: const Duration(milliseconds: 100)),
+      'a cancel': (body) {
+        final token = CancellationToken();
+        Timer(const Duration(milliseconds: 100), token.cancel);
+        return token.run(() => on('b', body));
+      },
+    };
+    final givenUp = throwsA(
+      anyOf(
+        isA<TransactionTimeoutException>(),
+        isA<OperationCancelledException>(),
+      ),
+    );
+
+    for (final MapEntry(key: name, value: giveUp) in ways.entries) {
+      test('$name with an open savepoint on a', () async {
+        final watch = Stopwatch()..start();
+        await on('a', () async {
+          await insert('a', 1);
+          await expectLater(
+            giveUp(
+              () => on('a', () async {
+                await insert('a', 2);
+                await Completer<void>().future;
+              }),
+            ),
+            givenUp,
+          );
+          await insert('a', 3);
+          await on('a', () => insert('a', 4));
+        });
+        expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+        expect(await ids('a'), [1, 3, 4]);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+
+      test('$name, and a returns at once', () async {
+        await on('a', () async {
+          await insert('a', 1);
+          await expectLater(
+            giveUp(
+              () => Future.wait([
+                // The second one waits for its turn.
+                for (final id in [2, 3])
+                  on('a', () async {
+                    await insert('a', id);
+                    await Completer<void>().future;
+                  }),
+              ]),
+            ),
+            givenUp,
+          );
+        });
+        expect(await ids('a'), [1]);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+
+      test('$name, with a > b > a > b', () async {
+        await on('a', () async {
+          await insert('a', 1);
+          await expectLater(
+            giveUp(
+              () => on('a', () async {
+                await insert('a', 2);
+                await on('b', () async {
+                  await insert('b', 1);
+                  await insert('a', 3);
+                  await Completer<void>().future;
+                });
+              }),
+            ),
+            givenUp,
+          );
+          await insert('a', 4);
+        });
+        expect(await rows(), [
+          [1, 4],
+          isEmpty,
+        ]);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+
+      test('$name, and its late work reaches no connection', () async {
+        final wait = Completer<void>();
+        final ended = Completer<void>();
+        final refused = <Object>[];
+        var callbacks = 0;
+        await on('a', () async {
+          await insert('a', 1);
+          await expectLater(
+            giveUp(() async {
+              await wait.future;
+              for (final work in <Future<void> Function()>[
+                () => insert('a', 2),
+                () => insert('b', 2),
+                () => on('a', () => insert('a', 3)),
+                () => on('b', () => insert('b', 3)),
+                () => db.afterCommitOn('a', () => callbacks++),
+                () async => db.afterRollbackOn('a', () => callbacks++),
+              ]) {
+                try {
+                  await work();
+                } on Object catch (error) {
+                  refused.add(error);
+                }
+              }
+              expect(levels(), (0, 0));
+              ended.complete();
+            }),
+            givenUp,
+          );
+          wait.complete();
+          await ended.future;
+        });
+        expect(refused, hasLength(6));
+        expect(
+          refused,
+          everyElement(
+            anyOf(
+              isA<TransactionTimeoutException>(),
+              isA<OperationCancelledException>(),
+            ),
+          ),
+        );
+        expect(callbacks, 0);
+        expect(await rows(), [
+          [1],
+          isEmpty,
+        ]);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+    }
+
+    test('a query on a that waits behind a savepoint is not sent', () async {
+      late Future<void> waiting;
+      await on('a', () async {
+        await expectLater(
+          on('b', () async {
+            final begun = Completer<void>();
+            unawaited(
+              on('a', () async {
+                begun.complete();
+                await Completer<void>().future;
+              }).then<void>((_) {}, onError: (Object _) {}),
+            );
+            await begun.future;
+            waiting = expectLater(
+              insert('a', 1),
+              throwsA(isA<TransactionTimeoutException>()),
+            );
+            await waiting;
+          }, timeout: const Duration(milliseconds: 100)),
+          throwsA(isA<TransactionTimeoutException>()),
+        );
+        await insert('a', 2);
+      });
+      await waiting;
+      expect(await ids('a'), [2]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('the level of a, given up, takes the savepoint on b', () async {
+      await on('a', () async {
+        await on('b', () async {
+          await insert('b', 1);
+          await expectLater(
+            on('a', () async {
+              await insert('a', 1);
+              await on('b', () async {
+                await insert('b', 2);
+                await Completer<void>().future;
+              });
+            }, timeout: const Duration(milliseconds: 100)),
+            throwsA(isA<TransactionTimeoutException>()),
+          );
+          await insert('b', 3);
+        });
+        await insert('a', 2);
+      });
+      expect(await rows(), [
+        [2],
+        [1, 3],
+      ]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('by an error, with an open savepoint on a', () async {
+      Object? told;
+      await on('a', () async {
+        await insert('a', 1);
+        await expectLater(
+          on('b', () async {
+            final begun = Completer<void>();
+            unawaited(
+              on('a', () async {
+                await insert('a', 2);
+                begun.complete();
+                await Completer<void>().future;
+              }).then<void>((_) {}, onError: (Object error) => told = error),
+            );
+            await begun.future;
+            throw const FormatException('b');
+          }),
+          throwsFormatException,
+        );
+        await insert('a', 3);
+      });
+      expect(told, isStateError);
+      expect(await ids('a'), [1, 3]);
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('by returning: late work on a throws', () async {
+      await on('a', () async {
+        final wait = Completer<void>();
+        late Future<void> late;
+        await on('b', () async {
+          late = wait.future.then((_) async {
+            expect(levels(), (0, 0));
+            await expectLater(insert('b', 1), throwsStateError);
+            await expectLater(insert('a', 1), throwsStateError);
+            await expectLater(on('a', () => insert('a', 2)), throwsStateError);
+          });
+        });
+        wait.complete();
+        await late;
+        await insert('a', 3);
+      });
+      expect(await rows(), [
+        [3],
+        <Object?>[],
+      ]);
+    });
   });
 }
 

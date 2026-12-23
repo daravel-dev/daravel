@@ -550,7 +550,7 @@ yang sama, hanya blok key-nya yang disimpan, dan client sendiri menolak
 modulus di bawah 1024 bit.
 
 ### Beberapa database sekaligus
-<!-- sha256:5477b9b7de84 -->
+<!-- sha256:a9f2a1e7f99a -->
 
 Key `DB_*` mengonfigurasi satu database. Tambahkan yang lain dengan
 pengaturannya sendiri di `bootstrap/app.dart`, misalnya dari URL dalam
@@ -616,13 +616,23 @@ Dua database tidak di-commit bersamaan, jadi perhatikan urutannya:
 - `attempts:` mengulang transaksi, bukan savepoint. Saat transaksi dalam
   diulang, body-nya berjalan lagi, dan apa yang ditulis percobaan yang gagal di
   koneksi luar tetap ada. Tulislah di sana setelah transaksi dalam selesai.
+  Transaksi dalam hanya diulang untuk error di koneksinya sendiri; error di
+  koneksi luar diteruskan ke transaksi luar.
+- Savepoint di koneksi luar berakhir bersama body transaksi dalam yang
+  membukanya. Jika body itu dihentikan (`timeout:`-nya terlampaui, atau
+  dibatalkan), gagal, atau selesai tanpa meng-`await` savepoint tersebut,
+  savepoint itu di-rollback dan transaksi luar berjalan terus tanpanya. Apa pun
+  yang masih diminta body itu dari koneksi luar akan melempar
+  `TransactionTimeoutException`, `OperationCancelledException`, atau
+  `StateError`. Body yang dihentikan mendapat error itu dari semua koneksi.
 - Jika transaksi luar berakhir lebih dulu (`timeout:`-nya terlampaui, atau
   body-nya tidak meng-`await` transaksi dalam), transaksi dalam tetap berjalan
   dan di-commit atau di-rollback sendiri. Apa pun di sana yang menyebut koneksi
-  luar akan melempar `TransactionTimeoutException` atau `StateError`.
-- Transaksi luar menunggu query di koneksinya yang tidak di-`await` oleh body
-  transaksi dalam. Jika query itu gagal, transaksi luar di-rollback, sedangkan
-  transaksi dalam mungkin sudah di-commit.
+  luar akan melempar error yang sama.
+- Query di koneksi luar yang sudah dipanggil body transaksi dalam tanpa
+  `await` tetap diselesaikan, dan transaksi luar menunggunya. Jika query itu
+  gagal, transaksi luar di-rollback, sedangkan transaksi dalam mungkin sudah
+  di-commit.
 - Pakai urutan koneksi yang sama di cabang-cabang yang berjalan bersamaan
   (`Future.wait`). Dengan SQLite atau pool berisi satu koneksi, dua cabang yang
   mulai dengan urutan terbalik saling menunggu koneksi yang dipegang yang lain.
@@ -2140,7 +2150,7 @@ kolom `bytea`, yang tersimpan adalah teks `{1,2,200}`. Salin dulu byte dari list
 dengan `Uint8List.fromList`.
 
 ## Tabel tanpa sequence
-<!-- sha256:ab75e9e1e592 -->
+<!-- sha256:e4a1385bc758 -->
 
 Skema lama sering tidak punya auto-increment, dan kode Laravel menulis `MAX(id) + 1`.
 Dua request yang melakukannya bersamaan membaca nilai maksimum yang sama. `LegacyKey`
@@ -2166,7 +2176,9 @@ Anda seluruh transaksi hilang, jadi berikan `attempts:`.
 Bila database yang membuat key-nya, `insertGetId(row, idColumn: 'code')`
 mengembalikannya. Di PostgreSQL dan SQLite hasilnya adalah isi `idColumn` pada baris
 itu, termasuk key berupa teks atau nilai default; di MySQL dan MariaDB hasilnya selalu
-`AUTO_INCREMENT` terakhir.
+`AUTO_INCREMENT` terakhir. Tabel tanpa kolom itu menolak insert-nya. Kecuali di
+SQLite, bila `INTEGER PRIMARY KEY` tabel itu bernama lain: key itulah yang
+dikembalikan.
 
 ## Kolom vector
 <!-- sha256:15041a92c492 -->

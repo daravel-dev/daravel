@@ -576,14 +576,22 @@ Two databases do not commit together, so mind the order:
 - `attempts:` retries a transaction, not a savepoint. When the inner
   transaction is retried, its body runs again, and what the failed attempt
   wrote on the outer connection stays. Write there after the inner one has
-  returned.
+  returned. The inner one is retried only for an error of its own connection;
+  one of the outer connection goes on to the outer transaction.
+- A savepoint on the outer connection ends with the inner body that opened it.
+  When that body is given up (its `timeout:` passed, or it was cancelled),
+  fails, or returns without `await`ing the savepoint, the savepoint rolls back
+  and the outer transaction goes on without it. Whatever the body still asks of
+  the outer connection then throws: a `TransactionTimeoutException`, an
+  `OperationCancelledException` or a `StateError`. A body that was given up
+  gets that error from every connection.
 - When the outer transaction ends first (its `timeout:` passed, or its body
   did not `await` the inner one), the inner one goes on and commits or rolls
-  back by itself. Whatever names the outer connection there throws: a
-  `TransactionTimeoutException`, or a `StateError`.
-- The outer transaction waits for a query on its connection that the inner
-  body did not `await`. If that query fails, the outer one rolls back, while
-  the inner one may have committed.
+  back by itself. Whatever names the outer connection there throws the same
+  errors.
+- A query on the outer connection that the inner body called and did not
+  `await` is finished, and the outer transaction waits for it. If it fails,
+  the outer one rolls back, while the inner one may have committed.
 - Give branches that run at once (`Future.wait`) the same order of
   connections. With SQLite or a pool of one, two that begin in opposite order
   each wait for the connection the other holds.
@@ -2021,6 +2029,8 @@ transaction is lost, so give it `attempts:`.
 When the database makes the key, `insertGetId(row, idColumn: 'code')` returns it.
 On PostgreSQL and SQLite that is what the row holds in `idColumn`, a text key or a
 default included; on MySQL and MariaDB it is always the last `AUTO_INCREMENT`.
+A table without that column refuses the insert. SQLite tables whose
+`INTEGER PRIMARY KEY` has another name are the exception: they return that key.
 
 ## Vector columns
 
