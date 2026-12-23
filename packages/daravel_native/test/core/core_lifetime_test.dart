@@ -186,8 +186,51 @@ void main() {
     expect(core.http, isNotNull);
     // Late, and none of its business.
     await first.forceClose();
+    await first.close();
     expect(await _get(second.port, '/'), endsWith('second'));
   });
+
+  for (final how in ['close', 'forceClose']) {
+    test('a server stopped by force from within its $how leaves the core to '
+        'the next', () async {
+      Future<ServerTransportListener> serve(String text) =>
+          CoreTransport().bind(
+            const ServeOptions(host: '127.0.0.1', port: 0),
+            (exchange) => unawaited(_answer(exchange, utf8.encode(text))),
+          );
+      final first = await serve('first');
+      final second = Completer<ServerTransportListener>();
+      // Heard in the last turn of the first server, which its end works. A
+      // close works one before that, which makes the last one hear more.
+      final listener = await RawServerSocket.bind('127.0.0.1', 0);
+      addTearDown(listener.close);
+      final here = await CoreSocket.connect(core, '127.0.0.1', listener.port);
+      final there = await listener.first;
+      addTearDown(there.close);
+      var turns = how == 'close' ? 2 : 1;
+      here.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        here.read();
+        if (--turns > 0) {
+          there.write([1]);
+        } else if (turns == 0) {
+          unawaited(first.forceClose());
+          second.complete(serve('second'));
+        }
+      });
+      await Future<void>.delayed(Duration.zero);
+      // Nothing is waited for from here on, so it is not heard before.
+      there.write([1]);
+      sleep(const Duration(milliseconds: 50));
+      final ended = how == 'close' ? first.close() : first.forceClose();
+      await ended.timeout(_soon);
+      final next = await second.future.timeout(_soon);
+      addTearDown(next.forceClose);
+      expect(core.http, isNotNull);
+      expect(await _get(next.port, '/'), endsWith('second'));
+      await here.close();
+    });
+  }
 
   test('a client may take its time without a send timeout', () async {
     // The other one shows that the time is long enough.

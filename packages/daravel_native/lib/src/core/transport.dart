@@ -236,6 +236,8 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
 
   @override
   Future<void> close() async {
+    // The core may be the next server's by now.
+    if (_released) return;
     _isStopping = true;
     _core.stop();
     while (!_released && (_open.isNotEmpty || _core.connections > 0)) {
@@ -263,6 +265,9 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   static void _gone(_Exchange exchange) => exchange._gone();
 
   void _release() {
+    // What the last turn of a server tells an application may stop it too,
+    // and start the next.
+    if (_released) return;
     _released = true;
     _core.http = null;
     if (_core.isShared) return;
