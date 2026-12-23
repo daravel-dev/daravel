@@ -14,6 +14,7 @@ import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
 import 'query_executor.dart';
 import 'statement_cache.dart';
+import 'transaction_level.dart';
 
 /// SQLite driver backed by `package:sqlite3` (synchronous FFI).
 ///
@@ -41,6 +42,14 @@ final class SqliteDriver
   bool isUniqueConstraintError(Object error) =>
       error is SqliteException &&
       (error.extendedResultCode == 2067 || error.extendedResultCode == 1555);
+
+  /// Whether SQLite refused a statement for a column that is not there before
+  /// it ran any of it: a trigger may say the same with rows written.
+  @internal
+  static bool isMissingColumn(Object error) =>
+      error is SqliteException &&
+      error.operation == 'preparing statement' &&
+      error.message.startsWith('no such column');
 
   /// `SQLITE_BUSY` (5, including `SQLITE_BUSY_SNAPSHOT`, 517) and
   /// `SQLITE_LOCKED` (6): another connection held the lock past the busy
@@ -108,13 +117,32 @@ final class SqliteDriver
   Database? _db;
   Future<void> _transactionQueue = Future<void>.value();
 
-  /// Zone key holding the token of the transaction a zone runs in. One of
-  /// this driver: a transaction on another SQLite file may be open inside.
-  final Object _zoneKey = Object();
+  /// Zone key holding the token of the transaction a zone runs in, which
+  /// knows the one around it: that may be of another SQLite file. One key for
+  /// all, so that work which steps out of a transaction leaves this behind too
+  /// (`DatabaseManager.afterwards`).
+  @internal
+  static const Symbol zoneKey = #daravel.sqliteTransaction;
 
   /// Token and completion of the open transaction, if any.
-  Object? _activeToken;
+  _Token? _activeToken;
   Completer<void>? _activeDone;
+
+  /// What the statements after an error at which SQLite rolled the open
+  /// transaction back by itself (`INSERT OR ROLLBACK`, a full disk) are told:
+  /// they would commit by themselves. And that error, which ends the
+  /// transaction.
+  SqliteException? _isGone;
+  SqliteException? _goneBy;
+
+  /// Whether the current zone is part of the open transaction.
+  bool get _isInside {
+    var token = Zone.current[zoneKey] as _Token?;
+    while (token != null && !identical(token, _activeToken)) {
+      token = token.around;
+    }
+    return token != null;
+  }
 
   /// Waits while a transaction that the current zone is not part of is
   /// open, at most [busyTimeout] for each: a query started outside a
@@ -123,13 +151,11 @@ final class SqliteDriver
     final token = CancellationToken.current;
     while (true) {
       final done = _activeDone;
-      if (done == null || identical(Zone.current[_zoneKey], _activeToken)) {
+      if (done == null || _isInside) {
         return;
       }
       try {
         await done.future.timeout(busyTimeout);
-        // Given up while it waited: its turn goes to the next.
-        token?.throwIfCancelled();
       } on TimeoutException {
         throw SqliteException(
           extendedResultCode: 5, // SQLITE_BUSY
@@ -140,11 +166,29 @@ final class SqliteDriver
               'and awaited inside it never gets its turn)',
         );
       }
+      // Given up while it waited: its turn goes to the next.
+      token?.throwIfCancelled();
+      TransactionLevel.throwIfGivenUp();
     }
   }
 
-  bool get _mustWait =>
-      _activeDone != null && !identical(Zone.current[_zoneKey], _activeToken);
+  bool get _mustWait => _activeDone != null && !_isInside;
+
+  /// Notes that SQLite has ended the open transaction at [error].
+  void _noteGone(SqliteException error) {
+    if (_goneBy == null && _activeDone != null && rolledBackItself) {
+      _goneBy = error;
+      _isGone = SqliteException(
+        // Not a constraint: this is said of statements that broke none.
+        extendedResultCode: error.resultCode == 19
+            ? 1
+            : error.extendedResultCode,
+        message:
+            'SQLite has rolled the transaction back at an error before this '
+            'statement: ${error.message}',
+      );
+    }
+  }
 
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
@@ -261,7 +305,7 @@ final class SqliteDriver
     AdvisoryLock.checkedName(name);
     final database = _setsFilePragmas
         ? path
-        : '${_database.select('PRAGMA database_list').first['file'] ?? ''}';
+        : '${_opened.select('PRAGMA database_list').first['file'] ?? ''}';
     if (database.isEmpty) {
       return AdvisoryLock(
         check: () async => true,
@@ -323,7 +367,15 @@ final class SqliteDriver
     );
   }
 
+  /// [_opened] for a statement that has its turn.
   Database get _database {
+    if (_isGone case final error?) {
+      throw error;
+    }
+    return _opened;
+  }
+
+  Database get _opened {
     final db = _db;
     if (db == null) {
       throw StateError(
@@ -429,7 +481,13 @@ final class SqliteDriver
       await _waitTurn();
     }
     _checkNoNul(sql);
-    _database.execute(sql);
+    final db = _database;
+    try {
+      db.execute(sql);
+    } on SqliteException catch (error) {
+      _noteGone(error);
+      rethrow;
+    }
   }
 
   /// Runs [sql] as one prepared statement. `Database.execute` without
@@ -454,6 +512,9 @@ final class SqliteDriver
     }
     try {
       statement.execute(_normalize(bindings));
+    } on SqliteException catch (error) {
+      _noteGone(error);
+      rethrow;
     } finally {
       statement.close();
     }
@@ -481,10 +542,13 @@ final class SqliteDriver
   /// recognised by their argument name and wording;
   /// statement_stacking_test.dart is what notices when an update of
   /// `package:sqlite3` changes them.
-  static T _oneStatement<T>(String sql, T Function() body) {
+  T _oneStatement<T>(String sql, T Function() body) {
     _checkNoNul(sql);
     try {
       return body();
+    } on SqliteException catch (error) {
+      _noteGone(error);
+      rethrow;
     } on ArgumentError catch (error) {
       if (error.name == 'sql') {
         final message = '${error.message}';
@@ -516,7 +580,7 @@ final class SqliteDriver
           // SQLite calls are synchronous, so nothing else runs between this
           // point and BEGIN: queries outside the transaction see the token
           // before the transaction has written anything.
-          final token = Object();
+          final token = _Token(Zone.current[zoneKey] as _Token?);
           final done = Completer<void>();
           _activeToken = token;
           _activeDone = done;
@@ -531,8 +595,11 @@ final class SqliteDriver
             try {
               final result = await runZoned(
                 () => body(this),
-                zoneValues: <Object?, Object?>{_zoneKey: token},
+                zoneValues: <Object?, Object?>{zoneKey: token},
               );
+              if (_goneBy case final error?) {
+                throw error;
+              }
               _database.execute('COMMIT');
               return result;
             } catch (error, stack) {
@@ -543,6 +610,8 @@ final class SqliteDriver
           } finally {
             _activeToken = null;
             _activeDone = null;
+            _isGone = null;
+            _goneBy = null;
             done.complete();
           }
         })
@@ -586,4 +655,12 @@ final class SqliteDriver
         _ => value,
       },
   ];
+}
+
+/// A transaction of a [SqliteDriver], in the zone of its body.
+final class _Token {
+  _Token(this.around);
+
+  /// The one that body runs in.
+  final _Token? around;
 }

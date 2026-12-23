@@ -428,6 +428,11 @@ final class QueryAst {
   @internal
   String get tableName => tableAlias ?? table.split(_asAlias).last.trim();
 
+  /// [table] (`items as i`) without its alias.
+  @internal
+  static String withoutAlias(String table) =>
+      table.split(_asAlias).first.trim();
+
   /// A subquery used as the table (`fromSub`), when there is one.
   QueryAst? fromSubQuery;
 

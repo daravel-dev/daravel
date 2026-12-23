@@ -415,6 +415,150 @@ void main() {
     },
   );
 
+  test('insertGetId on SQLite inserts once, whatever a trigger says', () async {
+    final db = sqliteInMemory();
+    addTearDown(db.closeAll);
+    await db.statement(
+      'CREATE TABLE odd (uid INTEGER PRIMARY KEY, id TEXT, name TEXT)',
+    );
+    // FAIL keeps the row that is there by then.
+    await db.statement(
+      'CREATE TRIGGER told AFTER INSERT ON odd WHEN new.uid = 1 '
+      "BEGIN SELECT RAISE(FAIL, 'no such column'); END",
+    );
+    await expectLater(
+      db.table('odd').insertGetId({'name': 'a'}),
+      throwsA(isA<QueryException>()),
+    );
+    expect(await db.table('odd').pluck('name'), ['a']);
+  });
+
+  test('insertGetId on SQLite inserts what it was called with', () async {
+    final db = sqliteInMemory();
+    addTearDown(db.closeAll);
+    for (final table in ['one', 'other']) {
+      await db.statement(
+        'CREATE TABLE $table (uid INTEGER PRIMARY KEY, name TEXT)',
+      );
+    }
+    final row = <String, Object?>{'name': 'a'};
+    final query = db.table('one');
+    final id = query.insertGetId(row);
+    query.from('other');
+    row['name'] = 'b';
+    expect(await id, 1);
+    expect(await db.table('one').pluck('name'), ['a']);
+    expect(await db.table('other').count(), 0);
+  });
+
+  test(
+    'insertGetId on SQLite: a key that is not the number of the row',
+    () async {
+      final db = sqliteInMemory();
+      addTearDown(db.closeAll);
+      await db.statement(
+        'CREATE TABLE no_rowid (uid INTEGER PRIMARY KEY, name TEXT) '
+        'WITHOUT ROWID',
+      );
+      await db.statement(
+        'CREATE TABLE down (uid INTEGER PRIMARY KEY DESC, name TEXT)',
+      );
+      for (final table in ['no_rowid', 'down', 'main.down']) {
+        await expectLater(
+          db.table(table).insertGetId({'uid': 7, 'name': 'a'}),
+          throwsA(
+            isA<QueryException>().having(
+              (error) => '${error.previous}',
+              'previous',
+              contains('no such column'),
+            ),
+          ),
+          reason: table,
+        );
+        expect(await db.table(table).count(), 0);
+      }
+    },
+  );
+
+  test('insertGetId on a table with an alias', () async {
+    final db = sqliteInMemory();
+    addTearDown(db.closeAll);
+    await db.statement(
+      'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)',
+    );
+    await db.statement('CREATE TABLE odd (uid INTEGER PRIMARY KEY, name TEXT)');
+    expect(await db.table('items as i').insertGetId({'name': 'a'}), 1);
+    expect(await db.table('main.items AS i').insertGetId({'name': 'b'}), 2);
+    expect(await db.table('odd as o').insertGetId({'name': 'a'}), 1);
+    expect(await db.table('main.odd as o').insertGetId({'name': 'b'}), 2);
+    expect(
+      await db.table('items').from('items', alias: 'i').insertGetId({
+        'name': 'c',
+      }),
+      3,
+    );
+  });
+
+  group('a statement at which SQLite ends the transaction', () {
+    late DatabaseManager db;
+    setUp(() async {
+      db = sqliteInMemory();
+      addTearDown(db.closeAll);
+      await db.statement('CREATE TABLE items (id INTEGER PRIMARY KEY)');
+    });
+    Future<void> insert(int id) => db.table('items').insert({'id': id});
+    Future<void> fails() => expectLater(
+      db.statement('INSERT OR ROLLBACK INTO items (id) VALUES (1)'),
+      throwsA(isA<UniqueConstraintViolationException>()),
+    );
+
+    for (final nested in [false, true]) {
+      test('what follows is not kept, nested: $nested', () async {
+        await expectLater(
+          db.transaction(() async {
+            await insert(1);
+            Future<void> body() async {
+              await fails();
+              await expectLater(insert(2), throwsA(isA<QueryException>()));
+              await expectLater(
+                db.unprepared('INSERT INTO items (id) VALUES (3)'),
+                throwsA(isA<QueryException>()),
+              );
+              await expectLater(
+                db.table('items').get(),
+                throwsA(isA<QueryException>()),
+              );
+            }
+
+            await (nested ? db.transaction(body) : body());
+          }),
+          throwsA(isA<Exception>()),
+        );
+        expect(await db.table('items').count(), 0);
+        await insert(4);
+        await db.transaction(() => insert(5));
+        expect(await db.table('items').pluck('id'), [4, 5]);
+      });
+    }
+
+    test('its error is that of the transaction', () async {
+      await expectLater(
+        db.transaction(() async {
+          await insert(1);
+          await fails();
+        }),
+        throwsA(
+          isA<SqliteException>().having(
+            (error) => error.message,
+            'message',
+            contains('UNIQUE'),
+          ),
+        ),
+      );
+      expect(await db.table('items').count(), 0);
+    });
+  });
+
   test('also on a SQLite that takes a quoted name for a string', () {
     // As the libraries of most systems are built; that of the package is not.
     final raw = sqlite3.openInMemory();

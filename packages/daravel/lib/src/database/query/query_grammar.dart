@@ -1217,13 +1217,15 @@ final class SqliteQueryGrammar extends QueryGrammar {
   WriteTexts? get _texts => WriteTexts.of(dialect);
 
   /// With the table before the column: SQLite reads a quoted name alone that
-  /// is no column as a string, and would give back the name.
+  /// is no column as a string, and would give back the name. Not its alias,
+  /// which SQLite does not know there.
   @override
   CompiledQuery _returning(CompiledQuery insert, String table, String column) =>
       column.contains('.')
       ? super._returning(insert, table, column)
       : CompiledQuery(
-          '${insert.sql} RETURNING ${wrap(table.split('.').last)}.'
+          '${insert.sql} RETURNING '
+          '${wrap(QueryAst.withoutAlias(table).split('.').last)}.'
           '${wrap(column)}',
           insert.bindings,
         );

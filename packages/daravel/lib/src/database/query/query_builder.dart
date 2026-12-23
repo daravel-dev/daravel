@@ -13,6 +13,7 @@ import '../../http/response.dart' show jsonArrayBytes;
 import '../database_manager.dart';
 import '../column_rows.dart';
 import '../query_executor.dart';
+import '../sqlite_driver.dart';
 import 'group_limit.dart';
 import 'paginator.dart';
 import 'query_ast.dart';
@@ -2031,34 +2032,41 @@ final class QueryBuilder {
     Map<String, Object?> row, {
     String idColumn = 'id',
   }) async {
-    final executor =
-        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
+    // As they are now: the caller may change both while this waits.
+    final table = _ast.table;
+    var values = row;
+    var executor = _db.readyExecutor(_connection);
+    if (executor == null) {
+      values = {...row};
+      executor = await _db.executor(_connection);
+    }
     final grammar = QueryGrammar.forDialect(executor.dialect);
-    final compiled = grammar.compileInsertGetId(_ast.table, row, idColumn);
+    final compiled = grammar.compileInsertGetId(table, values, idColumn);
     if (!grammar.supportsReturning) {
       return executor.insertGetId(compiled.sql, compiled.bindings);
     }
+    final on = executor;
     Future<Object?> insert(CompiledQuery query) async {
-      final rows = await executor.select(query.sql, query.bindings);
+      final rows = await on.select(query.sql, query.bindings);
       return rows.firstOrNull?.values.first;
     }
 
-    if (executor.dialect != SqlDialect.sqlite || row.containsKey(idColumn)) {
+    if (executor.dialect != SqlDialect.sqlite || values.containsKey(idColumn)) {
       return insert(compiled);
     }
+    values = {...values};
     Future<Object?> ask() async {
       try {
         return await insert(compiled);
       } on QueryException catch (error) {
-        // SQLite refused the statement before it ran: nothing is inserted.
-        if (!'${error.previous}'.contains('no such column')) {
+        if (!SqliteDriver.isMissingColumn(error.previous)) {
           rethrow;
         }
-        final key = await _rowNumberColumn(executor);
+        final key = await _rowNumberColumn(on, table);
         if (key == null || key == idColumn) {
           rethrow;
         }
-        return insert(grammar.compileInsertGetId(_ast.table, row, key));
+        return insert(grammar.compileInsertGetId(table, values, key));
       }
     }
 
@@ -2068,14 +2076,21 @@ final class QueryBuilder {
         : ask();
   }
 
-  /// The `INTEGER PRIMARY KEY` of the table on SQLite, which is the number of
-  /// the row; null when it has none.
-  Future<String?> _rowNumberColumn(QueryExecutor executor) async {
-    final name = _ast.table.split('.');
+  /// The `INTEGER PRIMARY KEY` of [table] on SQLite, when that is the number of
+  /// the row. It is not in a table `WITHOUT ROWID`, nor with `DESC`: these keep
+  /// an index for the key, which the number of the row needs none of.
+  static Future<String?> _rowNumberColumn(
+    QueryExecutor executor,
+    String table,
+  ) async {
+    final name = QueryAst.withoutAlias(table).split('.');
+    final of = name.length > 1 ? '(?, ?)' : '(?)';
+    final arguments = [name.last, if (name.length > 1) name.first];
     final keys = await executor.select(
-      'SELECT name, type FROM '
-      'pragma_table_info(?${name.length > 1 ? ', ?' : ''}) WHERE pk > 0',
-      [name.last, if (name.length > 1) name.first],
+      'SELECT name, type FROM pragma_table_info$of WHERE pk > 0 '
+      'AND NOT EXISTS '
+      "(SELECT 1 FROM pragma_index_list$of WHERE origin = 'pk')",
+      [...arguments, ...arguments],
     );
     return switch (keys) {
       [{'name': final String key, 'type': final String type}]
@@ -2173,17 +2188,29 @@ final class QueryBuilder {
     Map<String, Object?> attributes, [
     Map<String, Object?> values = const {},
   ]) async {
+    // As they are now: the caller may change them while this waits.
+    final into = clone();
+    final row = {...attributes, ...values};
+    final changes = {...values};
     final q = clone()
       .._nestWheresHoldingOr()
-      ..where(attributes);
-    if (await q.exists()) {
-      if (values.isNotEmpty) {
-        await q.update(values);
+      ..where({...attributes});
+    Future<bool> write() async {
+      if (await q.exists()) {
+        if (changes.isNotEmpty) {
+          await q.update(changes);
+        }
+      } else {
+        await into.insert(row);
       }
       return true;
     }
-    await insert({...attributes, ...values});
-    return true;
+
+    // One query for the transaction: a body that does not wait for it has the
+    // whole of it, or none.
+    return _db.inTransactionOn(_connection)
+        ? _db.holdOpen(write, connection: _connection, isPart: true)
+        : write();
   }
 
   /// Adds [amount] to [column] of the matching rows in one statement, and

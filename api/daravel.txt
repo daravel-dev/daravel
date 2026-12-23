@@ -16066,6 +16066,7 @@ member TransactionLevel.failed(0) required Object
 member TransactionLevel.failed(1) required StackTrace
 member TransactionLevel.hasFailed abstract getter -> bool
 member TransactionLevel.isLeftBehind abstract getter -> bool
+member TransactionLevel.throwIfGivenUp static method -> void
 member TransactionLevel.zoneKey field static const Symbol
 member TransactionRolledBack.connection field final String
 member TransactionRolledBack.depth field final int
