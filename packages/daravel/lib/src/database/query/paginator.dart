@@ -154,6 +154,30 @@ abstract base class _UrlPaginator {
 
   String _build(Map<String, String> parameters) =>
       '$path${path.contains('?') ? '&' : '?'}${rfc3986Query(parameters)}';
+
+  /// [_build] for [query] with a page number as [name], which only the
+  /// digits tell from the next one: the text around them is built once.
+  String Function(int page) _pageUrls(String name) {
+    final parameters = {...query, name: ''};
+    final before = StringBuffer(path)..write(path.contains('?') ? '&' : '?');
+    final after = StringBuffer();
+    var out = before;
+    var first = true;
+    for (final MapEntry(:key, :value) in parameters.entries) {
+      out
+        ..write(first ? '' : '&')
+        ..write(phpRawUrlEncode(key))
+        ..write('=')
+        ..write(phpRawUrlEncode(value));
+      first = false;
+      if (key == name) {
+        out = after;
+      }
+    }
+    final start = before.toString();
+    final end = after.toString();
+    return (page) => '$start${page < 1 ? 1 : page}$end';
+  }
 }
 
 /// `paginate()` result. Serializes exactly like Laravel's
@@ -223,11 +247,13 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
 
   /// Laravel's `linkCollection()`: previous, the `UrlWindow` pages with
   /// `...` separators, next. Laravel 12 added the `page` key.
-  List<Map<String, Object?>> get links {
+  List<Map<String, Object?>> get links => _links(_pageUrls(pageName));
+
+  List<Map<String, Object?>> _links(String Function(int page) url) {
     final withPage = currentLaravelCompat() >= 12;
     return <Map<String, Object?>>[
       {
-        'url': previousPageUrl,
+        'url': currentPage > 1 ? url(currentPage - 1) : null,
         'label': translationLine('pagination.previous') ?? '&laquo; Previous',
         if (withPage) 'page': currentPage > 1 ? currentPage - 1 : null,
         'active': false,
@@ -243,7 +269,7 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
             'active': page == currentPage,
           },
       {
-        'url': nextPageUrl,
+        'url': hasMorePages ? url(currentPage + 1) : null,
         'label': translationLine('pagination.next') ?? 'Next &raquo;',
         if (withPage) 'page': hasMorePages ? currentPage + 1 : null,
         'active': false,
@@ -282,21 +308,24 @@ final class LengthAwarePaginator<T> extends _UrlPaginator
       );
 
   @override
-  Map<String, Object?> toJson() => {
-    'current_page': currentPage,
-    'data': items,
-    'first_page_url': url(1),
-    'from': from,
-    'last_page': lastPage,
-    'last_page_url': url(lastPage),
-    'links': links,
-    'next_page_url': nextPageUrl,
-    'path': path,
-    'per_page': perPage,
-    'prev_page_url': previousPageUrl,
-    'to': to,
-    'total': total,
-  };
+  Map<String, Object?> toJson() {
+    final url = _pageUrls(pageName);
+    return {
+      'current_page': currentPage,
+      'data': items,
+      'first_page_url': url(1),
+      'from': from,
+      'last_page': lastPage,
+      'last_page_url': url(lastPage),
+      'links': _links(url),
+      'next_page_url': hasMorePages ? url(currentPage + 1) : null,
+      'path': path,
+      'per_page': perPage,
+      'prev_page_url': currentPage > 1 ? url(currentPage - 1) : null,
+      'to': to,
+      'total': total,
+    };
+  }
 
   @override
   Response toResponse(Request request) => Response.json(toJson());

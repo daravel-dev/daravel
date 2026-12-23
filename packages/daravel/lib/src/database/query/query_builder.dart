@@ -1169,6 +1169,11 @@ final class QueryBuilder {
   /// Runs the query and returns its rows as maps of column to value.
   Future<List<Map<String, Object?>>> get() => _get(positional: false);
 
+  /// [get] for the models: rows they read by position where the driver has
+  /// them so ([ColumnRows]).
+  @internal
+  Future<List<Map<String, Object?>>> getRows() => _get(positional: true);
+
   Future<List<Map<String, Object?>>> _get({required bool positional}) async {
     final executor = await _db.executor(_connection);
     // An eager load's limit per parent (ModelQuery.getPerParent).
@@ -1523,6 +1528,16 @@ final class QueryBuilder {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) => _page(page, perPage, path, pageName, query, positional: false);
+
+  /// [paginate] for the models, over [getRows].
+  @internal
+  Future<LengthAwarePaginator<Map<String, Object?>>> paginateRows({
+    required int? page,
+    required int perPage,
+    required String path,
+    required String pageName,
+    required Map<String, String> query,
+  }) => _page(page, perPage, path, pageName, query, positional: true);
 
   /// A JSON response for a page of explicitly selected database columns.
   /// Like [select] followed by [paginate], on a copy of this query.
