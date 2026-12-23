@@ -132,12 +132,23 @@ final class RedisChannelState implements ChannelState {
     }
     for (final channel in await _names(_channels)) {
       if ((await _live(channel)).isEmpty) {
-        await client.command(['SREM', _channels, channel]);
+        await _unlist(channel);
       }
     }
     // One that came back meanwhile says so again with its next heartbeat.
     await client.command(['SREM', _servers, ...dead]);
     await client.del(['${_base}sweep']);
+  }
+
+  /// Takes [channel], where nobody is who lives, off the list, unless it
+  /// still holds connections of a dead server that were not dropped yet
+  /// ([_mayBury]): they are found through the list. That server would not
+  /// find them when it comes back under the same name, and they would count
+  /// as its own, for good.
+  Future<void> _unlist(String channel) async {
+    if (await client.command(['EXISTS', _members(channel)]) == 0) {
+      await client.command(['SREM', _channels, channel]);
+    }
   }
 
   /// Those of [servers] whose heartbeat stopped.
@@ -376,7 +387,7 @@ return {1, previous}
         final left = _Member.decode(socket, raw);
         final members = await _live(channel);
         if (members.isEmpty) {
-          await client.command(['SREM', _channels, channel]);
+          await _unlist(channel);
         }
         final userId = left.userId;
         return {
@@ -400,7 +411,7 @@ return {1, previous}
         for (final name in names.where((n) => n.startsWith(prefix))) {
           final members = await _live(name);
           if (members.isEmpty) {
-            await client.command(['SREM', _channels, name]);
+            await _unlist(name);
           } else {
             counts[name] = members.length;
           }
