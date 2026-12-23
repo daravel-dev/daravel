@@ -373,16 +373,13 @@ final class PusherServer {
       await for (final message in socket) {
         try {
           await connection.receive(message);
-        } on Object catch (error) {
-          // The coordinator (or the scaling store) failed: the client
+        } on Object {
+          // The coordinator or the scaling store failed: the client
           // reconnects, rather than staying with a read loop that is gone.
-          // 4100 (back off) when it is overloaded, 4200 otherwise.
-          final code = error is CoordinatorException ? 4100 : 4200;
-          final reason = code == 4100
-              ? 'Over capacity'
-              : 'Generic reconnect immediately';
-          connection._error(code, reason);
-          await socket.close(code, reason);
+          // 4100, after a backoff: at once (4200), every client would come
+          // back to a store that is down.
+          connection._error(4100, 'Over capacity');
+          await socket.close(4100, 'Over capacity');
           break;
         }
       }

@@ -62,6 +62,19 @@ void main() {
       addTearDown(bare.shutdown);
       final only = ReverbApps.fromEnv(bare.container) as ListAppProvider;
       expect(only.apps.map((a) => a.id), ['7', '8']);
+      expect(bare.container.make<BroadcastManager>().server?.relay, isNull);
+
+      // They share their frames and members between servers as well.
+      final scaled = appWith({
+        'REVERB_APPS': listed,
+        'REVERB_SCALING_ENABLED': 'true',
+      });
+      await scaled.boot();
+      addTearDown(scaled.shutdown);
+      expect(
+        scaled.container.make<BroadcastManager>().server?.relay,
+        isA<DatabaseBroadcastRelay>(),
+      );
     });
   });
 

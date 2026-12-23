@@ -479,6 +479,9 @@ saling membangunkan dengan `NOTIFY`; di MySQL dan MariaDB server membaca
 setiap `REVERB_SCALING_POLL` (`100ms`) selama ada frame yang mengalir, dan
 melambat sampai sekali per detik saat tidak ada, sehingga isolate worker
 yang menganggur tidak melakukan query sepuluh kali per detik masing-masing.
+Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
+`withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
+([Beberapa aplikasi](#beberapa-aplikasi)).
 
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per
