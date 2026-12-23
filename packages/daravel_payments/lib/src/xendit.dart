@@ -199,6 +199,7 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
       paymentType:
           (invoice['payment_channel'] ?? invoice['payment_method']) as String?,
       reference: invoice['id'] as String?,
+      checkoutReference: invoice['id'] as String?,
       occurredAt: paidAt == null ? null : DateTime.tryParse(paidAt),
       raw: invoice,
     );

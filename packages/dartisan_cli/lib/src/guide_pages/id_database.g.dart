@@ -1414,9 +1414,11 @@ await DB.transaction(() async {
 <!-- /include -->
 
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
-callback after-commit (`App.make<DatabaseManager>().afterCommit(...)`, yang
-dipakai job di queue dan `Event.dispatchAfterCommit`) hanya berjalan saat
-transaksi terluar di-commit.
+callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
+dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
+di-commit, dan langsung berjalan di luar transaksi. `DB.afterRollback(callback)`
+adalah kebalikannya: membatalkan pekerjaan di luar database saat level-nya
+di-rollback.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,

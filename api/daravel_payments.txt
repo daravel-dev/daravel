@@ -26,6 +26,7 @@ ctor PaymentCustomer.new(name:) optional String?
 ctor PaymentCustomer.new(phone:) optional String?
 ctor PaymentEvent.new const generative
 ctor PaymentEvent.new(amount:) required num?
+ctor PaymentEvent.new(checkoutReference:) optional String?
 ctor PaymentEvent.new(currency:) optional String?
 ctor PaymentEvent.new(eventId:) required String
 ctor PaymentEvent.new(gateway:) required String
@@ -58,6 +59,9 @@ ctor PaymentManager.new(gateways:) optional Map<String, PaymentGateway>?
 ctor PaymentPaid.new const generative
 ctor PaymentPaid.new(0) required PaymentRecord
 ctor PaymentPaid.new(1) required PaymentEvent
+ctor PaymentPaidTwice.new const generative
+ctor PaymentPaidTwice.new(0) required PaymentRecord
+ctor PaymentPaidTwice.new(1) required PaymentEvent
 ctor PaymentRecord.fromRow factory
 ctor PaymentRecord.fromRow(0) required Map<String, Object?>
 ctor PaymentRecord.new const generative
@@ -128,6 +132,7 @@ lib daravel_payments.dart PaymentLookup
 lib daravel_payments.dart PaymentManager
 lib daravel_payments.dart PaymentOutcome
 lib daravel_payments.dart PaymentPaid
+lib daravel_payments.dart PaymentPaidTwice
 lib daravel_payments.dart PaymentRecord
 lib daravel_payments.dart PaymentRefunded
 lib daravel_payments.dart PaymentRequest
@@ -214,6 +219,7 @@ member PaymentCustomer.email field final String?
 member PaymentCustomer.name field final String?
 member PaymentCustomer.phone field final String?
 member PaymentEvent.amount field final num?
+member PaymentEvent.checkoutReference field final String?
 member PaymentEvent.currency field final String?
 member PaymentEvent.eventId field final String
 member PaymentEvent.gateway field final String
@@ -277,6 +283,8 @@ member PaymentOutcome.unchanged value
 member PaymentOutcome.unknownOrder value
 member PaymentPaid.event field final PaymentEvent
 member PaymentPaid.payment field final PaymentRecord
+member PaymentPaidTwice.event field final PaymentEvent
+member PaymentPaidTwice.payment field final PaymentRecord
 member PaymentRecord.amount field final num
 member PaymentRecord.currency field final String
 member PaymentRecord.gateway field final String
@@ -389,6 +397,7 @@ type PaymentLookup abstract interface class
 type PaymentManager final class
 type PaymentOutcome enum
 type PaymentPaid final class
+type PaymentPaidTwice final class
 type PaymentRecord final class
 type PaymentRefunded final class
 type PaymentRequest final class

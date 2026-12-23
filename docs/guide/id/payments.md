@@ -40,7 +40,7 @@ Key tidak pernah muncul di response atau log: konfigurasi hanya
 menampilkan apakah setiap gateway sudah dikonfigurasi.
 
 ## Menerima pembayaran
-<!-- sha256:c5891f65547e -->
+<!-- sha256:9ca60d9d382b -->
 
 <!-- include: packages/daravel_payments/test/guide_examples_test.dart#payments-checkout -->
 ```dart
@@ -85,10 +85,24 @@ mendapat 422 atau 404, sebelum gateway mana pun dipanggil.
 Invoice Xendit adalah yang kini disebut Xendit sebagai payment link legacy,
 di samping Payment Session; invoice tetap didukung penuh.
 
-Panggil `Payment.checkout` setelah transaksi, bukan di dalamnya: simpan order
-di `DB.transaction`, lalu mulai pembayaran setelah transaksi itu selesai, atau
-di `DB.manager.afterCommit`. Gateway tidak ikut dalam rollback, jadi pembayaran yang
-dimulai di dalam transaksi tetap ada walaupun ordernya tidak.
+Panggil `Payment.checkout` setelah transaksi. Di dalam transaksi, di koneksi mana
+pun, `Payment.checkout` melempar `StateError` sebelum gateway ditanya: gateway
+tidak ikut dalam rollback, jadi pelanggan bisa membayar order yang tidak ada.
+Simpan order di `DB.transaction`, lalu mulai pembayaran setelah transaksi itu
+selesai:
+
+```dart
+final order = await DB.transaction(() => placeOrder(cart));
+final checkout = await Payment.checkout(
+  PaymentRequest(orderId: order.number, amount: order.total),
+);
+```
+
+Kode yang mungkin berjalan di dalam transaksi pemanggilnya bisa menunggu commit
+dengan `DB.afterCommit(() async { ... })`. Callback itu mengikuti
+transaksi di koneksi default, dan error dari checkout sampai ke pemanggil
+transaksi yang sudah di-commit. Transaksi milik test `refreshDatabase` tidak
+dihitung.
 
 Yang terjadi pada checkout yang tidak berakhir baik:
 
@@ -108,9 +122,9 @@ Yang terjadi pada checkout yang tidak berakhir baik:
 - **Pelanggan meminta lagi** setelah checkout yang berhasil: `redirect_url` yang
   sama selama sehari, tanpa bertanya ke gateway, juga bila item, metode, atau
   URL-nya sekarang berbeda. Klik kedua saat gateway masih ditanya menunggu
-  jawaban itu, paling lama 40 detik; di dalam transaksi,
-  `UniqueConstraintViolationException` langsung dilempar. Panggilan yang bertanya
-  lebih lama dari itu bisa didahului: hasilnya checkout dari panggilan yang lain,
+  jawaban itu, paling lama 40 detik (80 bila panggilan itu lebih dulu mencari
+  invoice sebelumnya di Xendit). Panggilan yang satu
+  request-nya lebih lama dari 40 detik bisa didahului: hasilnya checkout dari panggilan yang lain,
   atau `DaravelException` bila yang lain itu tidak punya checkout dengan jumlah
   yang sama. Bila order sudah dibayar atau
   berakhir, bila sehari itu sudah lewat, atau bila jumlahnya berbeda,
@@ -120,35 +134,13 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   `PaymentAmountMismatch`.
 - **Anda beralih ke gateway lain** setelah satu gateway tidak menjawab: masing-masing
   punya catatan sendiri, dan `Payment.find` memberikan yang sudah mendapat jawaban.
-
-Di dalam transaksi, catatan itu hanya bertahan bila transaksinya bertahan:
-
-- **Transaksi dihentikan**, karena pembatalan (request yang melewati batas
-  waktunya dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`), karena `timeout` transaksi
-  itu habis, atau karena [aturan `DB.transaction`](database.md#query) (transaksi
-  milik callback yang menahan pekerjaan lain selama sepuluh detik, atau transaksi
-  bersarang yang dibiarkan terbuka), atau commit-nya gagal, juga setelah checkout selesai: pembayaran
-  dicatat setelah rollback, disertai peringatan di log. Ini tidak terjadi bila prosesnya berakhir
-  lebih dulu, seperti `queue:work` setelah job yang habis waktunya dan masih punya
-  sisa percobaan. Order
-  dan semua yang ditulis transaksi itu hilang. Notifikasi `paid` tetap dijawab
-  `applied`, menandai pembayaran lunas, dan mengirim `PaymentPaid`, tetapi
-  listener Anda tidak menemukan ordernya: periksa apakah update-nya mengubah
-  baris, dan lakukan refund atau perbaikan bila tidak.
-- **Catatan itu tidak bisa ditulis** (database tidak terjangkau): galat
-  `Payment made at the gateway but not recorded` di log memuat gateway, id order,
-  dan referensi dari gateway. Notifikasinya dijawab 409.
-- **Kode Anda sendiri membatalkan transaksi** setelah checkout, dengan melempar
-  exception, termasuk error dari `DB.transaction` bersarang yang tidak ditangkap:
-  catatannya ikut hilang, dan notifikasi untuk order itu dijawab 409.
-- **Transaksi dicoba lagi** (`attempts:`): setiap percobaan meminta pembayaran
-  sendiri ke gateway, dan hanya catatan dari percobaan terakhir yang tersimpan.
-  Bila sebuah percobaan gagal saat commit, peringatan di log menyebut
-  pembayarannya; bila body-nya yang melempar exception (misalnya deadlock pada
-  query berikutnya), tidak ada peringatan.
+- **Database gagal setelah gateway menjawab.** Anda tetap menerima checkout-nya,
+  dan error di log, `Payment started, but the answer of the gateway is not
+  recorded`, memuat gateway, id order, dan referensi dari gateway. Catatan yang
+  dibuat sebelum gateway ditanya tetap menemukan ordernya.
 
 ## Notifikasi
-<!-- sha256:6250e47026f7 -->
+<!-- sha256:5f01796a49c3 -->
 
 Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/<gateway>`:
 `/payments/webhook/midtrans`, `/xendit`, atau `/stripe`. Setiap notifikasi:
@@ -213,12 +205,24 @@ Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/
    notifikasi, dan notifikasi satu order tidak pernah dianggap milik order
    lain.
 3. **Diperiksa.** Baris pembayaran dikunci; notifikasi dengan mata uang
-   lain atau jumlah lain tidak mengubah apa pun dan mengirim event
-   `PaymentAmountMismatch`. Tanpa mata uang, hanya jumlahnya yang
-   dibandingkan.
+   lain atau jumlah lain tidak mengubah apa pun, mengirim event
+   `PaymentAmountMismatch`, dan meninggalkan error di log. Tanpa mata uang,
+   hanya jumlahnya yang dibandingkan.
 4. **Hanya bergerak maju.** `pending` → `paid`, `failed`, `expired`;
    `failed` atau `expired` → `paid` (pelunasan yang terlambat); `paid` →
    `refunded`. `pending` yang terlambat setelah `paid` diabaikan.
+5. **Dicocokkan dengan pembayaran di catatan.** Satu order bisa punya dua
+   pembayaran di Stripe atau Xendit, misalnya karena jawaban checkout pertama
+   hilang. Bila pembayaran yang lain dibayar lebih dulu, pembayaran itu
+   menggantikan yang ada di catatan. Bila yang lain itu `failed` atau `expired`,
+   tidak ada yang berubah, kecuali catatannya belum punya jawaban gateway: saat
+   itu hanya order yang menentukan. Bila keduanya dibayar, catatannya tetap,
+   `PaymentPaidTwice` dikirim, dan sebuah error masuk ke log: kembalikan uang
+   salah satunya. Event ini bisa datang lebih dari sekali untuk satu pembayaran
+   kedua, jadi listener yang mengembalikan uang harus melakukannya sekali saja
+   untuk tiap `event.checkoutReference`. Midtrans menamai pembayaran secara berbeda saat checkout dan di
+   notifikasinya, jadi di sana hanya order yang menentukan. Begitu juga gateway
+   buatan Anda sendiri, kecuali event-nya mengisi `checkoutReference`.
 
 Id order dan event dibatasi 255 karakter Unicode. Webhook yang melampaui
 batas dijawab 400; `Payment.checkout` dan `Payment.manager.apply` dari
@@ -263,7 +267,8 @@ gagal di dasbornya; gunakan `withPayments(unknownOrderStatus: 200)` untuk
 menjawabnya 200 seperti sebelumnya. Pada semua kasus lain jawabannya 200
 (`applied`, `duplicate`, `unchanged`, `ignored`, `amountMismatch`).
 Notifikasi `amountMismatch` yang dikirim ulang diperiksa lagi dan mengirim
-`PaymentAmountMismatch` lagi, jadi listener-nya sebaiknya idempoten.
+`PaymentAmountMismatch` lagi, jadi listener-nya sebaiknya idempoten. Order
+yang dibayar dua kali dijawab `unchanged`.
 
 ## Rekonsiliasi
 <!-- sha256:ec8b78f276ee -->

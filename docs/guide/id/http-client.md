@@ -1,5 +1,5 @@
 <!-- source: http-client.md -->
-<!-- sha256:a41981893a51 -->
+<!-- sha256:c335914e9eea -->
 # HTTP client
 
 `Http` mengirim request keluar ke payment gateway, API pesan, dan layanan
@@ -74,7 +74,9 @@ Future<Object?> createCharge(String apiKey) async {
   RFC 9110): mengirim `POST` atau `PATCH` lagi dapat menjalankannya dua kali.
   Jawaban 429 atau 5xx bukan kegagalan koneksi, sehingga
   `retryOnConnectionOr5xx` mengulangnya untuk setiap method; memilih predikat
-  itu berarti memilih mengulang `POST` yang dijawab 5xx.
+  itu berarti memilih mengulang `POST` yang dijawab 5xx. `POST` yang sudah
+  dijawab `303` tidak pernah dikirim lagi, juga bila `GET` setelahnya gagal:
+  Anda menerima error atau respons itu.
   `honorRetryAfter: true` menunggu sesuai `Retry-After` dari respons `429`
   atau `503`, paling lama `maxRetryAfter` (10 detik):
 

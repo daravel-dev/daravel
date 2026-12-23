@@ -73,7 +73,9 @@ Future<Object?> createCharge(String apiKey) async {
   `OPTIONS`, `TRACE`, `PUT`, `DELETE`; RFC 9110): sending a `POST` or `PATCH`
   again could act twice. A 429 or 5xx is a response, so
   `retryOnConnectionOr5xx` retries it for every method; selecting that
-  predicate opts into retrying a `POST` answered with 5xx. `honorRetryAfter: true`
+  predicate opts into retrying a `POST` answered with 5xx. A `POST` that was
+  answered with a `303` is never sent again, also when the `GET` that follows
+  fails: you get that error or response. `honorRetryAfter: true`
   waits what a
   `429` or `503` asks in `Retry-After`, at most `maxRetryAfter` (10 s):
 
