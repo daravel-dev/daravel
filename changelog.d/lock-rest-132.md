@@ -14,3 +14,4 @@
 ### Upgrade notes
 
 - Breaking: `migrate` looks at the `migrations` table again before each migration that runs in a transaction. One that an earlier migration of the same run recorded there by itself is left out now; before, it ran all the same, as in Laravel.
+- Breaking: PostgreSQL: a migration that begins with `SET TRANSACTION` (an isolation level, a snapshot) fails with "must be called before any query", because `migrate` asks for its lock first in the same transaction. Give it `bool get withinTransaction => false` and open the transaction in it, or set `default_transaction_isolation` for the user that migrates.

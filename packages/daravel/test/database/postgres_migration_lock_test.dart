@@ -371,6 +371,30 @@ void main() {
       expect(await counted(), 1);
     });
 
+    test('a release that waits for the lock and then for the migration says '
+        'so once', () async {
+      final (one, two) = (connect(url), connect(url));
+      final first = Migrator(one, [
+        _Do('slow', () async {
+          lost.complete();
+          await gate.future;
+          await loseLock(admin);
+          await Future<void>.delayed(const Duration(seconds: 2));
+        }),
+      ]).run();
+      await lost.future;
+      var waits = 0;
+      final second = Migrator(two, [_Do('slow', () async {})]);
+      final ran = second.locked(second.run, onWait: () => waits++);
+      while (waits == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      gate.complete();
+      expect(await ran, isEmpty);
+      expect(waits, 1);
+      expect(await first, ['slow']);
+    });
+
     test('one that fails is run by the next release', () async {
       final (one, two) = (connect(url), connect(url));
       final first = Migrator(one, migrations(one, [])).run();

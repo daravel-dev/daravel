@@ -900,7 +900,9 @@ final class PostgresDriver
         return true;
       },
       // Of the transaction, so it ends with it, after the commit. Asked for,
-      // not waited for: see [AdvisoryLock.poll].
+      // not waited for: see [AdvisoryLock.poll]. One at REPEATABLE READ takes
+      // its snapshot with this question: a commit between the two, some
+      // microseconds, it does not see.
       join: (tx) async {
         final key = advisoryKey('$name:work', inSchema);
         final rows = await tx.select(

@@ -1370,13 +1370,13 @@ final class MySqlDriver
       final result = await connection.execute(
         "SELECT RELEASE_LOCK('$lock') AS answer",
       );
-      // Not 1: another transaction, whose session never had it.
-      if ('${result.rows.first.colByName('answer')}' == '1') {
+      // 0 when another session has it: this was another transaction, and the
+      // one that took it is still under way. Null when nobody has.
+      if ('${result.rows.first.colByName('answer')}' != '0') {
         _joined = null;
       }
     } on Object {
-      // Broken or busy: its session ends, and the lock with it.
-      _joined = null;
+      // Broken or busy: its session ends, and the lock with it if it had it.
       connection.getSocket().destroy();
     }
   }

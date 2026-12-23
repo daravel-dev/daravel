@@ -99,7 +99,7 @@ final class Migrator {
   /// The wait is bounded: `DB_MIGRATION_LOCK_TIMEOUT` seconds (60; the
   /// connection's option `migration_lock_timeout`), after which a
   /// [MigrationLockException] is thrown and nothing ran. `0` does not wait,
-  /// and `off` takes no lock. [onWait] is called when it has to wait.
+  /// and `off` takes no lock. [onWait] is called once when it has to wait.
   ///
   /// The lock is the driver's ([AdvisoryLockingDriver]) and is held on a
   /// connection outside the pool; with a driver that has none, [body] runs
@@ -122,9 +122,19 @@ final class Migrator {
     if (wait == null || driver is! AdvisoryLockingDriver) {
       return body();
     }
+    // It may wait for the lock, and then for the migration of a process that
+    // lost it.
+    var said = false;
+    void waits() {
+      if (!said) {
+        said = true;
+        onWait?.call();
+      }
+    }
+
     final AdvisoryLock? lock;
     try {
-      lock = await driver.advisoryLock('migrate', wait: wait, onWait: onWait);
+      lock = await driver.advisoryLock('migrate', wait: wait, onWait: waits);
     } on Object catch (error, stack) {
       // A pooler in session mode with one connection: the pool has it.
       Error.throwWithStackTrace(_withoutConnection(error) ?? error, stack);
@@ -148,7 +158,7 @@ final class Migrator {
             _db.config.defaultConnection,
             lock,
             wait: wait,
-            onWait: onWait,
+            onWait: waits,
             onSkipped: onSkipped,
           ),
         },
@@ -392,9 +402,9 @@ final class Migrator {
         if (!await held.lock.join(await _db.executor())) {
           return false;
         }
-        final recorded = await _ledger()
-            .where('migration', migration.name)
-            .exists();
+        // Compared here, as what is pending: a collation of the database may
+        // take two names for one.
+        final recorded = (await _ranNames()).contains(migration.name);
         if (recorded == whenRecorded) {
           await body();
         } else {
@@ -450,6 +460,6 @@ final class _Held {
   final String connection;
   final AdvisoryLock lock;
   final Duration wait;
-  final void Function()? onWait;
+  final void Function() onWait;
   final void Function(String migration)? onSkipped;
 }

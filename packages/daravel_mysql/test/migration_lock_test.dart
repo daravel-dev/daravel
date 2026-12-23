@@ -24,6 +24,7 @@ void main() {
     String wait = '10',
     String? database,
     List<String> initCommands = const [],
+    int pool = 1,
   }) {
     final db = DatabaseManager(
       DatabaseConfig(
@@ -38,7 +39,7 @@ void main() {
             password: user.length > 1 ? Uri.decodeComponent(user[1]) : null,
             // The migrations have one connection: the lock takes none of it.
             options: {
-              'pool': 1,
+              'pool': pool,
               'migration_lock_timeout': wait,
               'init_commands': initCommands,
             },
@@ -206,6 +207,15 @@ void main() {
     expect(log, ['lock_a']);
   });
 
+  test(
+    'a name that only the collation takes for a recorded one runs',
+    () async {
+      final db = release();
+      await Migrator(db, [_Do('Done', (_) async {})]).run();
+      expect(await Migrator(db, [_Do('done', (_) async {})]).run(), ['done']);
+    },
+  );
+
   group('a lock lost in the middle of a migration', () {
     late DatabaseManager admin;
     late Completer<void> lost;
@@ -311,6 +321,26 @@ void main() {
       gate.complete();
       await stopped;
       expect(await counted(), 1);
+    });
+
+    test('another transaction whose connection breaks does not keep the lock '
+        'of the migration', () async {
+      final db = release(pool: 2);
+      final zone = Zone.current;
+      await Migrator(db, [
+        _Do('count', (_) async {
+          final broken = zone.run(
+            () => db.transaction(() async {
+              final id = (await db.select('SELECT CONNECTION_ID() AS id'))
+                  .single['id'];
+              await admin.unprepared('KILL CONNECTION $id');
+              await db.select('SELECT 1');
+            }),
+          );
+          await expectLater(broken, throwsA(anything));
+        }),
+      ]).run();
+      expect(await holder(admin, 'migrate+'), isNull);
     });
 
     test('one that fails is run by the next release', () async {
