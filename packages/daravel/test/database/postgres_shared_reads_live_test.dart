@@ -5,6 +5,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_client.dart';
+import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
@@ -334,5 +337,66 @@ void main() {
     }
     goesOn = false;
     await Future.wait(writers);
+  });
+
+  test('A connection closed in a transaction, with megabytes nobody has read, '
+      'leaves nothing: no last word has to arrive', () async {
+    for (var round = 0; round < 20; round++) {
+      final connection = PgWireConnection(
+        PgSettings(
+          endpoint: pg.Endpoint(
+            host: uri.host,
+            port: uri.port,
+            database: uri.path.substring(1),
+            username: username,
+            password: Uri.decodeComponent(secret),
+          ),
+          sslMode: pg.SslMode.disable,
+          securityContext: null,
+          connectTimeout: const Duration(seconds: 5),
+          queryTimeout: const Duration(seconds: 10),
+          applicationName: 'last word',
+          maxConnections: 1,
+          onOpen: (_) async {},
+        ),
+        PgStatements(),
+      );
+      await connection.connect();
+      final id = 9000 + round;
+      final pid = Completer<int>();
+      final work = connection
+          .transaction((tx) async {
+            final rows = await tx.select(
+              'SELECT pg_backend_pid() AS pid',
+              const [],
+            );
+            await tx.execute("INSERT INTO $table VALUES (\$1, 't0', 'never')", [
+              id,
+            ]);
+            pid.complete(rows.single['pid']! as int);
+            await tx.select(
+              "SELECT repeat('x', 1000000) AS big "
+              'FROM generate_series(1, 40)',
+              const [],
+            );
+            // All read before the close: a ROLLBACK is on its way.
+            throw StateError('undone');
+          })
+          .then<Object?>((_) => null, onError: (Object e) => e);
+      final backend = await pid.future;
+      await Future<void>.delayed(Duration(milliseconds: round));
+      await connection.close(force: true);
+      expect(await work, isNotNull);
+      final watch = Stopwatch()..start();
+      while ((await admin.select(
+        'SELECT 1 FROM pg_stat_activity WHERE pid = \$1::int',
+        [backend],
+      )).isNotEmpty) {
+        if (watch.elapsed > const Duration(seconds: 5)) {
+          fail('The session goes on.');
+        }
+      }
+      expect(await admin.select(read, [id]), isEmpty);
+    }
   });
 }
