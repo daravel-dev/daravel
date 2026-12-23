@@ -18,6 +18,7 @@ import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
+import 'query_row.dart';
 import 'relations.dart';
 
 /// Model-aware query (Laravel's Eloquent `Builder`): wraps a [QueryBuilder]
@@ -1269,7 +1270,14 @@ final class ModelQuery<T extends Model> {
   /// The SQL this query runs, with `?` placeholders, for debugging.
   String toSql() => prepared().toSql();
 
-  T _hydrate(Map<String, Object?> row) => definition.hydrate(row, db: _db);
+  T _hydrate(Map<String, Object?> row) {
+    queryRow = row;
+    try {
+      return definition.hydrate(row, db: _db);
+    } finally {
+      queryRow = null;
+    }
+  }
 
   Future<ModelCollection<T>> _hydrateAll(
     List<Map<String, Object?>> rows,

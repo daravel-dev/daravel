@@ -25,6 +25,7 @@ import 'column_names.dart';
 import 'model_definition.dart';
 import 'model_query.dart';
 import 'observer.dart';
+import 'query_row.dart';
 import 'relations.dart';
 
 /// Thrown when mass assigning a guarded attribute while
@@ -516,9 +517,16 @@ abstract base class Model implements JsonSerializable, Responsable {
   void attachDatabase(DatabaseManager? db) => _db = db;
 
   /// Replaces every attribute from a database row. Called by the query.
+  /// Of a [row] you give it yourself, a list or map in it (JSON, bytes) is
+  /// copied, so a later change of yours is not one of the model.
   void hydrateFrom(Map<String, Object?> row, {DatabaseManager? db}) {
     // One copy of the row, which `_original` shares until the first write.
     final attributes = Map<String, Object?>.of(row);
+    if (!identical(row, queryRow)) {
+      attributes.updateAll(
+        (_, value) => _isMutable(value) ? _copied(value) : value,
+      );
+    }
     Map<String, Object?>? pivotColumns;
     for (final key in row.keys) {
       if (key.startsWith('pivot_')) {
