@@ -910,7 +910,7 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | `ModelRegistry` | Tanpa penemuan class: registry-nya eksplisit, seperti migration dan job. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | `Relation.morphClassOf` | Alias morph, atau `ModelDefinition.morphClass` (`App\Models\User` secara default). |
 | `->firstOrFail()` | `.firstOrFail()` | `ModelQuery.firstOrFail` |  |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Lewat createOrFirst, seperti Laravel 12: create yang bersamaan mengembalikan baris pemenangnya. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Lewat createOrFirst, seperti Laravel 12: create yang bersamaan mengembalikan baris pemenangnya. Setelah orWhere, kondisi query dikelompokkan dulu, (a OR b) AND atribut, juga di updateOrInsert; Laravel membacanya a OR (b AND atribut). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | `ModelQuery.createOrFirst` | Di dalam savepoint bila di dalam transaksi. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | `ModelQuery.parseWith` | Kolom kunci yang dipakai relasi ditambahkan bila tidak ikut dipilih. |
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | `ModelQuery.orWhereDoesntHave` | Relasi bertingkat menjadi EXISTS bertingkat, seperti di Laravel. |

@@ -863,7 +863,7 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | `ModelRegistry` | No class discovery: the registry is explicit, like migrations and jobs. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | `Relation.morphClassOf` | The morph alias, else `ModelDefinition.morphClass` (`App\Models\User` by default). |
 | `->firstOrFail()` | `.firstOrFail()` | `ModelQuery.firstOrFail` |  |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. After an orWhere the query's conditions are grouped first, (a OR b) AND attributes, also in updateOrInsert; Laravel reads a OR (b AND attributes). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | `ModelQuery.createOrFirst` | In a savepoint inside a transaction. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | `ModelQuery.parseWith` | Keys the relation matches on are added when the selection leaves them out. |
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | `ModelQuery.orWhereDoesntHave` | Nested relations become nested EXISTS, as in Laravel. |

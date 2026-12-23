@@ -1853,7 +1853,8 @@ final class ModelQuery<T extends Model> {
     if (alias != null) {
       copy.aliasTable(alias);
     }
-    copy.builder.ast.wheres.addAll(_groupedForScope(builder.ast.wheres));
+    // A list of its own: the group would hold the caller's, which grows.
+    copy.builder.ast.wheres.addAll(_groupedForScope([...builder.ast.wheres]));
     return copy;
   }
 

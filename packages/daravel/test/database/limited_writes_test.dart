@@ -507,6 +507,24 @@ void limitedWriteTests(DatabaseOpener open) {
   });
 
   group('find or write after an orWhere() goes by the whole condition', () {
+    test('as it was when called', () async {
+      // `views > 100`, added after the call, would find no row.
+      Future<Object?> later(
+        Future<LwPost> Function(ModelQuery<LwPost> query) run,
+      ) async {
+        final query = models().where('id', 1).orWhere('id', 2);
+        final running = run(query);
+        query.where('views', '>', 100);
+        return (await running).attributes['id'];
+      }
+
+      const named = {'name': 'p2'};
+      expect(await later((q) => q.firstOrNew(named)), 2);
+      expect(await later((q) => q.firstOrCreate(named, {'user_id': 1})), 2);
+      expect(await later((q) => q.updateOrCreate(named, {'views': 0})), 2);
+      expect(await ids(), [1, 2, 3, 4, 5, 6]);
+    });
+
     test('updateOrInsert()', () async {
       // Of posts 1 and 2 the one named p2; as `1 OR (2 AND p2)` it was both.
       await posts()
