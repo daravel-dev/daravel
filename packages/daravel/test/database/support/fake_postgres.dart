@@ -113,15 +113,27 @@ final class FakeSession {
 /// A server that answers as a test tells it: the startup message, and every
 /// batch that ends in Sync or is a Query or a password.
 final class FakePostgres {
-  FakePostgres._(this._server);
+  FakePostgres._(this.port, this._close);
 
   static Future<FakePostgres> start({
     required FutureOr<void> Function(FakeSession session, String last) onBatch,
     FutureOr<void> Function(Uint8List request)? onCancel,
+    SecurityContext? tls,
   }) async {
-    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final fake = FakePostgres._(server);
-    server.listen((socket) {
+    final address = InternetAddress.loopbackIPv4;
+    final FakePostgres fake;
+    final Stream<Socket> clients;
+    if (tls != null) {
+      // From the first byte: whoever is in front has answered the SSLRequest.
+      final server = await SecureServerSocket.bind(address, 0, tls);
+      fake = FakePostgres._(server.port, server.close);
+      clients = server;
+    } else {
+      final server = await ServerSocket.bind(address, 0);
+      fake = FakePostgres._(server.port, server.close);
+      clients = server;
+    }
+    clients.listen((socket) {
       socket.setOption(SocketOption.tcpNoDelay, true);
       fake.sessions++;
       final session = FakeSession(socket);
@@ -165,16 +177,15 @@ final class FakePostgres {
     return fake;
   }
 
-  final ServerSocket _server;
+  final int port;
+  final Future<void> Function() _close;
   final List<Socket> _sockets = [];
 
   /// The connections that came, cancel requests too.
   int sessions = 0;
 
-  int get port => _server.port;
-
   Future<void> stop() async {
-    await _server.close();
+    await _close();
     for (final socket in _sockets) {
       socket.destroy();
     }

@@ -478,11 +478,7 @@ final class PgWireConnection implements PgConnection {
         return;
       }
       socket.writeEventsEnabled = false;
-      socket.listen(
-        _event,
-        onError: (Object error) => _gone('Socket error: $error'),
-        onDone: _gone,
-      );
+      socket.listen(_event, onError: _gone, onDone: _gone);
       final endpoint = _settings.endpoint;
       _login = PgLogin(
         username: endpoint.username ?? '',
@@ -588,23 +584,33 @@ final class PgWireConnection implements PgConnection {
   /// A server process that ends while something it was sent waits unread, as
   /// with reads that share the connection, makes its system reset it. The
   /// socket is closed after this, with what is not read by then.
-  void _gone([
-    String why =
-        'The underlying socket to Postgres has been closed unexpectedly.',
-  ]) {
+  void _gone([Object? error]) {
     final isReading = _hasEnded;
     _hasEnded = true;
+    final socket = _socket;
     // Why may still be waiting to be read.
     while (!_isClosed && !isReading) {
-      // With a length: without one, it asserts that a read event has come, and
-      // a write that failed may be what tells of the reset.
-      final data = _socket?.read(64 * 1024);
+      final Uint8List? data;
+      try {
+        // With a length: without one, it asserts that a read event has come,
+        // and a write that failed may be what tells of the reset.
+        data = socket?.read(64 * 1024);
+      } on SocketException {
+        break; // TLS has given out all it had.
+      }
       if (data == null || data.isEmpty) {
         break;
       }
       _arrived(data);
     }
-    _shut(pg.PgException(why));
+    error ??= pgSocketError(socket);
+    _shut(
+      pg.PgException(
+        error == null
+            ? 'The underlying socket to Postgres has been closed unexpectedly.'
+            : 'Socket error: $error',
+      ),
+    );
   }
 
   void _flush(PgWriter writer) => _write(writer.written);

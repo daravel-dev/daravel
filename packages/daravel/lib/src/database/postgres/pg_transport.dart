@@ -120,6 +120,11 @@ Future<void> closePgSocket(RawSocket socket) {
   return closed;
 }
 
+/// What ended [socket], when TLS does not tell it: a reset, a network that is
+/// gone.
+Object? pgSocketError(RawSocket? socket) =>
+    socket == null ? null : _beneath[socket]?.error;
+
 final Expando<_Beneath> _beneath = Expando();
 
 /// The events of the socket beneath TLS.
@@ -139,6 +144,9 @@ final class _Beneath implements StreamSubscription<RawSocketEvent> {
   /// the error of that.
   bool isOpen = false;
   void Function()? _heldBack;
+
+  /// The one held back.
+  Object? error;
 
   void close() {
     isOpen = false;
@@ -166,6 +174,7 @@ final class _Beneath implements StreamSubscription<RawSocketEvent> {
           tell();
         } else if (_heldBack == null) {
           _heldBack = tell;
+          this.error = error;
           _tell
             ?..call(RawSocketEvent.read)
             ..call(RawSocketEvent.readClosed);

@@ -1090,8 +1090,7 @@ dijalankan sekali lagi, di koneksinya sendiri dan dalam sisa waktunya;
 kedua tidak ada yang memberi tahu apakah sebuah query sudah berjalan, dan
 sebuah `SELECT` bisa menulis tanpa terlihat (misalnya lewat view yang memanggil
 fungsi). Jadi Daravel tidak mengirimnya lagi, dan Anda mendapat error-nya.
-Query baca yang memakai koneksinya sendirian tidak pernah dikirim lagi, pada
-kedua kasus itu.
+Bila setelan ini mati, tidak ada query baca yang dikirim lagi.
 
 Dua hal lagi yang perlu diketahui:
 

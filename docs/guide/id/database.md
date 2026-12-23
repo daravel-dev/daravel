@@ -1055,7 +1055,7 @@ Isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL`, dan
 advisory lock tetap bisa menjadi statement pertama, seperti sebelumnya.
 
 ### Query baca pendek yang berbagi koneksi
-<!-- sha256:787532d2ee2c -->
+<!-- sha256:b916b3e9a950 -->
 
 Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
 bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
@@ -1104,8 +1104,7 @@ dijalankan sekali lagi, di koneksinya sendiri dan dalam sisa waktunya;
 kedua tidak ada yang memberi tahu apakah sebuah query sudah berjalan, dan
 sebuah `SELECT` bisa menulis tanpa terlihat (misalnya lewat view yang memanggil
 fungsi). Jadi Daravel tidak mengirimnya lagi, dan Anda mendapat error-nya.
-Query baca yang memakai koneksinya sendirian tidak pernah dikirim lagi, pada
-kedua kasus itu.
+Bila setelan ini mati, tidak ada query baca yang dikirim lagi.
 
 Dua hal lagi yang perlu diketahui:
 

@@ -1033,8 +1033,7 @@ connection of their own and within the time they had;
 `db_pool_reads_sent_again_total` counts them. In the second case
 nothing tells whether a read has run, and a `SELECT` can write without showing it
 (through a view that calls a function, say). So Daravel does not send it again,
-and you get the error. A read that has a connection to itself is never sent
-again, in either case.
+and you get the error. With the setting off, no read is ever sent again.
 
 Two more things to know:
 
