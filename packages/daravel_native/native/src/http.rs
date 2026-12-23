@@ -406,21 +406,24 @@ impl Https {
         let stall = self.limits.stall;
         let Some((k, c)) = self.find(id) else { return Some(()) };
         let last = flags & 1 != 0;
-        if c.out.is_empty() {
-            c.stall = cx.now + stall;
-        }
-        match c.tx {
+        let was_empty = c.out.is_empty();
+        let moves = match c.tx {
             Tx::None => return None,
             Tx::Plain => c.out.send(&mut c.sock, &[b]),
             Tx::Chunks => {
                 let (at, size) = hex(n);
                 let end: &[u8] = if last { b"0\r\n\r\n" } else { b"" };
                 if n == 0 {
-                    c.out.send(&mut c.sock, &[end]);
+                    c.out.send(&mut c.sock, &[end])
                 } else {
-                    c.out.send(&mut c.sock, &[&size[at..], b, b"\r\n", end]);
+                    c.out.send(&mut c.sock, &[&size[at..], b, b"\r\n", end])
                 }
             }
+        };
+        // This may take the room that the client made, and then no event finds
+        // that it reads.
+        if moves || was_empty {
+            c.stall = cx.now + stall;
         }
         if last {
             c.tx = Tx::None;
@@ -634,12 +637,10 @@ impl Https {
     fn write(&mut self, k: usize, cx: &mut Cx) {
         let stall = self.limits.stall;
         let Some(c) = self.conn(k) else { return };
-        let before = c.out.left();
-        if before == 0 {
+        if c.out.is_empty() {
             return;
         }
-        c.out.send(&mut c.sock, &[]);
-        if c.out.left() < before {
+        if c.out.send(&mut c.sock, &[]) {
             c.stall = cx.now + stall;
         }
         if c.out.is_empty() {

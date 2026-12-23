@@ -1,0 +1,7 @@
+### Fixed
+
+- Daravel's own native core (experimental, `HTTP_NATIVE_BACKEND=core`): an answer in parts is no longer cut off for a client that reads it steadily while the application adds to it, for a client that goes on sending its request body, or for a client that closes its sending side half way through that body; the application then gets an error on the body, and the client the whole answer. A client that takes nothing of its answer is now dropped after `HTTP_NATIVE_SEND_TIMEOUT` even if it goes on sending. A stop takes in a client that waited for the place of a WebSocket that had just closed, and a shared server on port 0 no longer looks like that of another process.
+
+### Upgrade notes
+
+- With `HTTP_NATIVE_BACKEND=core`, parts of an answer no longer give the client more time for its request body. A client that pauses its upload for longer than the body timeout while it gets its answer now causes a `408` error on the body in the application; the answer still arrives whole.
