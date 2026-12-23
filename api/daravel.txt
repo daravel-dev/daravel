@@ -1155,6 +1155,9 @@ ctor JobPushFailedAfterCommit.new(jobName:) required String
 ctor JobPushFailedAfterCommit.new(queue:) required String
 ctor JobRegistry.new generative
 ctor JobRegistry.new(0) optional Iterable<JobDefinition> = const []
+ctor JobStillQueuedException.new generative
+ctor JobStillQueuedException.new(0) required String
+ctor JobStillQueuedException.new(1) required String
 ctor JoinBuilder.new generative
 ctor JoinBuilder.new(0) required JoinClause
 ctor JoinClause.new generative
@@ -2089,6 +2092,7 @@ ctor RequiredWithoutAllRule.new const generative
 ctor RequiredWithoutAllRule.new(0) required List<String>
 ctor RequiredWithoutRule.new const generative
 ctor RequiredWithoutRule.new(0) required List<String>
+ctor ReservationQueueDriver.new generative
 ctor ReservingQueueDriver.new generative
 ctor ResourceCollection.new generative
 ctor ResourceCollection.new(0) required Object
@@ -3361,6 +3365,7 @@ lib daravel.dart JobProcessing
 lib daravel.dart JobProcessor
 lib daravel.dart JobPushFailedAfterCommit
 lib daravel.dart JobRegistry
+lib daravel.dart JobStillQueuedException
 lib daravel.dart JoinBuilder
 lib daravel.dart JoinClause
 lib daravel.dart JoinCondition
@@ -3645,6 +3650,8 @@ lib daravel.dart RequiredWithAllRule
 lib daravel.dart RequiredWithRule
 lib daravel.dart RequiredWithoutAllRule
 lib daravel.dart RequiredWithoutRule
+lib daravel.dart ReservationQueueDriver
+lib daravel.dart ReservationState
 lib daravel.dart ReservingQueueDriver
 lib daravel.dart ResourceCollection
 lib daravel.dart ResourceController
@@ -7426,6 +7433,8 @@ member DatabaseQueue.reclaimReservation(attempts:) required int
 member DatabaseQueue.release method -> Future<void>
 member DatabaseQueue.release(0) required QueuedJob
 member DatabaseQueue.release(1) required Duration
+member DatabaseQueue.reservationOf method -> Future<ReservationState>
+member DatabaseQueue.reservationOf(0) required QueuedJob
 member DatabaseQueue.retryAfter field final Duration
 member DatabaseQueue.scope getter -> StateScope
 member DatabaseQueue.size method -> Future<int>
@@ -8974,6 +8983,8 @@ member JobRegistry.register method -> void
 member JobRegistry.register(0) required JobDefinition
 member JobRegistry.registerAll method -> void
 member JobRegistry.registerAll(0) required Iterable<JobDefinition>
+member JobStillQueuedException.queue field final String
+member JobStillQueuedException.uuid field final String
 member JoinBuilder.on method -> JoinBuilder
 member JoinBuilder.on(0) required Object
 member JoinBuilder.on(1) required String
@@ -13450,6 +13461,12 @@ member RequiredWithoutRule.parametersFor method -> Map<String, Object?>
 member RequiredWithoutRule.parametersFor(0) required ValidationContext
 member RequiredWithoutRule.passes method -> String?
 member RequiredWithoutRule.passes(0) required ValidationContext
+member ReservationQueueDriver.reservationOf abstract method -> Future<ReservationState>
+member ReservationQueueDriver.reservationOf(0) required QueuedJob
+member ReservationState.ended value
+member ReservationState.gone value
+member ReservationState.held value
+member ReservationState.lost value
 member ReservingQueueDriver.retryAfter abstract getter -> Duration
 member ReservingQueueDriver.touch abstract method -> Future<void>
 member ReservingQueueDriver.touch(0) required QueuedJob
@@ -17421,7 +17438,7 @@ type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
 type DatabaseNotification final class
 type DatabaseObstacle typedef Future<void> Function(String, {required bool holdsConnection})
-type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
+type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, ReservationQueueDriver, WakeableQueueDriver
 type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, TouchableCacheStore, WindowCounterStore
 type DatabaseUnreachableException final class extends QueryException
 type DateCast final class extends Cast
@@ -17593,6 +17610,7 @@ type JobProcessing final class
 type JobProcessor final class
 type JobPushFailedAfterCommit final class
 type JobRegistry final class
+type JobStillQueuedException final class extends DaravelException
 type JoinBuilder final class
 type JoinClause final class
 type JoinCondition final class
@@ -17886,6 +17904,8 @@ type RequiredWithAllRule final class extends Rule
 type RequiredWithRule final class extends Rule
 type RequiredWithoutAllRule final class extends Rule
 type RequiredWithoutRule final class extends Rule
+type ReservationQueueDriver abstract interface class implements OwnershipQueueDriver
+type ReservationState enum
 type ReservingQueueDriver abstract interface class implements QueueDriver
 type ResourceCollection <T> final class implements JsonSerializable, Responsable
 type ResourceController abstract interface class

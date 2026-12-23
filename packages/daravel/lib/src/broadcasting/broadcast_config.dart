@@ -173,7 +173,8 @@ final class BroadcastConfig implements ConfigSection {
   /// How many bytes may wait to be sent to one client before it is closed
   /// with 4100 as too slow to read (`REVERB_MAX_BUFFERED_BYTES`, 1 MiB):
   /// a paused tab or a phone on a bad network otherwise made the server
-  /// queue every frame published to its channels in memory.
+  /// queue every frame published to its channels in memory. What waits for
+  /// a subscription on its way is held to the same limit.
   final int maxBufferedBytes;
 
   /// [maxBufferedBytes] unless `REVERB_MAX_BUFFERED_BYTES` says otherwise.
