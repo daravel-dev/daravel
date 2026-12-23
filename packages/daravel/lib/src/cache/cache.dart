@@ -914,12 +914,17 @@ final class CacheRepository {
   Future<Object?> getIntact(
     String key, {
     Object? Function(String text)? foreign,
+    bool lock = false,
   }) async {
     final store = this.store;
     if (store is! DatabaseStore) {
       return getStrict<Object>(key);
     }
-    final value = await store.getIntact(_key(key), foreign: foreign);
+    final value = await store.getIntact(
+      _key(key),
+      foreign: foreign,
+      lock: lock,
+    );
     if (_counted(value)) {
       await _dispatchRead(key, value);
     }
