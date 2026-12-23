@@ -4,8 +4,9 @@ Four small TLA+ models of what several broadcasting servers do with one
 database or one Redis:
 
 - `Lease.tla`: the heartbeat of a server and what it is for. Server A has one
-  presence member; it may stall, die and start again under its name, while two
-  others take it for dead. `Store` is `SQL`, `Redis` or `Cluster` (a Redis
+  presence member, who may subscribe a second time; it may stall, die and start
+  again under its name, while two others take it for dead and the user's other
+  connection leaves a third. `Store` is `SQL`, `Redis` or `Cluster` (a Redis
   Cluster, where no script sees the channel and the heartbeat together).
 - `Listing.tla`: Redis only. A channel is taken off the list of channels while
   another server joins it.
@@ -43,18 +44,18 @@ CI job runs any of this.
 
 | Configuration | Bound | Distinct states |
 | --- | --- | --- |
-| `SQL` | one member, two others, two heartbeats after the first | 36,187 |
-| `Redis` | the same | 107,196 |
-| `Cluster` | the same | 174,051 |
-| `SQLFound` | the same, one heartbeat | 5,424 |
-| `RedisFound` | the same, one heartbeat | 18,591 |
-| `ClusterFound` | the same, one heartbeat | 27,360 |
+| `SQL` | one member, two others, two heartbeats after the first | 204,255 |
+| `Redis` | the same | 512,093 |
+| `Cluster` | the same | 864,370 |
+| `SQLFound` | the same, one heartbeat | 25,698 |
+| `RedisFound` | the same, one heartbeat | 73,056 |
+| `ClusterFound` | the same, one heartbeat | 113,492 |
 | `Listing` | one that joins, one that leaves, one server | 7 |
 | `ListingCluster` | the same, on a cluster | 26 |
 | `Presence` | two connections of one user, one lost reply | 1,115 |
 | `Relay` | two ids while time passes; up to six at one moment, two gaps | 29,967 |
 
-`check.sh`: 11 to 18 s on 4 cores. `mutants.sh`: 23 mutants, 14 to 25 s.
+`check.sh`: 28 s on 4 cores. `mutants.sh`: 29 mutants, 22 s.
 
 Time in `Lease` goes by in ticks of ten seconds. In Redis a command arrives in
 the tick it is sent in, and no tick passes between taking a server off the list
@@ -67,6 +68,8 @@ reader never stalls for a minute.
   that was not silent as they were deleted.
 - `Living`: a server that has said that it lives has its members, and the
   clients of the others show them, also when it was silent and taken for dead.
+  Those who were told that the user left because that server did not count hear
+  that they are there with the heartbeat after.
 - `Left`: a member who left meanwhile is not put back, and the clients hear
   that they left.
 - `Replacement`: the members of a server that started again stay when its
@@ -91,7 +94,7 @@ TLC gives a trace for each.
 - `Presence.Added` (6 steps): a server writes a member and dies before it sends
   `member_added`. A second connection of that user is not the first, so nobody
   is told that the user is there.
-- `SQLFound.Told` (10): it dies in a leave, between the deletion and
+- `SQLFound.Told` (16): it dies in a leave, between the deletion and
   `member_removed`. The watchers show the user until they subscribe again.
 - `Presence.Accurate` (13): a user leaves on one server and joins on another at
   once, and `member_added` overtakes `member_removed`.
@@ -110,7 +113,8 @@ TLC gives a trace for each.
 it was first drawn: `fresh`, `last`, `silence` (in Redis `heartbeat`), `origin`
 and `cursor`. The others are what was mended with it: `unchanged`, `name`,
 `row`, `left`, `losses`, `memory`, `orphan`, `expiry`, `look`, `recheck`,
-`lease`, `entry`, `retry`, `front`, `last look` and `mark`.
+`lease`, `entry`, `retry`, `front`, `last look`, `mark`, `mute`, `all`,
+`returning` and `order`.
 
 ## What it does not say
 
@@ -127,4 +131,6 @@ and `cursor`. The others are what was mended with it: `unchanged`, `name`,
   same between taking a channel off and looking again, until the next join.
 - Several members, channels or applications, and limits of members.
 - Redis keeps what it has acknowledged. That a server puts its members back
-  after Redis lost them is for the tests.
+  after Redis lost them is for the tests. It learns of it by its heartbeat: when
+  one node of a cluster loses its data and another has the heartbeat, it does
+  not.

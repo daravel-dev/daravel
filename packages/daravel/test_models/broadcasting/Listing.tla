@@ -3,8 +3,9 @@
 \* takes the channel off the list (_unlist) while another server joins it
 \* (_listed). That one may die at any point. Channels that are not listed are
 \* not looked at by those who search for the dead.
-CONSTANT Together \* one server: one script sees both keys, and the two
-                  \* commands of a join come in their order
+CONSTANT Together \* one server: one script sees both keys, and the list comes
+                  \* after the entry, in the script that writes it or in the
+                  \* command behind it
 VARIABLES listed, row, join, off
 vars == <<listed,row,join,off>>
 Init == listed = TRUE /\ row = FALSE /\ join = {"row","list"} /\ off = "exists"
@@ -13,7 +14,9 @@ Row ==
   /\ join' = (join \ {"row"}) \cup (IF Together THEN {} ELSE {"again"})
   /\ UNCHANGED <<listed,off>>
 List ==
-  /\ "list" \in join /\ (Together => "row" \notin join) /\ listed' = TRUE
+  /\ "list" \in join
+  /\ Together => "row" \notin join \* order guard
+  /\ listed' = TRUE
   /\ join' = join \ {"list"} /\ UNCHANGED <<row,off>>
 \* Once both are answered; it dies only before it sent this one, so what was
 \* sent arrives.

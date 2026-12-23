@@ -11,6 +11,7 @@ CONSTANTS Store, \* "SQL", "Redis" (one script may have the channel and the
 SQL == Store = "SQL"
 Together == Store = "Redis"
 Silent == IF SQL THEN 6 ELSE 3 \* that long a silence, and others may bury
+Mute == 3                      \* and that long, and it does not count
 NoRow == 9
 Others == {1,2}                \* in Redis 1 searches (_sweep), 2 reads (_read)
 
@@ -27,7 +28,10 @@ VARIABLE x
 \*         server left that was not silent
 \* a, j    where A's heartbeat and the connection's join or leave are
 \* p, s    where the others are, and what they read
-\* back    the search still takes A for dead; looked: it looked in this tick
+\* dead    the search still takes A for dead; looked: it looked in this tick
+\* o       the user's other connection, on another server: it leaves once,
+\*         and does not count the connections of a server that is silent
+\* twice   the connection subscribed again, which it does once
 vars == x
 Init ==
   \E pending \in BOOLEAN :
@@ -35,7 +39,7 @@ Init ==
          listed |-> TRUE, row |-> IF pending THEN 0 ELSE 1, old |-> 0,
          row2 |-> FALSE, joined2 |-> FALSE,
          mem |-> ~pending, view |-> ~pending, wrong |-> FALSE,
-         losses |-> 0, restores |-> FALSE, had |-> TRUE,
+         losses |-> 0, restores |-> 0, o |-> "on", twice |-> FALSE, had |-> TRUE,
          a |-> "idle", j |-> IF pending THEN "new" ELSE "joined", jl |-> 0,
          p |-> [i \in 0..2 |-> "idle"], s |-> [i \in 0..2 |-> 0],
          dead |-> FALSE, looked |-> TRUE]
@@ -55,7 +59,7 @@ Go(y) ==
 \* the list and looking at its key once more (_sweep) no tick passes.
 Tick ==
   /\ x.p[1] # "recheck" /\ (x.p[1] = "idle" \/ x.looked)
-  /\ ~(~SQL /\ x.j = "write") /\ x.a # "register"
+  /\ ~(~SQL /\ x.j = "write") /\ x.a # "register" /\ x.o # "tell"
   /\ \/ x.hb < Silent \/ (~SQL /\ x.quiet < Silent)
      \/ (SQL /\ x.hb = NoRow /\ x.row # 0 /\ x.old < 6)
   /\ x.life = "up" => x.beats < Beats
@@ -66,11 +70,15 @@ Tick ==
 \* ---- the heartbeat of A: beat, _restore
 Beat ==
   /\ x.life = "up" /\ x.a = "idle" /\ x.beats < Beats
-  /\ x.hb > 0 \/ x.restores \/ x.j = "lease"
+  /\ x.hb > 0 \/ (x.j = "lease" /\ x.quiet = Silent)
   /\ IF SQL
      THEN IF x.hb # NoRow
-          THEN Go([x EXCEPT !.hb = 0, !.ver = x.beats+2, !.beats = @+1,
-                            !.a = IF x.restores THEN "scan" ELSE "idle"])
+          THEN LET lost == x.hb >= Mute \* mute guard
+                   left == IF lost THEN 2 ELSE x.restores
+               IN Go([x EXCEPT !.hb = 0, !.ver = x.beats+2, !.beats = @+1,
+                               !.losses = IF lost THEN @+1 ELSE @,
+                               !.restores = left,
+                               !.a = IF left > 0 THEN "scan" ELSE "idle"])
           ELSE Go([x EXCEPT !.a = "insert", !.beats = @+1])
      ELSE Go([x EXCEPT !.had = x.hb < Silent, !.hb = 0,
                        !.beats = @+1, !.a = "register"])
@@ -78,27 +86,29 @@ Insert ==
   /\ x.a = "insert"
   /\ LET lost == TRUE \* row guard
      IN Go([x EXCEPT !.hb = 0, !.ver = x.beats+1, !.a = "scan",
-                     !.losses = IF lost THEN @+1 ELSE @, !.restores = lost])
+                     !.losses = IF lost THEN @+1 ELSE @,
+                     !.restores = IF lost THEN 2 ELSE @])
 \* _renew: SADD, then what the key said.
 Register ==
   /\ x.a = "register"
   /\ LET lost == ~x.had \* expiry guard
      IN Go([x EXCEPT !.listed = TRUE, !.quiet = 0, !.had = TRUE,
                      !.losses = IF lost THEN @+1 ELSE @,
-                     !.restores = @ \/ lost, !.a = "scan"])
+                     !.restores = IF lost THEN 2 ELSE @, !.a = "scan"])
 Scan ==
   /\ x.a = "scan"
-  /\ IF x.restores /\ x.mem /\ (~SQL \/ x.row = 0)
+  /\ IF x.restores > 0 /\ x.mem /\ (~SQL \/ x.row = 0 \/ x.restores = 1)
      THEN Go([x EXCEPT !.a = "put"])
-     ELSE Go([x EXCEPT !.a = "idle", !.restores = FALSE])
+     ELSE Go([x EXCEPT !.a = "idle", !.restores = IF @ > 0 THEN @-1 ELSE 0])
 Put ==
   /\ x.a = "put"
-  /\ Go([x EXCEPT !.row = x.losses+1, !.old = 0, !.a = "check",
-                  !.view = IF x.row = 0 THEN TRUE ELSE @])
+  /\ LET all == x.restores = 1 \* all guard
+     IN Go([x EXCEPT !.row = x.losses+1, !.old = 0, !.a = "check",
+                     !.view = IF all \/ x.row = 0 THEN TRUE ELSE @])
 Check ==
   /\ x.a = "check"
   /\ LET left == ~x.mem \* left guard
-     IN Go([x EXCEPT !.a = "idle", !.restores = FALSE,
+     IN Go([x EXCEPT !.a = "idle", !.restores = @-1,
                      !.row = IF left THEN 0 ELSE @,
                      !.view = IF left THEN FALSE ELSE @])
 
@@ -107,6 +117,12 @@ Join ==
   /\ x.life = "up" /\ x.j \in {"new","lease"}
   /\ LET fresh == SQL \/ x.quiet < Silent \* lease guard
      IN Go([x EXCEPT !.jl = x.losses, !.j = IF fresh THEN "write" ELSE "lease"])
+\* A connection subscribes again; _join waits for a _restore that is at it.
+Again ==
+  /\ x.life = "up" /\ x.j = "joined" /\ ~x.twice
+  /\ LET free == x.a \notin {"put","check"} \* returning guard
+     IN free
+  /\ Go([x EXCEPT !.twice = TRUE, !.mem = FALSE, !.j = "new"])
 \* On its way as A dies, it arrives all the same.
 Write ==
   /\ x.j = "write"
@@ -136,7 +152,7 @@ LeaveTell ==
 Die ==
   /\ x.life = "up"
   /\ Go([x EXCEPT !.life = "dead", !.a = "idle", !.mem = FALSE,
-                  !.restores = FALSE,
+                  !.restores = 0,
                   !.j = IF @ = "write" THEN @ ELSE "dead"])
 Restart ==
   /\ x.life = "dead" /\ x.j = "dead"
@@ -147,6 +163,15 @@ Restart ==
 Join2 ==
   /\ x.life = "back" /\ x.p[0] = "idle" /\ ~x.joined2
   /\ Go([x EXCEPT !.joined2 = TRUE, !.row2 = TRUE])
+
+\* ---- the user's other connection leaves another server: _leave there
+OtherLeaves ==
+  /\ x.o = "on" /\ x.life = "up" /\ x.view
+  /\ x.hb >= Mute /\ x.row # 0
+  /\ Go([x EXCEPT !.o = "tell"])
+OtherTells ==
+  /\ x.o = "tell"
+  /\ Go([x EXCEPT !.o = "off", !.view = FALSE])
 
 \* ---- the others in SQL: prune, _adoptMembers, _bury
 Choose(i) ==
@@ -209,13 +234,14 @@ Server(i) == Choose(i) \/ Bury(i) \/ Start(i) \/ Read(i) \/ SilentKey(i)
              \/ Drop(i)
 Search == Look \/ Finish \/ Recheck
 Next == Tick \/ Beat \/ Insert \/ Register \/ Scan \/ Put \/ Check
-        \/ Join \/ Write \/ Reply \/ Leave \/ LeaveRead \/ LeaveDelete
-        \/ LeaveTell \/ Die \/ Restart \/ Join2 \/ Adopt \/ Search
+        \/ Join \/ Again \/ Write \/ Reply \/ Leave \/ LeaveRead
+        \/ LeaveDelete \/ LeaveTell \/ OtherLeaves \/ OtherTells
+        \/ Die \/ Restart \/ Join2 \/ Adopt \/ Search
         \/ (\E i \in 0..2 : Server(i))
 Spec == Init /\ [][Next]_vars
 \* Nobody has to read the channel (2), and in SQL one of the two is enough.
-Fair == Spec /\ WF_vars(Tick) /\ WF_vars(Write) /\ WF_vars(Adopt)
-             /\ WF_vars(Search) /\ (\A i \in 0..1 : WF_vars(Server(i)))
+Fair == Spec /\ WF_vars(Tick) /\ WF_vars(Write) /\ WF_vars(OtherTells)
+             /\ WF_vars(Adopt) /\ WF_vars(Search) /\ (\A i \in 0..1 : WF_vars(Server(i)))
 
 Shape == /\ x.life \in {"up","dead","back"} /\ x.hb \in 0..Silent \cup {NoRow}
          /\ x.row \in 0..(x.losses+1) /\ x.quiet \in 0..Silent
@@ -225,8 +251,11 @@ Shape == /\ x.life \in {"up","dead","back"} /\ x.hb \in 0..Silent \cup {NoRow}
 Unharmed == Store = "Cluster" \/ ~x.wrong
 \* A server that has said it lives has its members, and the clients show them,
 \* whatever the others are about to do; one who left is not put back.
-Settled == x.life = "up" /\ x.a = "idle" /\ x.hb = 0 /\ ~x.restores
-Living == Settled /\ x.j = "joined" => x.row # 0 /\ x.view
+\* The clients that were told so by the user's other connection hear of it with
+\* the heartbeat after that.
+Settled == x.life = "up" /\ x.a = "idle" /\ x.hb = 0 /\ x.restores < 2
+Living == Settled /\ x.j = "joined" =>
+            x.row # 0 /\ (x.view \/ (x.o # "on" /\ x.restores > 0))
 Left == Settled /\ x.j = "gone" => x.row = 0 /\ ~x.view
 Replacement == x.joined2 => x.row2
 \* The members of a server that died are found, whenever it dies.

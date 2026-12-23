@@ -45,9 +45,15 @@ SQL|Lease|row|TRUE|FALSE|Living
 SQL|Lease|left|~x.mem|FALSE|Left
 SQL|Lease|losses|x.losses = x.jl|TRUE|Living
 SQL|Lease|memory|FALSE|TRUE|Left
+SQL|Lease|mute|x.hb >= Mute|FALSE|Living
+SQL|Lease|all|x.restores = 1|FALSE|Living
+SQL|Lease|returning|x.a \\notin {\"put\",\"check\"}|TRUE|Living
 SQLFound|Lease|orphan|x.old = 6|FALSE|Found
 Redis|Lease|expiry|~x.had|FALSE|Living
 Redis|Lease|heartbeat|x.hb = Silent|TRUE|Unharmed
+Redis|Lease|all|x.restores = 1|FALSE|Living
+Redis|Lease|returning|x.a \\notin {\"put\",\"check\"}|TRUE|Living
+Listing|Listing|order|\"row\" \\notin join|TRUE|Listed
 Cluster|Lease|entry|x.row = x.s[i]|TRUE|Living
 RedisFound|Lease|look|x.hb = Silent|TRUE|Found
 RedisFound|Lease|recheck|x.hb = Silent|TRUE|Found
