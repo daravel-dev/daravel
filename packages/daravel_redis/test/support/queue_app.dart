@@ -23,6 +23,7 @@ Future<Application> bootRedisQueue(
         'DB_CONNECTION': 'sqlite',
         'DB_DATABASE': '${dir.path}${Platform.pathSeparator}app.sqlite',
         'QUEUE_CONNECTION': 'jobs',
+        'QUEUE_REDIS_ENGINE': engine.name,
         'QUEUE_UNIQUE_LOCK_STORE': 'memory',
         'REDIS_URL': url,
         'REDIS_PREFIX': prefix,
@@ -33,6 +34,7 @@ Future<Application> bootRedisQueue(
         (c) => RedisQueue(
           c.make<RedisManager>().connection(),
           prefix: prefix,
+          namespace: 'jobs', // Not where the connection `redis` has its own.
           retryAfter: retryAfter,
           engine: engine,
         ),

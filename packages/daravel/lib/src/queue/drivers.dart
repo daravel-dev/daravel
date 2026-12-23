@@ -291,7 +291,9 @@ abstract interface class NonDatabaseQueueDriver implements QueueDriver {}
 
 /// Queue backend (BLUEPRINT_V2 §7.9.1).
 abstract interface class QueueDriver {
-  /// The connection's name.
+  /// The driver's own name, such as `database`. A job is recorded and
+  /// announced under the name its connection was registered by
+  /// (`ApplicationBuilder.withQueueDriver`), which may be another.
   String get name;
 
   /// Where the jobs live: one isolate, the process, or the cluster.

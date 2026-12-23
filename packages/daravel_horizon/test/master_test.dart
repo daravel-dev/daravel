@@ -324,6 +324,7 @@ void main() {
       // A short target wait, so a backlog of 20 ms jobs needs workers.
       waits: const {'database:a': Duration(seconds: 1)},
     ),
+    defaultConnection: 'main',
     driver: (connection) {
       final queue = (driverApp ?? app).container
           .make<QueueManager>()
@@ -1214,6 +1215,7 @@ void main() {
       expect(failed, hasLength(1));
       expect(failed.single.exception, contains('JobQuarantinedException'));
       expect(failed.single.queue, 'a');
+      expect(failed.single.connection, 'main', reason: 'not the driver');
       expect(await app.run(() => Queue.size('a')), 0);
       final quarantined = events.firstWhere((e) => e.$1 == 'JobQuarantined');
       expect(quarantined.$2['crashes'], 2);

@@ -366,6 +366,13 @@ final class JobProcessor {
       QueueLockKeys.debounce(job.displayName, job.debounceId);
   final DateTime Function() _clock;
 
+  /// The name the application gave the connection of a driver; set by the
+  /// [QueueManager]. The driver knows only its kind (`database`), which
+  /// several connections can share: a job recorded under that would be
+  /// retried on another one.
+  String Function(QueueDriver driver) _nameOf = _ownName;
+  static String _ownName(QueueDriver driver) => driver.name;
+
   /// How many jobs can run again after a timeout with their handler still
   /// running (Dart cannot cancel it): released, or still reserved because
   /// the queue could not be told. The worker stops when it grows, so the
@@ -483,13 +490,13 @@ final class JobProcessor {
       id: queued.id,
       attempt: queued.attempts,
       queue: queued.queue,
-      connection: driver.name,
+      connection: _nameOf(driver),
       payload: payload.data,
       maxTries: maxTries == 0 ? null : maxTries,
     );
     await _announce(
       JobProcessing(
-        connection: driver.name,
+        connection: _nameOf(driver),
         queue: queued.queue,
         jobName: payload.jobName,
         jobId: queued.id,
@@ -639,7 +646,7 @@ final class JobProcessor {
       await _finish(driver, queued, payload);
       await _announce(
         JobProcessed(
-          connection: driver.name,
+          connection: _nameOf(driver),
           queue: queued.queue,
           jobName: payload.jobName,
           jobId: queued.id,
@@ -695,7 +702,7 @@ final class JobProcessor {
                   !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     await _announce(
       JobExceptionOccurred(
-        connection: driver.name,
+        connection: _nameOf(driver),
         queue: queued.queue,
         jobName: payload.jobName,
         jobId: queued.id,
@@ -862,12 +869,12 @@ final class JobProcessor {
   void _warnRetryAfter(QueueDriver driver, String job, Duration timeout) {
     if (driver is! ReservingQueueDriver ||
         timeout < driver.retryAfter ||
-        !_retryAfterWarned.add('${driver.name}:$job')) {
+        !_retryAfterWarned.add('${_nameOf(driver)}:$job')) {
       return;
     }
     logger?.warning(
       'Job $job may run for ${timeout.inSeconds}s, which is not less than '
-      'retry_after (${driver.retryAfter.inSeconds}s) of the [${driver.name}] '
+      'retry_after (${driver.retryAfter.inSeconds}s) of the [${_nameOf(driver)}] '
       'queue. The worker keeps a running job reserved, but a worker that '
       'stops responding leaves it to another only after retry_after: set '
       'QUEUE_RETRY_AFTER above the longest job timeout.',
@@ -1180,7 +1187,7 @@ final class JobProcessor {
     StackTrace stackTrace,
   ) async {
     Future<Object> record() => failedJobs.log(
-      connection: driver.name,
+      connection: _nameOf(driver),
       queue: queued.queue,
       payload: queued.raw,
       exception: '$error\n$stackTrace',
@@ -1343,7 +1350,7 @@ final class JobProcessor {
     }
     await _announce(
       JobFailed(
-        connection: driver.name,
+        connection: _nameOf(driver),
         queue: queued.queue,
         jobName: queued.payload.jobName,
         jobId: queued.id,
@@ -1421,7 +1428,9 @@ final class QueueManager {
     this.lockStore,
     this._signalStore,
     this.logger,
-  });
+  }) {
+    processor._nameOf = _nameOf;
+  }
 
   /// The queue settings.
   final QueueConfig config;
@@ -1694,6 +1703,17 @@ final class QueueManager {
           _processSync(driver, payload, queue);
     }
     return _connections[resolved] = driver;
+  }
+
+  /// The name [driver] was asked for by ([connection]); its own when it is
+  /// not one of this manager's.
+  String _nameOf(QueueDriver driver) {
+    for (final MapEntry(key: name, value: known) in _connections.entries) {
+      if (identical(known, driver)) {
+        return name;
+      }
+    }
+    return driver.name;
   }
 
   /// Fluent dispatch; await the result to push.
@@ -2524,7 +2544,7 @@ final class QueueWorker {
     _queues ??= List<String>.unmodifiable(options.queues);
     _logger?.info(
       'Processing jobs from [${queues.join(', ')}] on connection '
-      '[${driver.name}].',
+      '[${manager._nameOf(driver)}].',
     );
     final timeout = options.timeout;
     if (timeout != null &&
@@ -2532,7 +2552,7 @@ final class QueueWorker {
         timeout >= driver.retryAfter) {
       _logger?.warning(
         '--timeout=${timeout.inSeconds} is not less than retry_after '
-        '(${driver.retryAfter.inSeconds}s) of the [${driver.name}] queue: a '
+        '(${driver.retryAfter.inSeconds}s) of the [${manager._nameOf(driver)}] queue: a '
         'job of a worker that stops responding runs again elsewhere only '
         'after retry_after. Set QUEUE_RETRY_AFTER above the timeout.',
       );
@@ -2796,7 +2816,7 @@ final class QueueWorker {
           stackTrace: stackTrace,
         );
         Future<Object> record() => processor.failedJobs.log(
-          connection: driver.name,
+          connection: manager._nameOf(driver),
           queue: error.queue,
           payload: error.raw,
           exception: '$error\n$stackTrace',

@@ -71,6 +71,22 @@ void main() {
           expect(_log, ['failed']);
         });
       });
+
+      test('a failed job is retried on the connection it came from, not on '
+          'the one named redis', () async {
+        final app = await bootRedisQueue(url, engine, _jobs);
+        await app.run(() async {
+          await Queue.push(const _Fails());
+          expect(await workOne(), isTrue);
+          final record = (await failed()).single;
+          expect(record.connection, 'jobs');
+          expect(await Queue.manager.retryFailed(record.id), isNotNull);
+          expect(await Queue.connection('jobs').size('default'), 1);
+          expect(await Queue.connection('redis').size('default'), 0);
+          expect(await workOne(), isTrue);
+          expect(_log, ['ran', 'failed', 'ran', 'failed']);
+        });
+      });
     });
   }
 }

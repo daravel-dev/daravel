@@ -126,6 +126,7 @@ final class HorizonMaster {
     this.config, {
     required this.driver,
     required this.logger,
+    this.defaultConnection,
     this.coordinator,
     this.store,
     HorizonStore? horizonStore,
@@ -155,6 +156,10 @@ final class HorizonMaster {
 
   /// The queue connection of a plan (`null`: the default one).
   final QueueDriver Function(String? connection) driver;
+
+  /// The name of the default queue connection: a job quarantined there is
+  /// recorded, and so retried, under it.
+  final String? defaultConnection;
 
   /// Logs spawns, crashes and kills.
   final Logger logger;
@@ -1387,7 +1392,7 @@ final class HorizonMaster {
       }
       final exception = JobQuarantinedException(uuid, crashes);
       await failed.log(
-        connection: target.name,
+        connection: plan.connection ?? defaultConnection ?? target.name,
         queue: queue,
         payload: found.payload,
         exception: '$exception\n${StackTrace.current}',
