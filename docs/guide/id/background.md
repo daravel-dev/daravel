@@ -221,6 +221,12 @@ dari package lain mendapatkannya dengan mengimplementasikan
 mempertahankan lock, seperti store array dan database di Laravel, sehingga
 clear di production tidak menyerahkan lock yang sedang dipegang kepada
 pemegang kedua; `Cache.flushLocks()` dan `cache:clear --locks` melepasnya.
+Ini berlaku untuk setiap store, termasuk `redis` dan `tiered`, juga ketika
+lock dan nilai berada di satu database Redis
+([Redis](redis.md)). Pada store dari package lain
+yang tidak mengimplementasikan `LockFlushingCacheStore`, `flushLocks`
+melempar `UnsupportedError`, dan `cache:clear --locks` tidak menghapus apa
+pun lalu keluar dengan kode 1.
 Store `database` dan `file` menghapus entri yang kedaluwarsa saat entri itu
 dibaca; key yang ditulis sekali dan jarang dibaca lagi (jendela rate limit,
 id token yang dicabut) dihapus oleh `dartisan cache:prune-expired [store]`

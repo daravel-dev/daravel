@@ -146,9 +146,9 @@ final class DamagedCacheEntryException implements Exception {
 /// an exception that implements this.
 abstract interface class CacheUnreachableException implements Exception {}
 
-/// A store whose locks live apart from its values, so `flush()` keeps them
-/// (Laravel's `ArrayStore` and `DatabaseStore` flush keep their locks):
-/// [flushLocks] releases every lock, whoever holds it.
+/// A store whose `flush()` keeps its locks (Laravel's `ArrayStore` and
+/// `DatabaseStore` flush keep theirs): [flushLocks] releases every lock,
+/// whoever holds it.
 abstract interface class LockFlushingCacheStore implements CacheStore {
   /// Releases every lock of the store.
   Future<void> flushLocks();
@@ -1064,14 +1064,25 @@ final class CacheRepository {
   Future<void> flush() => store.flush();
 
   /// Releases every lock of the store (or of the store its locks live in),
-  /// whoever holds them. Stores that keep locks with their values (Redis)
-  /// have none apart, and [flush] already removed them.
+  /// whoever holds them. A store that cannot ([supportsFlushingLocks]; one of
+  /// another package) throws an [UnsupportedError], as Laravel's repository
+  /// throws a `BadMethodCallException`.
   Future<void> flushLocks() async {
     final target = lockStore ?? store;
-    if (target is LockFlushingCacheStore) {
-      await target.flushLocks();
+    if (target is! LockFlushingCacheStore) {
+      throw UnsupportedError(
+        'The ${target.runtimeType} cache store cannot release its locks: it '
+        'does not implement LockFlushingCacheStore.',
+      );
     }
+    await target.flushLocks();
   }
+
+  /// Whether [flushLocks] can release the locks: whether the store that
+  /// holds them is a [LockFlushingCacheStore]. Every store of the framework
+  /// is.
+  bool get supportsFlushingLocks =>
+      (lockStore ?? store) is LockFlushingCacheStore;
 
   /// Deletes the expired values and locks a store holds until they are
   /// read (the `database` and `file` stores, `cache:prune-expired`);
