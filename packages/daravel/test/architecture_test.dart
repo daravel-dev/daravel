@@ -519,9 +519,9 @@ const Map<String, (int, String)> _knownLongLived = {
         'with the response',
   ),
   'http/request.dart': (
-    1,
-    'per request body read; one refused while reading is left to the '
-        'server, which answers and closes the connection',
+    2,
+    'per request body read, whole or as a stream; one refused while reading '
+        'is left to the server, which answers and closes the connection',
   ),
   'http/response.dart': (
     1,

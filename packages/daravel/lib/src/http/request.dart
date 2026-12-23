@@ -27,6 +27,7 @@ import 'cookies.dart';
 import 'csp.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
+import 'json_body.dart';
 import 'json_nesting.dart';
 import 'multipart.dart';
 import 'request_uri.dart';
@@ -884,7 +885,10 @@ final class Request {
   /// Reads the raw body (once; cached). Throws
   /// [PayloadTooLargeHttpException] when [maxBodyBytes] is exceeded, checking
   /// `content-length` first and the actual stream second.
-  Future<List<int>> bytes() async {
+  Future<List<int>> bytes() async => _bytes();
+
+  /// [bytes], at once when the body is here already.
+  FutureOr<List<int>> _bytes() {
     final cached = _bodyBytes;
     if (cached != null) {
       _enforceLimit(cached.length);
@@ -900,11 +904,48 @@ final class Request {
     if (stream == null) {
       return _bodyBytes = const <int>[];
     }
+    return _readAll(stream);
+  }
+
+  /// All of [source] as [_bodyBytes], limited as [_guarded] limits it, with
+  /// one subscription and no stream in between.
+  Future<List<int>> _readAll(Stream<List<int>> source) {
+    final read = Completer<List<int>>();
     final builder = BytesBuilder(copy: false);
-    await for (final chunk in _guarded(stream)) {
-      builder.add(chunk);
+    late final StreamSubscription<List<int>> subscription;
+    void refuse(Object error) {
+      _abortRead = null;
+      // It hears nothing of [subscription] from here on.
+      _refuseRest(subscription);
+      read.completeError(error);
     }
-    return _bodyBytes = builder.takeBytes();
+
+    subscription = source.listen(
+      (chunk) {
+        builder.add(chunk);
+        _streamedBytes += chunk.length;
+        final limit = maxBodyBytes;
+        if (limit != null && builder.length > limit) {
+          refuse(const PayloadTooLargeHttpException());
+        }
+      },
+      // The connection, not the application ([_bodyReadError]).
+      onError: (Object error, StackTrace stackTrace) {
+        _abortRead = null;
+        void fail([Object? _, StackTrace? _]) =>
+            read.completeError(_bodyReadError(error), stackTrace);
+        subscription.cancel().then(fail, onError: fail);
+      },
+      onDone: () {
+        _abortRead = null;
+        if (builder.isEmpty) {
+          _bodyStreamedAway = false; // There was none.
+        }
+        read.complete(_bodyBytes = builder.takeBytes());
+      },
+    );
+    _abortRead = refuse;
+    return read.future;
   }
 
   /// [source] limited to [maxBodyBytes] as it arrives. Going over it is a
@@ -1154,7 +1195,10 @@ final class Request {
   /// Parses the body according to its content type:
   /// JSON → decoded value, form → a map read like PHP's `parse_str` (see
   /// [parseQueryString]), otherwise the raw text (or `null` when empty).
-  Future<Object?> body() async {
+  Future<Object?> body() async => _body();
+
+  /// [body], at once when its bytes are here already.
+  FutureOr<Object?> _body() {
     if (_inputVarsError case final error?) {
       throw error;
     }
@@ -1163,19 +1207,27 @@ final class Request {
     }
     final boundary = multipartBoundary(headers.contentType);
     if (boundary != null) {
-      _bodyParsed = true;
-      final multipart = await parseMultipart(
-        _limitedBody(),
-        boundary,
-        limits: multipartLimits,
-      );
-      _uploads.addAll(multipart.files);
-      if (multipart.files.isNotEmpty) {
-        _scheduleCleanup();
-      }
-      return _parsedBody = multipart.fields;
+      return _multipartBody(boundary);
     }
-    final raw = await bytes();
+    final raw = _bytes();
+    return raw is Future<List<int>> ? raw.then(_parseBody) : _parseBody(raw);
+  }
+
+  Future<Object?> _multipartBody(String boundary) async {
+    _bodyParsed = true;
+    final multipart = await parseMultipart(
+      _limitedBody(),
+      boundary,
+      limits: multipartLimits,
+    );
+    _uploads.addAll(multipart.files);
+    if (multipart.files.isNotEmpty) {
+      _scheduleCleanup();
+    }
+    return _parsedBody = multipart.fields;
+  }
+
+  Object? _parseBody(List<int> raw) {
     _bodyParsed = true;
     if (raw.isEmpty) {
       return _parsedBody = null;
@@ -1187,10 +1239,9 @@ final class Request {
       // The nesting at which a limit applies; each level takes a byte, so
       // a body shorter than the lowest of them is not counted at all.
       final refuseAt = refuseAbove == null ? null : refuseAbove + 1;
-      final lowest = [
-        ?refuseAt,
-        ?emptyFrom,
-      ].fold<int?>(null, (low, at) => low == null ? at : math.min(low, at));
+      final lowest = refuseAt == null || emptyFrom == null
+          ? refuseAt ?? emptyFrom
+          : math.min(refuseAt, emptyFrom);
       if (lowest != null && raw.length >= lowest) {
         // Counted on the bytes, before decoding: nothing that walks the
         // decoded value recursively ever sees a nesting past the limits.
@@ -1209,13 +1260,11 @@ final class Request {
           return _parsedBody = <String, Object?>{};
         }
       }
-      final Object? decoded;
       try {
-        decoded = jsonDecode(utf8.decode(raw), reviver: _finiteNumbers);
+        return _parsedBody = decodeJsonBody(raw);
       } on FormatException catch (error) {
         throw BadRequestHttpException('Malformed JSON body: ${error.message}');
       }
-      return _parsedBody = decoded;
     }
     if (contentType.contains('application/x-www-form-urlencoded')) {
       // Counted on the bytes, before anything is decoded: `&` (0x26) is
@@ -1253,18 +1302,34 @@ final class Request {
   /// the middleware runs. Fields set later by [merge] or [replace] are kept
   /// as given.
   Future<Map<String, Object?>> all() async {
+    final input = _all();
+    return input is Future<Map<String, Object?>> ? await input : input;
+  }
+
+  /// [all], at once when the body is here already.
+  FutureOr<Map<String, Object?>> _all() {
     final cached = _allInput;
     if (cached != null) {
       return <String, Object?>{...cached};
     }
-    final body = await bodyInput();
-    final input = <String, Object?>{
-      ...body,
-      for (final MapEntry(:key, :value) in _query.entries)
-        if (!body.containsKey(key)) key: value,
-    };
-    _allInput = input;
-    return <String, Object?>{...input};
+    final body = _bodyInput();
+    return body is Future<Map<String, Object?>>
+        ? body.then(_bodyAndQuery)
+        : _bodyAndQuery(body);
+  }
+
+  /// Adds the query to [body], a map of its own.
+  Map<String, Object?> _bodyAndQuery(Map<String, Object?> body) {
+    final query = _query;
+    if (query.isNotEmpty) {
+      for (final MapEntry(:key, :value) in query.entries) {
+        if (!body.containsKey(key)) {
+          body[key] = value;
+        }
+      }
+    }
+    _allInput = body;
+    return <String, Object?>{...body};
   }
 
   /// The body's fields as [all] sees them, without the query (Laravel's
@@ -1279,10 +1344,21 @@ final class Request {
   /// reads a list: `input('0.email')` and a rule on `*.email` reach them,
   /// and next to the query the body wins key by key, as Laravel's
   /// `input + query` does.
-  Future<Map<String, Object?>> bodyInput() async {
-    final parsed = await body();
+  Future<Map<String, Object?>> bodyInput() async => _bodyInput();
+
+  /// [bodyInput], at once when the body is here already.
+  FutureOr<Map<String, Object?>> _bodyInput() {
+    final parsed = _body();
+    return parsed is Future<Object?>
+        ? parsed.then(_fieldsOf)
+        : _fieldsOf(parsed);
+  }
+
+  Map<String, Object?> _fieldsOf(Object? parsed) {
     final fields = <String, Object?>{
-      if (parsed is Map<Object?, Object?>)
+      if (parsed is Map<String, Object?>)
+        ...parsed
+      else if (parsed is Map<Object?, Object?>)
         for (final MapEntry(:key, :value) in parsed.entries) '$key': value
       else if (parsed is List<Object?>)
         for (final (index, value) in parsed.indexed) '$index': value,
@@ -1577,18 +1653,13 @@ final class Request {
     Map<String, String> messages = const <String, String>{},
     Map<String, String> attributes = const <String, String>{},
   }) async {
-    Container? container;
-    try {
-      container = Container.current;
-    } on StateError {
-      container = null;
-    }
+    final input = _all();
     return Validator(
-      await all(),
+      input is Future<Map<String, Object?>> ? await input : input,
       rules,
       messages: messages,
       attributes: attributes,
-      container: container,
+      container: Container.currentOrNull,
       locale: this.attributes['locale'] as String? ?? currentLocale(),
     ).validate();
   }
@@ -1621,16 +1692,6 @@ final class Request {
       throw StateError('No binding resolved for route parameter [$param].');
     }
     return _bindings[param] as T;
-  }
-
-  /// Rejects numbers outside the double range (`1e309` decodes to Infinity):
-  /// `numeric` would accept them, and a response or a stored row holding one
-  /// could no longer be encoded as JSON (a lasting 500).
-  static Object? _finiteNumbers(Object? key, Object? value) {
-    if (value is double && !value.isFinite) {
-      throw const FormatException('Number out of range');
-    }
-    return value;
   }
 
   static Object? _dig(Object? source, String key) {

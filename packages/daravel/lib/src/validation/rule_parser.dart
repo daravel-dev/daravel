@@ -42,10 +42,30 @@ abstract final class RuleParser {
   };
 
   /// Parses `'required|email|max:255|in:a,b'`.
-  static List<Rule> parse(String dsl) => [
-    for (final part in dsl.split('|'))
-      if (part.trim().isNotEmpty) parseOne(part.trim()),
-  ];
+  static List<Rule> parse(String dsl) {
+    final kept = _kept[dsl];
+    if (kept != null) {
+      return List.of(kept);
+    }
+    final rules = [
+      for (final part in dsl.split('|'))
+        if (part.trim().isNotEmpty) parseOne(part.trim()),
+    ];
+    if (dsl.length <= _longestKept) {
+      if (_kept.length == _mostKept) {
+        _kept.remove(_kept.keys.first);
+      }
+      _kept[dsl] = List.of(rules);
+    }
+    return rules;
+  }
+
+  /// The rules of a text parsed before: the same few texts come with every
+  /// request, and a rule holds nothing of the request it ran for. Bounded,
+  /// as a text can have a value of the request in it (`unique:users,email,7`).
+  static final Map<String, List<Rule>> _kept = {};
+  static const int _mostKept = 512;
+  static const int _longestKept = 512;
 
   /// Parses one `name[:arg,arg]` segment.
   static Rule parseOne(String segment) {
@@ -53,7 +73,11 @@ abstract final class RuleParser {
     final name = colon == -1 ? segment : segment.substring(0, colon);
     final args = colon == -1
         ? const <String>[]
-        : segment.substring(colon + 1).split(',').map((a) => a.trim()).toList();
+        : segment
+              .substring(colon + 1)
+              .split(',')
+              .map((a) => a.trim())
+              .toList(growable: false);
     num number(int i) => num.parse(args[i]);
     int integer(int i) => int.parse(args[i]);
     // Laravel's validateBoolean: only a first parameter that is exactly `strict`.

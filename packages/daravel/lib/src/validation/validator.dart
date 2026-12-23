@@ -81,7 +81,12 @@ final class Validator {
       (_errors ??= {}).putIfAbsent(attribute, () => []).add(message);
 
   /// Errors from the last [run] (empty when valid).
-  Map<String, List<String>> get errors => Map.unmodifiable(_errors ?? const {});
+  Map<String, List<String>> get errors {
+    final errors = _errors;
+    return errors == null || errors.isEmpty
+        ? const {}
+        : Map.unmodifiable(errors);
+  }
 
   final Map<String, List<String>> _failed = {};
 
@@ -102,6 +107,7 @@ final class Validator {
     _excluded.clear();
     _nestedPatterns.clear();
     _input = data;
+    _memo = {};
     // Laravel's filterConditionalRules: `when`/`unless` are decided once,
     // on the whole input, before any rule runs.
     final resolved = {
@@ -113,7 +119,7 @@ final class Validator {
     // `boolean` rule whichever `when` or `forEach` gave it.
     final plan = <_Planned>[];
     for (final MapEntry(:key, value: list) in resolved.entries) {
-      final pattern = PathPattern.parse(key);
+      final pattern = PathPattern.ofRule(key);
       for (final path in _attributes(pattern)) {
         _plan(path, pattern, list, plan);
       }
@@ -122,16 +128,16 @@ final class Validator {
       for (final (:path, :pattern, :rules) in plan)
         // Laravel's shouldConvertToBoolean compares the whole rule string
         // with `boolean`, so a `boolean:strict` field is not one.
-        if (rules.any((rule) => rule is BooleanRule && !rule.strict)) ...[
-          path.dotted,
-          pattern.written,
-        ],
+        if (_hasBoolean(rules)) ...[path.dotted, pattern.written],
     };
     for (final (:path, :pattern, :rules) in plan) {
       if (_isExcluded(path)) {
         continue;
       }
-      await _validateAttribute(path, pattern, rules);
+      final waiting = _validateAttribute(path, pattern, rules);
+      if (waiting is Future<void>) {
+        await waiting;
+      }
       if (stopOnFirstFailure && _errors!.isNotEmpty) {
         break;
       }
@@ -165,7 +171,7 @@ final class Validator {
   ValidatedData validated() {
     final result = <String, Object?>{};
     final patterns = [
-      for (final key in rules.keys) PathPattern.parse(key),
+      for (final key in rules.keys) PathPattern.ofRule(key),
       ..._nestedPatterns,
     ];
     for (final pattern in patterns) {
@@ -190,9 +196,8 @@ final class Validator {
   /// a later rule sees them as missing. [data] itself stays as given.
   late Map<String, Object?> _input = data;
 
-  // ValidationContext.memo, one per run: keyed by the errors map, which
-  // each run makes anew.
-  final Expando<Map<Object, Object?>> _memos = Expando();
+  // ValidationContext.memo, one per run.
+  Map<Object, Object?> _memo = {};
   final Set<InputPath> _excluded = <InputPath>{};
 
   /// The attributes `forEachNested` gave rules in the last [run]
@@ -221,7 +226,11 @@ final class Validator {
     String pattern, [
     int depth = 0,
   ]) {
-    if (!list.any((rule) => rule is ConditionalRule)) {
+    var conditional = false;
+    for (final rule in list) {
+      conditional = conditional || rule is ConditionalRule;
+    }
+    if (!conditional) {
       return list;
     }
     _checkNesting(depth, pattern);
@@ -245,7 +254,11 @@ final class Validator {
     List<_Planned> plan, [
     int depth = 0,
   ]) {
-    if (!list.any((rule) => rule is ForEachRule)) {
+    var each = false;
+    for (final rule in list) {
+      each = each || rule is ForEachRule;
+    }
+    if (!each) {
       plan.add((path: path, pattern: pattern, rules: list));
       return;
     }
@@ -314,26 +327,78 @@ final class Validator {
     return source;
   }
 
-  Future<void> _validateAttribute(
+  static bool _hasBoolean(List<Rule> rules) {
+    for (final rule in rules) {
+      if (rule is BooleanRule && !rule.strict) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Runs [ruleList] on the attribute at [path]: a future only when one of
+  /// the rules gives one.
+  FutureOr<void> _validateAttribute(
     InputPath path,
     PathPattern pattern,
     List<Rule> ruleList,
-  ) async {
-    final attribute = path.dotted;
+  ) {
     final (found: present, :value) = path.lookup(_input);
-    final nullable = ruleList.any((r) => r is NullableRule);
-    final sometimes = ruleList.any((r) => r is SometimesRule);
-    final bail = ruleList.any((r) => r is BailRule);
+    var nullable = false;
+    var sometimes = false;
+    var bail = false;
     // Laravel's hasRule($attribute, $this->numericRules): size rules then
     // measure a string by its numeric value.
-    final numeric = ruleList.any((r) => r is NumericRule || r is IntegerRule);
+    var numeric = false;
+    for (final rule in ruleList) {
+      nullable = nullable || rule is NullableRule;
+      sometimes = sometimes || rule is SometimesRule;
+      bail = bail || rule is BailRule;
+      numeric = numeric || rule is NumericRule || rule is IntegerRule;
+    }
 
     if (sometimes && !present) {
-      return;
+      return null;
     }
+    // Nothing in it changes while the rules of one attribute run: the only
+    // one that changes the input (`exclude`) ends them.
+    final context = ValidationContext.at(
+      path: path,
+      rulePattern: pattern,
+      value: value,
+      present: present,
+      data: _input,
+      container: container,
+      locale: locale,
+      numeric: numeric,
+      booleans: _booleans,
+      attributeNames: attributes,
+      memo: _memo,
+    );
+    return _runRules(
+      ruleList,
+      0,
+      path,
+      context,
+      nullable: nullable,
+      bail: bail,
+    );
+  }
+
+  /// Runs [ruleList] from the rule at [from] on.
+  FutureOr<void> _runRules(
+    List<Rule> ruleList,
+    int from,
+    InputPath path,
+    ValidationContext context, {
+    required bool nullable,
+    required bool bail,
+  }) {
+    final ValidationContext(:attribute, :present, :value) = context;
     final isEmptyString = value is String && value.trim().isEmpty;
 
-    for (final rule in ruleList) {
+    for (var i = from; i < ruleList.length; i++) {
+      final rule = ruleList[i];
       if (rule is NullableRule || rule is SometimesRule || rule is BailRule) {
         continue;
       }
@@ -351,36 +416,53 @@ final class Validator {
           (_errors?[attribute]?.isNotEmpty ?? false)) {
         continue;
       }
-      final context = ValidationContext.at(
-        path: path,
-        rulePattern: pattern,
-        value: value,
-        present: present,
-        data: _input,
-        container: container,
-        locale: locale,
-        numeric: numeric,
-        booleans: _booleans,
-        attributeNames: attributes,
-        memo: _memos[_errors!] ??= {},
-      );
-      final failure = await rule.passes(context);
-      if (failure != null && ExcludeRule.names.contains(rule.name)) {
-        _exclude(path);
-        return;
+      final failure = rule.passes(context);
+      if (failure is Future<String?>) {
+        return failure.then((failure) {
+          if (_ends(failure, rule, path, context, bail: bail)) {
+            return null;
+          }
+          return _runRules(
+            ruleList,
+            i + 1,
+            path,
+            context,
+            nullable: nullable,
+            bail: bail,
+          );
+        });
       }
-      if (failure != null) {
-        addError(attribute, _message(failure, context, rule));
-        _failed.putIfAbsent(attribute, () => []).add(rule.name);
-        // Laravel's shouldStopValidating: `bail` stops at any failure; a
-        // failed rule of Laravel's $implicitRules stops too, since the other
-        // rules would only describe the empty field again ("must be a
-        // string" after "is required").
-        if (bail || laravelImplicitRules.contains(rule.name)) {
-          return;
-        }
+      if (_ends(failure, rule, path, context, bail: bail)) {
+        return null;
       }
     }
+    return null;
+  }
+
+  /// Notes the [failure] of [rule], if it failed, and whether the rules
+  /// after it are left out.
+  bool _ends(
+    String? failure,
+    Rule rule,
+    InputPath path,
+    ValidationContext context, {
+    required bool bail,
+  }) {
+    if (failure == null) {
+      return false;
+    }
+    if (ExcludeRule.names.contains(rule.name)) {
+      _exclude(path);
+      return true;
+    }
+    final attribute = context.attribute;
+    addError(attribute, _message(failure, context, rule));
+    _failed.putIfAbsent(attribute, () => []).add(rule.name);
+    // Laravel's shouldStopValidating: `bail` stops at any failure; a
+    // failed rule of Laravel's $implicitRules stops too, since the other
+    // rules would only describe the empty field again ("must be a
+    // string" after "is required").
+    return bail || laravelImplicitRules.contains(rule.name);
   }
 
   String _message(String key, ValidationContext context, Rule rule) {
