@@ -1162,6 +1162,20 @@ final class DoctorCommand extends DaravelCommand {
       }
     }
 
+    // ignore: invalid_use_of_internal_member (the words of the boot)
+    final missing = app.container.make<AuthManager>().missingDefaultGuard;
+    if (missing case (:final title, :final advice)?) {
+      checks.add(
+        // A note with --production: a container starts with that gate, and
+        // an application whose routes all name their guard works.
+        DoctorCheck(
+          production ? CheckStatus.notice : CheckStatus.warning,
+          title,
+          advice,
+        ),
+      );
+    }
+
     final stopwatch = Stopwatch()..start();
     final db = app.config.section<DatabaseConfig>();
     var reachable = false;

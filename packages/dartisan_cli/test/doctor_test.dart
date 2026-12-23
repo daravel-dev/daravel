@@ -1849,6 +1849,49 @@ Future<void> main() async {
     );
   });
 
+  test('a default guard that nobody registered: a warning, and a note with '
+      '--production, which a container starts with', () async {
+    Future<List<DoctorCheck>> checks(
+      Map<String, String> env, {
+      bool production = false,
+      bool guard = true,
+    }) async {
+      final builder = Application.configure(basePath: root.path).withEnv({
+        'APP_ENV': 'production',
+        'APP_KEY':
+            'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
+        'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+        ...env,
+      });
+      if (guard) {
+        builder.withAuth(
+          (auth) => auth.viaRequest<DoctorUser>('web', (_) => null),
+        );
+      }
+      return [
+        for (final check in await inProject(
+          () => DoctorCommand(builder.create).diagnose(production: production),
+        ))
+          if (check.title.startsWith('The default auth guard')) check,
+      ];
+    }
+
+    final unset = (await checks(const {})).single;
+    expect(unset.status, CheckStatus.warning);
+    expect(unset.title, 'The default auth guard [token] is not registered');
+    expect(unset.detail, allOf(contains('AUTH_GUARD'), contains('web')));
+    expect(
+      (await checks(const {'AUTH_GUARD': 'wbe'})).single.title,
+      contains('[wbe]'),
+    );
+    expect(
+      (await checks(const {}, production: true)).single.status,
+      CheckStatus.notice,
+    );
+    expect(await checks(const {'AUTH_GUARD': 'web'}), isEmpty);
+    expect(await checks(const {}, guard: false), isEmpty);
+  });
+
   test('production: a JWT denylist in a volatile cache store warns', () async {
     AppFactory jwtApp(Map<String, String> env) =>
         () => Application.configure(basePath: root.path)

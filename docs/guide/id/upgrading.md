@@ -1,5 +1,5 @@
 <!-- source: upgrading.md -->
-<!-- sha256:3cd28200afec -->
+<!-- sha256:90186343fbf3 -->
 # Upgrade ke 1.31
 
 Halaman ini untuk aplikasi yang berjalan di Daravel 1.30.x dan akan pindah
@@ -12,6 +12,17 @@ kembalinya. Ini bukan daftar lengkap: daftar lengkapnya ada di
 yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah
 lebih dulu, dan yang lanjut ke 1.32 mengerjakan
 [Upgrade ke 1.32](#upgrade-ke-132) sesudahnya.
+
+Bila pindah dari 1.29 langsung ke 1.32, periksa ini lebih dulu. Semuanya sampai ke
+server tanpa perubahan pada kode atau pengaturannya:
+
+| Periksa | Karena | Sejak |
+| :-- | :-- | :-- |
+| `APP_ISOLATES` | bila tidak diisi, server menjalankan satu isolate per prosesor, dan semua yang berjalan di proses web berjalan satu kali di masing-masing ([di bawah](#1-app_isolates-dan-cache_store-punya-default-baru)) | 1.30 |
+| `TRUSTED_PROXIES` | framework membacanya sendiri ([di bawah](#3-requestip-di-balik-proxy)) | 1.30 |
+| Halaman error Anda | halaman itu juga menjawab selama Redis mati ([di bawah](#yang-gagal-saat-berjalan)) | 1.31 |
+| `APP_KEY` | satu byte berulang menghentikan start ([di bawah](#app_key-berisi-satu-byte-berulang-tidak-bisa-boot)) | 1.32 |
+| `DB_SSLROOTCERT` | tanpa `DB_SSLMODE`, artinya kini `verify-full` ([di bawah](#yang-bisa-menghentikan-start)) | 1.32 |
 
 Pencariannya memakai `git grep`, yang bekerja sama di semua shell dan
 membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
@@ -27,7 +38,7 @@ yang harus dikerjakan, dan berlaku untuk Anda hanya bila Anda memakai apa
 yang disebutnya.
 
 ### Yang bisa menghentikan start
-<!-- sha256:feac3032994e -->
+<!-- sha256:8a0541da1a36 -->
 
 - **Ganti `APP_KEY` yang berisi satu byte berulang**, seperti
   `base64:AAAA...A=`, di setiap environment
@@ -76,10 +87,33 @@ yang disebutnya.
 - **Dengan `APP_PROCESSES` di atas 1, biarkan systemd atau restart policy
   menjalankan server lagi**: server berhenti dengan exit code 1 bila tidak satu
   pun prosesnya melayani dan lima start berturut-turut gagal.
+- **Izinkan `postgres: ^3.8.0`** bila `pubspec.yaml` Anda sendiri menyebut package
+  itu (`git grep -n "postgres:" -- "*pubspec.yaml"`). `daravel` kini memerlukannya,
+  dan tanpa itu `dart pub upgrade` tidak menemukan solusi.
 
 ### Yang gagal saat berjalan
-<!-- sha256:844a66db3671 -->
+<!-- sha256:2239b9400e3b -->
 
+- **Apakah halaman error atau layout-nya membaca session?** Cari di tempat view dan
+  `withExceptions` Anda berada:
+  `git grep -nE "sessionOrNull|request\.session|Session\.current" -- lib bootstrap`.
+  Layout yang menampilkan pesan flash membacanya. Bila session disimpan di Redis
+  atau di store cache, pembacaan itu melempar error selama store-nya mati, sehingga
+  halaman error-nya ikut gagal. 1.31 lalu menjawab JSON `500` polos; 1.32 mengirim
+  status dan `Retry-After` dari error pertama, tetapi bukan halaman Anda. Agar
+  halaman itu tampil, tanyakan `session.isUnavailable` sebelum membaca
+  ([Halaman error buatan sendiri](responses.md#halaman-error-buatan-sendiri)).
+- **Apakah ada renderer yang sengaja melempar exception 5xx?** Misalnya
+  `throw const ServiceUnavailableHttpException()` di `e.render<MyError>(...)`. Itu
+  kini dianggap renderer yang gagal, dan jawabannya adalah jawaban `MyError`
+  sendiri, `500`. Kembalikan response, atau panggil `abort(503)`. Renderer yang
+  melempar `HttpException` di bawah 500 tetap menjawab dengannya seperti semula.
+- **Cari `is not registered` di log atau di `dartisan doctor`.** `AUTH_GUARD` yang
+  tidak diisi berarti `token`. Bila Anda hanya mendaftarkan guard lain, misalnya
+  `web`, maka `Gate`, dashboard, dan rate limit menganggap user yang sudah login
+  sebagai tamu: `403` tanpa alasan. Itu bukan hal baru, tetapi kini diberitahukan,
+  sekali saat server start. Isi `AUTH_GUARD=web`. `doctor --production` mencetaknya
+  sebagai catatan dan tidak gagal.
 - **Jangan memakai `DB`, model, atau `Redis` sesudah `app.shutdown()`**
   (`git grep -n "shutdown()" -- test`): hasilnya `StateError`, sebelumnya koneksi
   baru dibuka. Di test, jalankan query lebih dulu. Hook `withShutdown` yang memakai
@@ -600,7 +634,7 @@ diketahui:
   yang Anda tambahkan mungkin menanyakannya.
 
 ## Saat Redis mati
-<!-- sha256:c6e1b8af13f4 -->
+<!-- sha256:d60e6f3b4604 -->
 
 Yang terdampak: aplikasi dengan `daravel_redis`, dan setiap alert, dashboard,
 atau klien yang menghitung jawaban `500`. Selama Redis tidak bisa dihubungi,
@@ -621,6 +655,13 @@ replica, atau cluster-nya mati), aplikasi menjawab seperti ini:
 | datang saat situs sedang `down`, yang disimpan dengan `APP_MAINTENANCE_DRIVER=cache` | dilayani, seolah situsnya aktif | halaman maintenance; server yang start selama gangguan menjawab `503` di semua route, juga bila situsnya aktif |
 | `/up/ready`, Redis hanya untuk cache atau antrean | `503` di semua instance | `200` dengan `"status": "degraded"`, setelah Redis pernah tercapai sejak start |
 | `/up/ready`, session atau denylist JWT ada di Redis | `503` | sama |
+
+`503` di tabel ini adalah jawaban bawaan. Renderer Anda sendiri didahulukan: dengan
+`e.render<Object>` yang menjawab `500` untuk semua yang tidak dikenalnya,
+`Cache.put` tanpa Redis dan pool yang habis tetap `500`
+(`git grep -nE "render<(Object|Exception|HttpException)>"`).
+[Halaman error buatan sendiri](responses.md#halaman-error-buatan-sendiri)
+menunjukkan renderer yang membedakannya.
 
 Pool database yang habis (`PoolExhaustedException`) kini juga `503` dengan
 `Retry-After`, yang sebelumnya `500`, dengan atau tanpa Redis. Dashboard,
@@ -1322,7 +1363,7 @@ dart pub upgrade daravel daravel_mysql
 ```
 
 ### Sebelum deploy 1.30
-<!-- sha256:e0cfcf82c55b -->
+<!-- sha256:6c66766871c9 -->
 
 Perubahan perilaku default berikut sampai ke server produksi tanpa
 perubahan pada kode Anda. Periksa masing-masing sebelum deploy pertama;
@@ -1331,6 +1372,13 @@ nomornya merujuk ke butir di bawah.
 - Server tanpa `APP_ISOLATES` menjalankan satu isolate HTTP untuk setiap
   prosesor yang boleh dipakainya, yang sebelumnya hanya satu, dan cache
   tanpa `CACHE_STORE` dipakai bersama oleh isolate-isolate itu (butir 1).
+- **Mesin buatan Anda di proses web lalu berjalan beberapa kali sekaligus**: bot,
+  poller, consumer antrean, atau timer yang dimulai provider atau `createApp`. Empat
+  isolate berarti empat mesin, dan masing-masing mengerjakan tugasnya, memasang
+  order, atau mengirim pesannya. Isi `APP_ISOLATES=1` sebelum deploy, di environment
+  yang benar-benar dibaca server, bukan hanya di `.env.example`
+  (`git grep -nE "Timer\.periodic|Isolate\.(run|spawn)|runDetached|\.listen\(" -- lib bootstrap bin`
+  menemukan sebagian besarnya; butir 1).
 - Tamu yang meminta halaman di balik `auth` dikirim ke route bernama
   `login`, kecuali request-nya menyatakan mengharapkan JSON (butir 2).
 - `request.ip` di balik proxy bisa berupa alamat lain, dan
@@ -1353,7 +1401,7 @@ nomornya merujuk ke butir di bawah.
   ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui-untuk-130)).
 
 ### 1. `APP_ISOLATES` dan `CACHE_STORE` punya default baru
-<!-- sha256:b9a51c0fd297 -->
+<!-- sha256:0a7d388e71e3 -->
 
 Yang terdampak: server yang tidak mengatur `APP_ISOLATES`, dan setiap
 aplikasi yang tidak mengatur `CACHE_STORE`. Selama ini `dartisan new`
@@ -1387,9 +1435,12 @@ isolate perlu memeriksa:
 - Batas request milik server sendiri dihitung per isolate:
   `HTTP_MAX_IN_FLIGHT=40` menerima 280 request dengan tujuh isolate. Rate
   limit tetap dihitung bersama.
-- State milik Anda sendiri (static, singleton, timer yang dimulai provider)
-  ada satu di setiap isolate. Pakai scheduler, embedded worker, atau cache
-  untuk apa yang harus ada atau berjalan sekali saja.
+- State milik Anda sendiri (static, singleton) ada satu di setiap isolate, dan apa
+  yang dimulai provider (timer, poller, bot) berjalan satu kali di masing-masing:
+  dengan `APP_ISOLATES` tidak diisi, sampai delapan kali, yang sebelumnya sekali.
+  Pertahankan `APP_ISOLATES=1`, atau pindahkan ke perintah yang berjalan sebagai
+  layanan sendiri, ke scheduler, atau ke embedded worker, sebelum Anda mengizinkan
+  lebih banyak.
 - Saat start: aplikasi di-boot sekali di isolate utama, lalu di semua worker
   HTTP bersamaan, jadi apa yang dilakukan provider saat boot terjadi sebanyak
   itu. Worker HTTP yang belum siap dalam 30 detik menggagalkan start: pindahkan
@@ -2481,7 +2532,7 @@ statement kedua. Lihat
 [Satu statement per panggilan, dan skrip](database.md#satu-statement-per-panggilan-dan-skrip).
 
 ### 5. Dashboard tertutup di luar `APP_ENV=local`
-<!-- sha256:9b9fe284aac0 -->
+<!-- sha256:73ac40fa06a2 -->
 
 Pulse (`daravel_pulse`) dan log viewer (`daravel_log_viewer`) menjawab `403`
 di setiap environment selain `local`, termasuk `testing`, sampai sebuah gate
@@ -2498,7 +2549,10 @@ berjalan seperti sebelumnya.
 
 Definisikan gate yang diminta paketnya, misalnya
 `gate.define('viewLogViewer', (user, args) => user is User && user.isAdmin)`,
-atau pasang callback di dalam `createApp` untuk aplikasi tanpa session. Test
+atau pasang callback di dalam `createApp` untuk aplikasi tanpa session. Gate itu
+ditanya tentang user dari guard default, `AUTH_GUARD`, yang bernilai `token` bila
+tidak diisi. Aplikasi yang hanya mendaftarkan `web` mengisi `AUTH_GUARD=web`; tanpa
+itu administrator yang sudah login pun mendapat `403`. Test
 yang membuka dashboard memasang callback (`Pulse.auth((request) => true)`)
 dan menghapusnya di `tearDown` (`Pulse.auth(null)`). Lihat "Siapa yang boleh
 melihat" untuk [Pulse](pulse.md#siapa-yang-boleh-melihat) dan
