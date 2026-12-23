@@ -54,16 +54,20 @@ void main() {
   /// isolate up for longer than the lock lasts lets it expire: the middleware
   /// logs that, and a repeat may then run beside the handler, as it says. Such
   /// a scene proves nothing and is played again, five times at most: a lock
-  /// that is never extended still fails.
+  /// that is never extended still fails. The repeat can take the expired lock
+  /// before the first request has noticed: the line gets a second to come.
   Future<void> whileLocked(Future<void> Function() scene) async {
     for (var left = 4; ; left--) {
       try {
         return await scene();
       } on TestFailure {
-        final expired = log.records.any(
+        bool expired() => log.records.any(
           (record) => record.message.contains('request expired; a repeat'),
         );
-        if (left == 0 || !expired) {
+        for (var turn = 0; turn < 50 && !expired(); turn++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        if (left == 0 || !expired()) {
           rethrow;
         }
         await app.shutdown();
