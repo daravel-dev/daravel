@@ -1387,6 +1387,12 @@ limits, logs and allow lists that go by `request.ip` follow it.
   work; a value that is not an address, a range or `*` stops the boot. An
   application that mounts its own `TrustProxiesMiddleware` in the global
   stack keeps that one.
+- **Take out a middleware of your own that wraps `TrustProxiesMiddleware`**
+  (`git grep -n "TrustProxiesMiddleware"`), or set `TRUSTED_HEADERS` to the same
+  headers as yours. With `TRUSTED_PROXIES` set, the framework does not see one
+  inside another class, so both run, and the framework's honours every header of
+  `TRUSTED_HEADERS`: all four (`for`, `proto`, `host`, `port`) when it is unset,
+  also those that yours leaves out.
 - With `*` or `trustAll: true`, only the proxy that connects to the
   application is trusted, as in Laravel (since 1.29.2). Behind two proxies
   `request.ip` is then the address of the outer one: list the ranges of

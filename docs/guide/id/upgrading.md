@@ -1512,7 +1512,7 @@ pertahankan `401` untuk API:
 request.
 
 ### 3. `request.ip` di balik proxy
-<!-- sha256:7ab5ad395b24 -->
+<!-- sha256:057ef69838b1 -->
 
 Yang terdampak: aplikasi di balik reverse proxy atau load balancer. Rate
 limit, log, dan daftar alamat yang diizinkan mengikuti `request.ip`.
@@ -1524,6 +1524,12 @@ limit, log, dan daftar alamat yang diizinkan mengikuti `request.ip`.
   nilai yang bukan alamat, rentang, atau `*` menghentikan boot. Aplikasi
   yang memasang `TrustProxiesMiddleware` sendiri di stack global tetap
   memakai miliknya.
+- **Hapus middleware buatan Anda yang membungkus `TrustProxiesMiddleware`**
+  (`git grep -n "TrustProxiesMiddleware"`), atau isi `TRUSTED_HEADERS` dengan
+  header yang sama seperti milik Anda. Bila `TRUSTED_PROXIES` diisi, framework
+  tidak melihat yang berada di dalam class lain, jadi keduanya berjalan, dan milik
+  framework menerima setiap header di `TRUSTED_HEADERS`: keempatnya (`for`,
+  `proto`, `host`, `port`) bila tidak diisi, termasuk yang tidak dipakai milik Anda.
 - Dengan `*` atau `trustAll: true`, hanya proxy yang terhubung langsung ke
   aplikasi yang dipercaya, seperti di Laravel (sejak 1.29.2). Di balik dua
   proxy, `request.ip` lalu berisi alamat proxy yang terluar: sebutkan
