@@ -317,6 +317,9 @@ class HasMany<R extends Model> extends Relation<R> {
     parent.attributes[localKey],
   );
 
+  /// How many parents one eager load query reads the rows of.
+  int get _batchSize => 500;
+
   /// The query an eager load reads the rows of the parents [keys] with.
   ModelQuery<R> _batchQuery(List<Object?> keys, DatabaseManager db) =>
       related.query(db: db).whereIn(foreignKey, keys);
@@ -336,7 +339,7 @@ class HasMany<R extends Model> extends Relation<R> {
     final keys = {for (final p in parents) p.attributes[localKey]}
       ..remove(null);
     final grouped = <Object?, List<R>>{};
-    for (final batch in Relation.chunk(keys.toList(), 500)) {
+    for (final batch in Relation.chunk(keys.toList(), _batchSize)) {
       final query = _batchQuery(batch, db);
       constraint?.call(query as ModelQuery<Model>);
       for (final model in await query.getPerParent(
@@ -470,6 +473,10 @@ final class HasOne<R extends Model> extends HasMany<R> {
   }
 
   static const String _pickAlias = '__daravel_one';
+
+  // The pick binds the keys once more: SQLite before 3.32 takes 999 values.
+  @override
+  int get _batchSize => _ofColumn == null ? super._batchSize : 250;
 
   /// The picked row of each parent: the subquery runs once per foreign key
   /// of the batch, which it reads from the related table under an alias. The
