@@ -374,7 +374,11 @@ coordinator does not answer in time (an overloaded process, say), it is each
 isolate. Each process has a coordinator of its own: with `APP_PROCESSES=4`
 the limit of 5 is up to 20 per minute on that server during the outage. A
 warning is logged, at most once a second, with the number of those
-it skipped. The shared counts go on where they were once the store is back.
+it skipped. The shared counts go on where they were once the store is back. A
+single counter that is no number (another program wrote under its key) is
+counted on the server in the same way until its entry ends, also for
+`limiter.tooManyAttempts` and `limiter.availableIn`; on SQLite the next attempt
+starts it over. While the store is away, those two throw.
 
 A limit that must hold over all servers whatever happens can fail closed:
 while its store cannot count, every request gets the `429` with

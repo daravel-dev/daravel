@@ -400,7 +400,11 @@ setiap isolate. Setiap proses punya coordinator sendiri: dengan
 `APP_PROCESSES=4`, batas 5 itu menjadi sampai 20 per menit di server tersebut
 selama gangguan. Sebuah peringatan dicatat di log, paling banyak sekali per
 detik, beserta jumlah yang dilewati. Hitungan bersama berlanjut dari angka
-terakhirnya begitu store kembali.
+terakhirnya begitu store kembali. Satu penghitung yang isinya bukan angka
+(program lain menulis di bawah key-nya) dihitung di server dengan cara yang
+sama sampai entrinya berakhir, juga untuk `limiter.tooManyAttempts` dan
+`limiter.availableIn`; di SQLite, percobaan berikutnya memulainya dari awal.
+Selama store tidak bisa dijangkau, keduanya melempar error.
 
 Batas yang harus berlaku di semua server apa pun yang terjadi bisa
 fail-closed: selama store-nya tidak bisa menghitung, setiap request mendapat

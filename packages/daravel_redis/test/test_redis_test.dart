@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:daravel/daravel.dart' show CacheRateLimitStore;
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
@@ -15,7 +16,7 @@ void main() {
     return client;
   }
 
-  void behaves(Future<String> Function() url) {
+  void behaves(Future<String> Function() url, {bool lists = false}) {
     late RedisStore store;
 
     setUp(() async {
@@ -74,6 +75,34 @@ void main() {
       expect((await store.currentWindow('w'))!.hits, 2);
     });
 
+    test('a rate limit whose counter is no number is asked where it is '
+        'counted', () async {
+      const minute = Duration(minutes: 1);
+      final limiter = CacheRateLimitStore(() => store);
+      final key = '${store.prefix}rate_limiter:login:window';
+      for (final damage in [
+        ['SET', key, 'five'],
+        ['SET', key, '100.0'],
+        ['SET', key, '1e3'],
+        if (lists) ['RPUSH', key, '100'],
+      ]) {
+        await store.client.command(damage);
+        expect(await limiter.attempts('login', minute), 0, reason: '$damage');
+        for (var used = 1; used <= 3; used++) {
+          final hit = await limiter.attempt('login', 3, minute);
+          expect(hit.allowed, isTrue, reason: '$damage');
+          expect(await limiter.attempts('login', minute), used);
+        }
+        expect((await limiter.attempt('login', 3, minute)).allowed, isFalse);
+        expect(
+          await limiter.availableIn('login', 3, minute),
+          allOf(greaterThan(Duration.zero), lessThanOrEqualTo(minute)),
+        );
+        await limiter.clear('login');
+        expect(await limiter.attempts('login', minute), 0);
+      }
+    });
+
     test('flush takes the keys of its prefix only', () async {
       final other = RedisStore(store.client, prefix: 'x${store.prefix}');
       await other.put('kept', 1);
@@ -89,7 +118,7 @@ void main() {
 
   group(
     'a real server',
-    () => behaves(() async => real!),
+    () => behaves(() async => real!, lists: true),
     skip: real == null ? 'DARAVEL_TEST_REDIS is not set' : null,
     tags: 'integration',
   );
