@@ -285,8 +285,9 @@ exit within a minute is a crash loop: the server shuts down, and
 On Windows, run several processes of one isolate each (`APP_PROCESSES` with
 `APP_ISOLATES=1`, [below](#several-processes)). With several isolates in one
 process, restart the server after a worker crashed there, or after a rolling
-restart had to kill one that was blocked: some new connections are never
-answered from then on, although the worker was replaced.
+restart had to kill one that was blocked: from then on some new connections
+wait until the next one arrives, although the worker was replaced. With
+little traffic the client gives up before that.
 
 ### Isolates that run at the same time
 

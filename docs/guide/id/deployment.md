@@ -270,7 +270,7 @@ dihasilkan men-set `PORT=8080` sebagai default yang bisa ditimpa platform.
 `SIGTERM` menuntaskan request yang sedang berjalan dalam `SHUTDOWN_TIMEOUT`.
 
 ## Konkurensi
-<!-- sha256:4ba3dc768207 -->
+<!-- sha256:18c2f3c94cbb -->
 
 `APP_ISOLATES=N` (atau `serve --isolates=N`) menjalankan supervisor dan N
 worker isolate yang berbagi satu port. State per proses (rate limit,
@@ -303,8 +303,9 @@ Di Windows, jalankan beberapa proses berisi satu isolate (`APP_PROCESSES`
 dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)). Dengan beberapa
 isolate dalam satu proses, jalankan ulang server setelah sebuah worker crash
 di sana, atau setelah rolling restart terpaksa mematikan worker yang
-terblokir: sejak itu sebagian koneksi baru tidak pernah dijawab, walaupun
-worker penggantinya sudah berjalan.
+terblokir: sejak itu sebagian koneksi baru menunggu sampai koneksi berikutnya
+datang, walaupun worker penggantinya sudah berjalan. Saat lalu lintas sepi,
+klien sudah menyerah sebelum itu.
 
 ### Isolate yang berjalan pada saat yang sama
 <!-- sha256:8f2c6b69b8f3 -->
