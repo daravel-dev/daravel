@@ -9,6 +9,7 @@ import 'package:meta/meta.dart';
 
 import 'config.dart';
 import 'connection.dart';
+import 'connection_use.dart';
 import 'resp.dart';
 import 'wire.dart';
 
@@ -93,6 +94,11 @@ abstract base class RedisClient {
   /// to the time it blocks plus the command timeout (none when it blocks
   /// without limit), not to the command timeout alone.
   ///
+  /// A command that changes the connection for those after it (`MULTI`,
+  /// `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`, `SELECT`) is not sent: all callers
+  /// share that connection. It throws an [UnsupportedError]; send it with
+  /// what belongs to it in one [pipeline], or on a [dedicated] connection.
+  ///
   /// [undo] gives a command the server is to run after [args] when the
   /// connection is given up before the reply of [args] has come (see
   /// [RedisConnection.send]): the caller is told that [args] failed, and
@@ -147,70 +153,21 @@ abstract base class RedisClient {
   /// `BLMOVE`, `BZPOPMIN`, `BZPOPMAX`, `BLMPOP` and `BZMPOP` (seconds), of
   /// `WAIT` and `WAITAOF` (milliseconds) and the `BLOCK` option of `XREAD`
   /// and `XREADGROUP` (milliseconds).
-  static Duration? blockingTimeout(List<Object?> args) {
-    if (args.isEmpty) {
-      return null;
-    }
-    if (args[0] case final String name when name.isNotEmpty) {
-      // B…, W… and X… only: asked before every command.
-      final first = name.codeUnitAt(0) | 0x20;
-      if (first != 0x62 && first != 0x77 && first != 0x78) {
-        return null;
-      }
-    }
-    String at(int i) => '${args[i]}';
-    Duration seconds(String value) {
-      final parsed = double.tryParse(value);
-      return parsed == null || parsed <= 0
-          ? Duration.zero
-          : Duration(microseconds: (parsed * 1000000).round());
-    }
-
-    Duration milliseconds(String value) {
-      final parsed = int.tryParse(value);
-      return parsed == null || parsed <= 0
-          ? Duration.zero
-          : Duration(milliseconds: parsed);
-    }
-
-    switch (at(0).toUpperCase()) {
-      case 'BLPOP' ||
-              'BRPOP' ||
-              'BRPOPLPUSH' ||
-              'BLMOVE' ||
-              'BZPOPMIN' ||
-              'BZPOPMAX'
-          when args.length > 2:
-        return seconds(at(args.length - 1));
-      case 'BLMPOP' || 'BZMPOP' when args.length > 1:
-        return seconds(at(1));
-      case 'WAIT' when args.length > 2:
-        return milliseconds(at(2));
-      case 'WAITAOF' when args.length > 3:
-        return milliseconds(at(3));
-      case 'XREAD' || 'XREADGROUP':
-        for (var i = 1; i < args.length - 1; i++) {
-          final option = at(i).toUpperCase();
-          if (option == 'STREAMS') {
-            return null;
-          }
-          if (option == 'BLOCK') {
-            return milliseconds(at(i + 1));
-          }
-        }
-        return null;
-    }
-    return null;
-  }
+  static Duration? blockingTimeout(List<Object?> args) =>
+      RedisArgs.of(args, atOnce: true).blocks;
 
   /// Sends [commands] together and returns their replies in order, an
   /// error reply as a [RedisCommandException] in its place.
   ///
   /// With a blocking command among them ([blockingTimeout]) all of them run
   /// on a connection of their own, still in their order, and each may take as
-  /// long as they block together plus the command timeout. In a cluster each
-  /// command goes to its server by itself, and only the blocking one runs
-  /// apart.
+  /// long as they block together plus the command timeout. So do those of a
+  /// transaction (`WATCH`, `MULTI` ... `EXEC`) or after a `SELECT`, which
+  /// end with the pipeline.
+  ///
+  /// In a cluster each command goes to its server by itself: only a blocking
+  /// one runs apart, and a transaction throws an [UnsupportedError] before
+  /// anything is sent.
   Future<List<Object?>> pipeline(List<List<Object?>> commands);
 
   /// A connection of its own, for blocking commands (`BLPOP`) on [key]
@@ -567,9 +524,13 @@ final class RedisNodeClient extends RedisClient {
     Duration? timeout,
     RedisUndo? undo,
   }) {
-    final blocks = RedisClient.blockingTimeout(args);
-    if (blocks != null) {
-      return _blocking(args, timeout).then(read);
+    if (ConnectionUse.of(args) case final use?) {
+      return use == ConnectionUse.waits
+          ? _blocking(args, timeout).then(read)
+          : Future.error(
+              ConnectionUse.refusal(args, cluster: false),
+              StackTrace.current,
+            );
     }
     return _ask(args, read, timeout: timeout, undo: undo, refused: _refused);
   }
@@ -705,7 +666,7 @@ final class RedisNodeClient extends RedisClient {
   ) async {
     var limit = config.commandTimeout;
     for (final args in commands) {
-      final blocks = RedisClient.blockingTimeout(args);
+      final blocks = args.blocks;
       if (blocks != null && limit != Duration.zero) {
         limit = blocks == Duration.zero ? Duration.zero : limit + blocks;
       }
@@ -734,13 +695,32 @@ final class RedisNodeClient extends RedisClient {
       await connection.close();
       rethrow;
     }
-    if (replies.any(_isFromReplica)) {
+    if (_leavesChanged(commands) || replies.any(_isFromReplica)) {
       await connection.close(); // The next one may reach the master.
     } else {
       // An error reply leaves the connection in step.
       await _release(connection);
     }
     return replies;
+  }
+
+  /// Whether a connection is not as it was after [commands]: in another
+  /// database, in a transaction, or watching keys.
+  static bool _leavesChanged(List<RedisArgs> commands) {
+    var open = false;
+    for (final args in commands) {
+      if (ConnectionUse.of(args) == ConnectionUse.changesNext) {
+        switch (args.text(0).toUpperCase()) {
+          case 'SELECT':
+            return true;
+          case 'MULTI' || 'WATCH':
+            open = true;
+          case 'EXEC' || 'DISCARD':
+            open = false;
+        }
+      }
+    }
+    return open;
   }
 
   /// Makes an error reply the result of its command.
@@ -772,12 +752,12 @@ final class RedisNodeClient extends RedisClient {
   }
 
   /// [pipeline]: behind each other on the shared connection, and apart from
-  /// it when one of [commands] blocks. Each may take [timeout].
+  /// it when one of [commands] is none for that ([ConnectionUse]). Each may take [timeout].
   Future<List<Object?>> _together(
     List<RedisArgs> commands, {
     Duration? timeout,
   }) async {
-    if (commands.any((args) => RedisClient.blockingTimeout(args) != null)) {
+    if (commands.any((args) => ConnectionUse.of(args) != null)) {
       return _apart(commands, timeout);
     }
     late RedisConnection connection;
@@ -1125,7 +1105,21 @@ final class RedisClusterClient extends RedisClient {
     T Function(Object? reply) read, {
     Duration? timeout,
     RedisUndo? undo,
-  }) => _route(args, timeout, undo).then(read);
+  }) {
+    if (_refusal(args) case final refusal?) {
+      return Future.error(refusal, StackTrace.current);
+    }
+    return _route(args, timeout, undo).then(read);
+  }
+
+  /// Why the command [args] is not for the connections all callers share:
+  /// told before the first one of a pipeline is sent, since each goes to its
+  /// server by itself.
+  static UnsupportedError? _refusal(RedisArgs args) =>
+      switch (ConnectionUse.of(args)) {
+        null || ConnectionUse.waits => null,
+        _ => ConnectionUse.refusal(args, cluster: true),
+      };
 
   Future<Object?> _route(
     RedisArgs args,
@@ -1262,6 +1256,11 @@ final class RedisClusterClient extends RedisClient {
   @override
   Future<List<Object?>> pipeline(List<List<Object?>> commands) async {
     final sent = [for (final args in commands) RedisArgs.of(args)];
+    for (final args in sent) {
+      if (_refusal(args) case final refusal?) {
+        throw refusal;
+      }
+    }
     return Future.wait([
       for (final args in sent)
         _route(args, null, null).then<Object?>(

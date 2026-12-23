@@ -29,6 +29,56 @@ extension type RedisArgs._(List<Object?> _args) implements List<Object?> {
     return RedisArgs._(args);
   }
 
+  /// How long this command may block on the server: null when it does not,
+  /// [Duration.zero] when it does without limit.
+  Duration? get blocks {
+    if (isEmpty) {
+      return null;
+    }
+    Duration seconds(String value) {
+      final parsed = double.tryParse(value);
+      return parsed == null || parsed <= 0
+          ? Duration.zero
+          : Duration(microseconds: (parsed * 1000000).round());
+    }
+
+    Duration milliseconds(String value) {
+      final parsed = int.tryParse(value);
+      return parsed == null || parsed <= 0
+          ? Duration.zero
+          : Duration(milliseconds: parsed);
+    }
+
+    switch (text(0).toUpperCase()) {
+      case 'BLPOP' ||
+              'BRPOP' ||
+              'BRPOPLPUSH' ||
+              'BLMOVE' ||
+              'BZPOPMIN' ||
+              'BZPOPMAX'
+          when length > 2:
+        return seconds(text(length - 1));
+      case 'BLMPOP' || 'BZMPOP' when length > 1:
+        return seconds(text(1));
+      case 'WAIT' when length > 2:
+        return milliseconds(text(2));
+      case 'WAITAOF' when length > 3:
+        return milliseconds(text(3));
+      case 'XREAD' || 'XREADGROUP':
+        for (var i = 1; i < length - 1; i++) {
+          final option = text(i).toUpperCase();
+          if (option == 'STREAMS') {
+            return null;
+          }
+          if (option == 'BLOCK') {
+            return milliseconds(text(i + 1));
+          }
+        }
+        return null;
+    }
+    return null;
+  }
+
   /// The argument at [index] as the text the server reads.
   String text(int index) => switch (_args[index]) {
     final String text => text,

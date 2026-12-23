@@ -8,3 +8,11 @@
 - Redis: a pipeline with a blocking command (`BLPOP`, `XREAD … BLOCK`, `WAIT`) runs on a connection of its own, as such a command alone does. It held up every other command of the isolate, also the push it waited for, until the time limit ended the connection for all of them. Each of its commands may take as long as they block together plus `REDIS_COMMAND_TIMEOUT`.
 - Redis: with `REDIS_COMMAND_TIMEOUT=0` a blocking command has no time limit of its own. It was given up at the moment at which Redis was to answer it.
 - Redis Cluster: a blocking command whose slot is just moving (`ASK`) waits on a connection of its own on the other server too, for as long as it blocks.
+- Redis: `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` and `SELECT` are no longer sent on the connection that all callers of an isolate share, where commands of other requests ran inside the transaction, got `QUEUED` as their reply, or read another database from then on. In one `pipeline()` they work as before, on a connection of their own; alone, `command()` refuses them and names what to use.
+
+### Upgrade notes
+
+- Breaking: `Redis.command(['MULTI'])`, and the same with `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` or `SELECT`, throws an `UnsupportedError` and sends nothing. Send the transaction as one `Redis.connection().pipeline([['MULTI'], ..., ['EXEC']])`, open a connection with `Redis.connection().dedicated()` when you must read between `WATCH` and `MULTI` (and close it afterwards), or write a script for `Redis.eval`. A database is chosen with `REDIS_DB`, `REDIS_CACHE_DB` or in the URL. It went well while one caller used Redis at a time.
+- Breaking: such a pipeline runs beside the other commands of the isolate, no longer behind those sent before it without awaiting them: await what it builds on. Each one under way at the same time has a connection of its own, up to four of which are kept for the next. A `SELECT` in a pipeline ends with it.
+- Breaking: in a Redis Cluster a pipeline with one of them throws an `UnsupportedError` before anything is sent, since its commands go to different servers. Use `dedicated(key: ...)`.
+- `dartisan redis:cli --write` refuses them as well: use `redis-cli` for a session of its own.
