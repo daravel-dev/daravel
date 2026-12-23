@@ -222,9 +222,12 @@ jobs:
             run_shard packages/daravel
             exit 0
           fi
+          # Every package runs, so one red run names them all.
+          red=""
           for pkg in packages/daravel packages/daravel_lints packages/daravel_lints_plugin packages/daravel_test packages/daravel_mysql packages/daravel_permission packages/daravel_activitylog packages/daravel_excel packages/daravel_log_viewer packages/daravel_pulse packages/daravel_horizon packages/daravel_reverb packages/daravel_reverb_client packages/daravel_payments packages/daravel_medialibrary packages/daravel_redis packages/daravel_sqlite packages/daravel_postgres packages/daravel_teorion packages/daravel_livekit packages/daravel_google packages/daravel_teobiefy packages/daravel_s3 packages/daravel_scout packages/daravel_session packages/daravel_mcp packages/dartisan_cli apps/daravel_starter apps/virtual_classroom apps/websocket_demo apps/cat_exam_demo apps/horizon_demo apps/reverb_demo apps/mcp_demo apps/docs_mcp; do
-            run_shard "$pkg"
+            if ! run_shard "$pkg"; then red="$red $pkg"; fi
           done
+          if [ -n "$red" ]; then echo "::error::failed:$red"; exit 1; fi
           # Kept for the socket step below.
           declare -f shard_files run_shard > "$RUNNER_TEMP/shard.sh"
 
@@ -244,9 +247,12 @@ jobs:
           DARAVEL_TEST_TRANSPORT: socket
         run: |
           source "$RUNNER_TEMP/shard.sh"
+          # Every package runs, so one red run names them all.
+          red=""
           for pkg in packages/daravel packages/daravel_test packages/daravel_mcp apps/daravel_starter apps/mcp_demo apps/docs_mcp; do
-            run_shard "$pkg"
+            if ! run_shard "$pkg"; then red="$red $pkg"; fi
           done
+          if [ -n "$red" ]; then echo "::error::failed:$red"; exit 1; fi
 
       # daravel_reverb_client names the web as a platform: its crypto and the
       # library compiled to JavaScript, where integers are JavaScript numbers.
