@@ -43,8 +43,9 @@ and `file` stores cut a fraction off (3.7 counts as 3) and count a value that is
 no number as 0. That includes the string `'5'`, which Laravel's array and file
 stores count as 5.
 The `database` store's `key` and lock `owner` columns hold 255 characters:
-`acquireLock`, `add` and `increment` refuse a longer key with an
-`ArgumentError`, other writes fail with a `QueryException`. Cache values
+a longer key, `CACHE_PREFIX` included, is refused with an `ArgumentError`
+by every write but `touch` and `replace`, which find nothing under it (use a hash of
+a long one). Cache values
 are not shared between Laravel and Daravel (each serializes its own way):
 give each its own `CACHE_PREFIX` on a shared table.
 On the `process` store, a lock the coordinator granted after its answer
