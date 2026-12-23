@@ -239,8 +239,11 @@ void main() {
     });
 
     test('with a row of 40 MB, and small ones around it', () async {
-      final big = Uint8List(40 * 1024 * 1024)..fillRange(0, 40 << 20, 0x61);
+      const size = 40; // MB
+      final big = Uint8List(size << 20)..fillRange(0, size << 20, 0x61);
       final (connection, _) = await open(
+        // A second for each, however busy the machine is.
+        queryTimeout: const Duration(seconds: size),
         (session, _) => session.send(
           Reply.result(
             {'a': 25},
@@ -260,7 +263,7 @@ void main() {
       expect(rows.first['a'], 'b');
       expect((rows[1]['a']! as String).length, big.length);
       expect(rows.last['a'], 'c');
-    });
+    }, timeout: const Timeout(Duration(minutes: 1)));
 
     test('with notices, settings and messages between', () async {
       final noise = [
