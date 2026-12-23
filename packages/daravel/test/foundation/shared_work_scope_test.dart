@@ -123,6 +123,23 @@ void main() {
       expect(await Future.wait(all), everyElement(contains('no such rate')));
       expect(computed, 1);
     });
+
+    test('is not computed again for requests that are over too', () async {
+      final gate = Completer<void>();
+      final cache = CacheRepository(MemoryStore());
+      var computed = 0;
+      Future<String> load() => cache.remember('k', null, () async {
+        computed++;
+        await gate.future;
+        throw const FormatException('no such rate');
+      });
+      for (final name in ['A', 'B', 'C']) {
+        await request(name, () => load().ignore());
+      }
+      gate.complete();
+      await pumpEventQueue();
+      expect(computed, 1);
+    });
   });
 
   group('the column types of a table', () {

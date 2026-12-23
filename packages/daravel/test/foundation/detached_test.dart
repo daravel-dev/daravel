@@ -205,6 +205,36 @@ void main() {
     await waiting.cancel();
   });
 
+  test('a loop of one-shot timers with a stop of its own is kept', () async {
+    late Timer next;
+    var ticks = 0;
+    var stops = 0;
+    void arm() => next = Timer(Duration.zero, () {
+      ticks++;
+      arm();
+    });
+    await inRequest(
+      () => runDetached(
+        () {
+          arm();
+          return next;
+        },
+        name: 'loop',
+        stop: (_) {
+          stops++;
+          next.cancel();
+        },
+      ),
+    );
+    await until(() => ticks > 0);
+    for (var i = 0; i < 200; i++) {
+      runDetached(() => Timer(Duration.zero, () {}), name: 'once');
+    }
+    final tasks = app.container.make<DetachedTasks>();
+    await tasks.cancelAll();
+    expect(stops, 1);
+  });
+
   test('the application stops its detached tasks when it shuts down', () async {
     var ticks = 0;
     final task = await app.run(

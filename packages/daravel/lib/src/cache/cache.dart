@@ -1220,8 +1220,9 @@ final class CacheRepository {
       } on Object {
         // The caller that computed has ended meanwhile, and what it computes
         // may need its scope: that says nothing about the value. One of
-        // those that waited computes it now, for the others too.
-        if (shared.outlivedItsScope) {
+        // those that waited computes it now, for the others too, unless it
+        // has ended as well.
+        if (shared.outlivedItsScope && !(Scope.current?.disposed ?? false)) {
           continue;
         }
         rethrow;

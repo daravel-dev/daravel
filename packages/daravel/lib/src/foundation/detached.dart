@@ -36,11 +36,12 @@ final class DetachedTasks {
   void _add(Detached<Object?> task) {
     // A one-shot timer does not say that it has fired, and nobody cancels
     // it then: those are let go here, or a request that starts one each time
-    // would add to the set for ever.
+    // would add to the set for ever. Not one with a stop of its own: what
+    // that stops may be more than the timer the body gave.
     if (_running.length >= _sweepAt) {
       _running.removeWhere(
         (task) => switch (task._value) {
-          final Timer timer => !timer.isActive,
+          final Timer timer => !task._hasStop && !timer.isActive,
           _ => false,
         },
       );
@@ -90,6 +91,9 @@ final class Detached<T> {
 
   final DetachedTasks? _tasks;
   final FutureOr<void> Function(T value)? _stop;
+
+  // Asked here: read from a `Detached<Object?>`, [_stop] is of another type.
+  bool get _hasStop => _stop != null;
 
   /// What the body returned (a `Timer`, a `StreamSubscription`, ...).
   T get value => _value as T;

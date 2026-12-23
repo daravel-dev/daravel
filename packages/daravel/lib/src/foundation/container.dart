@@ -201,7 +201,9 @@ final class Container {
   ];
 
   /// Registers a callback invoked after any instance of [T] is constructed
-  /// by the container (not for instances registered via [instance]).
+  /// by the container (not for instances registered via [instance]). For a
+  /// singleton it is part of the making: it gets nothing of the scope, as the
+  /// factory does.
   void resolving<T extends Object>(
     void Function(T instance, Container container) hook,
   ) {
