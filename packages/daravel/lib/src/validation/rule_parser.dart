@@ -95,11 +95,7 @@ abstract final class RuleParser {
     final name = colon == -1 ? segment : segment.substring(0, colon);
     final args = colon == -1
         ? const <String>[]
-        : segment
-              .substring(colon + 1)
-              .split(',')
-              .map((a) => a.trim())
-              .toList(growable: false);
+        : segment.substring(colon + 1).split(',').map((a) => a.trim()).toList();
     num number(int i) => num.parse(args[i]);
     int integer(int i) => int.parse(args[i]);
     // Laravel's validateBoolean: only a first parameter that is exactly `strict`.

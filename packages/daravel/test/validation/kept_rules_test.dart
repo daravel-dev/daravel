@@ -63,6 +63,7 @@ void main() {
     const dsl = 'required|in:red,blue';
     final values = (RuleParser.parse(dsl)[1] as InRule).values;
     values[0] = 'green';
+    values.add('yellow');
     expect((RuleParser.parse(dsl)[1] as InRule).values, ['red', 'blue']);
     final modes = (RuleParser.parse('email:rfc').single as EmailRule).modes;
     modes.clear();
