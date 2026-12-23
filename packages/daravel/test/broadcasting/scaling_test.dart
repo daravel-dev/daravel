@@ -591,6 +591,38 @@ void scalingTests({
     await client.close();
   }, skip: redis ? 'database rows' : false);
 
+  test('the members of a server that was killed leave, however many they '
+      'are', () async {
+    final client = await connect(0); // starts the relay
+    await dying.start(relayOf(0), 'killed');
+    // More than one statement can write: PostgreSQL takes 65 535 bindings.
+    const users = 17000;
+    await onServer(0, (db) async {
+      for (var from = 0; from < users; from += 1000) {
+        await db.table('broadcast_members').insert([
+          for (var user = from; user < from + 1000; user++)
+            {
+              'server': 'killed',
+              'socket': '7.$user',
+              'channel': room,
+              'user_id': '$user',
+              'created_at': 1,
+            },
+        ]);
+      }
+    });
+    await dying.silence(relayOf(0), 'killed');
+    await dying.twoMinutes(relayOf(0));
+    await onServer(0, (db) async {
+      expect(await db.table('broadcast_members').count(), 0);
+      expect(
+        await db.table('broadcast_messages').where('origin', '').count(),
+        users,
+      );
+    });
+    await client.close();
+  }, skip: redis ? 'database rows' : false);
+
   test('a client that goes away while its subscription waits for a lock in '
       'the database is let go at once, and is no member afterwards', () async {
     final watcher = await connect(1);

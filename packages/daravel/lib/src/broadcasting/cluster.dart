@@ -190,18 +190,23 @@ final class DatabaseChannelState implements ChannelState {
                   .get()) {
             gone.remove(('${row['channel']}', '${row['user_id']}'));
           }
-          if (gone.isNotEmpty) {
-            await _table('broadcast_messages').insert([
-              for (final (channel, userId) in gone)
-                <String, Object?>{
-                  // No server's own: each one reads it for its clients, this
-                  // one too.
-                  'origin': '',
-                  'channel': channel,
-                  'frame': _memberRemoved(channel, userId),
-                  'created_at': _now,
-                },
-            ]);
+          final frames = [
+            for (final (channel, userId) in gone)
+              <String, Object?>{
+                // No server's own: each one reads it for its clients, this
+                // one too.
+                'origin': '',
+                'channel': channel,
+                'frame': _memberRemoved(channel, userId),
+                'created_at': _now,
+              },
+          ];
+          // Several statements: one takes 65 535 values on PostgreSQL and
+          // MySQL, and a channel has no limit of members.
+          const rows = 1000;
+          for (var i = 0; i < frames.length; i += rows) {
+            await _table('broadcast_messages')
+                .insert(frames.sublist(i, min(i + rows, frames.length)));
           }
         },
         connection: connection,
