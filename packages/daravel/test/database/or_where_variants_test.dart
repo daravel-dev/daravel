@@ -297,8 +297,9 @@ void orWhereVariantTests(DatabaseOpener open) {
       table: (q) => q.orWhereJsonContains('meta->tags', 'y'),
       model: (q) => q.orWhereJsonContains('meta->tags', 'y'),
       sql:
-          'EXISTS (SELECT 1 FROM json_each(json_extract("meta", '
-          "'\$.\"tags\"')) WHERE json_each.value = ?)",
+          "CASE WHEN json_extract(\"meta\", '\$.\"tags\"') IS NOT NULL "
+          "THEN EXISTS (SELECT 1 FROM json_each(\"meta\", '\$.\"tags\"') "
+          'AS "__daravel_json_0" WHERE "__daravel_json_0".value = ?) END',
       bindings: ['y'],
       rows: ['a', 'b', 'b-trashed'],
       live: ['a', 'b'],
