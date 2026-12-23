@@ -131,6 +131,20 @@ after them, on cores 12 to 13 % busy: 2,251/s, p99 14.6 s, 193,440 without an an
 With `HTTP_MAX_CONCURRENCY=40`, 6 s at 20,000/s on the same busy cores: native
 1,472/s good, p99 1.0 s; `dart:io` 997/s, p99 2.5 s; nothing without an answer.
 
+**The second part** (branch storm-door-133b: the line that stands now decides, no
+refusal overtakes an answer, a stop takes in 512 connections for each worker at
+most), in turns with a059910a2, 20 s at 20,000 arrivals a second, server on two
+cores whose siblings were 17 % busy at most:
+
+| | a059910a2 | aee70e650 |
+|---|---|---|
+| `dart:io` | 2,514 and 2,606/s good, p99 0.97 and 1.10 s | 2,751, 2,632 and 2,535/s, p99 1.02, 1.11 and 1.03 s |
+| native | 3,602, 3,453, 3,864 and 3,522/s good, p99 0.80 to 0.86 s | 3,085, 3,182, 3,430 and 3,533/s, p99 0.81 to 0.88 s |
+
+Native has 8 % fewer on average; the runs overlap, and the cause was not found.
+The last two of each were builds that also logged the line. Nothing was left
+without an answer in any of them.
+
 ### Scene 3
 
 2,000 arrivals a second for 40 s, the fault from second 10 to 30. "Answers"
@@ -217,6 +231,12 @@ server on both backends of `native`; since then only on relic:
 |---|---|---|---|
 | the server | ends with exit code 1, started again 2 s later | replaces the isolate, serves on | replaces the isolate, serves on |
 | lost | 5,444: 2 cut, 5,442 refused while nothing listened | 1 and 5 in two runs, cut with the isolate's connections | 32, cut with the isolate's connections |
+
+Scene 8 again on `dart:io` with a059910a2 and aee70e650 (storm-door-133b), twelve
+stops each: at 5,000 arrivals a second, above what it can do, 20 connections
+cut and **1,822** (0 to 1,078 in a stop); at 2,000 a second 4 and 2. A stop now
+takes in 512 connections for each worker at most, so that it cannot run out of
+files or of its time, and in a storm more than that wait.
 
 ### Scene 2
 
