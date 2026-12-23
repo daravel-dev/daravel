@@ -464,12 +464,10 @@ void main() {
               }
               // No timer of the session is left either: the socket is gone.
               expect(await gracesWithin(const Duration(seconds: 7)), 0);
-              // Before the handler that listens late does so.
-              return late(
-                arrival,
-                const Duration(milliseconds: 150),
-                'the data',
-              );
+              // What the client sent reached the guard by itself, well before
+              // [arrived] gives up. The handler waits for it, so the bound
+              // orders nothing: 6 ms alone, up to 427 ms on a busy machine.
+              return late(arrival, const Duration(seconds: 2), 'the data');
             } finally {
               await engine.stop();
               await app.shutdown();
