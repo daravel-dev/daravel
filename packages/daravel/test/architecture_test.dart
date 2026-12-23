@@ -417,9 +417,10 @@ const Map<String, (int, String)> _knownDotReaders = {
         '`unique` ignores, the denominator of a `dimensions` ratio',
   ),
   'rules.dart: int.parse': (
-    2,
-    'the exponent of a decimal string the decimal pattern matched, the '
-        'count of a relative date of `after` (`+1 day`)',
+    3,
+    'the fields of a date that `DateTime.tryParse` read, the exponent of a '
+        'decimal string the decimal pattern matched, the count of a relative '
+        'date of `after` (`+1 day`)',
   ),
   'rules.dart: num.tryParse': (
     5,
