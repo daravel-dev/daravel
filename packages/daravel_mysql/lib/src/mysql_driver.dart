@@ -2542,6 +2542,8 @@ final class _SharedRead {
   /// value cannot be sent.
   bool goInto(my.ReadBatch batch, _MySqlExecutor executor) {
     _zone.run(() {
+      // It is sent from the zone of another read, and has waited.
+      TransactionLevel.throwIfGivenUp();
       _limit = _StatementLimit(executor);
       final time = _limit.atTurn();
       read
