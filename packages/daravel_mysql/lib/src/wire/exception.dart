@@ -48,6 +48,15 @@ class MySQLClientException extends MySQLException {
   String get _prefix => 'MySQLClientException';
 }
 
+/// Daravel: a command that ran past the time limit given to it.
+class MySQLTimeoutException extends MySQLClientException {
+  const MySQLTimeoutException(super.message);
+
+  // As before it had a class of its own.
+  @override
+  String get _prefix => 'MySQLClientException';
+}
+
 /// Class for mysql protocol specific exceptions
 ///
 /// Extends [MySQLClientException]

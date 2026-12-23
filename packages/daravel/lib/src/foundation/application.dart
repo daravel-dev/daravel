@@ -1304,7 +1304,14 @@ final class Application {
                   ),
                 ),
               };
-              unawaited(sent);
+              // Nobody waits for them, and the transaction goes on.
+              unawaited(
+                sent.catchError((Object error) {
+                  c.make<Logger>().warning(
+                    'A listener of a transaction event failed: $error',
+                  );
+                }),
+              );
             });
         if (config.section<AppConfig>().debug) {
           // The queries of each request, for the APP_DEBUG error page.
@@ -1418,7 +1425,9 @@ final class Application {
         BroadcastRelay? relay;
         final server = broadcasting.serverId ?? defaultBroadcastServerId();
         final driver = _builder._broadcastScaling[broadcasting.scalingDriver];
-        if (broadcasting.serves &&
+        final apps = _broadcastAppProvider();
+        final serves = broadcasting.serves || apps != null;
+        if (serves &&
             broadcasting.scaling &&
             broadcasting.scalingDriver != 'database') {
           if (driver == null) {
@@ -1429,7 +1438,7 @@ final class Application {
             );
           }
           (state: shared, relay: relay) = driver(c, broadcasting, server);
-        } else if (broadcasting.serves && broadcasting.scaling) {
+        } else if (serves && broadcasting.scaling) {
           // Several servers: channel state and frames in the database.
           final state = DatabaseChannelState(
             c.make<DatabaseManager>(),
@@ -1448,10 +1457,9 @@ final class Application {
                 c.make<Logger>().warning('Broadcast relay: $error'),
           );
         }
-        final apps = _broadcastAppProvider();
         return BroadcastManager(
           broadcasting,
-          server: broadcasting.serves || apps != null
+          server: serves
               ? PusherServer(
                   broadcasting,
                   c.make<Broadcaster>(),
@@ -1708,7 +1716,8 @@ final class Application {
         onSkippedPreviousKey: (position) => logger.warning(
           'Config: APP_PREVIOUS_KEYS: key $position is neither "base64:" '
           'with 32 bytes nor 32 bytes as written, or is mostly zero bytes, '
-          'so signed URLs do not accept it. Remove it, or correct it.',
+          'so signed URLs do not accept it. Correct it, or remove it once no '
+          'data encrypted with it is left.',
         ),
       );
       if (_allZeroBytes(appKey)) {

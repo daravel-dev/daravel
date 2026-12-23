@@ -7,7 +7,7 @@ import 'package:daravel_session/daravel_session.dart';
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
-const String appKey = 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+const String appKey = 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
 
 /// The cookie value (URL-decoded) of `set-cookie: name=value; ...`.
 String? cookieValue(TestResponse response, String name) {

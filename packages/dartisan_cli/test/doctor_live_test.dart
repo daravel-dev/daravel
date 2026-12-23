@@ -319,7 +319,8 @@ http_requests_in_flight{worker="c"} 0
       server = Application.configure(basePath: root.path)
           .withEnv({
             'APP_ENV': 'production',
-            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
             'DB_DATABASE': ':memory:',
             'DOCTOR_LIVE_TOKEN': token,
           })
@@ -355,7 +356,8 @@ http_requests_in_flight{worker="c"} 0
           DoctorCommand(
             () => Application.configure(basePath: root.path).withEnv({
               'APP_ENV': 'production',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'DB_DATABASE': ':memory:',
               ...env,
             }).create(),

@@ -7,8 +7,7 @@ set -e
 
 : "${APP_ENV:=production}" "${APP_DEBUG:=false}" "${APP_URL:=http://127.0.0.1}"
 : "${LOG_CHANNEL:=stderr}" "${LOG_LEVEL:=error}" "${BCRYPT_ROUNDS:=10}"
-# The bench's throwaway key, the same 32 bytes as Daravel's in
-# bin/bench.dart, not a secret.
+# A throwaway key of the bench, not a secret.
 : "${APP_KEY:=base64:$(head -c 32 /dev/zero | tr '\0' '\7' | base64)}"
 export APP_ENV APP_DEBUG APP_URL APP_KEY LOG_CHANNEL LOG_LEVEL BCRYPT_ROUNDS
 

@@ -5,7 +5,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_reverb/daravel_reverb.dart';
 import 'package:test/test.dart';
 
-const _key = 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+const _key = 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
 final String _secret = 's' * 32;
 
 /// Lets a request through untouched: middleware that is not

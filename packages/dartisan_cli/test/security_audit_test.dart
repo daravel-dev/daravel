@@ -95,7 +95,7 @@ Future<(Application, ServerEngine)> daravelServer() async {
       .withEnv({
         'APP_ENV': 'production',
         'APP_DEBUG': 'false',
-        'APP_KEY': 'base64:${base64.encode(List.filled(32, 7))}',
+        'APP_KEY': 'base64:${base64.encode(List.generate(32, (i) => i + 7))}',
         'DB_DATABASE': ':memory:',
         'LOG_LEVEL': 'critical',
       })

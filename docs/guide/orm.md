@@ -85,7 +85,8 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 
 `dartisan model:sync` writes `static const List<String> generatedColumns`
 into the model from the table, and warns when the definition passes
-another list or none. Names compare in any letter case.
+another list or none. Names compare in any letter case, and a key with the
+table (`people.full_name`) or a JSON path (`meta->x`) names the column too.
 
 A generated column is never dirty: `isDirty`, `getDirty`, `getChanges` and
 `wasChanged` do not name it, and `replicate()` leaves it out. A value set
@@ -246,9 +247,11 @@ not by its key in the output (`blog_posts`). Eloquent's `setVisible`,
 `toJson` writes relation keys in snake_case, as Laravel: `tipeUjian` becomes
 `tipe_ujian`. `Model.snakeAttributes = false` at boot keeps the declared names
 for the whole application, and `snakeAttributes: false` on a
-`ModelDefinition` for one model. A PostgreSQL date column without a cast
-reaches JSON as PDO's text (`2024-01-02 10:20:30`); `created_at`,
-`updated_at`, `deleted_at` and cast columns are ISO-8601.
+`ModelDefinition` for one model. A date column without a cast reaches JSON
+as text, as PDO gives it (`2024-01-02 10:20:30`); cast columns and, on every
+database and without a cast, the `created_at`, `updated_at` and
+`deleted_at` the model writes are ISO-8601
+(`2024-01-02T10:20:30.000000Z`).
 
 ## Model registry
 
@@ -863,7 +866,7 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | `ModelRegistry` | No class discovery: the registry is explicit, like migrations and jobs. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | `Relation.morphClassOf` | The morph alias, else `ModelDefinition.morphClass` (`App\Models\User` by default). |
 | `->firstOrFail()` | `.firstOrFail()` | `ModelQuery.firstOrFail` |  |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. After an orWhere the query's conditions are grouped first, (a OR b) AND attributes, also in updateOrInsert; Laravel reads a OR (b AND attributes). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | `ModelQuery.createOrFirst` | In a savepoint inside a transaction. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | `ModelQuery.parseWith` | Keys the relation matches on are added when the selection leaves them out. |
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | `ModelQuery.orWhereDoesntHave` | Nested relations become nested EXISTS, as in Laravel. |

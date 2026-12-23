@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 
 import 'client.dart';
+import 'config.dart';
 import 'resp.dart';
 import 'serializer.dart';
 import 'tags.dart';
@@ -15,7 +16,9 @@ import 'tags.dart';
 /// reads them), anything else as JSON or, with [RedisSerializer.php], as
 /// Laravel's `serialize()` writes it; both are read. Locks are Laravel's
 /// `RedisLock`:
-/// `SET name owner NX PX` and a release that checks the owner. Reads fail
+/// `SET name owner NX PX` and a release that checks the owner. [flush]
+/// keeps them and [flushLocks] releases them, in a database of their own
+/// or in the cache's. Reads fail
 /// open (a dropped connection is a miss, and so is a server that cannot
 /// serve now, [RedisUnavailableException]), except the strict ones
 /// ([getStrict], [manyStrict]); writes and locks throw.
@@ -27,6 +30,7 @@ final class RedisStore
         RateCounterStore,
         TaggableCacheStore,
         LockRefreshingCacheStore,
+        LockFlushingCacheStore,
         StrictReadCacheStore,
         CachePrefixShaping {
   /// A cache store in Redis, sharing keys with Laravel's when the prefix
@@ -197,22 +201,136 @@ final class RedisStore
 
   /// Deletes this cache's keys only (`SCAN` and `UNLINK` in batches, on
   /// every master of a cluster), never the whole database as Laravel's
-  /// `FLUSHDB` does.
+  /// `FLUSHDB` does. The locks stay: in a database of their own no key of
+  /// theirs is met, and in the cache's (a cluster has only one) a script
+  /// tells them from the values ([flushLocks] releases them).
   @override
-  Future<void> flush() async {
-    final batch = <String>[];
+  Future<void> flush() => _deleteMatching(
+    client,
+    (keys) => _sharesDatabase
+        ? _sweep(client, keys, locks: false)
+        : client.command(['UNLINK', ...keys]),
+  );
+
+  /// Releases every lock of this cache, whoever holds it; the values stay,
+  /// and so does what else is kept beside the locks, such as the sessions
+  /// of `SESSION_DRIVER=redis`. Laravel's store empties the lock
+  /// connection's database, and refuses when it is the cache's too. With an
+  /// empty prefix the cache owns every key of the connection's prefix, so
+  /// other text there goes too.
+  @override
+  Future<void> flushLocks() => _deleteMatching(
+    lockClient,
+    (keys) => _sweep(lockClient, keys, locks: true),
+  );
+
+  /// Hands the keys of this cache on [client] to [delete], in batches.
+  Future<void> _deleteMatching(
+    RedisClient client,
+    Future<void> Function(List<String> keys) delete,
+  ) async {
+    var batch = <String>[];
     await for (final key in client.scan(
       match: '${_escape('$prefix$flushPrefix')}*',
     )) {
       batch.add(key);
       if (batch.length >= 500) {
-        await client.command(['UNLINK', ...batch]);
-        batch.clear();
+        await delete(batch);
+        batch = [];
       }
     }
     if (batch.isNotEmpty) {
-      await client.command(['UNLINK', ...batch]);
+      await delete(batch);
     }
+  }
+
+  /// Deletes those of [keys] that are locks, or those that are not: the
+  /// server looks at each and deletes it in one step, one script per slot.
+  Future<void> _sweep(
+    RedisClient client,
+    List<String> keys, {
+    required bool locks,
+  }) async {
+    final slots = <int?, List<String>>{};
+    for (final key in keys) {
+      (slots[client.slot(key)] ??= []).add(key);
+    }
+    await Future.wait([
+      for (final together in slots.values)
+        client.eval(
+          _sweepScript,
+          keys: together,
+          args: [if (locks) 'locks' else 'values', _sharesDatabase ? 1 : 0],
+        ),
+    ]);
+  }
+
+  /// A lock is a text (its owner) that is not what `serialize()` writes, and
+  /// beside the values of a cache not a number or JSON either: the same
+  /// question as [_readsAsValue].
+  static final RedisScript _sweepScript = RedisScript(r'''
+local shared = ARGV[2] == '1'
+local deleted = 0
+for _, key in ipairs(KEYS) do
+  local lock = false
+  if redis.call('TYPE', key).ok == 'string' then
+    local text = redis.call('GETRANGE', key, 0, 63)
+    lock = text ~= 'N;' and not string.find(text, '^[bidsaOCE]:')
+    if lock and shared then
+      local number = string.match(text, '^%s*[+-]?(.-)%s*$')
+      number = string.match(number, '^(.-)[eE][+-]?%d+$') or number
+      lock = text ~= 'true' and text ~= 'false' and text ~= 'null'
+        and not string.find(text, '^["%[{]')
+        and not string.find(number, '^%d+%.?%d*$')
+        and not string.find(number, '^%.%d+$')
+    end
+  end
+  if lock == (ARGV[1] == 'locks') then
+    deleted = deleted + redis.call('UNLINK', key)
+  end
+end
+return deleted''');
+
+  /// Whether locks and values are in one database, by its number: two
+  /// connections with different numbers never are, and two with the same one
+  /// may be, under whatever name each reaches the server.
+  late final bool _sharesDatabase =
+      _database(client.config) == _database(lockClient.config);
+
+  static int _database(RedisConnectionConfig config) =>
+      config.mode == RedisMode.cluster ? 0 : config.database;
+
+  static final RegExp _valueText = RegExp(
+    r'^(?:N;$|[bidsaOCE]:|(?:true|false|null)$|["\[{]'
+    // PHP's is_numeric, which Laravel stores as it is.
+    r'|[ \t-\r]*[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?'
+    r'[ \t-\r]*$)',
+  );
+
+  /// Whether a lock held for [owner] would read like a value of the cache.
+  static bool _readsAsValue(String owner) =>
+      _valueText.hasMatch(owner.length > 64 ? owner.substring(0, 64) : owner);
+
+  /// What a lock of [owner] holds: the owner, as Laravel writes it. Beside
+  /// the values of a cache, one that reads like a value (`42`) is written
+  /// after `owner:`, so [flush] and [flushLocks] know it for a lock (and so
+  /// is one that begins with that, to stay another owner than the first).
+  String _held(String owner) =>
+      _sharesDatabase && (_readsAsValue(owner) || owner.startsWith(_ownerMark))
+      ? '$_ownerMark$owner'
+      : owner;
+
+  static const String _ownerMark = 'owner:';
+
+  /// [run] with what a lock of [owner] holds, and when that finds no lock,
+  /// with the owner as Laravel writes it.
+  Future<bool> _asOwner(
+    String owner,
+    Future<bool> Function(String held) run,
+  ) async {
+    final held = _held(owner);
+    return await run(held) ||
+        (held != owner && !owner.startsWith(_ownerMark) && await run(owner));
   }
 
   /// [text] with the glob characters of `SCAN MATCH` escaped.
@@ -272,15 +390,16 @@ return 0''');
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     final key = _lock(name);
+    final held = _held(owner);
     final milliseconds = max(1, ttl.inMilliseconds);
     return await lockClient.command(
-          ['SET', key, owner, 'PX', milliseconds, 'NX'],
+          ['SET', key, held, 'PX', milliseconds, 'NX'],
           undo: (waited) => [
             'EVAL',
             _releaseLost.source,
             1,
             key,
-            owner,
+            held,
             milliseconds,
             waited.inMilliseconds + 1 + _releaseLostSlack.inMilliseconds,
           ],
@@ -289,8 +408,11 @@ return 0''');
   }
 
   @override
-  Future<bool> releaseLock(String name, String owner) async =>
-      await lockClient.eval(_release, keys: [_lock(name)], args: [owner]) == 1;
+  Future<bool> releaseLock(String name, String owner) => _asOwner(
+    owner,
+    (held) async =>
+        await lockClient.eval(_release, keys: [_lock(name)], args: [held]) == 1,
+  );
 
   /// Sets a new time to live when the lock is held for the owner: one
   /// script, so no other owner's lock is ever extended (#565).
@@ -305,19 +427,29 @@ end''');
   /// expired lock is gone, so it is never refreshed. [ttl] counts in whole
   /// milliseconds, one at least, as in [acquireLock].
   @override
-  Future<bool> refreshLock(String name, String owner, Duration ttl) async =>
-      await lockClient.eval(
-        _refresh,
-        keys: [_lock(name)],
-        args: [owner, max(1, ttl.inMilliseconds)],
-      ) ==
-      1;
+  Future<bool> refreshLock(String name, String owner, Duration ttl) => _asOwner(
+    owner,
+    (held) async =>
+        await lockClient.eval(
+          _refresh,
+          keys: [_lock(name)],
+          args: [held, max(1, ttl.inMilliseconds)],
+        ) ==
+        1,
+  );
 
   @override
   Future<void> forceReleaseLock(String name) => lockClient.del([_lock(name)]);
 
   @override
-  Future<String?> lockOwner(String name) => lockClient.get(_lock(name));
+  Future<String?> lockOwner(String name) async {
+    final held = await lockClient.get(_lock(name));
+    if (held != null && held.startsWith(_ownerMark)) {
+      final owner = held.substring(_ownerMark.length);
+      return _held(owner) == held ? owner : held;
+    }
+    return held;
+  }
 
   // -------------------------------------------------------------------
   // Rate limits: one round trip per attempt.

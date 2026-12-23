@@ -91,7 +91,8 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 `dartisan model:sync` menulis `static const List<String> generatedColumns`
 ke model dari tabelnya, dan memberi peringatan bila definisinya memberi
 daftar lain atau tidak memberi sama sekali. Nama dibandingkan tanpa
-membedakan huruf besar dan kecil.
+membedakan huruf besar dan kecil, dan key dengan nama tabelnya
+(`people.full_name`) atau path JSON (`meta->x`) juga menyebut kolom itu.
 
 Kolom generated tidak pernah dirty: `isDirty`, `getDirty`, `getChanges` dan
 `wasChanged` tidak menyebutnya, dan `replicate()` tidak menyalinnya. Nilai
@@ -259,9 +260,11 @@ dan `makeVisible` tersedia pada `ModelCollection`, `append` tidak.
 `toJson` menulis key relasi dalam snake_case seperti Laravel: `tipeUjian`
 menjadi `tipe_ujian`. `Model.snakeAttributes = false` saat boot mempertahankan
 nama yang dideklarasikan untuk seluruh aplikasi, dan `snakeAttributes: false`
-pada `ModelDefinition` untuk satu model. Kolom tanggal PostgreSQL tanpa cast
-masuk ke JSON sebagai teks PDO (`2024-01-02 10:20:30`); `created_at`,
-`updated_at`, `deleted_at`, dan kolom yang di-cast memakai ISO-8601.
+pada `ModelDefinition` untuk satu model. Kolom tanggal tanpa cast masuk ke
+JSON sebagai teks, seperti yang diberikan PDO (`2024-01-02 10:20:30`); kolom
+yang di-cast serta `created_at`, `updated_at`, dan `deleted_at` yang ditulis
+model, di setiap database dan tanpa cast, memakai ISO-8601
+(`2024-01-02T10:20:30.000000Z`).
 
 ## Registry model
 
@@ -910,7 +913,7 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | `ModelRegistry` | Tanpa penemuan class: registry-nya eksplisit, seperti migration dan job. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | `Relation.morphClassOf` | Alias morph, atau `ModelDefinition.morphClass` (`App\Models\User` secara default). |
 | `->firstOrFail()` | `.firstOrFail()` | `ModelQuery.firstOrFail` |  |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Lewat createOrFirst, seperti Laravel 12: create yang bersamaan mengembalikan baris pemenangnya. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Lewat createOrFirst, seperti Laravel 12: create yang bersamaan mengembalikan baris pemenangnya. Setelah orWhere, kondisi query dikelompokkan dulu, (a OR b) AND atribut, juga di updateOrInsert; Laravel membacanya a OR (b AND atribut). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | `ModelQuery.createOrFirst` | Di dalam savepoint bila di dalam transaksi. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | `ModelQuery.parseWith` | Kolom kunci yang dipakai relasi ditambahkan bila tidak ikut dipilih. |
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | `ModelQuery.orWhereDoesntHave` | Relasi bertingkat menjadi EXISTS bertingkat, seperti di Laravel. |

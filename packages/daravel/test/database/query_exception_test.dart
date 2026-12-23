@@ -174,7 +174,7 @@ void main() {
     final production = await boot({
       'APP_ENV': 'production',
       'APP_DEBUG': 'false',
-      'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
     });
     addTearDown(production.shutdown);
     final first = await production.handle(

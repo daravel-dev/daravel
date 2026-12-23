@@ -1748,6 +1748,11 @@ as an invalid column is. An update keeps the other keys and the JSON type of the
 value, also on a `NULL` column. A nested path needs its parent on PostgreSQL and
 MySQL, as in Laravel; SQLite creates it.
 
+`whereJsonContains` takes a value, a list whose every element must be there
+(`['admin', 'editor']`), or a map that must be part of the object
+(`{'address': {'city': 'Bandung'}}`), on SQLite too. A row whose column or path
+is `NULL` matches neither it nor its negation (`not: true`).
+
 A whole column takes a `Map` as JSON on every driver, in `insert`, `update`,
 `upsert` and bindings, so the same line stores the same thing on SQLite in
 tests and on MySQL in production:
@@ -1888,6 +1893,13 @@ The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or
 comments: in such SQL, write no literal with `\'` and no `:name` inside a
 comment, and pass values as bindings.
+
+On PostgreSQL `?` is also an operator of `jsonb`. Write it `??` in raw SQL, as
+with PDO in Laravel; `??|` and `??&` are `?|` and `?&`:
+
+```dart
+await DB.table('users').whereRaw("meta ?? 'admin' AND id = ?", [42]).get();
+```
 
 - MySQL and MariaDB check each new statement text sent without bindings
   with a prepare, closed at once, and remember the texts a connection
@@ -2185,7 +2197,10 @@ DB.listenTransactions((event) {
 
 The application also sends them as the events `TransactionBeginning`,
 `TransactionCommitted` and `TransactionRolledBack`, for `Event.listen`. A failing
-listener does not touch the transaction.
+listener does not touch the transaction; its error is logged as a warning. The
+callback of `DB.listenTransactions` runs in line: one that throws at the
+beginning rolls that transaction or savepoint back, and one that throws after
+the commit lets `DB.transaction` throw, with the rows committed.
 
 A listener that writes does so after the end of the outermost transaction
 (`depth` 1). An event with a higher `depth` comes while the transaction around

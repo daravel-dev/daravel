@@ -152,12 +152,13 @@ di dalam `app.run(...)` atau `db.test`. Untuk request dari `TestClient`:
 lalu `jobs.assertPushed<PublishPost>()`.
 
 ## Path JSON
-<!-- sha256:863a0a4a5434 -->
+<!-- sha256:ab477e4f6d48 -->
 
 `assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,
 `assertJsonCount`, dan `assertJsonStructure` menerima path dengan notasi
 titik: setiap segmen adalah key sebuah object atau indeks sebuah list
-(`data.items.0.id`).
+(`data.items.0.id`). `assertJsonStructure` dengan path gagal ketika tidak ada
+apa pun di sana, juga untuk struktur kosong.
 
 Seperti di Laravel, `assertJsonPath(path, null)` juga lolos ketika tidak
 ada apa pun di path itu, sehingga tidak menyadari field yang berhenti
@@ -182,7 +183,7 @@ length 2)`, `[first] is not a list index at [items] (list length 2)`, atau
 list`. Paling banyak 20 key yang disebut.
 
 ## Route web: cookie, session, dan CSRF
-<!-- sha256:80a9cf3c5a5e -->
+<!-- sha256:eec409e198da -->
 
 Test di Laravel menyimpan session di memori antar-request dan melewati
 CSRF. Daravel membaca session dari cookie-nya di setiap request dan tetap
@@ -217,8 +218,8 @@ final browser = TestClient(app).browser();
   respons terakhir, dengan cookie dari setiap langkah tetap disimpan.
 - `withSession({'cart': [...]})` memasukkan data ke session yang dimulai
   group `web`. Client browser mengisinya hanya pada request berikutnya, lalu
-  session tersebut bertahan lewat cookie; client lain mengisinya di setiap
-  request.
+  session tersebut bertahan lewat cookie (`withSession` berikutnya menambah
+  isinya); client lain mengisinya di setiap request.
 - `withCookie(name, value)` / `withCookies` mengirim cookie yang dienkripsi
   seperti yang diharapkan `EncryptCookies` (`CookieValuePrefix` dari Laravel
   dengan key aplikasi); `withUnencryptedCookie` / `withUnencryptedCookies`
