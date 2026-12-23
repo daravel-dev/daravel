@@ -201,7 +201,8 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   @override
   void lost() {
     _open.values.toList().forEach(_gone);
-    if (!_isStopping) _listen(port);
+    // One that fails as it begins to listen has no port yet, and no server.
+    if (!_isStopping && port != 0) _listen(port);
   }
 
   void _settled(_Exchange exchange) {
@@ -605,18 +606,25 @@ final class _Outgoing {
   }
 
   void _add(List<int> chunk) {
-    if (_isEnded || chunk.isEmpty) return;
-    _sent += chunk.length;
-    if (_declared case final length? when _sent > length) {
+    if (_isEnded) return;
+    final int length;
+    try {
+      length = chunk.length;
+    } on Object catch (error, stackTrace) {
+      return _failed(error, stackTrace);
+    }
+    if (length == 0) return;
+    _sent += length;
+    if (_declared case final declared? when _sent > declared) {
       return _failed(
         HttpException(
           'Content size exceeds specified contentLength. '
-          '$_sent bytes written while expected $length.',
+          '$_sent bytes written while expected $declared.',
         ),
         StackTrace.current,
       );
     }
-    _unflushed += chunk.length;
+    _unflushed += length;
     final wait = _unflushed >= _most && !_waits;
     try {
       _exchange._server._core.part(_exchange._id, chunk, tell: wait);

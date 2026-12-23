@@ -3,7 +3,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use daravel_native::batch::{SCRATCH, TURN};
+use daravel_native::batch::{BACKLOG, SCRATCH, TURN};
 use daravel_native::core::{BROKEN, Core};
 use daravel_native::http::Limits;
 
@@ -50,6 +50,8 @@ struct Lab {
     addr: SocketAddr,
     /// Of the buffer Dart gives.
     room: usize,
+    /// Bytes that waited for Dart at the end of the last turn.
+    held: usize,
 }
 
 impl Lab {
@@ -72,7 +74,7 @@ impl Lab {
         };
         change(&mut limits);
         let port = core.listen(([127, 0, 0, 1], 0).into(), false, limits).unwrap();
-        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into(), room: 1 << 20 }
+        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into(), room: 1 << 20, held: 0 }
     }
 
     fn client(&self) -> TcpStream {
@@ -86,6 +88,7 @@ impl Lab {
         let n = self.core.turn(&std::mem::take(&mut self.say), &mut to, Duration::from_millis(2));
         assert_ne!(n, BROKEN);
         assert!(n >= 0);
+        self.held = self.core.backlog() + n as usize;
         let (mut at, mut all) = (0, Vec::new());
         let u32_at = |i: usize| u32::from_le_bytes(to[i..i + 4].try_into().unwrap());
         while at < n as usize {
@@ -913,4 +916,234 @@ fn a_broken_body_waits_for_its_answer_as_long_as_a_client_may() {
     pause(&mut lab, Duration::from_millis(1500));
     lab.say = numbered(2, id, 1, Some(b"end"));
     assert!(lab.rest(&mut c).ends_with("3\r\nend\r\n0\r\n\r\n"));
+}
+
+/// Numbers without a pattern, the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides as u64) as usize
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Upload,
+    Requests,
+    Own,
+    Upgraded,
+}
+
+/// One end that Dart hears of: it sends without waiting for anybody.
+struct Peer {
+    kind: Kind,
+    sock: TcpStream,
+    sent: usize,
+    heard: usize,
+    /// Turns in which something of it waited and nothing was heard.
+    waits: usize,
+}
+
+/// What a peer sends at a place, so that lost bytes and wrong order show.
+fn pattern(at: usize, n: usize) -> Vec<u8> {
+    (at..at + n).map(|i| (i % 251) as u8).collect()
+}
+
+fn whole_request(from: usize) -> Vec<u8> {
+    format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\n{from:03}").into_bytes()
+}
+
+/// The invariant of reading: memory has a bound, and everybody who waits is
+/// heard within a number of turns that only the peers of its lane set.
+fn crowd(seed: u64) {
+    let mut dice = Dice(seed * 0x9E37_79B9_7F4A_7C15);
+    let mut lab = Lab::with(|l| {
+        l.connections = 1000;
+        l.idle = Duration::from_secs(60);
+        l.head = Duration::from_secs(60);
+        l.body = Duration::from_secs(60);
+        l.stall = Duration::from_secs(60);
+    });
+    lab.room = 256 << 10;
+    let mut peers: Vec<Peer> = Vec::new();
+    let mut who = std::collections::HashMap::new();
+    let mut add = |kind, sock: TcpStream, id: Option<u64>| {
+        sock.set_nonblocking(true).unwrap();
+        if let Some(id) = id {
+            who.insert((kind == Kind::Upload, id), peers.len());
+        }
+        peers.push(Peer { kind, sock, sent: 0, heard: 0, waits: 0 });
+    };
+    for _ in 0..dice.roll(40) {
+        let mut c = lab.client();
+        c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000000\r\n\r\n").unwrap();
+        let id = lab.until(1).id;
+        lab.say = numbered(11, id, 0, None);
+        add(Kind::Upload, c, Some(id));
+    }
+    let own = 1 + dice.roll(5);
+    for i in 0..own as u64 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        lab.say.extend(connect(1000 + i, l.local_addr().unwrap(), 1000));
+        lab.until(4);
+        add(Kind::Own, l.accept().unwrap().0, Some(1000 + i));
+    }
+    for i in 0..dice.roll(20) as u64 {
+        let mut c = lab.client();
+        c.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+        let request = lab.until(1).id;
+        let b = [&request.to_le_bytes()[..], &(2000 + i).to_le_bytes(), &[0; 8]].concat();
+        lab.say = record(13, &b);
+        lab.turn();
+        add(Kind::Upgraded, c, Some(2000 + i));
+    }
+    for _ in 0..dice.roll(20) {
+        let c = lab.client();
+        add(Kind::Requests, c, None);
+    }
+    let http = peers.iter().filter(|p| matches!(p.kind, Kind::Upload | Kind::Requests)).count();
+    let upgraded = peers.iter().filter(|p| p.kind == Kind::Upgraded).count();
+    let flood = pattern(0, 251 * 1024);
+    let mut turn = 0;
+    loop {
+        turn += 1;
+        assert!(turn < 3000, "seed {seed}: it never ends");
+        for (i, p) in peers.iter_mut().enumerate() {
+            if turn > 300 {
+                break; // Now everything has to arrive.
+            }
+            if p.kind == Kind::Requests {
+                // Some with the next ones right behind.
+                if p.sent == p.heard && dice.roll(4) == 0 {
+                    let n = 1 + dice.roll(3);
+                    p.sock.write_all(&whole_request(i).repeat(n)).unwrap();
+                    p.sent += n;
+                }
+                continue;
+            }
+            // Much, a little, or nothing.
+            let n = [200 << 10, 1 + dice.roll(5000), 0][dice.roll(3)];
+            let from = p.sent % 251;
+            p.sent += p.sock.write(&flood[from..from + n]).unwrap_or_default();
+        }
+        let heard: Vec<usize> = peers.iter().map(|p| p.heard).collect();
+        for said in lab.turn() {
+            match said.kind {
+                1 => {
+                    let from: usize = std::str::from_utf8(&said.bytes).unwrap().parse().unwrap();
+                    peers[from].heard += 1;
+                    lab.say.extend(answer(said.id, 0, 2, b"ok"));
+                }
+                2 | 5 => {
+                    let p = &mut peers[who[&(said.kind == 2, said.id)]];
+                    assert!(said.bytes == pattern(p.heard, said.bytes.len()), "seed {seed}: {:?}", p.kind);
+                    p.heard += said.bytes.len();
+                    if said.kind == 2 {
+                        lab.say.extend(numbered(11, said.id, said.bytes.len() as u32, None));
+                    }
+                }
+                other => panic!("seed {seed}: {other}"),
+            }
+        }
+        assert!(lab.held <= BACKLOG + 3 * SCRATCH, "seed {seed}, turn {turn}: {} bytes wait", lab.held);
+        let mut scrap = [0; 4096];
+        for (p, before) in peers.iter_mut().zip(heard) {
+            if p.kind == Kind::Requests {
+                let _ = p.sock.read(&mut scrap);
+            }
+            p.waits = if p.sent > before && p.heard == before { p.waits + 1 } else { 0 };
+            let lane = match p.kind {
+                Kind::Own => own,
+                Kind::Upgraded => upgraded,
+                _ => http,
+            };
+            assert!(p.waits <= lane + 2, "seed {seed}, turn {turn}: {:?} waits, {lane} in its lane", p.kind);
+        }
+        if turn > 300 && peers.iter().all(|p| p.heard == p.sent) {
+            return;
+        }
+    }
+}
+
+#[test]
+fn everybody_is_heard_and_nothing_grows() {
+    (1..=12).for_each(crowd);
+}
+
+#[test]
+fn a_socket_that_was_closed_sends_on_while_the_peer_reads() {
+    // Longer than a peer that takes nothing has.
+    let mut lab = Lab::new();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    lab.say = connect(7, l.local_addr().unwrap(), 1000);
+    let mut peer = opened_of(&mut lab, &l);
+    let all = 16 << 20;
+    let mut b = [&7u64.to_le_bytes()[..], &(all as u32).to_le_bytes(), &[0; 4]].concat();
+    b.resize(b.len() + all, b'x');
+    lab.say = [record(6, &b), record(7, &7u64.to_le_bytes())].concat();
+    lab.turn();
+    let (began, mut got) = (Instant::now(), 0);
+    let mut scratch = vec![0; 64 << 10];
+    while began.elapsed() < Duration::from_secs(12) {
+        got += peer.read(&mut scratch).unwrap();
+        pause(&mut lab, Duration::from_millis(100));
+    }
+    assert!(got < all, "too fast to say anything");
+    loop {
+        lab.turn();
+        match peer.read(&mut scratch) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) => panic!("after {got}: {e}"),
+        }
+    }
+    assert_eq!(got, all);
+}
+
+fn opened_of(lab: &mut Lab, l: &TcpListener) -> TcpStream {
+    assert_eq!(lab.until(4).number, 0);
+    let peer = l.accept().unwrap().0;
+    peer.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+    peer
+}
+
+#[test]
+fn an_upgrade_makes_no_room_for_one_more() {
+    let mut lab = Lab::with(|l| l.connections = 300);
+    let mut first = lab.client();
+    first.write_all(GET).unwrap();
+    let request = lab.until(1).id;
+    let _crowd: Vec<_> = (0..400).map(|_| lab.client()).collect();
+    lab.turn();
+    assert!(has_more(&lab), "a turn accepted them all");
+    lab.say = record(13, &[&request.to_le_bytes()[..], &7u64.to_le_bytes(), &[0; 8]].concat());
+    lab.turn();
+    assert_eq!(lab.core.open_connections(), 299);
+}
+
+#[test]
+fn what_a_server_that_ended_had_to_say_is_not_said() {
+    let mut lab = Lab::new();
+    let mut crowd: Vec<_> = (0..20).map(|_| lab.client()).collect();
+    pause(&mut lab, Duration::from_millis(50));
+    for c in &mut crowd {
+        c.write_all(GET).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    lab.say = connect(7, l.local_addr().unwrap(), 1000);
+    lab.room = 200; // Of the batch, Dart takes only the first.
+    let first: Vec<_> = lab.turn().iter().map(|s| s.kind).collect();
+    assert!(lab.held > 1000 && first.contains(&1), "{} {first:?}", lab.held);
+    lab.room = 1 << 20;
+    lab.say = record(12, &[]);
+    let said: Vec<_> = (0..5).flat_map(|_| lab.turn()).map(|s| s.kind).collect();
+    // The socket of a client is no part of the server.
+    assert!(said.iter().all(|kind| *kind == 4), "{said:?}");
+    assert_eq!(first.iter().chain(&said).filter(|kind| **kind == 4).count(), 1);
 }

@@ -22,9 +22,15 @@ const _soon = Duration(seconds: 2);
 /// A stream that delivers [_first] before `listen` returns, as a source may
 /// that has something at hand.
 final class _Eager extends Stream<List<int>> {
-  _Eager(this._first);
+  _Eager(this._first, {this.more = const [], this.ends = false});
 
   final List<int> _first;
+  final List<List<int>> more;
+
+  /// Whether it ends before `listen` returns too.
+  final bool ends;
+  // Closed by the tests that need its end.
+  // ignore: close_sinks
   final StreamController<List<int>> rest = StreamController(sync: true);
 
   @override
@@ -40,9 +46,26 @@ final class _Eager extends Stream<List<int>> {
       onDone: onDone,
       cancelOnError: cancelOnError,
     );
-    rest.add(_first);
+    [_first, ...more].forEach(rest.add);
+    if (ends) onDone?.call();
     return subscription;
   }
+}
+
+/// Bytes whose number cannot be asked for, from the [_after]th time on.
+final class _Unsure extends ListBase<int> {
+  _Unsure(this._after);
+
+  int _after;
+
+  @override
+  int get length => _after-- > 0 ? 3 : throw StateError('no length');
+  @override
+  set length(int _) => throw UnsupportedError('');
+  @override
+  int operator [](int index) => 120;
+  @override
+  void operator []=(int index, int value) => throw UnsupportedError('');
 }
 
 /// More bytes than a record can say.
@@ -256,6 +279,116 @@ void main() {
     });
   });
 
+  test('an answer whose bytes cannot be counted costs nobody else '
+      'anything', () async {
+    final logged = <String>[];
+    core.log = logged.add;
+    addTearDown(() => core.log = stderr.writeln);
+    // It is asked for more than once on the way.
+    for (var after = 0; after < 6; after++) {
+      final server = await serve((exchange) {
+        try {
+          exchange
+              .respond(
+                exchange.target.path == '/parts'
+                    ? _parts(Stream.value(_Unsure(after)))
+                    : _whole(_Unsure(after)),
+              )
+              .ignore();
+        } on StateError {
+          exchange.abort();
+        }
+      });
+      await say(server.port, getAndClose);
+      await say(server.port, getAndClose.replaceFirst('/', '/parts'));
+    }
+    expect(logged, isEmpty);
+    expect(core.openRequests, 0);
+  });
+
+  group('the socket of an upgraded connection takes a stream that delivers '
+      'before listen returns', () {
+    // More than it takes at once.
+    final chunk = Uint8List(300 << 10)..fillRange(0, 300 << 10, 97);
+
+    for (final (name, source, length) in [
+      ('one chunk, and the end', () => _Eager(chunk, ends: true), 300 << 10),
+      (
+        'several, and the end',
+        () => _Eager(chunk, more: [chunk, utf8.encode('zz')], ends: true),
+        (600 << 10) + 2,
+      ),
+    ]) {
+      test(name, () async {
+        final ended = Completer<void>();
+        final server = await serve((exchange) {
+          final socket = (exchange as ServerTransportUpgradable).detach(
+            const [],
+          );
+          socket.listen((_) {});
+          ended.complete(
+            socket.addStream(source()).then((_) => socket.close()),
+          );
+        });
+        final got = await say(server.port, get);
+        expect(got.replaceAll('a', ''), length > 600 << 10 ? 'zz' : '');
+        expect(got.length, length);
+        await ended.future.timeout(_soon);
+      });
+    }
+
+    test('and one that goes on', () async {
+      final source = _Eager(chunk);
+      final paused = Completer<bool>();
+      final server = await serve((exchange) {
+        final socket = (exchange as ServerTransportUpgradable).detach(const []);
+        socket.listen((_) {});
+        socket.addStream(source).then((_) => socket.close()).ignore();
+        paused.complete(source.rest.isPaused);
+      });
+      final all = say(server.port, get);
+      expect(await paused.future, isTrue);
+      source.rest.add(utf8.encode('zz'));
+      unawaited(source.rest.close());
+      expect((await all).length, (300 << 10) + 2);
+    });
+  });
+
+  test('an upgraded socket fails with a chunk that is no bytes', () async {
+    final failed = Completer<Object?>();
+    final server = await serve((exchange) {
+      final socket = (exchange as ServerTransportUpgradable).detach(const []);
+      socket.listen((_) {});
+      failed.complete(
+        socket
+            .addStream(Stream.value(<Object>['x'].cast<int>()))
+            .then<Object?>((_) => null, onError: (Object error) => error)
+            .whenComplete(socket.destroy),
+      );
+    });
+    await say(server.port, get);
+    expect(await failed.future.timeout(_soon), isA<TypeError>());
+  });
+
+  test('a core that fails as it listens says so to all it had', () async {
+    final logged = <String>[];
+    core.log = logged.add;
+    addTearDown(() => core.log = stderr.writeln);
+    final peer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(peer.close);
+    peer.listen((socket) => socket.listen(null, onError: (Object _) {}));
+    final client = await CoreSocket.connect(core, '127.0.0.1', peer.port);
+    final heard = client.drain<void>().then<Object?>(
+      (_) => null,
+      onError: (Object error) => error,
+    );
+    final server = await serve((exchange) => exchange.respond(_whole('here')));
+    expect(core.failToListen, throwsStateError);
+    expect(await heard.timeout(_soon), isA<SocketException>());
+    expect(logged.single, contains('1 connections of its clients'));
+    expect(await say(server.port, getAndClose), endsWith('here'));
+  });
+
   group('requests that came with the one that ends it all are not served', () {
     /// [clients] requests in one batch.
     Future<void> together(int port, int clients) async {
@@ -284,6 +417,22 @@ void main() {
       });
       await together(server.port, 5);
       expect(served, 1);
+    });
+
+    test('the server ends, and another takes its core', () async {
+      final served = <String>[];
+      final second = Completer<ServerTransportListener>();
+      late final ServerTransportListener first;
+      first = await serve((exchange) {
+        served.add('first');
+        unawaited(first.forceClose());
+        exchange.respond(_whole('to nobody'));
+        second.complete(serve((_) => served.add('second')));
+      });
+      await together(first.port, 5);
+      await second.future;
+      expect(served, ['first']);
+      expect(core.openRequests, 0);
     });
 
     test('the core fails', () async {
