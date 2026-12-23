@@ -507,12 +507,16 @@ final class PackageConnection extends _PackageSession implements PgConnection {
         final result = await body(
           _PackageSession(session, _dateText, _columns),
         );
-        commits = isOpen;
+        // One that has failed is sent a ROLLBACK.
+        commits =
+            isOpen &&
+            _connection.transactionStatus != pg.TransactionStatus.error;
         return result;
       });
     } catch (error) {
-      // A refusal of the server, and a ROLLBACK, leave the connection open.
-      if (commits && !isOpen) {
+      final isRefusal =
+          error is pg.ServerException && error.severity == pg.Severity.error;
+      if (commits && !isOpen && !isRefusal) {
         throw unknownCommit(error);
       }
       rethrow;

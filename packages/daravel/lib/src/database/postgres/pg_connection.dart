@@ -358,12 +358,15 @@ final class PgWireConnection implements PgConnection {
 
   // --- Opening ------------------------------------------------------------
 
-  /// Connects, logs in and prepares the session, within the connect timeout.
-  /// [close] with `force` ends it early.
-  Future<void> connect() async {
+  /// Connects, logs in and prepares the session, within the connect timeout,
+  /// or until [deadline]. [close] with `force` ends it early.
+  Future<void> connect({int? deadline}) async {
     openedAt = pgNow();
     final timer = Zone.root.createTimer(
-      _settings.connectTimeout,
+      deadline == null
+          ? _settings.connectTimeout
+          // Not less than is left: a timer counts whole milliseconds.
+          : Duration(microseconds: deadline - openedAt + 999),
       () => _shut(
         _socket == null
             ? SocketException(
@@ -1439,7 +1442,8 @@ final class PgWireConnection implements PgConnection {
         : call.deadline;
     if (now >= last) {
       // The server did not answer the cancel either, or must not be asked.
-      if (!call.hasCommitted) {
+      // A COMMIT that was refused stays refused.
+      if (call.cancellable || call.error == null && !call.hasCommitted) {
         call.error = TimeoutException(
           'Query timed out and could not be canceled.',
         );
