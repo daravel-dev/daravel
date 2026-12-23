@@ -1096,7 +1096,9 @@ final class HorizonMaster {
   /// A driver with [AttemptReclaimableQueueDriver] reclaims it only while
   /// it is still the reservation [w] reported (its attempt): a job that
   /// left [w] just before the kill (released, or failed with tries left)
-  /// and that another worker reserved since stays with that worker.
+  /// and that another worker reserved since stays with that worker. One with
+  /// [ReservationReclaimableQueueDriver] compares the reservation too: a job
+  /// that was done and queued again since may have as many attempts.
   /// Another driver, or a report without an attempt, reclaims by id.
   ///
   /// Within [_reclaimMargin] of the end of the job's reservation
@@ -1130,9 +1132,18 @@ final class HorizonMaster {
     }
     try {
       final attempt = job?.attempt;
-      final done = target is AttemptReclaimableQueueDriver && attempt != null
-          ? await target.reclaimReservation(queue, _key(id), attempts: attempt)
-          : await target.reclaim(queue, _key(id));
+      final done = await switch (target) {
+        final ReservationReclaimableQueueDriver target when attempt != null =>
+          target.reclaimReservation(
+            queue,
+            _key(id),
+            attempts: attempt,
+            reservation: job?.jobReservation,
+          ),
+        final AttemptReclaimableQueueDriver target when attempt != null =>
+          target.reclaimReservation(queue, _key(id), attempts: attempt),
+        _ => target.reclaim(queue, _key(id)),
+      };
       logger.info(
         'Job ${job?.jobUuid} of ${w.name} '
         '${done ? 'reclaimed' : 'was no longer its reservation'}.',
@@ -1398,28 +1409,24 @@ final class HorizonMaster {
         raw: found.payload,
       );
       final exception = JobQuarantinedException(uuid, crashes);
-      Future<Object> record() => failed.log(
+      // One there is already is of a master that died after the record and
+      // before the removal, or of a retry that did before it deleted it.
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      final record = FailureRecord(
+        failed,
         connection: plan.connection ?? defaultConnection ?? target.name,
         queue: queue,
         payload: found.payload,
         exception: '$exception\n${StackTrace.current}',
       );
-      try {
-        await record();
-      } on UniqueConstraintViolationException {
-        // A master died after the record and before the removal, or a retry
-        // before it deleted the record. Refused for that row, the job would
-        // go on to crash workers for ever.
-        if (target case final OwnershipQueueDriver queued
-            when !await queued.owns(job)) {
-          return; // A worker has taken it since, and may have recorded it.
-        }
-        final earlier = await failed.find(uuid);
-        if (earlier == null || earlier.uuid != uuid) {
-          rethrow;
-        }
-        await failed.forget(earlier.id);
-        await record();
+      final recorded = await record.write(
+        owned: switch (target) {
+          final OwnershipQueueDriver queued => () => queued.owns(job),
+          _ => null,
+        },
+      );
+      if (recorded == null) {
+        return; // A worker has taken it since, and may have recorded it.
       }
       if (_stopped) {
         logger.error(
@@ -1428,7 +1435,24 @@ final class HorizonMaster {
         );
         return;
       }
-      await target.delete(job);
+      if (target case final OwnershipQueueDriver queued) {
+        if (!await queued.deleteOwned(job)) {
+          // A worker took it between the search and this.
+          await record.takeBack(
+            recorded,
+            // ignore: invalid_use_of_internal_member (the framework's own)
+            last: FailureRecord.exceedsTries(
+              job.payload,
+              job.attempts + 1,
+              plan.tries ?? job.payload.maxTries,
+              DateTime.now(),
+            ),
+          );
+          return;
+        }
+      } else {
+        await target.delete(job);
+      }
       logger.error('$exception; moved to failed_jobs.');
       onEvent?.call('JobQuarantined', {'job': uuid, 'crashes': crashes});
     } on Object catch (e) {

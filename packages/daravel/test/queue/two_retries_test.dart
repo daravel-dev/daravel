@@ -24,8 +24,26 @@ final class _Work extends Job {
   }
 }
 
+/// Fails each time it runs.
+final class _Fails extends Job {
+  const _Fails();
+
+  @override
+  String get jobName => 'fails';
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx) async {
+    _runs++;
+    throw StateError('run $_runs');
+  }
+}
+
 /// A failed job provider of an application, which has no transaction to
-/// share: it only passes on.
+/// share: it only passes on, and refuses a second record of a job as a unique
+/// `uuid` does.
 final class _OwnProvider implements FailedJobProvider {
   final MemoryFailedJobProvider _inner = MemoryFailedJobProvider();
 
@@ -35,12 +53,24 @@ final class _OwnProvider implements FailedJobProvider {
     required String queue,
     required String payload,
     required String exception,
-  }) => _inner.log(
-    connection: connection,
-    queue: queue,
-    payload: payload,
-    exception: exception,
-  );
+  }) async {
+    final uuid = JobPayload.decode(payload).uuid;
+    if ((await _inner.all()).any((failed) => failed.uuid == uuid)) {
+      throw UniqueConstraintViolationException(
+        'own',
+        'a second record of $uuid',
+        const [],
+        StateError('duplicate uuid'),
+      );
+    }
+    return _inner.log(
+      connection: connection,
+      queue: queue,
+      payload: payload,
+      exception: exception,
+    );
+  }
+
   @override
   Future<List<FailedJob>> all() => _inner.all();
   @override
@@ -83,7 +113,10 @@ Future<Application> _boot(String path) async {
         'same',
         (c) => DatabaseQueue(c.make<DatabaseManager>(), connection: 'same'),
       )
-      .withJobs([JobDefinition('work', (_) => const _Work())])
+      .withJobs([
+        JobDefinition('work', (_) => const _Work()),
+        JobDefinition('fails', (_) => const _Fails()),
+      ])
       .create();
   await app.boot();
   return app;
@@ -135,13 +168,34 @@ void main() {
     return app;
   }
 
-  Future<Object> fail(String connection, [FailedJobProvider? provider]) =>
-      (provider ?? Queue.manager.processor.failedJobs).log(
-        connection: connection,
-        queue: 'default',
-        payload: JobPayload.forJob(const _Work()).encode(),
-        exception: 'boom',
-      );
+  Future<Object> fail(
+    String connection, [
+    FailedJobProvider? provider,
+    Job job = const _Work(),
+  ]) => (provider ?? Queue.manager.processor.failedJobs).log(
+    connection: connection,
+    queue: 'default',
+    payload: JobPayload.forJob(job).encode(),
+    exception: 'boom',
+  );
+
+  /// The queues of an application that keeps failed jobs in [provider].
+  QueueManager keeping(FailedJobProvider provider) =>
+      QueueManager(
+          config: Queue.manager.config,
+          registry: Queue.manager.registry,
+          events: Queue.manager.events,
+          container: Queue.manager.container,
+          processor: JobProcessor(
+            registry: Queue.manager.registry,
+            events: Queue.manager.events,
+            failedJobs: provider,
+            container: Queue.manager.container,
+          ),
+          lockStore: Queue.manager.lockStore,
+        )
+        ..extend('memory', MemoryQueue.new)
+        ..extend('sync', SyncQueue.new);
 
   Future<List<FailedJob>> failed() => Queue.manager.processor.failedJobs.all();
 
@@ -214,23 +268,28 @@ void main() {
     final app = await boot();
     await app.run(() async {
       final provider = _OwnProvider();
-      final own = QueueManager(
-        config: Queue.manager.config,
-        registry: Queue.manager.registry,
-        events: Queue.manager.events,
-        container: Queue.manager.container,
-        processor: JobProcessor(
-          registry: Queue.manager.registry,
-          events: Queue.manager.events,
-          failedJobs: provider,
-          container: Queue.manager.container,
-        ),
-        lockStore: Queue.manager.lockStore,
-      )..extend('memory', MemoryQueue.new);
+      final own = keeping(provider);
       final id = await fail('memory', provider);
       final retried = await [own.retryFailed(id), own.retryFailed(id)].wait;
       expect(retried.nonNulls, hasLength(1));
       expect(await own.connection('memory').size('default'), 1);
+    });
+  });
+
+  test('a provider of the application: a job that fails again as it is retried '
+      'has a record, of the new failure', () async {
+    final app = await boot();
+    await app.run(() async {
+      final provider = _OwnProvider();
+      final own = keeping(provider);
+      // `sync` runs it in the push, before the retry deletes the record.
+      final id = await fail('sync', provider, const _Fails());
+      await own.retryFailed(id);
+      expect(_runs, 1);
+      expect(
+        (await provider.all()).single.exception,
+        contains('Bad state: run 1'),
+      );
     });
   });
 

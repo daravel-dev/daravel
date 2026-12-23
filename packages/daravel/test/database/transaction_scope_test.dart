@@ -234,14 +234,14 @@ void main() {
   });
 
   group('holdsTransactionOn', () {
-    test('sees a transaction on a connection around one on another, which '
-        'inTransactionOn does not', () async {
+    test('sees a transaction on a connection around one on another, as '
+        'inTransactionOn does', () async {
       expect(db.holdsTransactionOn('main'), isFalse);
       await db.transaction(() async {
         expect(db.holdsTransactionOn('main'), isTrue);
         expect(db.holdsTransactionOn('other'), isFalse);
         await db.transaction(() async {
-          expect(db.inTransactionOn('main'), isFalse);
+          expect(db.inTransactionOn('main'), isTrue);
           expect(db.holdsTransactionOn('main'), isTrue);
           expect(db.holdsTransactionOn('other'), isTrue);
           await db.transaction(() async {

@@ -558,7 +558,50 @@ final class LegacyOrder extends Model {
 Transactions are per connection, as in Laravel. Queries on another
 connection inside `DB.transaction(...)` do not join it, so they commit even
 when it rolls back. `DB.transaction(..., connection: 'legacy')` starts a
-transaction of its own on that connection.
+transaction of its own on that connection. Inside it, the default connection
+still knows its own transaction: queries on it are part of the outer one,
+`DB.transaction` on it is a savepoint there, and `DB.inTransaction` is true.
+
+```dart
+await DB.transaction(() async {
+  final order = await Order.create({'total': 100});
+  await DB.transaction(() async {
+    await DB.table('orders', connection: 'legacy').insert({'id': order.id});
+    // Part of the outer transaction, as a query on the default connection.
+    await order.update({'exported': true});
+  }, connection: 'legacy');
+});
+```
+
+Two databases do not commit together, so mind the order:
+
+- The inner transaction commits when its body ends. The outer one can still
+  roll back after that, with everything done on its connection.
+- `attempts:` retries a transaction, not a savepoint. When the inner
+  transaction is retried, its body runs again, and what the failed attempt
+  wrote on the outer connection stays. Write there after the inner one has
+  returned. A transaction is retried only for an error of its own connection:
+  a deadlock on the outer one goes on to the outer transaction, and for a
+  deadlock on the inner one the inner transaction needs `attempts:` itself.
+- A savepoint on the outer connection ends with the inner body that opened it.
+  When that body is given up (its `timeout:` passed, or it was cancelled),
+  fails, or returns without `await`ing the savepoint, the savepoint rolls back
+  and the outer transaction goes on without it. Whatever the body still asks of
+  the outer connection then throws: a `TransactionTimeoutException`, an
+  `OperationCancelledException` or a `StateError`. A body that was given up
+  gets that error from every connection, except in
+  `CancellationToken.uncancellable`: what runs there still reaches a connection
+  without a transaction, so a lock taken there is given back.
+- When the outer transaction ends first (its `timeout:` passed, or its body
+  did not `await` the inner one), the inner one goes on and commits or rolls
+  back by itself. Whatever names the outer connection there throws the same
+  errors, and so does a savepoint on it that the inner body is waiting for.
+- A query on the outer connection that the inner body called and did not
+  `await` is finished, and the outer transaction waits for it. If it fails,
+  the outer one rolls back, while the inner one may have committed.
+- Give branches that run at once (`Future.wait`) the same order of
+  connections. With SQLite or a pool of one, two that begin in opposite order
+  each wait for the connection the other holds.
 
 ### Comparing the migrations with a database
 
@@ -1922,7 +1965,8 @@ read when the order names one.
 Workers that claim rows with `where(...).limit(10).update(...)` at the same
 time take different rows. PostgreSQL needs two statements for a write with a
 limit, an offset or a join, in one transaction: the first locks the rows, the
-second writes them. Inside `DB.transaction` they run in a savepoint. The lock
+second writes them. Inside `DB.transaction` they run in a savepoint, and still
+count as one query when the body does not await them. The lock
 needs `SELECT` on the table and `UPDATE` on at least one of its columns, for a
 `delete` too: a role that may only delete gets a `QueryException` (`permission
 denied`). With row level security, a limited `delete` passes over the rows that
@@ -2128,6 +2172,12 @@ again when a key is taken; only `insert` does that, and a `next` of yours fails 
 deadlock. `insert` retries that on its own, but inside your transaction the whole
 transaction is lost, so give it `attempts:`.
 
+When the database makes the key, `insertGetId(row, idColumn: 'code')` returns it.
+On PostgreSQL and SQLite that is what the row holds in `idColumn`, a text key or a
+default included; on MySQL and MariaDB it is always the last `AUTO_INCREMENT`.
+A table without that column refuses the insert. SQLite tables whose
+`INTEGER PRIMARY KEY` has another name are the exception: they return that key.
+
 ## Vector columns
 
 On PostgreSQL with [pgvector](https://github.com/pgvector/pgvector) and on MariaDB
@@ -2257,7 +2307,11 @@ try {
 request created it first, returns that one; `firstOrCreate` and
 `updateOrCreate` go through it, as in Laravel 12. Inside a transaction the
 insert runs in a savepoint, so a refused insert does not abort the
-transaction (PostgreSQL would otherwise).
+transaction (PostgreSQL would otherwise). A `created` or `saved` observer
+belongs to the create, as in Laravel: when its own insert breaks a unique
+index, outside a transaction the new row stays and is returned as one that was
+there, and inside one the savepoint takes the row away and the exception is
+thrown.
 
 Unlike Laravel's, the message keeps the `?` placeholders and only the first
 line of the driver's error, so binding values (a password hash, an email)
@@ -2770,6 +2824,14 @@ first when they are joined by `orWhere` (or another `or*` method):
 Laravel adds the bound after them as they are. An `OR` written inside raw
 SQL (`whereRaw`) cannot be seen: write it in parentheses, or the walk can
 repeat pages.
+
+`chunkById()` reads the value to go on from in the last row of each page. A
+query that does not select the column, or a last row with `NULL` in it, is a
+`StateError` once the callback has had that page, also when it was the only
+one, as in Laravel: `The chunkById operation was aborted because the [id]
+column is not present in the query result.` When the column has another name in
+the rows, say which: `select(['posts.id as post_id'])` with
+`chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
 
 A `?cursor=` that is not one of the query is read as no cursor, so the
 first page: one that is not base64 of a JSON object with

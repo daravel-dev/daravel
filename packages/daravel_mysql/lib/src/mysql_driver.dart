@@ -1614,6 +1614,13 @@ final class MySqlDriver
     _ReadText? read,
     bool asColumns = false,
   }) {
+    try {
+      // Before a connection is taken: nothing is waited for between this and
+      // the statement. One that has to wait for a connection asks again.
+      TransactionLevel.throwIfGivenUp();
+    } on Object catch (error, stack) {
+      return Future<T>.error(error, stack);
+    }
     if (_pool case final pool?
         when CancellationToken.current?.isCancelled != true) {
       if (pool.takeReady() case final lent?) {
@@ -1739,7 +1746,8 @@ final class MySqlDriver
     bool asColumns = false,
   }) async {
     final pool = _session;
-    // Before a connection is asked for: this work was given up.
+    // Before a connection is asked for: this work was given up. One that has
+    // to wait for the connection asks again after that.
     CancellationToken.current?.throwIfCancelled();
     _inFlight++;
     try {
@@ -2101,7 +2109,8 @@ final class MySqlDriver
               // Given up while it waited: the connection goes straight back. As
               // the caller's error, not the pool's, which would test it.
               token?.throwIfCancelled();
-            } on OperationCancelledException catch (error, stack) {
+              TransactionLevel.throwIfGivenUp();
+            } on Object catch (error, stack) {
               pool.giveBack(lent);
               result.completeError(error, stack);
               return;

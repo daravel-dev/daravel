@@ -7,4 +7,5 @@ test/debounce_undo_test.dart
 test/fixtures/presence_server.dart
 test/presence_stop_test.dart
 test/scaling_test.dart
+test_models/
 tool/

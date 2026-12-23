@@ -1937,6 +1937,7 @@ ctor QueuedJob.new(id:) required Object
 ctor QueuedJob.new(payload:) required JobPayload
 ctor QueuedJob.new(queue:) required String
 ctor QueuedJob.new(raw:) required String
+ctor QueuedJob.new(reservation:) optional String?
 ctor QueuedJob.new(reservedUntil:) optional DateTime?
 ctor QueuedJobView.fromStored factory
 ctor QueuedJobView.fromStored(attempts:) required int
@@ -2027,6 +2028,7 @@ ctor RemoteCoordinatorChannel.new(bulkBuffer:) optional int = defaultBulkBuffer
 ctor RemoteCoordinatorChannel.new(bulkWindow:) optional int = defaultBulkWindow
 ctor RemoteCoordinatorChannel.new(worker:) optional String?
 ctor ReplacingCacheStore.new generative
+ctor ReplacingFailedJobProvider.new generative
 ctor ReplicaLayout.new generative
 ctor ReplicaRestore.new const generative
 ctor ReplicaRestore.new(frames:) required int
@@ -2087,6 +2089,7 @@ ctor RequiredWithoutAllRule.new(0) required List<String>
 ctor RequiredWithoutRule.new const generative
 ctor RequiredWithoutRule.new(0) required List<String>
 ctor ReservationQueueDriver.new generative
+ctor ReservationReclaimableQueueDriver.new generative
 ctor ReservingQueueDriver.new generative
 ctor ResourceCollection.new generative
 ctor ResourceCollection.new(0) required Object
@@ -3618,6 +3621,7 @@ lib daravel.dart RelationFactory
 lib daravel.dart RelationToken
 lib daravel.dart RemoteCoordinatorChannel
 lib daravel.dart ReplacingCacheStore
+lib daravel.dart ReplacingFailedJobProvider
 lib daravel.dart ReplicaLayout
 lib daravel.dart ReplicaRestore
 lib daravel.dart ReplicationException
@@ -3638,6 +3642,7 @@ lib daravel.dart RequiredWithRule
 lib daravel.dart RequiredWithoutAllRule
 lib daravel.dart RequiredWithoutRule
 lib daravel.dart ReservationQueueDriver
+lib daravel.dart ReservationReclaimableQueueDriver
 lib daravel.dart ReservationState
 lib daravel.dart ReservingQueueDriver
 lib daravel.dart ResourceCollection
@@ -7227,6 +7232,12 @@ member DatabaseFailedJobProvider.page(upTo:) required int
 member DatabaseFailedJobProvider.prune method -> Future<int>
 member DatabaseFailedJobProvider.prune(0) required Duration
 member DatabaseFailedJobProvider.pruneChunkSize field final int
+member DatabaseFailedJobProvider.replace method -> Future<Object>
+member DatabaseFailedJobProvider.replace(0) required Object
+member DatabaseFailedJobProvider.replace(connection:) required String
+member DatabaseFailedJobProvider.replace(exception:) required String
+member DatabaseFailedJobProvider.replace(payload:) required String
+member DatabaseFailedJobProvider.replace(queue:) required String
 member DatabaseFailedJobProvider.table field final String
 member DatabaseFeatureStore.connection field final String?
 member DatabaseFeatureStore.db field final DatabaseManager
@@ -9883,6 +9894,12 @@ member MemoryFailedJobProvider.page(queue:) optional String?
 member MemoryFailedJobProvider.page(upTo:) required int
 member MemoryFailedJobProvider.prune method -> Future<int>
 member MemoryFailedJobProvider.prune(0) required Duration
+member MemoryFailedJobProvider.replace method -> Future<Object>
+member MemoryFailedJobProvider.replace(0) required Object
+member MemoryFailedJobProvider.replace(connection:) required String
+member MemoryFailedJobProvider.replace(exception:) required String
+member MemoryFailedJobProvider.replace(payload:) required String
+member MemoryFailedJobProvider.replace(queue:) required String
 member MemoryHandler.assertLogged method -> void
 member MemoryHandler.assertLogged(0) required LogLevel
 member MemoryHandler.assertLogged(1) optional Pattern?
@@ -12135,6 +12152,7 @@ member QueryBuilder.chunk(1) required FutureOr<Object?> Function(List<Map<String
 member QueryBuilder.chunkById method -> Future<void>
 member QueryBuilder.chunkById(0) required int
 member QueryBuilder.chunkById(1) required FutureOr<Object?> Function(List<Map<String, Object?>>)
+member QueryBuilder.chunkById(alias:) optional String?
 member QueryBuilder.chunkById(column:) optional String = 'id'
 member QueryBuilder.clone method -> QueryBuilder
 member QueryBuilder.count method -> Future<int>
@@ -12837,6 +12855,7 @@ member QueuedJob.id field final Object
 member QueuedJob.payload field final JobPayload
 member QueuedJob.queue field final String
 member QueuedJob.raw field final String
+member QueuedJob.reservation field final String?
 member QueuedJob.reservedUntil field final DateTime?
 member QueuedJobView.attempts field final int
 member QueuedJobView.availableAt field final DateTime
@@ -13167,6 +13186,12 @@ member ReplacingCacheStore.replace abstract method -> Future<bool>
 member ReplacingCacheStore.replace(0) required String
 member ReplacingCacheStore.replace(1) required Object?
 member ReplacingCacheStore.replace(ttl:) optional Duration?
+member ReplacingFailedJobProvider.replace abstract method -> Future<Object>
+member ReplacingFailedJobProvider.replace(0) required Object
+member ReplacingFailedJobProvider.replace(connection:) required String
+member ReplacingFailedJobProvider.replace(exception:) required String
+member ReplacingFailedJobProvider.replace(payload:) required String
+member ReplacingFailedJobProvider.replace(queue:) required String
 member ReplicaLayout.generation static method -> String
 member ReplicaLayout.generation(0) required String
 member ReplicaLayout.generation(1) required String
@@ -13455,6 +13480,11 @@ member RequiredWithoutRule.passes method -> String?
 member RequiredWithoutRule.passes(0) required ValidationContext
 member ReservationQueueDriver.reservationOf abstract method -> Future<ReservationState>
 member ReservationQueueDriver.reservationOf(0) required QueuedJob
+member ReservationReclaimableQueueDriver.reclaimReservation abstract method -> Future<bool>
+member ReservationReclaimableQueueDriver.reclaimReservation(0) required String
+member ReservationReclaimableQueueDriver.reclaimReservation(1) required Object
+member ReservationReclaimableQueueDriver.reclaimReservation(attempts:) required int
+member ReservationReclaimableQueueDriver.reclaimReservation(reservation:) optional String?
 member ReservationState.ended value
 member ReservationState.gone value
 member ReservationState.held value
@@ -16168,6 +16198,7 @@ member TransactionLevel.failed(0) required Object
 member TransactionLevel.failed(1) required StackTrace
 member TransactionLevel.hasFailed abstract getter -> bool
 member TransactionLevel.isLeftBehind abstract getter -> bool
+member TransactionLevel.throwIfGivenUp static method -> void
 member TransactionLevel.zoneKey field static const Symbol
 member TransactionRolledBack.connection field final String
 member TransactionRolledBack.depth field final int
@@ -17417,7 +17448,7 @@ type DatabaseConfig final class implements ConfigSection
 type DatabaseDateTime final class extends DateTime
 type DatabaseDriver abstract interface class implements QueryExecutor
 type DatabaseDriverFactory typedef DatabaseDriver Function(String, ConnectionConfig)
-type DatabaseFailedJobProvider final class implements FailedJobPages, FailedJobProvider
+type DatabaseFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type DatabaseFeatureStore final class implements FeatureStore
 type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
@@ -17683,7 +17714,7 @@ type MaxAttemptsExceededException final class extends DaravelException
 type MaxBytesRule final class extends Rule
 type MaxRule final class extends Rule
 type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
-type MemoryFailedJobProvider final class implements FailedJobPages, FailedJobProvider
+type MemoryFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
 type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, NonDatabaseQueueDriver, WakeableQueueDriver
@@ -17870,6 +17901,7 @@ type RelationFactory typedef Relation<Model> Function()
 type RelationToken <P extends Model, C extends Model> extension type (String) implements Object
 type RemoteCoordinatorChannel final class implements TypedCoordinatorChannel
 type ReplacingCacheStore abstract interface class implements CacheStore
+type ReplacingFailedJobProvider abstract interface class implements FailedJobProvider
 type ReplicaLayout abstract final class
 type ReplicaRestore final class
 type ReplicationException final class extends DaravelException
@@ -17890,6 +17922,7 @@ type RequiredWithRule final class extends Rule
 type RequiredWithoutAllRule final class extends Rule
 type RequiredWithoutRule final class extends Rule
 type ReservationQueueDriver abstract interface class implements OwnershipQueueDriver
+type ReservationReclaimableQueueDriver abstract interface class implements AttemptReclaimableQueueDriver
 type ReservationState enum
 type ReservingQueueDriver abstract interface class implements QueueDriver
 type ResourceCollection <T> final class implements JsonSerializable, Responsable

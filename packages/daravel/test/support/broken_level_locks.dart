@@ -36,6 +36,46 @@ Future<void> breakTransaction() async {
   expect(DB.manager.transactionUsableOn(), isFalse, reason: 'it is broken');
 }
 
+/// [store], whose locks are rows on the connection of the broken transaction:
+/// what names that connection in a transaction on another one inside it is part
+/// of it, so no dispatch there can take a lock, on any database.
+void brokenLevelStoreTest(String store, Future<Application> Function() boot) =>
+    test('$store of the broken transaction: the dispatch fails, and is not '
+        'skipped', () async {
+      final app = await boot();
+      addTearDown(app.shutdown);
+      await app.run(() async {
+        Future<int> queued() => app.container
+            .make<QueueManager>()
+            .connection('database')
+            .size('default');
+        await expectLater(
+          DB.transaction(() async {
+            await breakTransaction();
+            for (var i = 0; i < 2; i++) {
+              await expectLater(
+                DB.transaction(
+                  () => Queue.dispatch(const Only('7')),
+                  connection: 'legacy',
+                ),
+                throwsA(
+                  isA<StateError>().having(
+                    (error) => error.message,
+                    'message',
+                    contains('The transaction can no longer be used'),
+                  ),
+                ),
+              );
+            }
+          }),
+          throwsStateError,
+        );
+        expect(await queued(), 0);
+        await Queue.dispatch(const Only('7'));
+        expect(await queued(), 1, reason: 'no lock was left behind');
+      });
+    });
+
 /// A transaction on `legacy` is tried again inside a broken one: its unique
 /// job is queued, once. For every store of the locks that a second try can
 /// reach; [boot] gives an application with the `database` queue and its tables
