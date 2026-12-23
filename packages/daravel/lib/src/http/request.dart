@@ -22,6 +22,7 @@ import '../support/request_id.dart';
 import '../support/trace_context.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
+import 'body_limit_refusal.dart' show BodyLimitArrival;
 import 'cookies.dart';
 import 'csp.dart';
 import 'headers.dart';
@@ -386,6 +387,17 @@ final class Request {
   /// (never above `HTTP_MAX_BODY`), and a route's `bodyLimit` replaces
   /// them all and may be larger.
   int? maxBodyBytes = defaultMaxBodyBytes;
+
+  /// The body limit the request arrived with, kept by
+  /// `body_limit_refusal.dart`. A field, not an `Expando`, whose every entry
+  /// is an object more for the garbage collector on every request.
+  @internal
+  BodyLimitArrival? bodyLimitArrival;
+
+  /// Whether `BodyLimitsMiddleware` left the refusal of the body to the
+  /// kernel, which knows the route's own limit (`deferBodyRefusal`).
+  @internal
+  bool bodyRefusalAwaitsRoute = false;
 
   /// The body limit every request starts with, served or synthetic
   /// (`Request.fake`, the test client), so both paths behave the same:
