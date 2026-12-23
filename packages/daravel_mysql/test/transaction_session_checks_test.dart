@@ -58,6 +58,9 @@ void main() {
     await db.table('checks_parent').insert([
       for (var id = 1; id <= 60; id++) {'id': id, 'n': 0},
     ]);
+    // Without it, a busy server may not know yet that there are rows. It then
+    // reads and locks all of them for `id >= 10`, row 1 too.
+    await db.statement('ANALYZE TABLE checks_parent');
   });
   tearDown(() async {
     if (skip == null) {
