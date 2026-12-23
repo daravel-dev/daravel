@@ -35,8 +35,10 @@ never changes it), copies `APP_KEY`, the cipher, the `DB_*` settings and the
 hashing parameters into this project's `.env`, sets a separate
 `CACHE_PREFIX`, and checks the Laravel version, the database driver and the
 shared tables. It also takes over how Laravel connects to the database: the
-CA, `sslmode` and `DB_URL`, from `config/database.php` too. What it cannot
-take over it names, with the setting to make:
+CA, `sslmode` and `DB_URL`, from `config/database.php` too. It runs no PHP
+and reads plain values, `env('KEY')` and `env('KEY', 'default')` there. What
+it cannot take over it names, with the setting to make; where that decides
+whether the server is checked, it writes `DB_SSLMODE=verify-full`:
 
 ```bash
 dart run bin/dartisan.dart adopt ../shop --check   # report only

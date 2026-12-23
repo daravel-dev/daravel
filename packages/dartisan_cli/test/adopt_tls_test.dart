@@ -140,11 +140,11 @@ return [
 
     for (final (name, line) in [
       ('another variable', "Mysql::ATTR_SSL_CA => env('SHOP_CA'),"),
-      ('a path', "PDO::MYSQL_ATTR_SSL_CA => storage_path('ca.pem'),"),
+      ('a path', "PDO::MYSQL_ATTR_SSL_CA => 'storage/ca.pem',"),
       (
         'the option of two PHP versions',
         '(PHP_VERSION_ID >= 80500 ? Mysql::ATTR_SSL_CA : '
-            "PDO::MYSQL_ATTR_SSL_CA) => env('NONE', base_path('storage/ca.pem')),",
+            "PDO::MYSQL_ATTR_SSL_CA) => env('NONE', 'storage/ca.pem'),",
       ),
     ]) {
       test('config/database.php names it by $name', () async {
@@ -155,7 +155,10 @@ return [
     }
 
     test('a commented option is none', () async {
-      config('mysql', "// PDO::MYSQL_ATTR_SSL_CA => '/a/ca.pem',");
+      config(
+        'mysql',
+        "'options' => [ // PDO::MYSQL_ATTR_SSL_CA => '/a/ca.pem',\n],",
+      );
       expect(mysqlTls((await adopt(mysql)).db), 'none');
     });
 
@@ -171,7 +174,10 @@ return [
 
     test('a CA that adopt cannot read out is asked for, and the server is '
         'checked anyway', () async {
-      config('mysql', r"PDO::MYSQL_ATTR_SSL_CA => Tls::ca($region),");
+      config(
+        'mysql',
+        r"'options' => [PDO::MYSQL_ATTR_SSL_CA => Tls::ca($region)],",
+      );
       final result = await adopt(mysql);
       expect(mysqlTls(result.db), 'verified against null');
       expect(result.out, contains('Set DB_SSLROOTCERT'));
@@ -205,7 +211,7 @@ return [
     });
 
     test('a client certificate is not supported, and said', () async {
-      config('mysql', "PDO::MYSQL_ATTR_SSL_CERT => '/c.pem',");
+      config('mysql', "'options' => [PDO::MYSQL_ATTR_SSL_CERT => '/c.pem'],");
       final result = await adopt(mysql);
       expect(result.out, contains('client certificate'));
       expect(mysqlTls(result.db), 'verified against null');
@@ -217,8 +223,8 @@ return [
       config(
         'pgsql',
         "'sslmode' => 'verify-full',\n"
-            "'sslrootcert' => storage_path('ca.pem'),\n"
-            "'sslcert' => storage_path('ca.pem'),\n"
+            "'sslrootcert' => 'storage/ca.pem',\n"
+            "'sslcert' => env('NONE', '../storage/ca.pem'),\n"
             "'sslkey' => env('PG_KEY'),",
       );
       final result = await adopt('${pgsql}PG_KEY=storage/ca.pem\n');
@@ -324,7 +330,8 @@ return [
       config(
         'mysql',
         "'url' => env('DATABASE_URL'),\n"
-            "PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),",
+            "'options' => extension_loaded('pdo_mysql') ? array_filter([\n"
+            "PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),\n]) : [],",
       );
       final result = await adopt(
         'DB_CONNECTION=mysql\nDATABASE_URL=mysql://app@db.internal/shop\n'
@@ -341,6 +348,238 @@ return [
       );
       expect(result.db.host, 'db.internal');
     });
+  });
+
+  group('PHP that is not read is named, and never taken for none', () {
+    /// Neither weaker than `verify-full` nor silent.
+    void expectAsked(
+      ({int code, String out, Map<String, String> env, ConnectionConfig db}) it,
+      String reason,
+    ) {
+      expect(it.db.options['sslmode'], 'verify-full', reason: reason);
+      expect(it.out, contains('does not read'), reason: reason);
+      expect(it.out, isNot(contains('hunter2')), reason: reason);
+    }
+
+    for (final value in [
+      "env('MYSQL_ATTR_SSL_CA') ?: '/etc/ssl/ca.pem'",
+      "env('MYSQL_ATTR_SSL_CA') ?? '/etc/ssl/ca.pem'",
+      "env('DIR', '/etc/ssl') . '/ca.pem'",
+      "(string) env('MYSQL_ATTR_SSL_CA')",
+      "env('A', env('B'))",
+      r"env('A', $ca)",
+      "base_path('ca.pem')",
+      r'"$dir/ca.pem"',
+      r'$ca',
+    ]) {
+      test('MYSQL_ATTR_SSL_CA => $value', () async {
+        for (final set in ['', 'MYSQL_ATTR_SSL_CA=storage/ca.pem\n']) {
+          config(
+            'mysql',
+            "'options' => extension_loaded('pdo_mysql') ? array_filter([\n"
+                'PDO::MYSQL_ATTR_SSL_CA => $value,\n]) : [],',
+          );
+          final result = await adopt('$mysql$set');
+          expectAsked(result, set);
+          expect(result.db.options['sslrootcert'], isNull, reason: set);
+          expect(result.out, contains('DB_SSLROOTCERT'));
+        }
+      });
+    }
+
+    for (final options in [
+      r'$options',
+      'Tls::options()',
+      "array_merge([], ['a' => 1])",
+      r'[...$options]',
+      r'[PDO::ATTR_TIMEOUT => 5] + $options',
+      "[1009 => '/ca.pem']",
+      "[Shop::CA => '/ca.pem']",
+      "array_filter([PDO::ATTR_TIMEOUT => 5]) ?: [Mysql::ATTR_SSL_CA => 'x']",
+      r'array_filter([PDO::ATTR_TIMEOUT => 5], $keep)',
+      "extension_loaded('pdo_mysql') ? [] : [Mysql::ATTR_SSL_CA => '/ca']",
+      r'!$tls ? [] : [Mysql::ATTR_SSL_CA => "/ca"]',
+    ]) {
+      test("'options' => $options", () async {
+        config('mysql', "'options' => $options,");
+        expectAsked(await adopt(mysql), options);
+      });
+    }
+
+    test('whether the certificate is checked', () async {
+      for (final verify in [
+        "filter_var(env('X', true), FILTER_VALIDATE_BOOLEAN)",
+        "(bool) env('X', true)",
+        "'false'",
+        "env('X', 'false')",
+      ]) {
+        config(
+          'mysql',
+          "'options' => [PDO::MYSQL_ATTR_SSL_CA => '$ca',\n"
+              'PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => $verify],',
+        );
+        expect(
+          mysqlTls((await adopt(mysql)).db),
+          'verified against $ca',
+          reason: verify,
+        );
+      }
+    });
+
+    test('sslmode', () async {
+      for (final mode in [
+        "env('DB_SSLMODE') ?: 'verify-full'",
+        "env('DB_SSLMODE') ?? 'verify-full'",
+        "env('A', 'verify') . '-full'",
+        r'$mode',
+        "'verfy-full'",
+      ]) {
+        for (final set in ['', 'DB_SSLMODE=require\n']) {
+          config('pgsql', "'sslmode' => $mode,");
+          final result = await adopt('$pgsql$set');
+          expectAsked(result, '$mode $set');
+          expect(result.out, contains('sslmode'));
+        }
+      }
+    });
+
+    test('a connection that is no plain array', () async {
+      String file(String connections, [String before = '']) =>
+          '<?php\n$before\nreturn [\n'
+          "'connections' => $connections,\n];\n";
+      for (final php in [
+        file(r"['pgsql' => $pgsql]"),
+        file("['pgsql' => array_merge(\$base, ['password' => 'hunter2'])]"),
+        file("['pgsql' => ['driver' => 'pgsql', ...\$base]]"),
+        file("['pgsql' => ['driver' => 'pgsql', KEY => 'verify-full']]"),
+        file("['pgsql' => ['driver' => 'pgsql'] + \$base]"),
+        file("['pgsql' => ['write' => ['sslmode' => 'verify-full']]]"),
+        file("['pgsql' => ['read' => \$read]]"),
+        file("[...\$all, 'pgsql' => ['driver' => 'pgsql']]"),
+        file(r'$connections'),
+        "<?php\nreturn array_merge(\$a, ['connections' => []]);\n",
+        file('[]', "if (X) { return ['connections' => \$tls]; }"),
+        file(
+          "['pgsql' => ['sslmode' => 'disable']]",
+          r'$x = <<<A'
+              '\nx\nA;',
+        ),
+        '<?php\nreturn [\'connections\' => [',
+      ]) {
+        File(p.join(laravel.path, 'config', 'database.php'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(php);
+        expectAsked(await adopt(pgsql), php);
+      }
+    });
+
+    test('url, whose value may hold a password', () async {
+      config(
+        'pgsql',
+        "'url' => env('DATABASE_URL') ?: 'pgsql://a:hunter2@h/db',",
+      );
+      final result = await adopt(
+        '${pgsql}DATABASE_URL=pgsql://app@db/shop?sslmode=verify-full\n',
+        own: 'DB_URL=pgsql://app@mine/shop\n',
+      );
+      expectAsked(result, 'url');
+      expect(result.out, contains('DB_URL'));
+      expect(result.db.host, 'mine', reason: 'Laravel may have one');
+    });
+
+    test('url on MySQL', () async {
+      config(
+        'mysql',
+        "'url' => env('DATABASE_URL') ?: env('DB_URL'),\n"
+            "'options' => [],",
+      );
+      expectAsked(await adopt(mysql), 'url');
+    });
+
+    test('the DB_URL in the .env of a connection that is not read brings '
+        'no mode of its own', () async {
+      config('pgsql', '...\$base,');
+      expectAsked(
+        await adopt(
+          'DB_CONNECTION=pgsql\n'
+          'DB_URL=pgsql://app@db.internal/shop?sslmode=disable\n',
+        ),
+        'DB_URL',
+      );
+    });
+
+    test(
+      'a check of the certificate alone turns no TLS on, as in PDO',
+      () async {
+        config(
+          'mysql',
+          "'options' => [PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),\n"
+              'PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT => true],',
+        );
+        expect(mysqlTls((await adopt(mysql)).db), 'none');
+      },
+    );
+
+    test('what this project says of it stays, and is named', () async {
+      config('pgsql', r"'sslmode' => $mode,");
+      final result = await adopt(pgsql, own: 'DB_SSLMODE=require\n');
+      expect(result.db.options['sslmode'], 'require');
+      expect(result.out, contains('does not read'));
+      expect(result.out, contains('DB_SSLMODE=require'));
+    });
+  });
+
+  group('TLS in the DB_URL of this project', () {
+    test('stays when it is stricter than Laravel, as settings', () async {
+      for (final laravelEnv in [
+        pgsql,
+        'DB_CONNECTION=pgsql\nDB_URL=pgsql://app@db.internal/shop\n',
+      ]) {
+        final result = await adopt(
+          laravelEnv,
+          own:
+              'DB_URL=pgsql://app@x/y?sslmode=verify-full&sslrootcert=/o.pem\n',
+        );
+        expect(result.db.host, 'db.internal');
+        expect(result.db.options, containsPair('sslmode', 'verify-full'));
+        expect(result.db.options, containsPair('sslrootcert', '/o.pem'));
+        expect(
+          result.out,
+          allOf(contains('sslmode=verify-full'), contains('of its DB_URL')),
+        );
+      }
+    });
+
+    test(
+      'gives way to one of Laravel that is no weaker, and it is said',
+      () async {
+        final result = await adopt(
+          '${pgsql}DB_SSLMODE=verify-full\nDB_SSLROOTCERT=$ca\n',
+          own: 'DB_URL=pgsql://app@x/y?sslmode=require\n',
+        );
+        expect(result.db.options, containsPair('sslmode', 'verify-full'));
+        expect(result.db.options, containsPair('sslrootcert', ca));
+        expect(result.out, contains('sslmode=require of its DB_URL'));
+      },
+    );
+  });
+
+  test('a DB_URL that cannot be decoded is reported, not thrown', () async {
+    for (final url in [
+      'postgres://app:hunter2%FF@h/db',
+      'postgres://app@h/db?sslmode=%FF',
+    ]) {
+      for (final skipDatabase in [true, false]) {
+        final result = await adopt(
+          'DB_CONNECTION=pgsql\nDB_URL=$url\n',
+          skipDatabase: skipDatabase,
+        );
+        expect(result.code, 1, reason: url);
+        expect(result.out, contains('database settings cannot be used'));
+        expect(result.out, isNot(contains('hunter2')));
+        expect(result.env, isEmpty);
+      }
+    }
   });
 
   // DARAVEL_TEST_ADOPT_MYSQL and DARAVEL_TEST_ADOPT_PG: a MySQL or MariaDB
@@ -387,5 +626,43 @@ return [
     final result = await adopt(envOf('pgsql'), skipDatabase: false);
     expect(result.out, contains('Database reachable'));
     expect(result.env['DB_SSLMODE'], 'require');
+  }, skip: servers['pgsql']!.isEmpty);
+
+  test('prefer becomes disable where TLS cannot be had, and a server that has '
+      'it is named', () async {
+    final uri = Uri.parse('x://${servers['pgsql']}');
+    // A pooler without TLS in front of the server: it answers no.
+    final pooler = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(pooler.close);
+    pooler.listen((client) {
+      Socket? server;
+      Future<void> last = Future.value();
+      client.done.ignore();
+      client.listen(
+        (bytes) => last = last.then((_) async {
+          if (server == null && bytes.length == 8) {
+            client.add([0x4e]);
+            return;
+          }
+          if (server == null) {
+            final opened = server = await Socket.connect(uri.host, uri.port);
+            opened.done.ignore();
+            opened.listen(client.add, onError: (_) {}, onDone: client.destroy);
+          }
+          server!.add(bytes);
+        }),
+        onError: (_) {},
+        onDone: () => last.whenComplete(() => server?.destroy()),
+      );
+    });
+    final result = await adopt(
+      envOf('pgsql')
+          .replaceFirst('DB_HOST=${uri.host}', 'DB_HOST=127.0.0.1')
+          .replaceFirst('DB_PORT=${uri.port}', 'DB_PORT=${pooler.port}'),
+      skipDatabase: false,
+    );
+    expect(result.out, contains('Database reachable'));
+    expect(result.env['DB_SSLMODE'], 'disable');
+    expect(result.out, contains('The database server has TLS'));
   }, skip: servers['pgsql']!.isEmpty);
 }

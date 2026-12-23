@@ -152,7 +152,7 @@ final class AdoptCommand extends Command<int> {
       adopted['DB_CONNECTION'] ?? 'sqlite',
       source,
     );
-    final url = connection.url;
+    final url = connection.url.text;
     final driver = (url == null ? null : serverOfUrl(url)) ?? connection.name;
     if (driver == 'sqlite') {
       final database = adopted['DB_DATABASE'];
@@ -187,6 +187,21 @@ final class AdoptCommand extends Command<int> {
 
     _checkKey(adopted['APP_KEY'], report);
     _checkCipherAndHash(adopted, report);
+    if (!connection.isRead) {
+      report.warn(
+        'config/database.php sets the connection ${connection.name} by PHP '
+            'that adopt does not read',
+        'Taken over is what the .env of Laravel says of it. Set the rest in '
+            'the .env of this project: DB_URL or DB_HOST and the like, '
+            'DB_SSLMODE and DB_SSLROOTCERT.',
+      );
+    } else if (!connection.url.read) {
+      report.warn(
+        'config/database.php sets url by PHP that adopt does not read',
+        'Set DB_URL in the .env of this project to what it comes to. Its '
+            'parts win over DB_HOST and the like.',
+      );
+    }
     if (url != null && serverOfUrl(url) == null) {
       report.warn(
         'Laravel uses DB_URL, and its URL is not taken over',
@@ -194,7 +209,8 @@ final class AdoptCommand extends Command<int> {
             'and DB_DATABASE.',
       );
     }
-    if (url == null && (own['DB_URL'] ?? '').isNotEmpty) {
+    if (connection.url == (text: null, read: true) &&
+        (own['DB_URL'] ?? '').isNotEmpty) {
       // Its parts would win over the DB_* settings of Laravel.
       adopted['DB_URL'] = '';
       report.note('DB_URL of this .env is emptied: Laravel uses none.');
@@ -220,14 +236,23 @@ final class AdoptCommand extends Command<int> {
     if (supported && driver != 'sqlite') {
       prefersTls = _adoptServer(connection, driver, adopted, own, report);
     }
-    if (supported && !skipDatabase) {
+    var usable = supported;
+    if (supported) {
+      try {
+        _config({...own, ...adopted}, projectRoot);
+      } on Object catch (error) {
+        usable = false;
+        report.fail('The database settings cannot be used', '$error');
+      }
+    }
+    if (usable && !skipDatabase) {
       if (prefersTls) {
         await _resolvePreferred({...own, ...adopted}, projectRoot, (mode) {
           adopted['DB_SSLMODE'] = mode;
         }, report);
       }
       await _checkDatabase(driver, {...own, ...adopted}, projectRoot, report);
-    } else if (prefersTls) {
+    } else if (usable && prefersTls) {
       report.warn(
         'Laravel encrypts the connection when PostgreSQL offers it '
             '(sslmode prefer); Daravel has no such mode',
@@ -308,38 +333,63 @@ final class AdoptCommand extends Command<int> {
     _Report report,
   ) {
     var query = const <String, String>{};
-    if (connection.url case final url? when serverOfUrl(url) != null) {
+    if (connection.url.text case final url? when serverOfUrl(url) != null) {
       final split = splitTlsOfUrl(url);
-      query = split.tls;
+      query = split.parameters;
       adopted['DB_CONNECTION'] = driver;
       adopted['DB_URL'] = split.url;
     } else {
       adopted.putIfAbsent('DB_DATABASE', () => 'laravel');
     }
-    final tls = LaravelDatabaseTls.of(
-      connection,
-      driver,
-      query: query,
-      own: own,
-    );
+    // A mode in the URL is a setting of this project as DB_SSLMODE is, and
+    // stands there from now on: the URL may be Laravel's.
+    final ownUrl = splitTlsOfUrl(own['DB_URL'] ?? '');
+    final mine = {
+      for (final key in {...LaravelDatabaseTls.keys, 'MYSQL_ATTR_SSL_CA'})
+        if ((ownUrl.settings[key] ?? own[key] ?? '').isNotEmpty)
+          key: ownUrl.settings[key] ?? own[key]!,
+    };
+    if (ownUrl.settings.isNotEmpty) {
+      adopted.putIfAbsent('DB_URL', () => ownUrl.url);
+    }
+    final tls = LaravelDatabaseTls(connection, driver, query: query, own: mine);
+    final strictness = LaravelDatabaseTls.strictnessOf(mine, driver);
     final laravel = tls.prefers
         ? 1
         : LaravelDatabaseTls.strictnessOf(tls.settings, driver);
-    if (LaravelDatabaseTls.strictnessOf(own, driver) > laravel) {
+    // Where Laravel's mode is not known, any that this project names stays.
+    final stays = tls.isKnown
+        ? strictness > laravel
+        : strictness == 3 || mine.containsKey('DB_SSLMODE');
+    if (!stays || !tls.isKnown) {
+      for (final (title, detail) in tls.warnings) {
+        report.warn(title, detail);
+      }
+    }
+    if (ownUrl.parameters.isNotEmpty) {
+      final what = ownUrl.parameters.entries
+          .map((e) => '${e.key}=${e.value}')
+          .join(', ');
       report.note(
-        'TLS to the database: this .env is stricter than Laravel, and its '
-        'DB_SSL* settings stay.',
+        stays
+            ? '$what of its DB_URL: now DB_SSL* settings of this .env.'
+            : '$what of its DB_URL gave way to the DB_SSL* settings of '
+                  'Laravel, which are no weaker.',
+      );
+    }
+    if (stays) {
+      adopted.addAll(ownUrl.settings);
+      report.note(
+        'TLS to the database: DB_SSLMODE=${mine['DB_SSLMODE'] ?? ''} of this '
+        '.env stays${tls.isKnown ? ', it is stricter than Laravel' : ''}.',
       );
       return false;
     }
     adopted.addAll(tls.settings);
     for (final key in LaravelDatabaseTls.keys) {
-      if ((own[key] ?? '').isNotEmpty && !tls.settings.containsKey(key)) {
+      if (mine.containsKey(key) && !tls.settings.containsKey(key)) {
         adopted[key] = '';
       }
-    }
-    for (final (title, detail) in tls.warnings) {
-      report.warn(title, detail);
     }
     if (laravel > 1) {
       report.ok(
@@ -391,14 +441,17 @@ final class AdoptCommand extends Command<int> {
     }
   }
 
+  DatabaseConfig _config(Map<String, String> env, String projectRoot) =>
+      DatabaseConfig.fromEnv(
+        Env.fromMap({...env, 'DB_POOL_SIZE': '1'}),
+        basePath: projectRoot,
+      );
+
   /// The database as the application with [env] opens it, with one
   /// connection.
   DatabaseManager _manager(Map<String, String> env, String projectRoot) =>
       DatabaseManager(
-        DatabaseConfig.fromEnv(
-          Env.fromMap({...env, 'DB_POOL_SIZE': '1'}),
-          basePath: projectRoot,
-        ),
+        _config(env, projectRoot),
         drivers: const {
           'mysql': MySqlDriver.fromConfig,
           'mariadb': MySqlDriver.fromConfig,
@@ -411,13 +464,7 @@ final class AdoptCommand extends Command<int> {
     String projectRoot,
     _Report report,
   ) async {
-    final DatabaseManager manager;
-    try {
-      manager = _manager(env, projectRoot);
-    } on Object catch (error) {
-      report.fail('The database settings cannot be used', '$error');
-      return;
-    }
+    final manager = _manager(env, projectRoot);
     try {
       if (driver == 'sqlite' && !File(env['DB_DATABASE']!).existsSync()) {
         report.fail('SQLite database not found', env['DB_DATABASE']);

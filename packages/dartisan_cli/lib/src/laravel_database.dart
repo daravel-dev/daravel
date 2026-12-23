@@ -3,27 +3,49 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
-/// A value of a Laravel `config/*.php` file: [text], null for none, or
-/// [unread] when it is PHP that [LaravelConnection] does not evaluate.
-typedef LaravelValue = ({String? text, String? unread});
+/// A value of `config/database.php`: [text], null for none (what PHP takes
+/// for false). [read] is false when adopt does not know the value.
+typedef LaravelValue = ({String? text, bool read});
 
-const LaravelValue _none = (text: null, unread: null);
+const LaravelValue _none = (text: null, read: true);
+const LaravelValue _notRead = (text: null, read: false);
 
-/// What a Laravel project says about one database connection: the block of
+/// What a Laravel project says about one database connection: its entry in
 /// `config/database.php`, with `env()` read from its `.env`.
 ///
-/// No PHP runs. Read are strings, `null`, `env('KEY', default)` and the path
-/// helpers (`base_path('x')`, `storage_path('x')`, ...); anything else is
-/// reported as not read. Without the file, or without the block, the
-/// connection is the one Laravel's own `config/database.php` describes.
+/// No PHP runs. Read are plain arrays, literals, `env('KEY')` and
+/// `env('KEY', literal)`, and around the PDO options the `array_filter` and
+/// the `extension_loaded('pdo_mysql')` of Laravel's own file. Whatever else
+/// stands there is not read, never guessed. A connection that is not in the
+/// file is the one of Laravel's own file, as Laravel 11 and newer take it.
 final class LaravelConnection {
   /// The connection [name] of the project at [root], whose `.env` holds
   /// [env].
   LaravelConnection(this.root, this.name, this.env) {
     final file = File(p.join(root, 'config', 'database.php'));
-    if (file.existsSync()) {
-      _block = _blockOf(_withoutComments(file.readAsStringSync()), name);
+    if (!file.existsSync()) {
+      return;
     }
+    final config = _array(_returned(file.readAsStringSync()));
+    final connections = config == null
+        ? null
+        : _array(config['connections'] ?? '[]');
+    if (connections != null && !connections.containsKey(name)) {
+      return;
+    }
+    _isStock = false;
+    final block = _array(connections?[name] ?? '');
+    isRead =
+        block != null &&
+        // Over the connection's own values, for its reads or its writes.
+        ['read', 'write'].every(
+          (key) =>
+              !block.containsKey(key) ||
+              (_array(block[key]!)?.keys.every((k) => !_tls.contains(k)) ??
+                  false),
+        );
+    _block = block ?? const {};
+    _options = _pdoOptions(_block['options'] ?? '[]');
   }
 
   /// The Laravel project.
@@ -35,39 +57,57 @@ final class LaravelConnection {
   /// The project's `.env`.
   final Map<String, String> env;
 
-  String? _block;
+  /// Whether the connection is a plain array; else no value of it is read.
+  bool isRead = true;
 
-  static const Map<String, String> _directories = {
-    'base_path': '',
-    'app_path': 'app',
-    'config_path': 'config',
-    'database_path': 'database',
-    'public_path': 'public',
-    'resource_path': 'resources',
-    'storage_path': 'storage',
+  bool _isStock = true;
+  Map<String, String> _block = const {};
+
+  /// The PDO options by what follows `ATTR_`; null when they are not read.
+  Map<String, String>? _options = const {};
+  bool _filtered = false;
+
+  static const Set<String> _tls = {
+    'url',
+    'options',
+    'sslmode',
+    'sslrootcert',
+    'sslcert',
+    'sslkey',
   };
 
   /// The `DB_URL` of the connection (`DATABASE_URL` in the
   /// `config/database.php` of Laravel 8 to 10).
-  String? get url => _block == null
-      ? _fromEnv('DB_URL').text
-      : _read(RegExp(r'''['"]url['"]\s*=>\s*''')).text;
+  LaravelValue get url => _isStock ? fromEnv('DB_URL') : option('url');
 
   /// The value of the option [key], such as `sslmode`.
   LaravelValue option(String key) =>
-      _read(RegExp('''['"]${RegExp.escape(key)}['"]\\s*=>\\s*'''));
+      isRead ? _evaluate(_block[key] ?? 'null') : _notRead;
 
   /// The value of the PDO option `MYSQL_ATTR_[attribute]`, by its old name
   /// or as `Pdo\Mysql::ATTR_[attribute]`.
-  LaravelValue attribute(String attribute) =>
-      _read(RegExp('ATTR_$attribute\\s*\\)?\\s*=>\\s*'));
+  LaravelValue attribute(String attribute) => switch (_options) {
+    final options? when isRead => _evaluate(options[attribute] ?? 'null'),
+    _ => _notRead,
+  };
+
+  /// Whether `MYSQL_ATTR_SSL_VERIFY_SERVER_CERT` is there and false. Inside
+  /// `array_filter`, which drops a false one, it is not there.
+  bool get checksNothing =>
+      !_filtered &&
+      (_options?.containsKey('SSL_VERIFY_SERVER_CERT') ?? false) &&
+      attribute('SSL_VERIFY_SERVER_CERT') == _none;
+
+  /// The variable [key] of the `.env`, as Laravel's `env()` returns it.
+  LaravelValue fromEnv(String key) => switch (env[key]?.toLowerCase()) {
+    null || '' || '0' || 'null' || '(null)' || 'empty' || '(empty)' => _none,
+    'false' || '(false)' => _none,
+    _ => (text: env[key], read: true),
+  };
 
   /// [path] as an absolute one: PHP reads a relative one from the directory
   /// it runs in, the project for `artisan` and `public` for a web request.
   String file(String path) {
-    if (p.isAbsolute(path)) {
-      return path;
-    }
     final inPublic = p.normalize(p.join(root, 'public', path));
     final inRoot = p.normalize(p.join(root, path));
     return !File(inRoot).existsSync() && File(inPublic).existsSync()
@@ -75,94 +115,141 @@ final class LaravelConnection {
         : inRoot;
   }
 
-  LaravelValue _read(RegExp key) {
-    final block = _block;
-    final match = block == null ? null : key.firstMatch(block);
-    return match == null
-        ? _none
-        : _evaluate(_expression(block!, match.end).trim());
-  }
-
-  LaravelValue _fromEnv(String key) => (text: _present(env[key]), unread: null);
-
-  /// [value], or null for what Laravel's `env()` and `array_filter` make
-  /// none of.
-  static String? _present(String? value) =>
-      switch (value?.trim().toLowerCase()) {
-        null || '' || 'null' || '(null)' || 'empty' || '(empty)' => null,
-        'false' || '(false)' => null,
-        _ => value!.trim(),
-      };
-
   LaravelValue _evaluate(String code) {
-    final literal = _literal(code);
-    if (literal != null) {
-      return (text: literal.isEmpty ? null : literal, unread: null);
+    if (_literal(code) case final value?) {
+      return value;
     }
-    if (const {'null', 'false'}.contains(code.toLowerCase())) {
-      return _none;
+    final call = RegExp(r'^\\?env\(').firstMatch(code);
+    if (call == null) {
+      return _notRead;
     }
-    if (code.toLowerCase() == 'true') {
-      return (text: 'true', unread: null);
+    final key = _expression(code, call.end);
+    var end = call.end + key.length;
+    LaravelValue? fallback = _none;
+    if (code.startsWith(',', end)) {
+      final second = _expression(code, end + 1);
+      end += 1 + second.length;
+      fallback = _literal(second.trim());
     }
-    final call = RegExp(r'^\\?(\w+)\s*\(').firstMatch(code);
-    if (call != null) {
-      final arguments = <String>[];
-      var at = call.end;
-      while (at < code.length) {
-        final argument = _expression(code, at);
-        arguments.add(argument.trim());
-        at += argument.length;
-        if (at >= code.length || code[at] != ',') {
-          break;
-        }
-        at++;
-      }
-      // Nothing behind the call: `env('A') ?: 'b'` is not this call's value.
-      if (at == code.length - 1 && code[at] == ')') {
-        final function = call[1]!;
-        final first = _literal(arguments.first);
-        if (function == 'env' && first != null) {
-          // Set but empty is not missing: the default is not used.
-          return env.containsKey(first)
-              ? _fromEnv(first)
-              : arguments.length > 1 && arguments[1].isNotEmpty
-              ? _evaluate(arguments[1])
-              : _none;
-        }
-        if (_directories[function] case final directory?) {
-          final inner = _evaluate(arguments.first);
-          if (inner.text case final path?) {
-            return (
-              text: p.normalize(
-                p.join(root, directory, path.replaceFirst(RegExp('^/+'), '')),
-              ),
-              unread: null,
-            );
-          }
-        }
-      }
+    final variable = _string(key.trim());
+    // Nothing behind the call: `env('A') ?: 'b'` is not its value.
+    if (variable == null || fallback == null || code.substring(end) != ')') {
+      return _notRead;
     }
-    // An expression around variables that are not set has nothing to say.
-    final names = RegExp(r'''\benv\(\s*['"](\w+)['"]''')
-        .allMatches(code)
-        .map((m) => m[1]!);
-    return names.isNotEmpty && names.every((n) => _present(env[n]) == null)
-        ? _none
-        : (text: null, unread: code);
+    // Set but empty is not missing: the default is not used.
+    return env.containsKey(variable) ? fromEnv(variable) : fallback;
   }
 
-  /// The string [code] is, when it is one literal without a variable.
-  static String? _literal(String code) {
-    if (code.length < 2 ||
-        (code[0] != "'" && code[0] != '"') ||
-        _stringEnd(code, 0) != code.length) {
+  /// The value of [code] when it is a literal, else null.
+  static LaravelValue? _literal(String code) {
+    final text = _string(code);
+    return switch (text ?? code.toLowerCase()) {
+      '' when text == null => null,
+      '' || '0' => _none,
+      'null' || 'false' when text == null => _none,
+      final value
+          when text != null || RegExp(r'^(\d+|true)$').hasMatch(value) =>
+        (text: value, read: true),
+      _ => null,
+    };
+  }
+
+  /// The text of [code] when it is one string literal, else null: one in
+  /// double quotes only without a variable or an escape.
+  static String? _string(String code) {
+    if (!code.startsWith(RegExp('[\'"]')) ||
+        _stringEnd(code, 0) != code.length ||
+        code.length < 2 ||
+        !code.endsWith(code[0])) {
       return null;
     }
     final text = code.substring(1, code.length - 1);
-    return code[0] == '"' && text.contains(r'$')
+    return code[0] == "'"
+        ? text.replaceAllMapped(RegExp(r"\\(['\\])"), (m) => m[1]!)
+        : text.contains(RegExp(r'[$\\]'))
         ? null
-        : text.replaceAllMapped(RegExp(r'''\\(['"\\])'''), (m) => m[1]!);
+        : text;
+  }
+
+  Map<String, String>? _pdoOptions(String code) {
+    var options = code;
+    final loaded = RegExp(
+      r'''^\\?extension_loaded\(\s*['"]pdo_mysql['"]\s*\)\s*\?(.*):\s*\[\s*\]$''',
+      dotAll: true,
+    ).firstMatch(options);
+    options = (loaded?[1] ?? options).trim();
+    final filter = RegExp(
+      r'^\\?array_filter\((.*?),?\s*\)$',
+      dotAll: true,
+    ).firstMatch(options);
+    _filtered = filter != null;
+    return _array((filter?[1] ?? options).trim(), _attribute);
+  }
+
+  /// What follows `ATTR_` in the PDO option [code], which Laravel's own file
+  /// writes in two ways at once for PHP 8.5; null for any other key.
+  static String? _attribute(String code) {
+    final both = RegExp(
+      r'^\(\s*PHP_VERSION_ID\s*>=\s*80500\s*\?([^?:]+::\w+)\s*:([^?:]+::\w+)\s*\)$',
+    ).firstMatch(code);
+    if (both != null) {
+      final name = _attribute(both[1]!.trim());
+      return name == _attribute(both[2]!.trim()) ? name : null;
+    }
+    return RegExp(r'^(?:\\?PDO::(?:MYSQL_)?|\\?(?:Pdo\\)?Mysql::)ATTR_(\w+)$')
+        .firstMatch(code)?[1];
+  }
+
+  /// The entries of [code] when it is one plain array whose keys [key]
+  /// reads, else null.
+  static Map<String, String>? _array(
+    String code, [
+    String? Function(String code) key = _string,
+  ]) {
+    if (!code.startsWith('[')) {
+      return null;
+    }
+    final entries = <String, String>{};
+    for (var at = 1; at < code.length; at++) {
+      final item = _expression(code, at);
+      at += item.length;
+      if (item.trim().isNotEmpty) {
+        final before = _expression(item, 0, arrow: true);
+        final name = key(before.trim());
+        if (name == null || before.length == item.length) {
+          return null;
+        }
+        entries[name] = item.substring(before.length + 2).trim();
+      }
+      if (!code.startsWith(',', at)) {
+        return code.substring(at) == ']' ? entries : null;
+      }
+    }
+    return null;
+  }
+
+  /// The expression at [start]: up to the `,`, the `;` or the closing
+  /// bracket that is not its own, and with [arrow] up to a `=>`.
+  static String _expression(String code, int start, {bool arrow = false}) {
+    var depth = 0;
+    var i = start;
+    while (i < code.length) {
+      final c = code[i];
+      if (c == "'" || c == '"') {
+        i = _stringEnd(code, i);
+        continue;
+      }
+      if ('[({'.contains(c)) {
+        depth++;
+      } else if (depth == 0 &&
+          (',;])}'.contains(c) || (arrow && code.startsWith('=>', i)))) {
+        break;
+      } else if ('])}'.contains(c)) {
+        depth--;
+      }
+      i++;
+    }
+    return code.substring(start, i);
   }
 
   /// Where the string that starts at [start] ends (after its quote).
@@ -177,95 +264,60 @@ final class LaravelConnection {
     return code.length;
   }
 
-  /// The expression at [start]: up to the `,` or the closing bracket that is
-  /// not its own.
-  static String _expression(String code, int start) {
-    var depth = 0;
-    var i = start;
-    while (i < code.length) {
-      final c = code[i];
-      if (c == "'" || c == '"') {
-        i = _stringEnd(code, i);
-        continue;
-      }
-      if (c == '[' || c == '(' || c == '{') {
-        depth++;
-      } else if (c == ']' || c == ')' || c == '}') {
-        if (depth == 0) {
-          break;
-        }
-        depth--;
-      } else if (depth == 0 && (c == ',' || c == ';')) {
-        break;
-      }
-      i++;
+  /// What the file [source] returns, when a `return` of its own says it
+  /// (not one inside an `if`), else nothing.
+  static String _returned(String source) {
+    final code = _withoutComments(source);
+    // No heredoc, and no `if (...): ... endif`.
+    if (!code.startsWith('<?php') ||
+        code.contains(RegExp(r'<<<|\bend(if|switch|for|foreach|while)\b'))) {
+      return '';
     }
-    return code.substring(start, i);
-  }
-
-  /// The array of the connection [name] in [code], or null.
-  static String? _blockOf(String code, String name) {
-    final connections = RegExp(r'''['"]connections['"]\s*=>\s*''')
-        .firstMatch(code);
-    if (connections == null) {
-      return null;
+    for (var at = 5; at < code.length; at++) {
+      final statement = _expression(code, at);
+      at += statement.length;
+      final returned = RegExp(
+        r'^\s*return\b(.*)$',
+        dotAll: true,
+      ).firstMatch(statement);
+      if (returned != null) {
+        return code.startsWith(';', at) ? returned[1]!.trim() : '';
+      }
+      if (statement.contains(RegExp(r'\breturn\b'))) {
+        return ''; // Another one before it, under a condition.
+      }
     }
-    final all = _expression(code, connections.end);
-    final match = RegExp(
-      '''['"]${RegExp.escape(name)}['"]\\s*=>\\s*(?=\\[|array\\b)''',
-    ).firstMatch(all);
-    return match == null ? null : _expression(all, match.end);
+    return '';
   }
 
   /// [code] with its comments blanked out; strings are kept.
-  static String _withoutComments(String code) {
-    final out = StringBuffer();
-    var i = 0;
-    while (i < code.length) {
-      final c = code[i];
-      if (c == "'" || c == '"') {
-        final end = _stringEnd(code, i);
-        out.write(code.substring(i, end));
-        i = end;
-      } else if (code.startsWith('/*', i)) {
-        final end = code.indexOf('*/', i + 2);
-        i = end < 0 ? code.length : end + 2;
-        out.write(' ');
-      } else if (code.startsWith('//', i) ||
-          (c == '#' && !code.startsWith('#[', i))) {
-        final end = code.indexOf('\n', i);
-        i = end < 0 ? code.length : end;
-      } else {
-        out.write(c);
-        i++;
-      }
-    }
-    return '$out';
-  }
+  static String _withoutComments(String code) => code.replaceAllMapped(
+    RegExp(
+      r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|/\*.*?\*/|(?://|#(?!\[))[^\n]*""",
+      dotAll: true,
+    ),
+    (m) => m[0]!.startsWith(RegExp('[\'"]')) ? m[0]! : ' ',
+  );
 }
 
 /// How a Laravel application's database connection uses TLS, as the settings
 /// Daravel reads.
 final class LaravelDatabaseTls {
-  LaravelDatabaseTls._(this._own);
-
-  /// Reads it for [connection], whose driver is [driver] (`pgsql`, `mysql`
-  /// or `mariadb`) and whose `DB_URL` has the query parameters [query].
-  /// [own] is the `.env` of this project: a file it names stands in for one
-  /// of Laravel that cannot be found or read out.
-  factory LaravelDatabaseTls.of(
-    LaravelConnection connection,
+  /// Reads it for [from], whose driver is [driver] (`pgsql`, `mysql` or
+  /// `mariadb`) and whose `DB_URL` has the TLS parameters [query]. [own] is
+  /// the `.env` of this project: a file it names stands in for one of
+  /// Laravel that cannot be found.
+  LaravelDatabaseTls(
+    LaravelConnection from,
     String driver, {
     Map<String, String> query = const {},
-    Map<String, String> own = const {},
+    this._own = const {},
   }) {
-    final tls = LaravelDatabaseTls._(own);
     if (driver == 'pgsql') {
-      tls._postgres(connection, query);
+      _postgres(from, query);
     } else {
-      tls._mysql(connection, query);
+      _mysql(from, query);
     }
-    return tls;
   }
 
   /// The settings of `.env` this describes; empty ones have no value there.
@@ -276,6 +328,8 @@ final class LaravelDatabaseTls {
     'DB_SSLKEY',
   };
 
+  final Map<String, String> _own;
+
   /// `DB_SSLMODE` and the files that go with it; empty for no TLS.
   final Map<String, String> settings = {};
 
@@ -283,87 +337,121 @@ final class LaravelDatabaseTls {
   /// not (`prefer`, its default for PostgreSQL). Daravel has no such mode.
   bool prefers = false;
 
-  final Map<String, String> _own;
+  /// Whether the mode is Laravel's. When it could not be read, [settings]
+  /// holds `verify-full`, which is no weaker, and [warnings] says so.
+  bool isKnown = true;
 
   /// What the settings do not say, and what to do about it.
   final List<(String, String)> warnings = [];
 
   /// The modes from the weakest to the strictest, by libpq's names and
   /// MySQL's.
-  static int strictness(String? mode) =>
-      switch (mode?.trim().toLowerCase().replaceAll('_', '-')) {
-        null || '' || 'disable' || 'disabled' => 0,
-        'allow' || 'prefer' || 'preferred' => 1,
-        'require' || 'required' => 2,
-        _ => 3,
-      };
+  static int strictness(String? mode) => switch (_normal(mode)) {
+    '' || 'disable' || 'disabled' => 0,
+    'allow' || 'prefer' || 'preferred' => 1,
+    final name when name.startsWith('verify') => 3,
+    _ => 2,
+  };
 
-  /// [strictness] of what the [env] of a Daravel application asks of a
-  /// [driver]: a CA alone means that the server is checked, and on MySQL and
-  /// MariaDB so does one with any mode but `disable`.
+  static String _normal(String? mode) =>
+      (mode ?? '').trim().toLowerCase().replaceAll('_', '-');
+
+  /// [strictness] of what the settings [env] of a Daravel application ask of
+  /// a [driver]: a CA alone means that the server is checked, and on MySQL
+  /// and MariaDB so does one with any mode but `disable`.
   static int strictnessOf(Map<String, String> env, String driver) {
     final mode = strictness(env['DB_SSLMODE']);
     final hasCa = [
       'DB_SSLROOTCERT',
       if (driver != 'pgsql') 'MYSQL_ATTR_SSL_CA',
     ].any((key) => (env[key] ?? '').isNotEmpty);
-    final unset = (env['DB_SSLMODE'] ?? '').trim().isEmpty;
+    final unset = _normal(env['DB_SSLMODE']).isEmpty;
     return hasCa && (unset || (driver != 'pgsql' && mode > 0)) ? 3 : mode;
   }
 
-  /// The first of [values] with a text, else the first that was not read.
-  static LaravelValue _first(List<LaravelValue> values) => values.firstWhere(
-    (v) => v.text != null,
-    orElse: () =>
-        values.firstWhere((v) => v.unread != null, orElse: () => _none),
-  );
+  /// The value of the configuration, or what the `.env` says when that has
+  /// none: Laravel does not use it then, but it says what was wanted.
+  static LaravelValue _or(LaravelValue configured, LaravelValue inEnv) =>
+      configured == _none ? inEnv : configured;
+
+  void _unknownMode() {
+    isKnown = false;
+    settings['DB_SSLMODE'] = 'verify-full';
+  }
+
+  void _warnNotRead(String what, String key) => warnings.add((
+    'config/database.php sets $what by PHP that adopt does not read',
+    'Set $key in the .env of this project to what it comes to.',
+  ));
 
   /// Takes the file [key] of this project's own `.env`; false without one.
   bool _useOwn(String key) {
     final file = _own[key] ?? '';
-    if (file.isEmpty) {
-      return false;
+    if (file.isNotEmpty) {
+      settings[key] = file;
     }
-    settings[key] = file;
-    return true;
+    return file.isNotEmpty;
   }
 
-  void _file(LaravelConnection from, String key, LaravelValue value) {
-    if (value.unread case final code? when !_useOwn(key)) {
-      warnings.add((
-        'config/database.php names a TLS file by PHP that is not read here: '
-            '$code',
-        'Set $key in the .env of this project.',
-      ));
+  void _file(
+    LaravelConnection from,
+    String key,
+    String what,
+    LaravelValue value,
+  ) {
+    if (!value.read) {
+      _useOwn(key);
+      _warnNotRead(what, key);
     }
     if (value.text case final path?) {
       final file = from.file(path);
-      if (File(file).existsSync()) {
+      if (File(file).existsSync() ||
+          !File(_own[key] ?? '').existsSync() ||
+          !_useOwn(key)) {
         settings[key] = file;
-      } else if (!File(_own[key] ?? '').existsSync() || !_useOwn(key)) {
-        settings[key] = file;
-        warnings.add((
-          '$file is not on this machine',
-          'The Laravel application reads it for TLS to the database. Put it '
-              'there, or set $key to where it is.',
-        ));
+        if (!File(file).existsSync()) {
+          warnings.add((
+            '$file is not on this machine',
+            'The Laravel application reads it for TLS to the database. Put '
+                'it there, or set $key to where it is.',
+          ));
+        }
       }
     }
   }
 
   void _mysql(LaravelConnection from, Map<String, String> query) {
-    final ca = _first([
+    if (from.isRead && from._options == null) {
+      _warnNotRead('the PDO options', 'DB_SSLMODE and DB_SSLROOTCERT');
+    }
+    if (from._options == null || !from.isRead) {
+      _unknownMode();
+      _useOwn('DB_SSLROOTCERT');
+      return;
+    }
+    final ca = _or(
       from.attribute('SSL_CA'),
-      from._fromEnv('MYSQL_ATTR_SSL_CA'),
-      (text: query['sslrootcert'], unread: null),
-      from._fromEnv('DB_SSLROOTCERT'),
-    ]);
-    final directory = from.attribute('SSL_CAPATH') != _none;
-    final certificate =
-        from.attribute('SSL_CERT') != _none ||
-        from.attribute('SSL_KEY') != _none;
-    final mode = query['sslmode'] ?? from._fromEnv('DB_SSLMODE').text;
-    if (ca.text != null && _checksNothing(from)) {
+      _or(
+        from.fromEnv('MYSQL_ATTR_SSL_CA'),
+        _or((
+          text: query['sslrootcert'],
+          read: true,
+        ), from.fromEnv('DB_SSLROOTCERT')),
+      ),
+    );
+    final verify = from.attribute('SSL_VERIFY_SERVER_CERT');
+    final directory = from.attribute('SSL_CAPATH');
+    final certificate = _or(
+      from.attribute('SSL_CERT'),
+      from.attribute('SSL_KEY'),
+    );
+    // As PDO MySQL: with any of them there is TLS, and the server verified.
+    final tls = [ca, directory, certificate, from.attribute('SSL_CIPHER')];
+    var caIsOwn = false;
+    if (!verify.read) {
+      _warnNotRead('MYSQL_ATTR_SSL_VERIFY_SERVER_CERT', 'DB_SSLMODE');
+    }
+    if (ca.text != null && from.checksNothing) {
       settings['DB_SSLMODE'] = 'require';
       warnings.add((
         'Laravel does not check the certificate of the database server '
@@ -372,17 +460,19 @@ final class LaravelDatabaseTls {
             '(DB_SSLMODE=require). DB_SSLMODE=verify-full with '
             'DB_SSLROOTCERT=${from.file(ca.text!)} checks it.',
       ));
-    } else if (ca != _none || directory || certificate) {
-      // As PDO MySQL: with any of them the server is verified.
+    } else if (tls.any((value) => value != _none)) {
       settings['DB_SSLMODE'] = 'verify-full';
-      _file(from, 'DB_SSLROOTCERT', ca);
-    } else if (mode != null) {
+      isKnown = tls.any((value) => value.text != null);
+      caIsOwn = ca == _none && _useOwn('DB_SSLROOTCERT');
+      _file(from, 'DB_SSLROOTCERT', 'MYSQL_ATTR_SSL_CA', ca);
+    } else if (!from.url.read) {
+      _unknownMode();
+      _useOwn('DB_SSLROOTCERT');
+    } else if (query['sslmode'] ?? from.fromEnv('DB_SSLMODE').text
+        case final mode?) {
       settings['DB_SSLMODE'] = mode;
     }
-    final caIsOwn = ca == _none && (directory || certificate)
-        ? _useOwn('DB_SSLROOTCERT')
-        : false;
-    if (directory && ca == _none && !caIsOwn) {
+    if (directory != _none && ca == _none && !caIsOwn) {
       warnings.add((
         'Laravel reads the CA of the database server from a directory '
             '(MYSQL_ATTR_SSL_CAPATH)',
@@ -390,7 +480,7 @@ final class LaravelDatabaseTls {
             'project.',
       ));
     }
-    if (certificate) {
+    if (certificate != _none) {
       warnings.add((
         'Laravel shows the database server a client certificate '
             '(MYSQL_ATTR_SSL_CERT)',
@@ -400,107 +490,131 @@ final class LaravelDatabaseTls {
     }
   }
 
-  /// Whether `MYSQL_ATTR_SSL_VERIFY_SERVER_CERT` is there and false. Not
-  /// inside `array_filter`, which drops a false one: PDO then checks.
-  static bool _checksNothing(LaravelConnection from) {
-    final block = from._block;
-    return block != null &&
-        block.contains(RegExp(r'ATTR_SSL_VERIFY_SERVER_CERT\s*\)?\s*=>')) &&
-        !block.contains(RegExp(r'\barray_filter\s*\(')) &&
-        from.attribute('SSL_VERIFY_SERVER_CERT') == _none;
-  }
+  static const Set<String> _postgresModes = {
+    'disable',
+    'allow',
+    'prefer',
+    'require',
+    'verify-ca',
+    'verify-full',
+  };
 
   void _postgres(LaravelConnection from, Map<String, String> query) {
     LaravelValue value(String key, String env) => query[key] != null
-        ? (text: query[key], unread: null)
-        : _first([from.option(key), from._fromEnv(env)]);
-    final configured = from.option('sslmode');
-    if (configured.unread case final code?) {
-      warnings.add((
-        'config/database.php sets sslmode by PHP that is not read here: '
-            '$code',
-        'Set DB_SSLMODE in the .env of this project.',
-      ));
+        ? (text: query[key], read: true)
+        : _or(from.option(key), from.fromEnv(env));
+    void clientCertificate() {
+      _file(from, 'DB_SSLCERT', 'sslcert', value('sslcert', 'DB_SSLCERT'));
+      _file(from, 'DB_SSLKEY', 'sslkey', value('sslkey', 'DB_SSLKEY'));
     }
+
+    if (!from.isRead) {
+      keys.forEach(_useOwn);
+      _unknownMode();
+      return;
+    }
+    final ca = value('sslrootcert', 'DB_SSLROOTCERT');
     // A DB_SSLMODE that config/database.php does not read (up to Laravel 12
     // it holds 'prefer') still says what was wanted.
-    final inEnv = from._fromEnv('DB_SSLMODE').text;
-    var mode =
+    final configured = from.option('sslmode');
+    final inEnv = from.fromEnv('DB_SSLMODE').text;
+    final mode =
         query['sslmode'] ??
         (strictness(inEnv) > strictness(configured.text)
             ? inEnv
             : configured.text ?? inEnv) ??
         'prefer';
-    final ca = value('sslrootcert', 'DB_SSLROOTCERT');
-    final hasCa = ca != _none;
-    switch (strictness(mode)) {
-      case 0:
-        settings['DB_SSLMODE'] = 'disable';
-        return;
-      case 1:
-        prefers = true;
-      case 2 when !hasCa:
-        settings['DB_SSLMODE'] = 'require';
-      default:
-        // libpq checks the chain for `require` with a CA and for
-        // `verify-ca`; Daravel checks the host name with it.
-        if (strictness(mode) < 3 || mode.toLowerCase().endsWith('ca')) {
-          warnings.add((
-            'Laravel checks the certificate of the database server, but not '
-                'its host name (sslmode $mode)',
-            'Daravel checks both (DB_SSLMODE=verify-full): DB_HOST must be a '
-                'name the certificate has.',
-          ));
-          mode = 'verify-full';
-        }
-        settings['DB_SSLMODE'] = mode;
-        // `system`: the CAs of the machine, which are Daravel's default.
-        if (ca.text != 'system') {
-          _file(from, 'DB_SSLROOTCERT', ca);
-        }
-        if (!hasCa && !_useOwn('DB_SSLROOTCERT')) {
-          warnings.add((
-            'Laravel checks the certificate of the database server without '
-                'naming a CA',
-            'libpq then reads ~/.postgresql/root.crt, and Daravel the CAs of '
-                'the machine: set DB_SSLROOTCERT when the CA is another.',
-          ));
-        }
+    if (query['sslmode'] == null && !(configured.read && from.url.read)) {
+      _unknownMode();
+      if (!configured.read) {
+        _warnNotRead('sslmode', 'DB_SSLMODE');
+      }
+    } else if (!_postgresModes.contains(_normal(mode))) {
+      _unknownMode();
+      _warnNotRead('sslmode ("$mode")', 'DB_SSLMODE');
+    } else {
+      switch (strictness(mode)) {
+        case 0:
+          settings['DB_SSLMODE'] = 'disable';
+          return;
+        case 1:
+          prefers = true;
+          clientCertificate();
+          return;
+        case 2 when ca == _none:
+          settings['DB_SSLMODE'] = 'require';
+          clientCertificate();
+          return;
+      }
+      settings['DB_SSLMODE'] = 'verify-full';
+      // libpq checks the chain for `require` with a CA and for `verify-ca`;
+      // Daravel checks the host name with it.
+      if (_normal(mode) != 'verify-full') {
+        warnings.add((
+          'Laravel checks the certificate of the database server, but not '
+              'its host name (sslmode $mode)',
+          'Daravel checks both (DB_SSLMODE=verify-full): DB_HOST must be a '
+              'name the certificate has.',
+        ));
+      }
+      if (ca == _none && !_useOwn('DB_SSLROOTCERT')) {
+        warnings.add((
+          'Laravel checks the certificate of the database server without '
+              'naming a CA',
+          'libpq then reads ~/.postgresql/root.crt, and Daravel the CAs of '
+              'the machine: set DB_SSLROOTCERT when the CA is another.',
+        ));
+      }
     }
-    _file(from, 'DB_SSLCERT', value('sslcert', 'DB_SSLCERT'));
-    _file(from, 'DB_SSLKEY', value('sslkey', 'DB_SSLKEY'));
+    // `system`: the CAs of the machine, which are Daravel's default.
+    if (ca.text != 'system') {
+      _file(from, 'DB_SSLROOTCERT', 'sslrootcert', ca);
+    }
+    clientCertificate();
   }
 }
 
-/// The parameters of a `DB_URL` that [LaravelDatabaseTls] turns into
-/// settings of their own.
-const Set<String> _tlsParameters = {
-  'sslmode',
-  'sslrootcert',
-  'sslcert',
-  'sslkey',
+/// The settings the TLS parameters of a `DB_URL` stand for.
+const Map<String, String> _tlsParameters = {
+  'sslmode': 'DB_SSLMODE',
+  'sslrootcert': 'DB_SSLROOTCERT',
+  'sslcert': 'DB_SSLCERT',
+  'sslkey': 'DB_SSLKEY',
 };
 
-/// [url] without its TLS parameters, and those parameters.
-({String url, Map<String, String> tls}) splitTlsOfUrl(String url) {
-  final uri = Uri.tryParse(url);
-  final tls = {
-    for (final MapEntry(:key, :value)
-        in (uri?.queryParameters ?? const <String, String>{}).entries)
-      if (_tlsParameters.contains(key) && value.isNotEmpty) key: value,
-  };
+/// [url] without its TLS parameters, those [parameters], and the [settings]
+/// they stand for. A URL that cannot be decoded stays as it is: whoever
+/// connects with it says what is wrong.
+({String url, Map<String, String> parameters, Map<String, String> settings})
+splitTlsOfUrl(String url) {
+  final parameters = <String, String>{};
+  try {
+    for (final MapEntry(:key, :value) in Uri.parse(
+      url,
+    ).queryParameters.entries) {
+      if (_tlsParameters.containsKey(key) && value.isNotEmpty) {
+        parameters[key] = value;
+      }
+    }
+  } on Object {
+    return (url: url, parameters: const {}, settings: const {});
+  }
   final mark = url.indexOf('?');
-  if (uri == null || tls.isEmpty || mark < 0) {
-    return (url: url, tls: const {});
+  if (parameters.isEmpty || mark < 0) {
+    return (url: url, parameters: const {}, settings: const {});
   }
   // The text itself, so what stays is not encoded another way.
   final kept = url
       .substring(mark + 1)
       .split('&')
-      .where((part) => !_tlsParameters.contains(part.split('=').first));
+      .where((part) => !_tlsParameters.containsKey(part.split('=').first));
   return (
     url: url.substring(0, mark) + (kept.isEmpty ? '' : '?${kept.join('&')}'),
-    tls: tls,
+    parameters: parameters,
+    settings: {
+      for (final MapEntry(:key, :value) in parameters.entries)
+        _tlsParameters[key]!: value,
+    },
   );
 }
 
