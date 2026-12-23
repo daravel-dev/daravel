@@ -549,7 +549,7 @@ Relay yang gagal dijalankan (Redis mati) dijalankan lagi oleh client
 berikutnya.
 
 ## Beberapa aplikasi
-<!-- sha256:0def244d4433 -->
+<!-- sha256:315c44013f91 -->
 
 Satu server dapat melayani beberapa aplikasi Pusher, seperti
 `reverb.apps.apps` di Reverb: masing-masing punya key, secret, origin yang
@@ -600,8 +600,11 @@ float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
 minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
 `rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
 boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
-`"off"`); bila menyala, `max_attempts` dan `decay_seconds` di dalam
-`rate_limiting` minimal 1. `encryption_master_key` berupa base64;
+`"off"`), begitu pula `terminate_on_limit`; bila menyala, `max_attempts` dan
+`decay_seconds` di dalam `rate_limiting` minimal 1. `rate_limiting` sendiri
+berupa objek, atau tidak ada (tidak ditulis, `null`, `false`, teks kosong,
+atau `[]`): `true` atau sebuah angka melanggar aturan, bukannya membiarkan
+aplikasi itu tanpa batas laju. `encryption_master_key` berupa base64;
 pemeriksaan konfigurasi memperingatkan key di `REVERB_APPS` yang bukan 32
 byte (`openssl rand -base64 32`). Membaca entri `REVERB_APPS` yang melanggar
 aturan menghentikan boot dengan `ConfigException` yang menyebutkannya.
@@ -664,7 +667,7 @@ bila queue tidak punya signal store sama sekali. `reverb:stats` membaca
 `/metrics` server (`METRICS_ENABLED=true`; `--url`, `--token`, `--json`).
 
 ## Dashboard Reverb
-<!-- sha256:d64e47100260 -->
+<!-- sha256:a42c6a83c062 -->
 
 `withReverb()` menyajikan dashboard di `/reverb` dari aplikasi HTTP (bukan
 dari `reverb:start`):
@@ -692,7 +695,12 @@ http atau https, dibaca dalam 2 detik, dan ditampilkan sebagai "Metrics
 unreachable" bila tidak menjawab, tanpa URL atau token).
 Halaman ini diperbarui lewat server-sent events (`GET /reverb/api/stream`,
 tiap detik); `GET /reverb/api/stats` sama dengan keluaran
-`reverb:stats --json`, dan `GET /reverb/api/apps` mendaftar aplikasinya.
+`reverb:stats --json`, dan `GET /reverb/api/apps` mendaftar aplikasi dari
+provider yang diberikan ke `withReverb(apps:)`, sama seperti tab **Apps**.
+Dari sebuah tabel, yang didaftar adalah 500 baris pertama, dan `note`
+memberi tahu bila masih ada lagi; provider buatan sendiri
+(`"provider": "custom"`) bisa menemukan aplikasi, tetapi tidak bisa
+mendaftarnya.
 
 Di luar `APP_ENV=local` (termasuk `testing`), setiap route dashboard,
 termasuk restart, menjawab `403` kecuali `ReverbDashboard.auth` (per

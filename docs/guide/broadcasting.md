@@ -581,9 +581,12 @@ are whole numbers (`60`, or `60.0` as PHP writes a float), or their text
 (`"60"`); `max_message_size` and `activity_timeout` are at least 1;
 `max_connections` of 0 or less is no quota. `rate_limiting.enabled` is
 `true` or `false`, or what the environment's booleans accept (`1`, `0`,
-`"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`); when it is on,
-`max_attempts` and `decay_seconds` are at least 1. `encryption_master_key`
-is base64; the config check warns of one in `REVERB_APPS` that is not 32
+`"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`), and so is
+`terminate_on_limit`; when it is on, `max_attempts` and `decay_seconds` are
+at least 1. `rate_limiting` itself is an object, or none (left out, `null`,
+`false`, an empty text or `[]`): `true` or a number breaks the rules rather
+than leave the application without a limit. `encryption_master_key` is
+base64; the config check warns of one in `REVERB_APPS` that is not 32
 bytes (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS` that
 breaks a rule stops the boot with a `ConfigException` naming it.
 
@@ -670,7 +673,10 @@ https only, read within 2 seconds, and shown as "Metrics unreachable"
 when it does not answer, without the URL or the token). The page
 updates over server-sent events (`GET /reverb/api/stream`, every second);
 `GET /reverb/api/stats` is what `reverb:stats --json` prints, and
-`GET /reverb/api/apps` lists the applications.
+`GET /reverb/api/apps` lists the applications of the provider given to
+`withReverb(apps:)`, as the **Apps** tab does. Of a table it lists the first
+500 rows, and says in `note` when there are more; a provider of your own
+(`"provider": "custom"`) finds applications but cannot list them.
 
 Outside `APP_ENV=local` (`testing` too), every route of the dashboard, the
 restart included, answers `403` unless `ReverbDashboard.auth` (per request,
