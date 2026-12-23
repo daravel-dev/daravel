@@ -75,6 +75,9 @@ final class _Call {
   bool named = false;
   bool reused = false;
 
+  /// Whether the server has parsed its statement for this call.
+  bool parsed = false;
+
   /// Whether the server has bound it: from then on it may have done its work.
   bool bound = false;
 
@@ -201,6 +204,10 @@ final class PgWireConnection implements PgConnection {
   /// their names are: the pool may forget a [PgStatement] and make another one
   /// for the same text.
   final Map<String, _Kept> _prepared = <String, _Kept>{};
+
+  /// The names of statements that the server may have and [_prepared] does
+  /// not: closed with the next batch.
+  final Set<String> _leftOver = <String>{};
 
   /// The runs of a statement, on any connection of the pool, before it is
   /// prepared by name: one that comes once is not worth it.
@@ -520,7 +527,9 @@ final class PgWireConnection implements PgConnection {
         _row(_expected(call), start, end);
       case 0x32: // 2, BindComplete
         _expected(call).bound = true;
-      case 0x31 || 0x33 || 0x74: // 1, 3, t: parsed, closed, its parameters
+      case 0x31: // 1, ParseComplete
+        _expected(call).parsed = true;
+      case 0x33 || 0x74: // 3, t: closed, its parameters
         _expected(call);
       case 0x54: // T, RowDescription
         _expected(call).columns = _described(call!, start, end);
@@ -760,6 +769,7 @@ final class PgWireConnection implements PgConnection {
       ..tag = tag;
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
+      _leftOver.clear();
     } else if (tag.startsWith('ALTER') || tag.startsWith('DROP')) {
       _statements.generation++;
     }
@@ -788,6 +798,9 @@ final class PgWireConnection implements PgConnection {
         final code = _staleCode(call);
         if (!call.reused || code != null) {
           _prepared.remove(call.statement.sql);
+          if (call.reused || call.parsed) {
+            _leftOver.add(call.statement.name);
+          }
         }
         if (code != null && !code.startsWith('22')) {
           // Its table has changed, or the server no longer has it: then what
@@ -846,6 +859,8 @@ final class PgWireConnection implements PgConnection {
 
   void _finished(_Call call) {
     _active = null;
+    // Before the next one is sent.
+    _noteLost(call);
     if (_at == _end && _bytes.length > _largeChunk) {
       _bytes = Uint8List(0);
       _data = ByteData.sublistView(_bytes);
@@ -953,14 +968,18 @@ final class PgWireConnection implements PgConnection {
     _complete(call);
   }
 
-  /// Completes [call], which failed before it was sent. The body of its
-  /// transaction can no longer do something about it once it has returned:
-  /// then the transaction has failed.
+  /// Completes [call], which failed before it was sent.
   static void _unsentOf(_Call call) {
+    _noteLost(call);
+    _complete(call);
+  }
+
+  /// When [call] has failed after the body of its transaction returned, then
+  /// that can no longer do something about it: the transaction has failed.
+  static void _noteLost(_Call call) {
     if (call.transaction case final transaction? when transaction.isOver) {
       transaction.lost ??= call.error;
     }
-    _complete(call);
   }
 
   void _send(_Call call) {
@@ -972,7 +991,14 @@ final class PgWireConnection implements PgConnection {
       return;
     }
     final parameters = PgWriter.parametersOf(call.parameters);
-    if (_keeps(call, parameters)) {
+    final keeps = _keeps(call, parameters);
+    for (final name in _leftOver) {
+      // Its own is closed below.
+      if (!keeps || name != statement.name) {
+        writer.closeStatement(name);
+      }
+    }
+    if (keeps) {
       call.named = true;
       String? oldest;
       final kept = _prepared[statement.sql];
@@ -989,6 +1015,7 @@ final class PgWireConnection implements PgConnection {
           ..bind(statement.name, parameters)
           ..execute()
           ..sync();
+        _leftOver.clear();
         _flush();
         return;
       }
@@ -1013,6 +1040,7 @@ final class PgWireConnection implements PgConnection {
       ..describe()
       ..execute()
       ..sync();
+    _leftOver.clear();
     _flush();
   }
 
@@ -1453,8 +1481,9 @@ final class _WireTransaction implements PgSession {
   /// The error that has failed it, until a savepoint heals it.
   Object? failure;
 
-  /// The error of a statement that could not be sent after the body had
-  /// returned.
+  /// The error of a statement that failed after the body had returned, also
+  /// one that the server knows nothing of: a value that cannot be sent or
+  /// read.
   Object? lost;
 
   /// Whether it takes no more statements: its body is done, or a COMMIT or

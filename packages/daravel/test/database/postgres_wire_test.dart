@@ -773,6 +773,47 @@ void main() {
       expect(batches, ['BECS']);
     });
 
+    test('that was parsed and then refused is closed', () async {
+      final batches = <String>[];
+      var refuse = false;
+      final (connection, _) = await open((session, _) {
+        batches.add(
+          [
+            for (final (type, body) in session.messages)
+              type == 'C' && body.length > 2
+                  ? 'C(${String.fromCharCodes(body, 9, 14)})'
+                  : type,
+          ].join(),
+        );
+        session.messages.clear();
+        session.send(
+          refuse
+              ? [
+                  ...Reply.message('3'),
+                  ...Reply.message('1'),
+                  ...Reply.error('22P02', 'no int'),
+                  ...Reply.ready(),
+                ]
+              : reply,
+        );
+      }, keptStatements: 5);
+      connection.backendIs(4711);
+      await connection.select('one', const []);
+      await connection.select('one', const []);
+      refuse = true;
+      await expectLater(
+        connection.select('one', const []),
+        throwsA(isA<pg.ServerException>()),
+      );
+      final closed = batches.last.split('P').first;
+      expect(closed, startsWith('C('));
+      refuse = false;
+      batches.clear();
+      await connection.select('other', const []);
+      await connection.select('other', const []);
+      expect(batches, ['${closed}PBDECS', 'PBDECS']);
+    });
+
     test('is not forgotten for one that could not be sent', () async {
       final batches = <String>[];
       final (connection, _) = await open((session, _) {
@@ -941,6 +982,7 @@ void main() {
     // Awaited before a statement of this name is answered; what it gives is an
     // error to answer with.
     late Map<String, Future<List<int>?> Function()> answers;
+    final replies = <String, List<int>>{};
     late Completer<void> cancelled;
 
     setUp(() {
@@ -948,6 +990,7 @@ void main() {
       status = 'I';
       cancelled = Completer<void>();
       answers = {};
+      replies.clear();
     });
 
     Future<PgWireConnection> server() async {
@@ -965,6 +1008,10 @@ void main() {
         final answer = await answers[sql]?.call();
         if (answer != null) {
           status = 'E';
+        }
+        if (replies[sql] case final reply?) {
+          session.send(reply);
+          return;
         }
         session.send([
           ...answer ?? Reply.done(sql.replaceAll(';', '')),
@@ -1153,6 +1200,34 @@ void main() {
       }, (error, _) => caught.add(error));
       await connection.close().timeout(const Duration(seconds: 2));
       expect(caught, hasLength(2));
+    });
+
+    test('nor when its value cannot be read', () async {
+      // The server is content, and only the client knows.
+      final connection = await server();
+      replies['two'] = Reply.result(
+        {'v': 3614}, // tsvector
+        [
+          [
+            [0, 0, 0, 9],
+          ],
+        ],
+        status: 'T',
+      );
+      late Future<void> lost;
+      await expectLater(
+        connection.transaction((tx) async {
+          unawaited(tx.execute('one', const []));
+          lost = expectLater(
+            tx.select('two', const []),
+            throwsA(isA<pg.PgException>()),
+          );
+          unawaited(expectLater(tx.execute('three', const []), never));
+        }),
+        throwsA(isA<pg.PgException>()),
+      );
+      await lost;
+      expect(seen, ['I BEGIN;', 'T one', 'T two', 'T ROLLBACK;']);
     });
 
     test('or it is not committed', () async {

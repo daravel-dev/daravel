@@ -200,6 +200,11 @@ void main() {
         64,
       );
       expect(
+        ConnectionConfig.fromUrl('pgsql://u@h/db?statement_cache_size=0')
+            .options['statement_cache_size'],
+        0,
+      );
+      expect(
         config(const {'DB_URL': 'pgsql://u@h/db?statement_cache_size=0'})
             .connections['pgsql']!
             .options['statement_cache_size'],
