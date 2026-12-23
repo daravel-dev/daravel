@@ -689,7 +689,9 @@ stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and that limit is
 off unless set: without it nothing does but the open connections, and
 outside production the delay limit is off as well. `HTTP_REQUEST_TIMEOUT`
 starts when the handler does, and a request waits for as long as the
-handlers before it take, also while the server drains. A handler the timeout cuts off gives its turn back while
+handlers before it take. With a number that also holds while the server
+drains; with `auto` the whole line starts then, for nothing is behind it. A
+handler the timeout cuts off gives its turn back while
 what it was doing goes on, so behind a service that does not answer more
 than N can be at work. A client that gives up while its request waits is
 not noticed: the handler still runs when its turn comes, as it would have
