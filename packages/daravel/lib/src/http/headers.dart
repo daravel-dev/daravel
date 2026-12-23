@@ -378,8 +378,7 @@ final class _Unread {
       // Of two letters past ASCII that is a `k`, an `i`.
       name = name.toLowerCase();
     }
-    final length = name.length;
-    if (_marks & _mark(length, name.codeUnitAt(0)) == 0) {
+    if (_marks & _mark(name.length, name.codeUnitAt(0)) == 0) {
       return null;
     }
     for (var one = _found; one != null; one = one.next) {
@@ -393,7 +392,7 @@ final class _Unread {
       final from = at + _head;
       final value = from + _length(at);
       final end = value + _length(at + 4);
-      if (value - from == length && _isNamed(from, lower)) {
+      if (value - from == lower.length && _isNamed(from, lower)) {
         (values ??= <String>[]).add(String.fromCharCodes(fields, value, end));
       }
       at = end;

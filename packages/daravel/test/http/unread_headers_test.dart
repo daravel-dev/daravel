@@ -39,6 +39,7 @@ void main() {
     'X-Forwarded-For', 'x-forwarded-by', 'accept', 'expect', 'accept-language',
     'content-type', 'Content-Type', 'x', 'X', r"!#$%&'*+-.^_`|~0", 'a^b',
     'a~b',
+    'ai',
     'k',
     'xi',
     'cookie2',

@@ -136,6 +136,32 @@ void main() {
   });
 
   test(
+    'on the native core nobody reads all headers before the handler does',
+    () async {
+      final unread = <bool>[];
+      final engine = await serve((router) {
+        router.get('/', (request) {
+          unread.add(request.headers.unreadLength > 0);
+          request.headers.first('cookie');
+          unread.add(request.headers.unreadLength > 0);
+          request.headers.names;
+          unread.add(request.headers.unreadLength > 0);
+          return 'ok';
+        });
+      });
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${engine.port}/'),
+      );
+      request.headers.add('cookie', 'a=b');
+      await (await request.close()).drain<void>();
+      expect(
+        unread,
+        onNativeCore ? [true, true, false] : [false, false, false],
+      );
+    },
+  );
+
+  test(
     'the headers of a request stay its own, whenever they are read',
     () async {
       final kept = <Request>[];
