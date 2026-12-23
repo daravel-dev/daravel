@@ -1,0 +1,74 @@
+import 'dart:collection';
+
+import 'package:meta/meta.dart';
+
+/// How fast a line moves, told by how many of those before it have ended:
+/// handlers that made room, connections that were given.
+///
+/// Only for as long as that line stands. Before, they ended as they came,
+/// which says nothing of how fast they could; so whoever keeps the line
+/// calls [clear] once nobody is in it, and all that was read is over.
+@internal
+final class Pace {
+  /// One that looks back over [span] at most.
+  Pace({Duration span = const Duration(seconds: 1)})
+    : _most = span.inMicroseconds ~/ window.inMicroseconds + 1;
+
+  /// The time between two readings.
+  static const Duration window = Duration(milliseconds: 50);
+
+  final int _most;
+  final ListQueue<({int us, int ended})> _marks = ListQueue();
+
+  /// Whether a window has passed since the last reading, or there is none.
+  bool isDue(int nowUs) =>
+      _marks.isEmpty || nowUs - _marks.last.us >= window.inMicroseconds;
+
+  /// Reads that [ended] have ended by [nowUs].
+  void read(int nowUs, int ended) {
+    _marks.addLast((us: nowUs, ended: ended));
+    if (_marks.length > _most) {
+      _marks.removeFirst();
+    }
+  }
+
+  void clear() => _marks.clear();
+
+  /// How many ended lately, and in how long. It is known once more have ended
+  /// than are at work ([atWork]): a few that ended after a while of nothing
+  /// say little. The last ones count, over as many windows as that takes, and
+  /// of the last two readings the faster: a slow one among them does not make
+  /// the next ones slow.
+  ({int ended, int us})? of(int atWork) {
+    ({int ended, int us})? fastest;
+    for (var last = _marks.length - 1; last >= _marks.length - 2; last--) {
+      for (var first = last - 1; first >= 0; first--) {
+        final pace = _between(first, last);
+        if (pace.ended > atWork) {
+          if (fastest == null ||
+              pace.ended * fastest.us >= fastest.ended * pace.us) {
+            fastest = pace;
+          }
+          break;
+        }
+      }
+    }
+    return fastest;
+  }
+
+  /// The same over all that was read, however few ended, or none.
+  ({int ended, int us}) get whole =>
+      _marks.isEmpty ? (ended: 0, us: 0) : _between(0, _marks.length - 1);
+
+  ({int ended, int us}) _between(int first, int last) {
+    final (us: from, ended: before) = _marks.elementAt(first);
+    final (us: to, :ended) = _marks.elementAt(last);
+    return (ended: ended - before, us: to - from);
+  }
+
+  /// How long somebody waits who finds [line] others before, at [pace], in
+  /// microseconds. It may be more, but hardly less: of each of those at work,
+  /// one end more may fall in the same time.
+  static int waitUs(int line, ({int ended, int us}) pace, int atWork) =>
+      (line + 1) * pace.us ~/ (pace.ended + atWork);
+}

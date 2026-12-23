@@ -17,13 +17,29 @@ final class _Pool {
   /// How many asked it for a connection.
   int asked = 0;
 
+  int get waiting => _line.length;
+
+  /// Tells everybody in line that there is none for them, as
+  /// `DB_CONNECT_TIMEOUT` does.
+  void giveUp() {
+    for (final turn in _line) {
+      turn.completeError(TimeoutException('no connection'));
+    }
+    _line.clear();
+  }
+
   Future<void> use(Future<void> Function() query) async {
     final ended = ConnectionWaits.current?.begin(this, size);
     asked++;
     if (_taken == size) {
       final turn = Completer<void>();
       _line.add(turn);
-      await turn.future;
+      try {
+        await turn.future;
+      } on TimeoutException {
+        ended?.call(connected: false);
+        rethrow;
+      }
     } else {
       _taken++;
     }
@@ -145,6 +161,13 @@ void main() {
               return 'two';
             });
             router.get('/cached', (_) => 'cached');
+            // As many tenants as asked for, each with a database of its own.
+            router.get('/tenants/{count}', (request) async {
+              for (var n = int.parse(request.param('count')!); n > 0; n--) {
+                await _Pool(2).use(() async {});
+              }
+              return 'tenants';
+            });
             router.get('/elsewhere', (_) async {
               await other.use(() => Future<void>(() {}));
               return 'elsewhere';
@@ -259,6 +282,62 @@ void main() {
     expect((await two).status, 200);
     await Future.wait(first);
   });
+
+  test('a line that has ended is over: those who come next may ask, and wait '
+      'as long as the first did before anybody is refused', () async {
+    await serve();
+    final first = await users(12);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect((await get('/page')).status, 503);
+    pool.giveUp();
+    // As many as the pool has connections, right away.
+    await waitFor(() => engine.inFlight == 4);
+    final next = [for (var n = 0; n < 4; n++) get('/page')];
+    await waitFor(() => pool.waiting == 4);
+    final one = get('/page');
+    await waitFor(() => engine.inFlight == 9);
+    expect(pool.waiting, 5, reason: 'nobody was refused');
+    frozen.complete();
+    await Future.wait(first);
+    expect(
+      {
+        for (final page in await Future.wait([...next, one])) page.status,
+      },
+      {200},
+    );
+  });
+
+  test('a long line that moves refuses nobody whose turn comes soon', () async {
+    slow = const Duration(milliseconds: 20);
+    await serve();
+    // 160 at 200 a second: the last waits for 0.8 seconds.
+    final burst = [for (var n = 0; n < 160; n++) get('/page')];
+    await waitFor(() => pool.waiting > 100);
+    await waitFor(() => pool.waiting < 20);
+    expect(pool.waiting, greaterThan(4));
+    final late = await get('/page');
+    expect(late.status, 200);
+    expect(late.ms, lessThan(300));
+    expect({for (final page in await Future.wait(burst)) page.status}, {200});
+  });
+
+  for (final (name, number) in [('a number', 40), ('no handler limit', null)]) {
+    test('$name: 10,000 tenants, each with a pool of its own, leave nothing '
+        'behind', () async {
+      await serve(concurrency: null, maxConcurrency: number);
+      // Somebody is served all along, so the worker never rests.
+      final page = get('/page');
+      await waitFor(() => pool.asked == 1);
+      for (var n = 0; n < 100; n++) {
+        expect((await get('/tenants/100')).status, 200);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(engine.lagTimerActive, isTrue);
+      expect(engine.handlersWaitingByPool, {pool: 0});
+      frozen.complete();
+      expect((await page).status, 200);
+    });
+  }
 
   test('without HTTP_MAX_QUEUE_DELAY everybody waits', () async {
     await serve(delay: null);

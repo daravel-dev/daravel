@@ -3,9 +3,11 @@
 @Timeout(Duration(minutes: 2))
 library;
 
+import 'dart:collection';
 import 'dart:math';
 
 import 'package:collection/collection.dart';
+import 'package:daravel/src/http/concurrency_controller.dart';
 import 'package:daravel/src/http/handler_gate.dart';
 import 'package:daravel/src/http/line_door.dart';
 import 'package:test/test.dart';
@@ -102,6 +104,61 @@ Future<List<_Fate>> _withDoor(
     // Who got a turn hears it.
     await null;
     await null;
+  }
+  return fates;
+}
+
+/// The same load at a database pool of [size] connections, each request one
+/// query as long as its work: whom it refuses, and how many waited then.
+List<({bool wasRefused, int found})> _atPool(
+  List<_Arrival> load, {
+  required int size,
+  required int limitUs,
+}) {
+  final use = PoolUse(size);
+  final line = Queue<int>();
+  final ends = HeapPriorityQueue<int>();
+  final fates = <({bool wasRefused, int found})>[];
+  void give(int i, int us) {
+    use
+      ..gave(i)
+      ..moved();
+    ends.add(us + load[i].work);
+  }
+
+  var tick = 0;
+  void until(int us) {
+    while (true) {
+      final end = ends.isEmpty ? 1 << 60 : ends.first;
+      if (min(end, tick) > us) {
+        return;
+      }
+      if (end > tick) {
+        use.look(tick, limitUs);
+        tick += 5000;
+        continue;
+      }
+      ends.removeFirst();
+      if (line.isNotEmpty) {
+        use.leave();
+        give(line.removeFirst(), end);
+      }
+    }
+  }
+
+  for (final (i, (:us, work: _)) in load.indexed) {
+    until(us);
+    final wasRefused = use.noneFreeForUs != null;
+    fates.add((wasRefused: wasRefused, found: use.waiting));
+    if (wasRefused) {
+      continue;
+    }
+    if (ends.length < size) {
+      give(i, us);
+    } else {
+      use.join();
+      line.add(i);
+    }
   }
   return fates;
 }
@@ -216,6 +273,28 @@ void main() {
     expect(found.refused, greaterThan(1000000));
     expect(found.worst, lessThan(0.05));
     expect(found.wrong, lessThan(found.refused / 100000));
+  });
+
+  test('a pool refuses nobody either whom one that lets everybody ask would '
+      'have given a connection within the limit', () {
+    var refused = 0;
+    for (var seed = 0; seed < 1500; seed++) {
+      final (:load, :handlers, :limitUs, pauses: _) = _drawn(
+        seed,
+        spread: 0,
+        slowOnes: false,
+      );
+      final without = _withoutDoor(load, handlers);
+      final fates = _atPool(load, size: handlers, limitUs: limitUs);
+      for (final (i, (:wasRefused, :found)) in fates.indexed) {
+        if (wasRefused) {
+          refused++;
+          expect(found, greaterThanOrEqualTo(handlers), reason: 'seed $seed');
+          expect(without[i], greaterThan(limitUs), reason: 'seed $seed: $i');
+        }
+      }
+    }
+    expect(refused, greaterThan(100000));
   });
 
   test('with slow requests among them, which nobody can foresee: hardly '

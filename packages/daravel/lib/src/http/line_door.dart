@@ -1,7 +1,8 @@
-import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
+
+import 'pace.dart';
 
 /// Decides, for each request, whether the line for a handler is too long
 /// to join: by the line the request finds, not by that of a moment ago.
@@ -41,7 +42,7 @@ final class LineDoor {
   final int limitUs;
 
   /// The time over which the line and the pace are read.
-  static const Duration window = Duration(milliseconds: 50);
+  static const Duration window = Pace.window;
 
   /// In how many windows in a row the line has to grow: a burst that arrives
   /// within one is let in. With a third, half as many requests again got in
@@ -61,38 +62,10 @@ final class LineDoor {
   int _previousLeast = 0;
   int _grew = 0;
 
-  // The pace: [_freed] handlers made room within [_elapsedUs], and [_atWork]
-  // are at work.
-  int _freed = 0;
-  int _elapsedUs = 0;
+  /// The pace at which handlers make room, and as it was read last.
+  final Pace _pace = Pace();
+  ({int ended, int us})? _last;
   int _atWork = 0;
-
-  /// Where the windows of the line that stands now began and ended.
-  final ListQueue<({int us, int freed})> _marks = ListQueue();
-  static const int _mostMarks = 21;
-
-  /// The pace is known once more requests have ended than are at work: a few
-  /// that ended after a while of nothing say little. It is that of the last
-  /// ones, over as many windows as that takes, and of the last two readings
-  /// the faster: a slow request among them does not make the next ones slow.
-  void _readPace(int atWork) {
-    _freed = 0;
-    _elapsedUs = 0;
-    for (var last = _marks.length - 1; last >= _marks.length - 2; last--) {
-      for (var first = last - 1; first >= 0; first--) {
-        final ended =
-            _marks.elementAt(last).freed - _marks.elementAt(first).freed;
-        if (ended > atWork) {
-          final us = _marks.elementAt(last).us - _marks.elementAt(first).us;
-          if (ended * _elapsedUs >= _freed * us) {
-            _freed = ended;
-            _elapsedUs = us;
-          }
-          break;
-        }
-      }
-    }
-  }
 
   /// Whether requests are judged one by one.
   bool get isClosed => _closed;
@@ -104,15 +77,14 @@ final class LineDoor {
   bool get isStorm => _closed && _grew >= growing;
 
   /// Whether handlers made room lately, so that a wait can be told.
-  bool get knowsPace => _freed > 0;
+  bool get knowsPace => _last != null;
 
   /// How long a request that finds [line] others before it would wait, in
   /// microseconds; zero while the pace is not known.
-  ///
-  /// It may be more, but hardly less: of each handler at work, one end more may
-  /// fall in the same time.
-  int waitUs(int line) =>
-      _freed == 0 ? 0 : (line + 1) * _elapsedUs ~/ (_freed + _atWork);
+  int waitUs(int line) => switch (_last) {
+    final pace? => Pace.waitUs(line, pace, _atWork),
+    null => 0,
+  };
 
   /// A request was refused for the line it found.
   void refused() => _refusedUs = _nowUs;
@@ -148,21 +120,19 @@ final class LineDoor {
     final startUs = _startUs;
     if (startUs == null) {
       _previousLeast = refused; // a line of nobody
-      _open(nowUs, came, freed);
+      _pace.read(nowUs, freed);
+      _open(nowUs, came);
       return;
     }
     _least = math.min(_least, came);
     if (nowUs - startUs >= window.inMicroseconds) {
-      _marks.addLast((us: nowUs, freed: freed));
-      if (_marks.length > _mostMarks) {
-        _marks.removeFirst();
-      }
-      _readPace(atWork);
+      _pace.read(nowUs, freed);
+      _last = _pace.of(atWork);
       // Longer than ever in the window before, and still getting longer:
       // the window after a burst is the first, and not the second.
       _grew = _least > _previousLeast && came > _startCame ? _grew + 1 : 0;
       _previousLeast = _least;
-      _open(nowUs, came, freed);
+      _open(nowUs, came);
     }
     if (_closed) {
       if (nowUs - _refusedUs >= memory.inMicroseconds) {
@@ -174,11 +144,8 @@ final class LineDoor {
     }
   }
 
-  void _open(int nowUs, int came, int freed) {
+  void _open(int nowUs, int came) {
     _startUs = nowUs;
-    if (_marks.isEmpty) {
-      _marks.add((us: nowUs, freed: freed));
-    }
     _startCame = came;
     _least = came;
   }
@@ -190,8 +157,7 @@ final class LineDoor {
     _startUs = null;
     _previousLeast = 0;
     _grew = 0;
-    _freed = 0;
-    _elapsedUs = 0;
-    _marks.clear();
+    _last = null;
+    _pace.clear();
   }
 }

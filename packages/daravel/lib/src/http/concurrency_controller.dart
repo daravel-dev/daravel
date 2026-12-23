@@ -1,15 +1,17 @@
-import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
+
+import 'pace.dart';
 
 /// One database pool as the handlers of a worker use it, for
 /// [ConcurrencyController].
 @internal
 final class PoolUse {
-  PoolUse(this.size);
+  PoolUse(int size) : size = math.max(1, size);
 
-  /// How many connections the pool has.
+  /// How many connections the pool has: one at least, whatever its driver
+  /// says.
   final int size;
 
   /// The handlers that wait for one of them right now.
@@ -30,75 +32,87 @@ final class PoolUse {
   int _previousStartAsked = 0;
   bool _busy = false;
 
-  /// The connections asked for, and the waits for one that ended, with a
-  /// connection or without: the pool serves who asked first, so the one that
-  /// waits longest is the first that has not ended.
+  /// The connections asked for.
   int asked = 0;
-  int ended = 0;
+
+  /// The connections the pool gave to anybody: also to work that a handler
+  /// left behind, and to those that gave up their turn.
+  int _given = 0;
 
   /// The handlers that were given the last [size] connections, by the number
   /// of their turn.
-  late final List<int> _holders = List<int>.filled(math.max(1, size), -1);
+  late final List<int> _holders = List<int>.filled(size, -1);
 
   /// Tells that the handler of [turn] was given a connection.
-  void gave(int turn) => _holders[handedOut++ % _holders.length] = turn;
+  void gave(int turn) {
+    _holders[handedOut++ % size] = turn;
+  }
 
-  /// How many had asked at a time, for as long as one of them waits: the
-  /// first tells since when the oldest wait goes on.
-  final ListQueue<({int asked, int us})> _marks = ListQueue();
-  int _handedOutBefore = 0;
-  int _oldestUs = 0;
-  bool _still = false;
+  /// Tells that the pool gave a connection, to whomever.
+  void moved() => _given++;
 
-  /// How long a handler has waited for a connection by now, at least, in
-  /// microseconds, as of the last [look].
-  int get oldestWaitUs => _oldestUs;
+  /// A handler waits for a connection.
+  void join() => waiting++;
 
-  /// Whether the pool stands still: a request that would ask it is better
-  /// refused ([look]).
-  bool get standsStill => _still && waiting >= size;
-
-  /// How much longer than the limit somebody has to wait before the pool
-  /// stands still, so that a burst it will have served by then is none.
-  static const Duration patience = Duration(milliseconds: 200);
-
-  /// Looks at the waits that are not over, at [nowUs]. A wait tells how long
-  /// it took only when it ends, and with a database that answers nobody none
-  /// does.
-  ///
-  /// The pool stands still when somebody has waited longer than [limitUs]
-  /// and [patience], at least as many handlers wait as it has connections,
-  /// and those that were given the last of them are not one and the same: a
-  /// report that runs its queries side by side can hold every connection
-  /// there is, and is one user's. It goes on when a wait of [limitUs] or
-  /// less ended with a connection.
-  void look(int nowUs, int limitUs) {
-    // The last wait that has ended took about this long.
-    var tookUs = 0;
-    while (_marks.isNotEmpty && ended >= _marks.first.asked) {
-      tookUs = nowUs - _marks.removeFirst().us;
-    }
-    if (_still && handedOut > _handedOutBefore && tookUs <= limitUs) {
-      _still = _marks.isNotEmpty && nowUs - _marks.first.us > limitUs;
-    }
-    _handedOutBefore = handedOut;
-    if (asked > ended &&
-        (_marks.isEmpty ||
-            (asked > _marks.last.asked &&
-                nowUs - _marks.last.us >= _markEveryUs))) {
-      _marks.add((asked: asked, us: nowUs));
-    }
-    _oldestUs = _marks.isEmpty ? 0 : nowUs - _marks.first.us;
-    if (!_still &&
-        _oldestUs > limitUs + patience.inMicroseconds &&
-        waiting >= size &&
-        !_heldByOne()) {
-      _still = true;
+  /// One less does. With the last of them all that was seen of the line is
+  /// over: the next one is judged by itself.
+  void leave() {
+    if (--waiting == 0) {
+      _pace?.clear();
+      _sinceUs = null;
     }
   }
 
-  /// How exactly the age of a wait is known.
-  static const int _markEveryUs = 20000;
+  /// How fast handlers were given connections since the line stands, which it
+  /// has [_sinceUs].
+  Pace? _pace;
+  int? _sinceUs;
+  int _nowUs = 0;
+  int _longestUs = 0;
+
+  /// How much longer than the limit somebody has to wait before the pool
+  /// refuses, so that a burst it will have served by then is none.
+  static const Duration patience = Duration(milliseconds: 200);
+
+  /// Looks at the line at [nowUs], every few milliseconds. A wait tells how
+  /// long it took only when it ends, and with a database that answers nobody
+  /// none does.
+  void look(int nowUs, int limitUs) {
+    if (waiting == 0) {
+      return;
+    }
+    _nowUs = nowUs;
+    _longestUs = limitUs + patience.inMicroseconds;
+    _sinceUs ??= nowUs;
+    final pace = _pace ??= Pace(
+      span: Duration(microseconds: math.max(1000000, _longestUs)) + Pace.window,
+    );
+    if (pace.isDue(nowUs)) {
+      pace.read(nowUs, _given);
+    }
+  }
+
+  /// For how long the pool has had no connection free, in microseconds, when
+  /// a request that has had none yet is better refused than let into the line;
+  /// `null` when it may ask.
+  ///
+  /// It is refused when it would wait for longer than the limit of [look] and
+  /// [patience], by the connections given since the line stands, which it has
+  /// done for that long too: none for a database that answers nobody, a few
+  /// for a slow one. Not while fewer handlers wait than the pool has connections,
+  /// nor when those that were given the last of them are one and the same: a
+  /// report that runs its queries side by side can hold every connection
+  /// there is, and is one user's.
+  int? get noneFreeForUs {
+    final sinceUs = _sinceUs;
+    if (waiting < size || sinceUs == null || _nowUs - sinceUs < _longestUs) {
+      return null;
+    }
+    final pace = _pace!.of(size) ?? _pace!.whole;
+    return Pace.waitUs(waiting, pace, size) > _longestUs && !_heldByOne()
+        ? _nowUs - sinceUs
+        : null;
+  }
 
   /// Whether one handler was given more than half of the last connections.
   bool _heldByOne() {
@@ -112,8 +126,22 @@ final class PoolUse {
     return false;
   }
 
-  /// Whether no handler has used the pool for a window or more.
-  bool get isIdle => waiting == 0 && handedOut == _previousStartCount;
+  /// The handlers at work that have used the pool.
+  int users = 0;
+
+  int _askedBefore = -1;
+  int _idleUs = 0;
+
+  /// Whether no handler at work has used the pool, and none has asked it for
+  /// two windows. Asked at [nowUs], every few milliseconds.
+  bool isIdle(int nowUs) {
+    if (users > 0 || asked != _askedBefore) {
+      _askedBefore = asked;
+      _idleUs = nowUs;
+      return false;
+    }
+    return nowUs - _idleUs >= 2 * Pace.window.inMicroseconds;
+  }
 
   void _read() {
     _leastWaiting = _readings == 0 ? waiting : math.min(_leastWaiting, waiting);
@@ -313,8 +341,9 @@ final class ConcurrencyController {
           (previousUs == null ? pool._startCount : pool._previousStartCount);
       final perSecond = pool._busy ? quietPool : busyPool;
       var demand = given;
-      if (given * Duration.microsecondsPerSecond >=
-          pool.size * quickConnection * elapsedUs) {
+      if (given > 0 &&
+          given * Duration.microsecondsPerSecond >=
+              pool.size * quickConnection * elapsedUs) {
         final asked =
             pool.asked -
             (previousUs == null ? pool._startAsked : pool._previousStartAsked);

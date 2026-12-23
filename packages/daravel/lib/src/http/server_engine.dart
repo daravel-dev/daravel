@@ -1339,6 +1339,7 @@ final class ServerEngine {
       if (controller != null) {
         _control(controller, now);
       }
+      _pools.tidy(now);
       if (limitUs != null) {
         for (final use in _pools.uses) {
           use.look(now, limitUs);
@@ -2995,14 +2996,16 @@ final class _Pools {
   int waiting = 0;
 
   PoolUse of(Object pool, int connections) {
-    final known = _uses[pool];
-    if (known != null) {
-      return known;
+    return _uses[pool] ??= PoolUse(connections);
+  }
+
+  /// Forgets the pools nobody uses, every few milliseconds: a worker that
+  /// opens and closes them (one per tenant) keeps only those in use. The only
+  /// one it has stays.
+  void tidy(int nowUs) {
+    if (_uses.length > 1) {
+      _uses.removeWhere((_, use) => use.isIdle(nowUs));
     }
-    // A worker that opens and closes pools (one per tenant) keeps only
-    // those in use.
-    _uses.removeWhere((_, use) => use.isIdle);
-    return _uses[pool] = PoolUse(connections);
   }
 
   /// Forgets them all: no handler is at work.
@@ -3053,21 +3056,24 @@ final class _Turn implements ConnectionWaits {
       return _nothing;
     }
     final use = _pools.of(pool, connections);
-    if (use.standsStill && _refuses && _given + _open == 0) {
+    if (_refuses && _given + _open == 0) {
       // It would wait behind others for as long as they do, and holds
       // nothing yet. One that was given a connection before goes on: what
       // it did would be for nothing.
-      throw PoolExhaustedException(
-        'database',
-        Duration(microseconds: use.oldestWaitUs),
-      );
+      if (use.noneFreeForUs case final us?) {
+        throw PoolExhaustedException('database', Duration(microseconds: us));
+      }
     }
     use.asked++;
+    final before = _waits[use] ?? 0;
+    if (before == 0 && !_waits.containsKey(use)) {
+      _waits[use] = 0;
+      use.users++;
+    }
     if (!_aside) {
-      final before = _waits[use] ?? 0;
       _waits[use] = before + 1;
       if (before == 0) {
-        use.waiting++;
+        use.join();
       }
       if (_open++ == 0) {
         _pools.waiting++;
@@ -3079,8 +3085,9 @@ final class _Turn implements ConnectionWaits {
         return;
       }
       waits = false;
-      // Also of a handler that has ended: whoever asked after it is next.
-      use.ended++;
+      if (connected) {
+        use.moved();
+      }
       if (_ended) {
         return;
       }
@@ -3093,7 +3100,7 @@ final class _Turn implements ConnectionWaits {
       final left = _waits[use]! - 1;
       _waits[use] = left;
       if (left == 0) {
-        use.waiting--;
+        use.leave();
       }
       if (--_open == 0) {
         _pools.waiting--;
@@ -3115,6 +3122,9 @@ final class _Turn implements ConnectionWaits {
     if (!_aside) {
       _forgetWaits();
     }
+    for (final use in _waits.keys) {
+      use.users--;
+    }
     _gate?.leave(aside: _aside);
   }
 
@@ -3124,7 +3134,7 @@ final class _Turn implements ConnectionWaits {
     }
     for (final MapEntry(key: use, value: left) in _waits.entries) {
       if (left > 0) {
-        use.waiting--;
+        use.leave();
       }
     }
   }
