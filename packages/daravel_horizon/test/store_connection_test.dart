@@ -164,4 +164,20 @@ void main() {
       expect(await schema.hasTable('horizon_jobs'), isFalse);
     },
   );
+
+  test('HORIZON_STORE_CONNECTION= is the default connection, and '
+      'HORIZON_NAME= the default name', () async {
+    await within({'HORIZON_STORE_CONNECTION': '', 'HORIZON_NAME': ''}, (
+      logs,
+    ) async {
+      await App.make<Migrator>().run();
+      expect(await tablesOn(null), _tables);
+      await record();
+      expect(await App.make<HorizonStore>().recent('completed'), hasLength(1));
+      expect(
+        App.make<ConfigRepository>().section<HorizonConfig>().name,
+        isNull,
+      );
+    });
+  });
 }

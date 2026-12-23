@@ -125,7 +125,10 @@ final class BroadcastConfig implements ConfigSection {
       ),
       scaling: env.boolean('REVERB_SCALING_ENABLED', false),
       scalingDriver: env.string('REVERB_SCALING_DRIVER', 'database'),
-      scalingConnection: env.maybeString('REVERB_SCALING_CONNECTION'),
+      scalingConnection: switch (env.maybeString('REVERB_SCALING_CONNECTION')) {
+        null || '' => null,
+        final name => name,
+      },
       scalingPoll: env.duration(
         'REVERB_SCALING_POLL',
         const Duration(milliseconds: 100),

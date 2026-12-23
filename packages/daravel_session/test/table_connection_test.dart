@@ -124,4 +124,12 @@ void main() {
       expect(await schema.hasTable('sessions'), isFalse);
     },
   );
+
+  test('SESSION_CONNECTION= is the default connection', () async {
+    await within({'SESSION_CONNECTION': ''}, (logs) async {
+      await App.make<Migrator>().run();
+      await handler().write('one', 'payload');
+      expect(await handler().read('one'), 'payload');
+    });
+  });
 }

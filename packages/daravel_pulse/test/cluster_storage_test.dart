@@ -1792,6 +1792,28 @@ void storageTests({String? databaseUrl}) {
       }
     });
   });
+
+  test('PULSE_DB_CONNECTION= is the default connection', () async {
+    final app = Application.configure(basePath: dir.path)
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': '${dir.path}/app.sqlite',
+          'LOG_LEVEL': 'emergency',
+          'PULSE_STORAGE_DRIVER': 'database',
+          'PULSE_STORAGE_ALLOW_SQLITE': 'true',
+          'PULSE_DB_CONNECTION': '',
+        })
+        .withPulse()
+        .withMigrations(const [CreatePulseTables()])
+        .create();
+    await app.boot();
+    apps.add(app);
+    await app.run(() async {
+      await App.make<Migrator>().run();
+      final main = SchemaBuilder(await App.make<DatabaseManager>().executor());
+      expect(await main.hasTable(CreatePulseTables.tables.first), isTrue);
+    });
+  });
 }
 
 /// A storage whose first write waits for [hold], counting the writes that
