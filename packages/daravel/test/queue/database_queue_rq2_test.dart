@@ -690,6 +690,42 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
     });
   });
 
+  test('two retries of each failed job at once, of two processes: each is '
+      'pushed once', () async {
+    final failed = DatabaseFailedJobProvider(db, table: failedTable);
+    final registry = JobRegistry([JobDefinition('ping', (_) => const Ping())]);
+    final (events, container) = (EventDispatcher(), Container());
+    QueueManager manager() => QueueManager(
+      config: const QueueConfig(defaultConnection: 'database'),
+      registry: registry,
+      events: events,
+      container: container,
+      processor: JobProcessor(
+        registry: registry,
+        events: events,
+        failedJobs: failed,
+        container: container,
+      ),
+    )..extend('database', queue);
+    final ids = [
+      for (var i = 0; i < 20; i++)
+        await failed.log(
+          connection: 'database',
+          queue: 'default',
+          payload: JobPayload.forJob(const Ping()).encode(),
+          exception: 'boom',
+        ),
+    ];
+    final (a, b) = (manager(), manager());
+    final retried = [
+      for (final id in ids)
+        ...await [a.retryFailed(id), b.retryFailed(id)].wait,
+    ];
+    expect(retried.nonNulls, hasLength(20));
+    expect(await rows(), 20);
+    expect(await failed.all(), isEmpty);
+  });
+
   group('attempts at 255', () {
     test('a row whose claim fails is passed over, once; a second failure in '
         'a row is thrown (SQLite trigger)', () async {
