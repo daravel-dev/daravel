@@ -95,6 +95,10 @@ final class Session implements SessionStore {
 
   /// Those a login of this request put.
   final Set<String> _loggedIn = {};
+
+  /// The password hashes [SessionOutage.rewriteHash] gave another form: what
+  /// was there, and what is there now.
+  final Map<String, (Object? from, String to)> _rewritten = {};
   void Function(String change)? _onWrite;
 
   /// The session id (the cookie value).
@@ -320,14 +324,17 @@ final class Session implements SessionStore {
   /// the longer life are all that is missing, and with [visited] the
   /// [previousUrl], which the middleware set and not the route. Neither when a
   /// session from before `auth.session` ran lacked the password hash of a user
-  /// in it: the next request adds it. One that takes the place of another is a
-  /// change. Compared by content, so a list or a map changed in place counts.
+  /// in it, or had it in another form: the next request writes it. One of
+  /// another password is a change. Compared by content, so a list or a map
+  /// changed in place counts.
   bool lostChanges({bool visited = false}) {
     if (_loaded case (final id, final payload) when id == _id) {
       final found = Session(name: name, handler: handler, id: id)
         .._attributes.addAll(_parse(payload)!)
         ..ageFlashData();
-      final added = {
+      final written = {
+        for (final MapEntry(:key, value: (from, to)) in _rewritten.entries)
+          if (found._attributes[key] == from && _attributes[key] == to) key,
         for (final key in found._attributes.keys)
           if (_login.firstMatch(key) case final login?)
             if ('password_hash_${login[1]}' case final hash
@@ -336,7 +343,7 @@ final class Session implements SessionStore {
       };
       String content(Session session) => _serialize({
         for (final MapEntry(:key, :value) in session._attributes.entries)
-          if (!added.contains(key) && (!visited || key != '_previous'))
+          if (!written.contains(key) && (!visited || key != '_previous'))
             key: value,
       });
       return content(found) != content(this);
@@ -789,6 +796,17 @@ extension SessionOutage on Session {
     _id = Session.generateId();
     regenerateToken();
     _started = true;
+  }
+
+  /// Puts [hash] under [key], where the same password has another form: that
+  /// of another `COMPAT_LARAVEL_VERSION` or `APP_KEY`. The next request can do
+  /// it as well, so [Session.lostChanges] does not count it.
+  void rewriteHash(String key, String hash) {
+    final from = _attributes[key];
+    if (from != hash) {
+      put(key, hash);
+      _rewritten[key] = (from, hash);
+    }
   }
 
   /// Empties this session and ends it under the id it was read with, for a new

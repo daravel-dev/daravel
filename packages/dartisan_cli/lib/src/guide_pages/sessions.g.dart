@@ -543,6 +543,12 @@ visitor goes to the login page as a guest does (a `401` for JSON).
 - Every session guard with a user in the session is compared. When the password
   of one has changed, the whole session ends. A user logged in with two guards
   stays logged in with both.
+- A user without a password is not compared. So taking the password away (an
+  account that is locked, or signs in elsewhere from now on) ends no session, also
+  right after `logoutOtherDevices`. Store a random one instead,
+  `await Hash.make(Str.random(40))`: it ends every session that was logged in
+  while the user had a password. One from a login without a password (single
+  sign-on) goes on, so refuse a locked account in your own code too.
 - A session from before you turned it on has no such value: it gets one, and
   goes on. One that has an older value ends, so a user who changed the password
   since their last login logs in once more.
