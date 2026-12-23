@@ -45,7 +45,7 @@ AWS_VISIBILITY=private            # or public: objects get x-amz-acl public-read
 With `FILESYSTEM_DISK=s3` boot fails while the key, the secret or the bucket
 is missing. Without it the bucket is still there as `Storage.disk('s3')`
 next to `local` and `public`. `withS3(disk: 'media')` registers it under
-another name.
+another name, and then boot fails with `FILESYSTEM_DISK=media` in the same way.
 
 ### Other providers
 

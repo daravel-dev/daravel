@@ -46,7 +46,8 @@ AWS_VISIBILITY=private            # atau public: objek mendapat x-amz-acl public
 Dengan `FILESYSTEM_DISK=s3`, boot gagal selama key, secret, atau bucket
 masih kosong. Tanpa variabel itu, bucket tetap tersedia sebagai
 `Storage.disk('s3')` di samping `local` dan `public`. `withS3(disk: 'media')`
-mendaftarkannya dengan nama lain.
+mendaftarkannya dengan nama lain, dan boot gagal dengan cara yang sama pada
+`FILESYSTEM_DISK=media`.
 
 ### Provider lain
 
