@@ -100,6 +100,48 @@ const Map<String, (String, String)> faults = {
       }
 ''',
   ),
+  // Those of the review: a read joins behind one that is being cancelled.
+  'joins-cancelled': ('          line.connection.takesReads &&\n', ''),
+  // The driver closes again, with force, when the first close takes long.
+  'second-close': (
+    '    _isClosing = true;\n    _alarm.stop();\n',
+    '''
+    if (_isClosing) {
+      await Future.wait([for (final connection in _all) connection.closed]);
+      return;
+    }
+    _isClosing = true;
+    _alarm.stop();
+''',
+  ),
+  'dead-one': (
+    '      connection.isOpen &&\n      connection.queries',
+    '      connection.queries',
+  ),
+  // A line that does not move is kept like any other, or counts like one.
+  'slow-is-kept': (
+    '          (now == null || line.connection.moves(now))) {',
+    '          true) {',
+  ),
+  'slow-counts': (
+    '        if (line.connection.moves(now)) {\n          moving++;\n        }\n',
+    '        moving++;\n',
+  ),
+  'room-kept-empty': (
+    '''
+        _reserve();
+      }
+      _fill();
+      return;
+''',
+    '''
+        _reserve();
+        return;
+      }
+      _fill();
+      return;
+''',
+  ),
   // Two that the pool had.
   'promised-to-nobody': (
     'if (line._isReserved && _promised < _waiters.length) {',

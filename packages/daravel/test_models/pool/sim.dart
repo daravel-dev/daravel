@@ -69,6 +69,11 @@ final class World {
         after = null;
       }
       _soon.removeFirst()();
+      if (i > 10000) {
+        // It would go round for ever, and no timer would ever ring.
+        uncaught.add('one turn never ends');
+        _soon.clear();
+      }
     }
     return after == null;
   }
@@ -219,7 +224,10 @@ final class PgWireConnection implements PgConnection {
   /// Whether the read whose turn it is takes long.
   bool isSlow = false;
 
-  /// Unanswered, in order; only the first has been sent.
+  /// Whether a cancel for the only read is on its way.
+  bool isCancelling = false;
+
+  /// Unanswered, in order.
   List<SimRead> reads = <SimRead>[];
   Completer<void>? _quiet;
   final Completer<void> _closed = Completer<void>();
@@ -294,6 +302,7 @@ final class PgWireConnection implements PgConnection {
       waiting.completeError(cause);
     }
     takesNoMore = true;
+    isCancelling = false;
     final lost = reads;
     reads = <SimRead>[];
     for (final read in lost) {
@@ -364,22 +373,51 @@ final class PgWireConnection implements PgConnection {
     _tellQuiet();
   }
 
-  /// The time of [read] is over. If it was sent, its answer still comes, and
-  /// those behind it go elsewhere.
-  void late(SimRead read) {
-    if (identical(read, reads.first)) {
+  /// The time of [read] is over, and it was sent together with others: its
+  /// answer still comes. Those behind it go elsewhere, unless they [wereSent].
+  void late(SimRead read, {required bool wereSent}) {
+    if (wereSent || identical(read, reads.first)) {
       read.isDropped = true;
-      final waiting = reads.sublist(1);
-      reads = [read];
       takesNoMore = true;
-      for (final other in waiting) {
-        other.answer.completeError(NotRun());
+      if (!wereSent) {
+        _sendAway();
       }
     } else {
       reads.remove(read);
     }
     read.answer.completeError(TimeoutException('The read ran out of time.'));
     _tellQuiet();
+  }
+
+  /// The time of the first read is over, and it alone was sent: the server is
+  /// asked to cancel it, and its caller waits for what comes of that.
+  void cancel() {
+    isCancelling = true;
+    takesNoMore = true;
+    _sendAway();
+  }
+
+  void _sendAway() {
+    final waiting = reads.sublist(1);
+    reads = [reads.first];
+    for (final other in waiting) {
+      if (!other.isDropped) {
+        other.answer.completeError(NotRun());
+      }
+    }
+  }
+
+  /// The cancel has stopped the read, or came [tooLate]: then it may still hit
+  /// what is sent next.
+  void cancelled({required bool tooLate}) {
+    isCancelling = false;
+    if (tooLate) {
+      isSpent = true;
+    } else {
+      final read = reads.single..isDropped = true;
+      read.answer.completeError(TimeoutException('The read ran out of time.'));
+    }
+    answer();
   }
 
   /// A statement that ran alone is over.

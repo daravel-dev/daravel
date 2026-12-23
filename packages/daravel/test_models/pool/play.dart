@@ -117,6 +117,7 @@ const List<Scene> scenes = [
     hasTurns: true,
   ),
   Scene('reads', shared: 2, ones: 1, reads: 3, hasLateReads: true),
+  Scene('many-reads', shared: 2, ones: 1, reads: 5),
   Scene(
     'slow',
     shared: 2,
@@ -126,6 +127,7 @@ const List<Scene> scenes = [
     hasSlowReads: true,
     hasTime: true,
   ),
+  Scene('one-slow', shared: 2, ones: 1, reads: 3, hasSlowReads: true),
   Scene(
     'one-line',
     max: 1,
@@ -223,9 +225,12 @@ final class Play {
     (line) => line.users == 0 && line.connection.isSharing,
   );
 
-  /// Whether close() was called with force; null before.
+  /// Whether close() was called, and at last with force; null before.
   bool? forced;
-  bool hasClosed = false;
+
+  /// Which calls of close() are not over: 0 the first, 1 the second.
+  final Set<int> _closing = <int>{};
+  bool get hasClosed => forced != null && _closing.isEmpty;
 
   Never _wrong(String what) => throw Fault(what);
 
@@ -267,6 +272,12 @@ final class Play {
       world.uncaught.add(
         'connection ${connection.id} goes to caller '
         '${caller.id} while reads or a statement run on it',
+      );
+    }
+    if (!connection.isOpen && !(forced ?? false)) {
+      world.uncaught.add(
+        'connection ${connection.id} goes to caller '
+        '${caller.id} and is closed',
       );
     }
     if (connection.isDirty || connection.isSpent || connection.mayHoldLocks) {
@@ -425,9 +436,18 @@ final class Play {
             can['$id ends: ${end.name}'] = () => caller.work!.complete(end);
           }
         case Phase.reads:
-          if (scene.hasLateReads) {
+          final connection = caller.connection!;
+          final read = caller.read!;
+          if (scene.hasLateReads && !connection.isCancelling) {
             can['read $id is late'] = () =>
-                caller.connection!.late(caller.read!);
+                connection.late(read, wereSent: false);
+            if (connection.reads.length > 1) {
+              can['read $id is late among sent ones'] = () =>
+                  connection.late(read, wereSent: true);
+            }
+            if (identical(read, connection.reads.first)) {
+              can['read $id is cancelled'] = connection.cancel;
+            }
           }
         case Phase.retires || Phase.done:
           break;
@@ -460,7 +480,11 @@ final class Play {
           };
         }
       }
-      if (connection.reads.isNotEmpty) {
+      if (connection.isCancelling) {
+        can['cancel on $id: ok'] = () => connection.cancelled(tooLate: false);
+        can['cancel on $id: too late'] = () =>
+            connection.cancelled(tooLate: true);
+      } else if (connection.reads.isNotEmpty) {
         can['answer on $id'] = connection.answer;
         if (scene.hasSlowReads && !connection.isSlow) {
           can['slow read on $id'] = () => connection.isSlow = true;
@@ -477,8 +501,9 @@ final class Play {
     if (scene.hasTime && world.timers.isNotEmpty) {
       can['time'] = () {};
     }
-    if (forced == null) {
-      for (final force in scene.closes) {
+    for (final force in scene.closes) {
+      // The driver closes again, with force, when the first takes long.
+      if (forced == null || (forced == false && force && !hasClosed)) {
         can[force ? 'close with force' : 'close'] = () => _close(force: force);
       }
     }
@@ -486,19 +511,20 @@ final class Play {
   }
 
   void _close({required bool force}) {
+    final call = forced == null ? 0 : 1;
     forced = force;
+    _closing.add(call);
     runZoned(
       () => unawaited(
-        pool.close(force: force).then((_) {
-          hasClosed = true;
-        }),
+        pool.close(force: force).then((_) => _closing.remove(call)),
       ),
-      zoneValues: {#caller: callers.length},
+      zoneValues: {#caller: callers.length + call},
     );
   }
 
   /// Lets [move] happen; false when its turn ended before.
   bool step(String move) {
+    final looks = _looks(move);
     if (move == 'time') {
       world.ring();
     } else if (move.split(_then) case [final first, final second]) {
@@ -520,7 +546,38 @@ final class Play {
       world.run(run);
     }
     _check();
+    if (looks) {
+      _checkMoving();
+    }
     return true;
+  }
+
+  /// Whether the pool looks at each line in [move], which is still to come:
+  /// somebody comes who waits for a connection, or a read leaves others behind.
+  bool _looks(String move) {
+    if (move.contains(_then)) {
+      return false;
+    }
+    if (move.startsWith('answer on ')) {
+      final id = int.parse(move.split(' ').last);
+      final line = pool.shared.where((one) => one.connection.id == id);
+      return line.isNotEmpty &&
+          line.single.users > 1 &&
+          !line.single.connection.reads.first.isDropped;
+    }
+    return move.endsWith(' asks') && !move.startsWith('read');
+  }
+
+  /// A line that does not move helps nobody who waits for a connection.
+  void _checkMoving() {
+    final moving = pool.shared.where((line) => !line.connection.isSlow);
+    final kept = moving.where((line) => line.isReserved).length;
+    if (kept < moving.length && kept < pool.waiting.length) {
+      _wrong(
+        '${pool.waiting.length} wait for a connection, and $kept of '
+        '${moving.length} lines that move are kept for them',
+      );
+    }
   }
 
   /// What holds whenever nothing runs.
@@ -587,9 +644,7 @@ final class Play {
         '${pool.shared.length} that reads share $kept are kept for them',
       );
     }
-    if (pool.waiting.isEmpty &&
-        pool.reading.isNotEmpty &&
-        pool.shared.any(pool.hasRoom)) {
+    if (pool.reading.isNotEmpty && pool.shared.any(pool.hasRoom)) {
       _wrong('a read waits while there is room for it');
     }
   }
@@ -616,10 +671,13 @@ final class Play {
   /// All that is under way ends well, or with [byTime] nothing does until every
   /// deadline is over. Then the pool closes.
   void runOut({required bool byTime}) {
-    // Those whose connection has failed hear of it once its socket is closed.
+    // Those whose connection has failed hear of it once its socket is closed,
+    // and who is being cancelled once that is over.
     final failed =
         callers.where((caller) => caller.failure != null).length +
-        world.all.where((one) => one.isShut && !one.hasClosed).length;
+        world.all
+            .where((one) => (one.isShut && !one.hasClosed) || one.isCancelling)
+            .length;
     if (byTime) {
       _all((move) => move.endsWith('is gone'));
       for (var i = 0; world.timers.isNotEmpty; i++) {
@@ -634,6 +692,9 @@ final class Play {
         if (caller.phase == Phase.waits) {
           _wrong('caller ${caller.id} still waits after every deadline');
         }
+      }
+      if (forced == false && !hasClosed) {
+        world.run(() => _close(force: true));
       }
       if (forced ?? false) {
         // Nobody has to end anything for that.
@@ -706,7 +767,7 @@ final class Play {
   String look() {
     final parts = <Object>[
       pool.taken, ' ', pool.promised, ' ', pool.ending, ' ', //
-      pool.isClosing, ' ', forced ?? '-', hasClosed,
+      pool.isClosing, ' ', forced ?? '-', _closing,
     ];
     final names = <PgWireConnection, int>{};
     for (final connection in world.all) {
@@ -720,6 +781,7 @@ final class Play {
         '\nc', names[c]!, pool.every.contains(c), c.owner ?? '-', //
         c.isRunning, c.isShut, c.hasClosed, c.isDirty, c.isSpent, //
         c.mayHoldLocks, c.isIdle, c.isSharing, c.takesNoMore, c.isSlow, //
+        c.isCancelling, //
         c.opening == null ? '' : 'opens', c.resetting == null ? '' : 'resets',
         c.opening == null && c.resetting == null ? '' : c.by,
         if (_ending.any((line) => identical(line.connection, c)))

@@ -6,27 +6,34 @@ Runs `lib/src/database/postgres/pg_pool.dart` through every order of events, for
 
 After each event:
 
-- no connection has two owners, or an owner while reads share it, and nobody gets one as another left it;
+- no connection has two owners, or an owner while reads share it, and nobody gets one that is closed or as another left it;
 - the pool counts as many places as it has connections, and not more than it may;
 - nobody waits while a connection or a place is free, and a read not while there is room for it;
-- of the lines that reads share, as many are kept as callers wait for a connection of their own;
+- of the lines that reads share, as many are kept as callers wait for a connection of their own, and of those that move as many again when the pool has just looked;
 - no place is promised to nobody.
 
 And from there, once with everything ending well and once with nothing answering until every deadline is over:
 
-- each caller gets a connection, or an error by its deadline, and nobody fails when all goes well;
-- `close()` ends, with force also while callers are at work, and leaves no connection, no place and no timer.
+- nobody waits any more once every deadline is over, and nobody fails when all goes well;
+- `close()` ends, with force also while callers are at work and after a first close without it, and leaves no connection, no place and no timer.
 
 ```sh
 cd packages/daravel
 dart run test_models/pool/make.dart lib/src/database/postgres test_models/pool /tmp/pool
 dart compile exe --enable-asserts /tmp/pool/main.dart -o /tmp/pool/model
-/tmp/pool/model all        # every scene to its end: about 25 seconds
-/tmp/pool/model compare    # see below: about 2 minutes
+/tmp/pool/model all        # every scene to its end: less than a minute
+/tmp/pool/model compare    # see below: about 5 minutes
 ```
 
 `test/database/postgres_pool_model_test.dart` runs it to 7 events, and with each fault of `make.dart` put into the pool: the model has to find every one. Two of them the pool really had.
 
 States that look the same are tried once. Whether they are the same is not a matter of belief: `compare` takes every order that leads to a known look and compares all that can follow. Run it after a change of `look()`, of `sim.dart` or of a scene.
 
-Not in it: the connection itself (`pg_connection.dart`: what a cancel, a reset or a lost server does there is assumed in `sim.dart`), its age and use as reasons to replace it, more than two connections, a read that is sent again on a connection of its own, a query whose time is over while it waits, how long somebody waits, and the pools of the other drivers.
+Not in it:
+
+- The connection itself. What a cancel, a reset or a lost server does in `pg_connection.dart` is written down again in `sim.dart`, and how the driver uses the pool in `play.dart`: a change there has to be made here by hand.
+- The age and the use of a connection as reasons to replace it.
+- More than two connections, and so many callers as a real pool has.
+- How long somebody waits: only the order of times counts. Who gets a place late has the whole time for the first connect again, and so may hear of a failure long after its first deadline.
+- What comes between a deadline and its alarm, which really rings up to a millisecond later and here at once.
+- The pools of the other drivers.
