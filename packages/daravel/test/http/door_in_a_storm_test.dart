@@ -17,6 +17,11 @@ void main() {
   /// How many queries the database answers in a turn of 5 ms.
   const perTurn = 2;
   late List<Completer<void>> line;
+
+  /// How long the machine held this isolate up, in ms. Server, clients and
+  /// database are all in it: a worker that is behind refuses more, and answers
+  /// later, as it should.
+  late int stood;
   final pool = Object();
 
   Future<void> query() async {
@@ -53,7 +58,15 @@ void main() {
     // 100 pages a second.
     final clock = Stopwatch()..start();
     var turns = 0;
+    var last = 0;
+    stood = 0;
     final database = Timer.periodic(const Duration(milliseconds: 5), (_) {
+      final now = clock.elapsedMilliseconds;
+      final late = now - last - 5;
+      last = now;
+      if (late > 10) {
+        stood += late;
+      }
       final due = clock.elapsedMilliseconds ~/ 5;
       for (; turns < due; turns++) {
         for (var n = 0; n < perTurn && line.isNotEmpty; n++) {
@@ -134,10 +147,10 @@ void main() {
           refused.map((answer) => answer.retryAfter),
           everyElement(isNotNull),
         );
-        // A hundred a second is all there is.
+        // A hundred a second is all there is, of the seconds there were.
         expect(
           good.length,
-          greaterThan(225),
+          greaterThan(225 * (3000 - min(stood, 3000)) ~/ 3000),
           reason: log.records.map((line) => line.message).join('\n'),
         );
         // Once the storm is known for one, nobody waits for much longer
@@ -147,7 +160,7 @@ void main() {
             if (answer.sentMs > 1000) answer.ms,
         ];
         expect(later, isNotEmpty);
-        expect(later.reduce(max), lessThan(600));
+        expect(later.reduce(max), lessThan(600 + stood));
       });
 
       test('nobody waits for long whom the first moments of a storm put in '
@@ -173,7 +186,10 @@ void main() {
             if (answer.status == 503) answer.retryAfter,
         ], everyElement(isNotNull));
         // One and a half times the limit in line, and the page itself.
-        expect(all.map((answer) => answer.ms).reduce(max), lessThan(750));
+        expect(
+          all.map((answer) => answer.ms).reduce(max),
+          lessThan(750 + stood),
+        );
         expect(
           engine.shedRequests,
           all.where((answer) => answer.status == 503).length,
@@ -182,19 +198,31 @@ void main() {
 
       test('a burst on a quiet worker is answered whole, also when its last '
           'request waits longer than HTTP_MAX_QUEUE_DELAY', () async {
-        await serve(concurrency: concurrency, maxConcurrency: number);
-        final clock = Stopwatch()..start();
-        // One after the other, for a while.
-        for (var n = 0; n < 5; n++) {
-          expect((await get(clock)).status, 200);
+        for (var round = 1; ; round++) {
+          await serve(concurrency: concurrency, maxConcurrency: number);
+          final clock = Stopwatch()..start();
+          // One after the other, for a while.
+          for (var n = 0; n < 5; n++) {
+            expect((await get(clock)).status, 200);
+          }
+          stood = 0;
+          final burst = await Future.wait([
+            for (var n = 0; n < 100; n++) get(clock),
+          ]);
+          if (engine.shedRequests > 0 && stood > 100 && round < 12) {
+            // The worker was no quiet one: the machine held it up.
+            await engine.stop();
+            continue;
+          }
+          expect({for (final answer in burst) answer.status}, {200});
+          expect(
+            burst.map((answer) => answer.ms).reduce(max),
+            greaterThan(400),
+          );
+          expect(engine.shedRequests, 0);
+          break;
         }
-        final burst = await Future.wait([
-          for (var n = 0; n < 100; n++) get(clock),
-        ]);
-        expect({for (final answer in burst) answer.status}, {200});
-        expect(burst.map((answer) => answer.ms).reduce(max), greaterThan(400));
-        expect(engine.shedRequests, 0);
-      });
+      }, timeout: const Timeout(Duration(minutes: 1)));
     });
   }
 }

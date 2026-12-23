@@ -164,19 +164,28 @@ void main() {
         if (!timer.cancelled) duration.inSeconds,
     ];
 
-    /// The restart that waits is due: until its process is started, or the
-    /// try has failed and the next one waits. Whether another program has the
-    /// port is asked over a real connection.
-    Future<void> restart() async {
-      final (started, waiting) = (children.length, delays().length);
-      timers.last.$2.fire();
-      for (
-        var i = 0;
-        i < 50 && children.length == started && delays().length == waiting;
-        i++
-      ) {
+    /// How many crashes were told of; each is, once it is known what follows.
+    int told() =>
+        log.records.where((record) => record.level == LogLevel.error).length;
+
+    /// Not by [delays]: a real connection asks for a port meanwhile, and its
+    /// limit is one of them for as long as that takes.
+    Future<void> until(bool Function() isSo) async {
+      final watch = Stopwatch()..start();
+      while (!isSo()) {
+        if (watch.elapsed > const Duration(seconds: 20)) {
+          fail('Nothing was told of the crash, and nothing started.');
+        }
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
+    }
+
+    /// The restart that waits is due: until its process is started, or the
+    /// try has failed and the next one waits.
+    Future<void> restart() async {
+      final (started, before) = (children.length, told());
+      timers.last.$2.fire();
+      await until(() => children.length > started || told() > before);
       await pumpEventQueue();
     }
 
@@ -253,12 +262,9 @@ void main() {
           await listeners[closes]!.close();
         }
         now += const Duration(minutes: 1);
-        final waiting = delays().length;
+        final before = told();
         children[child].exit(1);
-        // The question whether another process serves is a real connection.
-        for (var i = 0; i < 50 && delays().length == waiting; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
+        await until(() => told() > before);
       }
 
       /// The process whose restart waits is started, and exits in its boot.
