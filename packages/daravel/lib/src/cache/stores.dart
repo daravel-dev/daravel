@@ -1196,7 +1196,8 @@ final class FileStore
   }
 
   /// Whether this call deleted [file]: of several at once, one alone did,
-  /// except on Windows ([_deleteInTurn]).
+  /// except on Windows ([_deleteInTurn]) and on macOS, where two deletes at
+  /// the same moment can both succeed.
   static Future<bool> _delete(File file) async {
     try {
       await file.delete();
