@@ -441,6 +441,7 @@ final class ZipReader {
     final dir = await source.read(dirOffset, dirSize);
     final data = ByteData.sublistView(dir);
     final entries = <String, ZipEntry>{};
+    final places = <(int, int)>[];
     var p = 0;
     for (var i = 0; i < count; i++) {
       if (p + 46 > dir.length ||
@@ -462,7 +463,16 @@ final class ZipReader {
         allowMalformed: true,
       );
       entries[name] = ZipEntry._(name, method, compressed, size, offset);
+      places.add((offset, offset + 30 + compressed));
       p += 46 + nameLength + extraLength + commentLength;
+    }
+    // Entries that share their data make a small file as large as one likes:
+    // each inflates all of it.
+    places.sort((a, b) => a.$1.compareTo(b.$1));
+    for (var i = 1; i < places.length; i++) {
+      if (places[i].$1 < places[i - 1].$2) {
+        throw const ZipFormatException('Two entries of the ZIP overlap.');
+      }
     }
     return ZipReader._(source, entries);
   }
