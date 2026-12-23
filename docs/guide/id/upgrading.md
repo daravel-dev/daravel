@@ -24,7 +24,7 @@ Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x. Yang masih di
 1.30 mengerjakan bagian lain halaman ini lebih dulu.
 
 ### Yang perlu diubah atau diperiksa
-<!-- sha256:87e605177b43 -->
+<!-- sha256:ccfbf6e85799 -->
 
 Yang paling umum lebih dulu. Setiap butir berlaku untuk Anda hanya bila Anda
 memakai apa yang disebutnya.
@@ -67,6 +67,12 @@ memakai apa yang disebutnya.
   `package:daravel_payments/commands.dart` masuk ke `bootstrap/commands.dart`;
   tanpa itu, task-nya selalu gagal dengan
   `Could not find an option named "--starting"`.
+- **Dengan `CACHE_LIMITER=database`, panggil `RateLimiter.attempt` sebelum
+  transaksi, bukan di dalamnya** (`git grep -niE "limiter.*\.attempt\("`): di
+  dalam `DB.transaction` pada koneksi yang sama, `attempt` kini melempar error
+  database yang mengakhiri transaksi itu, di PostgreSQL setiap error query,
+  sebelumnya limiter menghitung sendiri
+  ([Rate limiting](routing.md#rate-limiting)).
 - **Lengkapi `HttpClient` yang Anda tulis sendiri** untuk
   `HttpClientFactory(clientFactory:)`, misalnya di test. `Http` kini mengikuti
   redirect sendiri, jadi request-nya memerlukan setter `followRedirects` dan
