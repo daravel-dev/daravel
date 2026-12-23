@@ -207,4 +207,41 @@ void main() {
     expect(await response.bodyText(), 'PUT /other /other');
     expect(response.headers.first('x-request-id'), other.id);
   });
+
+  test('a step that shares the headers of a response gives none to the next '
+      'to change', () async {
+    final shared = Response.text('for everyone');
+    for (final again in <Response Function(Response)>[
+      (response) => response.withStatus(202),
+      (response) => response.withBody(const EmptyBody()),
+      (response) => response.withException('x'),
+    ]) {
+      final chain = MiddlewareChain(
+        [const RequestIdMiddleware(), _Again(again)],
+        (request) => shared,
+        answer: (result, request) => result! as Response,
+        rescue: (error, stack, request) async => Response(status: 500),
+      );
+      final request = Request.fake();
+      final response = await chain.run(request);
+      expect(response.headers.first('x-request-id'), request.id);
+      expect(shared.headers.names, ['content-type']);
+    }
+  });
+}
+
+final class _Again implements MiddlewareStep {
+  _Again(this.again);
+
+  final Response Function(Response response) again;
+
+  @override
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @override
+  Response? before(Request request) => null;
+
+  @override
+  Response after(Request request, Response response) => again(response);
 }

@@ -210,8 +210,11 @@ final class MiddlewareChain {
       try {
         final left = _steps[i].after(request, response);
         if (!identical(left, response)) {
-          // A copy, which the next step may change.
-          response = left..isOwn = true;
+          // A copy, which the next step may change; not one that shares the
+          // headers of the application's, as `withStatus` makes.
+          response = left
+            ..isOwn =
+                response.isOwn || !identical(left.headers, response.headers);
         }
       } catch (error, stackTrace) {
         return _rescued(request, i, error, stackTrace);
