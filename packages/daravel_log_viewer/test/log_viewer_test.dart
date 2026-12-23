@@ -153,6 +153,105 @@ void main() {
       expect(watch.elapsedMilliseconds, lessThan(500));
     });
 
+    test('a file without entries is read in parts, up to the scan '
+        'limit', () async {
+      final file = write(
+        'plain.log',
+        [for (var i = 0; i < 60000; i++) 'plain line $i ${'x' * 40}\n'].join(),
+      );
+      final size = file.lengthSync();
+      expect(size, greaterThan(3 * ReverseLogReader.maxEntryBytes));
+      final reader = ReverseLogReader(file.path);
+      final first = await reader.page(
+        maxScanBytes: ReverseLogReader.maxEntryBytes,
+      );
+      expect(first.scannedBytes, lessThan(size ~/ 2));
+      expect(first.next, isNotNull);
+
+      final lines = <String>[];
+      int? before;
+      do {
+        final page = await reader.page(before: before, limit: 2);
+        for (final entry in page.entries) {
+          expect(
+            entry.raw.length,
+            lessThanOrEqualTo(ReverseLogReader.maxEntryBytes + 100),
+          );
+          lines.insertAll(0, entry.raw.split('\n'));
+        }
+        before = page.next;
+      } while (before != null);
+      expect(
+        [for (final line in lines) line.split(' ')[2]],
+        [for (var i = 0; i < 60000; i++) '$i'],
+        reason: 'every line once, in order',
+      );
+    });
+
+    test('a line longer than the scan limit is passed over, then shown cut '
+        'from its start', () async {
+      final file = write(
+        'long.log',
+        '${jsonLine(1)}\nSTART${'y' * (9 * 1024 * 1024)}\n${jsonLine(2)}\n',
+      );
+      final reader = ReverseLogReader(file.path);
+      final shown = <LogEntry>[];
+      var pages = 0;
+      int? before;
+      do {
+        final page = await reader.page(
+          before: before,
+          maxScanBytes: 5 * 1024 * 1024,
+        );
+        expect(page.scannedBytes, lessThan(6 * 1024 * 1024));
+        shown.addAll(page.entries);
+        before = page.next;
+        pages++;
+      } while (before != null);
+      expect(pages, 2);
+      expect(shown, hasLength(3));
+      expect(shown.first.message, 'message 2');
+      expect(shown[1].raw, startsWith('STARTyyy'));
+      expect(shown[1].raw, hasLength(ReverseLogReader.maxLineBytes));
+      expect(shown.last.message, 'message 1');
+    });
+
+    test('blank lines count towards the scan limit', () async {
+      final file = write('blank.log', '${jsonLine(1)}\n${'\n' * 100000}');
+      final reader = ReverseLogReader(file.path, blockSize: 1024);
+      final page = await reader.page(maxScanBytes: 10000);
+      expect(page.scannedBytes, lessThan(20000));
+      expect(page.entries, isEmpty);
+      final rest = await reader.page(before: page.next);
+      expect(rest.entries.single.message, 'message 1');
+    });
+
+    test('a stack trace over the scan limit stays with its entry', () async {
+      final file = write(
+        'laravel.log',
+        '[2026-10-28 08:00:01] local.ERROR: Boom\n'
+            '${[for (var i = 0; i < 500; i++) '#$i /app/a.php'].join('\n')}\n',
+      );
+      final page = await ReverseLogReader(
+        file.path,
+        blockSize: 256,
+      ).page(maxScanBytes: 1000);
+      expect(page.entries.single.level, 'error');
+      expect(page.entries.single.trace, endsWith('#499 /app/a.php'));
+      expect(page.next, isNull);
+    });
+
+    test('an offset within a line means the end of that line', () async {
+      final first = jsonLine(1);
+      final file = write('a.log', '$first\n${jsonLine(2)}\n${jsonLine(3)}\n');
+      final page = await ReverseLogReader(file.path)
+          .page(before: first.length + 20);
+      expect(
+        [for (final entry in page.entries) entry.message],
+        ['message 2', 'message 1'],
+      );
+    });
+
     test('tail: appended entries, then a cleared file', () async {
       final file = write('daravel-2026-10-28.log', '${jsonLine(1)}\n');
       final entries = StreamIterator(

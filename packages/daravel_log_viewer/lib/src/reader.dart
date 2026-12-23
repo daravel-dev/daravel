@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -76,9 +77,17 @@ final class ReverseLogReader {
   /// file's worth of bytes in memory.
   static const int maxLineBytes = 4 * 1024 * 1024;
 
+  /// Lines that start no entry (a stack trace, plain text) are gathered up
+  /// to this size, then shown as an entry of their own.
+  static const int maxEntryBytes = 1024 * 1024;
+
+  /// A page whose entries hold this much is full, whatever its limit.
+  static const int maxPageBytes = 16 * 1024 * 1024;
+
   /// Up to [limit] entries matching [filter], newest first, from those
-  /// that end before [before] (the file's end when null). Stops after
-  /// reading [maxScanBytes], returning what it found and where to go on.
+  /// that end before [before] (the file's end when null; in the middle of a
+  /// line, that line's end). Stops after reading [maxScanBytes], returning
+  /// what it found and where to go on.
   Future<LogPage> page({
     int? before,
     int limit = 50,
@@ -88,102 +97,134 @@ final class ReverseLogReader {
     final file = await File(path).open();
     try {
       final length = await file.length();
-      var position = math.min(before ?? length, length);
-      final start = position;
+      final start = (before ?? length).clamp(0, length);
+      var position = await _lineEnd(file, start, length);
       final entries = <LogEntry>[];
       // Lines below the one being read that continue an entry above them
       // (a Monolog stack trace), newest last.
       final pending = <(int, Uint8List)>[];
+      var pendingBytes = 0;
+      var pendingEnd = 0;
+      var kept = 0;
       // The start of the line that continues into the block read next.
-      var carry = Uint8List(0);
-      int? next = position == 0 ? null : position;
+      final carry = _LineStart(maxLineBytes);
+      int? next = start == 0 ? null : start;
 
-      bool emit(int offset, Uint8List firstLine) {
-        final parts = [
-          firstLine,
-          for (final (_, line) in pending.reversed) line,
-        ];
-        final end = pending.isEmpty
-            ? offset + firstLine.length + 1
-            : pending.first.$1 + pending.first.$2.length + 1;
+      /// Keeps the entry of the gathered lines, the last of which starts it.
+      bool emit() {
+        final (offset, _) = pending.last;
+        final text = [
+          for (final (_, line) in pending.reversed)
+            utf8.decode(line, allowMalformed: true),
+        ].join('\n');
         pending.clear();
-        final text = parts
-            .map((bytes) => utf8.decode(bytes, allowMalformed: true))
-            .join('\n');
+        pendingBytes = 0;
         if (filter.mayMatch(text)) {
-          final entry = LogEntry.parse(text, offset, end - offset);
+          final entry = LogEntry.parse(text, offset, pendingEnd - offset);
           if (filter.matches(entry)) {
             entries.add(entry);
+            kept += text.length;
           }
         }
         next = offset == 0 ? null : offset;
-        return entries.length >= limit || start - offset >= maxScanBytes;
+        return entries.length >= limit ||
+            kept >= maxPageBytes ||
+            start - offset >= maxScanBytes;
       }
 
-      /// Handles the line at [offset]; true when the page is full.
-      bool line(int offset, Uint8List bytes) {
+      /// Handles the line from [offset] to [end]; true when the page is
+      /// full.
+      bool line(int offset, int end, Uint8List bytes) {
         if (bytes.isNotEmpty && bytes.last == 0x0D) {
           bytes = Uint8List.sublistView(bytes, 0, bytes.length - 1);
         }
-        if (bytes.length > maxLineBytes) {
-          bytes = Uint8List.sublistView(bytes, 0, maxLineBytes);
+        if (pending.isEmpty) {
+          if (bytes.isEmpty) {
+            return false;
+          }
+          pendingEnd = math.min(end + 1, length);
         }
-        if (bytes.isEmpty && pending.isEmpty) {
-          return false;
-        }
+        pending.add((offset, bytes));
+        // Short lines weigh more than their bytes.
+        pendingBytes += bytes.length + 64;
         final probe = utf8.decode(
           bytes.length > 64 ? Uint8List.sublistView(bytes, 0, 64) : bytes,
           allowMalformed: true,
         );
-        if (LogEntry.startsEntry(probe)) {
-          return emit(offset, bytes);
-        }
-        pending.add((offset, bytes));
-        return false;
+        return (LogEntry.startsEntry(probe) || pendingBytes >= maxEntryBytes) &&
+            emit();
       }
 
+      var lineEnd = position;
       while (position > 0) {
         final from = math.max(0, position - blockSize);
         await file.setPosition(from);
         final block = await file.read(position - from);
-        final data = carry.isEmpty
-            ? block
-            : (BytesBuilder(copy: false)
-                    ..add(block)
-                    ..add(carry))
-                  .takeBytes();
         position = from;
         // Lines from the last to the first; the first one may begin in the
         // block before, so it waits for it.
-        var end = data.length;
+        var end = block.length;
         for (var i = end - 1; i >= 0; i--) {
-          if (data[i] != 0x0A) {
+          if (block[i] != 0x0A) {
             continue;
           }
-          if (line(from + i + 1, Uint8List.sublistView(data, i + 1, end))) {
+          final bytes = carry.take(Uint8List.sublistView(block, i + 1, end));
+          if (line(from + i + 1, lineEnd, bytes)) {
             return LogPage(entries, next, start - (next ?? 0));
           }
+          lineEnd = from + i;
           end = i;
         }
-        carry = Uint8List.fromList(Uint8List.sublistView(data, 0, end));
-        if (carry.length > maxLineBytes && position > 0) {
-          // A line longer than the limit: kept from its end.
-          carry = Uint8List.sublistView(carry, carry.length - maxLineBytes);
+        carry.add(Uint8List.sublistView(block, 0, end));
+        // Between two entries, or in a line that is cut anyway, the limit
+        // holds here too: no entry may start for the rest of the file.
+        if (position > 0 &&
+            start - position >= maxScanBytes &&
+            (carry.length == 0 ? pending.isEmpty : carry.isCut)) {
+          if (pending.isNotEmpty) {
+            emit();
+          }
+          return LogPage(entries, position, start - position);
         }
       }
-      // The file's first line.
-      if (carry.isNotEmpty || pending.isNotEmpty) {
-        line(0, carry);
+      // The file's first line, then continuation lines with no entry above
+      // them: one text entry.
+      if (carry.length > 0 || pending.isNotEmpty) {
+        line(0, lineEnd, carry.take(Uint8List(0)));
         if (pending.isNotEmpty) {
-          // Continuation lines with no entry above them: one text entry.
-          final (offset, first) = pending.removeLast();
-          emit(offset, first);
+          emit();
         }
       }
       return LogPage(entries, null, start);
     } finally {
       await file.close();
     }
+  }
+
+  /// Where the line that holds the byte before [offset] ends, so that no
+  /// line is read cut; [offset] when it starts a line, or when the end is
+  /// further away than a line may be long.
+  Future<int> _lineEnd(RandomAccessFile file, int offset, int length) async {
+    if (offset == 0 || offset == length) {
+      return offset;
+    }
+    await file.setPosition(offset - 1);
+    if (await file.readByte() == 0x0A) {
+      return offset;
+    }
+    final limit = math.min(length, offset + maxLineBytes);
+    for (var at = offset; at < limit;) {
+      final block = await file.read(math.min(blockSize, limit - at));
+      if (block.isEmpty) {
+        return at;
+      }
+      final newline = block.indexOf(0x0A);
+      if (newline >= 0) {
+        return at + newline;
+      }
+      at += block.length;
+    }
+    return limit;
   }
 
   /// Entries appended to the file after byte [from], as they come,
@@ -273,5 +314,46 @@ final class ReverseLogReader {
       }
       await Future<void>.delayed(interval);
     }
+  }
+}
+
+/// The start of a line whose end was read first, block by block towards the
+/// front; at most about [max] bytes of it, those nearest to its start.
+final class _LineStart {
+  _LineStart(this.max);
+
+  final int max;
+  final ListQueue<Uint8List> _blocks = ListQueue();
+
+  /// The bytes held.
+  int length = 0;
+
+  /// Whether the end of the line was dropped.
+  bool isCut = false;
+
+  void add(Uint8List block) {
+    if (block.isEmpty) {
+      return;
+    }
+    _blocks.addFirst(block);
+    length += block.length;
+    while (length - _blocks.last.length >= max) {
+      length -= _blocks.removeLast().length;
+      isCut = true;
+    }
+  }
+
+  /// The line that begins with [first], as far as it is kept.
+  Uint8List take(Uint8List first) {
+    var line = first;
+    if (length > 0) {
+      final bytes = BytesBuilder(copy: false)..add(first);
+      _blocks.forEach(bytes.add);
+      line = bytes.takeBytes();
+      _blocks.clear();
+      length = 0;
+      isCut = false;
+    }
+    return line.length > max ? Uint8List.sublistView(line, 0, max) : line;
   }
 }
