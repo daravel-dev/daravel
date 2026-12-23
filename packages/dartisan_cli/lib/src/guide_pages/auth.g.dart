@@ -165,7 +165,10 @@ Redis. The id of a token without `exp`, which passes only where
 of its `expiration` column. It takes ids of any length and any characters, also
 of tokens another issuer signed: a revocation is two rows in the `cache` table,
 one under a hash of the id, and one under the id itself for servers of an
-earlier release during a deployment.
+earlier release during a deployment. PostgreSQL, MySQL and MariaDB cannot hold
+the second one for an id that has more than 255 characters with its prefix
+(`CACHE_PREFIX` and `jwt_denylist:`): such a revocation holds everywhere once
+no server of the earlier release is left.
 
 > **`dartisan cache:clear` and `Cache.flush()` delete the revoked ids too**
 > when `CACHE_STORE` is `file`, `database`, `redis` or `tiered`. After either,

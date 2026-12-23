@@ -176,7 +176,10 @@ semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
 karakter apa pun diterima, juga dari token yang ditandatangani penerbit lain:
 satu pencabutan adalah dua baris di tabel `cache`, satu di bawah hash id-nya,
 dan satu di bawah id itu sendiri untuk server rilis sebelumnya selama
-deployment.
+deployment. PostgreSQL, MySQL, dan MariaDB tidak bisa memuat baris kedua untuk
+id yang bersama prefix-nya (`CACHE_PREFIX` dan `jwt_denylist:`) lebih dari 255
+karakter: pencabutan seperti itu berlaku di semua server setelah tidak ada lagi
+server rilis sebelumnya.
 
 > **`dartisan cache:clear` dan `Cache.flush()` juga menghapus id yang sudah
 > dicabut** bila `CACHE_STORE` adalah `file`, `database`, `redis`, atau
