@@ -89,6 +89,16 @@ void main() {
     });
   });
 
+  test('an address with a control character is refused', () {
+    for (final char in ['\u0000', '\u0001', '\u001b', '\u007f']) {
+      for (final address in ['a${char}b@daravel.dev', 'a@dara${char}vel.dev']) {
+        expect(() => MailAddress(address), throwsArgumentError);
+        expect(() => MailAddress.parse('A <$address>'), throwsArgumentError);
+      }
+    }
+    expect(MailAddress('jürgen@bücher.example').domain, 'bücher.example');
+  });
+
   group('MailMessage.toMime', () {
     MailMessage message({
       String subject = 'Hello',
