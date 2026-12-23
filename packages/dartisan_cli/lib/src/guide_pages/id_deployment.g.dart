@@ -291,12 +291,20 @@ yang kelima dalam satu menit adalah crash loop: server berhenti, dan
 `Application.serveWith` mengembalikan exit code 1, yang dipasang
 `bin/server.dart` hasil generate sebagai exit code proses.
 
-Di Windows, jalankan beberapa proses berisi satu isolate (`APP_PROCESSES`
-dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)). Dengan beberapa
-isolate dalam satu proses, jalankan ulang server setelah sebuah worker crash
-di sana, atau setelah rolling restart terpaksa mematikan worker yang
-terblokir: sejak itu sebagian koneksi baru tidak pernah dijawab, walaupun
-worker penggantinya sudah berjalan.
+Di Windows, `dart:io` tetap memberikan koneksi baru ke worker isolate yang
+crash, atau yang terpaksa dimatikan karena terblokir atau tidak siap pada
+waktunya. Koneksi seperti itu menunggu sampai koneksi berikutnya datang, lalu
+koneksi berikutnya itu bisa menunggu menggantikannya: jeda singkat bila
+traffic terus mengalir, timeout di client bila traffic sedikit. Karena itu
+supervisor langsung menjalankan garbage collection pada proses itu setiap kali
+sebuah worker berakhir seperti itu, sehingga bagian worker itu atas port
+dilepas. Semua isolate menunggu sementara itu, makin lama bila heap makin
+besar; sebuah warning di log menyebut lamanya. Koneksi yang diberikan ke
+worker yang terblokir sebelum worker itu dimatikan masih bisa menunggu seperti
+itu. Bila garbage collection tidak bisa dijalankan, sebuah error di log
+mengatakannya: jalankan ulang server. Beberapa proses berisi satu isolate
+(`APP_PROCESSES` dengan `APP_ISOLATES=1`, [di bawah](#beberapa-proses)) tidak
+mengalami hal ini, karena masing-masing punya port sendiri.
 
 ### Isolate yang berjalan pada saat yang sama
 
