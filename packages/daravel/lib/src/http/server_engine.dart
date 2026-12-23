@@ -1723,7 +1723,7 @@ final class ServerEngine {
   /// server less than a reconnect; one with a body is answered without
   /// waiting for it, and its connection is closed after the answer, so a
   /// client streaming into an overloaded worker is not kept.
-  void _shedRequest(HttpRequest httpRequest) {
+  void _shedRequest(HttpRequest httpRequest, RequestFramingSocket? connection) {
     if (_stopping) {
       httpRequest.response.persistentConnection = false;
     }
@@ -1745,9 +1745,12 @@ final class ServerEngine {
       ..contentLength = _refusalBody.length;
     response.write(_refusalBody);
     unawaited(
-      response.close().catchError((Object _) {
-        // Client gone.
-      }),
+      response.close().then<void>(
+        (_) => connection?.answered(),
+        onError: (Object _) {
+          // Client gone.
+        },
+      ),
     );
   }
 
@@ -2727,6 +2730,7 @@ final class ServerEngine {
 
   void _handle(HttpRequest httpRequest) {
     final arrived = ServeClock.read();
+    final connection = RequestFramingSocket.handing;
     if (RequestFraming.isRefused(httpRequest)) {
       // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
       // next to a `Content-Length`, or `chunked` named twice) and was
@@ -2747,7 +2751,7 @@ final class ServerEngine {
       return;
     }
     if (_mustShed(httpRequest, arrived)) {
-      _shedRequest(httpRequest);
+      _shedRequest(httpRequest, connection);
       return;
     }
     if (_headersTooLarge(httpRequest) case final reason?) {
@@ -2938,6 +2942,7 @@ final class ServerEngine {
                       sinkZone: _zone,
                       head: raw!.method == 'HEAD',
                     );
+                    connection?.answered();
                     if (refused) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();
