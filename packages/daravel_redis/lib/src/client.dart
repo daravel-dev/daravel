@@ -9,6 +9,7 @@ import 'package:meta/meta.dart';
 import 'config.dart';
 import 'connection.dart';
 import 'resp.dart';
+import 'wire.dart';
 
 /// A Lua script, sent by its SHA1 (`EVALSHA`) and loaded on `NOSCRIPT`.
 final class RedisScript {
@@ -92,14 +93,39 @@ abstract base class RedisClient {
     List<Object?> args, {
     Duration? timeout,
     RedisUndo? undo,
-  });
+  }) {
+    final RedisArgs now;
+    try {
+      now = RedisArgs.of(args);
+    } on Object catch (error, stack) {
+      return Future.error(error, stack);
+    }
+    return _run(now, _asItIs, timeout: timeout, undo: undo);
+  }
 
   /// [command], with what [read] makes of the reply: called as soon as the
   /// reply is there, outside the zone of the caller, so it must not ask for
-  /// the current request or container.
+  /// the current request or container. The list [args] is given away: only
+  /// this client holds it.
   @internal
   Future<T> commandAs<T>(
     List<Object?> args,
+    T Function(Object? reply) read, {
+    Duration? timeout,
+    RedisUndo? undo,
+  }) {
+    final RedisArgs now;
+    try {
+      now = RedisArgs.own(args);
+    } on Object catch (error, stack) {
+      return Future.error(error, stack);
+    }
+    return _run(now, read, timeout: timeout, undo: undo);
+  }
+
+  /// Sends the command [args] where it belongs.
+  Future<T> _run<T>(
+    RedisArgs args,
     T Function(Object? reply) read, {
     Duration? timeout,
     RedisUndo? undo,
@@ -236,27 +262,28 @@ abstract base class RedisClient {
     List<Object?> args,
     T Function(Object? reply) read,
   ) async {
+    final sent = _byItsSha(script, keys, args);
     try {
-      return await commandAs([
-        'EVALSHA',
-        script.sha,
-        keys.length,
-        ...keys,
-        ...args,
-      ], read);
+      return await _run(sent, read);
     } on RedisCommandException catch (error) {
       if (error.code != 'NOSCRIPT') {
         rethrow;
       }
-      return commandAs([
-        'EVAL',
-        script.source,
-        keys.length,
-        ...keys,
-        ...args,
-      ], read);
+      return _run(_byItsSource(script, sent), read);
     }
   }
+
+  static RedisArgs _byItsSha(
+    RedisScript script,
+    List<String> keys,
+    List<Object?> args,
+  ) => RedisArgs.own(['EVALSHA', script.sha, keys.length, ...keys, ...args]);
+
+  /// The command [sent] of [_byItsSha], for a server that does not know
+  /// [script].
+  static RedisArgs _byItsSource(RedisScript script, RedisArgs sent) => sent
+    ..[0] = 'EVAL'
+    ..[1] = script.source;
 
   static Object? _asItIs(Object? reply) => reply;
   static String? _asText(Object? reply) => reply as String?;
@@ -505,16 +532,8 @@ final class RedisNodeClient extends RedisClient {
   static const int _maxIdleBlocking = 4;
 
   @override
-  Future<Object?> command(
-    List<Object?> args, {
-    Duration? timeout,
-    RedisUndo? undo,
-  }) => commandAs(args, RedisClient._asItIs, timeout: timeout, undo: undo);
-
-  @override
-  @internal
-  Future<T> commandAs<T>(
-    List<Object?> args,
+  Future<T> _run<T>(
+    RedisArgs args,
     T Function(Object? reply) read, {
     Duration? timeout,
     RedisUndo? undo,
@@ -530,7 +549,7 @@ final class RedisNodeClient extends RedisClient {
   /// it. No future stands between the reply and who asked: each costs about
   /// as much as the command itself.
   Future<T> _ask<T>(
-    List<Object?> args,
+    RedisArgs args,
     T Function(Object? reply) read, {
     required RedisRefused refused,
     Duration? timeout,
@@ -595,16 +614,20 @@ final class RedisNodeClient extends RedisClient {
       if (error.code != 'NOSCRIPT') {
         return false;
       }
-      command.args
-        ..[0] = 'EVAL'
-        ..[1] = script.source;
+      RedisClient._byItsSource(script, command.args);
       command.refused = _refused;
       connection.enqueue(command);
       return true;
     }
 
+    final RedisArgs sent;
+    try {
+      sent = RedisClient._byItsSha(script, keys, args);
+    } on Object catch (error, stack) {
+      return Future.error(error, stack);
+    }
     return _ask(
-      ['EVALSHA', script.sha, keys.length, ...keys, ...args],
+      sent,
       read,
       refused: (connection, command, error) =>
           unknown(connection, command, error) ||
@@ -637,7 +660,7 @@ final class RedisNodeClient extends RedisClient {
   /// Runs a blocking command on a connection of its own, waiting [blocks]
   /// plus the command timeout (without limit when [blocks] is zero).
   Future<Object?> _blocking(
-    List<Object?> args,
+    RedisArgs args,
     Duration blocks,
     Duration? timeout,
   ) async {
@@ -684,6 +707,7 @@ final class RedisNodeClient extends RedisClient {
 
   @override
   Future<List<Object?>> pipeline(List<List<Object?>> commands) async {
+    final sent = [for (final args in commands) RedisArgs.of(args)];
     late RedisConnection connection;
     // An error reply is a value of the pipeline.
     bool refused(
@@ -697,7 +721,7 @@ final class RedisNodeClient extends RedisClient {
     }
 
     final replies = await Future.wait([
-      for (final args in commands)
+      for (final args in sent)
         _ask(args, RedisClient._asItIs, refused: refused),
     ]);
     if (replies.any((r) => r is RedisUnavailableException && r.fromReplica)) {
@@ -1016,20 +1040,18 @@ final class RedisClusterClient extends RedisClient {
   }
 
   @override
-  @internal
-  Future<T> commandAs<T>(
-    List<Object?> args,
+  Future<T> _run<T>(
+    RedisArgs args,
     T Function(Object? reply) read, {
     Duration? timeout,
     RedisUndo? undo,
-  }) => command(args, timeout: timeout, undo: undo).then(read);
+  }) => _route(args, timeout, undo).then(read);
 
-  @override
-  Future<Object?> command(
-    List<Object?> args, {
+  Future<Object?> _route(
+    RedisArgs args,
     Duration? timeout,
     RedisUndo? undo,
-  }) async {
+  ) async {
     final keys = keysOf(args);
     final name = '${args.first}'.toUpperCase();
     if (keys.length > 1 && _splittable.contains(name)) {
@@ -1041,10 +1063,11 @@ final class RedisClusterClient extends RedisClient {
         final groups = bySlot.entries.toList();
         final parts = await Future.wait([
           for (final MapEntry(key: slot, value: indexes) in groups)
-            _send(slot, [
-              args.first,
-              for (final i in indexes) keys[i],
-            ], timeout),
+            _send(
+              slot,
+              RedisArgs.own([args.first, for (final i in indexes) keys[i]]),
+              timeout,
+            ),
         ]);
         if (name == 'MGET') {
           final values = List<Object?>.filled(keys.length, null);
@@ -1070,7 +1093,7 @@ final class RedisClusterClient extends RedisClient {
 
   Future<Object?> _send(
     int? slot,
-    List<Object?> args,
+    RedisArgs args,
     Duration? timeout, {
     int redirects = 0,
     String? asking,
@@ -1090,7 +1113,12 @@ final class RedisClusterClient extends RedisClient {
         }
         return reply;
       }
-      return await node.command(args, timeout: timeout, undo: undo);
+      return await node._run(
+        args,
+        RedisClient._asItIs,
+        timeout: timeout,
+        undo: undo,
+      );
     } on RedisUnavailableException {
       // Its slot may be served elsewhere: as for a lost connection.
       unawaited(refresh().catchError((Object _) {}));
@@ -1150,16 +1178,19 @@ final class RedisClusterClient extends RedisClient {
   }
 
   @override
-  Future<List<Object?>> pipeline(List<List<Object?>> commands) => Future.wait([
-    for (final args in commands)
-      command(args).then<Object?>(
-        (reply) => reply,
-        onError: (Object error, StackTrace stack) =>
-            error is RedisCommandException
-            ? error
-            : Error.throwWithStackTrace(error, stack),
-      ),
-  ]);
+  Future<List<Object?>> pipeline(List<List<Object?>> commands) async {
+    final sent = [for (final args in commands) RedisArgs.of(args)];
+    return Future.wait([
+      for (final args in sent)
+        _route(args, null, null).then<Object?>(
+          (reply) => reply,
+          onError: (Object error, StackTrace stack) =>
+              error is RedisCommandException
+              ? error
+              : Error.throwWithStackTrace(error, stack),
+        ),
+    ]);
+  }
 
   @override
   Future<RedisConnection> dedicated({

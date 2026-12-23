@@ -118,7 +118,7 @@ final class RespError {
 /// Encodes one command as a RESP array of bulk strings. [args] are strings,
 /// numbers or raw bytes (`List<int>`).
 Uint8List encodeCommand(List<Object?> args) =>
-    (CommandBuffer()..add(args)).take();
+    (CommandBuffer()..add(RedisArgs.of(args))).take();
 
 /// A streaming RESP2 and RESP3 decoder: [add] chunks as they arrive, and
 /// each complete value goes to [onValue] (an error reply as [RespError],

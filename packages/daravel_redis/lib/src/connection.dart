@@ -232,8 +232,14 @@ final class RedisConnection {
     Duration? timeout,
     RedisUndo? undo,
   }) {
+    final RedisArgs now;
+    try {
+      now = RedisArgs.of(args);
+    } on Object catch (error, stack) {
+      return Future.error(error, stack);
+    }
     final command = RedisCommand<Object?>(
-      args,
+      now,
       _asItIs,
       limit: timeout ?? config.commandTimeout,
       undo: undo,
@@ -287,7 +293,7 @@ final class RedisConnection {
   /// subscriber connection).
   void write(List<Object?> args) {
     if (!_closed) {
-      _out.add(args);
+      _out.add(RedisArgs.of(args));
       _scheduleFlush();
     }
   }
@@ -543,7 +549,7 @@ final class RedisConnection {
       if (command.undo case final build?) {
         try {
           final waited = _clock.elapsedMicroseconds - command._sent;
-          _out.add(build(Duration(microseconds: waited)));
+          _out.add(RedisArgs.of(build(Duration(microseconds: waited))));
         } on Object {
           // No command to undo with: the connection is closed all the
           // same.
@@ -614,7 +620,7 @@ final class RedisCommand<T> {
   });
 
   /// What is sent. Each time it is sent again it is what this holds then.
-  final List<Object?> args;
+  final RedisArgs args;
 
   /// Makes the result of the reply, as soon as that is read and in the zone
   /// of the connection: it must not ask for the current request.

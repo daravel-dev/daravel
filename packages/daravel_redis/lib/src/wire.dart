@@ -1,6 +1,31 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+/// The arguments of a command as a connection writes them: texts, numbers and
+/// bytes, and nothing of the caller's left to run. A `toString` or a list of
+/// the caller's own may send a command itself, so it is asked before the
+/// first byte of this one is written, never between two of them.
+extension type RedisArgs._(List<Object?> _args) implements List<Object?> {
+  /// [args] as they are now, in a list of its own. Throws what a `toString`
+  /// or a list among them throws.
+  factory RedisArgs.of(List<Object?> args) =>
+      RedisArgs.own(List<Object?>.of(args, growable: false));
+
+  /// [RedisArgs.of] in [args] itself, a list that nobody else holds.
+  factory RedisArgs.own(List<Object?> args) {
+    for (var i = 0; i < args.length; i++) {
+      final arg = args[i];
+      if (arg is String || arg is num || arg == null) {
+        continue;
+      }
+      if (arg is! Uint8List) {
+        args[i] = arg is List<int> ? Uint8List.fromList(arg) : '$arg';
+      }
+    }
+    return RedisArgs._(args);
+  }
+}
+
 /// The bytes a connection has to write: commands as RESP arrays of bulk
 /// strings, one behind the other in one buffer that is used again.
 final class CommandBuffer {
@@ -18,10 +43,9 @@ final class CommandBuffer {
   /// How many bytes of [bytes] are in use.
   int get length => _length;
 
-  /// Appends one command. [args] are strings, numbers or raw bytes
-  /// (`List<int>`). One that cannot be written (a `toString` that throws)
+  /// Appends one command. One that cannot be written (no memory for it)
   /// leaves nothing of the command behind.
-  void add(List<Object?> args) {
+  void add(RedisArgs args) {
     final start = _length;
     try {
       _reserve(16);
@@ -30,7 +54,7 @@ final class CommandBuffer {
         final arg = args[i];
         if (arg is String) {
           _text(arg);
-        } else if (arg is List<int>) {
+        } else if (arg is Uint8List) {
           _raw(arg);
         } else {
           _text('${arg ?? ''}');
