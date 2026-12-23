@@ -206,6 +206,13 @@ final class ChaosWorld {
   late PostgresDriver driver;
   late DatabaseManager db;
 
+  /// The column of `shape` that a step has added, and what steps choose by.
+  String shape = '';
+  Random random = Random(0);
+
+  /// Whether the fault of this step ends a connection.
+  bool _isCut = false;
+
   /// Broken rules since [step] began.
   final List<Violation> violations = [];
 
@@ -425,23 +432,33 @@ final class ChaosWorld {
       }
       told = toldBy(error);
       why = error;
-      _isOwnCancel(what, error, watch, limit);
+      _isDeserved(what, error, watch, limit);
     }
     _claims.add((what, mark, rows, told, why, atCommit?.call() ?? true));
   }
 
-  /// A statement is cancelled only when its own [limit] has passed: before that
-  /// the cancel was somebody else's.
-  void _isOwnCancel(
+  /// The server refuses none of the statements of a step: its only word is
+  /// that one was cancelled, and only when the statement's own [limit] has
+  /// passed. Before that the cancel was somebody else's.
+  void _isDeserved(
     String what,
     Object error,
     Stopwatch watch,
     Duration? limit,
   ) {
     final root = rootOf(error);
-    if (root is pg.ServerException &&
-        root.code == '57014' &&
-        watch.elapsed < (limit ?? queryTimeout)) {
+    if (root is! pg.ServerException || root.severity != pg.Severity.error) {
+      return;
+    }
+    if (root.code == '0A000' && _isCut) {
+      // A kept statement is old, and the connection ended before the client
+      // could prepare it again: nothing has run.
+      count('$what: failure, 0A000 of a connection that was cut');
+    } else if (root.code != '57014') {
+      violations.add(
+        Violation(1, '$what failed after ${watch.elapsed} with $root'),
+      );
+    } else if (watch.elapsed < (limit ?? queryTimeout)) {
       violations.add(
         Violation(2, '$what was cancelled after ${watch.elapsed}: $root'),
       );
@@ -470,7 +487,7 @@ final class ChaosWorld {
         violations.add(error);
         return;
       }
-      _isOwnCancel(what, error, watch, null);
+      _isDeserved(what, error, watch, null);
       count('$what: ${_shown(error)}');
     }
   }
@@ -484,6 +501,14 @@ final class ChaosWorld {
   }) async {
     violations.clear();
     _claims.clear();
+    random = Random(chaos.seed);
+    _isCut = const {
+      'cut',
+      'glue',
+      'reset',
+      'half',
+      'orphan',
+    }.contains(chaos.act);
     await proxy.arm(chaos, trace: trace);
     await step(this);
     final stats = await proxy.stats();

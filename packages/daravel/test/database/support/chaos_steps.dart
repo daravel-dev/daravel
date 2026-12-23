@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:postgres/postgres.dart' as pg;
@@ -95,16 +94,14 @@ Future<void> _changeShape(ChaosWorld world) async {
         driver.select('SELECT * FROM shape ORDER BY id'),
     ]);
   }
-  _shape = 'c${world.mark()}';
+  final shape = world.shape = 'c${world.mark()}';
   await world.see(
-    'ALTER TABLE ${world.schema}.shape ADD COLUMN $_shape int DEFAULT 5',
+    'ALTER TABLE ${world.schema}.shape ADD COLUMN $shape int DEFAULT 5',
   );
 }
 
-String _shape = '';
-
 Future<void> _stale(ChaosWorld world) async {
-  final shape = _shape;
+  final shape = world.shape;
   await world.reading(
     'stale select',
     () => world.driver.select('SELECT * FROM shape ORDER BY id'),
@@ -250,11 +247,9 @@ Future<T> _inTime<T>(Future<T> Function() work, [Duration limit = _short]) {
   return token.run(work);
 }
 
-final Random _random = Random(1);
-
 Future<void> _deadline(ChaosWorld world) async {
   // One far past its limit, and one that ends about when it passes.
-  for (final seconds in [2.0, 0.05 + _random.nextInt(20) / 1000]) {
+  for (final seconds in [2.0, 0.05 + world.random.nextInt(20) / 1000]) {
     final mark = world.mark();
     await world.claim(
       'insert with a deadline',

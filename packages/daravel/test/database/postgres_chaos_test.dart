@@ -344,7 +344,14 @@ void main() {
         }
       }
 
-      await Future.wait([for (var i = 0; i < (worlds ?? 2); i++) one(i)]);
+      // One that cannot go on says so; the others do.
+      await Future.wait([
+        for (var i = 0; i < (worlds ?? 2); i++)
+          one(i).catchError((Object error, StackTrace stack) {
+            broken.add('application $i ended: $error');
+            print('BROKEN ${broken.last}\n$stack');
+          }),
+      ]);
       for (final key in tally.keys.toList()..sort()) {
         print('${'${tally[key]}'.padLeft(8)}  $key');
       }
