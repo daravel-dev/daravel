@@ -1,0 +1,82 @@
+//! Takes the core's own sources, with three things changed and nothing else:
+//! the system under it (`mio`, `socket2`, the clock) is that of `sim.rs`, its
+//! sizes are so small that a few bytes fill them, and what is private can be
+//! looked at (`look/*.rs`, put behind each file). Each change has to find its
+//! place exactly as often as it says, or the build fails.
+//!
+//! `BREAK=<name>` takes a repair out, to see that the model finds the fault.
+use std::{env, fs, path::Path};
+
+/// File, what stands there, what stands there now.
+const SMALL: &[(&str, &str, &str)] = &[
+    ("batch", "pub const SCRATCH: usize = 64 * 1024;", "pub const SCRATCH: usize = 32;"),
+    ("batch", "pub const ROUNDS: usize = 4;", "pub const ROUNDS: usize = 2;"),
+    ("batch", "pub const TURN: usize = 32 * SCRATCH;", "pub const TURN: usize = 2 * SCRATCH;"),
+    ("batch", "pub const BACKLOG: usize = 8 * SCRATCH;", "pub const BACKLOG: usize = 4 * SCRATCH;"),
+    ("http", "const MAX_AHEAD: usize = 64 * 1024;", "const MAX_AHEAD: usize = 64;"),
+    ("http", "const WINDOW: usize = 256 * 1024;", "const WINDOW: usize = 64;"),
+    ("http", "const ACCEPTS: usize = 256;", "const ACCEPTS: usize = 1;"),
+    ("pipe", "const PARTED: usize = 512 << 10;", "const PARTED: usize = 64;"),
+];
+
+/// Name, file, the repair, the code without it.
+const BREAKS: &[(&str, &str, &str, &str)] = &[
+    // Round 2 of the reviews: who left a slot stayed in the queue, and the
+    // next one in the slot was read in its name.
+    (
+        "place",
+        "batch",
+        "            self.within.remove(&token);\n        }\n    }",
+        "            let _ = token;\n        }\n    }",
+    ),
+    // The same round: a request is answered while bytes wait for their turn,
+    // and that turn does not know of them.
+    (
+        "unread",
+        "http",
+        "                c.unread = true;\n                cx.queue.push(Lane::Http, Self::token(k).0);",
+        "                cx.queue.push(Lane::Http, Self::token(k).0);",
+    ),
+    // A client that closed its side behind a long answer.
+    ("ended", "http", "Rx::Busy(ahead) => is_owed || !ahead.is_empty(),", "Rx::Busy(_) => c.id != 0,"),
+    // A pause that ends does not say that there is more.
+    ("pause", "pipe", "if !p.paused && std::mem::take(&mut p.unread) {", "if false && std::mem::take(&mut p.unread) {"),
+    // No event says what an upgrade finds.
+    ("adopt", "pipe", "        cx.queue.push(Lane::Upgraded, Self::token(k).0);\n", ""),
+];
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=BREAK");
+    println!("cargo:rerun-if-changed=look");
+    println!("cargo:rerun-if-changed=../src");
+    let out = env::var("OUT_DIR").unwrap();
+    let broken = env::var("BREAK").unwrap_or_default();
+    assert!(broken.is_empty() || BREAKS.iter().any(|b| b.0 == broken), "no repair is called {broken}");
+    for file in ["batch", "core", "http", "http1", "pipe", "wire"] {
+        let mut s = fs::read_to_string(format!("../src/{file}.rs")).unwrap();
+        // The tests and proofs stay behind.
+        for end in ["\n#[cfg(test)]", "\n/// Run with `cargo kani`"] {
+            s.truncate(s.find(end).unwrap_or(s.len()));
+        }
+        let mut change = |from: &str, to: &str| {
+            assert_eq!(s.matches(from).count(), 1, "{file}.rs: {from}");
+            s = s.replace(from, to);
+        };
+        SMALL.iter().filter(|c| c.0 == file).for_each(|c| change(c.1, c.2));
+        BREAKS.iter().filter(|b| b.0 == broken && b.1 == file).for_each(|b| change(b.2, b.3));
+        let mut s = s
+            .replace("std::time::{", "crate::sim::time::{")
+            .replace("std::time::Instant;", "crate::sim::time::Instant;")
+            .replace(" mio::", " crate::sim::mio::")
+            .replace("&mio::", "&crate::sim::mio::")
+            .replace("socket2::", "crate::sim::socket2::");
+        // As a module in a file that is included, it has no `//!`.
+        s = s.lines().filter(|l| !l.starts_with("//!")).collect::<Vec<_>>().join("\n");
+        let look = format!("look/{file}.rs");
+        if Path::new(&look).exists() {
+            s += "\n";
+            s += &fs::read_to_string(look).unwrap();
+        }
+        fs::write(format!("{out}/{file}.rs"), s).unwrap();
+    }
+}
