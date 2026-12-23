@@ -257,6 +257,11 @@ database and without a cast, the `created_at`, `updated_at` and
 `deleted_at` the model writes are ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
 
+Loaded relations that lead back to a model already being written (a post with
+its author, the author with its posts) are an error that names them. Hide one
+side (`hidden:`, or `makeHidden(['author'])`), or answer with a resource.
+Laravel writes the model met again without its relations.
+
 ## Model registry
 
 `bootstrap/models.dart` lists the application's models, the way the other

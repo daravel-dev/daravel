@@ -2246,14 +2246,17 @@ abstract base class Model implements JsonSerializable, Responsable {
     if (modelDefinition.appends.isNotEmpty || _appendsExtra.isNotEmpty) {
       for (final key in {...modelDefinition.appends, ..._appendsExtra}) {
         if (show(key)) {
-          result[key] = _serialize(getAttr<Object?>(key));
+          result[key] = _serializeHeld(key, getAttr<Object?>(key));
         }
       }
     }
     final snake = modelDefinition.snakeAttributes ?? snakeAttributes;
     for (final entry in _relations.entries) {
       if (show(entry.key)) {
-        result[snake ? _snake(entry.key) : entry.key] = _serialize(entry.value);
+        result[snake ? _snake(entry.key) : entry.key] = _serializeHeld(
+          entry.key,
+          entry.value,
+        );
       }
     }
     if (pivot != null && show('pivot')) {
@@ -2411,6 +2414,46 @@ abstract base class Model implements JsonSerializable, Responsable {
         .toLowerCase(),
   );
   static final Map<String, String> _snakeNames = <String, String>{};
+
+  /// [value], which this model holds under [name], as [_serialize] writes
+  /// it. Loaded relations that lead back to this model would be written
+  /// without an end: below [_jsonLoopDepth] the models on the way are kept,
+  /// and the one met again is an error. A loop always gets there, and the
+  /// JSON of an ordinary answer keeps nothing.
+  Object? _serializeHeld(String name, Object? value) {
+    if (value is! Model && value is! Iterable && value is! Map) {
+      return _serialize(value);
+    }
+    final deep = _jsonDepth >= _jsonLoopDepth;
+    if (deep) {
+      final first = _jsonPath.indexWhere((held) => identical(held.$1, this));
+      if (first >= 0) {
+        final loop = [
+          for (final (model, name) in _jsonPath.skip(first))
+            '${model.runtimeType}.$name',
+        ].join(' -> ');
+        throw StateError(
+          'The loaded relations $loop lead back to the same model, so its '
+          'JSON would have no end. Hide one of them (hidden: on the '
+          'definition, or makeHidden), or answer with a JsonResource.',
+        );
+      }
+      _jsonPath.add((this, name));
+    }
+    _jsonDepth++;
+    try {
+      return _serialize(value);
+    } finally {
+      _jsonDepth--;
+      if (deep) {
+        _jsonPath.removeLast();
+      }
+    }
+  }
+
+  static const int _jsonLoopDepth = 64;
+  static int _jsonDepth = 0;
+  static final List<(Model, String)> _jsonPath = [];
 
   /// A value as `toJson` writes it, through collections: a [Model] (also
   /// inside any `Iterable` or string-keyed `Map`, at any depth) becomes its

@@ -238,7 +238,7 @@ timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
 dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 
 ### Serialisasi
-<!-- sha256:8281514ddb73 -->
+<!-- sha256:266fcf2b7bb4 -->
 
 `hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
 `$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.
@@ -269,6 +269,12 @@ JSON sebagai teks, seperti yang diberikan PDO (`2024-01-02 10:20:30`); kolom
 yang di-cast serta `created_at`, `updated_at`, dan `deleted_at` yang ditulis
 model, di setiap database dan tanpa cast, memakai ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
+
+Relasi yang dimuat dan mengarah kembali ke model yang sedang ditulis (post
+dengan author-nya, author dengan post-nya) adalah error yang menyebut
+namanya. Sembunyikan salah satu sisinya (`hidden:`, atau
+`makeHidden(['author'])`), atau jawab dengan resource. Laravel menulis model
+yang ditemui lagi itu tanpa relasinya.
 
 ## Registry model
 <!-- sha256:4da0d9781962 -->
