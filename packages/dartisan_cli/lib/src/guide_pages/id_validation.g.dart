@@ -130,6 +130,10 @@ yang berbeda dari pesan server.
   menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
   (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
+- Bila beberapa key mengenai satu field (`items.*.qty` dan `items.0.qty`),
+  rule-rulenya menjadi rule field itu bersama-sama, seperti di Laravel:
+  `numeric` pada yang satu membuat `max:5` pada yang lain membandingkan
+  angkanya.
 - `validated()` memberi apa yang disebut rule-nya. `array`, `list`, atau `map`
   yang punya rule di bawahnya berisi key yang punya rule saja
   (`'user': 'array', 'user.name': 'string'` memberi `user` dengan `name` saja);

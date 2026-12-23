@@ -125,6 +125,9 @@ message can name a field differently from the server's.
   `validated()` keeps it as sent. A custom message of the rule key
   (`items.*.role.in`) does not apply to a key that holds a dot, as in
   Laravel; one of the field (`items.a.b.role.in`) does.
+- When several keys reach one field (`items.*.qty` and `items.0.qty`), their
+  rules are the rules of that field together, as in Laravel: `numeric` under
+  one makes `max:5` under the other compare the number.
 - `validated()` gives what the rules name. An `array`, `list` or `map` with
   rules below it comes with the keys that have rules
   (`'user': 'array', 'user.name': 'string'` gives `user` with `name` alone);

@@ -243,6 +243,11 @@ what it names.
   the `boot` of a provider. When none of the named keys was sent, the parent is not
   there either, and `data.map('user')` throws: add `required` to one of the keys,
   or ask `data.has('user')` first.
+- **Validation refuses a few values it let through**: a day that does not exist
+  (`2025-02-29`), a number over a bound only in a digit that a double does not
+  hold (`1.0000000000000001` with `max:1`), and, where several keys reach one field
+  (`items.*.qty` and `items.0.qty`), what their rules refuse together: `numeric`
+  under one key now counts for `max:5` under the other.
 - **A `relatedKey` that is not the primary key: check the pivot table**
   (`git grep -n "relatedKey:"`). `attach`, `detach`, `sync` and `toggle` take that
   column of the models you give them, as in Laravel; they took the primary key.

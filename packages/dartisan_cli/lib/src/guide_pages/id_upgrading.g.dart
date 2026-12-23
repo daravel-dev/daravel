@@ -259,6 +259,12 @@ yang disebutnya.
   satu pun key yang disebut itu dikirim, induknya juga tidak ada, dan
   `data.map('user')` melempar error: beri `required` pada salah satu key-nya, atau
   periksa `data.has('user')` dulu.
+- **Validasi menolak beberapa nilai yang dulu lolos**: tanggal yang tidak ada
+  (`2025-02-29`), angka yang melewati batas hanya pada digit yang tidak dimuat
+  sebuah double (`1.0000000000000001` dengan `max:1`), dan, bila beberapa key
+  mengenai satu field (`items.*.qty` dan `items.0.qty`), apa yang ditolak
+  rule-rulenya bersama-sama: `numeric` pada satu key kini berlaku untuk `max:5` pada
+  key yang lain.
 - **`relatedKey` yang bukan primary key: periksa tabel pivotnya**
   (`git grep -n "relatedKey:"`). `attach`, `detach`, `sync`, dan `toggle` mengambil
   kolom itu dari model yang Anda berikan, seperti di Laravel; dulu yang diambil

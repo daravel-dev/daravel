@@ -883,7 +883,11 @@ final class Probe extends RuleSpec {
       line.write(' <$key: ${describe(c.sibling(key))}>');
     }
     line
-      ..write(' booleans=${c.booleans.toList()}')
+      // The frozen copy adds the key a rule was written under.
+      ..write(
+        ' booleans=${[for (final b in c.booleans)
+          if (!b.contains('*')) b]}',
+      )
       ..write(' names=${c.attributeNames}')
       ..write(' data=${_dataOf(c.data, log)}')
       ..write(' memo=${_memoKeys(c.memo, c.data)}');
@@ -1494,6 +1498,10 @@ final class Differential {
       stats?.elementsLeftOut++;
       return null;
     }
+    if (difference != null && _keysMeet(plain)) {
+      stats?.keysMeeting++;
+      return null;
+    }
     return difference;
   }
 
@@ -1520,6 +1528,38 @@ final class Differential {
       }
     }
     return false;
+  }
+
+  /// Whether several keys of [c] reach one attribute. The frozen copy runs
+  /// their rules apart, so it is no reference for what they do together
+  /// (`rules_of_one_attribute_test.dart` has the rules for it).
+  static bool _keysMeet(DiffCase c) {
+    final seen = <String>{};
+    bool meets(PathPattern pattern, List<Object?> specs) {
+      Iterable<MapEntry<String, List<Object?>>> below(Object? spec) =>
+          switch (spec) {
+            EachNested(:final rules) => rules.entries,
+            Each(:final rules) => rules.expand(below),
+            Conditional(:final rules, :final otherwise) => [
+              ...rules,
+              ...otherwise,
+            ].expand(below),
+            _ => const [],
+          };
+      final nested = [for (final spec in specs) ...below(spec)];
+      for (final path in pattern.expand(c.data)) {
+        // A key given by two forEach of one attribute is one key.
+        if (!seen.add(path.dotted) ||
+            nested.any(
+              (e) => meets(PathPattern.exact(path).append(e.key), e.value),
+            )) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return c.rules.entries.any((e) => meets(PathPattern.parse(e.key), e.value));
   }
 
   static const String _cannotModify = 'Unsupported operation: Cannot modify';
@@ -1655,6 +1695,9 @@ final class DiffStats {
   /// list, for which the frozen copy is no reference.
   int elementsLeftOut = 0;
 
+  /// Cases that differ where several keys reach one attribute.
+  int keysMeeting = 0;
+
   /// Keys holding a dot or an asterisk that both copies were given as
   /// they are, and those renamed first ([plainKeys]).
   int keptKeys = 0;
@@ -1710,7 +1753,8 @@ final class DiffStats {
         '$validatedSomething, a rule or a forEach callback wrote down what it '
         'was shown in $shown\n'
         '  differ where an exclude rule can leave out an element: '
-        '$elementsLeftOut\n'
+        '$elementsLeftOut, where several keys reach one attribute: '
+        '$keysMeeting\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
         '  data keys with a dot or an asterisk: $keptKeys compared as they '

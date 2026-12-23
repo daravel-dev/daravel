@@ -296,6 +296,23 @@ final class PathPattern {
   PathPattern append(String key) =>
       PathPattern._('$written.$key', [...parts, ...parse(key).parts]);
 
+  /// Whether one path can match both this pattern and [other].
+  bool meets(PathPattern other) {
+    final theirs = other.parts;
+    if (theirs.length != parts.length) {
+      return false;
+    }
+    // From the end: the keys of one list differ in their last part.
+    for (var i = parts.length - 1; i >= 0; i--) {
+      final a = parts[i];
+      final b = theirs[i];
+      if (a != b && a != null && b != null) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// The concrete paths of [data] this pattern matches: one for each key
   /// or element a wildcard meets, in the order [data] holds them. A part
   /// that is not a wildcard is followed whether [data] holds it or not, so

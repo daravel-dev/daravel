@@ -115,7 +115,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
-<!-- sha256:4a458b4589b9 -->
+<!-- sha256:4206ce4810f9 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -130,6 +130,10 @@ yang berbeda dari pesan server.
   menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
   (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
+- Bila beberapa key mengenai satu field (`items.*.qty` dan `items.0.qty`),
+  rule-rulenya menjadi rule field itu bersama-sama, seperti di Laravel:
+  `numeric` pada yang satu membuat `max:5` pada yang lain membandingkan
+  angkanya.
 - `validated()` memberi apa yang disebut rule-nya. `array`, `list`, atau `map`
   yang punya rule di bawahnya berisi key yang punya rule saja
   (`'user': 'array', 'user.name': 'string'` memberi `user` dengan `name` saja);

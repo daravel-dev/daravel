@@ -19,6 +19,18 @@ import 'validated_data.dart';
 import 'validated_shape.dart';
 import 'validation_exception.dart';
 
+/// One attribute and the rules it runs, once `when`, `unless` and `forEach`
+/// are expanded.
+///
+/// [patterns] holds the key each of [rules] was written under where they
+/// come from several; null when all are from [pattern].
+typedef _Planned = ({
+  InputPath path,
+  PathPattern pattern,
+  List<Rule> rules,
+  List<PathPattern>? patterns,
+});
+
 /// Validates a map of input against rules (BLUEPRINT_V2 §7.4).
 ///
 /// Rule keys may contain `*` wildcards (`items.*.id`); each concrete
@@ -28,10 +40,6 @@ import 'validation_exception.dart';
 /// other rules are skipped for absent attributes and empty strings;
 /// `nullable` stops on `null`; `sometimes` skips absent attributes; `bail`
 /// stops after the first failure of an attribute.
-/// One attribute and the rules it runs, once `when`, `unless` and `forEach`
-/// are expanded.
-typedef _Planned = ({InputPath path, PathPattern pattern, List<Rule> rules});
-
 final class Validator {
   /// Validates [data] against [rules] (strings, [Rule]s or `RuleBuilder`s per
   /// key), with custom messages and attribute names.
@@ -51,7 +59,7 @@ final class Validator {
   /// The parsed rules by key.
   final Map<String, List<Rule>> rules;
 
-  /// The attributes (and patterns) with a `boolean` rule after `when`,
+  /// The attributes with a `boolean` rule after `when`,
   /// `unless` and `forEach` are expanded, as Laravel's
   /// `shouldConvertToBoolean` reads `$this->rules` once they are; filled
   /// by [run].
@@ -122,9 +130,11 @@ final class Validator {
     // Laravel's explodeWildcardRules: every `forEach` is compiled before
     // any rule runs, so a dependent rule (`required_if:flag,true`) sees a
     // `boolean` rule whichever `when` or `forEach` gave it.
-    final plan = <_Planned>[];
+    var plan = <_Planned>[];
+    final patterns = <PathPattern>[];
     for (final MapEntry(:key, value: list) in resolved.entries) {
       final pattern = PathPattern.parse(key);
+      patterns.add(pattern);
       for (final path in _attributes(pattern)) {
         _plan(path, pattern, list, plan);
       }
@@ -132,20 +142,21 @@ final class Validator {
     if (_unnamed.isNotEmpty) {
       _unnamed.removeAll([for (final planned in plan) planned.path]);
     }
+    if (_nestedPatterns.isNotEmpty || _anyMeet(patterns)) {
+      plan = _merged(plan);
+    }
     _booleans = {
-      for (final (:path, :pattern, :rules) in plan)
+      for (final (:path, :rules, pattern: _, patterns: _) in plan)
         // Laravel's shouldConvertToBoolean compares the whole rule string
         // with `boolean`, so a `boolean:strict` field is not one.
-        if (rules.any((rule) => rule is BooleanRule && !rule.strict)) ...[
+        if (rules.any((rule) => rule is BooleanRule && !rule.strict))
           path.dotted,
-          pattern.written,
-        ],
     };
-    for (final (:path, :pattern, :rules) in plan) {
-      if (_isExcluded(path)) {
+    for (final planned in plan) {
+      if (_isExcluded(planned.path)) {
         continue;
       }
-      await _validateAttribute(path, pattern, rules);
+      await _validateAttribute(planned);
       if (stopOnFirstFailure && _errors!.isNotEmpty) {
         break;
       }
@@ -327,7 +338,7 @@ final class Validator {
       if (depth > 0 && list.any(_namesChildren)) {
         _parents.add(path);
       }
-      plan.add((path: path, pattern: pattern, rules: list));
+      plan.add((path: path, pattern: pattern, rules: list, patterns: null));
       return;
     }
     _checkNesting(depth, pattern.written);
@@ -368,6 +379,45 @@ final class Validator {
     }
   }
 
+  /// Whether two of the [patterns], no two the same, can name one attribute:
+  /// read from the keys alone, for the attributes may be many.
+  static bool _anyMeet(List<PathPattern> patterns) {
+    for (var i = 0; i < patterns.length; i++) {
+      if (!patterns[i].hasAsterisk) {
+        continue;
+      }
+      for (var j = 0; j < patterns.length; j++) {
+        if (j != i && patterns[i].meets(patterns[j])) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// [plan] with the rules that several keys give one attribute put
+  /// together, where the first of them stands (Laravel's
+  /// `mergeRulesForAttribute`).
+  static List<_Planned> _merged(List<_Planned> plan) {
+    final byPath = <InputPath, _Planned>{};
+    for (final next in plan) {
+      final first = byPath[next.path];
+      byPath[next.path] = first == null
+          ? next
+          : (
+              path: first.path,
+              pattern: first.pattern,
+              rules: [...first.rules, ...next.rules],
+              patterns: [
+                ...first.patterns ??
+                    List.filled(first.rules.length, first.pattern),
+                for (final _ in next.rules) next.pattern,
+              ],
+            );
+    }
+    return byPath.length == plan.length ? plan : [...byPath.values];
+  }
+
   bool _isExcluded(InputPath path) => path.isAtOrBelowAny(_excluded);
 
   void _exclude(InputPath path) {
@@ -405,11 +455,8 @@ final class Validator {
     return source;
   }
 
-  Future<void> _validateAttribute(
-    InputPath path,
-    PathPattern pattern,
-    List<Rule> ruleList,
-  ) async {
+  Future<void> _validateAttribute(_Planned planned) async {
+    final (:path, :pattern, rules: ruleList, :patterns) = planned;
     final attribute = path.dotted;
     final (found: present, :value) = path.lookup(_input);
     final nullable = ruleList.any((r) => r is NullableRule);
@@ -424,7 +471,8 @@ final class Validator {
     }
     final isEmptyString = value is String && value.trim().isEmpty;
 
-    for (final rule in ruleList) {
+    for (var i = 0; i < ruleList.length; i++) {
+      final rule = ruleList[i];
       if (rule is NullableRule || rule is SometimesRule || rule is BailRule) {
         continue;
       }
@@ -444,7 +492,7 @@ final class Validator {
       }
       final context = ValidationContext.at(
         path: path,
-        rulePattern: pattern,
+        rulePattern: patterns?[i] ?? pattern,
         value: value,
         present: present,
         data: _input,
