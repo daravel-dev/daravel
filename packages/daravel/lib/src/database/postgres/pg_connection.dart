@@ -319,6 +319,9 @@ final class PgWireConnection implements PgConnection {
   Uint8List? _cancelKey;
 
   bool _isClosed = false;
+
+  /// Whether the other side has ended it, and only the rest is read.
+  bool _hasEnded = false;
   Object? _closeError;
   final Completer<void> _closed = Completer<void>();
 
@@ -373,7 +376,7 @@ final class PgWireConnection implements PgConnection {
   bool get isBusy => _active != null || _queue.isNotEmpty;
 
   @override
-  bool get isOpen => !_isClosed;
+  bool get isOpen => !_isClosed && !_hasEnded;
 
   @override
   Future<void> get closed => _closed.future;
@@ -544,6 +547,7 @@ final class PgWireConnection implements PgConnection {
 
   /// The other side has ended the connection.
   void _gone() {
+    _hasEnded = true;
     // Why may still be waiting to be read.
     while (!_isClosed) {
       final data = _socket?.read();
@@ -608,6 +612,7 @@ final class PgWireConnection implements PgConnection {
       _bytes.setRange(_end, _end + chunk.length, chunk);
       _end += chunk.length;
     }
+    _isReading = true;
     try {
       _read();
     } on _Broken catch (error) {
@@ -616,6 +621,13 @@ final class PgWireConnection implements PgConnection {
       _shut(error);
     } catch (error) {
       _shut(_unreadable('$error'));
+    } finally {
+      _isReading = false;
+    }
+    if (_answered case final call?) {
+      _answered = null;
+      _next();
+      call.complete();
     }
   }
 
@@ -1012,9 +1024,20 @@ final class PgWireConnection implements PgConnection {
       _data = ByteData.sublistView(_bytes);
       _at = _end = 0;
     }
+    if (_isReading && _at < _end) {
+      // The server had more to say, and it may be that the session is over:
+      // then nothing must go out on it, and its next user is told so.
+      _answered = call;
+      return;
+    }
     _next();
     call.complete();
   }
+
+  /// Whether what has arrived is being read, and a call whose caller is told
+  /// once that is done.
+  bool _isReading = false;
+  _Call<Object?>? _answered;
 
   /// What is not kept while the connection waits.
   static const int _largeChunk = 256 * 1024;

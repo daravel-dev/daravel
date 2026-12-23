@@ -935,6 +935,39 @@ void main() {
     });
   });
 
+  test('a job pushed at once as the last act of a transaction is in it, '
+      'awaited or not', () async {
+    await boot('database');
+    await app!.run(() async {
+      final driver = Queue.connection();
+      for (final nested in [false, true]) {
+        final before = await driver.size('default');
+        Future<void> body() async =>
+            unawaited(Queue.dispatch(const Greet('last')).beforeCommit());
+        await DB.transaction(() => nested ? DB.transaction(body) : body());
+        expect(await driver.size('default'), before + 1);
+        await expectLater(
+          DB.transaction(() async {
+            await body();
+            throw StateError('rollback');
+          }),
+          throwsStateError,
+        );
+        expect(await driver.size('default'), before + 1);
+      }
+      // One that fails is logged, and what else was done is kept.
+      final spy = Log.spy();
+      await DB.statement('ALTER TABLE jobs RENAME TO other_jobs');
+      await DB.statement('CREATE TABLE marks (id integer)');
+      await DB.transaction(() async {
+        await DB.statement('INSERT INTO marks VALUES (1)');
+        unawaited(Queue.dispatch(const Greet('lost')).beforeCommit());
+      });
+      expect(await DB.table('marks').count(), 1);
+      expect(spy.matching(LogLevel.error), hasLength(1));
+    });
+  });
+
   test(
     'a Daravel-shaped payload that does not decode goes to failed_jobs',
     () async {

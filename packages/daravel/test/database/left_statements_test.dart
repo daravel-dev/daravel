@@ -156,7 +156,7 @@ void leftStatementTests(DatabaseOpener open) {
     await db.transaction(() async {
       unawaited(
         insert(1).then<void>((_) async {
-          await Future<void>.delayed(Duration.zero);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
           try {
             await insert(2);
             late.complete('it ran');
@@ -170,22 +170,97 @@ void leftStatementTests(DatabaseOpener open) {
     expect(await ids(), [1]);
   });
 
-  test('and so it is while the transaction still waits for others', () async {
-    final late = Completer<Object>();
-    final other = Completer<void>();
-    await db.transaction(() async {
-      await insert(1);
-      unawaited(db.holdOpen(() => other.future));
-      unawaited(
-        Future<void>.delayed(Duration.zero, () => insert(2)).then<void>(
-          (_) => late.complete('it ran'),
-          onError: (Object error) => late.complete(error),
-        ),
+  test('what goes on from one of them is kept too, or nothing', () async {
+    for (final nested in [false, true]) {
+      await db.table('left_rows').delete();
+      Future<void> body(Object last) async {
+        unawaited(
+          insert(1)
+              .then((_) => insert(2))
+              .then((_) => insert(last))
+              .then<void>((_) {}, onError: (_) {}),
+        );
+        unawaited(
+          db
+              .table('left_rows')
+              .updateOrInsert({'id': 7}, const {})
+              .then<void>((_) {}, onError: (_) {}),
+        );
+      }
+
+      Future<void> run(Object last) => db.transaction(
+        () => nested ? db.transaction(() => body(last)) : body(last),
       );
-      unawaited(late.future.whenComplete(other.complete));
+      await expectLater(run(2), throwsA(isA<QueryException>()));
+      expect(await ids(), isEmpty);
+      await run(3);
+      expect(await ids(), [1, 2, 3, 7]);
+    }
+  });
+
+  test('a rollback callback registered late runs while the level above '
+      'still waits', () async {
+    final cleaned = Completer<Object?>();
+    await db.transaction(() async {
+      late final Future<void> left;
+      await expectLater(
+        db.transaction<void>(() async {
+          left = Future<void>.delayed(Duration.zero, () {
+            db.afterRollback(() async {
+              try {
+                await insert(9);
+                cleaned.complete(null);
+              } on Object catch (error) {
+                cleaned.complete(error);
+              }
+            });
+          });
+          throw StateError('mine');
+        }),
+        throwsStateError,
+      );
+      unawaited(db.holdOpen(() => cleaned.future));
+      unawaited(left);
     });
-    expect(await late.future, isA<StateError>());
-    expect(await ids(), [1]);
+    expect(await cleaned.future, isNull);
+    expect(await ids(), [9]);
+  });
+
+  test('but one that never ends fails the transaction', () async {
+    final limit = DatabaseManager.callbackWaitLimit;
+    DatabaseManager.callbackWaitLimit = const Duration(milliseconds: 200);
+    addTearDown(() => DatabaseManager.callbackWaitLimit = limit);
+    final ended = Completer<void>();
+    Future<void> forEver() async {
+      try {
+        for (var id = 1; ; id++) {
+          await insert(id);
+        }
+      } on Object {
+        if (!ended.isCompleted) {
+          ended.complete();
+        }
+      }
+    }
+
+    await expectLater(
+      db.transaction(() async {
+        // Two, so that one of them is always under way.
+        unawaited(forEver());
+        unawaited(() async {
+          try {
+            while (true) {
+              await db.select('SELECT 1 AS x');
+            }
+          } on Object {
+            // Refused in the end.
+          }
+        }());
+      }),
+      throwsStateError,
+    );
+    await ended.future;
+    expect(await ids(), isEmpty);
   });
 }
 

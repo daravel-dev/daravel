@@ -944,6 +944,14 @@ final class DatabaseManager {
     }
   }
 
+  /// Completes at the next event, when everything that could go on has.
+  static Future<void> _nextEvent() {
+    final next = Completer<void>();
+    // Of the root: a zone of a test may hold its timers back.
+    Zone.root.createTimer(Duration.zero, next.complete);
+    return next.future;
+  }
+
   /// The errors transactions ended with once their body was through.
   final Expando<bool> _endErrors = Expando<bool>();
 
@@ -1074,8 +1082,10 @@ final class DatabaseManager {
     Stopwatch? waited; // One limit for all of it, from here.
     // A nested call of the application may be what that work waits behind,
     // and may never end: not waited for, but refused below.
+    var mayFollow = false;
     while (scope._pending == 0 && !scope.isClosed) {
       if (scope._held.isNotEmpty) {
+        mayFollow = true;
         try {
           await scope._held.first.ended(waited ??= Stopwatch()..start());
         } on Object catch (error) {
@@ -1084,7 +1094,14 @@ final class DatabaseManager {
         }
       } else if (scope._statements > 0) {
         // Success has everything the body began, failure has nothing.
+        mayFollow = true;
+        scope._waited = waited ??= Stopwatch()..start();
         await (scope._quiet ??= Completer<void>()).future;
+      } else if (mayFollow) {
+        // What waited for that goes on now: the insert after the select of an
+        // `updateOrInsert`, the push of a dispatch.
+        mayFollow = false;
+        await _nextEvent();
       } else {
         break;
       }
@@ -2187,8 +2204,10 @@ final class _TransactionScope {
     Future<R> Function() run,
   ) async {
     ensureOpen(sql);
-    if (_hasReturned && !_isHeldWork) {
-      throw _finished(sql);
+    if (_isLate && !_isHeldWork) {
+      final error = _finished(sql);
+      _lost ??= (error, StackTrace.current);
+      throw error;
     }
     _statements++;
     try {
@@ -2212,9 +2231,7 @@ final class _TransactionScope {
       if (!_hasReturned && !_closed) {
         // It may have failed at once. By the next event a body that does not
         // wait for it has returned, and one that waits cannot have.
-        final next = Completer<void>();
-        Zone.root.createTimer(Duration.zero, next.complete);
-        await next.future;
+        await DatabaseManager._nextEvent();
       }
       if (_hasReturned && !_closed && !_isHeldWork) {
         _lost ??= (
@@ -2242,8 +2259,14 @@ final class _TransactionScope {
   int _statements = 0;
   Completer<void>? _quiet;
 
-  /// Whether the body has returned: no query of it begins any more.
+  /// Whether the body has returned. What it left behind may still ask for
+  /// more while the level waits for it, but not for ever ([_isLate]).
   bool _hasReturned = false;
+  bool get _isLate =>
+      (_waited?.elapsed ?? Duration.zero) > DatabaseManager.callbackWaitLimit;
+
+  /// How long the level has waited for it.
+  Stopwatch? _waited;
 
   /// What the body threw instead.
   Object? _thrown;

@@ -1462,6 +1462,53 @@ void main() {
       );
     });
 
+    test('sends the next query of a caller on a connection that lives, when '
+        'the server ended the first with its answer', () async {
+      var ends = false;
+      final server = await FakePostgres.start(
+        onBatch: (session, last) async {
+          if (last == '') {
+            session.send(Reply.trusted);
+          } else if (ends) {
+            ends = false;
+            // In one write, as a busy application reads them.
+            session.send([
+              ...reply,
+              ...Reply.error('57P01', 'shutting down', severity: 'FATAL'),
+            ]);
+            await session.socket.close();
+          } else {
+            session.send(reply);
+          }
+        },
+      );
+      addTearDown(server.stop);
+      final db = DatabaseManager(
+        DatabaseConfig(
+          defaultConnection: 'pgsql',
+          connections: {
+            'pgsql': ConnectionConfig(
+              driver: 'pgsql',
+              host: '127.0.0.1',
+              port: server.port,
+              database: 'd',
+              username: 'u',
+              options: const {'pool': 1, 'sslmode': 'disable'},
+            ),
+          },
+        ),
+      );
+      addTearDown(db.closeAll);
+      await db.select('first');
+      for (var round = 0; round < 3; round++) {
+        final sessions = server.sessions;
+        ends = true;
+        isTheReply(await db.select('select'));
+        isTheReply(await db.select('select'));
+        expect(server.sessions, sessions + 1);
+      }
+    });
+
     test('says so when none becomes free', () async {
       final server = await FakePostgres.start(
         onBatch: (session, _) => session.send(Reply.trusted),
