@@ -914,7 +914,7 @@ sampai kepada yang menunggu statement-nya: sisanya di-commit. Jadi pakai
 `await` pada setiap statement.
 
 ### Client PostgreSQL
-<!-- sha256:4333fd94eca5 -->
+<!-- sha256:29ca73611dcb -->
 
 Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
 dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
@@ -946,6 +946,9 @@ perlu Anda pikirkan:
   *tipe* masih bisa menggagalkan satu transaksi per koneksi, dengan `0A000`
   atau error tentang tipenya; transaksi berikutnya berjalan.
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
+- **`search_path` atau role yang lain, tabel sementara.** Statement yang
+  disimpan membaca tabel yang ditunjuk namanya saat itu, sama seperti statement
+  baru.
 
 PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
 setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang
@@ -2324,6 +2327,62 @@ dari `query.time`: nilai tinggi berarti pool terlalu kecil, bukan database
 yang lambat. Nilainya nol di dalam transaksi, yang memegang koneksinya
 sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
 driver ber-pool mengukurnya.
+
+### Saat tidak ada yang tahu apakah sudah di-commit
+<!-- sha256:e0fa680690b8 -->
+
+Koneksi bisa putus setelah `COMMIT` dikirim dan sebelum server menjawab.
+Database lalu memiliki seluruh transaksi atau tidak sama sekali, dan aplikasi
+tidak bisa tahu yang mana. Di PostgreSQL, MySQL, dan MariaDB, `DB.transaction`
+melempar `UnknownCommitException` untuk itu. Error ini juga termasuk class yang
+dipakai driver untuk koneksi yang putus, jadi kode yang menangkap class itu
+tetap menangkapnya.
+
+```dart
+try {
+  await DB.transaction(() => placeOrder(number));
+} on UnknownCommitException {
+  // Ada: sudah di-commit. Tidak ada: mungkin belum.
+  if (!await DB.table('orders').where('number', number).exists()) {
+    rethrow;
+  }
+}
+```
+
+Cari baris yang ditulis transaksi itu dengan kunci milik Anda sendiri, lalu
+putuskan. Baris yang ada sudah pasti: transaksinya sudah di-commit. Baris yang
+tidak ada belum pasti: server mungkin masih mengerjakan `COMMIT` itu, misalnya
+menunggu replika, dan selama server belum mengakhiri koneksi itu barisnya masih
+bisa muncul. Jadi jangan membatalkan apa pun hanya karena
+barisnya tidak ada. Periksa lagi nanti, atau pasang unique index pada kunci itu
+dan ulangi pekerjaannya: pengulangan itu berhasil mengerjakannya, atau gagal
+dengan `UniqueConstraintViolationException` karena pekerjaannya sudah selesai.
+
+- `attempts:` tidak menjalankan body lagi: hasil kerjanya mungkin sudah ada.
+  Karena alasan yang sama, beri pekerjaan yang diulang dari luar (job dengan
+  `tries`, client yang mengirim ulang request-nya) kunci seperti itu juga.
+- Route dengan [`.idempotent()`](routing.md#percobaan-ulang-yang-aman) tidak
+  menjalankan handler-nya lagi untuk `Idempotency-Key` yang sama. Pengulangan
+  mendapat `409` yang meminta client mencari tahu dulu, atau jawaban handler itu
+  bila transaksinya dibuka oleh handler sendiri.
+- Callback `afterCommit` tidak dijalankan. Email tentang pesanan yang tidak ada
+  lebih buruk daripada email yang tidak terkirim, dan Anda bisa mengirimnya
+  setelah tahu hasilnya.
+- Callback `afterRollback` dijalankan. Callback ini mengembalikan apa yang
+  dipegang transaksi di luar database, misalnya lock dari unique job, yang tanpa
+  itu tertahan sampai kedaluwarsa. Jangan menghapus sesuatu yang dimiliki
+  sebuah baris (misalnya file) di sana: callback tidak diberi tahu mengapa ia
+  dijalankan, dan barisnya masih bisa muncul. Lakukan itu di tempat Anda
+  menangkap error-nya, dan jangan untuk error ini. Media library membiarkan
+  file-nya dan menyebutkannya di log.
+- Listener mendapat `DbTransactionRolledBack` (`TransactionRolledBack`), supaya
+  setiap awal punya akhir. `error`-nya adalah `UnknownCommitException` itu.
+
+Server yang menolak `COMMIT` (constraint yang ditunda, kegagalan serialisasi)
+sudah melakukan rollback, dan server yang sudah mengonfirmasinya sudah
+melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu statement
+di luar transaksi yang koneksinya putus sama tidak pastinya, dan tidak punya
+tipe sendiri.
 
 ## Transaksi yang tertinggal terbuka
 <!-- sha256:871017989045 -->

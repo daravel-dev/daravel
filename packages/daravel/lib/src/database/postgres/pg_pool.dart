@@ -94,6 +94,7 @@ final class PgWirePool implements PgPool {
       connection.isOpen &&
       connection.isIdle &&
       !connection.isBusy &&
+      !connection.isSpent &&
       !connection.mayHoldLocks;
 
   /// Closes a connection that was in use, unless a reset makes it good again.
@@ -103,7 +104,8 @@ final class PgWirePool implements PgPool {
   }) async {
     final isWhole =
         connection.isOpen && connection.isIdle && !connection.isBusy;
-    if (isWhole && !isBroken && !_isClosing) {
+    var isStuck = !isWhole;
+    if (isWhole && !isBroken && !_isClosing && !connection.isSpent) {
       // An advisory lock of the session must not stay while nobody uses it.
       try {
         await connection.reset().timeout(_settings.connectTimeout);
@@ -112,10 +114,11 @@ final class PgWirePool implements PgPool {
           return;
         }
       } catch (_) {
-        // Closed below.
+        // Its statement may still be running: nobody waits for that.
+        isStuck = true;
       }
     }
-    await _drop(connection, force: !isWhole);
+    await _drop(connection, force: isStuck);
   }
 
   Future<void> _drop(PgWireConnection connection, {bool force = true}) async {
@@ -172,10 +175,11 @@ final class PgWirePool implements PgPool {
         if (!connection.isDirty) {
           return connection;
         }
-        final left = Duration(microseconds: deadline - pgNow());
+        // Not less than is left: a timer counts whole milliseconds.
+        final left = Duration(microseconds: deadline - pgNow() + 999);
         try {
           await connection.reset().timeout(left);
-          if (connection.isOpen) {
+          if (connection.isOpen && !connection.isSpent && !_isClosing) {
             return connection;
           }
         } catch (_) {
@@ -185,22 +189,43 @@ final class PgWirePool implements PgPool {
       _all.remove(connection);
       // Its place is kept for the new one.
       unawaited(connection.close(force: true));
+      if (pgNow() >= deadline && !_isClosing) {
+        _giveUpPlace();
+        throw TimeoutException(pgPoolTimeout, _settings.connectTimeout);
+      }
     }
-    return _connect();
+    return _connect(deadline);
   }
 
-  /// Opens a connection in a place that is counted already.
-  Future<PgWireConnection> _connect() async {
-    final connection = PgWireConnection(_settings, _statements);
-    _all.add(connection);
-    try {
-      _checkOpen();
-      await connection.connect();
-      _checkOpen();
-      return connection;
-    } catch (_) {
-      await _drop(connection);
-      rethrow;
+  /// Opens a connection in a place that is counted already. One whose first
+  /// statements left a cancel on its way is no good to anybody: then another,
+  /// until [deadline].
+  Future<PgWireConnection> _connect(int deadline) async {
+    while (true) {
+      final connection = PgWireConnection(_settings, _statements);
+      _all.add(connection);
+      try {
+        _checkOpen();
+        await connection.connect();
+        _checkOpen();
+        if (!connection.isSpent) {
+          return connection;
+        }
+        if (pgNow() >= deadline) {
+          throw TimeoutException(
+            'The first statements of a new connection ran out of time.',
+            _settings.connectTimeout,
+          );
+        }
+      } catch (_) {
+        // That cancel may have hit one of them.
+        if (!connection.isSpent || _isClosing || pgNow() >= deadline) {
+          await _drop(connection);
+          rethrow;
+        }
+      }
+      _all.remove(connection);
+      unawaited(connection.close(force: true));
     }
   }
 

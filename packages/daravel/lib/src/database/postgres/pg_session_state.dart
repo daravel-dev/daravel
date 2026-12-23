@@ -14,10 +14,11 @@ class SqlSessionHints {
   /// A cursor `WITH HOLD`, which outlives its transaction.
   final bool hold;
 
-  /// `TEMP` or `TEMPORARY`.
+  /// `TEMP`, `TEMPORARY`, or the schema `pg_temp`.
   final bool temp;
 
-  /// An `INTO` clause (`SELECT ... INTO TEMP`).
+  /// An `INTO` clause (`SELECT ... INTO TEMP`), or a `CREATE`: the server
+  /// answers `CREATE TEMP TABLE ... AS SELECT` with `SELECT 3` as well.
   final bool into;
 
   /// A call of `set_config(...)` or `lo_*(...)`.
@@ -37,6 +38,17 @@ class SqlSessionHints {
   });
 
   static const none = SqlSessionHints();
+
+  /// Whether the statement, completed with [tag], has made something
+  /// temporary: `CREATE TEMP TABLE|VIEW|SEQUENCE ...`,
+  /// `CREATE TEMP TABLE ... AS ...` or `SELECT ... INTO TEMP ...`, or one of
+  /// these in a `DO` block or a `CALL`, whose tag does not tell what ran.
+  bool makesTemporary(String tag) =>
+      temp &&
+      (tag.startsWith('CREATE') ||
+          tag.startsWith('SELECT') && into ||
+          tag == 'DO' ||
+          tag == 'CALL');
 }
 
 const _a = 0x61, _z = 0x7a, _upperA = 0x41, _upperZ = 0x5a;
@@ -114,11 +126,17 @@ SqlSessionHints scanSessionHints(String sql) {
         } else if (_wordEquals(sql, start, i, 'hold') && !wasAfterWithout) {
           hold = true;
         }
+      case 6:
+        if (_wordEquals(sql, start, i, 'create')) into = true;
       case 7:
         if (_wordEquals(sql, start, i, 'without')) afterWithout = true;
+        if (_wordEquals(sql, start, i, 'pg_temp')) temp = true;
       case 9:
         if (_wordEquals(sql, start, i, 'temporary')) temp = true;
     }
+
+    // `pg_temp_3`, the schema by its own name.
+    temp = temp || len > 8 && _startsWith(sql, start, i, 'pg_temp_');
 
     // Function-like hints only count when called, so that a column named
     // `lo_value` does not.
@@ -251,16 +269,16 @@ class SessionStateTracker {
     switch (tag) {
       case 'SET':
         return hints.sessionSet;
+      case 'DO' || 'CALL' when hints.sessionSet:
+        return true;
       case 'LISTEN' || 'PREPARE' || 'LOAD':
+        return true;
+      case 'RESET' || 'DISCARD ALL':
+        // What the connection itself has set is gone too.
         return true;
       case 'DECLARE CURSOR':
         return hints.hold;
     }
-    if (hints.temp) {
-      // `CREATE TEMP TABLE|VIEW|SEQUENCE ...`, or `SELECT ... INTO TEMP ...`.
-      if (tag.startsWith('CREATE')) return true;
-      if (tag.startsWith('SELECT') && hints.into) return true;
-    }
-    return false;
+    return hints.makesTemporary(tag);
   }
 }

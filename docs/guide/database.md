@@ -886,6 +886,8 @@ then parsed as it comes, as before 1.33. You need not think of these cases:
   one transaction for each connection, with `0A000` or an error about the
   type; the next one works.
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** The connection prepares again.
+- **Another `search_path` or role, a temporary table.** A kept statement
+  reads the table that its name stands for now, as a new one would.
 
 By itself PostgreSQL goes over to one plan for all values (a *generic plan*)
 once a kept statement has run five times, and with a value that is rare in
@@ -2160,6 +2162,58 @@ On MySQL and MariaDB, a deadlock (also error 1206, a full lock table, and error
 read) undoes the whole transaction, so
 catch it around `DB.transaction`, not inside: after it, every later statement
 in the body fails, and so does the commit.
+
+### When nobody knows whether it committed
+
+A connection can be lost after `COMMIT` was sent and before the server has
+answered. The database then has the whole transaction or nothing of it, and the
+application cannot tell which. On PostgreSQL, MySQL and MariaDB,
+`DB.transaction` throws an `UnknownCommitException` for that. It is also an
+error of the class that the driver has for a lost connection, so what catches
+those catches it too.
+
+```dart
+try {
+  await DB.transaction(() => placeOrder(number));
+} on UnknownCommitException {
+  // There: it is committed. Not there: perhaps not yet.
+  if (!await DB.table('orders').where('number', number).exists()) {
+    rethrow;
+  }
+}
+```
+
+Look for a row that the transaction wrote, under a key of your own, and then
+decide. A row that is there is final: the transaction is committed. One that is
+missing is not: the server may still be at that `COMMIT`, waiting for a replica
+for example, and until it has ended that connection the row can still appear.
+So undo nothing because the row is missing. Look again later, or put a unique
+index on the key and do the work again: the repeat then does it, or fails with a
+`UniqueConstraintViolationException` because it is done.
+
+- `attempts:` does not run the body again: its work may be there already. For
+  the same reason, give work that is repeated from outside (a job with `tries`,
+  a client that sends its request again) such a key too.
+- A route with [`.idempotent()`](routing.md#safe-retries) does not run its
+  handler again for the same `Idempotency-Key`. A repeat gets a `409` that says
+  to find out first, or what the handler answered when the transaction was its
+  own.
+- `afterCommit` callbacks do not run. A mail about an order that does not exist
+  is worse than one that is missing, and you can send it once you know.
+- `afterRollback` callbacks run. They give back what the transaction held
+  outside the database, such as the lock of a unique job, which would otherwise
+  stay until it expires. Do not delete there what belongs to a row (a file):
+  the callback is not told why it runs, and the row may appear yet. Do it where
+  you catch the error, and not for this one. The media library keeps the files
+  and names them in the log.
+- Listeners get `DbTransactionRolledBack` (`TransactionRolledBack`), so that
+  each beginning has an end. Its `error` is the `UnknownCommitException`.
+
+A server that refuses the `COMMIT` (a deferred constraint, a serialization
+failure) has rolled back, and one that has confirmed it has committed, even
+when the connection ends right after that. A single statement outside a
+transaction whose connection is lost is just as uncertain, and has no type of
+its own.
 
 ## Transactions left open
 

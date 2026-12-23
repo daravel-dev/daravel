@@ -1789,7 +1789,16 @@ class MySQLConnection {
       }
       // Daravel: throws when the server has rolled back, though the callback
       // caught that error.
-      await execute("COMMIT");
+      final wasConnected = _connected;
+      try {
+        await execute("COMMIT");
+      } on MySQLServerException {
+        rethrow;
+      } catch (error, stackTrace) {
+        // Daravel: it was sent, and no answer came.
+        if (!wasConnected || _connected) rethrow;
+        Error.throwWithStackTrace(unknownCommit(error), stackTrace);
+      }
       return result;
     } catch (e, stackTrace) {
       _callbackEnded = true;

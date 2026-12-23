@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:postgres/postgres.dart' as pg;
 
+import '../query_executor.dart' show UnknownCommitException;
+
 /// An error the server sent, as `package:postgres` gives it: the driver, the
 /// ORM and applications ask for its class and its `code`.
 base class PgServerError implements pg.ServerException {
@@ -136,4 +138,44 @@ final class PgStatementCancelled extends PgServerError
 
   @override
   Duration? get duration => null;
+}
+
+/// [cause], which ended the connection while `COMMIT` was on its way, as an
+/// [UnknownCommitException] that is still of its class.
+Exception unknownCommit(Object cause) => switch (cause) {
+  final PgServerError error => _LostByServer(error),
+  final TimeoutException error => _LostByTime(error),
+  _ => _Lost(cause),
+};
+
+String _unknown(Object cause) =>
+    'The connection was lost during COMMIT, so whether the transaction is '
+    'committed is unknown: '
+    '${cause is pg.PgException ? cause.message : cause}';
+
+final class _Lost extends pg.PgException implements UnknownCommitException {
+  _Lost(this.cause) : super(_unknown(cause));
+
+  @override
+  final Object cause;
+}
+
+final class _LostByTime extends TimeoutException
+    implements UnknownCommitException {
+  _LostByTime(TimeoutException this.cause)
+    : super(_unknown('${cause.message}'), cause.duration);
+
+  @override
+  final Object cause;
+}
+
+final class _LostByServer extends PgServerError
+    implements UnknownCommitException {
+  _LostByServer(PgServerError this.cause) : super._(cause._fields);
+
+  @override
+  final Object cause;
+
+  @override
+  String get message => _unknown(cause);
 }

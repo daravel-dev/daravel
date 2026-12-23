@@ -598,10 +598,13 @@ final class FileAdder {
   }
 
   /// Deletes the files of [media], whose row a rollback took away, unless
-  /// its number belongs to a row. SQLite gives a number again: there it
+  /// nobody knows that it did, or its number belongs to a row. SQLite gives a number again: there it
   /// happens in a transaction, so that no other row gets it while the files
   /// go. The other databases do not, and a slow disk would hold a connection.
   static Future<void> _forgetFiles(Media media) async {
+    if (filesStayOf(media)) {
+      return;
+    }
     final db = DB.manager;
     final connection = Media.definition.connection;
     Future<void> forget(Future<void> Function() remove) async {
