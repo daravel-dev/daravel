@@ -256,6 +256,34 @@ void main() {
       expect(await miss(r, 'other.test'), 'any 2 {}');
     });
 
+    test('a domain given after the call replaces no other', () async {
+      final r = router((r) {
+        r
+          ..fallback((_) => 'any')
+          ..fallback((_) => 'one').domain('one.test')
+          ..group((r) {
+            r
+              ..fallback((_) => 'two')
+              ..fallback((_) => 'three').domain('three.test');
+          }, domain: 'two.test');
+      });
+      expect(await miss(r, 'one.test'), 'one {}');
+      expect(await miss(r, 'two.test'), 'two {}');
+      expect(await miss(r, 'three.test'), 'three {}');
+      expect(await miss(r, 'other.test'), 'any {}');
+    });
+
+    test('scopes the models of its host as the routes of the group do', () {
+      final r = router((r) {
+        r.group(
+          (r) => r.fallback((_) => 'x'),
+          domain: '{tenant}.{exam}.example.test',
+          scopeBindings: true,
+        );
+      });
+      expect(r.fallbackRoute!.enforcesScopedBindings, isTrue);
+    });
+
     test('route:explain names it and its host parameter', () {
       final r = router((r) {
         r.group(

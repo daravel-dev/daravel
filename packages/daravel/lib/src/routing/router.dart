@@ -106,7 +106,16 @@ final class Router {
 
   /// Every fallback route: one per domain, and one without.
   @internal
-  List<RouteEntry> get fallbackRoutes => List.unmodifiable(_fallbacks);
+  List<RouteEntry> get fallbackRoutes {
+    // Decided when it is read: `RouteEntry.domain` may follow [fallback].
+    final last = {
+      for (final route in _fallbacks) route.domainPattern?.source: route,
+    };
+    return [
+      for (final route in _fallbacks)
+        if (identical(last[route.domainPattern?.source], route)) route,
+    ];
+  }
 
   /// Router-wide parameter patterns (`Route::pattern`).
   Map<String, RegExp> get patterns => Map.unmodifiable(_patterns);
@@ -281,12 +290,10 @@ final class Router {
       middleware: _current.middleware,
       namePrefix: _current.namePrefix,
       wheres: _current.wheres,
+      scopeBindings: _current.scopeBindings ? true : null,
       domain: _current.domain,
     )..markFallback();
-    final domain = entry.domainPattern?.source;
-    _fallbacks
-      ..removeWhere((other) => other.domainPattern?.source == domain)
-      ..add(entry);
+    _fallbacks.add(entry);
     return entry;
   }
 
@@ -709,7 +716,7 @@ final class Router {
     bool parameter(RouteEntry route) =>
         route.domainPattern?.names.isNotEmpty ?? false;
     return [
-      for (final routes in [_routes, _fallbacks]) ...[
+      for (final routes in [_routes, fallbackRoutes]) ...[
         ...routes.where(literal),
         ...routes.where(parameter),
         ...routes.where((route) => route.domainPattern == null),
@@ -722,15 +729,9 @@ final class Router {
     final names = <String>{};
     final all = compileOrder;
     _hasDomains = all.any((route) => route.domainPattern != null);
-    // Of two that `RouteEntry.domain` gave the same domain, the last.
-    final last = {
-      for (final route in _fallbacks) route.domainPattern?.source: route,
-    };
     _orderedFallbacks = [
       for (final route in all)
-        if (route.isFallback &&
-            identical(last[route.domainPattern?.source], route))
-          route,
+        if (route.isFallback) route,
     ];
     for (final route in all) {
       if (!route.takeEarlyResolution()) {
@@ -954,7 +955,7 @@ final class Router {
   /// Whether a route named [name] exists.
   bool has(String name) =>
       _routes.any((route) => route.routeName == name) ||
-      _fallbacks.any((route) => route.routeName == name);
+      fallbackRoutes.any((route) => route.routeName == name);
 
   /// Generates a path for the named route, substituting [params] and
   /// appending [query]. Optional parameters may be omitted; with [absolute]
