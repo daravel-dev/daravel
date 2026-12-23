@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:daravel/daravel.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException, sqlite3;
 import 'package:test/test.dart';
 
 import 'support/test_databases.dart';
@@ -372,5 +373,71 @@ void main() {
       "WHEN new.name = 'no' BEGIN SELECT RAISE(IGNORE); END",
     );
     expect(await db.table('made').insertGetId({'name': 'no'}), isNull);
+  });
+
+  test(
+    'insertGetId on SQLite does not give the name of a missing column',
+    () async {
+      final db = sqliteInMemory();
+      addTearDown(db.closeAll);
+      await db.statement(
+        'CREATE TABLE odd (uid INTEGER PRIMARY KEY, name TEXT)',
+      );
+      await db.statement(
+        'CREATE TABLE keyed (code TEXT PRIMARY KEY, name TEXT)',
+      );
+      // The number of the row, as `lastInsertRowId` gave it.
+      expect(await db.table('odd').insertGetId({'name': 'a'}), 1);
+      expect(await db.table('main.odd').insertGetId({'name': 'b'}), 2);
+      await db.transaction(() async {
+        expect(await db.table('odd').insertGetId({'name': 'c'}), 3);
+        unawaited(db.table('odd').insertGetId({'name': 'd'}));
+      });
+      expect(await db.table('odd').orderBy('uid').pluck('name'), [
+        'a',
+        'b',
+        'c',
+        'd',
+      ]);
+      // This one has no such key, and no such column.
+      await expectLater(
+        db.table('keyed').insertGetId({'name': 'x'}),
+        throwsA(
+          isA<QueryException>().having(
+            (error) => '${error.previous}',
+            'previous',
+            contains('no such column'),
+          ),
+        ),
+      );
+      expect(await db.table('keyed').count(), 0);
+      expect(await db.table('odd').count(), 4);
+    },
+  );
+
+  test('also on a SQLite that takes a quoted name for a string', () {
+    // As the libraries of most systems are built; that of the package is not.
+    final raw = sqlite3.openInMemory();
+    addTearDown(raw.close);
+    raw
+      ..config.doubleQuotedStringLiterals = true
+      ..execute('CREATE TABLE odd (uid INTEGER PRIMARY KEY, name TEXT)');
+    final bare = raw.select(
+      'INSERT INTO "odd" ("name") VALUES (\'a\') RETURNING "id"',
+    );
+    expect(bare.single.values, ['id']);
+    final insert = const SqliteQueryGrammar().compileInsertGetId('odd', {
+      'name': 'b',
+    }, 'id');
+    expect(
+      () => raw.select(insert.sql, insert.bindings),
+      throwsA(
+        isA<SqliteException>().having(
+          (error) => error.message,
+          'message',
+          contains('no such column'),
+        ),
+      ),
+    );
   });
 }

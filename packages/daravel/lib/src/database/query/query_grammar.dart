@@ -832,6 +832,7 @@ abstract class QueryGrammar {
           idColumn,
           () => _returning(
             _compileInsert(table, [row], ignore: false),
+            table,
             idColumn,
           ).sql,
         ),
@@ -839,10 +840,10 @@ abstract class QueryGrammar {
       );
     }
     final base = compileInsert(table, [row]);
-    return supportsReturning ? _returning(base, idColumn) : base;
+    return supportsReturning ? _returning(base, table, idColumn) : base;
   }
 
-  CompiledQuery _returning(CompiledQuery insert, String column) =>
+  CompiledQuery _returning(CompiledQuery insert, String table, String column) =>
       CompiledQuery('${insert.sql} RETURNING ${wrap(column)}', insert.bindings);
 
   /// The texts this grammar keeps ([WriteTexts]). Only the framework's own
@@ -1214,6 +1215,18 @@ final class SqliteQueryGrammar extends QueryGrammar {
 
   @override
   WriteTexts? get _texts => WriteTexts.of(dialect);
+
+  /// With the table before the column: SQLite reads a quoted name alone that
+  /// is no column as a string, and would give back the name.
+  @override
+  CompiledQuery _returning(CompiledQuery insert, String table, String column) =>
+      column.contains('.')
+      ? super._returning(insert, table, column)
+      : CompiledQuery(
+          '${insert.sql} RETURNING ${wrap(table.split('.').last)}.'
+          '${wrap(column)}',
+          insert.bindings,
+        );
 
   /// `GLOB`, which compares by case where SQLite's `LIKE` does not.
   @internal

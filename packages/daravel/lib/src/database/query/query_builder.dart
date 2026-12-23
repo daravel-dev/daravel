@@ -2023,6 +2023,10 @@ final class QueryBuilder {
   /// Inserts [row] and returns its [idColumn]: the value the row got on
   /// PostgreSQL and SQLite, the last auto-increment on MySQL and MariaDB.
   /// Null when a trigger kept the row out.
+  ///
+  /// A table without that column refuses the insert, except on SQLite when it
+  /// has an `INTEGER PRIMARY KEY` of another name: that is returned, for two
+  /// queries more. Name it with [idColumn].
   Future<Object?> insertGetId(
     Map<String, Object?> row, {
     String idColumn = 'id',
@@ -2031,11 +2035,54 @@ final class QueryBuilder {
         _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     final compiled = grammar.compileInsertGetId(_ast.table, row, idColumn);
-    if (grammar.supportsReturning) {
-      final rows = await executor.select(compiled.sql, compiled.bindings);
+    if (!grammar.supportsReturning) {
+      return executor.insertGetId(compiled.sql, compiled.bindings);
+    }
+    Future<Object?> insert(CompiledQuery query) async {
+      final rows = await executor.select(query.sql, query.bindings);
       return rows.firstOrNull?.values.first;
     }
-    return executor.insertGetId(compiled.sql, compiled.bindings);
+
+    if (executor.dialect != SqlDialect.sqlite || row.containsKey(idColumn)) {
+      return insert(compiled);
+    }
+    Future<Object?> ask() async {
+      try {
+        return await insert(compiled);
+      } on QueryException catch (error) {
+        // SQLite refused the statement before it ran: nothing is inserted.
+        if (!'${error.previous}'.contains('no such column')) {
+          rethrow;
+        }
+        final key = await _rowNumberColumn(executor);
+        if (key == null || key == idColumn) {
+          rethrow;
+        }
+        return insert(grammar.compileInsertGetId(_ast.table, row, key));
+      }
+    }
+
+    // One query for the transaction: the first try is no failure of it.
+    return _db.inTransactionOn(_connection)
+        ? _db.holdOpen(ask, connection: _connection, isPart: true)
+        : ask();
+  }
+
+  /// The `INTEGER PRIMARY KEY` of the table on SQLite, which is the number of
+  /// the row; null when it has none.
+  Future<String?> _rowNumberColumn(QueryExecutor executor) async {
+    final name = _ast.table.split('.');
+    final keys = await executor.select(
+      'SELECT name, type FROM '
+      'pragma_table_info(?${name.length > 1 ? ', ?' : ''}) WHERE pk > 0',
+      [name.last, if (name.length > 1) name.first],
+    );
+    return switch (keys) {
+      [{'name': final String key, 'type': final String type}]
+          when type.toUpperCase() == 'INTEGER' =>
+        key,
+      _ => null,
+    };
   }
 
   /// Insert or update on conflict of [uniqueBy]; [update] defaults to every
