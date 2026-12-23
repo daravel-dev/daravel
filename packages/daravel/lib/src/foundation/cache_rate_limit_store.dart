@@ -70,11 +70,10 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     _ => 0,
   };
 
-  /// A store that cannot be read is an error, as the other limiters' is: a
-  /// miss would say that nobody has used the limit. A damaged entry is a
-  /// miss: what it counted is lost, the hits start over with the next
-  /// attempt, and an error would leave the limit off until somebody removes
-  /// the entry.
+  /// A store that cannot be read is an error: a miss would say that nobody
+  /// has used the limit. A damaged entry is a miss: what it counted is lost,
+  /// the hits start over with the next attempt, and an error would leave the
+  /// limit off until somebody removes the entry.
   static Future<Object?> _read(CacheStore store, String key) async {
     try {
       return await _strict(store, key);
@@ -335,6 +334,10 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
         : _until(DateTime.fromMillisecondsSinceEpoch(resetAtMs, isUtc: true));
   }
 
+  /// Forgets the attempts of [key]. While the cache store cannot be reached,
+  /// [onError] is told and only what [fallback] counted is forgotten: the
+  /// shared count stays until its window ends. Throws instead when
+  /// [failClosed].
   @override
   Future<void> clear(String key) async {
     _unreadable.remove(key);
@@ -345,11 +348,22 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     } on CoordinatorException {
       // What counts in an outage must not fail while there is none.
     }
-    await store.forget('$prefix$key');
-    await store.forget('$prefix$key:timer');
-    await store.forget(_windowKey(key));
-    await store.forget('$prefix$key:sliding');
-    await store.forget('$prefix$key:gcra');
+    try {
+      final store = this.store;
+      await store.forget('$prefix$key');
+      await store.forget('$prefix$key:timer');
+      final forget = store is CounterForgettingCacheStore
+          ? store.forgetCounter
+          : store.forget;
+      await forget(_windowKey(key));
+      await forget('$prefix$key:sliding');
+      await forget('$prefix$key:gcra');
+    } on Exception catch (error) {
+      if (failClosed) {
+        rethrow;
+      }
+      onError?.call(error);
+    }
   }
 
   /// Not supported: the cache is shared with the application, so flushing it
