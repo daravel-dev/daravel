@@ -388,7 +388,9 @@ void main() {
 
     test('a WebSocket handshake read during the drain is upgraded and told '
         'to go away, not refused with 426', () async {
-      if (dartIoOnly('relic_native does not serve WebSockets')
+      if (dartIoOnly(
+            'the test counts connections by acceptedConnections, which only dart:io counts',
+          )
           case final why?) {
         markTestSkipped(why);
         return;

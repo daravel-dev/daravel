@@ -57,6 +57,8 @@ struct Pipe {
     deadline: Instant,
     /// Dart reads nothing for now; what there is stays in the kernel.
     paused: bool,
+    /// Dart reads nothing any more, and the peer is held back.
+    deaf: bool,
     /// There may be more to read, and no event will say so.
     unread: bool,
     /// The peer has said its last.
@@ -130,6 +132,7 @@ impl Pipes {
             state: State::Open,
             deadline: cx.now,
             paused: false,
+            deaf: false,
             // HTTP may have left something, or have seen the end.
             unread: true,
             ended: false,
@@ -170,6 +173,7 @@ impl Pipes {
                     state: State::Connecting,
                     deadline: cx.now + Duration::from_millis(ms as u64),
                     paused: false,
+                    deaf: false,
                     unread: false,
                     ended: false,
                     shut: false,
@@ -239,10 +243,12 @@ impl Pipes {
         }
     }
 
-    pub fn pause(&mut self, id: u64, paused: bool, cx: &mut Cx) {
+    /// `how`: 0 reads, 1 leaves what comes in the kernel, 2 does so for good.
+    pub fn pause(&mut self, id: u64, how: u32, cx: &mut Cx) {
         if let Some((k, p)) = self.find(id) {
-            p.paused = paused;
-            if !paused && p.unread {
+            p.deaf |= how == 2;
+            p.paused = how != 0 || p.deaf;
+            if !p.paused && p.unread {
                 self.readable(k, true, cx);
             }
         }
@@ -292,8 +298,7 @@ impl Pipes {
         // read says no more than the end again.
         if broken
             && let Some(p) = self.list.get_mut(k).and_then(Option::as_mut)
-            && p.ended
-            && !p.shut
+            && (p.deaf || p.ended && !p.shut)
         {
             let error = p.sock.take_error().ok().flatten().map_or(RESET, |e| code(&e));
             self.lost(k, ENDED, error, cx.batch);

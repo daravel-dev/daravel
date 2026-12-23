@@ -409,7 +409,7 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         unawaited(close());
       } else {
         _isReadClosed = true;
-        _core.pauseSocket(_id, paused: false);
+        _core.deafenSocket(_id);
         _more();
       }
     }

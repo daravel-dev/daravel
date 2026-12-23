@@ -393,6 +393,10 @@ final class NativeCore {
   void pauseSocket(int id, {required bool paused}) =>
       _number(8, id, paused ? 1 : 0);
 
+  /// Reads nothing of it any more: the peer is held back once the system's
+  /// buffer is full.
+  void deafenSocket(int id) => _number(8, id, 2);
+
   /// As with `dart:io`, an open socket or a server keeps the isolate alive.
   void _keepAlive() =>
       _port.keepIsolateAlive = _listening || _sockets.isNotEmpty;

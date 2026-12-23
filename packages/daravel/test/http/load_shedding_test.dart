@@ -1324,7 +1324,9 @@ void main() {
     }
 
     test('sheds with 503 and Retry-After once the loop is behind', () async {
-      if (dartIoOnly('the native engine does not report the connections it accepted')
+      if (dartIoOnly(
+            'the native engine does not report the connections it accepted',
+          )
           case final why?) {
         markTestSkipped(why);
         return;

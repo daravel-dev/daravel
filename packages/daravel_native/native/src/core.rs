@@ -161,7 +161,7 @@ impl Core {
                 7 => self.pipes.close(of.u64()?, self.now),
                 8 => {
                     let (id, paused) = (of.u64()?, of.u32()?);
-                    self.pipes.pause(id, paused != 0, cx!(self));
+                    self.pipes.pause(id, paused, cx!(self));
                 }
                 9 => self.pipes.shutdown(of.u64()?, &mut self.batch),
                 10 => self.pipes.tell(of.u64()?, &mut self.batch),
