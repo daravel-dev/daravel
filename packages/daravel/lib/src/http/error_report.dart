@@ -540,7 +540,15 @@ String _maskSecretPath(String path, List<String> secrets) {
   for (var i = 0; i < segments.length; i++) {
     segments[i] = _maskInside(segments[i], secrets);
   }
-  return segments.join('/');
+  final masked = segments.join('/');
+  // The value of a wildcard, split otherwise than the path is: the router
+  // drops empty segments, and an encoded `/` splits the value only.
+  final plain = _decodeLoosely(masked).replaceAll(_slashes, '/');
+  final left = secrets.any(
+    (s) =>
+        s.length >= _secretInsideFrom && s.contains('/') && plain.contains(s),
+  );
+  return left ? '/***' : masked;
 }
 
 /// The query string [query] with the values equal to one of [secrets]
@@ -599,7 +607,8 @@ String _maskInside(String raw, List<String> secrets, {bool query = false}) {
   }
   for (var i = 0; i < 3; i++) {
     plain = _decodeLoosely(plain);
-    if (long.any(plain.contains)) {
+    final spaced = plain.replaceAll('+', ' ');
+    if (long.any((s) => plain.contains(s) || spaced.contains(s))) {
       return '***';
     }
   }
@@ -615,6 +624,8 @@ String _decodeLoosely(String text) => text.replaceAllMapped(
       int.parse(text.substring(i, i + 2), radix: 16),
   ], allowMalformed: true),
 );
+
+final RegExp _slashes = RegExp('/+');
 
 final RegExp _encodedBytes = RegExp('(?:%[0-9A-Fa-f]{2})+');
 
