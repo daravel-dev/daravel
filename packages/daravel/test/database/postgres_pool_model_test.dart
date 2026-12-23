@@ -25,6 +25,8 @@ const Map<String, (String, String)> finds = {
   'slow-is-kept': ('one-slow', '0 of 1 lines that move are kept for them'),
   'slow-counts': ('one-slow', '0 of 1 lines that move are kept for them'),
   'room-kept-empty': ('many-reads', 'a read waits while there is room for it'),
+  'kept-for-nobody': ('one-line', 'a line is kept for nobody'),
+  'new-line-unseen': ('one-slow', '0 of 1 lines that move are kept for them'),
   'promised-to-nobody': ('one-line', '1 places are promised to 0 callers'),
   'promise-stays': ('one-line', '1 places are promised to 0 callers'),
 };

@@ -546,11 +546,17 @@ final class Play {
       world.run(run);
     }
     _check();
-    if (looks) {
+    if (looks || _begins(move)) {
       _checkMoving();
     }
     return true;
   }
+
+  /// Whether a line began in [move], which has been.
+  bool _begins(String move) =>
+      move.startsWith('connect ') &&
+      move.endsWith(': ok') &&
+      pool.shared.any((line) => move == 'connect ${line.connection.id}: ok');
 
   /// Whether the pool looks at each line in [move], which is still to come:
   /// somebody comes who waits for a connection, or a read leaves others behind.
@@ -564,6 +570,18 @@ final class Play {
       return line.isNotEmpty &&
           line.single.users > 1 &&
           !line.single.connection.reads.first.isDropped;
+    }
+    if (move.startsWith('read ') && move.contains(' is late')) {
+      final caller = callers[int.parse(move.split(' ')[1])];
+      final connection = caller.connection!;
+      // Else all behind it leave as well.
+      final othersStay =
+          move.endsWith('among sent ones') ||
+          !identical(connection.reads.first, caller.read);
+      return othersStay &&
+          pool.shared.any((line) {
+            return identical(line.connection, connection) && line.users > 1;
+          });
     }
     return move.endsWith(' asks') && !move.startsWith('read');
   }
@@ -643,6 +661,11 @@ final class Play {
         '${pool.waiting.length} wait for a connection, and of '
         '${pool.shared.length} that reads share $kept are kept for them',
       );
+    }
+    if (pool.waiting.isEmpty &&
+        !pool.isClosing &&
+        pool.shared.any((line) => line.isReserved)) {
+      _wrong('a line is kept for nobody');
     }
     if (pool.reading.isNotEmpty && pool.shared.any(pool.hasRoom)) {
       _wrong('a read waits while there is room for it');

@@ -9,7 +9,7 @@ After each event:
 - no connection has two owners, or an owner while reads share it, and nobody gets one that is closed or as another left it;
 - the pool counts as many places as it has connections, and not more than it may;
 - nobody waits while a connection or a place is free, and a read not while there is room for it;
-- of the lines that reads share, as many are kept as callers wait for a connection of their own, and of those that move as many again when the pool has just looked;
+- of the lines that reads share, as many are kept as callers wait for a connection of their own, and none when nobody waits; and as many of those that move, after somebody came to wait, a line began or a read left others behind;
 - no place is promised to nobody.
 
 And from there, once with everything ending well and once with nothing answering until every deadline is over:
@@ -32,6 +32,7 @@ States that look the same are tried once. Whether they are the same is not a mat
 Not in it:
 
 - The connection itself. What a cancel, a reset or a lost server does in `pg_connection.dart` is written down again in `sim.dart`, and how the driver uses the pool in `play.dart`: a change there has to be made here by hand.
+- A read that is sent again on a connection of its own, and one whose time is over while it waits for a line.
 - The age and the use of a connection as reasons to replace it.
 - More than two connections, and so many callers as a real pool has.
 - How long somebody waits: only the order of times counts. Who gets a place late has the whole time for the first connect again, and so may hear of a failure long after its first deadline.

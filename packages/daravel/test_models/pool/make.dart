@@ -142,6 +142,27 @@ const Map<String, (String, String)> faults = {
       return;
 ''',
   ),
+  // A line stays kept for one who waits no more.
+  'kept-for-nobody': (
+    '''
+    _promised = min(_promised, _waiters.length);
+    _reserve();
+''',
+    '    _promised = min(_promised, _waiters.length);\n',
+  ),
+  // A new line is not kept, though the one that is does not move.
+  'new-line-unseen': (
+    '''
+      _fill(before: waiter.deadline);
+      _reserve();
+''',
+    '''
+      _fill(before: waiter.deadline);
+      if (_lines.where((one) => one._isReserved).length < _waiters.length) {
+        _reserve();
+      }
+''',
+  ),
   // Two that the pool had.
   'promised-to-nobody': (
     'if (line._isReserved && _promised < _waiters.length) {',
