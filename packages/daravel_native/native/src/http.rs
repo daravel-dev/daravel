@@ -553,10 +553,15 @@ impl Https {
     /// No new connections; idle ones close, busy ones after their answer.
     pub fn stop(&mut self, cx: &mut Cx) {
         // Who connected before this has a right to an answer; those who come
-        // meanwhile do not hold it up. Nor does one that waits for its place
-        // while the last connection has only its client's last word to come.
-        let is_said = |c: &&Conn| matches!(c.rx, Rx::Closing) && c.id == 0 && c.out.is_empty();
-        self.parting += self.list.iter().flatten().filter(is_said).count();
+        // meanwhile do not hold it up. No place is held by a connection that
+        // has only its client's last word to come, or that is idle and ends
+        // below.
+        let is_over = |c: &&Conn| match &c.rx {
+            Rx::Closing => c.id == 0 && c.out.is_empty(),
+            Rx::Head(b, _) => b.is_empty() && c.served && c.out.is_empty(),
+            _ => false,
+        };
+        self.parting += self.list.iter().flatten().filter(is_over).count();
         for _ in 0..=BACKLOG as usize / ACCEPTS {
             self.accept(cx);
             if !self.more {
@@ -906,7 +911,8 @@ impl Https {
             }
             match &c.rx {
                 // It waits for us, not we for it.
-                rx if !matches!(rx, Rx::Closing) && cx.queue.has(Self::token(k).0) => {}
+                rx if cx.queue.has(Self::token(k).0)
+                    && (!matches!(rx, Rx::Closing) || c.sends && !self.draining && cx.now < c.stall) => {}
                 Rx::Stream(_, waiting) => {
                     // A client that waits for our `100` owes nothing.
                     if *waiting < WINDOW && !c.expects {

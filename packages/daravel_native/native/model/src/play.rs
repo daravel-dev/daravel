@@ -854,16 +854,25 @@ impl Play {
         Err("it never comes to rest".into())
     }
 
-    /// How many more clients the core may take. At a stop those to whom it has
-    /// said all, and who have yet to say their last word, hold no place.
+    /// How many more clients the core may take. At a stop none is held by those
+    /// to whom it has said all: they have only their last word to say, or are
+    /// idle, and then the stop ends them.
     fn free(&self, at_a_stop: bool) -> usize {
         sim::with(|w| {
-            let is_in = |p: &&Peer| {
+            let is_in = |(i, p): &(usize, &Peer)| {
+                let owes = |s: &sim::Sock| {
+                    !s.shut
+                        && (p.id != 0
+                            || p.reset // Of which the core may not know.
+                            || p.seen == 0
+                            || p.seen < p.sent.len()
+                            || self.asked.iter().any(|r| r.peer == *i))
+                };
                 p.is_client
-                    && w.socks.get(&p.sock).is_some_and(|s| !(at_a_stop && s.shut))
+                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || owes(s))
                     && !w.waiting.contains(&p.sock)
             };
-            self.scene.room.saturating_sub(self.peers.iter().filter(is_in).count())
+            self.scene.room.saturating_sub(self.peers.iter().enumerate().filter(is_in).count())
         })
     }
 

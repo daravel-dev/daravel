@@ -1883,6 +1883,47 @@ fn who_still_sends_its_body_reads_the_end_of_its_answer() {
     assert_eq!(lab.core.open_connections(), 0);
 }
 
+/// It has sent on in time, and only the turn of the others came first.
+#[test]
+fn who_still_sends_is_not_cut_because_others_are_read_first() {
+    const POST: &[u8] = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000\r\n\r\nsome";
+    let mut lab = Lab::with(|l| l.body = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(POST).unwrap();
+    let id = lab.until(1).id;
+    let mut others: Vec<_> = (0..12).map(|_| lab.client()).collect();
+    for other in &mut others {
+        other.write_all(POST).unwrap();
+        lab.until(1);
+    }
+    lab.say = answer(id, 0, 2, b"ok");
+    lab.turn();
+    for other in &mut others {
+        other.write_all(&[b'x'; 100_000]).unwrap();
+    }
+    c.write_all(b"more").unwrap();
+    std::thread::sleep(Duration::from_millis(2200));
+    lab.turn();
+    assert_eq!(lab.core.open_connections(), 13);
+    assert!(lab.rest(&mut c).ends_with("ok"));
+}
+
+#[test]
+fn a_stop_does_not_wait_for_who_still_sends_its_body() {
+    let mut lab = Lab::with(|l| l.body = Duration::from_secs(30));
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nsome").unwrap();
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    lab.turn();
+    lab.say = record(4, &[]);
+    for _ in 0..25 {
+        let _ = c.write_all(b"more");
+        pause(&mut lab, Duration::from_millis(100));
+    }
+    assert_eq!(lab.core.open_connections(), 0);
+}
+
 #[test]
 fn a_body_without_end_keeps_its_connection_for_the_time_of_a_body() {
     let mut lab = Lab::with(|l| l.body = Duration::from_secs(4));
@@ -1926,6 +1967,24 @@ fn a_stop_takes_in_who_waits_while_the_last_connection_parts() {
         assert!(lab.rest(&mut second).ends_with("ok"), "leaves http: {leaves_http}");
         drop(first);
     }
+}
+
+/// The stop closes the idle connection itself, so its place is free.
+#[test]
+fn a_stop_takes_in_who_waits_behind_an_idle_connection() {
+    let mut lab = Lab::with(|l| l.connections = 1);
+    let mut first = lab.client();
+    first.write_all(GET).unwrap();
+    let id = lab.until(1).id;
+    let mut second = lab.client();
+    second.write_all(GET).unwrap();
+    lab.say = answer(id, 0, 2, b"ok");
+    lab.read(&mut first, |g| g.ends_with(b"ok"));
+    assert_eq!(lab.core.open_connections(), 1);
+    lab.say = record(4, &[]);
+    let id = lab.until(1).id;
+    lab.say = answer(id, 0, 2, b"ok");
+    assert!(lab.rest(&mut second).ends_with("ok"));
 }
 
 /// Each turn hears Dart first, so what Dart adds takes the room that the

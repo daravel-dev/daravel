@@ -63,6 +63,7 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     // Nor of those that only their client's last word keeps, of either kind.
     ("parting", "core", "                    self.http.parting = self.pipes.parting();\n", ""),
     ("said", "http", "        self.parting += self.list", "        let _ = self.list"),
+    ("idle-place", "http", "            Rx::Head(b, _) => b.is_empty() && c.served && c.out.is_empty(),\n", ""),
     // A part that takes the room its client made says nothing of it, so that
     // a client that reads is cut.
     ("taken", "http", "if moves || was_empty {", "if was_empty && (moves || true) {"),
