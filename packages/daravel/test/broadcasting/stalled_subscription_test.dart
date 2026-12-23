@@ -1,0 +1,319 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// A subscription whose shared state does not answer (a database that waits
+/// for a lock, a Redis that hangs): what is published meanwhile waits up to
+/// a limit in bytes, the subscription up to a limit in time, and a client
+/// that goes away is let go at once.
+void main() {
+  late Coordinator coordinator;
+  late Broadcaster broadcaster;
+  late _HangingState state;
+  late PusherServer pusher;
+  late HttpServer http;
+  final errors = <String>[];
+  final sessions = <Future<void>>[];
+  final observed = _CountingObserver();
+
+  setUp(() async {
+    errors.clear();
+    sessions.clear();
+    observed.reset();
+    coordinator = createStandardCoordinator();
+    final channel = LocalCoordinatorChannel(coordinator);
+    broadcaster = Broadcaster(channel);
+    state = _HangingState(channel);
+    pusher = PusherServer(
+      const BroadcastConfig(
+        appId: '1',
+        appKey: 'key',
+        appSecret: 'secret',
+        maxBufferedBytes: 50000,
+        clientEventsPerSecond: 0,
+      ),
+      broadcaster,
+      channel,
+      state: state,
+      onError: (message, _) => errors.add(message),
+      observer: observed,
+    );
+    http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    http.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      sessions.add(
+        pusher.connect(socket, Request.fake(path: '/app/key'), 'key'),
+      );
+    });
+  });
+
+  tearDown(() async {
+    state.release();
+    await http.close(force: true);
+    await Future.wait(sessions).timeout(const Duration(seconds: 5));
+    await broadcaster.close();
+  });
+
+  Future<_Client> connect() async {
+    final client = _Client(
+      await WebSocket.connect('ws://127.0.0.1:${http.port}/app/key'),
+    );
+    await client.next();
+    return client;
+  }
+
+  int listened() =>
+      coordinator.service('broadcast')!.stats()['channels']! as int;
+
+  Future<Map<Object?, Object?>> info(String name) async =>
+      (await state.inner.call('channels', 'channel', {'channel': name}))!
+          as Map;
+
+  Future<void> eventually(FutureOr<bool> Function() condition) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 3));
+    while (!await condition() && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(await condition(), isTrue);
+  }
+
+  for (final op in ['join', 'cache_get']) {
+    group('while $op stands still', () {
+      test('what is published to the channel waits up to '
+          'REVERB_MAX_BUFFERED_BYTES, then the client is closed', () async {
+        state.hang(op);
+        final client = await connect();
+        client.subscribe('cache-news');
+        await state.reached;
+        for (var i = 0; i < 10; i++) {
+          await pusher.publish('e', ['cache-news'], 'x' * 10000);
+        }
+        await client.ended.timeout(const Duration(seconds: 3));
+        expect(client.socket.closeCode, 4100);
+        await sessions.single.timeout(const Duration(seconds: 3));
+        expect(listened(), 0, reason: 'nothing is kept for it any more');
+        expect(errors, ['Connection ${client.id} gave up on cache-news']);
+      });
+
+      test('the client is closed after the limit in time', () async {
+        pusher.subscriptionLimit = const Duration(milliseconds: 200);
+        state.hang(op);
+        final client = await connect();
+        client.subscribe('cache-news');
+        await client.ended.timeout(const Duration(seconds: 3));
+        expect(client.socket.closeCode, 4100);
+        await sessions.single.timeout(const Duration(seconds: 3));
+        expect(listened(), 0);
+      });
+
+      test('a client that goes away is let go at once, and is no member '
+          'once the state answers after all', () async {
+        final watcher = await connect();
+        await watcher.join('presence-cache-room', 'watcher');
+        await watcher.next(); // cache_miss
+        state.hang(op);
+        final client = await connect();
+        unawaited(client.join('presence-cache-room', 'gone'));
+        await state.reached;
+        await client.socket.close();
+        await sessions.last.timeout(const Duration(seconds: 3));
+        expect(observed.connections, 1);
+
+        state.release();
+        // Joined and left, in that order: the others are told both.
+        expect(await watcher.memberEvent(), ('member_added', 'gone'));
+        expect(await watcher.memberEvent(), ('member_removed', 'gone'));
+        expect((await info('presence-cache-room'))['subscription_count'], 1);
+        await watcher.socket.close();
+        await sessions.first;
+        expect(observed.subscriptions, observed.unsubscriptions);
+        expect(errors, isEmpty);
+      });
+    });
+  }
+
+  test('a leave that stands still does not keep a connection that ended '
+      'either', () async {
+    pusher.subscriptionLimit = const Duration(milliseconds: 200);
+    final client = await connect();
+    client.subscribe('news');
+    await client.next();
+    state.hang('leave');
+    await client.socket.close();
+    await sessions.single.timeout(const Duration(seconds: 3));
+    state.release();
+    await eventually(() async => (await info('news'))['occupied'] == false);
+  });
+
+  test('what a client sent before it closed is still handled', () async {
+    final other = await connect();
+    await other.subscribePrivate('private-room');
+    final client = await connect();
+    await client.subscribePrivate('private-room');
+    for (var i = 0; i < 20; i++) {
+      client.whisper('private-room', i);
+    }
+    await client.socket.close();
+    for (var i = 0; i < 20; i++) {
+      expect((await other.next())['data'], i);
+    }
+    await other.socket.close();
+  });
+
+  test('more messages than wait beside the one being handled are handled '
+      'in their order, once', () async {
+    final other = await connect();
+    await other.subscribePrivate('private-room');
+    final client = await connect();
+    state.hang('join');
+    client.subscribe('news');
+    await state.reached;
+    unawaited(client.subscribePrivate('private-room'));
+    // Several times the 10 000 bytes one message may have.
+    for (var i = 0; i < 100; i++) {
+      client.whisper('private-room', '$i${'.' * 500}');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    state.release();
+    for (var i = 0; i < 100; i++) {
+      expect((await other.next())['data'], startsWith('$i.'));
+    }
+    await client.socket.close();
+    await other.socket.close();
+  });
+}
+
+/// The coordinator's channel state, one operation of which hangs on demand.
+final class _HangingState implements ChannelState {
+  _HangingState(this.inner);
+
+  final CoordinatorChannel inner;
+  String? _op;
+  Completer<void> _released = Completer<void>();
+  Completer<void> _reached = Completer<void>();
+
+  /// From now on [op] waits for [release].
+  void hang(String op) {
+    _op = op;
+    _released = Completer<void>();
+    _reached = Completer<void>();
+  }
+
+  /// Completes when a call hangs.
+  Future<void> get reached => _reached.future;
+
+  void release() {
+    _op = null;
+    if (!_released.isCompleted) {
+      _released.complete();
+    }
+  }
+
+  @override
+  Future<Object?> call(String op, Map<String, Object?> args) async {
+    if (op == _op) {
+      if (!_reached.isCompleted) {
+        _reached.complete();
+      }
+      await _released.future;
+    }
+    return inner.call('channels', op, args);
+  }
+}
+
+final class _CountingObserver extends PusherObserver {
+  int connections = 0;
+  int subscriptions = 0;
+  int unsubscriptions = 0;
+
+  void reset() => connections = subscriptions = unsubscriptions = 0;
+
+  @override
+  void connectionOpened(String app) => connections++;
+
+  @override
+  void connectionClosed(String app) => connections--;
+
+  @override
+  void subscribed(String app, String channel) => subscriptions++;
+
+  @override
+  void unsubscribed(String app, String channel) => unsubscriptions++;
+}
+
+final class _Client {
+  _Client(this.socket) {
+    socket.listen((message) {
+      final frame = jsonDecode(message as String) as Map<String, Object?>;
+      if (frame['event'] == 'pusher:connection_established') {
+        id =
+            (jsonDecode(frame['data']! as String) as Map)['socket_id']!
+                as String;
+      }
+      _frames.add(frame);
+    }, onDone: _ended.complete);
+  }
+
+  final WebSocket socket;
+  late final String id;
+  final Completer<void> _ended = Completer<void>();
+  final StreamController<Map<String, Object?>> _frames = StreamController();
+  late final StreamIterator<Map<String, Object?>> _reader = StreamIterator(
+    _frames.stream,
+  );
+
+  /// Completes when the connection closed.
+  Future<void> get ended => _ended.future;
+
+  Future<Map<String, Object?>> next() async {
+    await _reader.moveNext().timeout(const Duration(seconds: 3));
+    return _reader.current;
+  }
+
+  /// The next frame, a member event: which, and whose.
+  Future<(String, Object?)> memberEvent() async {
+    final frame = await next();
+    return (
+      '${frame['event']}'.replaceFirst('pusher_internal:', ''),
+      (jsonDecode(frame['data']! as String) as Map)['user_id'],
+    );
+  }
+
+  void subscribe(String channel, {String? auth, String? data}) => socket.add(
+    jsonEncode({
+      'event': 'pusher:subscribe',
+      'data': {'channel': channel, 'auth': ?auth, 'channel_data': ?data},
+    }),
+  );
+
+  Future<void> _guarded(String channel, [String? data]) async {
+    subscribe(
+      channel,
+      auth: PusherSignature.authorizeChannel(
+        key: 'key',
+        secret: 'secret',
+        socketId: id,
+        channel: channel,
+        channelData: data,
+      )['auth'],
+      data: data,
+    );
+    if (!_ended.isCompleted) {
+      await next();
+    }
+  }
+
+  Future<void> subscribePrivate(String channel) => _guarded(channel);
+
+  Future<void> join(String channel, String user) =>
+      _guarded(channel, jsonEncode({'user_id': user})).catchError((Object _) {
+        // It went away before the answer.
+      });
+
+  void whisper(String channel, Object? data) => socket.add(
+    jsonEncode({'event': 'client-e', 'channel': channel, 'data': data}),
+  );
+}

@@ -1,0 +1,3 @@
+### Fixed
+
+- WebSocket server: a subscription whose shared state does not answer (a database that waits for a lock, a Redis or a coordinator that hangs) no longer holds what is published to its channel without a limit, nor its connection. Past `REVERB_MAX_BUFFERED_BYTES` of waiting events, or after 30 seconds, the client gets `pusher:error` 4100 and is closed with 4100, so it comes back after a backoff, and the log says `Connection ... gave up on ...`. A client that goes away while it subscribes is let go at once: its connection, its place in `REVERB_APP_MAX_CONNECTIONS` and its events waited for the subscription. A join that lands later is left again, and the others are told both.

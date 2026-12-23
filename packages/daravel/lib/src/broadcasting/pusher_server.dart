@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -149,8 +150,24 @@ final class PusherServer {
     });
   }
 
-  /// The connections being served, each until it has left its channels.
+  /// How long a subscription may take before its client is given up on
+  /// (closed with 4100, over capacity): the shared state waits for a lock,
+  /// or hangs. As long as a statement may run by default
+  /// (`DB_QUERY_TIMEOUT`), and before a client that hears nothing gives up
+  /// itself. Tests shorten it.
+  @visibleForTesting
+  Duration subscriptionLimit = const Duration(seconds: 30);
+
+  /// The connections being served, each until it has left its channels, and
+  /// what a connection that ended left to do ([_outlives]).
   final Set<Future<void>> _serving = {};
+
+  /// [work] of a connection that ends without waiting for it (the shared
+  /// state does not answer): a [close] waits for it as for a connection.
+  void _outlives(Future<void> work) {
+    _serving.add(work);
+    unawaited(work.whenComplete(() => _serving.remove(work)));
+  }
 
   /// Completes once a connection could not leave a channel, its retry
   /// neither, while a [close] waits. One for every [close].
@@ -160,6 +177,14 @@ final class PusherServer {
   /// answers does so sooner, and one that hangs would hold the stop for
   /// another of its timeouts.
   static const Duration _retryWithin = Duration(milliseconds: 250);
+
+  /// Ends when nothing is served: a connection that ends may leave work
+  /// that outlives it.
+  Future<void> _served() async {
+    while (_serving.isNotEmpty) {
+      await Future.wait([..._serving]);
+    }
+  }
 
   void _endWait() {
     if (_leaveFailed case final failed? when !failed.isCompleted) {
@@ -182,7 +207,7 @@ final class PusherServer {
         (relay != null || _coordinator.isRemote) &&
         _serving.isNotEmpty) {
       final failed = _leaveFailed ??= Completer<void>();
-      await Future.any([Future.wait(_serving), failed.future])
+      await Future.any([_served(), failed.future])
           .timeout(within, onTimeout: () => null);
     }
     await relay?.close();
@@ -429,21 +454,7 @@ final class PusherServer {
       }),
     );
     try {
-      await for (final message in socket) {
-        try {
-          await connection.receive(message);
-        } on Object {
-          // The coordinator or the scaling store failed: the client
-          // reconnects, rather than staying with a read loop that is gone.
-          // 4100, after a backoff: at once (4200), every client would come
-          // back to a store that is down.
-          connection._error(4100, 'Over capacity');
-          await socket.close(4100, 'Over capacity');
-          break;
-        }
-      }
-    } on Object {
-      // The connection dropped.
+      await connection.run();
     } finally {
       try {
         await connection.close();
@@ -777,6 +788,10 @@ final class _Connection {
   /// went out; sent after it, as Pusher clients expect.
   final Map<String, List<_Frame>> _early = {};
 
+  /// What waits in [_early], measured as [BroadcastConfig.maxBufferedBytes]
+  /// is (characters). One subscription is on its way at a time.
+  int _earlyBytes = 0;
+
   /// Channels unsubscribed whose leave has not succeeded.
   final Set<String> _leaving = {};
 
@@ -791,6 +806,12 @@ final class _Connection {
     final early = _early[channel];
     if (early != null) {
       early.add(frame);
+      _earlyBytes += frame.text.length;
+      if (_earlyBytes > _server.config.maxBufferedBytes) {
+        // As much as may wait for a client that reads too slowly, and for
+        // the same reason: the server holds it.
+        _giveUp();
+      }
       return;
     }
     final members = _members[channel];
@@ -822,6 +843,176 @@ final class _Connection {
 
   void _error(int code, String message) =>
       send(PusherServer._error(code, message));
+
+  /// The client left, or this side closed the connection: nothing it sent
+  /// subscribes any more.
+  bool _over = false;
+
+  /// Completes when the connection is over and nothing it sent is left to
+  /// handle ([run]).
+  final Completer<void> _ended = Completer<void>();
+
+  late final StreamSubscription<Object?> _reading;
+
+  /// The message being handled, by number: one that is given up on is no
+  /// longer the current one, and how it ends counts for nothing.
+  int _turn = 0;
+  bool _handling = false;
+
+  /// What arrived while a message was handled, and its size.
+  ListQueue<Object?>? _waiting;
+  int _waitingSize = 0;
+
+  /// Ends a wait that may have no end: for a message that holds up a full
+  /// [_waiting], or the end of the connection.
+  Timer? _patience;
+
+  /// The subscription on its way.
+  _Subscribing? _subscribing;
+
+  /// The close this side began.
+  Future<void>? _closing;
+
+  /// Handles what the client sends, each message after the one before it,
+  /// until the connection is over.
+  ///
+  /// The socket is listened to while a message is handled too, so that its
+  /// end is seen then: a subscription may wait for a shared state that does
+  /// not answer, and the end of the connection does not wait with it.
+  Future<void> run() {
+    _reading = _socket.listen(
+      _arrived,
+      // The connection dropped.
+      onError: (Object _) => _peerLeft(),
+      onDone: _peerLeft,
+    );
+    return _ended.future;
+  }
+
+  void _arrived(Object? message) {
+    if (_over) {
+      return;
+    }
+    if (!_handling) {
+      _handle(message);
+      return;
+    }
+    (_waiting ??= ListQueue<Object?>()).add(message);
+    _waitingSize += 1 + (message is String ? message.length : 0);
+    // About one of the largest messages is read ahead; the rest waits in
+    // the socket, as all of it would without the look for its end.
+    if (_waitingSize > _app.maxMessageSize && !_reading.isPaused) {
+      _reading.pause();
+      _patience ??= Timer(_server.subscriptionLimit, _fail);
+    }
+  }
+
+  void _handle(Object? message) {
+    _handling = true;
+    final turn = ++_turn;
+    receive(message).then<void>(
+      (_) {
+        if (turn == _turn) {
+          _next();
+        }
+      },
+      onError: (Object _) {
+        if (turn == _turn) {
+          _fail();
+        }
+      },
+    );
+  }
+
+  void _next() {
+    final waiting = _waiting;
+    if (waiting != null && waiting.isNotEmpty) {
+      _handle(waiting.removeFirst());
+      if (waiting.isEmpty) {
+        _waitingSize = 0;
+        _resume();
+      }
+      return;
+    }
+    _handling = false;
+    if (_over) {
+      _end();
+    }
+  }
+
+  void _resume() {
+    if (_reading.isPaused) {
+      _patience?.cancel();
+      _patience = null;
+      _reading.resume();
+    }
+  }
+
+  /// The client is gone. What it sent before is still handled (a whisper
+  /// as its page closes), except that it subscribes to nothing any more: a
+  /// subscription on its way is left to end by itself.
+  void _peerLeft() {
+    if (_over) {
+      return;
+    }
+    _over = true;
+    if (_subscribing case final subscribing?) {
+      subscribing.limit.cancel();
+      _turn++;
+      _next();
+    } else if (!_handling) {
+      _end();
+    }
+    if (!_ended.isCompleted) {
+      _patience?.cancel();
+      _patience = Timer(_server.subscriptionLimit, _end);
+    }
+  }
+
+  /// The coordinator or the scaling store failed, or does not answer: the
+  /// client reconnects, rather than staying with a connection that hears
+  /// nothing. 4100, after a backoff: at once (4200), every client would
+  /// come back to a store that is down.
+  void _fail() {
+    if (_ended.isCompleted) {
+      return;
+    }
+    if (!_over) {
+      _over = true;
+      _error(4100, 'Over capacity');
+      _closing = _socket.close(4100, 'Over capacity');
+    }
+    _end();
+  }
+
+  /// [_fail], for a subscription on its way for too long, or with too much
+  /// waiting for it.
+  void _giveUp() {
+    final subscribing = _subscribing;
+    if (_over || subscribing == null) {
+      return;
+    }
+    subscribing.limit.cancel();
+    _server.onError?.call(
+      'Connection $id gave up on ${subscribing.channel}',
+      TimeoutException('The channel state did not answer'),
+    );
+    _fail();
+  }
+
+  void _end() {
+    if (_ended.isCompleted) {
+      return;
+    }
+    _turn++;
+    _waiting = null;
+    // Read on: the client's answer to a close is behind what waits.
+    _resume();
+    _patience?.cancel();
+    _patience = null;
+    _early.clear();
+    _ended.complete();
+  }
 
   Future<void> receive(Object? message) async {
     // Counted as it arrives; shown to observers (the `--debug` log decodes
@@ -865,6 +1056,9 @@ final class _Connection {
       case 'pusher:pong':
         break;
       case 'pusher:subscribe':
+        if (_over) {
+          return;
+        }
         final channel = data['channel'];
         if (channel is! String || channel.isEmpty) {
           return _error(4200, 'Invalid message format');
@@ -893,7 +1087,30 @@ final class _Connection {
             (channelData != null && channelData is! String)) {
           return _error(4200, 'Invalid message format');
         }
-        await _subscribe(channel, auth as String?, channelData as String?);
+        final subscribing = _subscribing = _Subscribing(
+          channel,
+          Timer(_server.subscriptionLimit, _giveUp),
+        );
+        try {
+          await _subscribe(
+            subscribing,
+            auth as String?,
+            channelData as String?,
+          );
+        } finally {
+          subscribing.limit.cancel();
+          _subscribing = null;
+          if (_over) {
+            // Ended meanwhile, and [close] left this channel to it: it
+            // may have joined after all.
+            try {
+              await _leave(channel);
+            } on Object {
+              await _leaveAgain(channel);
+            }
+          }
+          subscribing.done.complete();
+        }
       case 'pusher:unsubscribe':
         final channel = data['channel'];
         if (channel is String) {
@@ -960,10 +1177,11 @@ final class _Connection {
   }
 
   Future<void> _subscribe(
-    String channel,
+    _Subscribing subscribing,
     String? auth,
     String? channelData,
   ) async {
+    final channel = subscribing.channel;
     final presence = channel.startsWith('presence-');
     final guarded = presence || channel.startsWith('private-');
     if (guarded &&
@@ -1011,9 +1229,13 @@ final class _Connection {
       // Listening first, so nothing published from here on is missed;
       // what arrives before subscription_succeeded waits for it.
       _early[channel] = [];
+      _earlyBytes = 0;
       final subscription = created = await _server._broadcaster.subscribe(
         topic,
       );
+      if (_over) {
+        return subscription.cancel();
+      }
       subscription.messages.listen(
         (envelope) {
           final frame = _server._read(envelope);
@@ -1028,6 +1250,8 @@ final class _Connection {
         ),
       );
       _subscriptions[channel] = subscription;
+    } else {
+      subscribing.counted = true;
     }
     final Map<Object?, Object?> joined;
     try {
@@ -1047,7 +1271,7 @@ final class _Connection {
               as Map;
     } on Object {
       _early.remove(channel); // nothing to wait for any more
-      if (created != null) {
+      if (created != null && !_over) {
         // Not subscribed: the channel is not this connection's to leave
         // on close, nor counted. The join may still have reached the
         // shared state (a reply that timed out), so leave it there.
@@ -1080,8 +1304,17 @@ final class _Connection {
         '${_server.config.maxPresenceMembers} members)',
       );
     }
+    if (_over) {
+      // Told to the others all the same: the leave that follows is, and
+      // another connection of this user has joined as the second one.
+      if (joined['added'] == true) {
+        await _sendJoined(channel, userId, userInfo);
+      }
+      return;
+    }
     if (created != null) {
       _server.observer.subscribed(_app.id, channel);
+      subscribing.counted = true;
     }
     final members = joined['members'] as Map?;
     send(
@@ -1117,8 +1350,14 @@ final class _Connection {
       _deliver(channel, frame);
     }
     if (joined['added'] == true) {
-      await _server._send(
-        topic,
+      await _sendJoined(channel, userId, userInfo);
+    }
+  }
+
+  /// Tells the others on [channel] that [userId] joined.
+  Future<void> _sendJoined(String channel, String? userId, Object? userInfo) =>
+      _server._send(
+        _topic(channel),
         {
           'event': 'pusher_internal:member_added',
           'data': jsonEncode({'user_id': userId, 'user_info': ?userInfo}),
@@ -1127,8 +1366,6 @@ final class _Connection {
         id,
         internal: true,
       );
-    }
-  }
 
   Future<void> _unsubscribe(String channel) async {
     final subscription = _subscriptions.remove(channel);
@@ -1225,8 +1462,32 @@ final class _Connection {
 
   /// Leaves every channel, each on its own: a `leave` that fails (the
   /// coordinator timed out) is tried once more and then reported, and
-  /// never keeps the other channels subscribed.
+  /// never keeps the other channels subscribed. One that does not answer is
+  /// waited for as long as a subscription is, and goes on without the
+  /// connection.
   Future<void> close() async {
+    if (_subscribing case final subscribing?) {
+      // Its join may land later: it leaves the channel itself then.
+      _server._outlives(subscribing.done.future);
+      final channel = subscribing.channel;
+      _members.remove(channel);
+      final subscription = _subscriptions.remove(channel);
+      if (subscribing.counted) {
+        _server.observer.unsubscribed(_app.id, channel);
+      }
+      await subscription?.cancel();
+    }
+    if (_leaving.isNotEmpty || _subscriptions.isNotEmpty) {
+      final leaving = _leaveAll();
+      await leaving.timeout(
+        _server.subscriptionLimit,
+        onTimeout: () => _server._outlives(leaving),
+      );
+    }
+    await _closing;
+  }
+
+  Future<void> _leaveAll() async {
     for (final channel in {..._leaving, ..._subscriptions.keys}) {
       try {
         if (_subscriptions.containsKey(channel)) {
@@ -1239,4 +1500,20 @@ final class _Connection {
       }
     }
   }
+}
+
+/// A subscription on its way.
+final class _Subscribing {
+  _Subscribing(this.channel, this.limit);
+
+  final String channel;
+
+  /// Gives it up ([PusherServer.subscriptionLimit]).
+  final Timer limit;
+
+  /// Whether the observer counts it as subscribed.
+  bool counted = false;
+
+  /// Completes when it ended, however long after its connection.
+  final Completer<void> done = Completer<void>();
 }

@@ -551,7 +551,10 @@ down) while a client subscribes or leaves, the client gets `pusher:error`
 and the connection is closed with `4100` (over capacity), so Echo
 reconnects after a backoff; a channel left behind by a failed `leave` is
 tried again and logged, and never keeps the connection's other channels
-subscribed. A relay that could not start (Redis down) is started again by
+subscribed. The same happens when the store does not answer (it waits for a
+lock, or hangs): after 30 seconds, or as soon as more than
+`REVERB_MAX_BUFFERED_BYTES` of the channel's events wait for the
+subscription. A client that goes away meanwhile is let go at once. A relay that could not start (Redis down) is started again by
 the next client.
 
 ## Several applications

@@ -434,6 +434,46 @@ void scalingTests({
     await client.close();
   }, skip: redis ? 'database rows' : false);
 
+  test('a client that goes away while its subscription waits for a lock in '
+      'the database is let go at once, and is no member afterwards', () async {
+    final watcher = await connect(1);
+    await joinPresence(watcher, 'presence-room', 0, 'watcher');
+    final stats = servers[0].$1.container.make<ReverbStats>();
+    final client = await connect(0);
+    expect(stats.connections, 1);
+    final (locked, unlock) = (Completer<void>(), Completer<void>());
+    final holding = onServer(
+      1,
+      (db) => db.transaction(() async {
+        if (databaseUrl!.startsWith('postgres')) {
+          await db.statement(
+            'LOCK TABLE broadcast_members IN ACCESS EXCLUSIVE MODE',
+          );
+        } else {
+          await db.table('broadcast_members').lockForUpdate().get();
+        }
+        locked.complete();
+        await unlock.future;
+      }),
+    );
+    await locked.future;
+    final failed = expectLater(
+      joinPresence(client, 'presence-room', 1, 'gone'),
+      throwsA(isA<TimeoutException>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await client.close();
+    await eventually(() async => stats.connections == 0);
+    unlock.complete();
+    await holding;
+    expect((await watcher.next())['event'], 'pusher_internal:member_added');
+    expect((await watcher.next())['event'], 'pusher_internal:member_removed');
+    expect(await memberRows(), 1);
+    await failed;
+    await watcher.close();
+    // SQLite waits for its lock without giving up the isolate.
+  }, skip: redis || databaseUrl == null ? 'a lock of the database' : false);
+
   test('an idle relay reads less and less often, and close() waits for '
       'its loop (#153)', () async {
     final client = await connect(0); // starts server a's relay

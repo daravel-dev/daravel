@@ -525,7 +525,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:31a2427805fd -->
+<!-- sha256:54163bafbb41 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -570,8 +570,11 @@ mendapat `pusher:error` dan koneksinya ditutup dengan `4100` (over
 capacity), sehingga Echo tersambung ulang setelah backoff; channel yang
 tertinggal karena `leave` gagal dicoba sekali lagi dan dicatat di log, dan
 tidak pernah membuat channel lain dari koneksi itu tetap ter-subscribe.
-Relay yang gagal dijalankan (Redis mati) dijalankan lagi oleh client
-berikutnya.
+Hal yang sama terjadi bila penyimpanan itu tidak menjawab (menunggu kunci,
+atau macet): setelah 30 detik, atau begitu event channel itu yang menunggu
+subscription melebihi `REVERB_MAX_BUFFERED_BYTES`. Client yang pergi
+sementara itu langsung dilepas. Relay yang gagal dijalankan (Redis mati)
+dijalankan lagi oleh client berikutnya.
 
 ## Beberapa aplikasi
 <!-- sha256:9a3c25b2dde1 -->
