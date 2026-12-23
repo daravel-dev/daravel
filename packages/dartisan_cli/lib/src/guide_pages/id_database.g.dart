@@ -1605,6 +1605,12 @@ yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
   `await` setiap query di dalam `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) menunjukkan yang tidak, termasuk
   `unawaited(...)` dan `.ignore()`.
+  Query yang sudah dimulai body tetapi belum di-`await` saat body selesai
+  tetap bagian dari transaksinya: transaksi itu, bersarang atau tidak,
+  menunggunya dan menyimpan semuanya. Jika salah satunya gagal setelah body
+  selesai, level itu di-rollback dan `DB.transaction` melempar error query
+  tersebut. Error yang sudah di-`await` dan ditangkap body tidak dihitung,
+  begitu pula error yang datang selagi body masih berjalan.
   `DB.transaction` bersarang yang masih terbuka saat body di sekitarnya
   selesai ikut membatalkan body itu: `DB.transaction` melempar `StateError`
   yang menyebut savepoint yang masih terbuka, menjalankan callback rollback,

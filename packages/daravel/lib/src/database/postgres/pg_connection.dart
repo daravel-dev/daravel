@@ -1019,8 +1019,34 @@ final class PgWireConnection implements PgConnection {
       }
       return _enter(call, isLate: limit <= Duration.zero);
     } catch (error, stack) {
+      return _failedAtOnce(transaction, error, stack);
+    }
+  }
+
+  /// The future of a statement that failed within its own call. In a
+  /// transaction it is told at the next event: a body that waits for the
+  /// statement cannot have returned by then, and one that has returned did not
+  /// wait, so the error is the transaction's.
+  static Future<T> _failedAtOnce<T>(
+    _WireTransaction? transaction,
+    Object error,
+    StackTrace stack,
+  ) {
+    if (transaction == null || transaction.isOver) {
       return Future<T>.error(error, stack);
     }
+    final told = Completer<T>();
+    final settled = Completer<void>();
+    // Each comes after those before it, so the last one is enough.
+    transaction.settled = settled.future;
+    Zone.root.createTimer(Duration.zero, () {
+      if (transaction.isOver) {
+        transaction.lost ??= error;
+      }
+      settled.complete();
+      told.completeError(error, stack);
+    });
+    return told.future;
   }
 
   Future<T> _enter<T>(_Call<T> call, {required bool isLate}) {
@@ -1036,7 +1062,7 @@ final class PgWireConnection implements PgConnection {
     }
     if (call.error case final error?) {
       // It was never sent.
-      return Future<T>.error(error, StackTrace.empty);
+      return _failedAtOnce(call.transaction, error, StackTrace.empty);
     }
     call.hasCaller = true;
     return call.done.future;
@@ -1457,7 +1483,7 @@ final class PgWireConnection implements PgConnection {
         isLate: timeout != null && timeout <= Duration.zero,
       );
     } catch (error, stack) {
-      return Future<String>.error(error, stack);
+      return _failedAtOnce(transaction, error, stack);
     }
   }
 
@@ -1497,6 +1523,9 @@ final class PgWireConnection implements PgConnection {
       // wait for runs first, and more is refused.
       transaction.isOver = true;
       await _drained();
+      if (transaction.settled case final settled?) {
+        await settled;
+      }
       final hadFailed = _status == _failed;
       if ((transaction.failure ?? transaction.lost) != null || hadFailed) {
         if (!_isClosed) {
@@ -1573,6 +1602,10 @@ final class _WireTransaction implements PgSession {
   /// one that the server knows nothing of: a value that cannot be sent or
   /// read.
   Object? lost;
+
+  /// Completes once it is known whether the body waits for the statements that
+  /// failed at once.
+  Future<void>? settled;
 
   /// Whether it takes no more statements: its body is done, or a COMMIT or
   /// ROLLBACK is on its way.

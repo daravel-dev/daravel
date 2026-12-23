@@ -1521,6 +1521,12 @@ cannot, so three rules keep it safe:
   `await` every query inside `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) points out the ones that are not,
   including `unawaited(...)` and `.ignore()`.
+  Queries the body has started and not awaited when it returns still belong
+  to it: the transaction, nested or not, waits for them and keeps all of
+  them. If one of them fails after the body has returned, that level rolls
+  back and `DB.transaction` throws the error of the query. An error the body
+  awaited and caught does not count, nor does one that comes while the body
+  still runs.
   A nested `DB.transaction` still open when the body around it returns
   rolls that body back too: `DB.transaction` throws a `StateError` naming
   the open savepoint, runs the rollback callbacks and sends no job, because

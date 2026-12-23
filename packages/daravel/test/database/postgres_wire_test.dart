@@ -1354,6 +1354,58 @@ void main() {
       await lost;
       expect(seen, ['I BEGIN;', 'T one', 'T ROLLBACK;']);
     });
+
+    // They fail within the call, before the body can return.
+    for (final (name, fail) in [
+      (
+        'a value that cannot be sent',
+        (PgSession tx) => tx.execute('bad', [_Unsendable()]),
+      ),
+      (
+        'a statement that cannot be sent',
+        (PgSession tx) => tx.execute('a\x00b', const []),
+      ),
+      ('a script', (PgSession tx) => tx.script('a\x00b')),
+      (
+        'a time that is up',
+        (PgSession tx) => tx.execute('bad', const [], timeout: Duration.zero),
+      ),
+    ]) {
+      test('or it is not committed: $name, and the first', () async {
+        final connection = await server();
+        late Future<void> lost;
+        await expectLater(
+          connection.transaction((tx) async {
+            lost = expectLater(fail(tx), throwsA(anything));
+            tx.execute('one', const []).ignore();
+          }),
+          throwsA(anything),
+        );
+        await lost;
+        expect(seen.last, endsWith(' ROLLBACK;'));
+        expect(seen, isNot(contains('T COMMIT;')));
+        expect(connection.isIdle, isTrue);
+      });
+
+      test('$name, and the body waits: it may go on', () async {
+        final connection = await server();
+        await connection.transaction((tx) async {
+          await expectLater(fail(tx), throwsA(anything));
+        });
+        await connection.transaction((tx) async {
+          await tx.execute('one', const []);
+          try {
+            await fail(tx);
+          } catch (_) {
+            // And returns at once.
+          }
+        });
+        expect(seen, [
+          ...['I BEGIN;', 'T COMMIT;'],
+          ...['I BEGIN;', 'T one', 'T COMMIT;'],
+        ]);
+      });
+    }
   });
 
   group('A pool', () {

@@ -581,6 +581,19 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
   @override
   SqlDialect get dialect => inner.dialect;
 
+  /// The error of [sql] as its caller gets it: [error], when it is none of the
+  /// query itself.
+  @internal
+  Object explain(String sql, List<Object?> bindings, Object error) =>
+      error is! Exception ||
+          error is QueryException ||
+          error is TransactionTimeoutException ||
+          error is OperationCancelledException
+      ? error
+      : errors?.isUniqueConstraintError(error) ?? false
+      ? UniqueConstraintViolationException(connectionName, sql, bindings, error)
+      : QueryException(connectionName, sql, bindings, error);
+
   Future<T> _guarded<T>(
     String sql,
     List<Object?> bindings,
@@ -610,17 +623,7 @@ final class QueryExceptionExecutor implements ColumnSelect, UnpreparedExecutor {
       final trace = identical(stack, StackTrace.empty)
           ? StackTrace.current
           : stack;
-      Error.throwWithStackTrace(
-        errors?.isUniqueConstraintError(error) ?? false
-            ? UniqueConstraintViolationException(
-                connectionName,
-                sql,
-                bindings,
-                error,
-              )
-            : QueryException(connectionName, sql, bindings, error),
-        trace,
-      );
+      Error.throwWithStackTrace(explain(sql, bindings, error), trace);
     } finally {
       mark?.leave();
     }
