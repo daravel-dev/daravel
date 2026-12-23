@@ -51,6 +51,11 @@ PostgreSQL dan `MATCH` di MySQL atau MariaDB. `fullTextOptions` mengatur `langua
 dan `mode`. SQLite tidak punya full text search, jadi kolom full text melempar error
 di sana.
 
+Di PostgreSQL, sebuah baris tidak cocok bila salah satu dari beberapa kolom full
+text-nya `NULL`, meskipun kolom lain memuat kata yang dicari, sama seperti di
+Laravel: index atas gabungan kolom hanya terpakai untuk bentuk kondisi ini. Jadikan
+kolomnya `NOT NULL DEFAULT ''`, atau cari di satu kolom saja.
+
 ## Mencari berdasarkan makna
 
 Tentukan kolom vector dan apa yang di-embed, lalu berikan Scout fungsi yang mengubah
