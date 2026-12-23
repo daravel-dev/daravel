@@ -1450,6 +1450,8 @@ final class QueryBuilder {
     ..limit = null
     ..offset = null;
 
+  static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
+
   /// [aggregate] over the rows that [rows] returns, as a subquery.
   static QueryAst _over(QueryAst rows, AggregateClause aggregate) {
     var column = aggregate.column;
@@ -1465,7 +1467,9 @@ final class QueryBuilder {
       } else if (column is String && column != '*') {
         rows.columns.add(column);
       } else if (rows.joins.isNotEmpty && !rows.distinct) {
-        rows.columns.add('${rows.tableName}.*');
+        // The alias may be in the table's name: `posts as p`.
+        final name = rows.tableAlias ?? rows.table.split(_asAlias).last.trim();
+        rows.columns.add('$name.*');
       }
     }
     return QueryAst('aggregate_table')
