@@ -206,7 +206,19 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
       return;
     }
     _open[exchange._id] = exchange;
-    _zone.runUnary(_onExchange, exchange);
+    // An error is the application's, in the zone it serves in, as with
+    // `dart:io`.
+    _zone.runUnaryGuarded(_hand, exchange);
+  }
+
+  static void _hand(_Exchange exchange) {
+    try {
+      exchange._server._onExchange(exchange);
+    } catch (_) {
+      // Nobody is left who would answer.
+      if (!exchange._responding) exchange.abort();
+      rethrow;
+    }
   }
 
   @override
@@ -229,8 +241,11 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
     if (!_isStopping && port != 0) _listen(port);
   }
 
+  /// The end of [exchange], whoever brought it about: see [_Exchange].
   void _settled(_Exchange exchange) {
-    if (_open.remove(exchange._id) != null) _core.openRequests--;
+    if (_open.remove(exchange._id) == null) return;
+    _core.openRequests--;
+    exchange._incoming?.cutShort();
   }
 
   @override
@@ -276,6 +291,24 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   }
 }
 
+/// A request, and the way back for its answer.
+///
+/// **When it ends, every future and every stream of it ends**, whoever ends
+/// it (the client that leaves, [abort], an answer given before the body was
+/// read, a handler that throws, a time limit, the end of the server) and
+/// whatever is open then: nothing comes from the core for it any more, so
+/// what waits would wait for ever. There are three of them:
+///
+/// - the body ([_Incoming]): an error, as with `dart:io`, and its end, unless
+///   the core has given all of it;
+/// - the future of [respond];
+/// - the source of the answer ([_Outgoing]), which is cancelled.
+///
+/// Two places see to it. [_gone] is for an exchange that lost its client,
+/// which a handler may still answer; [_Server._settled], which every way to
+/// an end comes through, is for one that is over. Both may run code of the
+/// application, so what they change is changed before. The table in
+/// `test/core/core_exchange_end_test.dart` has each end against each state.
 final class _Exchange implements daravel.ServerTransportUpgradable {
   _Exchange._(
     this._server,
@@ -455,14 +488,14 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
           rethrow;
         }
       }
-      if (response.stream case final stream?) _letGo(stream);
       _server._settled(this);
+      if (response.stream case final stream?) _letGo(stream);
       return _done;
     }
     final stream = response.stream ?? Stream<List<int>>.fromIterable([?bytes]);
     if (_isGone) {
-      _letGo(stream);
       _server._settled(this);
+      _letGo(stream);
       return _done;
     }
     try {
@@ -532,7 +565,6 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   void abort() {
     _responding = true;
     if (!_isGone && _server._open.containsKey(_id)) _server._core.abort(_id);
-    _incoming?.cutShort();
     _outgoing?.end(
       const SocketException('The response was given up'),
       StackTrace.current,
@@ -549,7 +581,7 @@ final class _Incoming {
       sync: true,
       // The client may wait for a `100 Continue`.
       onListen: () {
-        _core.took(_id, 0);
+        if (!_controller.isClosed) _core.took(_id, 0);
         _take();
       },
       onResume: _take,
@@ -565,6 +597,9 @@ final class _Incoming {
   int _untold = 0;
   bool _isLetGo = false;
 
+  /// Whether the core has given all of it, or the reason why not.
+  bool _isOver = false;
+
   /// Whether the application read the body to its end.
   bool isReadToEnd = false;
 
@@ -577,7 +612,8 @@ final class _Incoming {
   }
 
   void add(int end, Uint8List bytes) {
-    if (_controller.isClosed || _isLetGo) return;
+    if (_isOver || _isLetGo) return;
+    _isOver = end != 0;
     // Before the listener hears the last of it, who may answer at once; also
     // when what was read last is still being worked on.
     if (end == 1 && _controller.hasListener && !_controller.isPaused) {
@@ -601,10 +637,11 @@ final class _Incoming {
     }
   }
 
+  /// No more of it comes.
   void cutShort() {
-    if (!_controller.isClosed) {
-      _fail(const HttpException('Connection closed while receiving data'));
-    }
+    if (_isOver) return;
+    _isOver = true;
+    _fail(const HttpException('Connection closed while receiving data'));
   }
 
   void _fail(Object error) {
@@ -644,7 +681,7 @@ final class _Outgoing {
       );
       // It may have delivered before there was a subscription.
       if (_isEnded) {
-        unawaited(_subscription!.cancel());
+        _cancel();
       } else if (_waits) {
         _subscription!.pause();
       }
@@ -723,12 +760,22 @@ final class _Outgoing {
   void end([Object? error, StackTrace? stackTrace]) {
     if (_isEnded) return;
     _isEnded = true;
-    unawaited(_subscription?.cancel());
-    _exchange._server._settled(_exchange);
     if (error == null) {
       _written.complete();
     } else {
       _written.completeError(error, stackTrace);
+    }
+    _exchange._server._settled(_exchange);
+    _cancel();
+  }
+
+  /// Lets go of the source. How that fails is the application's to hear: it
+  /// holds up nothing of the exchange, nor the end of the others.
+  void _cancel() {
+    try {
+      unawaited(_subscription?.cancel());
+    } on Object catch (error, stackTrace) {
+      _exchange._server._zone.handleUncaughtError(error, stackTrace);
     }
   }
 }
