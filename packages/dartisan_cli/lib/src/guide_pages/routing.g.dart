@@ -647,7 +647,9 @@ others until the commit. Repeats that meet there wait for each other, and MySQL
 or MariaDB may end one of the transactions (a deadlock, or error 1020 of MariaDB
 11.6 and later). Before the handler began that is a `503` with `Retry-After`;
 with `DB.transaction(attempts: 3)` in the middleware it is tried again on the
-server instead.
+server instead. On PostgreSQL at `REPEATABLE READ` or `SERIALIZABLE` a repeat
+whose transaction began before the first request ended cannot read its answer:
+that is the same `503`, and the next try gets it.
 
 **What makes it another request.** The path, the query, the media type and
 the body (of a form with files: its fields and the name, type and content of

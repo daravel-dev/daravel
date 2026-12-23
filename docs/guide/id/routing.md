@@ -703,7 +703,10 @@ sampai commit. Pengulangan yang bertemu di sana saling menunggu, dan MySQL atau
 MariaDB bisa mengakhiri salah satu transaksinya (deadlock, atau error 1020 di
 MariaDB 11.6 ke atas). Sebelum handler mulai, jawabannya `503` dengan
 `Retry-After`; dengan `DB.transaction(attempts: 3)` di middleware itu, server
-mencobanya lagi sendiri.
+mencobanya lagi sendiri. Di PostgreSQL pada `REPEATABLE READ` atau
+`SERIALIZABLE`, pengulangan yang transaksinya dimulai sebelum request pertama
+selesai tidak bisa membaca jawabannya: hasilnya `503` yang sama, dan percobaan
+berikutnya mendapatkannya.
 
 **Kapan ia dianggap request lain.** Yang dibandingkan adalah path, query,
 media type, dan body (untuk form dengan file: field-nya serta nama, tipe, dan

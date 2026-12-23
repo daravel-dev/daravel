@@ -150,8 +150,8 @@ final class IdempotentMiddleware implements Middleware {
   static void compareBody(Request request, Object body) =>
       request.attributes[_bodyAttribute] = body;
 
-  /// Takes the place of a damaged record that has ended, or of none in a
-  /// transaction around the route: nothing has run under the key since. A
+  /// Takes the place of a damaged record that has ended: nothing has run
+  /// under the key since. A
   /// reader takes it for no record, and [_write] replaces it, so it never
   /// stands for a run nor hides one. Not an empty text: a record that was
   /// cut off can be that.
@@ -185,12 +185,11 @@ final class IdempotentMiddleware implements Middleware {
     final id = await _identify(request, key, container);
     final fingerprint = await _fingerprint(request);
     final record = 'idempotency:$id';
-    bool inTransaction() => switch (cache.store) {
+    // Now: one that is lost counts as none.
+    final within = switch (cache.store) {
       final DatabaseStore store => store.db.inTransactionOn(store.connection),
       _ => false,
     };
-    // Now: one that is lost counts as none.
-    final within = inTransaction();
 
     Future<T> reach<T>(Future<T> Function() call) async {
       try {
@@ -250,8 +249,6 @@ final class IdempotentMiddleware implements Middleware {
       );
     }
     var settled = false;
-    // Whether this request put [_ended] there, in the transaction around it.
-    var marked = false;
     var running = false;
     // From here on: the read below may take longer than the lock lasts.
     final timeout =
@@ -277,15 +274,34 @@ final class IdempotentMiddleware implements Middleware {
     }
 
     try {
-      // The holder before this one may have finished since the first look. In
-      // a transaction an insert and a locking read see the rows as they are
-      // now.
-      marked = within && await reach(() => cache.add(record, _ended, ttl: ttl));
-      final (:stored, :damage) = marked
+      // The holder before this one may have finished since the first look. A
+      // read in a transaction may not see that; an insert does. It is taken
+      // out again at once: a server of 1.31 would read it as a record. Not
+      // written as one that has ended instead: MySQL lets each prune wait
+      // for such a row until this transaction is over.
+      final free =
+          within &&
+          await reach(() async {
+            final free = await cache.add(record, _ended, ttl: ttl);
+            if (free) {
+              await cache.forget(record);
+            }
+            return free;
+          });
+      final (:stored, :damage) = free
           ? (stored: null, damage: null)
           : await look(lock: within);
       if (stored != null) {
         return await _replay(request, stored, fingerprint);
+      }
+      if (within && !free && damage == null) {
+        // There is a record, and this transaction cannot see it (PostgreSQL
+        // at REPEATABLE READ). The next one does.
+        throw const HttpException(
+          503,
+          'Service Unavailable',
+          headers: {'retry-after': '1'},
+        );
       }
       if (damage != null) {
         // A file that was cut off may not tell when it ends. `add` goes by
@@ -392,13 +408,6 @@ final class IdempotentMiddleware implements Middleware {
       return response;
     } finally {
       if (!settled) {
-        if (marked && inTransaction()) {
-          try {
-            await cache.forget(record);
-          } on Object {
-            // The transaction is lost, and the marker with it.
-          }
-        }
         await giveBack();
       }
     }
