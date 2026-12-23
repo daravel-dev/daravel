@@ -2262,11 +2262,22 @@ final class DatabaseStore
   /// Whether there is a row that has not ended under one of [keys], whatever
   /// its value: one that is damaged was written as well.
   @internal
-  Future<bool> hasAny(List<String> keys) => db
-      .table(table, connection: connection)
-      .whereIn('key', keys)
-      .where('expiration', '>', _now)
-      .exists();
+  Future<bool> hasAny(List<String> keys) async {
+    // PostgreSQL has no text with U+0000: no row there has such a key, and
+    // the question for one is an error.
+    final possible = db.dialectOf(connection) == .postgres
+        ? [
+            for (final key in keys)
+              if (!key.contains('\u0000')) key,
+          ]
+        : keys;
+    return possible.isNotEmpty &&
+        await db
+            .table(table, connection: connection)
+            .whereIn('key', possible)
+            .where('expiration', '>', _now)
+            .exists();
+  }
 
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {

@@ -216,6 +216,7 @@ void jwtDenylistDatabaseTests(StoreServer server) {
       "it's \\ % _ ? \" ; --",
       '\u015ei\u015fli \u6771\u4eac \u{1F375}',
       'tab\tand\nline',
+      'a\u0000b',
       '\u{1F375}'.padRight(255 - prefix.length, 'x'),
       'https://id.example/tokens/${'0' * 150}',
       'https://id.example/tokens/${'0' * 1000}',
