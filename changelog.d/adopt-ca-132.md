@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- Breaking: on PostgreSQL, `DB_SSLROOTCERT` without `DB_SSLMODE` (and `sslrootcert` without `sslmode` in `DB_URL` or `ConnectionConfig.fromUrl`) means `verify-full`, as on MySQL and MariaDB: the connection is encrypted, and the certificate of the server has to be from that CA and name the host. It was a connection without TLS, and nothing said so. `DB_SSLMODE=disable` keeps that.
+- Breaking: on PostgreSQL, `DB_SSLROOTCERT` without `DB_SSLMODE` (and `sslrootcert` without `sslmode` in `DB_URL` or `ConnectionConfig.fromUrl`) means `verify-full`, as on MySQL and MariaDB: the connection is encrypted, and the certificate of the server has to be from that CA and name the host. It was a connection without TLS, and nothing said so. `DB_SSLMODE=disable` keeps that. `ConnectionConfig.fromUrl` reads a MySQL or MariaDB URL the same way now; `DB_URL` did already.
 
 ### Fixed
 
