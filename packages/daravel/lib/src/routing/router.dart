@@ -905,17 +905,36 @@ final class Router {
   /// Generates a path for the named route, substituting [params] and
   /// appending [query]. Optional parameters may be omitted; with [absolute]
   /// the [baseUrl] is prepended.
+  ///
+  /// A route with a domain gets an absolute URL on its host. A parameter of
+  /// that host must be one the route answers: one label of a host name that
+  /// satisfies its `where`; any other is an [ArgumentError].
   String url(
     String name, {
     Map<String, Object?> params = const <String, Object?>{},
     Map<String, Object?> query = const <String, Object?>{},
     bool absolute = false,
   }) {
+    final (:host, :path) = _target(name, params, query);
+    if (host != null) {
+      return '${_baseScheme()}://$host$path';
+    }
+    return absolute ? '${_trimmedBase()}$path' : path;
+  }
+
+  /// The host of the route named [name], `null` without a domain, and its
+  /// path with the query.
+  ({String? host, String path}) _target(
+    String name,
+    Map<String, Object?> params,
+    Map<String, Object?> query,
+  ) {
     final route = _routes.firstWhere(
       (route) => route.routeName == name,
       orElse: () => throw ArgumentError('Route [$name] is not defined.'),
     );
     final segments = <String>[];
+    final inPath = <String>{};
     for (final segment in RadixTree.splitPath(route.path)) {
       final paramName =
           RadixTree.paramName(segment) ?? RadixTree.wildcardName(segment);
@@ -932,6 +951,7 @@ final class Router {
           'Missing required parameter [$paramName] for route [$name].',
         );
       }
+      inPath.add(paramName);
       final isWildcard = RadixTree.wildcardName(segment) != null;
       segments.add(
         isWildcard
@@ -950,20 +970,53 @@ final class Router {
       path = '$path?$queryString';
     }
     final domain = route.domainPattern;
-    if (domain != null) {
-      final host = domain.fill(
-        params,
-        (parameter) => throw ArgumentError(
-          'Missing required parameter [$parameter] for route [$name].',
-        ),
-      );
-      return '${Uri.parse(baseUrl).scheme}://$host$path';
+    if (domain == null) {
+      return (host: null, path: path);
     }
-    return absolute ? '${_trimmedBase()}$path' : path;
+    final host = domain.fill(
+      params,
+      (parameter) => throw ArgumentError(
+        'Missing required parameter [$parameter] for route [$name].',
+      ),
+    );
+    _checkHost(route, name, domain, host, inPath);
+    return (host: host, path: path);
+  }
+
+  /// Refuses a [host] on which [route] would not answer, read as a request
+  /// for it is. A parameter that is also one of the path ([inPath]) is
+  /// checked with the path's value there, not with the host's.
+  void _checkHost(
+    RouteEntry route,
+    String name,
+    DomainPattern domain,
+    String host,
+    Set<String> inPath,
+  ) {
+    final captured = domain.match(DomainPattern.normalize(host));
+    if (captured == null) {
+      throw ArgumentError.value(
+        host,
+        'params',
+        'The route [$name] does not answer on this host',
+      );
+    }
+    captured.removeWhere((parameter, _) => inPath.contains(parameter));
+    final failed = route.failedConstraint(captured, _patterns);
+    if (failed != null) {
+      throw ArgumentError.value(
+        failed.value,
+        failed.parameter,
+        'The route [$name] does not answer on this host: its constraint is '
+        '${failed.pattern.pattern}',
+      );
+    }
   }
 
   /// Generates a signed URL (absolute by default) that
   /// `ValidateSignatureMiddleware` can verify; [expires] adds expiry.
+  ///
+  /// Refuses what [url] refuses, before anything is signed.
   String signedUrl(
     String name, {
     Map<String, Object?> params = const <String, Object?>{},
@@ -977,18 +1030,14 @@ final class Router {
         'Signed URLs require APP_KEY (run `dartisan key:generate`).',
       );
     }
-    final target = url(name, params: params, query: query);
-    // A domain route comes back absolute; the signature covers the path.
-    final origin = target.startsWith('/') ? null : Uri.parse(target).origin;
+    final (:host, :path) = _target(name, params, query);
     final signed = signer.sign(
-      origin == null ? target : target.substring(origin.length),
+      path,
       expires: expires == null ? null : Clock.now().add(expires),
-      host: origin == null
-          ? null
-          : DomainPattern.normalize(Uri.parse(target).host),
+      host: host == null ? null : DomainPattern.normalize(host),
     );
-    if (origin != null) {
-      return '$origin$signed';
+    if (host != null) {
+      return '${_baseScheme()}://${host.toLowerCase()}$signed';
     }
     return absolute ? '${_trimmedBase()}$signed' : signed;
   }
@@ -1032,6 +1081,9 @@ final class Router {
     ];
     return '/${segments.join('/')}';
   }
+
+  /// The scheme of the URLs of routes with a domain.
+  String _baseScheme() => Uri.parse(baseUrl).scheme;
 
   String _trimmedBase() => baseUrl.endsWith('/')
       ? baseUrl.substring(0, baseUrl.length - 1)

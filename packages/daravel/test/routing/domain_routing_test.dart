@@ -225,6 +225,98 @@ void main() {
       expect((await at('behind.a.proxy', path)).status, 200);
     });
 
+    test('a host parameter has to be one label of a host name', () {
+      for (final value in [
+        '',
+        'a.b',
+        'a/b',
+        'a?b',
+        'a#b',
+        'a@b',
+        'a:80',
+        r'a\b',
+        'a b',
+        'a\r\nb',
+        'a%2eb',
+        'bücher',
+        'a' * 64,
+      ]) {
+        for (final build in [router().url, router().signedUrl]) {
+          expect(
+            () => build('export', params: {'org': value}),
+            throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'org')),
+            reason: value,
+          );
+        }
+      }
+      for (final value in ['one', 'ONE', '1', 'my_team', 'a-b', 'a' * 63]) {
+        expect(
+          router().url('export', params: {'org': value}),
+          'http://$value.sign.test/export',
+        );
+      }
+      expect(
+        router().url('export', params: {'org': 'xn--bcher-kva'}),
+        'http://xn--bcher-kva.sign.test/export',
+      );
+    });
+
+    test('and one the route answers: its where applies', () {
+      expect(
+        () => router().url('site.page', params: {'site': 'acme1', 'id': 7}),
+        throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'site')),
+      );
+      // A request's host is matched in lower case.
+      expect(
+        router().url('site.page', params: {'site': 'ACME', 'id': 7}),
+        'http://ACME.example.org/page/7',
+      );
+    });
+
+    test('the constraint of a path parameter of the same name is not the '
+        "host's", () {
+      final r = Router()
+        ..get(
+          '/teams/{tenant}',
+          (_) => 'x',
+        ).domain('{tenant}.example.test').where('tenant', '[A-Z]+').name('team')
+        ..compile(MiddlewareRegistry());
+      expect(
+        r.url('team', params: {'tenant': 'ACME'}),
+        'http://ACME.example.test/teams/ACME',
+      );
+      expect(
+        r.lookup('GET', '/teams/ACME', host: 'acme.example.test'),
+        isNotNull,
+      );
+    });
+
+    test('a parameter that ends the domain may carry a port', () {
+      final signer = UrlSigner.fromAppKey(
+        'base64:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+      );
+      final r = Router()
+        ..get('/x', (_) => 'x').domain('{site}.{root}').name('x')
+        ..signer = signer
+        ..compile(MiddlewareRegistry());
+      for (final port in [':8000', ':80', '']) {
+        final params = {'site': 'acme', 'root': 'localhost$port'};
+        expect(r.url('x', params: params), 'http://acme.localhost$port/x');
+        final signed = r.signedUrl('x', params: params);
+        expect(signed, startsWith('http://acme.localhost$port/x?signature='));
+        expect(
+          signer.verify(Uri.parse(signed), host: 'acme.localhost'),
+          isTrue,
+        );
+      }
+      for (final root in ['localhost:', 'localhost:80a', 'localhost:80/a']) {
+        expect(
+          () => r.url('x', params: {'site': 'acme', 'root': root}),
+          throwsArgumentError,
+        );
+      }
+    });
+
     test('a missing parameter is named', () {
       expect(
         () => router().url('site.page', params: {'id': 7}),

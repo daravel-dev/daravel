@@ -66,13 +66,37 @@ final class DomainPattern {
     return {for (var i = 0; i < names.length; i++) names[i]: found[i + 1]!};
   }
 
+  /// What a parameter of a host is: the characters a request's `Host` may
+  /// have, without the dot that would end the label.
+  static final RegExp _label = RegExp(r'^[A-Za-z0-9_-]{1,63}$');
+  static final RegExp _port = RegExp(r':[0-9]{1,5}$');
+
   /// The host with [params] filled in; `null` values are for [missing].
+  ///
+  /// A value is one label of a host name: 1 to 63 letters, digits, `-` and
+  /// `_` (an international name in its ASCII form, `xn--...`), as [match]
+  /// finds it. Any other throws an [ArgumentError], because the rest of the
+  /// URL would not be on the host of the pattern. A parameter that ends the
+  /// pattern may carry a port after it (`localhost:8000`), as [match]
+  /// ignores one.
   String fill(
     Map<String, Object?> params,
     Never Function(String name) missing,
   ) => source.replaceAllMapped(_parameter, (match) {
     final name = match[1]!;
-    return '${params[name] ?? missing(name)}';
+    final value = '${params[name] ?? missing(name)}';
+    final label = match.end == source.length
+        ? value.replaceFirst(_port, '')
+        : value;
+    if (!_label.hasMatch(label)) {
+      throw ArgumentError.value(
+        value,
+        name,
+        'A parameter of the domain "$source" is one label of a host name '
+        '(letters, digits, "-" and "_")',
+      );
+    }
+    return value;
   });
 
   /// [host] without its port or the root dot, in lower case.
