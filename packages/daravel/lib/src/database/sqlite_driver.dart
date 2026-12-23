@@ -199,6 +199,11 @@ final class SqliteDriver
     }
   }
 
+  /// Whether [error] only says that SQLite had ended the transaction before.
+  bool _isOfGone(Object error) =>
+      _isGone != null &&
+      identical(error is QueryException ? error.previous : error, _isGone);
+
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
 
@@ -618,8 +623,12 @@ final class SqliteDriver
               return result;
             } catch (error, stack) {
               _rollbackQuietly();
-              // The body's error, not the rollback's.
-              Error.throwWithStackTrace(error, stack);
+              // The body's error, not the rollback's, nor what a statement
+              // after the end was told: the RELEASE of a savepoint, say.
+              Error.throwWithStackTrace(
+                _isOfGone(error) ? _goneBy! : error,
+                stack,
+              );
             }
           } finally {
             _activeToken = null;

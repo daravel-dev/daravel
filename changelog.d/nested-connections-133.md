@@ -4,7 +4,7 @@
 - A savepoint that the body of a transaction on another connection opened in the outer transaction ends with that body. After a `timeout:` or a cancel of `DB.transaction(..., connection: 'legacy')`, it is rolled back, the outer transaction goes on, and nothing the body still asks reaches it.
 - `attempts:` of a transaction retries only for an error of its own connection, also in the wrapper of a test. A deadlock on the outer connection goes on to the outer transaction, whose `attempts:` decide. The error codes of PostgreSQL count only on PostgreSQL.
 - A query of a body that was given up while it waited for a connection, or for its turn on SQLite, is not sent any more.
-- SQLite: after an error at which SQLite rolls the transaction back by itself (`INSERT OR ROLLBACK`, a full disk), a body that catches the error can no longer write. What it wrote then was committed at once, outside any transaction, and stayed although `DB.transaction` failed.
+- SQLite: after an error at which SQLite rolls the transaction back by itself (`INSERT OR ROLLBACK`, a full disk), a body that catches the error can no longer write. What it wrote then was committed at once, outside any transaction, and stayed although `DB.transaction` failed. The transaction fails with that first error, also when it happened in a nested transaction.
 - `Queue.dispatch(job).ignore()` in a transaction inside one on another connection leaves both committed when the job could not be queued, as on one connection.
 - Two SQLite connections used one inside the other no longer fail with "A query ran after its transaction finished".
 - `daravel_pulse`: a dashboard read of a storage or queue wrapper of the application is a savepoint in each open transaction, not only in one.

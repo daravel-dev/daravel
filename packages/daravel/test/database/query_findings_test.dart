@@ -680,21 +680,64 @@ void main() {
       });
     }
 
-    test('its error is that of the transaction', () async {
+    final ways = <String, Future<void> Function()>{
+      'by itself': fails,
+      'also through a savepoint': () => db.transaction(fails),
+      'also through two': () => db.transaction(() => db.transaction(fails)),
+      'also when a later statement fails for it': () async {
+        await fails();
+        await insert(2);
+      },
+    };
+    for (final MapEntry(key: name, value: body) in ways.entries) {
+      test('its error is that of the transaction, $name', () async {
+        await expectLater(
+          db.transaction(() async {
+            await insert(1);
+            await body();
+          }),
+          throwsA(
+            isA<SqliteException>()
+                .having((error) => error.resultCode, 'code', 19)
+                .having(
+                  (error) => error.message,
+                  'message',
+                  startsWith('UNIQUE'),
+                ),
+          ),
+        );
+        expect(await db.table('items').count(), 0);
+      });
+    }
+
+    test('it is named when the body catches that of the savepoint', () async {
       await expectLater(
         db.transaction(() async {
           await insert(1);
-          await fails();
+          await expectLater(
+            db.transaction(fails),
+            throwsA(isA<QueryException>()),
+          );
         }),
         throwsA(
-          isA<SqliteException>().having(
+          isA<StateError>().having(
             (error) => error.message,
             'message',
-            contains('UNIQUE'),
+            contains('UNIQUE constraint failed: items.id'),
           ),
         ),
       );
-      expect(await db.table('items').count(), 0);
+    });
+
+    test('an error of the body itself stays the error', () async {
+      await expectLater(
+        db.transaction(() async {
+          await insert(1);
+          await db.transaction(fails).then((_) {}, onError: (_) {});
+          throw const FormatException('the body');
+        }),
+        throwsFormatException,
+      );
     });
   });
 
