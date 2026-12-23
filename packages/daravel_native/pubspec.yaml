@@ -19,8 +19,11 @@ environment:
 resolution: workspace
 
 dependencies:
+  # The build hook of the native core (prototype).
+  code_assets: '>=1.1.0 <3.0.0'
   daravel: ^1.30.0
   ffi: ^2.1.0
+  hooks: ^2.0.0
   meta: ^1.16.0
   # Below 2.2: relic_native's prebuilt library holds code of others, and
   # THIRD_PARTY_NOTICES.md lists what is in 2.1.1; what a later version

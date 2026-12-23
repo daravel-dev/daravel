@@ -1,0 +1,335 @@
+//! HTTP/1.1 requests, without a socket: where a request head ends, what it
+//! says about its body, and the chunked coding. Strict where two readers of
+//! the same bytes could disagree on where a request ends.
+use std::ops::Range;
+
+/// The largest request head. The engine's own limit (`HTTP_MAX_HEADERS`) is
+/// below it and answers with a body; this one bounds memory.
+pub const MAX_HEAD: usize = 64 * 1024;
+pub const MAX_HEADERS: usize = 128;
+/// The longest line of a chunk size, with its extensions.
+const MAX_CHUNK_LINE: usize = 1024;
+/// The largest trailer section, which is read and dropped.
+const MAX_TRAILER: usize = 8 * 1024;
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Framing {
+    None,
+    Length(u64),
+    Chunked,
+}
+
+#[derive(Debug)]
+pub struct Head {
+    /// The bytes of the head, the empty line included.
+    pub len: usize,
+    pub method: Range<usize>,
+    pub target: Range<usize>,
+    pub headers: Vec<(Range<usize>, Range<usize>)>,
+    pub minor: u8,
+    pub framing: Framing,
+    pub keep_alive: bool,
+    pub expect_continue: bool,
+}
+
+/// Where the head that starts at 0 ends, looking from `from` on (what is
+/// before was looked at already), so a head that comes byte by byte is not
+/// read again from its start each time.
+pub fn head_end(b: &[u8], from: usize) -> Option<usize> {
+    let mut at = from.saturating_sub(3);
+    while let Some(n) = memchr::memchr(b'\n', &b[at..]) {
+        at += n + 1;
+        match b.get(at..) {
+            Some([b'\n', ..]) => return Some(at + 1),
+            Some([b'\r', b'\n', ..]) => return Some(at + 2),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn range(b: &[u8], part: &[u8]) -> Range<usize> {
+    let s = part.as_ptr() as usize - b.as_ptr() as usize;
+    s..s + part.len()
+}
+
+fn is_token(list: &[u8], word: &[u8]) -> bool {
+    list.split(|c| *c == b',').any(|t| t.trim_ascii().eq_ignore_ascii_case(word))
+}
+
+/// Reads the head in `b`, which holds a whole one ([head_end]). An `Err` is
+/// the status to refuse the request with.
+pub fn head(b: &[u8]) -> Result<Head, u16> {
+    let mut store = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let mut req = httparse::Request::new(&mut store);
+    let len = match req.parse(b) {
+        Ok(httparse::Status::Complete(n)) => n,
+        Err(httparse::Error::TooManyHeaders) => return Err(431),
+        _ => return Err(400),
+    };
+    let (Some(method), Some(target), Some(minor)) = (req.method, req.path, req.version) else {
+        return Err(400);
+    };
+    let mut length = None;
+    let mut chunked = false;
+    let mut close = false;
+    let mut keep = false;
+    let mut expect = false;
+    let mut hosts = 0;
+    let mut headers = Vec::with_capacity(req.headers.len());
+    for h in req.headers.iter() {
+        let (n, v) = (h.name.as_bytes(), h.value);
+        match n.len() {
+            4 if n.eq_ignore_ascii_case(b"host") => hosts += 1,
+            6 if n.eq_ignore_ascii_case(b"expect") => {
+                expect = v.trim_ascii().eq_ignore_ascii_case(b"100-continue");
+            }
+            10 if n.eq_ignore_ascii_case(b"connection") => {
+                close |= is_token(v, b"close");
+                keep |= is_token(v, b"keep-alive");
+            }
+            14 if n.eq_ignore_ascii_case(b"content-length") => {
+                // Digits only, once: `+5`, `5, 5` and two lines are refused.
+                if length.is_some() || v.is_empty() || v.len() > 16 || !v.iter().all(u8::is_ascii_digit) {
+                    return Err(400);
+                }
+                length = Some(v.iter().fold(0u64, |a, c| a * 10 + (c - b'0') as u64));
+            }
+            17 if n.eq_ignore_ascii_case(b"transfer-encoding") => {
+                if chunked || !v.trim_ascii().eq_ignore_ascii_case(b"chunked") {
+                    return Err(400);
+                }
+                chunked = true;
+            }
+            _ => {}
+        }
+        headers.push((range(b, n), range(b, v)));
+    }
+    // One reader would take the length, another the chunks.
+    if chunked && (length.is_some() || minor == 0) || hosts > 1 || (hosts == 0 && minor == 1) {
+        return Err(400);
+    }
+    let framing = match length {
+        _ if chunked => Framing::Chunked,
+        None | Some(0) => Framing::None,
+        Some(n) => Framing::Length(n),
+    };
+    Ok(Head {
+        len,
+        method: range(b, method.as_bytes()),
+        target: range(b, target.as_bytes()),
+        headers,
+        minor,
+        framing,
+        keep_alive: !close && (minor == 1 || keep),
+        expect_continue: expect && minor == 1,
+    })
+}
+
+/// The chunked coding, fed with whatever arrives.
+#[derive(Debug, Default)]
+pub struct Chunked {
+    at: Part,
+    line: usize,
+    trailer: usize,
+}
+
+#[derive(Debug, Default)]
+enum Part {
+    #[default]
+    Start,
+    Size(u64),
+    Extension(u64),
+    SizeLf(u64),
+    Data(u64),
+    DataCr,
+    DataLf,
+    /// In the trailer: whether the line has a byte yet.
+    Trailer(bool),
+    TrailerLf(bool),
+    Done,
+}
+
+impl Chunked {
+    /// Reads `b`, adding the data to `out`: how many bytes were used and
+    /// whether the body is complete. `out` never grows past `max`.
+    pub fn feed(&mut self, b: &[u8], out: &mut Vec<u8>, max: u64) -> Result<(usize, bool), u16> {
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            self.at = match std::mem::take(&mut self.at) {
+                Part::Done => {
+                    self.at = Part::Done;
+                    return Ok((i, true));
+                }
+                Part::Data(left) => {
+                    let n = left.min((b.len() - i) as u64) as usize;
+                    if out.len() as u64 + n as u64 > max {
+                        return Err(413);
+                    }
+                    out.extend_from_slice(&b[i..i + n]);
+                    i += n;
+                    self.at = if left == n as u64 { Part::DataCr } else { Part::Data(left - n as u64) };
+                    continue;
+                }
+                Part::Start => {
+                    self.line = 1;
+                    Part::Size(digit(c).ok_or(400u16)?)
+                }
+                Part::Size(n) => {
+                    self.line += 1;
+                    match c {
+                        b'\r' => Part::SizeLf(n),
+                        b';' | b' ' | b'\t' => Part::Extension(n),
+                        // 2^60 and more: no body is that long.
+                        _ if n >> 56 != 0 => return Err(400),
+                        _ => Part::Size(n << 4 | digit(c).ok_or(400u16)?),
+                    }
+                }
+                Part::Extension(n) => {
+                    self.line += 1;
+                    match c {
+                        b'\r' => Part::SizeLf(n),
+                        b'\n' => return Err(400),
+                        _ if self.line > MAX_CHUNK_LINE => return Err(400),
+                        _ => Part::Extension(n),
+                    }
+                }
+                Part::SizeLf(n) if c == b'\n' => {
+                    if n == 0 {
+                        Part::Trailer(false)
+                    } else if n > max - out.len() as u64 {
+                        return Err(413);
+                    } else {
+                        Part::Data(n)
+                    }
+                }
+                Part::DataCr if c == b'\r' => Part::DataLf,
+                Part::DataLf if c == b'\n' => Part::Start,
+                Part::Trailer(some) => {
+                    self.trailer += 1;
+                    match c {
+                        _ if self.trailer > MAX_TRAILER => return Err(431),
+                        b'\r' => Part::TrailerLf(some),
+                        b'\n' => return Err(400),
+                        _ => Part::Trailer(true),
+                    }
+                }
+                Part::TrailerLf(some) if c == b'\n' => {
+                    if some {
+                        Part::Trailer(false)
+                    } else {
+                        Part::Done
+                    }
+                }
+                _ => return Err(400),
+            };
+            i += 1;
+        }
+        Ok((i, matches!(self.at, Part::Done)))
+    }
+}
+
+fn digit(c: u8) -> Option<u64> {
+    (c as char).to_digit(16).map(u64::from)
+}
+
+pub fn reason(status: u16) -> &'static str {
+    match status {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        419 => "Page Expired",
+        422 => "Unprocessable Content",
+        426 => "Upgrade Required",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Status",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(s: &str) -> Result<Head, u16> {
+        let b = s.replace('\n', "\r\n");
+        assert_eq!(head_end(b.as_bytes(), 0), Some(b.len()));
+        head(b.as_bytes())
+    }
+
+    #[test]
+    fn framing_two_readers_could_disagree_on_is_refused() {
+        for h in [
+            "content-length: 5\ntransfer-encoding: chunked",
+            "content-length: 5\ncontent-length: 5",
+            "content-length: +5",
+            "content-length: 5, 5",
+            "content-length: 0x5",
+            "content-length: ",
+            "content-length: 99999999999999999",
+            "transfer-encoding: gzip, chunked",
+            "transfer-encoding: chunked\ntransfer-encoding: chunked",
+            "transfer-encoding: xchunked",
+            "content-length : 5",
+            "x: 1\n folded",
+            "host: b",
+        ] {
+            assert_eq!(req(&format!("POST / HTTP/1.1\nhost: a\n{h}\n\n")).unwrap_err(), 400, "{h}");
+        }
+        assert_eq!(req("POST / HTTP/1.0\ntransfer-encoding: chunked\n\n").unwrap_err(), 400);
+        assert_eq!(req("GET / HTTP/1.1\n\n").unwrap_err(), 400);
+    }
+
+    #[test]
+    fn a_head_is_found_whatever_way_it_is_cut() {
+        let b = b"GET /a?b HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\nrest";
+        for cut in 0..b.len() - 4 {
+            assert_eq!(head_end(&b[..cut], 0), None);
+            assert_eq!(head_end(b, cut), Some(b.len() - 4), "{cut}");
+        }
+        let h = head(b).unwrap();
+        assert_eq!(&b[h.target.clone()], b"/a?b");
+        assert!(!h.keep_alive);
+    }
+
+    #[test]
+    fn chunks_are_read_whatever_way_they_are_cut() {
+        let b = b"5;x=y\r\nhello\r\n1\r\n!\r\n0\r\nx: y\r\n\r\nNEXT";
+        for cut in 0..b.len() {
+            let (mut c, mut out) = (Chunked::default(), Vec::new());
+            let (n, done) = c.feed(&b[..cut], &mut out, 100).unwrap();
+            let (m, end) = if done { (0, true) } else { c.feed(&b[n..], &mut out, 100).unwrap() };
+            assert!(end && out == b"hello!" && &b[n + m..] == b"NEXT", "{cut}");
+        }
+        for bad in ["x\r\n", "5\nhello", "5\r\nhelloX", "-1\r\n", "fffffffffffffffff\r\n", "\r\n", "0\r\n\n"] {
+            assert!(Chunked::default().feed(bad.as_bytes(), &mut Vec::new(), 1 << 40).is_err(), "{bad:?}");
+        }
+        assert_eq!(Chunked::default().feed(b"6\r\nhello!", &mut Vec::new(), 5), Err(413));
+    }
+}

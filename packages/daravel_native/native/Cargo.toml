@@ -1,0 +1,35 @@
+[package]
+name = "daravel_native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+description = "Daravel's own native core: HTTP/1.1, MySQL and PostgreSQL sockets on one event loop per isolate. Prototype."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+httparse = "=1.10.1"
+mio = { version = "=1.2.6", features = ["os-poll", "net"] }
+socket2 = { version = "=0.6.7", features = ["all"] }
+sha2 = "=0.10.9"
+hmac = "=0.12.1"
+base64 = "=0.22.1"
+memchr = "=2.8.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.192"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# A panic must never unwind into Dart; ffi.rs stops it before.
+panic = "unwind"
+strip = "debuginfo"
