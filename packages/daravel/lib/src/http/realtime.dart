@@ -742,7 +742,10 @@ final class SlowClients {
 /// [events] is read as fast as it produces; what the client has not taken
 /// yet is counted, and past [maxBufferedBytes] the stream ends with a
 /// `retry:` line instead of `endStreamWith`, so `EventSource` reconnects,
-/// and [events] is cancelled. A paused source would queue its events in
+/// and [events] is cancelled. While the response still reads, that is
+/// decided one turn of the event loop after the limit was passed, [events]
+/// paused until then: one event larger than the limit, or several at once,
+/// is no slow client when the response takes them. A paused source would queue its events in
 /// memory instead, unbounded and unseen. With [maxBufferedBytes] null the
 /// source is paused while the client is behind (a generator that honours
 /// pause, with nothing queued behind it).
@@ -758,6 +761,8 @@ Stream<List<int>> sseStream(
   var closed = false;
   // Bytes handed to the controller that the response has not taken yet.
   var queued = 0;
+  // Whether a check for a slow client is due.
+  var checking = false;
   // A heartbeat skipped while the response was paused, and nothing written
   // since.
   var missedBeat = false;
@@ -804,8 +809,25 @@ Stream<List<int>> sseStream(
       write(event.encode());
     }
     final limit = maxBufferedBytes;
-    if (limit != null && queued > limit) {
+    if (limit == null || queued <= limit) {
+      return;
+    }
+    if (controller.isPaused) {
+      // The response takes nothing now: the client is behind.
       slowClient();
+    } else if (!checking) {
+      checking = true;
+      // The source waits for the check: one that never lets the event loop
+      // turn would go on filling the memory before it.
+      subscription?.pause();
+      Timer.run(() {
+        checking = false;
+        if (!closed && queued > limit) {
+          slowClient();
+        } else {
+          subscription?.resume();
+        }
+      });
     }
   }
 

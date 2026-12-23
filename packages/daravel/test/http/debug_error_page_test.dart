@@ -425,6 +425,23 @@ void main() {
           expect(page.body, contains('***'), reason: path);
         }
 
+        // Written two ways at once, beside bytes that are no text, encoded
+        // twice (a URL inside the URL), and a wildcard's value split
+        // otherwise than the path.
+        for (final path in [
+          '/reset/tok!secret-441/3?ref=tok!secret-441-tok%21secret-441',
+          '/reset/tok!secret-441/3?ref=tok%21secret-441%FF',
+          '/reset/tok%2Fsecret-441/3?next=%2Fpair%2F7-tok%252Fsecret-441',
+          '/reset/tok%20secret-441/3?next=%2Fpair%3Fx%3Dtok%2Bsecret-441',
+          '/tree/a-secret//b-secret-441',
+          '/tree/a-secret%2Fmid-secret/b-secret-441',
+        ]) {
+          final page = await html(application, path);
+          expect(page.status, 500, reason: path);
+          expect(page.body, isNot(contains('secret-441')), reason: path);
+          expect(page.body, contains('***'), reason: path);
+        }
+
         // A short one encoded in the path: its segment, decoded.
         final encoded = (await html(application, '/reset/a%21b/3')).body;
         expect(encoded, isNot(contains('a%21b')));

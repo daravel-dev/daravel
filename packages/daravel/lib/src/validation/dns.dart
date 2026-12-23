@@ -334,10 +334,6 @@ const int maxDnsSuffixes = 4;
 Future<bool> emailDomainResolves(String email, DnsResolver dns) async {
   final at = email.lastIndexOf('@');
   final domain = at == -1 ? email : email.substring(at + 1);
-  final parts = domain.split('.');
-  if (parts.length <= 1 || reservedTopLevelNames.contains(parts.last)) {
-    return false;
-  }
   if (isIpLiteral(domain)) {
     return false;
   }
@@ -345,7 +341,12 @@ Future<bool> emailDomainResolves(String email, DnsResolver dns) async {
   if (ascii == null) {
     return false;
   }
+  // In the form that is looked up, so `LOCALHOST` and `localhost.` are
+  // reserved too: the system resolver knows them.
   final labels = ascii.split('.');
+  if (labels.length <= 1 || reservedTopLevelNames.contains(labels.last)) {
+    return false;
+  }
   var host = labels.removeLast();
   for (var tries = 0; labels.isNotEmpty && tries < maxDnsSuffixes; tries++) {
     host = '${labels.removeLast()}.$host';
