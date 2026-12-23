@@ -13,6 +13,7 @@ import 'package:daravel/daravel.dart' as daravel;
 import '../preflight.dart' show platformText;
 import '../version.dart';
 import 'core.dart';
+import 'json_cells.dart';
 import 'socket.dart';
 import 'stream_socket.dart';
 
@@ -41,7 +42,7 @@ final class CoreTransport implements daravel.ServerTransport {
       'the server with `dart build cli` on one that has.';
 
   /// Gives the plain sockets of this isolate's database clients to its
-  /// core, where there is one.
+  /// core, where there is one, and the plain columns of its models' JSON.
   static void useForClients({void Function(String message)? log}) {
     if (NativeCore.instance == null) return;
     daravel.ClientSockets.use(
@@ -53,6 +54,7 @@ final class CoreTransport implements daravel.ServerTransport {
       ),
       log: log,
     );
+    daravel.JsonCells.current = const NativeJsonCells();
   }
 
   @override

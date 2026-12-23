@@ -43,6 +43,7 @@ import '../database/orm/model.dart';
 import '../database/result_buffer.dart';
 import '../foundation/clock.dart';
 import 'entry_map.dart';
+import 'json_cells.dart';
 
 /// The UTF-8 bytes of `jsonEncode(value, toEncodable: toEncodable)`, written
 /// in one pass without the intermediate string: the bytes of
@@ -152,6 +153,9 @@ final class JsonKey {
 
   final Uint64List _words;
   final int _length;
+
+  /// The bytes: `,"name":`.
+  Uint8List get bytes => Uint8List.sublistView(_words, 0).sublist(0, _length);
 }
 
 /// What a writer's caller keeps while one value is written, cleared when
@@ -559,6 +563,30 @@ final class JsonUtf8Writer {
     _buffer[end] = 0x22;
     _length = end + 1;
     return true;
+  }
+
+  /// Writes the columns of [row] from [from] on with [cells], by its [plan];
+  /// the column it stopped at.
+  int writeCells(
+    JsonCells cells,
+    Uint8List plan,
+    ResultBuffer buffer,
+    int row,
+    int from,
+  ) {
+    // Enough for most rows; a column that needs more makes the room itself.
+    _ensure(plan.length + 512);
+    final done = cells.write(
+      plan,
+      buffer.bytes,
+      buffer.cells,
+      2 * row * buffer.columns.names.length,
+      from,
+      _buffer,
+      _length,
+    );
+    _length = done % JsonCells.columnUnit;
+    return done ~/ JsonCells.columnUnit;
   }
 
   /// Writes a UTF-8 text of [buffer] as a string. False, with nothing

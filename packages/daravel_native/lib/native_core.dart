@@ -3,7 +3,6 @@
 library;
 
 export 'src/core/core.dart' show NativeCore;
-export 'src/core/json.dart' show JsonPlan;
-export 'src/core/result.dart';
+export 'src/core/json_cells.dart' show NativeJsonCells;
 export 'src/core/socket.dart' show CoreSocket;
 export 'src/core/transport.dart' show CoreTransport;

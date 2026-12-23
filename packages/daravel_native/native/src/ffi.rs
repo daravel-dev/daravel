@@ -355,10 +355,9 @@ pub unsafe extern "C" fn dn_free(p: *mut u8, n: i64) {
     }
 }
 
-/// Rows `from..to` as JSON ([json::rows]) from one or two results: bytes
-/// written, -1 when Dart has to write them itself, or minus the size (at
-/// least 2) when `out` is too small. A leaf call: Dart keeps it short by
-/// asking for a slice of a large result at a time.
+/// The columns of a row from `from` on as JSON ([json::columns]), behind
+/// `at` bytes of `out`: the column it stopped at, times 2^40, and the length
+/// of `out` then.
 ///
 /// # Safety
 /// The buffers as [slice] and [slice_mut].
@@ -366,52 +365,23 @@ pub unsafe extern "C" fn dn_free(p: *mut u8, n: i64) {
 pub unsafe extern "C" fn dn_json(
     plan: *const u8,
     plan_len: i64,
-    bytes0: *const u8,
-    bytes0_len: i64,
-    cells0: *const i32,
-    cells0_len: i64,
-    cols0: i64,
-    bytes1: *const u8,
-    bytes1_len: i64,
-    cells1: *const i32,
-    cells1_len: i64,
-    cols1: i64,
-    links: *const i32,
-    links_len: i64,
+    bytes: *const u8,
+    bytes_len: i64,
+    cells: *const i32,
+    cells_len: i64,
+    first: i64,
     from: i64,
-    to: i64,
     out: *mut u8,
     cap: i64,
+    at: i64,
 ) -> i64 {
     // SAFETY: as the caller promised.
-    let (plan, sources, links, out) = unsafe {
-        (
-            slice(plan, plan_len),
-            [
-                json::Source {
-                    bytes: slice(bytes0, bytes0_len),
-                    cells: slice(cells0, cells0_len),
-                    cols: cols0.max(0) as usize,
-                },
-                json::Source {
-                    bytes: slice(bytes1, bytes1_len),
-                    cells: slice(cells1, cells1_len),
-                    cols: cols1.max(0) as usize,
-                },
-            ],
-            slice(links, links_len),
-            slice_mut(out, cap),
-        )
-    };
-    let done = catch_unwind(|| {
-        let mut v = Vec::with_capacity(cap.clamp(0, 1 << 20) as usize);
-        json::rows(plan, &sources, &[links], from.max(0) as usize, to.max(0) as usize, &mut v)?;
-        Some(v)
-    });
-    let Ok(Some(v)) = done else { return -1 };
-    if v.len() > out.len() {
-        return -(v.len().max(2) as i64);
-    }
-    out[..v.len()].copy_from_slice(&v);
-    v.len() as i64
+    let (plan, bytes, cells, out) =
+        unsafe { (slice(plan, plan_len), slice(bytes, bytes_len), slice(cells, cells_len), slice_mut(out, cap)) };
+    let (from, at) = (from.max(0) as usize, at.max(0) as usize);
+    let row = cells.get(first.max(0) as usize..).unwrap_or(&[]);
+    // A panic is a fault of ours: Dart writes the row.
+    let (i, n) =
+        catch_unwind(AssertUnwindSafe(|| json::columns(plan, bytes, row, from, out, at))).unwrap_or((from, at));
+    (i as i64) << 40 | n as i64
 }

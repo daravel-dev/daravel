@@ -90,6 +90,7 @@ external Pointer<Uint8> dnAlloc(int size);
 @Native<Void Function(Pointer<Uint8>, Int64)>(symbol: 'dn_free', isLeaf: true)
 external void dnFree(Pointer<Uint8> pointer, int size);
 
+/// Reads its arguments only while it runs, and calls nothing: a leaf.
 @Native<
   Int64 Function(
     Pointer<Uint8>,
@@ -99,36 +100,22 @@ external void dnFree(Pointer<Uint8> pointer, int size);
     Pointer<Int32>,
     Int64,
     Int64,
-    Pointer<Uint8>,
-    Int64,
-    Pointer<Int32>,
-    Int64,
-    Int64,
-    Pointer<Int32>,
-    Int64,
-    Int64,
     Int64,
     Pointer<Uint8>,
+    Int64,
     Int64,
   )
 >(symbol: 'dn_json', isLeaf: true)
 external int dnJson(
   Pointer<Uint8> plan,
   int planLength,
-  Pointer<Uint8> bytes0,
-  int bytes0Length,
-  Pointer<Int32> cells0,
-  int cells0Length,
-  int columns0,
-  Pointer<Uint8> bytes1,
-  int bytes1Length,
-  Pointer<Int32> cells1,
-  int cells1Length,
-  int columns1,
-  Pointer<Int32> links,
-  int linksLength,
+  Pointer<Uint8> bytes,
+  int bytesLength,
+  Pointer<Int32> cells,
+  int cellsLength,
+  int first,
   int from,
-  int to,
   Pointer<Uint8> out,
   int capacity,
+  int at,
 );
