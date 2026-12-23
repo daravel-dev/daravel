@@ -97,22 +97,34 @@ final class StartStop {
   /// Ends the process with 0, as a stop that was asked for does, whatever
   /// [onOverdue] meets: a process manager takes another code for a crash.
   Future<void> _exitOverdue(Duration limit) async {
+    void report(Object? error) =>
+        stderr.writeln('While the process exits: $error');
     try {
       // An error that nothing catches ends the process with 255 before the
       // exit below. It may come from any zone: what guards a server hands on
       // the errors of an application that has not booted.
+      final reported = Completer<void>();
       final uncaught = RawReceivePort((Object? message) {
         if (message case [final Object? error, ...]) {
-          stderr.writeln('While the process exits: $error');
+          report(error);
+        } else {
+          reported.complete();
         }
       });
       Isolate.current
         ..addErrorListener(uncaught.sendPort)
         ..setErrorsFatal(false);
-      await onOverdue(limit);
+      try {
+        await onOverdue(limit);
+      } on Object catch (error) {
+        report(error);
+      }
+      // The errors come as messages, each in a later turn: this one comes
+      // after those of all that has run by now.
+      await Future<void>.delayed(Duration.zero);
+      uncaught.sendPort.send(null);
+      await reported.future;
       await stderr.flush().timeout(const Duration(seconds: 1));
-    } on Object catch (error) {
-      stderr.writeln('While the process exits: $error');
     } finally {
       exit(0);
     }
