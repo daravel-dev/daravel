@@ -20,6 +20,9 @@ import '../support/backend.dart';
 
 const _soon = Duration(seconds: 2);
 
+/// The request that a list ends while it is read.
+ServerTransportExchange? _held;
+
 /// A stream that delivers [_first] before `listen` returns, as a source may
 /// that has something at hand.
 final class _Eager extends Stream<List<int>> {
@@ -79,6 +82,40 @@ final class _Unsure extends ListBase<int> {
   set length(int _) => throw UnsupportedError('');
   @override
   int operator [](int index) => 120;
+  @override
+  void operator []=(int index, int value) => throw UnsupportedError('');
+}
+
+/// The bytes of [text] in a list of an application's making, which does
+/// something else when it is asked for the [_before]th time, whatever for.
+final class _Meddler extends ListBase<int> {
+  _Meddler(String text, this._before, this._act) : _bytes = utf8.encode(text);
+
+  final Uint8List _bytes;
+  final void Function() _act;
+  int _before;
+  bool acted = false;
+
+  void _asked() {
+    if (acted || _before-- > 0) return;
+    acted = true;
+    _act();
+  }
+
+  @override
+  int get length {
+    _asked();
+    return _bytes.length;
+  }
+
+  @override
+  set length(int _) => throw UnsupportedError('');
+  @override
+  int operator [](int index) {
+    _asked();
+    return _bytes[index];
+  }
+
   @override
   void operator []=(int index, int value) => throw UnsupportedError('');
 }
@@ -371,6 +408,99 @@ void main() {
     }
     expect(logged, isEmpty);
     expect(core.openRequests, 0);
+  });
+
+  // Between the begin and the end of what is said to the core, a list of the
+  // application's could say something else, in the middle of it.
+  group('bytes that end another request while they are read go out whole, and '
+      'so does that end', () {
+    final ways =
+        <String, void Function(ServerTransportExchange, List<int> bytes)>{
+          'a whole answer': (exchange, bytes) =>
+              exchange.respond(_whole(bytes, contentLength: 5)),
+          'a part of one': (exchange, bytes) =>
+              exchange.respond(_parts(Stream.value(bytes))),
+          'the head of an upgrade': (exchange, bytes) =>
+              (exchange as ServerTransportUpgradable).detach(bytes).destroy(),
+          'what an upgraded socket is sent': (exchange, bytes) {
+            final socket = (exchange as ServerTransportUpgradable).detach(
+              const [],
+            );
+            socket.add(bytes);
+            socket.close().ignore();
+          },
+          'what a socket is sent': (exchange, bytes) {
+            final head = Uint8List(0);
+            final socket = CoreSocket.detached(
+              core,
+              // The number of the request is the transport's; this one is of
+              // nobody, and the socket is told so.
+              0,
+              head,
+              address: InternetAddress.loopbackIPv4,
+              port: 1,
+              remoteAddress: InternetAddress.loopbackIPv4,
+              remotePort: 1,
+            );
+            socket
+              ..listen((_) {}, onError: (Object _) {})
+              ..write(bytes);
+            exchange.respond(_whole('hello'));
+          },
+        };
+    for (final MapEntry(key: name, value: answer) in ways.entries) {
+      for (final closes in [false, true]) {
+        test(
+          '$name; ${closes ? 'a socket of a client' : 'a request'}',
+          () async {
+            final logged = <String>[];
+            core.log = logged.add;
+            addTearDown(() => core.log = stderr.writeln);
+            final peer = await ServerSocket.bind('127.0.0.1', 0);
+            addTearDown(peer.close);
+            peer.listen(
+              (client) => client.listen((_) {}, onError: (Object _) {}),
+            );
+            var tries = 0;
+            for (var acted = true; acted; tries++) {
+              final other = Completer<ServerTransportExchange>();
+              final client = await CoreSocket.connect(
+                core,
+                '127.0.0.1',
+                peer.port,
+              );
+              late _Meddler bytes;
+              final server = await serve((exchange) {
+                if (exchange.target.path == '/other') {
+                  return other.complete(exchange);
+                }
+                bytes = _Meddler('hello', tries, () {
+                  if (closes) unawaited(client.close());
+                  _held!.abort();
+                });
+                answer(exchange, bytes);
+              });
+              final ended = say(server.port, get.replaceFirst('/', '/other'));
+              _held = await other.future.timeout(_soon);
+              final got = await say(server.port, getAndClose);
+              expect(
+                got.replaceFirst('5\r\nhello\r\n0\r\n\r\n', 'hello'),
+                endsWith('hello'),
+                reason: 'try $tries',
+              );
+              acted = bytes.acted;
+              if (!acted) _held!.abort();
+              expect(await ended, anyOf('', '<reset>'), reason: 'try $tries');
+              await client.close();
+              await server.forceClose();
+            }
+            expect(tries, greaterThan(2));
+            expect(logged, isEmpty);
+            expect(core.openRequests, 0);
+          },
+        );
+      }
+    }
   });
 
   group('the socket of an upgraded connection takes a stream that delivers '
