@@ -65,9 +65,10 @@ abstract final class _Call<T> {
   /// before it is sent, it is not.
   CancellationToken? caller;
 
-  /// The `DB.transaction` on another connection it belongs to, for one that
-  /// shares its connection: given up before it is sent, it is not.
-  GivenUpLevel? level;
+  /// For one outside the transactions of its connection, where to ask whether
+  /// the `DB.transaction` on another connection it belongs to was given up:
+  /// it may be sent from another zone, and then it is not.
+  Zone? asker;
 
   /// When it is cancelled ([pgNow]).
   int deadline;
@@ -1058,10 +1059,20 @@ final class PgWireConnection implements PgConnection {
               ..size = 0;
             reads.waiting.insert(0, call);
             _nextRead(reads);
-          } else {
-            _send(call);
+            return;
           }
-          return;
+          try {
+            call.asker?.run(TransactionLevel.throwIfGivenUp);
+          } catch (error) {
+            // Nobody asks for it any more, so this is its answer.
+            call
+              ..error = error
+              ..answered = true;
+          }
+          if (call.error == null) {
+            _send(call);
+            return;
+          }
         }
       }
     } else if (call.asks && call.error == null) {
@@ -1241,6 +1252,9 @@ final class PgWireConnection implements PgConnection {
 
   Future<T> _enter<T>(_Call<T> call, {required bool isLate}) {
     queries++;
+    if (call.transaction == null) {
+      call.asker = TransactionLevel.zoneToAsk;
+    }
     if (_reads case final reads?) {
       if (isLate) {
         _tooLate(call);
@@ -1250,8 +1264,7 @@ final class PgWireConnection implements PgConnection {
       _checkOpen(); // The code of a value may have closed it.
       call
         ..hasCaller = true
-        ..caller = CancellationToken.current
-        ..level = GivenUpLevel.current;
+        ..caller = CancellationToken.current;
       reads.waiting.add(call);
       _alarm.by(call.deadline);
       _planReads(reads);
@@ -1818,7 +1831,7 @@ final class PgWireConnection implements PgConnection {
         final before = writer.length;
         try {
           call.caller?.throwIfCancelled();
-          call.level?.throwIfGivenUp();
+          call.asker?.run(TransactionLevel.throwIfGivenUp);
           call
             ..closes = 0
             ..number = _number;

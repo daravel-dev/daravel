@@ -930,6 +930,21 @@ void main() {
       expect(driver.poolUsage()!.inUse, 0);
     });
 
+    test('but one that the body must still do is sent', () async {
+      final server = _Server();
+      final driver = await open(server);
+      server.hold();
+      final first = ask(driver, 99);
+      await until(() => server.asked.length == 1);
+      final given = await givenUp(
+        () => CancellationToken.uncancellable(() => ask(driver, 2)),
+      );
+      server.open();
+      expect(await given, 2);
+      expect(await first, 99);
+      expect(server.asked, [99, 2]);
+    });
+
     test('for a connection that somebody has alone', () async {
       final server = _Server();
       final driver = await open(server);

@@ -28,6 +28,16 @@ abstract interface class TransactionLevel {
     }
   }
 
+  /// The zone to call [throwIfGivenUp] in for a statement of the current one
+  /// that is sent from another: it knows the level, and whether the statement
+  /// is one that a body which was given up must still send
+  /// (`CancellationToken.uncancellable`). Null outside every transaction.
+  @internal
+  static Zone? get zoneToAsk {
+    final zone = Zone.current;
+    return zone[zoneKey] == null ? null : zone;
+  }
+
   /// Whether nobody waits for the statement of this zone any more: the body
   /// has returned without it.
   bool get isLeftBehind;
@@ -45,14 +55,6 @@ abstract interface class TransactionLevel {
 /// The manager's own level, which knows whether its body was given up.
 @internal
 abstract interface class GivenUpLevel implements TransactionLevel {
-  /// The level to ask for a statement of the current zone that is sent from
-  /// another one ([TransactionLevel.throwIfGivenUp]); null outside every
-  /// transaction.
-  static GivenUpLevel? get current {
-    final Object? level = Zone.current[TransactionLevel.zoneKey];
-    return level is GivenUpLevel ? level : null;
-  }
-
   /// Throws the error it was given up with, if it was.
   void throwIfGivenUp();
 }
