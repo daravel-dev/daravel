@@ -473,7 +473,7 @@ final class PaymentManager {
   /// Inside a [DB.transaction] of the application, on any connection, it
   /// throws a [StateError] and asks nobody: a payment does not roll back, and
   /// its record or its order would. Call it after that transaction, or in
-  /// [DatabaseManager.afterCommit].
+  /// [DB.afterCommit].
   Future<PaymentCheckout> checkout(
     PaymentRequest request, {
     String? gateway,
@@ -491,7 +491,7 @@ final class PaymentManager {
         'Payment.checkout cannot run inside DB.transaction: a rollback would '
         'take the order or the record of the payment, and the customer could '
         'still pay. Call it after the transaction has returned, or in '
-        'DB.manager.afterCommit(...). The gateway was not asked.',
+        'DB.afterCommit(...). The gateway was not asked.',
       );
     }
     final target = this.gateway(gateway);
@@ -937,7 +937,7 @@ final class PaymentManager {
     String message,
     PaymentRecord payment,
     PaymentEvent event,
-  ) => DB.manager.afterCommit(
+  ) => DB.afterCommit(
     () => Container.currentOrNull?.tryMake<Logger>()?.error(
       message,
       context: {
@@ -1104,12 +1104,13 @@ final class PaymentManager {
         await Event.dispatchAfterCommit(PaymentPaidTwice(payment, event));
         return PaymentOutcome.unchanged;
       }
-      // What the checkout's answer would have told, or the payment of the
-      // order that was paid in place of the one on record.
+      // What the checkout's answer would have told, at once; or the payment of
+      // the order that was paid in place of the one on record, below, when the
+      // status moves too.
       final reference = payment._noAnswer || other
           ? event.checkoutReference ?? event.reference ?? payment.reference
           : payment.reference;
-      if (reference != payment.reference) {
+      if (payment.starting && reference != payment.reference) {
         await DB.table(transactionsTable).where('id', payment.id).update({
           'gateway_reference': reference,
           'updated_at': now,
@@ -1127,6 +1128,7 @@ final class PaymentManager {
           : payment.paidAt;
       await DB.table(transactionsTable).where('id', payment.id).update({
         'status': next.name,
+        'gateway_reference': reference,
         'payment_type': event.paymentType ?? payment.paymentType,
         'paid_at': paidAt,
         'updated_at': now,

@@ -443,6 +443,25 @@ void _tests(Map<String, String> env) {
     expect(asked, hasLength(1), reason: 'Stripe needs the session id');
     expect(await starting(), isEmpty);
 
+    // The end of the page nobody heard of leaves the order free.
+    expect(
+      await app.run(
+        () => Payment.manager.apply(
+          const PaymentEvent(
+            gateway: 'stripe',
+            eventId: 'evt_0',
+            orderId: 'ORDER-1',
+            status: PaymentStatus.expired,
+            amount: 50000,
+            currency: 'IDR',
+            reference: 'cs_1',
+            checkoutReference: 'cs_1',
+          ),
+        ),
+      ),
+      PaymentOutcome.ignored,
+    );
+    expect((await find())!.reference, isNull);
     expect((await checkout()).reference, 'cs_2');
     expect(asked[1].key, isNot(asked[0].key));
     expect((await find())!.status, PaymentStatus.pending);

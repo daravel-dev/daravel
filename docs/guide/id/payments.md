@@ -99,7 +99,7 @@ final checkout = await Payment.checkout(
 ```
 
 Kode yang mungkin berjalan di dalam transaksi pemanggilnya bisa menunggu commit
-dengan `DB.manager.afterCommit(() async { ... })`. Callback itu mengikuti
+dengan `DB.afterCommit(() async { ... })`. Callback itu mengikuti
 transaksi di koneksi default, dan error dari checkout sampai ke pemanggil
 transaksi yang sudah di-commit. Transaksi milik test `refreshDatabase` tidak
 dihitung.

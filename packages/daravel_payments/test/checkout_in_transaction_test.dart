@@ -82,7 +82,7 @@ void _tests(String? postgres) {
       'message',
       allOf(
         contains('after the transaction has returned'),
-        contains('afterCommit'),
+        contains('DB.afterCommit('),
       ),
     ),
   );
@@ -149,7 +149,7 @@ void _tests(String? postgres) {
     Future<void> late({Duration? timeout, bool nested = false}) =>
         DB.transaction(() async {
           await order();
-          Future<void> register() => DB.manager.afterCommit(checkout);
+          Future<void> register() => DB.afterCommit(checkout);
           await (nested ? DB.transaction(register) : register());
           expect(gateway.asked, 0);
         }, timeout: timeout);
@@ -159,6 +159,15 @@ void _tests(String? postgres) {
         () => recorded(() async {
           await DB.transaction(order);
           await checkout();
+        }),
+      );
+    });
+
+    test('in afterCommit outside any transaction, at once', () async {
+      await app.run(
+        () => recorded(() async {
+          await order();
+          await DB.afterCommit(checkout);
         }),
       );
     });
@@ -223,7 +232,7 @@ void _tests(String? postgres) {
     await app.run(() async {
       await expectLater(
         DB.transaction(() async {
-          await DB.manager.afterCommit(checkout);
+          await DB.afterCommit(checkout);
           throw const FormatException('out of stock');
         }),
         throwsFormatException,
