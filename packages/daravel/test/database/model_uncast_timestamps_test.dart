@@ -94,9 +94,40 @@ void uncastTimestampTests(DatabaseOpener open) {
     expect(read.toMap()['created_at'], raw);
     if (raw is String) {
       expect(read.getAttr<String?>('created_at'), raw);
-      expect(read.toJson()['created_at'], raw);
     }
   });
+
+  test(
+    'are ISO-8601 in JSON, on a model just created and one read back',
+    () async {
+      final note = await Note.definition.query(db: db).create({'read_at': now});
+      final made = note.toJson();
+      await note.delete();
+      final read = (await Note.definition.query(db: db).withTrashed().first())!;
+      final json = read.toJson();
+      const iso = '2026-01-02T03:04:05.000000Z';
+      for (final key in ['created_at', 'updated_at', 'deleted_at']) {
+        expect(json[key], iso, reason: key);
+      }
+      expect(made['created_at'], iso);
+      // The text of the driver stays for a date the model knows nothing of.
+      if (read.attributes['read_at'] is String) {
+        expect(json['read_at'], read.attributes['read_at']);
+      }
+      // As it was read, with its fraction.
+      final other = Note()
+        ..hydrateFrom({
+          'created_at': '2026-01-02 03:04:05.678',
+          'updated_at': '2026-01-02T03:04:05+02:00',
+          'deleted_at': 'yesterday',
+        }, db: db);
+      expect(other.toJson(), {
+        'created_at': '2026-01-02T03:04:05.678000Z',
+        'updated_at': '2026-01-02T01:04:05.000000Z',
+        'deleted_at': 'yesterday',
+      });
+    },
+  );
 
   test('another date column without a cast is not read as one', () async {
     await Note.definition.query(db: db).create({'read_at': now});
