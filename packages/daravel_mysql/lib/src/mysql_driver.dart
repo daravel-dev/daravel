@@ -782,10 +782,26 @@ final class MySqlDriver
 
   /// `KILL CONNECTION` of [id], from another connection of the pool;
   /// `false` for an id the server does not know (`ER_NO_SUCH_THREAD`).
+  ///
+  /// [proceed] is what `daravel` 1.30 passes for a worker isolate it killed.
+  /// It expects a session to be ended only while the id still names it. An
+  /// id of this version is the connection id alone, which a restarted server
+  /// gives to another client, so with [proceed] nothing is ended: the answer
+  /// is `false` and [onWarning] says so. The session then stays until the
+  /// process exits, as with `daravel` 1.29.
   @override
-  Future<bool> terminateSession(String id) async {
+  Future<bool> terminateSession(String id, {bool Function()? proceed}) async {
     final connectionId = int.tryParse(id);
     if (connectionId == null) {
+      return false;
+    }
+    if (proceed != null) {
+      final void Function(String) warn = onWarning ?? stderr.writeln;
+      warn(
+        '[$name] Session $connectionId of a killed worker is left: this '
+        'version of daravel_mysql cannot prove that the id still names it. '
+        'Upgrade daravel_mysql together with daravel.',
+      );
       return false;
     }
     try {

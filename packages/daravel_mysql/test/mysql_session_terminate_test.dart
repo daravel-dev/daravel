@@ -85,6 +85,11 @@ void main() {
 
     final ids = holder.sessionIds();
     expect(ids, hasLength(1));
+    expect(
+      await other.terminateSession(ids.single, proceed: () => true),
+      isFalse,
+      reason: 'left alone: the next call still finds it',
+    );
     expect(await other.terminateSession(ids.single), isTrue);
     await other
         .execute('UPDATE session_rows SET v = 2 WHERE id = 1')
