@@ -284,7 +284,9 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   the error at `error` level (at most one entry a minute, with the number
   left out), so alert on those entries.
 - `tries` counts every reservation, including a release by middleware
-  (`WithoutOverlapping`, `RateLimitedJob`) or `ctx.release()`. A job reserved
+  (`WithoutOverlapping`, `RateLimitedJob`) or `ctx.release()`. As in Laravel, a
+  worker that dies uses up a try too, even before the handler began: with
+  `tries: 1` (the default) such a job fails without having run. A job reserved
   again after its last try fails with `MaxAttemptsExceededException` without
   running, as in Laravel, and so does a job reserved after its `retryUntil`
   (`queue:retry` starts that window again); a job released until a lock frees
@@ -468,7 +470,10 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   way when the body returns, and then fails before the commit, rolls the
   transaction back whatever handles its future. A push that fails after the
   commit cannot undo it: `DB.transaction` throws its error, and the event
-  `JobPushFailedAfterCommit` is sent.
+  `JobPushFailedAfterCommit` is sent. As in Laravel, a process that dies between
+  the commit and the push loses the job, and leaves its unique lock until
+  `uniqueFor` ends: with the queue in the same database, `beforeCommit()` makes
+  the job part of the transaction.
 
 An idle worker waits up to `--sleep` (3 seconds, as Laravel's) between
 empty polls, but a push wakes it at once: on PostgreSQL the database queue
@@ -774,6 +779,10 @@ The zone database is compiled into
 the binary (about 0.5 MB, with the alias names PHP accepts: `UTC`, `GMT`,
 `US/Eastern`, ...); an unknown zone name throws at boot, and `dartisan lint`
 reports it (`invalid_timezone`).
+
+As in cron and Laravel, a task with both a day of the month and days of the week
+runs on every day that matches either: `monthlyOn(31).weekdays()` runs on each
+weekday and on the 31st. Use `when(...)` for a day that has to match both.
 
 ### Sub-minute tasks
 

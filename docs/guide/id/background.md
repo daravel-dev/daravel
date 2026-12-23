@@ -296,7 +296,7 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
 (`timeout`, batas waktu) baru menyala setelah loop selesai.
 
 ### Percobaan, timeout, dan `retry_after`
-<!-- sha256:74f7d1fd7b06 -->
+<!-- sha256:1acd622b3811 -->
 
 - Queue database menjalankan setiap job paling sedikit sekali, seperti di
   Laravel, bukan tepat sekali: worker yang kehilangan koneksi setelah job
@@ -316,7 +316,10 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   dan worker mencatat galatnya di level `error` (paling banyak satu entri
   per menit, dengan jumlah yang terlewat), jadi pasang alert pada entri itu.
 - `tries` menghitung setiap reservasi, termasuk release oleh middleware
-  (`WithoutOverlapping`, `RateLimitedJob`) atau `ctx.release()`. Job yang
+  (`WithoutOverlapping`, `RateLimitedJob`) atau `ctx.release()`. Seperti di
+  Laravel, worker yang mati juga menghabiskan satu percobaan, bahkan sebelum
+  handler dimulai: dengan `tries: 1` (bawaan), job seperti itu gagal tanpa
+  pernah dijalankan. Job yang
   direservasi lagi setelah percobaan terakhirnya gagal dengan
   `MaxAttemptsExceededException` tanpa dijalankan, seperti di Laravel, begitu
   pula job yang direservasi setelah `retryUntil`-nya lewat
@@ -517,7 +520,10 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   berjalan saat body selesai, lalu gagal sebelum commit, me-rollback
   transaksinya, apa pun yang menangani future-nya. Push yang gagal setelah
   commit tidak bisa membatalkannya: `DB.transaction` melempar error-nya, dan
-  event `JobPushFailedAfterCommit` dikirim.
+  event `JobPushFailedAfterCommit` dikirim. Seperti di Laravel, proses yang mati
+  di antara commit dan push kehilangan job itu, dan meninggalkan kunci uniknya
+  sampai `uniqueFor` berakhir: bila antrean berada di database yang sama,
+  `beforeCommit()` menjadikan job bagian dari transaksinya.
 
 Worker yang menganggur menunggu paling lama `--sleep` (3 detik, seperti
 Laravel) di antara polling yang kosong, tetapi push langsung
@@ -770,7 +776,7 @@ loop yang menambahkan key baru setiap kali membuatnya terus membesar
 selama isolate hidup.
 
 ## Penjadwalan
-<!-- sha256:0fd29a450039 -->
+<!-- sha256:e64f8e73087a -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -856,6 +862,11 @@ zona dikompilasi ke dalam biner (sekitar 0,5 MB, dengan nama alias yang
 diterima PHP: `UTC`, `GMT`, `US/Eastern`, ...); nama zona yang tidak dikenal
 melempar exception saat boot, dan `dartisan lint` melaporkannya
 (`invalid_timezone`).
+
+Seperti di cron dan Laravel, task yang membatasi tanggal dan juga hari dalam
+minggu berjalan pada setiap hari yang cocok dengan salah satunya:
+`monthlyOn(31).weekdays()` berjalan pada setiap hari kerja dan pada tanggal 31.
+Pakai `when(...)` untuk hari yang harus cocok dengan keduanya.
 
 ### Task sub-menit
 <!-- sha256:a6c0b13bb4b3 -->
