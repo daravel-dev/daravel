@@ -242,8 +242,10 @@ void _forms(
     });
   }
 
-  test('a value of 17 MB', () async {
-    const length = 17 * 1024 * 1024;
+  test('a value of 16 MB', () async {
+    // One byte more than a packet of MySQL holds, and all that MariaDB gives
+    // with its default max_allowed_packet.
+    const length = 16 * 1024 * 1024;
     for (final rows in [
       await of().select(repeat, [length]),
       await ColumnSelect.run(of(), repeat, [length]),
