@@ -266,6 +266,42 @@ void scalingTests({
     await teo.close();
   });
 
+  test('a server that stops leaves with its presence members: the clients '
+      'of the others are told, and the shared list is right', () async {
+    final watcher = await connect(0);
+    await joinPresence(watcher, 'presence-room', 0, 'watcher');
+    for (var i = 1; i <= 8; i++) {
+      await joinPresence(await connect(1), 'presence-room', i, 'm$i');
+      expect((await watcher.next())['event'], 'pusher_internal:member_added');
+    }
+
+    // The sockets close at random moments of REVERB_DRAIN_SPREAD (2 s), the
+    // clients of the shared state only after the last of them.
+    final (app, engine) = servers.removeLast();
+    await engine.stop();
+    await app.shutdown();
+
+    final left = <Object?>{};
+    for (var i = 1; i <= 8; i++) {
+      final frame = await watcher.next();
+      expect(frame['event'], 'pusher_internal:member_removed');
+      left.add((jsonDecode(frame['data']! as String) as Map)['user_id']);
+    }
+    expect(left, {for (var i = 1; i <= 8; i++) '$i'});
+    final (status, body) = await api(
+      0,
+      'GET',
+      '/apps/$appId/channels/presence-room/users',
+    );
+    expect(status, 200, reason: body);
+    expect(jsonDecode(body), {
+      'users': [
+        {'id': '0'},
+      ],
+    });
+    await watcher.close();
+  });
+
   test('a cache channel\'s last event reaches a late subscriber of the '
       'other server', () async {
     final (status, _) = await api(0, 'POST', '/apps/$appId/events', {
