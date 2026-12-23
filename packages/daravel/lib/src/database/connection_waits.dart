@@ -26,11 +26,18 @@ abstract interface class ConnectionWaits {
 
   /// The one of this zone, if any: work that no request handler does
   /// (a queue worker, a command, a WebSocket session) has none.
-  static ConnectionWaits? get current => Zone.current[_key] as ConnectionWaits?;
+  static ConnectionWaits? get current =>
+      _ran ? Zone.current[_key] as ConnectionWaits? : null;
+
+  /// Whether [run] was ever called: until then no zone has one, and to find
+  /// that out a query would look through every zone around it.
+  static bool _ran = false;
 
   /// Runs [body] with [waits] as [current].
-  static R run<R>(ConnectionWaits waits, R Function() body) =>
-      runZoned(body, zoneValues: {_key: waits});
+  static R run<R>(ConnectionWaits waits, R Function() body) {
+    _ran = true;
+    return runZoned(body, zoneValues: {_key: waits});
+  }
 
   /// A query or a transaction asks [pool] for one of its [connections].
   /// Any object that is the same for the same pool will do: it only tells

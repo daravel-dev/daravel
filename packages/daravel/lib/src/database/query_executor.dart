@@ -263,8 +263,13 @@ final class PoolWaitMetrics {
 final class PoolWaitProbe {
   static final Object _key = Object();
 
+  /// Whether one ever ran: until then no zone has one, and to find that out a
+  /// query would look through every zone around it.
+  static bool _ran = false;
+
   /// The probe of the running query, if any.
-  static PoolWaitProbe? get current => Zone.current[_key] as PoolWaitProbe?;
+  static PoolWaitProbe? get current =>
+      _ran ? Zone.current[_key] as PoolWaitProbe? : null;
 
   Duration _waited = Duration.zero;
   bool _measured = false;
@@ -282,8 +287,10 @@ final class PoolWaitProbe {
   bool get measured => _measured;
 
   /// Runs [body] with this probe in its zone.
-  Future<T> run<T>(Future<T> Function() body) =>
-      runZoned(body, zoneValues: {_key: this});
+  Future<T> run<T>(Future<T> Function() body) {
+    _ran = true;
+    return runZoned(body, zoneValues: {_key: this});
+  }
 }
 
 /// Wraps an executor to report every query to [listeners]. Only used while

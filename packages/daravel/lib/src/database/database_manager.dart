@@ -345,12 +345,17 @@ final class DatabaseManager {
 
   static const Symbol _captureKey = #daravel.queryCapture;
 
+  /// Whether [captureQueries] was ever called: until then no zone has the key,
+  /// and to find that out a query would look through every zone around it.
+  static bool _captures = false;
+
   /// Runs [body] and returns its result with every query it ran, in this
   /// zone (nested calls each see their own queries): for tests that assert
   /// eager loading removed an N+1.
   Future<(T, List<QueryExecuted>)> captureQueries<T>(
     FutureOr<T> Function() body,
   ) async {
+    _captures = true;
     final captured = <QueryExecuted>[];
     final outer = Zone.current[_captureKey] as List<List<QueryExecuted>>?;
     final result = await runZoned(
@@ -443,23 +448,34 @@ final class DatabaseManager {
       _queryListeners.isNotEmpty ||
       _durationHandlers.isNotEmpty ||
       _obstacles.isNotEmpty ||
-      Zone.current[_captureKey] != null;
+      _captures && Zone.current[_captureKey] != null;
 
   /// The active transaction executor of the current zone, or the connection.
   /// While anything listens (listeners, captures, duration handlers) it is
   /// wrapped to report each query.
   Future<QueryExecutor> executor([String? name]) {
-    final active = _activeScope(name)?.executor;
-    final connectionName = name ?? config.defaultConnection;
-    if (active != null) {
-      return Future<QueryExecutor>.value(
-        _guarded(_observed(active, connectionName), connectionName),
-      );
+    final ready = readyExecutor(name);
+    if (ready != null) {
+      return Future<QueryExecutor>.value(ready);
     }
+    final connectionName = name ?? config.defaultConnection;
     return connection(name).then(
       (executor) =>
           _guarded(_observed(executor, connectionName), connectionName),
     );
+  }
+
+  /// What [executor] gives when nothing has to be waited for: in a
+  /// transaction, or on a connection that is open. Null else, and then
+  /// [executor] opens it.
+  @internal
+  QueryExecutor? readyExecutor([String? name]) {
+    final connectionName = name ?? config.defaultConnection;
+    final executor =
+        _activeScope(name)?.executor ?? _connections[connectionName];
+    return executor == null
+        ? null
+        : _guarded(_observed(executor, connectionName), connectionName);
   }
 
   /// [executor] turning driver errors into [QueryException]s.
@@ -673,22 +689,24 @@ final class DatabaseManager {
     String sql, [
     Object? bindings = const <Object?>[],
     String? connection,
-  ]) async {
-    final executor = await this.executor(connection);
-    final (expanded, values) = _expand(sql, bindings, executor.dialect);
-    return executor.select(expanded, values);
-  }
+  ]) => _bound(
+    sql,
+    bindings,
+    connection,
+    (executor, sql, values) => executor.select(sql, values),
+  );
 
   /// Runs a raw statement and returns the affected row count.
   Future<int> statement(
     String sql, [
     Object? bindings = const <Object?>[],
     String? connection,
-  ]) async {
-    final executor = await this.executor(connection);
-    final (expanded, values) = _expand(sql, bindings, executor.dialect);
-    return executor.execute(expanded, values);
-  }
+  ]) => _bound(
+    sql,
+    bindings,
+    connection,
+    (executor, sql, values) => executor.execute(sql, values),
+  );
 
   /// Runs [sql] unprepared, as Laravel's `DB::unprepared`: several
   /// statements in one call (a SQL script), or one the server cannot
@@ -703,10 +721,37 @@ final class DatabaseManager {
     String sql, [
     Object? bindings = const <Object?>[],
     String? connection,
-  ]) async {
-    final executor = await this.executor(connection);
-    final (expanded, values) = _expand(sql, bindings, executor.dialect);
-    return executor.insertGetId(expanded, values);
+  ]) => _bound(
+    sql,
+    bindings,
+    connection,
+    (executor, sql, values) => executor.insertGetId(sql, values),
+  );
+
+  /// [run] with the executor of [connection], and [sql] and [bindings] as its
+  /// dialect wants them: at once when it is open.
+  Future<T> _bound<T>(
+    String sql,
+    Object? bindings,
+    String? connection,
+    Future<T> Function(QueryExecutor executor, String sql, List<Object?> values)
+    run,
+  ) {
+    Future<T> on(QueryExecutor executor) {
+      final (expanded, values) = _expand(sql, bindings, executor.dialect);
+      return run(executor, expanded, values);
+    }
+
+    final executor = readyExecutor(connection);
+    if (executor == null) {
+      return this.executor(connection).then(on);
+    }
+    try {
+      return on(executor);
+    } catch (error, stack) {
+      // The bindings do not fit: told like every other error of a query.
+      return Future<T>.error(error, stack);
+    }
   }
 
   (String, List<Object?>) _expand(
