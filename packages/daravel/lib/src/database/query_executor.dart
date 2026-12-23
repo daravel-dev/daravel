@@ -681,9 +681,9 @@ final class PoolExhaustedException extends QueryException {
 /// a transaction whose connection was lost after it was sent is an
 /// [UnknownWriteException]. It is about this statement: work after a commit
 /// (`DB.afterCommit`) can throw it out of `DB.transaction`, whose rows are
-/// saved then, and the answer is a `500`. The `COMMIT` of `DB.transaction` whose answer never
-/// came throws the driver's own error: nobody can say whether the transaction
-/// happened either, so nothing may invite to try it again.
+/// saved then, and the answer is a `500`. The `COMMIT` of `DB.transaction` whose
+/// answer never came throws an [UnknownCommitException]: nobody can say whether
+/// the transaction happened either, so nothing may invite to try it again.
 ///
 /// Not for a mistake of the configuration (a wrong password, an unknown
 /// database, a host name that does not exist); SQLite has no server and never

@@ -445,13 +445,13 @@ it: no code is left that could answer them. What else is lost depends on the
 engine. Measured with two isolates and 2,000 requests a second for 30 seconds,
 one isolate killed on the way:
 
-| | `dart:io` | native |
+| | `dart:io` | native, with `relic` |
 |---|---|---|
 | the server | replaces the isolate and serves on | ends with exit code 1 after 1.1 s |
 | requests without an answer | 23 of 60,000, on connections of that isolate | 1,690 on connections that were cut, and 4,277 refused until the process ran again 2 s later |
 
-On the [native engine](#native-http-engine-experimental), run at least two
-processes behind the proxy: with `APP_PROCESSES=2` the other one keeps the server
+On the [native engine](#native-http-engine-experimental) with `relic`, which it
+uses unless told otherwise, run at least two processes behind the proxy: with `APP_PROCESSES=2` the other one keeps the server
 up while the first starts again, and only the requests in the lost process are
 cut. On both engines, a proxy that tries a `GET` again on the other process hides
 most of what is left; a write needs [`.idempotent()`](routing.md#safe-retries)
@@ -1753,9 +1753,10 @@ program on the port. While anything else listens there, the new `serve` fails
 at its bind (`Address already in use`), but only after the command above has
 moved `current` (point it back at the previous release to roll back). That
 holds for another Daravel server too: the isolates of one process share a
-port, two processes cannot, so a new server never starts beside the old one on
-the same port ([Deploying without a gap](#deploying-without-a-gap) shows what
-does work). Any other bind error,
+port, two processes cannot, so a new server does not start beside the old one
+on the same port, except with `HTTP_NATIVE_BACKEND=core` on Linux
+([Deploying without a gap](#deploying-without-a-gap) shows both ways that do
+work). Any other bind error,
 such as an `APP_HOST` this machine does not have or a port it may not bind,
 stays a warning and fails the gate.
 
@@ -1900,6 +1901,13 @@ sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
 HAProxy configuration a swap at 2,000 requests a second lost none of 60,000, on
 `dart:io` and on the native engine. The same with Caddy is under
 [Swapping to a new release](#swapping-to-a-new-release); it was not measured.
+
+With `HTTP_NATIVE_BACKEND=core` on Linux, a new process of the same user can
+listen on the port while the old one still serves: start it, wait until it
+listens, then send `SIGTERM` to the old one. In 12 such handovers under 1,900
+requests a second, none of about 205,000 requests was lost. A process of your
+own that listens by mistake is let in the same way, and the log warns of it. It
+was tried on Linux only.
 
 ## Backups
 

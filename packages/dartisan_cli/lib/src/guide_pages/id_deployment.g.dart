@@ -469,13 +469,13 @@ sedang dikerjakannya: tidak ada lagi kode yang bisa menjawabnya. Apa lagi yang
 hilang bergantung pada engine-nya. Diukur dengan dua isolate dan 2.000 request
 per detik selama 30 detik, dengan satu isolate dimatikan di tengahnya:
 
-| | `dart:io` | native |
+| | `dart:io` | native, dengan `relic` |
 |---|---|---|
 | server | mengganti isolate itu dan terus melayani | berakhir dengan exit code 1 setelah 1,1 detik |
 | request tanpa jawaban | 23 dari 60.000, di koneksi milik isolate itu | 1.690 di koneksi yang terputus, dan 4.277 ditolak sampai prosesnya berjalan lagi 2 detik kemudian |
 
-Di [engine native](#engine-http-native-eksperimental), jalankan paling sedikit dua
-proses di belakang proxy: dengan `APP_PROCESSES=2`, proses yang lain menjaga
+Di [engine native](#engine-http-native-eksperimental) dengan `relic`, yaitu
+bawaannya, jalankan paling sedikit dua proses di belakang proxy: dengan `APP_PROCESSES=2`, proses yang lain menjaga
 server tetap hidup selama yang pertama dimulai lagi, dan hanya request di proses
 yang hilang yang terputus. Di kedua engine, proxy yang mencoba ulang `GET` ke
 proses lain menutupi sebagian besar sisanya; untuk penulisan, itu butuh
@@ -1868,8 +1868,9 @@ itu dari program lain di port tersebut. Selama ada yang lain listen di sana,
 setelah perintah di atas memindahkan `current` (arahkan kembali ke rilis
 sebelumnya untuk rollback). Itu juga berlaku untuk server Daravel yang lain:
 isolate dalam satu proses bisa berbagi port, dua proses tidak, jadi server baru
-tidak pernah bisa start di samping yang lama di port yang sama ([Deploy tanpa
-jeda](#deploy-tanpa-jeda) menunjukkan cara yang berhasil). Error bind lain, misalnya `APP_HOST` yang bukan alamat mesin
+tidak bisa start di samping yang lama di port yang sama, kecuali dengan
+`HTTP_NATIVE_BACKEND=core` di Linux ([Deploy tanpa jeda](#deploy-tanpa-jeda)
+menunjukkan kedua cara yang berhasil). Error bind lain, misalnya `APP_HOST` yang bukan alamat mesin
 ini atau port yang tidak boleh di-bind, tetap peringatan dan menggagalkan
 gate.
 
@@ -2019,6 +2020,14 @@ melayani. Dengan konfigurasi HAProxy ini, swap pada 2.000 request per detik
 tidak menghilangkan satu pun dari 60.000 request, di `dart:io` maupun di engine
 native. Cara yang sama dengan Caddy ada di
 [Berganti ke rilis baru](#berganti-ke-rilis-baru); yang itu tidak diukur.
+
+Dengan `HTTP_NATIVE_BACKEND=core` di Linux, proses baru milik user yang sama bisa
+listen di port itu selagi yang lama masih melayani: jalankan yang baru, tunggu
+sampai ia listen, lalu kirim `SIGTERM` ke yang lama. Dalam 12 serah terima
+seperti itu pada 1.900 request per detik, tidak satu pun dari sekitar 205.000
+request hilang. Proses Anda sendiri yang tidak sengaja listen di sana juga
+diterima dengan cara yang sama, dan log memberi peringatan tentang itu. Ini baru
+dicoba di Linux.
 
 ## Backup
 

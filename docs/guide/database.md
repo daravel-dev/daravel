@@ -2253,8 +2253,9 @@ takes its name with it.
   saved; a write whose connection was lost after it was sent outside a
   transaction, or a `COMMIT` without an answer, may have happened and is a `500`
   without `Retry-After`.** The first throws `UnknownWriteException` and the
-  `COMMIT` of `DB.transaction` the driver's own error: look whether the write is
-  there before you repeat it, and keep the writes of a request in one
+  `COMMIT` of `DB.transaction` an
+  [`UnknownCommitException`](#when-nobody-knows-whether-it-committed): look
+  whether the write is there before you repeat it, and keep the writes of a request in one
   transaction, where only the `COMMIT` can be in doubt.
 - **An outage after the commit** is a `500` too, for the rows are saved: in
   `DB.afterCommit`, a job that is queued then, or saving the database session of a
@@ -2339,9 +2340,10 @@ index on the key and do the work again: the repeat then does it, or fails with a
 
 A server that refuses the `COMMIT` (a deferred constraint, a serialization
 failure) has rolled back, and one that has confirmed it has committed, even
-when the connection ends right after that. A single statement outside a
-transaction whose connection is lost is just as uncertain, and has no type of
-its own.
+when the connection ends right after that. A single write outside a
+transaction whose connection is lost is just as uncertain: it throws an
+`UnknownWriteException`, and a route with `.idempotent()` does not run its
+handler again for it either.
 
 ## Transactions left open
 

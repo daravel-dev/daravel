@@ -2385,7 +2385,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:09fe2ba0e437 -->
+<!-- sha256:b44262727e86 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2415,8 +2415,9 @@ dihentikan ikut membawa namanya.
   transaksinya; penulisan di luar transaksi yang koneksinya terputus setelah
   dikirim, atau `COMMIT` tanpa jawaban, mungkin sudah terjadi dan menjadi `500`
   tanpa `Retry-After`.** Yang pertama melempar `UnknownWriteException` dan
-  `COMMIT` dari `DB.transaction` melempar error asli dari driver: periksa dulu
-  apakah datanya sudah ada sebelum mengulang, dan taruh semua penulisan sebuah
+  `COMMIT` dari `DB.transaction` melempar
+  [`UnknownCommitException`](#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit):
+  periksa dulu apakah datanya sudah ada sebelum mengulang, dan taruh semua penulisan sebuah
   request dalam satu transaksi, karena di sana hanya `COMMIT` yang bisa
   diragukan.
 - **Gangguan setelah commit** juga menjadi `500`, karena datanya sudah tersimpan:
@@ -2467,7 +2468,7 @@ sendiri, dan di SQLite; `query.poolWaitMeasured` bernilai true hanya bila
 driver ber-pool mengukurnya.
 
 ### Saat tidak ada yang tahu apakah sudah di-commit
-<!-- sha256:e0fa680690b8 -->
+<!-- sha256:44fe7d6e6b1b -->
 
 Koneksi bisa putus setelah `COMMIT` dikirim dan sebelum server menjawab.
 Database lalu memiliki seluruh transaksi atau tidak sama sekali, dan aplikasi
@@ -2518,9 +2519,10 @@ dengan `UniqueConstraintViolationException` karena pekerjaannya sudah selesai.
 
 Server yang menolak `COMMIT` (constraint yang ditunda, kegagalan serialisasi)
 sudah melakukan rollback, dan server yang sudah mengonfirmasinya sudah
-melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu statement
-di luar transaksi yang koneksinya putus sama tidak pastinya, dan tidak punya
-tipe sendiri.
+melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu penulisan
+di luar transaksi yang koneksinya putus sama tidak pastinya: ia melempar
+`UnknownWriteException`, dan route dengan `.idempotent()` juga tidak menjalankan
+handler-nya lagi untuk itu.
 
 ## Transaksi yang tertinggal terbuka
 <!-- sha256:871017989045 -->

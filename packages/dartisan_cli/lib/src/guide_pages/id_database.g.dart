@@ -2379,8 +2379,9 @@ dihentikan ikut membawa namanya.
   transaksinya; penulisan di luar transaksi yang koneksinya terputus setelah
   dikirim, atau `COMMIT` tanpa jawaban, mungkin sudah terjadi dan menjadi `500`
   tanpa `Retry-After`.** Yang pertama melempar `UnknownWriteException` dan
-  `COMMIT` dari `DB.transaction` melempar error asli dari driver: periksa dulu
-  apakah datanya sudah ada sebelum mengulang, dan taruh semua penulisan sebuah
+  `COMMIT` dari `DB.transaction` melempar
+  [`UnknownCommitException`](#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit):
+  periksa dulu apakah datanya sudah ada sebelum mengulang, dan taruh semua penulisan sebuah
   request dalam satu transaksi, karena di sana hanya `COMMIT` yang bisa
   diragukan.
 - **Gangguan setelah commit** juga menjadi `500`, karena datanya sudah tersimpan:
@@ -2480,9 +2481,10 @@ dengan `UniqueConstraintViolationException` karena pekerjaannya sudah selesai.
 
 Server yang menolak `COMMIT` (constraint yang ditunda, kegagalan serialisasi)
 sudah melakukan rollback, dan server yang sudah mengonfirmasinya sudah
-melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu statement
-di luar transaksi yang koneksinya putus sama tidak pastinya, dan tidak punya
-tipe sendiri.
+melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu penulisan
+di luar transaksi yang koneksinya putus sama tidak pastinya: ia melempar
+`UnknownWriteException`, dan route dengan `.idempotent()` juga tidak menjalankan
+handler-nya lagi untuk itu.
 
 ## Transaksi yang tertinggal terbuka
 
