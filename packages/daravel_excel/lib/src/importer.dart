@@ -8,6 +8,7 @@ import 'csv.dart';
 import 'exporter.dart';
 import 'failure.dart';
 import 'xls_reader.dart';
+import 'sheet_rows.dart';
 import 'xlsx_reader.dart';
 import 'zip.dart';
 
