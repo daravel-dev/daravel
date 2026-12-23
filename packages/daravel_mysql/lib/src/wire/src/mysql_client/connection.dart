@@ -1672,7 +1672,11 @@ class MySQLConnection {
     try {
       if (previous != null) {
         await previous.over;
-        if (inTransaction && _transactionFailedAt != null) {
+        // Not when the server has ended the transaction: [_inTransactionOf]
+        // then gives the server's error, as to every command after it.
+        if (inTransaction &&
+            _transactionFailedAt != null &&
+            _transactionEndedBy == null) {
           throw MySQLClientException(
               "The transaction has failed, and this statement of it, which "
               "waited for the one before, was never sent.");
