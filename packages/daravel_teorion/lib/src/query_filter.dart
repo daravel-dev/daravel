@@ -48,9 +48,9 @@ abstract class QueryFilter<T extends Model> {
 
   /// Columns a client may pick, by relation path (`author`,
   /// `author.country`): `?withs[]=author:id,name` loads only those (and the
-  /// keys the relation matches on). A relation without an entry is loaded
-  /// whole, and asking it for columns is refused, so no client reaches a
-  /// column you did not list.
+  /// keys the relation matches on), and `?withs[]=author` every column of the
+  /// entry, so no client reaches one you did not list. A relation without an
+  /// entry is loaded whole, and asking it for columns is refused.
   Map<String, List<String>> get allowedWithColumns => const {};
 
   /// Relations a client may count (`?withCounts[]=comments`).
@@ -385,13 +385,14 @@ final class _Pipeline<T extends Model> {
   );
 
   Future<void> _withs(ModelQuery<T> query) async {
-    final toLoad = <String>[];
+    // By path; without columns, those of the list (none: the whole relation).
+    final toLoad = <String, List<String>>{};
     for (final entry in _entries(await request.input<Object?>('withs'))) {
       final relation = '$entry';
       final colon = relation.indexOf(':');
       final path = (colon < 0 ? relation : relation.substring(0, colon)).trim();
       // The whole path: `author` in the list does not open `author.posts`
-      // (every segment is a relation of the one before, loaded whole).
+      // (every segment is a relation of the one before).
       if (!declaration.allowedWiths.contains(path)) {
         if (_config.strict) {
           throw DisallowedWithException(path);
@@ -399,33 +400,52 @@ final class _Pipeline<T extends Model> {
         continue;
       }
       if (colon < 0) {
-        toLoad.add(path);
+        toLoad[path] = _listed(path);
         continue;
       }
       // Only listed columns, as plain names: nothing the model hides or an
       // expression reaches the SELECT.
-      final allowed = declaration.allowedWithColumns[path] ?? const [];
+      final allowed = _listed(path);
       final columns = [
         for (final column in relation.substring(colon + 1).split(','))
           if (column.trim().isNotEmpty) column.trim(),
       ];
       final refused = columns.isEmpty
           ? '(none)'
-          : columns
-                .where((c) => !allowed.contains(c) || !_column.hasMatch(c))
-                .firstOrNull;
+          : columns.where((c) => !allowed.contains(c)).firstOrNull;
       if (refused != null) {
         if (_config.strict) {
           throw DisallowedWithColumnsException(path, refused);
         }
         continue;
       }
-      toLoad.add('$path:${columns.join(',')}');
+      toLoad[path] = columns;
+    }
+    // The relations on the way to a nested one are loaded with it: with
+    // their own lists as well.
+    for (final path in toLoad.keys.toList()) {
+      for (
+        var dot = path.lastIndexOf('.');
+        dot > 0;
+        dot = path.lastIndexOf('.', dot - 1)
+      ) {
+        final parent = path.substring(0, dot);
+        toLoad.putIfAbsent(parent, () => _listed(parent));
+      }
     }
     if (toLoad.isNotEmpty) {
-      query.with_(toLoad);
+      query.with_([
+        for (final MapEntry(key: path, value: columns) in toLoad.entries)
+          columns.isEmpty ? path : '$path:${columns.join(',')}',
+      ]);
     }
   }
+
+  /// The columns listed for relation [path], plain names only.
+  List<String> _listed(String path) => [
+    for (final column in declaration.allowedWithColumns[path] ?? const [])
+      if (_column.hasMatch(column)) column,
+  ];
 
   static final RegExp _column = RegExp(r'^\w+$');
 

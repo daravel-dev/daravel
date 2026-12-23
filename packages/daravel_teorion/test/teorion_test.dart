@@ -12,6 +12,10 @@ final class Author extends Model {
     table: 'authors',
     factory: Author.new,
     fillable: ['name'],
+    relations: {
+      'posts': () =>
+          HasMany<Post>(() => Post.definition, foreignKey: 'author_id'),
+    },
   );
 
   @override
@@ -156,6 +160,21 @@ final class PostQueryFilter extends QueryFilter<Post> {
 final class NoColumnsPostFilter extends QueryFilter<Post> {
   @override
   Map<String, Filter> get filters => {'q': Filter.multiLike(const [])};
+}
+
+/// `author` has a list and `comments` has none; `author.posts` is loaded
+/// through it.
+final class NestedPostFilter extends QueryFilter<Post> {
+  @override
+  Map<String, Filter> get filters => const {};
+
+  @override
+  List<String> get allowedWiths => ['author', 'author.posts', 'comments'];
+
+  @override
+  Map<String, List<String>> get allowedWithColumns => {
+    'author': ['name'],
+  };
 }
 
 /// The same filter, letting a client see the hidden `body`.
@@ -496,7 +515,8 @@ void teorionTests({String? databaseUrl}) {
       '&withAggregates[comments][sum][]=score&sort=id',
     ) as ModelCollection<Post>;
     final first = posts.first.toJson();
-    expect((first['author']! as Map)['name'], 'Ana');
+    // Without columns: those listed, plus the key the relation matches on.
+    expect(first['author'], {'name': 'Ana', 'id': 1});
     expect(
       first.containsKey('comments'),
       isFalse,
@@ -536,6 +556,30 @@ void teorionTests({String? databaseUrl}) {
         posts.first.toJson().containsKey('author'),
         isFalse,
         reason: nested,
+      );
+    }
+  });
+
+  test('a listed relation shows its listed columns only, on the way to a '
+      'nested one too', () async {
+    for (final query in [
+      'withs[]=author.posts&withs[]=comments',
+      'withs[]=author&withs[]=author.posts&withs[]=comments',
+      'withs[]=author.posts&withs[]=author:name&withs[]=comments',
+    ]) {
+      final posts =
+          await list(query, NestedPostFilter()) as ModelCollection<Post>;
+      final post = posts.first.toJson();
+      final author = post['author']! as Map;
+      expect(author.keys, unorderedEquals(['id', 'name', 'posts']));
+      // Without a list: whole.
+      expect(
+        ((author['posts']! as List).first as Map).keys,
+        containsAll(['title', 'created_at']),
+      );
+      expect(
+        ((post['comments']! as List).first as Map).keys,
+        containsAll(['score', 'created_at']),
       );
     }
   });
