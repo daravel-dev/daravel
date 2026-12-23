@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/native_core.dart';
@@ -41,6 +42,21 @@ Future<void> _vanish((int, SendPort) at) async {
   final end = RawReceivePort();
   end.handler = (Object? _) => Isolate.exit();
   told.send((server.port, end.sendPort));
+}
+
+/// Serves one request, closes, and has nothing more to do.
+Future<void> _serveAndClose(SendPort told) async {
+  final served = Completer<void>();
+  final server = await CoreTransport().bind(
+    const ServeOptions(host: '127.0.0.1', port: 0),
+    (exchange) {
+      unawaited(_answer(exchange, utf8.encode('done')));
+      served.complete();
+    },
+  );
+  told.send(server.port);
+  await served.future;
+  await server.close();
 }
 
 Future<void> _answer(ServerTransportExchange exchange, List<int> bytes) =>
@@ -105,6 +121,61 @@ void main() {
       );
     },
   );
+
+  test('an isolate ends by itself once its server closed', () async {
+    final told = ReceivePort();
+    final ended = ReceivePort();
+    await Isolate.spawn(_serveAndClose, told.sendPort, onExit: ended.sendPort);
+    expect(await _get(await told.first as int, '/'), endsWith('done'));
+    await ended.first.timeout(_soon);
+  });
+
+  test('a server that closed leaves the core to the next', () async {
+    Future<ServerTransportListener> serve(String text) => CoreTransport().bind(
+      const ServeOptions(host: '127.0.0.1', port: 0),
+      (exchange) => unawaited(_answer(exchange, utf8.encode(text))),
+    );
+    final first = await serve('first');
+    expect(await _get(first.port, '/'), endsWith('first'));
+    await first.close();
+    expect(core.http, isNull);
+    final second = await serve('second');
+    addTearDown(second.forceClose);
+    expect(core.http, isNotNull);
+    // Late, and none of its business.
+    await first.forceClose();
+    expect(await _get(second.port, '/'), endsWith('second'));
+  });
+
+  test('a client may take its time without a send timeout', () async {
+    // The other one shows that the time is long enough.
+    for (final (timeout, isWhole) in [
+      (Duration.zero, true),
+      (const Duration(milliseconds: 100), false),
+    ]) {
+      final long = Uint8List(24 << 20);
+      final server = await CoreTransport(sendTimeout: timeout).bind(
+        const ServeOptions(host: '127.0.0.1', port: 0),
+        (exchange) => unawaited(_answer(exchange, long)),
+      );
+      addTearDown(server.forceClose);
+      final client = await Socket.connect('127.0.0.1', server.port);
+      client.write('GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n');
+      var got = 0;
+      final ended = Completer<void>();
+      final reads = client.listen(
+        (bytes) => got += bytes.length,
+        onError: (Object _) {},
+        onDone: ended.complete,
+      )..pause();
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      reads.resume();
+      await ended.future.timeout(_soon * 2);
+      await reads.cancel();
+      expect(got > long.length, isWhole, reason: '$timeout: $got');
+      client.destroy();
+    }
+  });
 
   test('a body that is no bytes costs its own answer only', () async {
     final logged = <String>[];

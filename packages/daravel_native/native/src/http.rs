@@ -9,7 +9,7 @@ use mio::{Interest, Token};
 
 use crate::batch::{Batch, Cx, Lane, Out, SCRATCH};
 use crate::http1::{self, Chunked, Framing};
-use crate::listener::{self, Lease};
+use crate::listener::{self, BACKLOG, Lease};
 use crate::wire::Reader;
 
 /// To Dart: a request ([request]).
@@ -291,7 +291,7 @@ impl Https {
             self.read(k, e.is_read_closed() || broken, cx);
         }
         if broken {
-            self.drop(k, cx.batch);
+            self.drop(k, cx);
         }
     }
 
@@ -305,10 +305,11 @@ impl Https {
         (id != 0 && c.id == id).then_some((k, c))
     }
 
-    fn drop(&mut self, k: usize, batch: &mut Batch) {
+    fn drop(&mut self, k: usize, cx: &mut Cx) {
         if let Some(c) = self.list.get_mut(k).and_then(Option::take) {
+            cx.queue.remove(Self::token(k).0);
             if c.id != 0 {
-                batch.told(GONE, c.id, 0, &[]);
+                cx.batch.told(GONE, c.id, 0, &[]);
             }
             self.free.push(k);
             self.open -= 1;
@@ -448,23 +449,27 @@ impl Https {
         if !ahead.is_empty() || c.unread {
             cx.queue.push(Lane::Http, Self::token(k).0);
         } else if c.ended {
-            self.drop(k, cx.batch);
+            self.drop(k, cx);
         } else {
             c.rx = Rx::Head(Vec::new(), 0);
         }
     }
 
+    /// Whether its last answer is out, and what came behind that request has
+    /// not had its turn.
+    fn waits(&self, k: usize) -> bool {
+        matches!(&self.list[k], Some(Conn { rx: Rx::Busy(_), id: 0, out, .. }) if out.is_empty())
+    }
+
     /// The turn of one that waited in the queue.
     pub fn serve(&mut self, token: usize, cx: &mut Cx) {
         let k = (token - 2) / 2;
-        let Some(c) = self.conn(k) else { return };
-        let waits = matches!(c.rx, Rx::Busy(_)) && c.id == 0 && c.out.is_empty();
-        if !waits {
+        if !self.waits(k) {
             return self.read(k, true, cx);
         }
-        // What came behind a request that is answered.
+        let Some(c) = self.conn(k) else { return };
         let Rx::Busy(ahead) = std::mem::replace(&mut c.rx, Rx::Head(Vec::new(), 0)) else { return };
-        let unread = std::mem::take(&mut c.unread);
+        let unread = c.unread;
         self.data(k, &ahead, cx);
         if unread {
             self.read(k, true, cx);
@@ -473,30 +478,31 @@ impl Https {
             && !matches!(c.rx, Rx::Busy(_) | Rx::Closing)
         {
             // The rest of that request never comes.
-            self.drop(k, cx.batch);
+            self.drop(k, cx);
         }
     }
 
     /// Gives away the connection of request `id`, whose answer Dart writes
     /// itself: the socket, what waits to be sent, and what the client sent
     /// after its request.
-    pub fn detach(&mut self, id: u64) -> Option<(TcpStream, Out, Vec<u8>)> {
+    pub fn detach(&mut self, id: u64, cx: &mut Cx) -> Option<(TcpStream, Out, Vec<u8>)> {
         let (k, c) = self.find(id)?;
         if c.tx != Tx::None || !matches!(c.rx, Rx::Busy(_)) {
             return None;
         }
         let c = self.list[k].take()?;
+        cx.queue.remove(Self::token(k).0);
         self.free.push(k);
         self.open -= 1;
         let Rx::Busy(ahead) = c.rx else { return None };
         Some((c.sock, c.out, ahead))
     }
 
-    pub fn abort(&mut self, id: u64, batch: &mut Batch) {
+    pub fn abort(&mut self, id: u64, cx: &mut Cx) {
         if let Some((k, c)) = self.find(id) {
             // Dart knows.
             c.id = 0;
-            self.drop(k, batch);
+            self.drop(k, cx);
         }
     }
 
@@ -523,8 +529,15 @@ impl Https {
 
     /// No new connections; idle ones close, busy ones after their answer.
     pub fn stop(&mut self, cx: &mut Cx) {
-        // Who connected before this has a right to an answer.
-        self.accept(cx);
+        // Who connected before this has a right to an answer; those who come
+        // meanwhile do not hold it up.
+        for _ in 0..=BACKLOG as usize / ACCEPTS {
+            self.accept(cx);
+            if !self.more {
+                break;
+            }
+        }
+        self.more = false;
         self.draining = true;
         self.accepting = true;
         if let Some((mut l, _lease)) = self.listener.take() {
@@ -539,7 +552,13 @@ impl Https {
                 && self.list[k].as_ref().is_some_and(|c| c.served)
                 && !cx.queue.has(Self::token(k).0)
             {
-                self.drop(k, cx.batch);
+                self.drop(k, cx);
+                continue;
+            }
+            // Its next request came behind the one that is answered, and Dart
+            // has not got it: as with `dart:io`, it is not served.
+            if self.waits(k) {
+                self.linger(k, cx.now);
                 continue;
             }
             // It has just connected, or sent half a head: the rest is on the
@@ -560,7 +579,7 @@ impl Https {
         self.accepting = true;
         self.more = false;
         for k in 0..self.list.len() {
-            self.drop(k, cx.batch);
+            self.drop(k, cx);
         }
         // Nor does Dart hear what they still said: the next server might take
         // it for its own.
@@ -616,6 +635,8 @@ impl Https {
                 cx.batch.told(FLUSHED, c.id, 0, &[]);
             }
             match c.rx {
+                // Its request broke, and the answer goes on.
+                Rx::Closing if c.id != 0 => {}
                 Rx::Closing => {
                     let _ = c.sock.shutdown(Shutdown::Write);
                     c.deadline = cx.now + LINGER;
@@ -633,6 +654,9 @@ impl Https {
     fn read(&mut self, k: usize, closed: bool, cx: &mut Cx) {
         let mut scratch = std::mem::take(cx.scratch);
         let mut total = 0;
+        if let Some(c) = self.conn(k) {
+            c.unread = false;
+        }
         while let Some(c) = self.conn(k) {
             let full = match &c.rx {
                 Rx::Busy(ahead) => ahead.len() >= MAX_AHEAD,
@@ -644,16 +668,24 @@ impl Https {
                 break;
             }
             if total >= SCRATCH || !cx.has_room() {
+                // Its turn may find it with another request.
+                c.unread = true;
                 cx.queue.push(Lane::Http, Self::token(k).0);
                 break;
             }
             match c.sock.read(&mut scratch) {
                 Ok(0) => {
-                    // It may wait for its answer with its side closed.
-                    if matches!(c.rx, Rx::Busy(_) | Rx::Closing) && (c.id != 0 || !c.out.is_empty()) {
+                    // It may wait for its answer with its side closed, or
+                    // for the turn of what it sent before.
+                    let is_owed = c.id != 0 || !c.out.is_empty();
+                    if match &c.rx {
+                        Rx::Busy(ahead) => is_owed || !ahead.is_empty(),
+                        Rx::Closing => is_owed,
+                        _ => false,
+                    } {
                         c.ended = true;
                     } else {
-                        self.drop(k, cx.batch);
+                        self.drop(k, cx);
                     }
                     break;
                 }
@@ -670,7 +702,7 @@ impl Https {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => {
-                    self.drop(k, cx.batch);
+                    self.drop(k, cx);
                     break;
                 }
             }
@@ -830,7 +862,7 @@ impl Https {
             }
             match &c.rx {
                 // The client does not read its answer.
-                _ if !c.out.is_empty() => self.drop(k, cx.batch),
+                _ if !c.out.is_empty() => self.drop(k, cx),
                 // It waits for us, not we for it.
                 rx if !matches!(rx, Rx::Closing) && cx.queue.has(Self::token(k).0) => {}
                 Rx::Stream(_, waiting) => {
@@ -842,11 +874,11 @@ impl Https {
                     }
                 }
                 // Its body broke, and Dart, which was told, says nothing.
-                Rx::Closing if c.id != 0 && c.tx == Tx::None => self.drop(k, cx.batch),
+                Rx::Closing if c.id != 0 && c.tx == Tx::None => self.drop(k, cx),
                 // A request Dart works on has Dart's own timeout.
                 Rx::Busy(_) | Rx::Closing if c.id != 0 => {}
                 Rx::Head(b, _) if !b.is_empty() && !self.draining => self.refuse(k, 408, cx),
-                _ => self.drop(k, cx.batch),
+                _ => self.drop(k, cx),
             }
         }
         if !self.accepting {

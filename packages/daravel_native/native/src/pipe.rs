@@ -108,8 +108,9 @@ impl Pipes {
         Some((k, self.list[k].as_mut()?))
     }
 
-    fn drop(&mut self, k: usize) -> Option<Pipe> {
+    fn drop(&mut self, k: usize, cx: &mut Cx) -> Option<Pipe> {
         let p = self.list.get_mut(k)?.take()?;
+        cx.queue.remove(Self::token(k).0);
         self.by_id.remove(&p.id);
         self.adopted -= p.adopted as usize;
         Some(p)
@@ -134,7 +135,7 @@ impl Pipes {
         if self.by_id.contains_key(&id) {
             return None;
         }
-        let Some((mut sock, mut out, ahead)) = http.detach(request) else {
+        let Some((mut sock, mut out, ahead)) = http.detach(request, cx) else {
             cx.batch.told(ENDED, id, RESET, &[]);
             return Some(());
         };
@@ -261,14 +262,14 @@ impl Pipes {
 
     /// Dart closed it and wants to hear nothing more. The peer still gets
     /// what was written.
-    pub fn close(&mut self, id: u64, now: Instant) {
+    pub fn close(&mut self, id: u64, cx: &mut Cx) {
         let Some((k, p)) = self.find(id) else { return };
         if p.state == State::Open && !p.out.is_empty() {
             p.state = State::Closing;
             p.ahead = Vec::new();
-            p.deadline = now + LINGER;
+            p.deadline = cx.now + LINGER;
         } else {
-            self.drop(k);
+            self.drop(k, cx);
         }
     }
 
@@ -295,12 +296,12 @@ impl Pipes {
                 Ok(()) => {}
                 // Not there yet.
                 Err(e) if e.kind() == ErrorKind::NotConnected => return,
-                Err(e) => return self.lost(k, OPENED, code(&e), cx.batch),
+                Err(e) => return self.lost(k, OPENED, code(&e), cx),
             }
             let local_addr = match p.sock.local_addr() {
                 Ok(a) => a,
                 // Gone again already.
-                Err(e) => return self.lost(k, OPENED, code(&e), cx.batch),
+                Err(e) => return self.lost(k, OPENED, code(&e), cx),
             };
             p.state = State::Open;
             let _ = p.sock.set_nodelay(true);
@@ -318,7 +319,7 @@ impl Pipes {
             p.go_on(cx.now);
             Self::sent(p, cx.batch);
             if p.state == State::Closing && p.out.is_empty() {
-                self.drop(k);
+                self.drop(k, cx);
                 return;
             }
         }
@@ -329,14 +330,14 @@ impl Pipes {
         // Nobody reads, so no read tells of the error; or the peer had closed
         // its side and then refused what came, and the read says no more than
         // the end again. A pause is no reason to say nothing: no event will.
-        // One that waits its turn to be read hears of it then.
+        // One that waits its turn to be read hears of it at its end.
         if broken
             && let Some(p) = self.list.get_mut(k).and_then(Option::as_mut)
             && (p.deaf || p.ended || p.paused)
         {
             let error = p.sock.take_error().ok().flatten();
             if p.deaf || !p.shut && (p.ended || p.paused) || p.paused && error.is_some() {
-                self.lost(k, ENDED, error.map_or(RESET, |e| code(&e)), cx.batch);
+                self.lost(k, ENDED, error.map_or(RESET, |e| code(&e)), cx);
             }
         }
     }
@@ -370,6 +371,12 @@ impl Pipes {
                 Ok(0) => {
                     if p.state == State::Closing {
                         // It may still read what waits.
+                    } else if let Some(e) = p.sock.take_error().ok().flatten()
+                        && !p.shut
+                    {
+                        // It ended, and then refused what came: the event of
+                        // that was spent while this waited its turn.
+                        return self.lost(k, ENDED, code(&e), cx);
                     } else if !std::mem::replace(&mut p.ended, true) {
                         cx.batch.told(ENDED, p.id, 0, &[]);
                     }
@@ -391,7 +398,7 @@ impl Pipes {
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
-                Err(e) => return self.lost(k, ENDED, code(&e), cx.batch),
+                Err(e) => return self.lost(k, ENDED, code(&e), cx),
             }
         }
     }
@@ -401,26 +408,26 @@ impl Pipes {
         self.adopted
     }
 
-    fn lost(&mut self, k: usize, kind: u32, error: u32, batch: &mut Batch) {
-        if let Some(p) = self.drop(k)
+    fn lost(&mut self, k: usize, kind: u32, error: u32, cx: &mut Cx) {
+        if let Some(p) = self.drop(k, cx)
             && p.state != State::Closing
         {
-            batch.told(kind, p.id, error, &[]);
+            cx.batch.told(kind, p.id, error, &[]);
         }
     }
 
-    pub fn tick(&mut self, now: Instant, batch: &mut Batch) {
+    pub fn tick(&mut self, cx: &mut Cx) {
         for k in 0..self.list.len() {
             let Some(p) = self.list[k].as_mut() else { continue };
-            if p.state == State::Open || p.deadline > now {
+            if p.state == State::Open || p.deadline > cx.now {
                 continue;
             }
             // An event tells of room only once a good part of the system's
             // buffer is free; a slow peer may have read a little.
-            if p.state == State::Closing && p.go_on(now) && !p.out.is_empty() {
+            if p.state == State::Closing && p.go_on(cx.now) && !p.out.is_empty() {
                 continue;
             }
-            self.lost(k, OPENED, TIMED_OUT, batch);
+            self.lost(k, OPENED, TIMED_OUT, cx);
         }
     }
 

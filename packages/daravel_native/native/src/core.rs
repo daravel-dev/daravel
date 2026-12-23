@@ -120,7 +120,7 @@ impl Core {
                 if self.now >= self.next_tick() {
                     self.ticked = self.now;
                     self.http.tick(cx!(self));
-                    self.pipes.tick(self.now, &mut self.batch);
+                    self.pipes.tick(cx!(self));
                 }
             }
             if !self.batch.is_empty() {
@@ -206,11 +206,11 @@ impl Core {
             match op {
                 1 => self.http.answer(rec, cx!(self))?,
                 2 => self.http.part(rec, cx!(self))?,
-                3 => self.http.abort(of.u64()?, &mut self.batch),
+                3 => self.http.abort(of.u64()?, cx!(self)),
                 4 => self.http.stop(cx!(self)),
                 5 => self.pipes.connect(rec, cx!(self))?,
                 6 => self.pipes.write(rec)?,
-                7 => self.pipes.close(of.u64()?, self.now),
+                7 => self.pipes.close(of.u64()?, cx!(self)),
                 8 => {
                     let (id, paused) = (of.u64()?, of.u32()?);
                     self.pipes.pause(id, paused, cx!(self));

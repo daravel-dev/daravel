@@ -1165,9 +1165,9 @@ itu, server tetap mati.
 |---|---|---|
 | `HTTP_NATIVE_BACKEND` | `relic` | Library native-nya: `relic` adalah `relic_native`; `core` adalah [milik Daravel sendiri](#core-milik-daravel-sendiri). |
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Hanya untuk `relic`. Menerima body request dengan transfer coding chunked. Jika mati, request seperti itu dijawab `411 Length Required` dan koneksinya ditutup. Nyalakan hanya di belakang proxy yang membingkai ulang body request (di atas), jangan pernah dengan akses klien langsung. |
-| `HTTP_NATIVE_INLINE_BODY` | `1048576` | Body request terbesar yang dibaca sebelum request sampai ke route (tidak pernah lebih dari `HTTP_MAX_BODY`); `0` mengalirkan setiap body ke route. |
+| `HTTP_NATIVE_INLINE_BODY` | `1048576` | Body request terbesar yang dibaca sebelum request sampai ke route (tidak pernah lebih dari `HTTP_MAX_BODY`); `0` mengalirkan setiap body ke route. `core` hanya membaca lebih dulu apa yang tiba bersama head-nya, dan mengalirkan sisa body-nya. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | Jumlah koneksi terbanyak yang dibuka engine ini sekaligus; `0` berarti tanpa batas. |
-| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | Hanya untuk `core`. Berapa lama, dalam detik, klien boleh tidak mengambil apa pun dari jawabannya sebelum diputus. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | Hanya untuk `core`. Berapa lama, dalam detik, klien boleh tidak mengambil apa pun dari jawabannya sebelum diputus. `0` = tanpa batas. |
 
 Belum dilayani oleh engine ini:
 
@@ -1413,10 +1413,10 @@ Yang sengaja berbeda:
 
 ### Isi package ini
 
-`daravel_native` tidak memuat kode native buatan Daravel sendiri. Library-nya
-berasal dari [`relic_native`](https://pub.dev/packages/relic_native), bagian
-dari Relic milik Serverpod, yang versinya dicetak `dartisan doctor`. Nama
-package, `withNativeEngine()`, dan setelannya mengikuti perannya, jadi
+Library `relic` berasal dari
+[`relic_native`](https://pub.dev/packages/relic_native), bagian dari Relic milik
+Serverpod, yang versinya dicetak `dartisan doctor`; library `core` buatan
+Daravel sendiri, ditulis dengan Rust. Nama package, `withNativeEngine()`, dan setelannya mengikuti perannya, jadi
 semuanya tetap sama seandainya library lain menggantikannya; perbedaan dengan
 `dart:io` (di atas) bisa berubah saat itu, dan changelog menyebutkannya.
 

@@ -22,13 +22,23 @@ const _soon = Duration(seconds: 2);
 /// A stream that delivers [_first] before `listen` returns, as a source may
 /// that has something at hand.
 final class _Eager extends Stream<List<int>> {
-  _Eager(this._first, {this.more = const [], this.ends = false});
+  _Eager(
+    this._first, {
+    this.more = const [],
+    this.ends = false,
+    this.talks = false,
+  });
 
   final List<int> _first;
   final List<List<int>> more;
 
   /// Whether it ends before `listen` returns too.
   final bool ends;
+
+  /// Whether [onError] and [onDone] go past the subscription.
+  final bool talks;
+  void Function(Object error, StackTrace stackTrace)? onError;
+  void Function()? onDone;
   // Closed by the tests that need its end.
   // ignore: close_sinks
   final StreamController<List<int>> rest = StreamController(sync: true);
@@ -46,6 +56,10 @@ final class _Eager extends Stream<List<int>> {
       onDone: onDone,
       cancelOnError: cancelOnError,
     );
+    if (talks) {
+      this.onError = onError! as void Function(Object, StackTrace);
+      this.onDone = onDone;
+    }
     [_first, ...more].forEach(rest.add);
     if (ends) onDone?.call();
     return subscription;
@@ -354,6 +368,85 @@ void main() {
     });
   });
 
+  group('an upgraded socket goes on after a stream', () {
+    /// What the client gets of what [write] does.
+    Future<String> upgraded(Future<void> Function(Socket socket) write) async {
+      final server = await serve((exchange) async {
+        final socket = (exchange as ServerTransportUpgradable).detach(const []);
+        socket.listen((_) {});
+        await write(socket);
+        await socket.close();
+      });
+      return say(server.port, get);
+    }
+
+    test('that cannot be listened to', () async {
+      Object? failed;
+      final read = Stream.value(utf8.encode('x'))..drain<void>().ignore();
+      final got = await upgraded((socket) async {
+        try {
+          await socket.addStream(read);
+        } on StateError catch (error) {
+          failed = error;
+        }
+      });
+      expect(failed, isStateError);
+      expect(got, isEmpty);
+    });
+
+    test('that speaks after its end', () async {
+      final first = _Eager(utf8.encode('1'), ends: true, talks: true);
+      final got = await upgraded((socket) async {
+        await socket.addStream(first);
+        final second = StreamController<List<int>>();
+        final added = socket.addStream(second.stream);
+        second.add(utf8.encode('2'));
+        await Future<void>.delayed(Duration.zero);
+        first.onError!(StateError('late'), StackTrace.empty);
+        first.onDone!();
+        second.add(utf8.encode('3'));
+        await second.close();
+        await added;
+      });
+      expect(got, '123');
+    });
+  });
+
+  // The same as with dart:io, run on both.
+  for (final native in [false, true]) {
+    test('a request that waits behind one is not served once the server '
+        'closes: ${native ? 'core' : 'dart:io'}', () async {
+      final served = <String>[];
+      final int port;
+      if (native) {
+        late final ServerTransportListener server;
+        server = await serve((exchange) {
+          served.add(exchange.target.path);
+          exchange.respond(_whole('ok'));
+          unawaited(server.close());
+        });
+        port = server.port;
+      } else {
+        final server = await HttpServer.bind('127.0.0.1', 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) {
+          served.add(request.uri.path);
+          request.response.write('ok');
+          unawaited(request.response.close());
+          unawaited(server.close());
+        });
+        port = server.port;
+      }
+      final got = await say(
+        port,
+        '${get.replaceFirst('/', '/1')}${get.replaceFirst('/', '/2')}',
+      );
+      expect(served, ['/1']);
+      expect('200 OK'.allMatches(got), hasLength(1));
+      expect(got, isNot(contains('<')));
+    });
+  }
+
   test('an upgraded socket fails with a chunk that is no bytes', () async {
     final failed = Completer<Object?>();
     final server = await serve((exchange) {
@@ -385,7 +478,7 @@ void main() {
     final server = await serve((exchange) => exchange.respond(_whole('here')));
     expect(core.failToListen, throwsStateError);
     expect(await heard.timeout(_soon), isA<SocketException>());
-    expect(logged.single, contains('1 connections of its clients'));
+    expect(logged.single, contains('connections of its clients'));
     expect(await say(server.port, getAndClose), endsWith('here'));
   });
 

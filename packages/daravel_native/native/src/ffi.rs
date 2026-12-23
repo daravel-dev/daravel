@@ -318,7 +318,8 @@ pub unsafe extern "C" fn dn_listen(
         idle: ms(idle_ms),
         head: ms(head_ms),
         body: ms(body_ms),
-        stall: ms(stall_ms),
+        // 0 is no limit: as good as never.
+        stall: if stall_ms <= 0 { Duration::from_secs(10 * 365 * 86_400) } else { ms(stall_ms) },
         connections: usize::try_from(max_connections).ok().filter(|n| *n > 0).unwrap_or(usize::MAX),
     };
     l.with(|core| match core.listen(SocketAddr::new(ip, port), shared, limits) {

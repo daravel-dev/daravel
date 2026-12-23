@@ -24,7 +24,7 @@ final class CoreTransport implements daravel.ServerTransport {
   /// [inlineBody] is the largest body that is read before the request is
   /// handed over, [maxConnections] the most open connections of an isolate
   /// (0 for no cap), [sendTimeout] how long a client may take nothing of its
-  /// answer.
+  /// answer (0 for no limit).
   CoreTransport({
     this.inlineBody = defaultInlineBody,
     this.maxConnections = 0,
@@ -216,14 +216,23 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
     while (!_released && (_open.isNotEmpty || _core.connections > 0)) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
+    if (_released) return;
+    // Nothing is left of it, so it keeps neither the isolate alive nor the
+    // core from the next server.
+    _core.end();
+    _release();
   }
 
   bool _released = false;
+  bool _isForced = false;
 
   @override
   Future<void> forceClose() async {
-    if (_released) return;
-    _isStopping = true;
+    if (_released) {
+      if (!_core.isShared) _core.close();
+      return;
+    }
+    _isStopping = _isForced = true;
     // Told one by one that their client is gone.
     _core.end();
     _open.values.toList().forEach(_gone);
@@ -234,11 +243,9 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
 
   void _release() {
     _released = true;
-    if (_core.isShared) {
-      _core.http = null;
-    } else {
-      _core.close();
-    }
+    _core.http = null;
+    // One of its own ends with it, but for connections that it upgraded.
+    if (!_core.isShared && (_isForced || !_core.hasSockets)) _core.close();
   }
 }
 

@@ -9,6 +9,9 @@ const USUAL_FIELDS: usize = 64;
 /// The longest line of a chunk size, with its extensions.
 const MAX_CHUNK_LINE: usize = 1024;
 
+/// The most bytes of one chunk.
+const MAX_CHUNK: u64 = 0x7FFF_FFFF;
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Framing {
     None,
@@ -229,8 +232,8 @@ impl Chunked {
                         b'\r' => Part::SizeLf(n),
                         b';' => Part::Extension(n),
                         _ if self.line > MAX_CHUNK_LINE => return Err(400),
-                        // 2^60 and more: no body is that long.
-                        _ if n >> 56 != 0 => return Err(400),
+                        // The longest that `dart:io` takes.
+                        _ if n > MAX_CHUNK >> 4 => return Err(400),
                         _ => Part::Size(n << 4 | digit(c).ok_or(400u16)?),
                     }
                 }
@@ -337,6 +340,8 @@ mod tests {
         for bad in ["5 5\r\n", "5 \r\n", "5\t;a\r\n", "+5\r\n", "0x5\r\n", "5\n"] {
             assert_eq!(read(bad.as_bytes()), Err(400), "{bad:?}");
         }
+        assert!(read(b"7fffffff\r\nhello").is_ok());
+        assert_eq!(read(b"80000000\r\nhello"), Err(400));
         let zeros = |n: usize| format!("{}5\r\nhello\r\n", "0".repeat(n));
         assert!(read(zeros(MAX_CHUNK_LINE - 1).as_bytes()).is_ok());
         assert_eq!(read(zeros(MAX_CHUNK_LINE).as_bytes()), Err(400));

@@ -65,13 +65,16 @@ setelan `HTTP_NATIVE_*` ada di panduan:
 <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#engine-http-native-eksperimental>.
 
 ## Isi package ini dan lisensinya
-<!-- sha256:9349692ae883 -->
+<!-- sha256:2f988238e1c0 -->
 
-daravel_native berlisensi MIT, seperti bagian Daravel lainnya, dan tidak
-memuat kode native sendiri: library-nya berasal dari
+daravel_native berlisensi MIT, seperti bagian Daravel lainnya. Library yang
+dipakainya secara bawaan berasal dari
 [`relic_native`](https://pub.dev/packages/relic_native) (BSD-3-Clause),
-bagian dari Relic milik Serverpod. Nama package dan setelannya mengikuti
-perannya, jadi tetap sama seandainya library lain menggantikannya. Ini
+bagian dari Relic milik Serverpod; `HTTP_NATIVE_BACKEND=core` memakai library
+buatan Daravel sendiri, di
+[`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
+Nama package dan setelannya mengikuti perannya, jadi tetap sama apa pun
+library-nya. Ini
 package Daravel yang independen,
 tidak berafiliasi dengan, tidak disponsori, dan tidak didukung oleh
 Serverpod AB maupun penulis Relic.

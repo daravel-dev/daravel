@@ -1090,9 +1090,9 @@ one, the server stays down.
 |---|---|---|
 | `HTTP_NATIVE_BACKEND` | `relic` | The native library: `relic` is `relic_native`; `core` is [Daravel's own](#daravels-own-core). |
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | For `relic` only. Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
-| `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. |
+| `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. `core` reads ahead only what arrives with the head, and streams the rest of a body. |
 | `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once; `0` sets no cap. |
-| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. |
 
 Not served on this engine yet:
 
@@ -1324,9 +1324,10 @@ counts WebSockets too. What it does otherwise, on purpose:
 
 ### What is inside
 
-`daravel_native` holds no native code of Daravel's own. The library is that of
+The library of `relic` is that of
 [`relic_native`](https://pub.dev/packages/relic_native), part of Serverpod's
-Relic, whose version `dartisan doctor` prints. The package,
+Relic, whose version `dartisan doctor` prints; that of `core` is Daravel's own,
+written in Rust. The package,
 `withNativeEngine()` and the settings are named after their role, so they stay
 as they are should another library take its place; what differs from `dart:io`
 (above) may change then, which the changelog says.

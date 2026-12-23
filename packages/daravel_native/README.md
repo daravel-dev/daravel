@@ -60,11 +60,13 @@ methods, unread bodies, the `Date` header, the drain on shutdown) and the
 
 ## What is inside, and licences
 
-daravel_native is MIT-licensed, like the rest of Daravel, and holds no
-native code of its own: the library is that of
+daravel_native is MIT-licensed, like the rest of Daravel. The library it uses
+by default is that of
 [`relic_native`](https://pub.dev/packages/relic_native) (BSD-3-Clause),
-part of Serverpod's Relic. The package and its settings are named after
-their role, so they stay should another library take its place. It is an
+part of Serverpod's Relic; `HTTP_NATIVE_BACKEND=core` uses Daravel's own, in
+[`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
+The package and its settings are named after their role, so they stay
+whichever library it is. It is an
 independent Daravel package, not affiliated with, sponsored by or endorsed
 by Serverpod AB or the Relic authors.
 

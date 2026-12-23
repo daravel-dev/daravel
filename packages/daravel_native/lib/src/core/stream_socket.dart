@@ -139,30 +139,36 @@ final class _Writer implements StreamConsumer<List<int>> {
   @override
   Future<void> addStream(Stream<List<int>> stream) {
     final done = _done = Completer<void>();
-    if (_hasEnded) {
-      unawaited(stream.listen(null, onError: (Object _) {}).cancel());
-      done.complete();
-      return done.future;
-    }
+    // A source may still speak once it ended here, when the next has begun.
+    bool isPast() => !identical(_done, done);
     _isAtEnd = false;
-    final source = stream.listen(
-      (bytes) {
-        if (!identical(_done, done)) return;
-        _waiting.add(bytes);
-        ready();
-      },
-      onError: fail,
-      onDone: () {
-        _isAtEnd = true;
-        if (_waiting.isEmpty) _finish();
-      },
-    );
-    if (!identical(_done, done)) {
-      // It ended, or failed, before there was a subscription.
-      unawaited(source.cancel());
-    } else {
-      _source = source;
-      if (_waiting.isNotEmpty) source.pause();
+    try {
+      final source = stream.listen(
+        (bytes) {
+          if (isPast()) return;
+          _waiting.add(bytes);
+          ready();
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!isPast()) fail(error, stackTrace);
+        },
+        onDone: () {
+          if (isPast()) return;
+          _isAtEnd = true;
+          if (_waiting.isEmpty) _finish();
+        },
+      );
+      if (_hasEnded && !isPast()) _finish();
+      if (isPast()) {
+        // It ended, or failed, before there was a subscription.
+        unawaited(source.cancel());
+      } else {
+        _source = source;
+        if (_waiting.isNotEmpty) source.pause();
+      }
+    } on Object catch (error, stackTrace) {
+      // A stream of one listener that was read before.
+      if (!isPast()) fail(error, stackTrace);
     }
     return done.future;
   }
@@ -194,7 +200,12 @@ final class _Writer implements StreamConsumer<List<int>> {
     }
   }
 
-  void fail(Object error, StackTrace stackTrace) => _finish(error, stackTrace);
+  /// The peer has a part of what was to come, so the socket closes, as with
+  /// `dart:io`.
+  void fail(Object error, StackTrace stackTrace) {
+    _finish(error, stackTrace);
+    unawaited(_raw.close());
+  }
 
   /// Nothing is written any more.
   void end() {

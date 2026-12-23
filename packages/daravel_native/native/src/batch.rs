@@ -1,6 +1,7 @@
 //! What goes over to Dart in one crossing, and the bytes every connection
 //! waits to send.
-use std::collections::{HashSet, VecDeque};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, IoSlice, Write};
 use std::time::Instant;
 
@@ -39,38 +40,55 @@ pub enum Lane {
 
 /// The connections with something to read that no event will tell of, by
 /// their tokens: each once, in the order they came.
+///
+/// A place belongs to one life of a slot. Who leaves the slot leaves the
+/// queue ([Queue::remove]); what it leaves behind in the lane has an old
+/// number, and is passed over.
 #[derive(Default)]
 pub struct Queue {
-    lanes: [VecDeque<usize>; 3],
-    within: HashSet<usize>,
+    lanes: [VecDeque<(usize, u64)>; 3],
+    /// Who waits, and the number of its place.
+    within: HashMap<usize, u64>,
+    places: u64,
     /// The lane that is served next.
     next: usize,
 }
 
 impl Queue {
     pub fn push(&mut self, lane: Lane, token: usize) {
-        if self.within.insert(token) {
-            self.lanes[lane as usize].push_back(token);
+        if let Entry::Vacant(place) = self.within.entry(token) {
+            self.places += 1;
+            place.insert(self.places);
+            self.lanes[lane as usize].push_back((token, self.places));
+        }
+    }
+    pub fn remove(&mut self, token: usize) {
+        if !self.within.is_empty() {
+            self.within.remove(&token);
         }
     }
     pub fn has(&self, token: usize) -> bool {
-        self.within.contains(&token)
+        self.within.contains_key(&token)
     }
     pub fn is_empty(&self) -> bool {
         self.within.is_empty()
     }
-    /// How many wait in each lane: a round serves so many of it.
+    /// How many places each lane has: a round serves so many of it.
     pub fn round(&self) -> [usize; 3] {
         [0, 1, 2].map(|lane| self.lanes[lane].len())
     }
     /// The next one of `round`.
     pub fn pop(&mut self, round: &mut [usize; 3]) -> Option<usize> {
-        let lane = (0..3).map(|i| (self.next + i) % 3).find(|lane| round[*lane] > 0)?;
-        round[lane] -= 1;
-        self.next = (lane + 1) % 3;
-        let token = self.lanes[lane].pop_front()?;
-        self.within.remove(&token);
-        Some(token)
+        loop {
+            let lane = (0..3).map(|i| (self.next + i) % 3).find(|lane| round[*lane] > 0)?;
+            round[lane] -= 1;
+            let (token, place) = self.lanes[lane].pop_front()?;
+            if self.within.get(&token) == Some(&place) {
+                self.within.remove(&token);
+                self.next = (lane + 1) % 3;
+                return Some(token);
+            }
+        }
     }
 }
 

@@ -42,6 +42,8 @@ struct Said {
     id: u64,
     number: u32,
     bytes: Vec<u8>,
+    /// Of a request.
+    target: String,
 }
 
 struct Lab {
@@ -93,9 +95,12 @@ impl Lab {
         let u32_at = |i: usize| u32::from_le_bytes(to[i..i + 4].try_into().unwrap());
         while at < n as usize {
             let kind = u32_at(at);
+            let mut target = String::new();
             let (number, bytes) = if kind == 1 {
                 let head = u32_at(at + 20) + u32_at(at + 24);
                 assert!(head > 0);
+                let from = at + 56 + u32_at(at + 20) as usize;
+                target = String::from_utf8(to[from..from + u32_at(at + 24) as usize].to_vec()).unwrap();
                 let body = u32_at(at + 28) as usize;
                 let mut p = at + 56 + head as usize;
                 for _ in 0..u16::from_le_bytes(to[at + 18..at + 20].try_into().unwrap()) {
@@ -105,7 +110,7 @@ impl Lab {
             } else {
                 (u32_at(at + 16), to[at + 24..at + 24 + u32_at(at + 20) as usize].to_vec())
             };
-            all.push(Said { kind, id: u64::from_le_bytes(to[at + 8..at + 16].try_into().unwrap()), number, bytes });
+            all.push(Said { kind, id: u64::from_le_bytes(to[at + 8..at + 16].try_into().unwrap()), number, bytes, target });
             at += u32_at(at + 4) as usize;
         }
         assert_eq!(at, n as usize);
@@ -727,14 +732,14 @@ fn a_fast_sender_leaves_the_others_their_turn_and_waits_for_dart() {
     let peer = opened(&mut lab);
     let stop = peer.try_clone().unwrap();
     let flood = flood(peer);
-    let mut most = 0;
+    let (mut most, mut heard) = (0, 0);
     for _ in 0..200 {
         // Slower than the peer.
         std::thread::sleep(Duration::from_millis(1));
-        assert!(lab.turn().iter().any(|s| s.kind == 5));
+        heard += lab.turn().iter().filter(|s| s.kind == 5).count();
         most = most.max(lab.core.backlog());
     }
-    assert!(most <= 640 << 10, "{most}");
+    assert!(most <= 640 << 10 && heard > 100, "{most} {heard}");
     for _ in 0..5 {
         let time = serves(&mut lab);
         assert!(time < Duration::from_millis(500), "{time:?}");
@@ -780,14 +785,19 @@ fn an_upgraded_connection_counts() {
     lab.until(1);
 }
 
+/// The tests with a crowd, one by one: a process may have 1024 descriptors
+/// only.
+static CROWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn a_crowd_is_accepted_over_several_turns() {
+    let _alone = CROWD.lock();
     let mut lab = Lab::with(|l| l.connections = 2000);
-    let crowd: Vec<_> = (0..400).map(|_| lab.client()).collect();
+    let crowd: Vec<_> = (0..300).map(|_| lab.client()).collect();
     lab.turn();
     assert!(has_more(&lab));
     lab.turn();
-    assert_eq!(lab.core.open_connections(), 400);
+    assert_eq!(lab.core.open_connections(), 300);
     drop(crowd);
 }
 
@@ -941,8 +951,20 @@ enum Kind {
 /// One end that Dart hears of: it sends without waiting for anybody.
 struct Peer {
     kind: Kind,
-    sock: TcpStream,
+    /// Its number in the crowd, and in its targets.
+    me: usize,
+    sock: Option<TcpStream>,
+    /// Where it is connected to, or refused.
+    listener: Option<TcpListener>,
+    /// What Dart calls it: a request, or a socket.
+    id: u64,
+    is_open: bool,
+    /// Its side is closed.
+    ended: bool,
+    paused: bool,
+    /// Bytes.
     sent: usize,
+    /// Bytes, of those that were sent.
     heard: usize,
     /// Turns in which something of it waited and nothing was heard.
     waits: usize,
@@ -953,12 +975,84 @@ fn pattern(at: usize, n: usize) -> Vec<u8> {
     (at..at + n).map(|i| (i % 251) as u8).collect()
 }
 
-fn whole_request(from: usize) -> Vec<u8> {
-    format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\n{from:03}").into_bytes()
+/// How long each of the requests of one that sends them whole is.
+const REQ: usize = 1000;
+
+fn whole_requests(from: usize, n: usize) -> Vec<u8> {
+    let head = format!("POST /{from} HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nX: ");
+    [head.as_bytes(), &vec![b'x'; REQ - head.len() - 6], b"\r\n\r\nok"].concat().repeat(n)
+}
+
+impl Peer {
+    /// A new connection in place of the one it had.
+    fn open(&mut self, lab: &mut Lab, next: &mut u64, refused: bool) {
+        (self.is_open, self.ended, self.paused) = (false, false, false);
+        (self.sent, self.heard, self.waits) = (0, 0, 0);
+        if self.kind == Kind::Own {
+            *next += 1;
+            self.id = *next;
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            lab.say.extend(connect(self.id, l.local_addr().unwrap(), 60_000));
+            // Nobody listens there any more when the connect comes.
+            self.listener = (!refused).then_some(l);
+            self.sock = None;
+            return;
+        }
+        // What still comes for the last one is not for this.
+        self.id = 0;
+        let mut c = lab.client();
+        let me = self.me;
+        match self.kind {
+            Kind::Upload => write!(c, "POST /{me} HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000000\r\n\r\n"),
+            Kind::Upgraded => write!(c, "GET /{me} HTTP/1.1\r\nHost: a\r\n\r\n"),
+            _ => Ok(()),
+        }
+        .unwrap();
+        c.set_nonblocking(true).unwrap();
+        self.is_open = self.kind == Kind::Requests;
+        self.sock = Some(c);
+    }
+
+    /// The next requests of one that sends them whole, now and then so many
+    /// that one go does not read them all, and now and then the last ones.
+    fn ask(&mut self, dice: &mut Dice, more: bool) {
+        let cut = self.sent % REQ;
+        let more = more && !self.ended && self.sent - self.heard < 3 * REQ && dice.roll(4) == 0;
+        let n = if more { [1, 2, 3, 100][dice.roll(4)] } else { (cut > 0) as usize };
+        if n > 0 {
+            let b = whole_requests(self.me, n);
+            self.sent += self.sock.as_mut().unwrap().write(&b[cut..]).unwrap_or_default();
+        }
+        if more && self.sent.is_multiple_of(REQ) && dice.roll(4) == 0 {
+            self.sock.as_mut().unwrap().shutdown(Shutdown::Write).unwrap();
+            self.ended = true;
+        }
+    }
+
+    /// Reads its answers, and tells how much came and whether the end did.
+    fn reads(&mut self, scrap: &mut [u8]) -> (usize, bool) {
+        let mut got = 0;
+        loop {
+            match self.sock.as_mut().unwrap().read(scrap) {
+                Ok(0) => return (got, true),
+                Ok(n) => got += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return (got, false),
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// Dart is done with it, in the middle of whatever it sends.
+    fn close(&mut self, lab: &mut Lab) {
+        let op = if self.kind == Kind::Upload { 3 } else { 7 };
+        lab.say.extend(record(op, &self.id.to_le_bytes()));
+    }
 }
 
 /// The invariant of reading: memory has a bound, and everybody who waits is
-/// heard within a number of turns that only the peers of its lane set.
+/// heard within a number of turns that only the peers of its lane set. Slots
+/// change their owner all the time, so that nothing of one life may reach the
+/// next.
 fn crowd(seed: u64) {
     let mut dice = Dice(seed * 0x9E37_79B9_7F4A_7C15);
     let mut lab = Lab::with(|l| {
@@ -969,101 +1063,134 @@ fn crowd(seed: u64) {
         l.stall = Duration::from_secs(60);
     });
     lab.room = 256 << 10;
-    let mut peers: Vec<Peer> = Vec::new();
-    let mut who = std::collections::HashMap::new();
-    let mut add = |kind, sock: TcpStream, id: Option<u64>| {
-        sock.set_nonblocking(true).unwrap();
-        if let Some(id) = id {
-            who.insert((kind == Kind::Upload, id), peers.len());
-        }
-        peers.push(Peer { kind, sock, sent: 0, heard: 0, waits: 0 });
-    };
-    for _ in 0..dice.roll(40) {
-        let mut c = lab.client();
-        c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000000\r\n\r\n").unwrap();
-        let id = lab.until(1).id;
-        lab.say = numbered(11, id, 0, None);
-        add(Kind::Upload, c, Some(id));
+    let (own, upgraded) = (1 + dice.roll(5), dice.roll(20));
+    let http = dice.roll(40) + dice.roll(20);
+    let mut next = 1000;
+    let mut peers = Vec::new();
+    for me in 0..own + upgraded + http {
+        let kind = match me {
+            n if n < own => Kind::Own,
+            n if n < own + upgraded => Kind::Upgraded,
+            _ if dice.roll(3) > 0 => Kind::Upload,
+            _ => Kind::Requests,
+        };
+        let (sock, listener) = (None, None);
+        let mut p = Peer { kind, me, sock, listener, id: 0, is_open: false, ended: false, paused: false, sent: 0, heard: 0, waits: 0 };
+        p.open(&mut lab, &mut next, false);
+        peers.push(p);
     }
-    let own = 1 + dice.roll(5);
-    for i in 0..own as u64 {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        lab.say.extend(connect(1000 + i, l.local_addr().unwrap(), 1000));
-        lab.until(4);
-        add(Kind::Own, l.accept().unwrap().0, Some(1000 + i));
-    }
-    for i in 0..dice.roll(20) as u64 {
-        let mut c = lab.client();
-        c.write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
-        let request = lab.until(1).id;
-        let b = [&request.to_le_bytes()[..], &(2000 + i).to_le_bytes(), &[0; 8]].concat();
-        lab.say = record(13, &b);
-        lab.turn();
-        add(Kind::Upgraded, c, Some(2000 + i));
-    }
-    for _ in 0..dice.roll(20) {
-        let c = lab.client();
-        add(Kind::Requests, c, None);
-    }
-    let http = peers.iter().filter(|p| matches!(p.kind, Kind::Upload | Kind::Requests)).count();
-    let upgraded = peers.iter().filter(|p| p.kind == Kind::Upgraded).count();
     let flood = pattern(0, 251 * 1024);
+    let mut scrap = vec![0; 1 << 20];
+    let mut gone = std::collections::HashSet::new();
     let mut turn = 0;
     loop {
         turn += 1;
         assert!(turn < 3000, "seed {seed}: it never ends");
-        for (i, p) in peers.iter_mut().enumerate() {
-            if turn > 300 {
-                break; // Now everything has to arrive.
-            }
+        // After that, everything has to arrive.
+        let more = turn <= 300;
+        for p in peers.iter_mut().filter(|p| p.is_open) {
             if p.kind == Kind::Requests {
-                // Some with the next ones right behind.
-                if p.sent == p.heard && dice.roll(4) == 0 {
-                    let n = 1 + dice.roll(3);
-                    p.sock.write_all(&whole_request(i).repeat(n)).unwrap();
-                    p.sent += n;
-                }
+                p.ask(&mut dice, more);
+                continue;
+            }
+            if p.kind != Kind::Upload && (p.paused || more) && dice.roll(10) == 0 {
+                p.paused = !p.paused;
+                lab.say.extend(numbered(8, p.id, p.paused as u32, None));
+            }
+            if !more {
+                continue;
+            }
+            if dice.roll(15) == 0 {
+                p.close(&mut lab);
+                gone.insert((p.kind == Kind::Upload, p.id));
+                p.open(&mut lab, &mut next, dice.roll(3) == 0);
                 continue;
             }
             // Much, a little, or nothing.
             let n = [200 << 10, 1 + dice.roll(5000), 0][dice.roll(3)];
             let from = p.sent % 251;
-            p.sent += p.sock.write(&flood[from..from + n]).unwrap_or_default();
+            p.sent += p.sock.as_mut().unwrap().write(&flood[from..from + n]).unwrap_or_default();
         }
         let heard: Vec<usize> = peers.iter().map(|p| p.heard).collect();
         for said in lab.turn() {
+            let what = format!("seed {seed}, turn {turn}: {} of {} {:?}", said.kind, said.id, said.target);
+            if said.kind == 1 {
+                let p = &mut peers[said.target[1..].parse::<usize>().unwrap()];
+                match p.kind {
+                    Kind::Upload => {
+                        (p.id, p.is_open) = (said.id, true);
+                        lab.say.extend(numbered(11, said.id, 0, None));
+                    }
+                    Kind::Upgraded => {
+                        next += 1;
+                        (p.id, p.is_open) = (next, true);
+                        let b = [&said.id.to_le_bytes()[..], &next.to_le_bytes(), &[0; 8]].concat();
+                        lab.say.extend(record(13, &b));
+                    }
+                    _ => {
+                        p.heard += REQ;
+                        // Some answers wait for the client to read.
+                        let body = &flood[..[2, 2, 2, flood.len()][dice.roll(4)]];
+                        lab.say.extend(answer(said.id, 0, body.len() as u64, body));
+                    }
+                }
+                continue;
+            }
+            let is_body = said.kind == 2;
+            let Some(p) = peers.iter_mut().find(|p| p.id == said.id && (p.kind == Kind::Upload) == is_body) else {
+                assert!(gone.contains(&(is_body, said.id)), "{what}: of whom?");
+                continue;
+            };
             match said.kind {
-                1 => {
-                    let from: usize = std::str::from_utf8(&said.bytes).unwrap().parse().unwrap();
-                    peers[from].heard += 1;
-                    lab.say.extend(answer(said.id, 0, 2, b"ok"));
+                // What a socket says first, whatever becomes of it.
+                4 => {
+                    assert!(!p.is_open, "{what}: again");
+                    match &p.listener {
+                        Some(l) if said.number == 0 => {
+                            let c = l.accept().unwrap().0;
+                            c.set_nonblocking(true).unwrap();
+                            (p.sock, p.is_open) = (Some(c), true);
+                        }
+                        None if said.number != 0 => p.open(&mut lab, &mut next, false),
+                        _ => panic!("{what}: {}", said.number),
+                    }
                 }
                 2 | 5 => {
-                    let p = &mut peers[who[&(said.kind == 2, said.id)]];
-                    assert!(said.bytes == pattern(p.heard, said.bytes.len()), "seed {seed}: {:?}", p.kind);
+                    assert!(p.is_open, "{what}: before it is open");
+                    assert!(said.bytes == pattern(p.heard, said.bytes.len()), "{what}: other bytes");
                     p.heard += said.bytes.len();
-                    if said.kind == 2 {
+                    if is_body {
                         lab.say.extend(numbered(11, said.id, said.bytes.len() as u32, None));
                     }
                 }
-                other => panic!("seed {seed}: {other}"),
+                _ => panic!("{what}: {}", said.number),
             }
         }
         assert!(lab.held <= BACKLOG + 3 * SCRATCH, "seed {seed}, turn {turn}: {} bytes wait", lab.held);
-        let mut scrap = [0; 4096];
         for (p, before) in peers.iter_mut().zip(heard) {
+            let mut waits = !p.is_open || p.sent > before && p.heard == before && !p.paused;
             if p.kind == Kind::Requests {
-                let _ = p.sock.read(&mut scrap);
+                let (got, end) = p.reads(&mut scrap);
+                let is_done = p.ended && p.heard == p.sent;
+                waits = got == 0 && (is_done || p.heard == before && p.sent >= before + REQ);
+                if end {
+                    assert!(is_done, "seed {seed}, turn {turn}: the end after {} of {}", p.heard, p.sent);
+                    p.open(&mut lab, &mut next, false);
+                    continue;
+                }
             }
-            p.waits = if p.sent > before && p.heard == before { p.waits + 1 } else { 0 };
+            p.waits = if waits { p.waits + 1 } else { 0 };
             let lane = match p.kind {
                 Kind::Own => own,
                 Kind::Upgraded => upgraded,
                 _ => http,
             };
-            assert!(p.waits <= lane + 2, "seed {seed}, turn {turn}: {:?} waits, {lane} in its lane", p.kind);
+            // To open takes some turns more: accepted, read, handed over; and
+            // the head of an upgrade waits in the lane of HTTP.
+            let most = lane + 2 + if p.is_open && p.kind != Kind::Requests { 0 } else { 3 + if p.kind == Kind::Upgraded { http } else { 0 } };
+            assert!(p.waits <= most, "seed {seed}, turn {turn}: {:?} waits, {lane} in its lane", p.kind);
         }
-        if turn > 300 && peers.iter().all(|p| p.heard == p.sent) {
+        if turn > 300 && peers.iter().all(|p| p.is_open && p.heard == p.sent) {
             return;
         }
     }
@@ -1146,4 +1273,167 @@ fn what_a_server_that_ended_had_to_say_is_not_said() {
     // The socket of a client is no part of the server.
     assert!(said.iter().all(|kind| *kind == 4), "{said:?}");
     assert_eq!(first.iter().chain(&said).filter(|kind| **kind == 4).count(), 1);
+}
+
+#[test]
+fn a_connect_is_the_first_that_a_socket_tells_of() {
+    // The slot and the place in the queue of one that is closed as the next
+    // one connects.
+    for refused in [true, false] {
+        let mut lab = Lab::new();
+        lab.room = 100 << 10;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        lab.say = connect(1, l.local_addr().unwrap(), 1000);
+        let mut peer = opened_of(&mut lab, &l);
+        peer.set_nonblocking(true).unwrap();
+        let _ = peer.write(&vec![b'x'; 4 << 20]);
+        std::thread::sleep(Duration::from_millis(20));
+        lab.turn();
+        assert!(has_more(&lab));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        lab.say = [record(7, &1u64.to_le_bytes()), connect(2, l.local_addr().unwrap(), 1000)].concat();
+        let l = (!refused).then_some(l);
+        let mut said = Vec::new();
+        while !said.iter().any(|s: &Said| s.id == 2) {
+            said = lab.turn();
+        }
+        let first = said.iter().find(|s| s.id == 2).unwrap();
+        assert_eq!((first.kind, first.number != 0), (4, refused));
+        drop(l);
+    }
+}
+
+#[test]
+fn a_request_that_dart_has_not_got_at_the_stop_is_not_served() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(&GET.repeat(2)).unwrap();
+    let id = lab.until(1).id;
+    lab.say = [answer(id, 0, 2, b"ok"), record(4, &[])].concat();
+    let began = Instant::now();
+    let mut said = lab.turn();
+    let got = lab.rest(&mut c);
+    said.extend(lab.turn());
+    assert!(said.iter().all(|s| s.kind != 1), "{said:?}");
+    // The first answer is whole, and then the end, at once.
+    assert!(got.ends_with("\r\n\r\nok") && got.matches("200 OK").count() == 1, "{got:?}");
+    assert!(began.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn what_came_behind_a_long_answer_is_served_though_the_client_ended() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(&GET.repeat(2)).unwrap();
+    c.shutdown(Shutdown::Write).unwrap();
+    let id = lab.until(1).id;
+    // More than the socket takes at once: the event that empties it says too
+    // that the client ended.
+    let long = vec![b'x'; 8 << 20];
+    lab.say = answer(id, 0, long.len() as u64, &long);
+    let mut got = 0;
+    let mut scrap = vec![0; 1 << 20];
+    let end = Instant::now() + Duration::from_secs(5);
+    let second = loop {
+        assert!(Instant::now() < end, "it is not served, after {got} bytes");
+        got += c.read(&mut scrap).unwrap_or_default();
+        if let Some(s) = lab.turn().into_iter().find(|s| s.kind == 1) {
+            break s.id;
+        }
+    };
+    lab.say = answer(second, 0, 2, b"ok");
+    assert!(lab.rest(&mut c).ends_with("\r\n\r\nok"));
+}
+
+#[test]
+fn a_stop_takes_in_all_who_connected_before_it() {
+    let _alone = CROWD.lock();
+    let mut lab = Lab::with(|l| l.connections = 2000);
+    let mut crowd: Vec<_> = (0..300).map(|_| lab.client()).collect();
+    crowd.iter_mut().for_each(|c| c.write_all(GET).unwrap());
+    lab.say = record(4, &[]);
+    let mut served = 0;
+    for _ in 0..100 {
+        for s in lab.turn().iter().filter(|s| s.kind == 1) {
+            served += 1;
+            lab.say.extend(answer(s.id, 0, 2, b"ok"));
+        }
+    }
+    assert_eq!(served, 300);
+}
+
+/// A socket that sends so much that nobody else has room.
+fn crowded(lab: &mut Lab) -> TcpStream {
+    lab.room = 100 << 10;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    lab.say.extend(connect(1, l.local_addr().unwrap(), 1000));
+    let mut flood = opened_of(lab, &l);
+    flood.set_nonblocking(true).unwrap();
+    let _ = flood.write(&vec![b'x'; 4 << 20]);
+    for _ in 0..100 {
+        lab.turn();
+        if lab.held >= BACKLOG {
+            return flood;
+        }
+    }
+    panic!("there is room");
+}
+
+#[test]
+fn what_came_without_room_behind_a_request_is_served() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(&GET.repeat(2)).unwrap();
+    let first = lab.until(1).id;
+    let _flood = crowded(&mut lab);
+    c.write_all(GET).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    lab.turn();
+    lab.say.extend(answer(first, 0, 2, b"ok"));
+    let mut served = 1;
+    let end = Instant::now() + Duration::from_millis(800);
+    while served < 3 && Instant::now() < end {
+        for s in lab.turn().iter().filter(|s| s.kind == 1) {
+            served += 1;
+            lab.say.extend(answer(s.id, 0, 2, b"ok"));
+        }
+    }
+    assert_eq!(served, 3);
+}
+
+#[test]
+fn a_streamed_answer_goes_on_after_its_request_broke() {
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+    let id = lab.until(1).id;
+    lab.say = [answer(id, 2 | 4, 0, b""), numbered(11, id, 0, None)].concat();
+    lab.turn();
+    c.write_all(b"no size\r\n").unwrap();
+    lab.until(2);
+    // More than the socket takes at once, so that an event sends the rest.
+    let long = vec![b'x'; 8 << 20];
+    lab.say = numbered(2, id, 2, Some(&long));
+    let mut got = lab.read(&mut c, |g| g.len() > long.len());
+    lab.turn();
+    lab.say = numbered(2, id, 1, Some(b"end"));
+    got.push_str(&lab.rest(&mut c));
+    assert!(got.ends_with("3\r\nend\r\n0\r\n\r\n"), "{}", got.len());
+}
+
+#[test]
+fn a_reset_is_heard_though_the_socket_waited_its_turn() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    // It has something to read, and does not.
+    lab.say = record(6, &[&9u64.to_le_bytes()[..], &3u32.to_le_bytes(), &0u32.to_le_bytes(), b"abc"].concat());
+    let _flood = crowded(&mut lab);
+    peer.write_all(b"last").unwrap();
+    peer.shutdown(Shutdown::Write).unwrap();
+    drop(peer);
+    let mut said = Vec::new();
+    for _ in 0..200 {
+        said.extend(lab.turn().into_iter().filter(|s| s.id == 9));
+    }
+    assert_eq!(said.iter().map(|s| (s.kind, s.number != 0)).collect::<Vec<_>>(), [(5, false), (6, true)]);
 }

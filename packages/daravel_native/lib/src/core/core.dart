@@ -352,6 +352,7 @@ final class NativeCore implements Finalizable {
 
   final Map<int, CoreSocketEvents> _sockets = HashMap<int, CoreSocketEvents>();
   int _nextSocket = 1;
+  bool get hasSockets => _sockets.isNotEmpty;
 
   /// Sockets with something written and no answer yet.
   int _waiting = 0;
