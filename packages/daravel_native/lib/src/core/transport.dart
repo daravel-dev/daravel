@@ -146,6 +146,9 @@ final class CoreTransport implements daravel.ServerTransport {
     backend: 'its own core',
     backendVersion: daravelNativeVersion,
     platform: platformText(),
+    // The finalizer of [NativeCore] ends the loop with the isolate, and its
+    // part of the port with that.
+    closesWithIsolate: true,
   );
 
   @override

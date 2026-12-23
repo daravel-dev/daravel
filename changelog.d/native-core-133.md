@@ -1,6 +1,7 @@
 ### Added
 
-- Experimental: Daravel's own native core in `daravel_native`, chosen with `HTTP_NATIVE_BACKEND=core` beside `DARAVEL_ENGINE=native`; `relic` stays the default of that engine, and `dart:io` that of Daravel. It reads and writes HTTP/1.1, WebSockets included, carries the plain connections of the MySQL, MariaDB, PostgreSQL and Redis clients on the same event loop, and writes the plain columns of models into the JSON of a response. Where a build has no library of it, the server warns once and serves with `dart:io`.
+- Experimental: Daravel's own native core in `daravel_native`, chosen with `HTTP_NATIVE_BACKEND=core` beside `DARAVEL_ENGINE=native`; `relic` stays the default of that engine, and `dart:io` that of Daravel. It reads and writes HTTP/1.1, WebSockets included, carries the plain connections of the MySQL, MariaDB, PostgreSQL and Redis clients on the same event loop, and writes the plain columns of models into the JSON of a response. Where a build has no library of it, the server warns once and serves with `dart:io`. A worker isolate that is lost is replaced alone on it, as on `dart:io`; on `relic` it ends the server.
+- `ServerTransportInfo.closesWithIsolate` (experimental, `false` by default): a `ServerTransport` says with it that an isolate that ends takes its part of the server with it, so that the supervisor replaces that isolate instead of ending the server.
 
 ### Upgrade notes
 

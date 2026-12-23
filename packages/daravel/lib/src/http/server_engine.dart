@@ -1028,6 +1028,12 @@ final class ServerEngine {
   bool get transportHeld => _transportHeld;
   bool _transportHeld = false;
 
+  /// Whether the [ServerTransport] that serves ends with this isolate
+  /// ([ServerTransportInfo.closesWithIsolate]); false on `dart:io`.
+  @internal
+  bool get transportClosesWithIsolate => _transportClosesWithIsolate;
+  bool _transportClosesWithIsolate = false;
+
   /// The engine warnings logged in this isolate ([ServeOptions.engine]),
   /// each once however many servers it runs.
   static final Set<String> _engineWarnings = <String>{};

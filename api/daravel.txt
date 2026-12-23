@@ -2427,6 +2427,7 @@ ctor ServerTransportExchange.new generative
 ctor ServerTransportInfo.new const generative
 ctor ServerTransportInfo.new(backend:) required String
 ctor ServerTransportInfo.new(backendVersion:) required String
+ctor ServerTransportInfo.new(closesWithIsolate:) optional bool = false
 ctor ServerTransportInfo.new(package:) required String
 ctor ServerTransportInfo.new(platform:) required String
 ctor ServerTransportInfo.new(version:) required String
@@ -2852,6 +2853,7 @@ ctor WorkerReady.new const generative
 ctor WorkerReady.new(0) required int
 ctor WorkerReady.new(1) required int
 ctor WorkerReady.new(2) required SendPort
+ctor WorkerReady.new(closesWithIsolate:) optional bool = false
 ctor WorkerReady.new(transport:) optional String?
 ctor WorkerReportService.new generative
 ctor WorkerReports.new generative
@@ -15304,6 +15306,7 @@ member ServerTransportExchange.respond(0) required ServerTransportResponse
 member ServerTransportExchange.target abstract getter -> Uri
 member ServerTransportInfo.backend field final String
 member ServerTransportInfo.backendVersion field final String
+member ServerTransportInfo.closesWithIsolate field final bool
 member ServerTransportInfo.package field final String
 member ServerTransportInfo.platform field final String
 member ServerTransportInfo.version field final String
@@ -16491,6 +16494,7 @@ member WorkerOptions.sleep field final Duration
 member WorkerOptions.stopWhenEmpty field final bool
 member WorkerOptions.timeout field final Duration?
 member WorkerOptions.tries field final int?
+member WorkerReady.closesWithIsolate field final bool
 member WorkerReady.control field final SendPort
 member WorkerReady.index field final int
 member WorkerReady.port field final int
