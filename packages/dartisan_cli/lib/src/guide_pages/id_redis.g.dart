@@ -320,6 +320,51 @@ final entries = await Redis.command([
 ]);
 ```
 
+Pipeline yang berisi perintah blocking berjalan utuh di koneksinya sendiri,
+sesuai urutannya. Begitu juga transaksi, yang dikirim sebagai satu pipeline:
+
+```dart
+final replies = await Redis.connection().pipeline([
+  ['MULTI'],
+  ['DECRBY', 'stock:7', 1],
+  ['RPUSH', 'orders', '7'],
+  ['EXEC'],
+]);
+final [stock, orders] = replies.last! as List;
+```
+
+Bila dikirim sendiri, `Redis.command(['MULTI'])` melempar
+`UnsupportedError`: semua pemanggil di satu isolate berbagi koneksinya,
+sehingga perintah dari request lain akan ikut berjalan di dalam transaksi.
+`EXEC`, `DISCARD`, `WATCH`, `UNWATCH`, dan `SELECT` ditolak dengan alasan
+yang sama. Untuk membaca di antara `WATCH` dan `MULTI`, buka koneksi sendiri
+lalu tutup setelah selesai; di cluster, semua transaksi memakai cara ini,
+dengan `dedicated(key: 'stock:7')`:
+
+```dart
+final own = await Redis.connection().dedicated();
+try {
+  await own.send(['WATCH', 'stock:7']);
+  final stock = int.parse(await own.send(['GET', 'stock:7']) as String? ?? '0');
+  if (stock > 0) {
+    await own.send(['MULTI']);
+    await own.send(['DECRBY', 'stock:7', 1]);
+    final done = await own.send(['EXEC']); // null: someone else changed it
+  }
+} finally {
+  await own.close();
+}
+```
+
+`SUBSCRIBE` dan sejenisnya (pakai `Redis.subscribe`), `MONITOR`, `SYNC`,
+`CLIENT REPLY`, `HELLO` dengan versi, `AUTH`, `RESET`, dan `QUIT` juga
+ditolak di dalam pipeline. Database dipilih dengan `REDIS_DB`,
+`REDIS_CACHE_DB`, atau di URL.
+
+Sebuah perintah mengirim argumennya sebagaimana adanya saat perintah itu
+diminta. Nilainya berupa teks, angka, atau byte (`List<int>`); selain itu,
+yang dikirim adalah hasil `toString()`-nya.
+
 ## Perintah
 
 ```dart

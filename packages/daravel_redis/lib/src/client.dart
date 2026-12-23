@@ -98,6 +98,10 @@ abstract base class RedisClient {
   /// `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`, `SELECT`) is not sent: all callers
   /// share that connection. It throws an [UnsupportedError]; send it with
   /// what belongs to it in one [pipeline], or on a [dedicated] connection.
+  /// What takes the connection over altogether throws one too, in a
+  /// [pipeline] as well: `SUBSCRIBE` and its kin (use [subscribe]),
+  /// `MONITOR`, `SYNC`, `CLIENT REPLY`, `HELLO` with a version, `AUTH`,
+  /// `RESET` and `QUIT`.
   ///
   /// [undo] gives a command the server is to run after [args] when the
   /// connection is given up before the reply of [args] has come (see
@@ -757,7 +761,15 @@ final class RedisNodeClient extends RedisClient {
     List<RedisArgs> commands, {
     Duration? timeout,
   }) async {
-    if (commands.any((args) => ConnectionUse.of(args) != null)) {
+    var apart = false;
+    for (final args in commands) {
+      final use = ConnectionUse.of(args);
+      if (use == ConnectionUse.takesOver) {
+        throw ConnectionUse.refusal(args, cluster: false);
+      }
+      apart = apart || use != null;
+    }
+    if (apart) {
       return _apart(commands, timeout);
     }
     late RedisConnection connection;

@@ -11,6 +11,9 @@ import 'support/fake_redis.dart';
 /// connection for the commands after it is not sent on it: refused with the
 /// method that does it, or run on a connection of its own in a pipeline.
 void main() {
+  const changesNext = {
+    'MULTI', 'EXEC', 'DISCARD', 'WATCH', 'UNWATCH', 'SELECT', //
+  };
   Matcher refuses(String command, String method) => throwsA(
     isA<UnsupportedError>().having(
       (error) => error.message,
@@ -54,13 +57,29 @@ void main() {
         (['WATCH', 'k'], 'dedicated('),
         (['UNWATCH'], 'dedicated('),
         (['SELECT', 1], mode == RedisMode.cluster ? 'database 0' : 'REDIS_DB'),
+        (['SUBSCRIBE', 'c'], 'subscribe('),
+        (['PSUBSCRIBE', 'c*'], 'pattern: true'),
+        (['SSUBSCRIBE', 'c'], 'sharded: true'),
+        (['UNSUBSCRIBE'], 'cancel()'),
+        (['PUNSUBSCRIBE'], 'cancel()'),
+        (['SUNSUBSCRIBE'], 'cancel()'),
+        (['MONITOR'], 'redis-cli'),
+        (['SYNC'], 'redis-cli'),
+        (['PSYNC', '?', '-1'], 'redis-cli'),
+        (['CLIENT', 'REPLY', 'OFF'], 'dedicated('),
+        (['client', 'reply', 'skip'], 'dedicated('),
+        (['HELLO', 3], 'dedicated('),
+        (['AUTH', 'secret'], 'REDIS_PASSWORD'),
+        (['RESET'], 'dedicated('),
+        (['QUIT'], 'close()'),
       ]) {
         test(args.join(' '), () async {
-          final name = args.first is String
-              ? '${args.first}'.toUpperCase()
-              : 'MULTI';
+          final name = switch (args.first) {
+            final String name => name.toUpperCase(),
+            _ => 'MULTI',
+          };
           await expectLater(client.command(args), refuses(name, method));
-          if (mode == RedisMode.cluster) {
+          if (mode == RedisMode.cluster || !changesNext.contains(name)) {
             await expectLater(
               client.pipeline([
                 ['SET', 'k', 'other'],
@@ -108,6 +127,35 @@ void main() {
         // And nobody is in another database afterwards.
         expect(await client.get(key), 'secret');
       });
+
+      test('SUBSCRIBE takes no reply of another caller', () async {
+        final a = expectLater(
+          client.command(['SUBSCRIBE', 'a', 'b']),
+          refuses('SUBSCRIBE', 'subscribe('),
+        );
+        final b = client.command(['PING']);
+        final c = client.get(key);
+        expect(await b, 'PONG');
+        expect(await c, 'secret');
+        await a;
+      });
+
+      test('CLIENT REPLY OFF silences nobody else', () async {
+        final a = expectLater(
+          client.command(['CLIENT', 'REPLY', 'OFF']),
+          refuses('CLIENT REPLY', 'dedicated('),
+        );
+        expect(await client.get(key), 'secret');
+        await a;
+      });
+
+      test(
+        'HELLO without a version, and CLIENT for the rest, are sent',
+        () async {
+          expect(await client.command(['HELLO']), contains('server'));
+          expect(await client.command(['CLIENT', 'ID']), isA<int>());
+        },
+      );
 
       test('a transaction in one pipeline runs, beside the others', () async {
         await client.command(['PING']);

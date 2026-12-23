@@ -301,6 +301,50 @@ final entries = await Redis.command([
 ]);
 ```
 
+A pipeline with a blocking command runs on a connection of its own as a
+whole, in its order. So does a transaction, which goes out as one pipeline:
+
+```dart
+final replies = await Redis.connection().pipeline([
+  ['MULTI'],
+  ['DECRBY', 'stock:7', 1],
+  ['RPUSH', 'orders', '7'],
+  ['EXEC'],
+]);
+final [stock, orders] = replies.last! as List;
+```
+
+Alone, `Redis.command(['MULTI'])` throws an `UnsupportedError`: all callers
+of the isolate share its connection, and the commands of another request
+would run inside the transaction. `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` and
+`SELECT` are refused for the same reason. To read between `WATCH` and
+`MULTI`, open a connection of your own and close it afterwards; in a cluster
+that is the way for every transaction, with `dedicated(key: 'stock:7')`:
+
+```dart
+final own = await Redis.connection().dedicated();
+try {
+  await own.send(['WATCH', 'stock:7']);
+  final stock = int.parse(await own.send(['GET', 'stock:7']) as String? ?? '0');
+  if (stock > 0) {
+    await own.send(['MULTI']);
+    await own.send(['DECRBY', 'stock:7', 1]);
+    final done = await own.send(['EXEC']); // null: someone else changed it
+  }
+} finally {
+  await own.close();
+}
+```
+
+`SUBSCRIBE` and its kin (use `Redis.subscribe`), `MONITOR`, `SYNC`,
+`CLIENT REPLY`, `HELLO` with a version, `AUTH`, `RESET` and `QUIT` are
+refused in a pipeline too. A database is chosen with `REDIS_DB`,
+`REDIS_CACHE_DB` or in the URL.
+
+A command sends its arguments as they were when it was asked for. A value is
+a text, a number or bytes (`List<int>`); anything else is sent as its
+`toString()`.
+
 ## Commands
 
 ```dart

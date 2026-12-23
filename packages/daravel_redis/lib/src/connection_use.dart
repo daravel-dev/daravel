@@ -11,7 +11,12 @@ enum ConnectionUse {
 
   /// Changes what the commands behind it do, on this connection only: right
   /// among those of one pipeline, on a connection of their own.
-  changesNext;
+  changesNext,
+
+  /// Ends that each command has one reply, or changes who is logged in, how
+  /// replies are written, or whether there is a connection at all: right on
+  /// no connection that this client reads for its callers.
+  takesOver;
 
   /// How the command [args] uses its connection; null when it leaves it as
   /// it was, as nearly all do.
@@ -23,7 +28,14 @@ enum ConnectionUse {
     if (name.isEmpty || name.length >= _lengths || !_isLikely(name)) {
       return null;
     }
-    return switch (_uses[name.toUpperCase()]) {
+    final upper = name.toUpperCase();
+    final harmless = switch (upper) {
+      'CLIENT' => args.length < 2 || args.text(1).toUpperCase() != 'REPLY',
+      'HELLO' => args.length < 2, // It only asks about the server.
+      _ => false,
+    };
+    return switch (_uses[upper]) {
+      _ when harmless => null,
       waits when args.blocks == null => null,
       final use => use,
     };
@@ -48,6 +60,20 @@ enum ConnectionUse {
     'WATCH': changesNext,
     'UNWATCH': changesNext,
     'SELECT': changesNext,
+    'SUBSCRIBE': takesOver,
+    'PSUBSCRIBE': takesOver,
+    'SSUBSCRIBE': takesOver,
+    'UNSUBSCRIBE': takesOver,
+    'PUNSUBSCRIBE': takesOver,
+    'SUNSUBSCRIBE': takesOver,
+    'MONITOR': takesOver,
+    'SYNC': takesOver,
+    'PSYNC': takesOver,
+    'CLIENT': takesOver,
+    'HELLO': takesOver,
+    'AUTH': takesOver,
+    'RESET': takesOver,
+    'QUIT': takesOver,
   };
 
   static const int _lengths = 16;
@@ -70,22 +96,33 @@ enum ConnectionUse {
   /// connection, and what does it instead.
   static UnsupportedError refusal(RedisArgs args, {required bool cluster}) {
     final name = args.text(0).toUpperCase();
+    final own = cluster ? 'dedicated(key: ...)' : 'dedicated()';
     final instead = switch (name) {
       'SELECT' when cluster => 'A cluster has database 0 only.',
       'SELECT' =>
         'Give a connection its database with REDIS_DB (REDIS_CACHE_DB) or '
             'in its URL, send SELECT and what follows it as one pipeline(), '
-            'or open a connection with dedicated().',
-      _ when cluster =>
-        'Open a connection to the server of the keys with '
-            'dedicated(key: ...), or write a script for eval().',
-      _ =>
-        'Send all of MULTI ... EXEC as one pipeline(), open a connection '
-            'with dedicated(), or write a script for eval().',
+            'or open a connection with $own.',
+      'MULTI' || 'EXEC' || 'DISCARD' || 'WATCH' || 'UNWATCH' =>
+        '${cluster ? '' : 'Send all of MULTI ... EXEC as one pipeline(), '}'
+            'open a connection with $own, or write a script for eval().',
+      'SUBSCRIBE' => 'Use subscribe().',
+      'PSUBSCRIBE' => 'Use subscribe() with pattern: true.',
+      'SSUBSCRIBE' => 'Use subscribe() with sharded: true.',
+      'UNSUBSCRIBE' ||
+      'PUNSUBSCRIBE' ||
+      'SUNSUBSCRIBE' => 'Use cancel() of what subscribe() gave.',
+      'MONITOR' || 'SYNC' || 'PSYNC' => 'Use redis-cli for it.',
+      'AUTH' =>
+        'Give the connection its user with REDIS_USERNAME and '
+            'REDIS_PASSWORD or in its URL.',
+      'QUIT' => 'Use close() of the client.',
+      _ => 'Open a connection with $own.',
     };
     return UnsupportedError(
-      '$name changes the connection for the commands after it, and all '
-      'callers of this client share that one. $instead',
+      '${name == 'CLIENT' ? 'CLIENT REPLY' : name} changes the connection for the commands after it, and all '
+      'callers of this client share that one. '
+      '${instead[0].toUpperCase()}${instead.substring(1)}',
     );
   }
 }
