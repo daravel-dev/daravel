@@ -1503,7 +1503,13 @@ final class PostgresQueryGrammar extends QueryGrammar {
   SqlDialect get dialect => SqlDialect.postgres;
 
   @override
-  String parameter(int index) => '\$$index';
+  String parameter(int index) =>
+      index <= _first.length ? _first[index - 1] : '\$$index';
+
+  /// The placeholders of nearly every statement, a page of 50 included.
+  static final List<String> _first = List.unmodifiable([
+    for (var i = 1; i <= 100; i++) '\$$i',
+  ]);
 
   @override
   String insertKeyword(bool ignore) => 'INSERT';
