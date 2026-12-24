@@ -21,15 +21,19 @@ import 'package:crypto/crypto.dart';
 /// ```
 ///
 /// The hash is of the tokens, so neither a comment nor `dart format` changes
-/// it. Of a long function that does much the model leaves out, a piece:
-/// `JobProcessor._process/JobProcessed` is the statements of its body that
-/// name `JobProcessed`, each whole. After a look at the steps that are named, and `check.sh` of the model,
-/// `--stamp=<model>` (its directory's name; `--stamp`: all of them) writes the
-/// hashes anew. A line is written by hand, with `-` for its hash.
+/// it. A function that a listed one calls is a line of its own: a change of it
+/// is not one of its caller. Of a long function that does much the model
+/// leaves out, a piece: `JobProcessor._process/_finish` is the statements of
+/// its body that name `_finish`, each whole. A guard that returns before them
+/// is not in it, so a function that is the model's is listed whole.
+///
+/// After a look at the steps that are named, and `check.sh` of the model,
+/// `--stamp=<model>` (its directory's name) writes the hashes anew. A line is
+/// written by hand, with `-` for its hash.
 void main(List<String> args) => exitCode = modelsCommand(args);
 
 const String _usage =
-    'Usage: dart run tool/models.dart --check | --stamp[=<model>]';
+    'Usage: dart run tool/models.dart --check | --stamp=<model>';
 
 /// Runs the command in [root]; the exit code.
 int modelsCommand(
@@ -43,8 +47,8 @@ int modelsCommand(
   final [option, ...values] = args.length == 1
       ? args.single.split('=')
       : const [''];
-  if (option != '--stamp' && (option != '--check' || values.isNotEmpty) ||
-      values.length > 1) {
+  if (!(option == '--check' && values.isEmpty ||
+      option == '--stamp' && values.length == 1)) {
     errors.writeln(_usage);
     return 64;
   }
@@ -60,6 +64,10 @@ int modelsCommand(
   final code = _Code(root);
   var failed = false;
   for (final model in models) {
+    if (!File('$root/$model/check.sh').existsSync()) {
+      errors.writeln('$model has no check.sh, by which models.yml finds it.');
+      failed = true;
+    }
     final file = File('$root/$model/stamps.txt');
     if (!file.existsSync()) {
       errors.writeln(
@@ -78,7 +86,10 @@ int modelsCommand(
       if (stamped != text) {
         file.writeAsStringSync(stamped);
       }
-      output.writeln('$model: ${changed.length} stamped.');
+      output.write(
+        '$model: ${changed.length} stamped.\n'
+        '${changed.map((line) => '  $line\n').join()}',
+      );
       continue;
     }
     if (changed.isEmpty) {
@@ -90,7 +101,8 @@ int modelsCommand(
       '${changed.map((line) => '  $line\n').join()}'
       'Look at each step: does it still do what the code does? If not, change '
       'the model.\n'
-      'Then run check.sh there (and mutants.sh, when the model changed), and\n'
+      'Then run $model/check.sh (and mutants.sh, when\n'
+      'the model changed), and\n'
       '  dart run tool/models.dart --stamp=${model.split('/').last}',
     );
   }
@@ -102,13 +114,16 @@ int modelsCommand(
   return failed ? 1 : 0;
 }
 
-/// The directories with a model in TLA+, from [root].
+/// The directories with a model in TLA+, or the stamps of one, from [root].
 List<String> _models(String root) => [
   for (final package in Directory('$root/packages').listSync())
     if (Directory('${package.path}/test_models') case final models
         when models.existsSync())
       for (final model in models.listSync().whereType<Directory>())
-        if (model.listSync().any((file) => file.path.endsWith('.tla')))
+        if (model
+            .listSync()
+            .map(_name)
+            .any((file) => file == 'stamps.txt' || file.endsWith('.tla')))
           'packages/${_name(package)}/test_models/${_name(model)}',
 ]..sort();
 
@@ -119,6 +134,7 @@ final RegExp _entry = RegExp(
   r'^  (-|[0-9a-f]{12}) ([\w.]+)(?:/(\w+))?:((?: \w+\.\w+)+)$',
 );
 final RegExp _file = RegExp(r'^packages/[\w/]+\.dart$');
+final RegExp _comment = RegExp(r'\(\*.*?\*\)', dotAll: true);
 
 /// What [text], the stamps of [model], says that is not so (`wrong`, for a
 /// hand to mend), the lines whose code has `changed`, and the text with the
@@ -154,7 +170,9 @@ final RegExp _file = RegExp(r'^packages/[\w/]+\.dart$');
       final [module, action] = step.split('.');
       final source = modules.putIfAbsent(module, () {
         final file = File('$root/$model/$module.tla');
-        return file.existsSync() ? file.readAsStringSync() : null;
+        return file.existsSync()
+            ? file.readAsStringSync().replaceAll(_comment, '')
+            : null;
       });
       if (source == null ||
           !RegExp('^$action(\\(.*\\))? ==', multiLine: true).hasMatch(source)) {
@@ -165,11 +183,16 @@ final RegExp _file = RegExp(r'^packages/[\w/]+\.dart$');
     if (now == null) {
       problem(
         '$name is not in $path any more. What does the code do now where '
-        '$steps stood for it? Name that here, with - for its hash',
+        '$steps stood for it? Name that here, with - for its hash, then --stamp',
       );
     } else if (now.hash != hash) {
       changed.add('$name ($path:${now.line}): $steps');
       lines[i] = line.replaceFirst(hash, now.hash);
+    }
+  }
+  for (final file in Directory('$root/$model').listSync().map(_name)) {
+    if (file.endsWith('.tla') && !modules.containsKey(file.split('.').first)) {
+      wrong.add('stamps.txt: which code do the steps of $file stand for?');
     }
   }
   return (wrong: wrong, changed: changed, stamped: lines.join('\n'));

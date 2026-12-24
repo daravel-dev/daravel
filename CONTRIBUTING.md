@@ -140,9 +140,11 @@ The coordinator, the broadcasting servers and the Redis queue have models in
 model names the functions, SQL and scripts that its steps stand for. When one
 of them changes, `dart run tool/models.dart --check` is red in CI and names
 the steps: look whether each still does what the code does, change the model
-where it does not, run its `check.sh` (Java 11), and then
-`dart run tool/models.dart --stamp=<model>`. `.github/workflows/models.yml`
-then runs that model with its mutants; it is not a required check.
+where it does not, run its `check.sh` (Java 11), and `mutants.sh` too when you
+changed the model, and then `dart run tool/models.dart --stamp=<model>`. A new
+function that a listed one calls gets a line of its own.
+`.github/workflows/models.yml` then runs that model with its mutants; it is
+not a required check.
 
 ### Secrets and local files
 

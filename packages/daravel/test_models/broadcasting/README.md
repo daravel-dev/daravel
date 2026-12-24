@@ -28,9 +28,10 @@ the traces against real stores: `cluster_races_test.dart` in daravel and
 `stamps.txt` names the code of each step, with a hash of it. When that code
 changes, `dart run tool/models.dart --check` (CI) is red and names the step:
 look whether it still does what the code does, change the model if not, run
-`./check.sh`, then `--stamp`. That says that somebody looked, not that the two
-agree. (`test_models/pool` in daravel is of the other kind: it runs the code
-itself.)
+`./check.sh`, then `--stamp=broadcasting`. A function that a listed one calls
+has a line of its own: a new one needs it too. A stamp says that somebody
+looked, not that the two agree. (`test_models/pool` in daravel is of the other
+kind: it runs the code itself.)
 
 ## Running it
 
