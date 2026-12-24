@@ -50,6 +50,14 @@ void main() {
   }
 
   group('an answer that comes when the lock has run out', () {
+    // The coordinator counts a lock in whole milliseconds, so it ends up to
+    // one before the time that was asked for: two more, and it is over by the
+    // clock of the worker too.
+    Future<void> itsEnd() async {
+      await until(() => values.lockOwnerSync('report') == null, 'its end');
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
+
     test('does not say that it was taken', () async {
       final a = await worker();
       final b = await worker();
@@ -57,7 +65,7 @@ void main() {
       final late = a.ask(['acquire', 'report', 'a', short]);
       await until(() => gate.answers.isNotEmpty, 'the answer');
       gate.holdAnswer = null;
-      await until(() => values.lockOwnerSync('report') == null, 'its end');
+      await itsEnd();
       expect(await b.ask(['acquire', 'report', 'b', long]), isTrue);
       gate.open();
       expect(await late, isFalse);
@@ -69,7 +77,7 @@ void main() {
       gate.holdAnswer = (op) => op == 'acquireLock';
       final late = a.ask(['acquire', 'report', 'a', short]);
       await until(() => gate.answers.isNotEmpty, 'the answer');
-      await until(() => values.lockOwnerSync('report') == null, 'its end');
+      await itsEnd();
       gate.open();
       expect(await late, isFalse);
       await until(() => values.lockCount == 0, 'the release');
@@ -83,7 +91,7 @@ void main() {
       final late = a.ask(['refresh', 'report', 'a', short]);
       await until(() => gate.answers.isNotEmpty, 'the answer');
       gate.holdAnswer = null;
-      await until(() => values.lockOwnerSync('report') == null, 'its end');
+      await itsEnd();
       expect(await b.ask(['acquire', 'report', 'b', long]), isTrue);
       gate.open();
       expect(await late, isFalse);
