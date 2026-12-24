@@ -378,7 +378,7 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         _listens &&
         _readEvents) {
       _toldReadClosed = true;
-      if (_isWriteClosed) unawaited(close());
+      if (_isWriteClosed && _failure == null) unawaited(close());
       _events.add(RawSocketEvent.readClosed);
     }
     if (_failure case final os? when _available == 0 || _isDeaf) {
@@ -479,7 +479,8 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     }
     if (_isClosing || count == 0) return 0;
     if (_isWriteClosed || _failure != null) {
-      // The system refuses it: the error comes as an event, after this.
+      // The system refuses it: the error comes as an event, after this, and
+      // what is unread goes, as with dart:io.
       scheduleMicrotask(() {
         if (_isClosing) return;
         _fail(_failure ?? systemError(Platform.isWindows ? 10058 : 32));

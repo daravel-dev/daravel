@@ -56,6 +56,8 @@ pub enum Move {
     Shuts(usize),
     Pauses(usize),
     Resumes(usize),
+    /// Dart reads nothing of it any more.
+    Deafens(usize),
     Closes(usize),
 }
 
@@ -206,7 +208,7 @@ pub const SCENES: &[Scene] = &[
         room: 100,
         body: 1000,
         all: 1000,
-        may: &["Sends", "Ends", "Resets", "Reads", "Writes", "Pauses", "Resumes", "Closes"],
+        may: &["Sends", "Ends", "Resets", "Reads", "Writes", "Pauses", "Resumes", "Deafens", "Closes"],
     },
     // Dart asks whether all is sent, and ends its side, on a socket of this
     // machine and on one of the network.
@@ -243,7 +245,8 @@ pub const SCENES: &[Scene] = &[
         body: 1000,
         all: 1000,
         may: &[
-            "Accepts", "Sends", "Reads", "Writes", "Tells", "Shuts", "Ends", "Resets", "Pauses", "Resumes", "Closes",
+            "Accepts", "Sends", "Reads", "Writes", "Tells", "Shuts", "Ends", "Resets", "Pauses", "Resumes", "Deafens",
+            "Closes",
         ],
     },
     // Too large for that: up to a depth.
@@ -354,6 +357,7 @@ struct Peer {
     ended: bool,
     gone: bool,
     paused: bool,
+    deaf: bool,
     /// Dart ended it, or what it sends has no right to be heard.
     let_go: bool,
     /// Nothing waited for Dart when it closed this: it hears nothing more.
@@ -375,7 +379,7 @@ impl Hash for Peer {
         // Longer ago than any time there is makes no difference.
         let ago = [self.idle, self.stall, self.body].map(|t| (now - t).min(1_000_000));
         let flags = [self.is_client, self.fin, self.reset, self.connected, self.opened, self.ended];
-        let more = [self.gone, self.paused, self.let_go, self.silent, self.local, self.shut];
+        let more = [self.gone, self.paused, self.deaf, self.let_go, self.silent, self.local, self.shut];
         (self.sock, self.id, &self.sent, self.seen, self.sends, self.asked, self.owes, self.said, self.writes).hash(to);
         // Later than the time it has then makes no difference.
         let closed = self.closed.map(|t| (now - t).min(LINGER));
@@ -530,14 +534,22 @@ impl Play {
             if p.id != 0 && !p.gone && !p.let_go {
                 all.push(Closes(i));
                 if p.opened {
-                    all.push(if p.paused { Resumes(i) } else { Pauses(i) });
+                    if p.paused {
+                        all.push(Resumes(i));
+                    } else if !p.deaf {
+                        all.push(Pauses(i));
+                    }
+                    // Both is not in it: `dart:io` closes such a socket.
+                    if !p.deaf && !p.shut {
+                        all.push(Deafens(i));
+                    }
                     if p.writes < self.scene.sends && !p.shut {
                         all.extend([Writes(i), WritesLittle(i)]);
                     }
                     if p.asks.is_none() {
                         all.push(Tells(i));
                     }
-                    if !p.shut {
+                    if !p.shut && !p.deaf {
                         all.push(Shuts(i));
                     }
                 }
@@ -788,6 +800,12 @@ impl Play {
                 let rec = record(8, &[&p.id.to_le_bytes(), &(p.paused as u32).to_le_bytes(), &[0; 4]]);
                 return self.say(rec);
             }
+            Deafens(i) => {
+                let p = &mut self.peers[i];
+                p.deaf = true;
+                let rec = record(8, &[&p.id.to_le_bytes(), &2u32.to_le_bytes(), &[0; 4]]);
+                return self.say(rec);
+            }
             Closes(i) => {
                 let silent = self.core.backlog() == 0;
                 let p = &mut self.peers[i];
@@ -933,8 +951,8 @@ impl Play {
             return Err(format!("record {kind} (error {number}) for peer {i} before the word that it is open"));
         }
         // One that Dart connected to: what it said comes before the error that it
-        // is gone, whether Dart pauses or not.
-        if kind == 6 && number != 0 && !p.is_client && !p.let_go && p.seen < p.sent.len() {
+        // is gone, whether Dart pauses or not, as long as it wants them.
+        if kind == 6 && number != 0 && !p.is_client && !p.let_go && !p.deaf && p.seen < p.sent.len() {
             return Err(format!("peer {i} is lost before its last words"));
         }
         match (kind, number) {
@@ -1119,13 +1137,13 @@ impl Play {
             }
             let (there, left) = sim::with(|w| w.socks.get(&p.sock).map_or((false, 0), |s| (true, s.inbox.len())));
             let has_right =
-                !p.let_go && !p.reset && !(p.local && p.gone) && !(self.stopped && p.is_client && p.id == 0);
+                !p.let_go && !p.deaf && !p.reset && !(p.local && p.gone) && !(self.stopped && p.is_client && p.id == 0);
             if has_right && p.seen < p.sent.len() {
                 return Err(format!("{} bytes of peer {i} never came to Dart", p.sent.len() - p.seen));
             }
             // A socket that Dart closed has its deadlines: see below.
             let there = there && !(p.id != 0 && p.let_go);
-            if there && left > 0 {
+            if there && left > 0 && !p.deaf {
                 return Err(format!("{left} bytes of peer {i} are never read"));
             }
             if there && p.reset {
@@ -1134,7 +1152,7 @@ impl Play {
             if there && p.fin && p.id == 0 {
                 return Err(format!("peer {i} has left, and its connection stays"));
             }
-            if p.id != 0 && !p.let_go && (p.reset && !p.gone || p.fin && !p.ended && !p.gone) {
+            if p.id != 0 && !p.let_go && (p.reset && !p.gone || p.fin && !p.ended && !p.gone && !p.deaf) {
                 return Err(format!("Dart never hears of the end of peer {i}"));
             }
         }
@@ -1168,6 +1186,7 @@ impl Peer {
             ended: false,
             gone: false,
             paused: false,
+            deaf: false,
             let_go: false,
             silent: false,
             local: false,
