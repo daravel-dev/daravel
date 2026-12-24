@@ -1060,22 +1060,21 @@ in `CASE WHEN price > $1 THEN $1 / 2 END` the type of the column decides how the
 division is done. The query builder never writes one, and each `?` or `:name`
 of `DB.select` is a parameter of its own.
 
-Some changes made by another process while the application runs are left, and
-give no error. **Restart the application, workers included, after a migration
-that**
+Some changes made by another process while the application runs give no error,
+and a kept statement does not see them. It is prepared again after a minute at
+most, so this lasts **up to a minute after a migration that**
 
 - makes a column narrower or gives it another kind of type: `timestamp` to
   `date`, `numeric` to `integer`, `json` to `jsonb` or `text`, `text` to
-  `jsonb`, `citext` or an array. Until
-  the connections are new, a kept statement compares and calculates with the
-  old type: `at < $1` on a column that is a `date` by now still sees the time of
-  day of the `DateTime`, so a `DELETE` can remove a day too many.
+  `jsonb`, `citext` or an array. A kept statement compares and calculates with
+  the old type: `at < $1` on a column that is a `date` by now still sees the time
+  of day of the `DateTime`, so a `DELETE` can remove a day too many.
 - creates a table in a schema that comes earlier in the `search_path` than one
-  with a table of the same name. Until then a kept statement reads the later one,
+  with a table of the same name. A kept statement reads the later one,
   and writes to it: the rows of an `INSERT` are missing in the new table.
 
-With `DB_STATEMENT_CACHE_SIZE=0` during such a migration there is nothing to
-restart for.
+Where a minute of that does harm, stop the application and its workers for such
+a migration, or run them with `DB_STATEMENT_CACHE_SIZE=0` until it is done.
 
 By itself PostgreSQL goes over to one plan for all values (a *generic plan*)
 once a kept statement has run five times, and with a value that is rare in

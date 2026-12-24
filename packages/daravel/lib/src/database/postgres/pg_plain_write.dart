@@ -63,8 +63,8 @@ final class PgPlainWrite {
 
   /// What [keyCheck] gave, and in which `PgStatements.generation`.
   ///
-  /// When another process drops the key later, this stays as it is until this
-  /// one changes a table, forgets the statement or ends. The write still finds
+  /// When another process drops the key later, this stays as it is for up to a
+  /// minute (`PgStatements.renew`). The write still finds
   /// the right rows. At worst it is as slow as with a client that sets nothing:
   /// after five runs under `auto` the server may take one plan for all values
   /// where one for each would be better.

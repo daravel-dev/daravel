@@ -1118,23 +1118,24 @@ menentukan cara pembagiannya dihitung. Query builder tidak pernah menulis yang
 seperti itu, dan setiap `?` atau `:name` di `DB.select` adalah parameter
 tersendiri.
 
-Masih ada perubahan dari proses lain, selagi aplikasi berjalan, yang tidak
-memunculkan error. **Jalankan ulang aplikasi, termasuk worker, setelah migrasi
-yang**
+Ada perubahan dari proses lain, selagi aplikasi berjalan, yang tidak memunculkan
+error dan tidak terlihat oleh statement yang disimpan. Statement itu di-prepare
+lagi paling lambat setelah satu menit, jadi keadaan ini berlangsung **sampai satu
+menit setelah migrasi yang**
 
 - mempersempit kolom atau memberinya jenis tipe lain: `timestamp` menjadi `date`,
   `numeric` menjadi `integer`, `json` menjadi `jsonb` atau `text`, `text` menjadi
-  `jsonb`, `citext`, atau array. Sampai
-  koneksinya baru, statement yang disimpan membandingkan dan menghitung dengan
-  tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
+  `jsonb`, `citext`, atau array. Statement yang disimpan membandingkan dan
+  menghitung dengan tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
   `DateTime`-nya, sehingga `DELETE` bisa menghapus satu hari terlalu banyak.
 - membuat tabel di skema yang letaknya lebih awal di `search_path` daripada skema
-  yang sudah punya tabel bernama sama. Sampai saat itu statement yang disimpan
-  membaca tabel yang belakangan, dan juga menulis ke sana: baris dari sebuah
-  `INSERT` tidak ada di tabel yang baru.
+  yang sudah punya tabel bernama sama. Statement yang disimpan membaca tabel yang belakangan,
+  dan juga menulis ke sana: baris dari sebuah `INSERT` tidak ada di tabel yang
+  baru.
 
-Dengan `DB_STATEMENT_CACHE_SIZE=0` selama migrasi seperti itu, tidak ada yang
-perlu dijalankan ulang.
+Bila satu menit seperti itu merugikan, hentikan aplikasi dan worker-nya selama
+migrasi tersebut, atau jalankan dengan `DB_STATEMENT_CACHE_SIZE=0` sampai migrasi
+selesai.
 
 PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
 setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang

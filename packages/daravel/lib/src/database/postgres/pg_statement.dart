@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:postgres/postgres.dart' as pg;
 
 import '../column_rows.dart';
@@ -10,6 +11,7 @@ import '../query_executor.dart' show SqlDialect;
 import '../result_buffer.dart';
 import '../row_buffer.dart';
 import '../statement_cache.dart';
+import 'pg_alarm.dart' show pgNow;
 import 'pg_kept_types.dart';
 import 'pg_plain_write.dart';
 import 'pg_session_state.dart';
@@ -208,8 +210,33 @@ final class PgStatements {
 
   /// Goes up when a table may have changed: what a connection prepared before
   /// is prepared again. A change made by another process is found out by the
-  /// error of the first statement that meets it.
+  /// error of the first statement that meets it, or by nothing ([renew]).
   int generation = 0;
+
+  /// When [generation] went up for its age, as [pgNow] counts.
+  int _since = pgNow();
+
+  /// Begins another [generation] when this one is a minute old.
+  ///
+  /// Another process can change a table so that a kept statement goes on
+  /// without an error, and wrongly: it creates one that hides it in the
+  /// `search_path`, or makes a `timestamp` a `date`, with which the statement
+  /// still compares the time of day. The server says nothing of either, and a
+  /// connection can live for hours. To prepare a statement once a minute costs
+  /// next to nothing.
+  void renew() {
+    final now = pgNow();
+    if (now - _since >= (debugMaxAge?.inMicroseconds ?? _maxAge)) {
+      _since = now;
+      generation++;
+    }
+  }
+
+  static const int _maxAge = 60 * 1000000;
+
+  /// For a test that cannot wait for a minute.
+  @visibleForTesting
+  static Duration? debugMaxAge;
 
   /// The way to the server and back.
   final PgRoundTrip roundTrip = PgRoundTrip();

@@ -36,7 +36,8 @@ import 'pg_shared_reads.dart';
 /// The value alone does not show everything. When the column has become
 /// narrower or of another kind (`timestamp` to `date`, `numeric` to `integer`,
 /// `text` to `jsonb`), an operator still works with the old type: `at < $1`
-/// compares the time of day too. The guide asks for a restart then.
+/// compares the time of day too, until it is prepared again within a minute
+/// (`PgStatements.renew`). The guide asks for a restart where that is too long.
 ///
 /// A statement that is not kept is sent as text each time, and costs the
 /// server what it did before statements were kept.

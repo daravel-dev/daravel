@@ -1837,6 +1837,7 @@ final class PgWireConnection implements PgConnection {
       }
     }
     if (keeps) {
+      _statements.renew();
       call
         ..named = true
         ..generation = _statements.generation;

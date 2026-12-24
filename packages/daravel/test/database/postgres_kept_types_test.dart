@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' show ServerException;
 import 'package:test/test.dart';
 
@@ -446,6 +447,64 @@ void main() {
           reason: condition,
         );
       }
+    });
+  });
+
+  // The server gives no sign of these two. What bounds them is that a statement
+  // is not kept for longer than a minute.
+  group('Once its time is up, a kept statement sees what another process has '
+      'changed:', () {
+    const maxAge = Duration(milliseconds: 600);
+    Future<void> timeIsUp() => Future<void>.delayed(maxAge * 1.1);
+
+    setUp(() {
+      PgStatements.debugMaxAge = maxAge;
+      addTearDown(() => PgStatements.debugMaxAge = null);
+    });
+
+    for (final (how, reads) in [('', 0), (', shared reads', 8)]) {
+      test('a table that hides the one it reads and writes$how', () async {
+        await other.unprepared(
+          'CREATE SCHEMA kept_a; CREATE SCHEMA kept_b; '
+          'CREATE TABLE kept_b.items (v text)',
+        );
+        final two = await open(path: ['kept_a', 'kept_b'], sharedReads: reads);
+        const insert = r'INSERT INTO "items" ("v") VALUES ($1)';
+        const select = r'SELECT v FROM items WHERE v <> $1';
+        for (var i = 0; i < 6; i++) {
+          await two.execute(insert, ['before']);
+          await two.select(select, ['']);
+        }
+        expect(await prepared(two), containsAll([insert, select]));
+        await other.unprepared('CREATE TABLE kept_a.items (v text)');
+        await timeIsUp();
+        for (var i = 0; i < 6; i++) {
+          await two.execute(insert, ['after']);
+          expect(await two.select(select, ['']), hasLength(i + 1));
+        }
+        expect(await prepared(two), containsAll([insert, select]));
+        expect(
+          await other.select("SELECT v FROM kept_b.items WHERE v = 'after'"),
+          isEmpty,
+        );
+      });
+    }
+
+    test('a key that is a date by now', () async {
+      const delete = 'DELETE FROM "days" WHERE "id" = \$1';
+      await other.unprepared('CREATE TABLE days (id timestamp PRIMARY KEY)');
+      for (var i = 0; i < 6; i++) {
+        await app.execute(delete, ['2025-01-01 10:00:00']);
+      }
+      expect(await prepared(app), contains(delete));
+      await other.unprepared(
+        "INSERT INTO days VALUES ('2026-01-02'), ('2026-01-03'); "
+        'ALTER TABLE days ALTER COLUMN id TYPE date',
+      );
+      await timeIsUp();
+      // The time of day goes, as it does in a statement that is not kept.
+      expect(await app.execute(delete, ['2026-01-02 15:30:00']), 1);
+      expect(await app.execute(delete, ['2026-01-03 15:30:00']), 1);
     });
   });
 
