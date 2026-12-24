@@ -1078,9 +1078,11 @@ drains in this order:
    accepting. A worker takes in up to 8,192, and no more than there are
    files for: a quarter of the limit (`ulimit -n`) stays free for the
    application. Whoever is left is reset. In a storm that can be thousands
-   of requests: they are judged as before the stop (`HTTP_MAX_QUEUE_DELAY`,
-   `HTTP_MAX_IN_FLIGHT`), and those there is no time for get their `503`
-   with `Retry-After`. The connections accepted just
+   of requests. The oldest are served, as long as the server keeps up and
+   half of the time that was left has not gone by. Once it falls behind by
+   `HTTP_MAX_QUEUE_DELAY`, or that half is over, it starts none of them any
+   more: all others get their `503` with `Retry-After` at once, also when
+   the server could have served some of them later. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
    `SHUTDOWN_TIMEOUT`). What has arrived by then is still read and answered,

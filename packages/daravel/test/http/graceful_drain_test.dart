@@ -181,18 +181,27 @@ Future<Future<List<String>> Function()> _askedWhileBusy(
 
 /// A connection whose request has arrived, and is read once it is [report]ed.
 final class _Arrived extends Stream<Uint8List> implements Socket {
+  _Arrived([this._path = '/ping', this._toAnswer = Duration.zero]);
+
+  final String _path;
+
+  /// How long the event loop is held up by an answer.
+  final Duration _toAnswer;
   final StreamController<Uint8List> _request = StreamController<Uint8List>();
   final BytesBuilder _answer = BytesBuilder();
   final Completer<void> _done = Completer<void>();
 
   String get answer => latin1.decode(_answer.toBytes());
 
+  bool _isReported = false;
+
   /// Whether the server listens to it.
   bool get isHandedOn => _request.hasListener;
 
   void report() {
-    if (!_done.isCompleted) {
-      _request.add(latin1.encode('GET /ping HTTP/1.1\r\nHost: x\r\n\r\n'));
+    if (!_done.isCompleted && !_isReported) {
+      _isReported = true;
+      _request.add(latin1.encode('GET $_path HTTP/1.1\r\nHost: x\r\n\r\n'));
     }
   }
 
@@ -210,7 +219,10 @@ final class _Arrived extends Stream<Uint8List> implements Socket {
   );
 
   @override
-  void add(List<int> data) => _answer.add(data);
+  void add(List<int> data) {
+    sleep(_toAnswer);
+    _answer.add(data);
+  }
 
   @override
   Future<void> addStream(Stream<List<int>> stream) => stream.forEach(add);
@@ -302,6 +314,9 @@ int waiting(int most) {
   return holds >= most ? most : 120;
 }
 
+/// What `/behind` calls when it has held the event loop up.
+void Function()? onBehind;
+
 Application drainApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -316,6 +331,11 @@ Application drainApp() =>
               final watch = Stopwatch()..start();
               while (watch.elapsedMilliseconds < 5) {}
               return 'busy';
+            })
+            ..get('/behind', (_) {
+              sleep(const Duration(milliseconds: 200));
+              onBehind?.call();
+              return 'behind';
             })
             ..get('/slow', (_) async {
               await Future<void>.delayed(const Duration(milliseconds: 800));
@@ -633,9 +653,10 @@ void main() {
       final answers = await asked();
       final served = answers.where((a) => a.startsWith('HTTP/1.1 200'));
       final refused = answers.where((a) => a.startsWith('HTTP/1.1 503'));
-      expect(served, isNotEmpty);
-      expect(refused, isNotEmpty);
+      // How many are served is for the machine to say, and nobody is an answer
+      // too; that everyone hears one or the other holds on any.
       expect(served.length + refused.length, 2500, reason: '${_told(answers)}');
+      expect(refused, isNotEmpty);
       for (final answer in answers) {
         expect(answer.toLowerCase(), contains('connection: close'));
       }
@@ -717,6 +738,87 @@ void main() {
       },
     );
 
+    test('a stop that falls behind serves nobody more, also when the event '
+        'loop has caught up', () async {
+      if (dartIoOnly('of the line that GracefulServerSocket keeps')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final listener = SlowToClose()..closed.complete();
+      final (_, engine) = await listener.boundBy(
+        () => serving(
+          maxQueueDelay: const Duration(milliseconds: 60),
+          shared: false, // One listener.
+        ),
+      );
+      // The first holds the event loop up for longer than that, whatever else
+      // the machine does.
+      final clients = [
+        for (var n = 0; n < 320; n++) _Arrived(n == 0 ? '/behind' : '/ping'),
+      ];
+      clients.forEach(listener.connections.add);
+      // The second has come meanwhile. The others do one at a time, when the
+      // event loop is not behind any more.
+      onBehind = () => clients[1].report();
+      addTearDown(() => onBehind = null);
+      var next = 0;
+      final reports = Timer.periodic(const Duration(milliseconds: 1), (_) {
+        if (next < 2 && !clients[1].isHandedOn ||
+            next == 1 && clients[1].answer.isEmpty) {
+          return;
+        }
+        if (next < clients.length && clients[next].isHandedOn) {
+          clients[next++].report();
+        }
+      });
+      addTearDown(reports.cancel);
+      await engine.stop();
+      expect(clients.first.answer, startsWith('HTTP/1.1 200'));
+      expect(
+        clients.skip(1).where((one) => !one.answer.startsWith('HTTP/1.1 503')),
+        isEmpty,
+      );
+    });
+
+    test('SHUTDOWN_TIMEOUT ends a stop also while the requests that arrived '
+        'leave no turn to its timer', () async {
+      if (dartIoOnly('of how dart:io reports what arrived') case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final listener = SlowToClose()..closed.complete();
+      final (_, engine) = await listener.boundBy(
+        () => serving(
+          shutdownTimeout: const Duration(milliseconds: 400),
+          shared: false, // One listener.
+        ),
+      );
+      // Two seconds of refusals at least, all read in one turn.
+      final clients = [
+        for (var n = 0; n < 1000; n++)
+          _Arrived('/ping', const Duration(milliseconds: 2)),
+      ];
+      clients.forEach(listener.connections.add);
+      final reports = Timer.periodic(const Duration(milliseconds: 1), (timer) {
+        if (clients.last.isHandedOn) {
+          timer.cancel();
+          for (final client in clients) {
+            client.report();
+          }
+        }
+      });
+      addTearDown(reports.cancel);
+      await engine.stop();
+      final answered = clients.where((one) => one.answer.isNotEmpty);
+      expect(answered.length, lessThan(clients.length));
+      // The one that is being read when the time is over is the last.
+      expect(
+        clients.skip(answered.length + 1).any((one) => one.answer != ''),
+        isFalse,
+      );
+    });
+
     test('a refusal while it stops ends its connection: what the client sent '
         'behind it is not answered', () async {
       if (dartIoOnly('of the refusal before dart:io reads') case final why?) {
@@ -762,7 +864,6 @@ void main() {
       await engine.stop();
       expect(watch.elapsedMilliseconds, lessThan(timeout.inMilliseconds + 500));
       final answers = await asked();
-      expect(answers.where((a) => a.contains('200 OK')), isNotEmpty);
       // Whoever it had no time for heard so.
       expect(answers.where((a) => a.contains(' 503 ')), isNotEmpty);
       expect(

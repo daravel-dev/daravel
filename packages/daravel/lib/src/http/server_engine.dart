@@ -1552,9 +1552,20 @@ final class ServerEngine {
   /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
   /// reached, or a stop has more to answer than it has time for
   /// ([GracefulServerSocket.isLate]).
+  ///
+  /// In a stop [ServeOptions.maxQueueDelay] is reached once and for good: see
+  /// [GracefulServerSocket.refuseRest]. [ServeOptions.maxInFlight] is not: it
+  /// says how many are served at once, and not that the server is behind.
   bool _overloadedAt(int nowUs) {
+    final socket = _socket;
+    if (socket != null && socket.isLate) {
+      if (socket.isOver) {
+        _endOverdue();
+      }
+      return true;
+    }
     final limit = options.maxInFlight;
-    if (limit != null && _inFlight >= limit || (_socket?.isLate ?? false)) {
+    if (limit != null && _inFlight >= limit) {
       return true;
     }
     final delay = options.maxQueueDelay;
@@ -1562,8 +1573,26 @@ final class ServerEngine {
       return false;
     }
     final delayUs = delay.inMicroseconds;
-    return _loopOrPoolUs(nowUs) > delayUs || _lineWaitUs(nowUs) > delayUs;
+    if (_loopOrPoolUs(nowUs) <= delayUs && _lineWaitUs(nowUs) <= delayUs) {
+      return false;
+    }
+    socket?.refuseRest();
+    return true;
   }
+
+  /// Closes all connections of a stop whose time is over, whose own timer is
+  /// late: it waits behind thousands of requests that would all be read.
+  void _endOverdue() {
+    if (!_isOverdue) {
+      _isOverdue = true;
+      logger.warning(_timeoutReached);
+      unawaited(_server?.close(force: true));
+    }
+  }
+
+  bool _isOverdue = false;
+  static const String _timeoutReached =
+      'Shutdown timeout reached; closing remaining connections.';
 
   /// The turn of a handler that came through [gate], in whose zone it runs.
   _Turn _turn(HandlerGate? gate) => _Turn(
@@ -2522,9 +2551,9 @@ final class ServerEngine {
               await server.close(force: true);
             }
           } on TimeoutException {
-            logger.warning(
-              'Shutdown timeout reached; closing remaining connections.',
-            );
+            if (!_isOverdue) {
+              logger.warning(_timeoutReached);
+            }
             await server.close(force: true);
           }
         } catch (error, stackTrace) {

@@ -365,46 +365,153 @@ void main() {
     );
   });
 
-  test('with the time running out who is handed on is late, also while the '
-      'server hurries', () async {
-    final socket = await GracefulServerSocket.bind(
-      '127.0.0.1',
-      0,
-      shared: true,
-    );
-    final late = <bool>[];
-    socket.listen((connection) {
-      late.add(socket.isLate);
-      if (!socket.isLate) {
-        sleep(const Duration(milliseconds: 2)); // It is served.
-      }
-      connection.destroy();
+  // On a clock of the test, which goes by only where it is said to: how long a
+  // machine takes, and for what, is nothing a test can know.
+  group('who waited when the last call ended', () {
+    late _Clock clock;
+    late GracefulServerSocket socket;
+    late List<_Connection> taken;
+    late int served;
+
+    /// How often the stop gave the event loop a turn, and how often it had
+    /// when the first was refused.
+    late int turns;
+    int? atFirstRefusal;
+
+    /// [count] connect, each accepted in [accepted] ms of the clock, to a
+    /// server that takes 5 ms to serve one and [refused] ms to refuse one, and
+    /// is behind after [behindAfter] of them. It has [within].
+    Future<List<_Connection>> stop(
+      int count, {
+      required Duration within,
+      double accepted = 0,
+      double refused = 0,
+      int? behindAfter,
+    }) async {
+      void work(double ms) =>
+          clock.elapsed += Duration(microseconds: (ms * 1000).round());
+      final slow = SlowToClose()..closed.complete();
+      socket = await slow.boundBy(
+        () => GracefulServerSocket.bind(
+          '127.0.0.1',
+          0,
+          wrap: (connection) {
+            work(accepted);
+            return connection;
+          },
+        ),
+      );
+      socket.listen((connection) {
+        taken.add(connection as _Connection);
+        socket.isHurried = true; // It changes nothing in a stop.
+        if (served == behindAfter) {
+          socket.refuseRest();
+        }
+        if (!socket.isLate) {
+          served++;
+          work(5);
+          return;
+        }
+        work(refused);
+        atFirstRefusal ??= turns;
+      });
+      final connections = [for (var n = 0; n < count; n++) _Connection()];
+      final stopping = runZoned(
+        () => socket.stopAccepting(
+          within: within,
+          room: () => 60000,
+          queue: () => 0,
+          isWindows: false,
+          watch: clock,
+        ),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, run) {
+            turns++;
+            return parent.createTimer(zone, delay, run);
+          },
+        ),
+      );
+      connections.forEach(slow.connections.add);
+      await stopping;
+      addTearDown(socket.finish);
+      return connections;
+    }
+
+    setUp(() {
+      clock = _Clock();
+      taken = [];
+      served = 0;
+      turns = 0;
+      atFirstRefusal = null;
     });
-    final ports = ReceivePort();
-    final clients = await Isolate.spawn(_connectMany, (
-      ports.sendPort,
-      socket.port,
-    ));
-    await ports.first;
-    _untilTheyWait(socket, 1500);
-    final hurry = Timer.periodic(
-      const Duration(milliseconds: 5),
-      (_) => socket.isHurried = true,
-    );
-    await socket.stopAccepting(
-      within: const Duration(milliseconds: 1500),
-      room: () => 60000,
-    );
-    hurry.cancel();
-    clients.kill(priority: Isolate.immediate);
-    expect(late, hasLength(1500));
-    // How many are served in time is for the machine to say; that some are,
-    // and that whoever comes once it is late is refused, holds on any.
-    expect(late.first, isFalse);
-    expect(late.last, isTrue);
-    expect(late.skipWhile((late) => !late), everyElement(isTrue));
-    await socket.finish();
-  }, testOn: 'linux');
+
+    test('is served, the oldest first, until half of the time is over; then '
+        'all others are refused at once', () async {
+      final all = await stop(1200, within: const Duration(milliseconds: 2050));
+      // 5 ms each: it looks at the clock for each of them, and not for a
+      // portion.
+      expect(served, 205);
+      expect(taken, all);
+      expect(turns - atFirstRefusal!, 1);
+      expect(socket.isLate, isTrue);
+    });
+
+    test('is refused at once from the moment the server falls behind, for '
+        'good', () async {
+      final all = await stop(
+        1000,
+        within: const Duration(seconds: 20),
+        behindAfter: 20,
+      );
+      expect(served, 20);
+      expect(taken, all);
+      expect(turns - atFirstRefusal!, 1);
+      expect(socket.isLate, isTrue);
+    });
+
+    test('is served whole where that takes less than half of the '
+        'time', () async {
+      final all = await stop(300, within: const Duration(seconds: 4));
+      expect(served, 300);
+      expect(taken, all);
+      expect(socket.isLate, isFalse);
+    });
+
+    test('has half of what the last call left for the refusals', () async {
+      final all = await stop(
+        1500,
+        within: const Duration(seconds: 3),
+        accepted: 0.25,
+        refused: 1,
+      );
+      // 375 ms to accept them, half of the rest to serve.
+      expect(served, 263);
+      expect(taken, all);
+      expect(all.where((one) => one.isDestroyed), isEmpty);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
+    test('is let go when the time is over, however many are left', () async {
+      final all = await stop(
+        5000,
+        within: const Duration(seconds: 1),
+        refused: 1,
+      );
+      expect(served, 100);
+      expect(socket.isOver, isTrue);
+      // A portion of them takes longer than what was left.
+      expect(taken, hasLength(104 + GracefulServerSocket.refusedAtOnce));
+      expect(all.skip(taken.length).every((one) => one.isDestroyed), isTrue);
+    });
+
+    test('is nobody: a server that is behind goes on as at any other '
+        'time', () async {
+      await stop(0, within: const Duration(seconds: 2));
+      socket.refuseRest();
+      clock.elapsed = const Duration(seconds: 10);
+      expect(socket.isLate, isFalse);
+    });
+  });
 
   for (final (name, forced) in [
     ('waits no longer than it is given', false),
@@ -553,7 +660,7 @@ void main() {
     );
     socket.listen((connection) => connection.destroy());
     final storm = Timer.periodic(const Duration(milliseconds: 1), (_) {
-      for (var n = 0; n < 20; n++) {
+      for (var n = 0; n < 20 && !slow.isClosing; n++) {
         slow.connections.add(_Connection());
       }
     });
@@ -624,42 +731,6 @@ void main() {
     await stopping;
     await socket.finish();
   });
-
-  test('who is handed on is late already when it would be by the time those '
-      'before it are served', () async {
-    final socket = await GracefulServerSocket.bind(
-      '127.0.0.1',
-      0,
-      shared: true,
-    );
-    var served = 0;
-    var refused = 0;
-    socket.listen((connection) {
-      if (socket.isLate) {
-        refused++;
-      } else {
-        served++;
-        sleep(const Duration(milliseconds: 25)); // 400 ms for a portion.
-      }
-      connection.destroy();
-    });
-    final ports = ReceivePort();
-    final clients = await Isolate.spawn(_connectMany, (
-      ports.sendPort,
-      socket.port,
-    ));
-    await ports.first;
-    _untilTheyWait(socket, 1500);
-    // Late after a second and a half: the fourth portion would not be done.
-    await socket.stopAccepting(
-      within: const Duration(seconds: 2),
-      room: () => 60000,
-    );
-    clients.kill(priority: Isolate.immediate);
-    expect(served, inInclusiveRange(1, 3 * GracefulServerSocket.portion));
-    expect(served + refused, 1500);
-    await socket.finish();
-  }, testOn: 'linux');
 
   test('says how many files there is room for: less than are free, and less '
       'with each that is open', () async {
@@ -774,6 +845,18 @@ Future<void> _connectEach((SendPort, List<int>) to) async {
   for (final socket in sockets) {
     socket.destroy();
   }
+}
+
+/// A clock that the test moves.
+final class _Clock implements Stopwatch {
+  @override
+  Duration elapsed = Duration.zero;
+
+  @override
+  void start() {}
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// A connection of which only its end matters.
