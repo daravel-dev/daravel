@@ -29,6 +29,7 @@ import 'column_names.dart';
 import 'model_definition.dart';
 import 'model_query.dart';
 import 'observer.dart';
+import 'query_row.dart';
 import 'relations.dart';
 
 part 'model_json.dart';
@@ -49,6 +50,27 @@ final class MassAssignmentException implements Exception {
   String toString() =>
       'MassAssignmentException: [$attribute] is not fillable on [$table]. '
       'Add it to fillable or use forceFill().';
+}
+
+/// Thrown when something needs an attribute that was not read from the
+/// database: a write, a delete or a refresh of a model that was read without
+/// its key, which cannot tell its row (Laravel's
+/// `MissingAttributeException`).
+final class MissingAttributeException implements Exception {
+  /// Thrown when [attribute] was not read for a model of [table].
+  const MissingAttributeException(this.attribute, this.table);
+
+  /// The attribute that was not read.
+  final String attribute;
+
+  /// The model's table.
+  final String table;
+
+  @override
+  String toString() =>
+      'MissingAttributeException: [$attribute] was not retrieved for this '
+      'model of [$table], so it cannot tell which row it is. Add '
+      "'$attribute' to the select it is read with.";
 }
 
 /// Thrown by `findOrFail()` and friends.
@@ -288,6 +310,8 @@ final class _LentAttributes extends UnmodifiableMapBase<String, Object?> {
 /// ([_ModelClass]).
 abstract base class _ModelHooks implements JsonSerializable, Responsable {
   /// Replaces every attribute from a database row. Called by the query.
+  /// Of a [row] you give it yourself, a list or map in it (JSON, bytes) is
+  /// copied, so a later change of yours is not one of the model.
   void hydrateFrom(Map<String, Object?> row, {DatabaseManager? db}) =>
       (this as Model)._hydrateFrom(row, db);
 
@@ -313,6 +337,10 @@ abstract base class _ModelHooks implements JsonSerializable, Responsable {
   /// write them (`HasAttributes::attributesToArray`): an append that names
   /// an existing attribute replaces it in place, and a
   /// [Cast.dateTimeFormat] attribute is written in its format, in UTC.
+  ///
+  /// A model that its own loaded relations lead back to (`post.author`,
+  /// `author.posts`) is written there with its attributes and appends, and
+  /// without its relations, as Laravel does.
   @override
   Map<String, Object?> toJson() => (this as Model)._toJson();
 }
@@ -432,6 +460,10 @@ abstract base class Model extends _ModelHooks {
   // one of them goes by the row. Null otherwise. Replaced, never changed
   // in place, as `_original` is.
   Map<String, Object?>? _written;
+
+  // Whether the model holds a row that was read, rather than one the
+  // application made and set [exists] on.
+  bool _wasRead = false;
   Map<String, Object?> get _row => _written ?? _original;
 
   // Columns written by a save whose observer then threw: the row holds
@@ -545,6 +577,11 @@ abstract base class Model extends _ModelHooks {
     }
     // One copy of the row, which `_original` shares until the first write.
     final attributes = Map<String, Object?>.of(row);
+    if (!makingModelsOfQueryRows) {
+      attributes.updateAll(
+        (_, value) => _isMutable(value) ? _copied(value) : value,
+      );
+    }
     Map<String, Object?>? pivotColumns;
     for (final key in row.keys) {
       if (key.startsWith('pivot_')) {
@@ -559,6 +596,7 @@ abstract base class Model extends _ModelHooks {
     _unsure = const {};
     _unsureKeys = null;
     exists = true;
+    _wasRead = true;
     _db = db;
     if (pivotColumns != null) {
       pivot = pivotColumns;
@@ -616,6 +654,7 @@ abstract base class Model extends _ModelHooks {
     _unsure = const {};
     _unsureKeys = null;
     exists = true;
+    _wasRead = true;
     _managerRef = manager;
   }
 
@@ -1055,9 +1094,13 @@ abstract base class Model extends _ModelHooks {
 
   /// The key a model that exists finds its row by (Laravel's
   /// `getKeyForSaveQuery()` and `getKeyForSelectQuery()`): the one it was
-  /// read or last saved with, or its current [key] when it holds none. In
-  /// the observers of a save that changed the key it is the new one, where
-  /// Laravel's still names the row that is gone.
+  /// read or last saved with. In the observers of a save that changed the
+  /// key it is the new one, where Laravel's still names the row that is gone.
+  ///
+  /// Null for a model that was read without its key, also once one is set
+  /// on it: the methods below throw a [MissingAttributeException] then,
+  /// where Laravel's write to the row of the key that was set. A model the
+  /// application made itself, with [exists] set, goes by its current [key].
   ///
   /// [save], [delete], [forceDelete], [refresh], [fresh] and [increment]
   /// go by it, so a key changed on the model and not yet saved is written
@@ -1069,7 +1112,18 @@ abstract base class Model extends _ModelHooks {
   /// a transaction rolled the write back. The next of the methods above
   /// looks which key has a row, before its observers run, and this is that
   /// key from then on.
-  Object? get keyForSaveQuery => _row[modelDefinition.primaryKey] ?? key;
+  Object? get keyForSaveQuery =>
+      _row[modelDefinition.primaryKey] ?? (_wasRead ? null : key);
+
+  /// Refuses a model that was read without its key: nothing tells its row.
+  void _requireKey() {
+    if (_wasRead && _unsureKeys == null) {
+      final primaryKey = modelDefinition.primaryKey;
+      if (_row[primaryKey] == null) {
+        throw MissingAttributeException(primaryKey, table);
+      }
+    }
+  }
 
   /// Finds the row of a model whose save changed the key and then threw
   /// ([_unsureKeys]), so [keyForSaveQuery] names it; false when it is gone.
@@ -1154,6 +1208,9 @@ abstract base class Model extends _ModelHooks {
     if (exists && _unsureKeys != null) {
       await _requireRow();
     }
+    if (exists && _hasUnsaved) {
+      _requireKey();
+    }
     if (_unheard) {
       await null;
     } else if (!await _fire(ModelEvent.saving)) {
@@ -1163,6 +1220,7 @@ abstract base class Model extends _ModelHooks {
       return _insert();
     }
     if (_hasUnsaved) {
+      _requireKey();
       if (_unheard) {
         await null;
       } else if (!await _fire(ModelEvent.updating)) {
@@ -1244,6 +1302,7 @@ abstract base class Model extends _ModelHooks {
       await _query().builder.insert(row);
     }
     exists = true;
+    _wasRead = false;
     wasRecentlyCreated = true;
     // Those of a row this model had before it was deleted.
     _unsureKeys = null;
@@ -1401,6 +1460,7 @@ abstract base class Model extends _ModelHooks {
     if (!exists) {
       return false;
     }
+    _requireKey();
     if (_unsureKeys != null) {
       modelDefinition.softDeletes ? await _requireRow() : await _findRow();
     }
@@ -1441,6 +1501,7 @@ abstract base class Model extends _ModelHooks {
     if (!exists) {
       return false;
     }
+    _requireKey();
     if (_unsureKeys != null) {
       await _findRow();
     }
@@ -1462,8 +1523,11 @@ abstract base class Model extends _ModelHooks {
     if (!modelDefinition.softDeletes) {
       throw StateError('Model [$table] does not use soft deletes.');
     }
-    if (exists && _unsureKeys != null) {
-      await _requireRow();
+    if (exists) {
+      _requireKey();
+      if (_unsureKeys != null) {
+        await _requireRow();
+      }
     }
     if (_unheard) {
       await null;
@@ -1488,6 +1552,7 @@ abstract base class Model extends _ModelHooks {
   /// ([ModelDefinition.generated]) come back as the database computed
   /// them.
   Future<Model> refresh() async {
+    _requireKey();
     if (_unsureKeys != null) {
       await _requireRow();
     }
@@ -1505,9 +1570,12 @@ abstract base class Model extends _ModelHooks {
 
   /// A fresh copy from the database (or `null` when gone) of the row the
   /// model was read or last saved as.
-  Future<Model?> fresh() async => _unsureKeys == null || await _findRow()
-      ? await _query().withTrashed().whereKey(keyForSaveQuery).first()
-      : null;
+  Future<Model?> fresh() async {
+    _requireKey();
+    return _unsureKeys == null || await _findRow()
+        ? await _query().withTrashed().whereKey(keyForSaveQuery).first()
+        : null;
+  }
 
   /// Updates the `updated_at` timestamp.
   Future<bool> touch() async {
@@ -1524,7 +1592,7 @@ abstract base class Model extends _ModelHooks {
   /// the new value of [column] and [extra] first, then `updating` fires
   /// (`false` cancels the write: this returns 0 and the model keeps the
   /// values unsaved), and the row is updated by the key the model was read
-  /// or last saved with (its current key when it was read without one),
+  /// or last saved with (a [MissingAttributeException] without one),
   /// without global scopes. The database raises [column] itself
   /// (`hits = hits + 1`): a value an `updating` observer sets for [column]
   /// is not written, a `NULL` column stays `NULL`, and a value [extra]
@@ -1637,6 +1705,7 @@ abstract base class Model extends _ModelHooks {
     // The row as it was read or last saved, as Laravel's
     // getKeyForSaveQuery: neither [extra], an observer nor an unsaved
     // change of the key moves the write to another row.
+    _requireKey();
     if (_unsureKeys != null) {
       await _requireRow();
     }
@@ -2167,7 +2236,7 @@ abstract base class Model extends _ModelHooks {
   Future<Map<String, List<Object?>>> toggle(String name, Object ids) =>
       _pivotRelation(name).toggle(this, database, ids);
 
-  /// Updates the pivot row of [id].
+  /// Updates the pivot row of [id], a key or a model.
   Future<int> updateExistingPivot(
     String name,
     Object id,
@@ -2296,6 +2365,57 @@ abstract base class Model extends _ModelHooks {
   };
 
   Map<String, Object?> _toJson() {
+    final open = _jsonOpen;
+    if (open != null) {
+      return _toJsonOnce(open);
+    }
+    if (_jsonDepth > 0) {
+      return _toJsonMap();
+    }
+    try {
+      return _toJsonMap();
+    } catch (_) {
+      if (!_jsonLoops) {
+        rethrow;
+      }
+    }
+    // Found far below: begun again, so the first model met a second time
+    // is the one written without its relations. By the outermost model, when
+    // that one writes itself ([writeJson]).
+    _jsonLoops = false;
+    if (_jsonDirect) {
+      throw StateError('The loaded relations of [$runtimeType] have no end.');
+    }
+    try {
+      return _toJsonOnce(_jsonOpen = Set.identity());
+    } finally {
+      _jsonOpen = null;
+    }
+  }
+
+  /// [_toJsonMap] with the models being written kept in [open].
+  Map<String, Object?> _toJsonOnce(Set<Model> open) {
+    if (open.add(this)) {
+      try {
+        return _toJsonMap();
+      } finally {
+        open.remove(this);
+      }
+    }
+    if (!_jsonAgain.add(this)) {
+      throw StateError(
+        'The appended attributes of [$runtimeType] lead back to it, so its '
+        'JSON would have no end. Hide one of them (makeHidden).',
+      );
+    }
+    try {
+      return _toJsonMap(relations: false);
+    } finally {
+      _jsonAgain.remove(this);
+    }
+  }
+
+  Map<String, Object?> _toJsonMap({bool relations = true}) {
     final visible = _visibleNames;
     final hidden = _hiddenNames;
     bool show(String key) => _shows(key, visible, hidden);
@@ -2319,14 +2439,19 @@ abstract base class Model extends _ModelHooks {
     if (_appendedNames case final appends?) {
       for (final key in appends) {
         if (show(key)) {
-          result[key] = _serialize(getAttr<Object?>(key));
+          result[key] = _serializeHeld(getAttr<Object?>(key));
         }
       }
+    }
+    if (!relations) {
+      return result;
     }
     final snake = modelDefinition.snakeAttributes ?? snakeAttributes;
     for (final entry in _relations.entries) {
       if (show(entry.key)) {
-        result[snake ? _snake(entry.key) : entry.key] = _serialize(entry.value);
+        result[snake ? _snake(entry.key) : entry.key] = _serializeHeld(
+          entry.value,
+        );
       }
     }
     if (pivot != null && show('pivot')) {
@@ -2509,8 +2634,15 @@ abstract base class Model extends _ModelHooks {
   /// that map; false, with [out] to be taken back to where it was, for a
   /// model that has to go through it.
   @internal
-  static bool writeJson(Model model, JsonUtf8Writer out) =>
-      _writeModel(model, out);
+  static bool writeJson(Model model, JsonUtf8Writer out) {
+    final outer = _jsonDirect;
+    _jsonDirect = true;
+    try {
+      return _writeModel(model, out);
+    } finally {
+      _jsonDirect = outer;
+    }
+  }
 
   bool get _usesFrameworkJson =>
       toJson == super.toJson && getAttr == super.getAttr;
@@ -2525,6 +2657,50 @@ abstract base class Model extends _ModelHooks {
         .toLowerCase(),
   );
   static final Map<String, String> _snakeNames = <String, String>{};
+
+  /// [value], a relation or an append of this model, as [_serialize] writes
+  /// it. Relations that lead back to this model would be written without an
+  /// end: from [_jsonLoopDepth] on the models on the way are kept, and one
+  /// met again ends the writing, which [toJson] begins anew. A loop always
+  /// gets there, and the JSON of an ordinary answer keeps nothing.
+  Object? _serializeHeld(Object? value) {
+    if (value == null) {
+      return null;
+    }
+    if (_jsonOpen != null) {
+      return _serialize(value);
+    }
+    final deep = _jsonDepth >= _jsonLoopDepth;
+    if (deep && !_jsonDeep.add(this)) {
+      _jsonLoops = true;
+      throw StateError(
+        'The loaded relations of [$runtimeType] lead back to it.',
+      );
+    }
+    _jsonDepth++;
+    try {
+      return _serialize(value);
+    } finally {
+      _jsonDepth--;
+      if (deep) {
+        _jsonDeep.remove(this);
+      }
+    }
+  }
+
+  static const int _jsonLoopDepth = 64;
+  static int _jsonDepth = 0;
+  static final Set<Model> _jsonDeep = Set.identity();
+
+  // Whether [_jsonDeep] met a model again, and the models being written
+  // from then on: those with their relations, and those without.
+  static bool _jsonLoops = false;
+  static Set<Model>? _jsonOpen;
+  static final Set<Model> _jsonAgain = Set.identity();
+
+  // Whether a model writes itself now: a loop below it is begun again by
+  // its `toJson`, which the writer falls back to, not by one on the way.
+  static bool _jsonDirect = false;
 
   /// A value as `toJson` writes it, through collections: a [Model] (also
   /// inside any `Iterable` or string-keyed `Map`, at any depth) becomes its

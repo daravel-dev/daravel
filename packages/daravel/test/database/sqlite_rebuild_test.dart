@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -353,6 +355,76 @@ void main() {
         db.statement("INSERT INTO t (status) VALUES ('z')"),
         throwsA(isA<QueryException>()),
       );
+    });
+
+    group('a CHECK the application wrote stays:', () {
+      for (final (name, column, change, bad) in [
+        (
+          'one with a name',
+          'status INTEGER CONSTRAINT valid CHECK (status IN (0, 1))',
+          (Blueprint t) => t.integer('status').change(),
+          '2',
+        ),
+        (
+          'a list of numbers',
+          'status INTEGER CHECK (status IN (0, 1))',
+          (Blueprint t) => t.bigInteger('status').change(),
+          '2',
+        ),
+        (
+          'a named list of an enumeration column',
+          "status VARCHAR(255) CONSTRAINT known CHECK (status IN ('a', 'b'))",
+          (Blueprint t) => t.string('status').change(),
+          "'c'",
+        ),
+        (
+          'a list on a type no enumeration has',
+          "status TEXT CHECK (status IN ('a', 'b'))",
+          (Blueprint t) => t.string('status').change(),
+          "'c'",
+        ),
+        (
+          'beside the list of the enumeration',
+          "status VARCHAR(255) CHECK (status IN ('a', 'b')) "
+              "CHECK (\"status\" IN ('a', 'b', 'c'))",
+          (Blueprint t) => t.string('status').change(),
+          "'c'",
+        ),
+      ]) {
+        test(name, () async {
+          await run(['CREATE TABLE t (id INTEGER PRIMARY KEY, $column)']);
+          await schema.table('t', change);
+          // Again: the type is that of an enumeration now.
+          await schema.table('t', change);
+          await expectLater(
+            db.statement('INSERT INTO t (status) VALUES ($bad)'),
+            throwsA(isA<QueryException>()),
+          );
+        });
+      }
+
+      test('the list that an enumeration of Daravel or Laravel wrote goes, '
+          'and is told when none takes its place', () async {
+        for (final column in [
+          "\"status\" VARCHAR(255) NOT NULL CHECK (\"status\" IN ('a', 'b'))",
+          "\"status\" varchar check (\"status\" in ('a', 'b')) not null",
+        ]) {
+          final told = <String>[];
+          await IOOverrides.runZoned(() async {
+            await run(['DROP TABLE IF EXISTS t', 'CREATE TABLE t ($column)']);
+            await schema.table(
+              't',
+              (t) => t.enumeration('status', ['a', 'c']).change(),
+            );
+            expect(told, isEmpty);
+            await run(["INSERT INTO t VALUES ('c')"]);
+            await schema.table('t', (t) => t.string('status').change());
+            await run(["INSERT INTO t VALUES ('free')"]);
+          }, stderr: () => _Stderr(told));
+          expect(told.single, startsWith('SQLite: change() of t.status '));
+          expect(told.single, contains("IN ('a', 'c')"));
+        }
+      });
     });
 
     test('the enum list of another column is still checked', () async {
@@ -974,4 +1046,16 @@ final class _RollsBack implements QueryExecutor {
     String sql, [
     List<Object?> bindings = const <Object?>[],
   ]) => _inner.select(sql, bindings);
+}
+
+final class _Stderr implements Stdout {
+  _Stderr(this.lines);
+
+  final List<String> lines;
+
+  @override
+  void writeln([Object? object = '']) => lines.add('$object');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

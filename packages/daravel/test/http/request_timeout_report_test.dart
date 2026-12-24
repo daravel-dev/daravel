@@ -271,6 +271,12 @@ void main() {
     expect(warnings('after its timeout'), hasLength(1));
   });
 
+  test('the answer names a limit below a second', () async {
+    final response = await get('/handler');
+    expect(response.status, 503);
+    expect(await response.bodyText(), contains('within 0.1s.'));
+  });
+
   test("the route's pattern stands for the path", () async {
     expect((await get('/users/4711')).status, 503);
     expect(

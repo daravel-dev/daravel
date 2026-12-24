@@ -188,6 +188,8 @@ void main() {
       test('its request was cancelled at the timeout, with the $store '
           'store', () async {
         final goesOn = Completer<void>();
+        // The limit holds for the repeats too: a machine under load needs
+        // more than an instant to find the key taken.
         await boot(
           (r) => r
               .post('/orders', (_) async {
@@ -195,8 +197,7 @@ void main() {
                 await goesOn.future;
                 return Response.created(await DB.table('orders').first());
               })
-              // Enough for the commit, however busy the machine is.
-              .timeout(const Duration(seconds: 1))
+              .timeout(const Duration(seconds: 2))
               .idempotent(store: store),
           env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
         );
@@ -260,7 +261,7 @@ void main() {
                 }
               }),
             )
-            .timeout(const Duration(milliseconds: 100))
+            .timeout(const Duration(seconds: 2))
             .idempotent(store: 'database'),
         env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
       );
@@ -268,7 +269,10 @@ void main() {
       expect(runs, 0);
       slow = false;
       goesOn.complete();
-      expect((await sendOnceEnded('/orders')).status, 201);
+      final second = await sendOnceEnded('/orders');
+      expect(second.status, 201);
+      expect(second.headers.has('idempotency-replayed'), isFalse);
+      expect(runs, 1);
       expect(await orders(), 1);
     });
   });

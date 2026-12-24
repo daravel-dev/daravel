@@ -1,3 +1,0 @@
-### Fixed
-
-- `.idempotent()`: a repeat whose stored answer is damaged (a file or a row that was cut off, a value of another program) gets a final `409`, with `Idempotency-Replayed: true` and without `Retry-After`, and does not run; the key is free again when its `ttl:` ends (a Redis key that another program wrote without an end stays until you forget it). Before, depending on the store and the damage, the handler ran again, or every repeat got a `503` or a `500`. The answer tells the client to find out whether the request was carried out before it uses a new key. The log names the route, the store and the entry to forget, without the client's key and the answer; the error of the `500` could quote the answer.

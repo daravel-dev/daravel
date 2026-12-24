@@ -19,6 +19,7 @@ import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
+import 'query_row.dart';
 import 'relations.dart';
 
 /// Model-aware query (Laravel's Eloquent `Builder`): wraps a [QueryBuilder]
@@ -1365,7 +1366,13 @@ final class ModelQuery<T extends Model> {
     bool groups,
   ) async {
     final autoload = groups || Model.automaticallyEagerLoad;
-    final models = ModelCollection<T>(definition.hydrateAll(rows, db: _db));
+    makingModelsOfQueryRows = true;
+    final ModelCollection<T> models;
+    try {
+      models = ModelCollection<T>(definition.hydrateAll(rows, db: _db));
+    } finally {
+      makingModelsOfQueryRows = false;
+    }
     if (Model.anyHearsRetrieved(models)) {
       final allowed = Future<bool>.value(true);
       for (final model in models) {
@@ -1732,8 +1739,12 @@ final class ModelQuery<T extends Model> {
   }
 
   /// The models one at a time, read [size] rows per query.
-  Stream<T> lazy([int size = 500]) async* {
-    final scoped = _applyScopes();
+  Stream<T> lazy([int size = 500]) => _lazy(_applyScopes(), size);
+
+  static Stream<T> _lazy<T extends Model>(
+    ModelQuery<T> scoped,
+    int size,
+  ) async* {
     await for (final row in scoped._compiled().lazy(size)) {
       yield (await scoped._hydrateAll([row])).first;
     }
@@ -1762,8 +1773,10 @@ final class ModelQuery<T extends Model> {
     Map<String, Object?> values = const {},
   ]) async {
     final query = _copy();
-    return await query._copy().where(attributes).first() ??
-        await query.createOrFirst(attributes, values);
+    final key = {...attributes};
+    final rest = {...values};
+    return await query._copy().where(key).first() ??
+        await query.createOrFirst(key, rest);
   }
 
   /// Creates the row; when a unique index already holds it (another
@@ -1776,6 +1789,7 @@ final class ModelQuery<T extends Model> {
     Map<String, Object?> values = const {},
   ]) async {
     final row = {...attributes, ...values};
+    final key = {...attributes};
     final query = _copy();
     try {
       return _db.inTransactionOn(definition.connection)
@@ -1785,7 +1799,7 @@ final class ModelQuery<T extends Model> {
             )
           : await create(row);
     } on UniqueConstraintViolationException {
-      final existing = await query.where(attributes).first();
+      final existing = await query.where(key).first();
       if (existing == null) {
         rethrow;
       }
@@ -1799,8 +1813,8 @@ final class ModelQuery<T extends Model> {
     Map<String, Object?> attributes, [
     Map<String, Object?> values = const {},
   ]) async {
-    final existing = await _copy().where(attributes).first();
-    return existing ?? make({...attributes, ...values});
+    final row = {...attributes, ...values};
+    return await _copy().where(attributes).first() ?? make(row);
   }
 
   /// The row matching [attributes] updated with [values], or created with
@@ -1810,9 +1824,10 @@ final class ModelQuery<T extends Model> {
     Map<String, Object?> attributes,
     Map<String, Object?> values,
   ) async {
+    final changes = {...values};
     final model = await firstOrCreate(attributes, values);
     if (!model.wasRecentlyCreated) {
-      await model.update(values);
+      await model.update(changes);
     }
     return model;
   }

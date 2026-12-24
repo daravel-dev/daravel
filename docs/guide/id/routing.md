@@ -473,7 +473,7 @@ yang dihitung sebelum upgrade tidak dibaca lagi, dan setiap batas mulai dari
 awal satu kali.
 
 ## Percobaan ulang yang aman
-<!-- sha256:dd61a11e669f -->
+<!-- sha256:a59f8a5b51dc -->
 
 Sebuah ponsel mengirim `POST /orders`, server menulis pesanannya, lalu
 jawabannya hilang di perjalanan pulang. Aplikasi tidak tahu bagian mana yang
@@ -668,7 +668,9 @@ kali tunggu seperti itu, atau dua bila store mulai menggantung tepat setelah
 memberikan lock. Setelah handler, jawaban dicoba ditulis sampai tiga kali
 dengan total jeda 1,2 detik: store yang mulai menggantung di tengah jalan
 menunda jawaban yang sudah selesai sekitar 4 detik pada Redis yang koneksinya
-terbuka. Setelah itu client menerima jawabannya, dan server terus mencoba
+terbuka. Percobaan yang lebih lama dari `lockFor:` dianggap gagal, juga pada
+store yang tidak punya batas waktu sendiri. Setelah itu client menerima
+jawabannya, dan server terus mencoba
 menyimpannya sekali per detik, selama 30 kali `lockFor:` atau selama timeout
 request-nya, mana yang lebih lama. Pengulangan yang datang sementara itu
 mendapat `503` atau `409`, bukan eksekusi kedua. Tersisa tiga keadaan yang
@@ -723,7 +725,10 @@ MariaDB 11.6 ke atas). Sebelum handler mulai, jawabannya `503` dengan
 mencobanya lagi sendiri. Di PostgreSQL pada `REPEATABLE READ` atau
 `SERIALIZABLE`, pengulangan yang transaksinya dimulai sebelum request pertama
 selesai tidak bisa membaca jawabannya: hasilnya `503` yang sama, dan percobaan
-berikutnya mendapatkannya.
+berikutnya mendapatkannya. Pada `SERIALIZABLE`, PostgreSQL juga bisa menolak
+commit transaksi itu (error `40001`) saat route sudah menjawab: beri ia
+`attempts`, kalau tidak, request-nya berakhir dengan `500` dan tidak ada
+apa pun darinya yang disimpan.
 
 **Kapan ia dianggap request lain.** Yang dibandingkan adalah path, query,
 media type, dan body (untuk form dengan file: field-nya serta nama, tipe, dan

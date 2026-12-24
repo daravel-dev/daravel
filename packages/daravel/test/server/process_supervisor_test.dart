@@ -10,7 +10,29 @@ import 'package:test/test.dart';
 /// `ProcessSupervisor` (ADR-027): N copies of a program on consecutive
 /// ports, each told its index, restarted when they exit, stopped together.
 void main() {
-  final script = p.join('test', 'server', 'fixtures', 'child_server.dart');
+  // Compiled once: a start of the source needs 12 s of processor time, on a
+  // busy machine 107 s on the clock, and a test here waits for two in a row.
+  final built = Directory.systemTemp.createTempSync('daravel_child_');
+  final script = p.join(built.path, 'child_server.dill');
+
+  setUpAll(() async {
+    final compiled = await Process.run(Platform.resolvedExecutable, [
+      'compile',
+      'kernel',
+      p.join('test', 'server', 'fixtures', 'child_server.dart'),
+      '-o',
+      script,
+    ]);
+    expect(compiled.exitCode, 0, reason: '${compiled.stderr}');
+  });
+
+  tearDownAll(() {
+    try {
+      built.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Windows may still hold a file of a child that has just ended.
+    }
+  });
 
   /// A port whose next one is free too: the children take `port` and
   /// `port + 1`. Checking only `port` let another test's server sit on
@@ -64,9 +86,8 @@ void main() {
     options: ServeOptions(
       host: '127.0.0.1',
       port: port,
-      // A child is a fresh `dart` process that compiles its script first.
-      // On a loaded macOS runner one start took about 40 seconds, and the
-      // crash test's one deadline covers two starts of the same child.
+      // A child is a fresh `dart` process, and the crash test's one deadline
+      // covers two starts of the same child.
       readyTimeout: const Duration(seconds: 180),
       shutdownTimeout: const Duration(seconds: 5),
     ),

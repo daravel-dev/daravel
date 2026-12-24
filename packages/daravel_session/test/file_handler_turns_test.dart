@@ -92,6 +92,46 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('without a lock file that can be opened a session still ends', () async {
+    // As one that belongs to another user.
+    Directory(p.join(dir.path, '.daravel-remove.lock')).createSync();
+    await handler.write('session', 'a:0:{}');
+    expect(await handler.remove('session'), isTrue);
+    expect(await handler.read('session'), isNull);
+    expect(await handler.remove('session'), isFalse);
+    await handler.write('session', 'a:0:{}');
+    await handler.destroy('session');
+    expect(await handler.read('session'), isNull);
+  });
+
+  test('in a read-only directory the error is that of the delete', () async {
+    await handler.write('session', 'a:0:{}');
+    Process.runSync('chmod', ['555', dir.path]);
+    addTearDown(() => Process.runSync('chmod', ['755', dir.path]));
+    try {
+      File(p.join(dir.path, 'other')).writeAsStringSync('');
+      markTestSkipped('root writes everywhere');
+      return;
+    } on FileSystemException {
+      // As it should.
+    }
+    debugDelete = deleteNow;
+    for (final turns in [false, true]) {
+      debugDeletesInTurn = turns;
+      await expectLater(
+        handler.remove('session'),
+        throwsA(
+          isA<PathAccessException>().having(
+            (error) => p.basename(error.path!),
+            'path',
+            'session',
+          ),
+        ),
+        reason: '$turns',
+      );
+    }
+  }, testOn: '!windows');
+
   test('a missing session, or directory, leaves no lock file', () async {
     expect(await handler.remove('session'), isFalse);
     expect(dir.listSync(), isEmpty);

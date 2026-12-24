@@ -34,7 +34,11 @@ final class ApiBreakingCommand extends DaravelCommand {
     argParser
       ..addOption(
         'against',
-        help: 'The old API: a git ref (v1.2.0) or an OpenAPI JSON file.',
+        help:
+            'The old API: a git ref (v1.2.0) or an OpenAPI JSON file. Give '
+            'only a ref you trust, never the branch of a stranger\'s pull '
+            'request in CI: without an openapi.json committed there, its '
+            'code runs, with a copy of your .env files.',
       )
       ..addOption(
         'allow',
@@ -250,7 +254,9 @@ final class _Checkout {
   }
 
   /// What `openapi:generate` of [commit] writes in a temporary worktree.
-  /// Nothing is left, whatever happens: it holds a copy of the `.env`.
+  /// That is code of [commit], with a copy of the `.env` files. The worktree
+  /// is removed also after an error or a stop signal, not when this process
+  /// is killed; [_remove] names one that cannot be.
   Future<String> _generated(String commit) async {
     final inside = await _git(['rev-parse', '--show-prefix']);
     final signals = [
@@ -361,7 +367,7 @@ final class _Checkout {
       }
     }
     if (_stopped) {
-      throw const _NotCompared('Stopped; the temporary worktree is removed.');
+      throw const _NotCompared('Stopped.');
     }
     if (overdue) {
       throw _NotCompared(
