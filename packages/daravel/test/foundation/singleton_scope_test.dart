@@ -345,6 +345,114 @@ void _tests(ScopeOpener open) {
       });
     });
 
+    test('names the singleton that asks, not the one it was left by', () async {
+      final seen = Completer<Object>();
+      c
+        ..singleton<Helper>((c) => Helper(c.make<Visitor>()))
+        ..singleton<LazyGreeter>((c) {
+          Timer(Duration.zero, () {
+            try {
+              c.make<Helper>();
+            } on Object catch (error) {
+              seen.complete(error);
+            }
+          });
+          return LazyGreeter(c);
+        });
+      await open(c, 'A', (_) async {
+        c.make<LazyGreeter>();
+        expect(
+          await seen.future,
+          isA<ScopeRequiredException>().having(
+            (error) => '${error.path}',
+            'path',
+            '[Helper, Visitor]',
+          ),
+        );
+      });
+    });
+
+    test('writes nothing for the whole isolate, and may read', () async {
+      final writes = <String, void Function()>{
+        'Context': () => Context.add('who', 'A'),
+        'Context.addHidden': () => Context.addHidden('who', 'A'),
+        'Log.withContext': () => Log.withContext({'who': 'A'}),
+        'setCurrentLocale': () => setCurrentLocale('xx'),
+      };
+      final locale = currentLocale;
+      c.instance<Logger>(Logger());
+      final refused = <String>[];
+      c.singleton<Future<Greeter>>((_) async {
+        await Future<void>.delayed(Duration.zero);
+        for (final MapEntry(:key, :value) in writes.entries) {
+          try {
+            value();
+          } on StateError catch (error) {
+            expect(error.message, contains('Future<Greeter>'));
+            refused.add(key);
+          }
+        }
+        expect(Context.get<String>('who'), isNull);
+        expect(currentLocale, locale);
+        return Greeter(Visitor('nobody'));
+      });
+      await open(c, 'A', (_) => c.make<Future<Greeter>>());
+      expect(refused, writes.keys);
+      expect(Context.has('who'), isFalse);
+      expect(currentLocale, locale);
+    });
+
+    test('is made again when a decorated future fails', () async {
+      var tries = 0;
+      c.singleton<Future<Greeter>>((_) async => Greeter(Visitor('nobody')));
+      final seen = <Object>[];
+      for (final name in ['A', 'B']) {
+        await open(c, name, (_) async {
+          if (name == 'A') {
+            await c.make<Future<Greeter>>();
+            c.extend<Future<Greeter>>((made, _) async {
+              final greeter = await made;
+              return tries++ == 0 ? throw const FormatException('no') : greeter;
+            });
+          }
+          try {
+            seen.add(
+              await c.make<Future<Greeter>>().timeout(
+                const Duration(seconds: 5),
+              ),
+            );
+          } on Object catch (error) {
+            seen.add(error);
+          }
+        });
+      }
+      expect(seen, [isFormatException, isA<Greeter>()]);
+    });
+
+    test('keepsScoped keeps the zones a factory opened around it', () async {
+      final caught = Completer<Object>();
+      c
+        ..singleton<Helper>((c) {
+          scheduleMicrotask(() => throw const FormatException('late'));
+          return Helper(c.make<Visitor>());
+        }, keepsScoped: true)
+        ..singleton<LazyGreeter>((c) {
+          runZonedGuarded(
+            () => c.make<Helper>(),
+            (error, _) => caught.complete(error),
+          );
+          return LazyGreeter(c);
+        });
+      await open(c, 'A', (_) async {
+        c.make<LazyGreeter>();
+        expect(c.make<Helper>().visitor.name, 'A');
+        expect(
+          await caught.future.timeout(const Duration(seconds: 5)),
+          isFormatException,
+        );
+      });
+    });
+
     test('keeps the scope with keepsScoped, also below a singleton '
         'without it', () async {
       Future<Helper> later(Container c) async {
@@ -378,7 +486,7 @@ void _tests(ScopeOpener open) {
       for (final name in ['A', 'B']) {
         await open(c, name, (_) {
           expect(() => c.make<Greeter>(), _refuses(['Visitor', 'Greeter']));
-          expect(() => c.make<Helper>(), _refuses(['Visitor', 'Helper']));
+          expect(() => c.make<Helper>(), _refuses(['Visitor', 'Greeter']));
         });
       }
     });
@@ -392,20 +500,23 @@ void _tests(ScopeOpener open) {
       expect(names, ['A', 'B']);
     });
 
-    test('that fails runs again for the next that asks', () async {
+    test('that fails runs once, and each that asks gets its error', () async {
       var tries = 0;
-      c.deferred([Greeter], (c) {
-        if (tries++ == 0) {
-          throw const FormatException('not yet');
-        }
-        c.singleton<Greeter>((_) => Greeter(Visitor('nobody')));
+      c.deferred([Greeter, Helper], (c) {
+        tries++;
+        c.extend<LazyGreeter>((made, _) => made);
+        throw const FormatException('not here');
       });
-      await open(c, 'A', (_) {
-        expect(() => c.make<Greeter>(), throwsFormatException);
-        expect(c.bound<Greeter>(), isTrue);
-        expect(c.make<Greeter>().visitor.name, 'nobody');
-      });
-      expect(tries, 2);
+      for (final name in ['A', 'B']) {
+        await open(c, name, (_) {
+          expect(() => c.make<Greeter>(), throwsFormatException);
+          expect(() => c.make<Helper>(), throwsFormatException);
+          expect(c.bound<Greeter>(), isTrue);
+        });
+      }
+      expect(tries, 1, reason: 'what it registered before stays');
+      c.instance<Greeter>(Greeter(Visitor('nobody')));
+      expect(c.make<Greeter>().visitor.name, 'nobody');
     });
   });
 

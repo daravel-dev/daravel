@@ -59,7 +59,7 @@ final class _Binding {
 /// scope. What the factory starts and leaves behind stays in that zone, and
 /// finds no scope there once the factory has returned.
 final class _SingletonBuild {
-  _SingletonBuild(this.container, this.key, this.scope, this.caller)
+  _SingletonBuild(this.container, this.key, this.scope)
     : _start = container._resolutionStack.length;
 
   final Container container;
@@ -71,8 +71,6 @@ final class _SingletonBuild {
   /// itself is another one, and ends with what it made.
   Scope? scope;
 
-  /// The zone the singleton was asked for in, which has [scope].
-  final Zone caller;
   final int _start;
 
   Never refuse(BindingKey scoped) {
@@ -150,8 +148,10 @@ final class Container {
   /// request. It keeps the rest of its zone, a transaction and the zone its
   /// errors go to included: a loop belongs in `runDetached`. A singleton that
   /// is a `Future` is forgotten when it fails, and the next request builds it
-  /// again; one that others already wait for belongs in a `SharedResult`,
-  /// whose error reaches each of them.
+  /// again. The error of one that nobody awaits is not reported, and requests
+  /// that wait for one together do not all get it: a `SharedResult` held by
+  /// the singleton gives it to each. It keeps that error, so put a new one in
+  /// its place when it has failed.
   ///
   /// With [keepsScoped] the factory may take them, also later, and every
   /// later request gets those of the first.
@@ -191,10 +191,7 @@ final class Container {
     final key = _canonical(BindingKey(T, name));
     final existing = _instances[key];
     if (existing != null) {
-      _instances[key] = _forSingleton(
-        key,
-        () => decorator(existing as T, this),
-      );
+      _keep(key, _forSingleton(key, () => decorator(existing as T, this)));
       return;
     }
     _extenders
@@ -234,8 +231,8 @@ final class Container {
 
   /// Registers [register] to run lazily the first time any of [provides] is
   /// resolved (deferred service providers). It is refused what belongs to one
-  /// request, as the factory of a [singleton]. One that throws runs again for
-  /// the next that asks.
+  /// request, as the factory of a [singleton]. It runs once: when it throws,
+  /// each that asks gets that error.
   void deferred(
     List<Type> provides,
     void Function(Container container) register,
@@ -324,10 +321,7 @@ final class Container {
     switch (binding.lifetime) {
       case .singleton:
         final created = _buildSingleton(key, binding);
-        _instances[key] = created;
-        if (created is Future<Object?>) {
-          _forgetFailed(key, created);
-        }
+        _keep(key, created);
         return created;
       case .transient:
         return _build(key, binding);
@@ -335,6 +329,8 @@ final class Container {
         if (scope == null) {
           final late = Zone.current[_scopeKey];
           if (late is _SingletonBuild) {
+            // One that this work makes is the one that asks.
+            _building?.refuse(key);
             throw ScopeRequiredException(
               key,
               singleton: late.key,
@@ -374,26 +370,22 @@ final class Container {
   /// wait for ever; but not its cancellation, which is of that request only.
   T _forSingleton<T>(BindingKey key, T Function() build) {
     final outer = _building;
-    final around = Zone.current[_scopeKey];
+    final scope = currentScope;
     if (_bindings[key]?.keepsScoped ?? false) {
       _building = null;
       try {
-        // The factory of another singleton asks: past its zone.
-        return around is _SingletonBuild && around.scope != null
-            ? around.caller.run(build)
-            : build();
+        // Where the factory of another singleton asks, the zone has no scope
+        // to go on with.
+        return scope == null || identical(Zone.current[_scopeKey], scope)
+            ? build()
+            : runZoned(build, zoneValues: <Object?, Object?>{_scopeKey: scope});
       } finally {
         _building = outer;
       }
     }
-    final building = _building = _SingletonBuild(
-      this,
-      key,
-      currentScope,
-      around is _SingletonBuild ? around.caller : Zone.current,
-    );
+    final building = _building = _SingletonBuild(this, key, scope);
     try {
-      return building.scope == null
+      return scope == null
           ? build()
           : runZoned(
               build,
@@ -408,19 +400,24 @@ final class Container {
     }
   }
 
-  /// Forgets the singleton [key] when the future it is fails. A later request
-  /// would wait for ever for its error, which stays in the error zone of the
-  /// first: it gets a future of its own.
-  void _forgetFailed(BindingKey key, Future<Object?> made) => unawaited(
-    made.then<void>(
-      (_) {},
-      onError: (Object _) {
-        if (identical(_instances[key], made)) {
-          _instances.remove(key);
-        }
-      },
-    ),
-  );
+  /// Keeps [made] as the singleton [key]. A future is forgotten when it fails:
+  /// a later request would wait for ever for its error, which stays in the
+  /// error zone of the first, and gets a future of its own instead.
+  void _keep(BindingKey key, Object made) {
+    _instances[key] = made;
+    if (made is Future<Object?>) {
+      unawaited(
+        made.then<void>(
+          (_) {},
+          onError: (Object _) {
+            if (identical(_instances[key], made)) {
+              _instances.remove(key);
+            }
+          },
+        ),
+      );
+    }
+  }
 
   // Not in [_makeByKey], where a closure would cost every call an allocation.
   Object _buildSingleton(BindingKey key, _Binding binding) =>
@@ -447,20 +444,23 @@ final class Container {
   }
 
   /// Runs [register], the deferred provider of [key]. What it registers stays,
-  /// so it takes nothing of a scope, as the factory of a singleton. One that
-  /// fails is there for the next that asks.
+  /// so it takes nothing of a scope, as the factory of a singleton.
+  ///
+  /// It runs once, also when it fails: a second time it would decorate and tag
+  /// again what it has registered. The next that asks gets the same error.
   void _registerDeferred(BindingKey key, void Function(Container) register) {
-    final entries = {
+    final types = [
       for (final MapEntry(:key, :value) in _deferred.entries)
-        if (identical(value, register)) key: value,
-    };
-    entries.keys.forEach(_deferred.remove);
+        if (identical(value, register)) key,
+    ];
+    types.forEach(_deferred.remove);
     try {
       _forSingleton(key, () => register(this));
-    } on Object {
-      entries.forEach((type, register) {
-        _deferred.putIfAbsent(type, () => register);
-      });
+    } on Object catch (error, stackTrace) {
+      Never again(Container _) => Error.throwWithStackTrace(error, stackTrace);
+      for (final type in types) {
+        _deferred.putIfAbsent(type, () => again);
+      }
       rethrow;
     }
   }
@@ -493,8 +493,9 @@ final class Container {
       try {
         _registerDeferred(BindingKey(next.key), next.value);
       } on Object catch (error) {
+        final again = _deferred[next.key];
         for (final MapEntry(:key, :value) in _deferred.entries) {
-          if (identical(value, next.value)) {
+          if (identical(value, again)) {
             failed[BindingKey(key)] = error;
           }
         }
@@ -819,6 +820,21 @@ final class Scope {
   /// The last opened of the waits the scope's work has open.
   @internal
   WaitMark? lastWait;
+
+  /// Throws a [StateError] in what the factory of a singleton left running,
+  /// for the calls that write [what] to the current scope and, where there is
+  /// none, for the whole isolate: said there it is of one request still, and
+  /// would reach every other.
+  @internal
+  static void ensureNotLeftBySingleton(String what) {
+    if (Zone.current[Container._scopeKey] case final _SingletonBuild build
+        when build.scope == null) {
+      throw StateError(
+        '$what belongs to one request, job or command, and this runs on after '
+        'the factory of the singleton [${build.key}], which has none.',
+      );
+    }
+  }
 
   final Map<BindingKey, Object> _instances = {};
   final List<FutureOr<void> Function()> _disposers = [];

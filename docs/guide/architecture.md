@@ -186,12 +186,16 @@ request then gets what the first one had.
 What the factory starts and leaves running, such as an `async` body after its
 first `await`, a timer or a stream it listens to, has no scope: a scoped service
 is refused there too, `Request.current` is `null`, log lines have no request id,
-and it is not cancelled with the first request. It does stay in that request's
-transaction, if there was one, so a loop or a stream for the life of the process
-belongs in `runDetached`. A singleton that is a `Future` is made again for the
-next request when it fails. Requests that wait for the same one while it fails
-would wait for ever, all but the first: let the singleton hold a `SharedResult`,
-which gives its error to each of them.
+and it is not cancelled with the first request. What would then be written for
+the whole isolate, such as `Context.add` or `setCurrentLocale`, throws a
+`StateError`. The work does stay in that request's transaction, if there was one,
+so a loop or a stream for the life of the process belongs in `runDetached`.
+
+A singleton that is a `Future` is made again for the next request when it fails.
+Requests that wait for the same one while it fails would wait for ever, all but
+the first: let the singleton hold a `SharedResult`, which gives its error to each
+of them. A `SharedResult` keeps that error, so put a new one in its place when it
+has failed.
 
 `dartisan doctor` finds these singletons before a request does. It makes every
 one that is registered, in a request of its own, and fails for each that is
