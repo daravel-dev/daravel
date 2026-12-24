@@ -22,7 +22,7 @@ Daravel itself. There is no team of its own for it. That means:
 
 | Target | Built | Loaded from Dart, one request served | Released |
 |---|---|---|---|
-| Linux x64, arm64 (glibc 2.28 or later) | yes | yes, also on glibc 2.28 itself and in an image `FROM scratch` with Dart's `/runtime` | yes |
+| Linux x64, arm64 (glibc 2.28 or later) | yes | yes, also on glibc 2.28 itself (arm64: 2.34, which Dart needs there) and in an image `FROM scratch` with Dart's `/runtime` | yes |
 | macOS arm64, x64 | yes | yes | yes |
 | Linux x64, arm64 (musl) | yes | **no: there is no Dart SDK for musl** | no |
 | Windows x64 | yes | yes | **no: the idle helper is a stand-in** |

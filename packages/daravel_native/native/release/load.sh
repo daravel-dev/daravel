@@ -49,6 +49,10 @@ case $target in
     run=(docker run --rm ${DOCKER_ARGS:-} --network none)
     # The oldest system it is for: the same bundle where glibc is 2.28.
     base=$(sed -n "s/^base_${target#linux-}=//p" "$package/native/release/build.sh")
+    # On arm64 a program of Dart itself asks for glibc 2.34; check.sh has seen
+    # that the library does not.
+    [ "$target" != linux-arm64 ] ||
+      base=quay.io/pypa/manylinux_2_34_aarch64@sha256:9499a83a7cf5aadb19f1cc97e3c91a26fc9e0dbf364601dd73a35c0fe140887e
     "${run[@]}" -v "$work/build/bundle:/app:ro" "$base" \
       sh -ec 'ldd --version | head -n 1; /app/bin/core_smoke'
     # The smallest: nothing but the /runtime of Dart's image (dart:3.14.2, for

@@ -1207,7 +1207,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:8d50ee865f53 -->
+<!-- sha256:7a3dc8bc4e33 -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1268,7 +1268,8 @@ Bila library-nya `relic_native`, server melayani dengan `dart:io`, setelah satu
 peringatan yang menyebut alasannya, jika:
 
 - platformnya tidak punya library: yang tersedia adalah untuk Linux (glibc
-  2.28 atau lebih baru), macOS, dan Windows, masing-masing di x64 dan arm64.
+  2.28 atau lebih baru; di arm64 Dart sendiri butuh 2.34), macOS, dan Windows,
+  masing-masing di x64 dan arm64.
   Alpine (musl) dan glibc yang lebih lama ditolak sebelum library dimuat; di
   target lain (32-bit, sistem operasi lain) library-nya gagal dimuat, dan
   kegagalan itu ditangkap;

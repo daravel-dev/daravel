@@ -1166,8 +1166,8 @@ packages with build hooks, and this one has one. Where `relic_native` is the
 library, the server serves with `dart:io`, after one warning that says why,
 when:
 
-- the platform has no library: there is one for Linux (glibc 2.28 or newer),
-  macOS and Windows, each on x64 and arm64. Alpine (musl) and an older glibc
+- the platform has no library: there is one for Linux (glibc 2.28 or newer; on
+  arm64 Dart itself needs 2.34), macOS and Windows, each on x64 and arm64. Alpine (musl) and an older glibc
   are refused before the library is loaded; on another target (32-bit, another
   operating system) the library does not load, which is caught;
 - the CPU lacks what the library is compiled for: on Linux, checked from
