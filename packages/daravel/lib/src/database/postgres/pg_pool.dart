@@ -69,7 +69,7 @@ final class PgWirePool implements PgPool {
   Future<T> withConnection<T>(
     Future<T> Function(PgConnection connection) body,
   ) async {
-    final connection = takeReady() ?? await acquire();
+    final connection = takeReady(pgNow()) ?? await acquire();
     final since = pgNow();
     Object? failure;
     try {
@@ -87,13 +87,13 @@ final class PgWirePool implements PgPool {
 
   /// A free connection that can be used as it is; null when one has to be
   /// waited for, reset or opened, and then [acquire] does. Who takes it gives
-  /// it back with [giveBack].
-  PgWireConnection? takeReady() {
+  /// it back with [giveBack]. It is [now] ([pgNow]).
+  PgWireConnection? takeReady(int now) {
     if (_isClosing || _free.isEmpty) {
       return null;
     }
     final connection = _free.last;
-    if (connection.isDirty || !_isUsable(connection)) {
+    if (connection.isDirty || !_isUsable(connection, now)) {
       return null;
     }
     return _free.removeLast();
@@ -107,10 +107,11 @@ final class PgWirePool implements PgPool {
     int since,
     Object? failure,
   ) {
-    connection.used += pgNow() - since;
+    final now = pgNow();
+    connection.used += now - since;
     final isBroken = failure != null && endsConnection(failure);
     if (_mayStay(connection) && !isBroken) {
-      _release(connection);
+      _release(connection, now);
       return null;
     }
     return _retire(connection, isBroken: isBroken);
@@ -138,7 +139,7 @@ final class PgWirePool implements PgPool {
       try {
         await connection.reset().timeout(_settings.connectTimeout);
         if (_mayStay(connection)) {
-          _release(connection);
+          _release(connection, pgNow());
           return;
         }
       } catch (_) {
@@ -158,12 +159,12 @@ final class PgWirePool implements PgPool {
     }
   }
 
-  void _release(PgWireConnection connection) {
+  void _release(PgWireConnection connection, int now) {
     if (_waiters.isEmpty && _readers.isEmpty) {
       _promised = 0;
       _free.add(connection);
     } else {
-      _passedOn = pgNow();
+      _passedOn = now;
       _nextWaiter()!.turn.complete(connection);
     }
   }
@@ -253,7 +254,9 @@ final class PgWirePool implements PgPool {
         await _turnedAway(connection);
       }
     }
-    return connection != null && !connection.isDirty && _isUsable(connection)
+    return connection != null &&
+            !connection.isDirty &&
+            _isUsable(connection, pgNow())
         ? connection
         : _madeReady(connection, deadline);
   }
@@ -264,7 +267,8 @@ final class PgWirePool implements PgPool {
     if (_mayGrow) {
       _grow();
     }
-    final deadline = pgDeadline(_settings.connectTimeout);
+    var now = pgNow();
+    final deadline = now + _settings.connectTimeout.inMicroseconds;
     PgWireConnection? connection;
     if (_free.isNotEmpty) {
       connection = _free.removeLast();
@@ -279,9 +283,12 @@ final class PgWirePool implements PgPool {
       if (_isClosing) {
         await _turnedAway(connection);
       }
+      now = _passedOn;
     }
     // No future more than needed: under load every query comes this way.
-    return connection != null && !connection.isDirty && _isUsable(connection)
+    return connection != null &&
+            !connection.isDirty &&
+            _isUsable(connection, now)
         ? connection
         : _madeReady(connection, deadline);
   }
@@ -303,7 +310,7 @@ final class PgWirePool implements PgPool {
     int deadline,
   ) async {
     if (connection != null) {
-      if (_isUsable(connection)) {
+      if (_isUsable(connection, pgNow())) {
         if (!connection.isDirty) {
           return connection;
         }
@@ -377,10 +384,10 @@ final class PgWirePool implements PgPool {
     }
   }
 
-  bool _isUsable(PgWireConnection connection) =>
+  bool _isUsable(PgWireConnection connection, int now) =>
       connection.isOpen &&
       connection.queries < _maxQueries &&
-      pgNow() - connection.openedAt < _maxAge &&
+      now - connection.openedAt < _maxAge &&
       connection.used < _maxUse;
 
   void _checkOpen() {
@@ -423,11 +430,11 @@ final class PgWirePool implements PgPool {
 
   /// A connection for a read that shares it: a free one first, else the one
   /// with the fewest reads. Null when [waitForLine] has to wait for one. Who
-  /// takes it gives it back with [leave].
-  PgLine? takeLine() {
-    final ready = takeReady();
+  /// takes it gives it back with [leave]. It is [now] ([pgNow]).
+  PgLine? takeLine(int now) {
+    final ready = takeReady(now);
     if (ready != null) {
-      return _begin(ready);
+      return _begin(ready, now);
     }
     if (_isClosing ||
         _free.isNotEmpty ||
@@ -436,14 +443,14 @@ final class PgWirePool implements PgPool {
         _readers.isNotEmpty) {
       return null;
     }
-    return _join();
+    return _join(now);
   }
 
   /// [takeLine], once there is one, within the connect timeout.
   Future<PgLine> waitForLine() async {
     _checkOpen();
     if (_free.isNotEmpty || _taken < _room || _mayGrow) {
-      return _begin(await acquire());
+      return _begin(await acquire(), pgNow());
     }
     final deadline = pgDeadline(_settings.connectTimeout);
     final waiter = _Waiter(deadline);
@@ -453,7 +460,8 @@ final class PgWirePool implements PgPool {
     if (_isClosing && waiter.line == null) {
       await _turnedAway(connection);
     }
-    return waiter.line ?? _begin(await _madeReady(connection, deadline));
+    return waiter.line ??
+        _begin(await _madeReady(connection, deadline), pgNow());
   }
 
   /// One read less in [line].
@@ -490,10 +498,10 @@ final class PgWirePool implements PgPool {
     giveBack(line.connection, line._since, null)?.ignore();
   }
 
-  PgLine _begin(PgWireConnection connection) {
+  PgLine _begin(PgWireConnection connection, int now) {
     final line = PgLine._(
       connection..beginSharing(hasRoom: (now) => _hasRoom(connection, now)),
-      pgNow(),
+      now,
     );
     _lines.add(line);
     // Those first that have waited longer than who needs one alone.
@@ -521,13 +529,13 @@ final class PgWirePool implements PgPool {
           ));
 
   /// The place of one more read, where the fewest are.
-  PgLine? _join() {
+  PgLine? _join(int now) {
     PgLine? best;
     for (final line in _lines) {
       if (!line._isReserved &&
           line._users < (best?._users ?? _settings.sharedReads) &&
           line.connection.takesReads &&
-          _isUsable(line.connection)) {
+          _isUsable(line.connection, now)) {
         best = line;
       }
     }
@@ -539,7 +547,7 @@ final class PgWirePool implements PgPool {
   /// [before] somebody else, by the deadline of both.
   void _fill({int before = never}) {
     while (_readers.isNotEmpty && _readers.first.deadline < before) {
-      final line = _join();
+      final line = _join(pgNow());
       if (line == null) {
         return;
       }

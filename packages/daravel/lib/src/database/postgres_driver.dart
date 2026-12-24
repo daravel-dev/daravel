@@ -1412,11 +1412,13 @@ final class PostgresDriver
     }
     // Others may join a read that shares, also on a connection that was free.
     final shares = isRead && sharedReads > 1 && pool.mayShare(sql);
+    final asked = pgNow();
     if (!shares) {
-      if (pool.takeReady() case final connection?) {
+      if (pool.takeReady(asked) case final connection?) {
         return _onReady(
           pool,
           connection,
+          asked,
           bindings,
           run,
           isScript ? null : queryTimeout,
@@ -1429,20 +1431,21 @@ final class PostgresDriver
       run,
       isScript: isScript,
       shares: shares,
+      askedAt: asked,
     );
   }
 
-  /// [run] on [connection], which was free: with one future, for this is most
-  /// queries of an application that has connections enough. An error takes a
-  /// longer way ([_failedOn]).
+  /// [run] on [connection], which was free at [since] ([pgNow]): with one
+  /// future, for this is most queries of an application that has connections
+  /// enough. An error takes a longer way ([_failedOn]).
   Future<T> _onReady<T>(
     PgWirePool pool,
     PgWireConnection connection,
+    int since,
     List<Object?> bindings,
     _Query<T> run,
     Duration? limit,
   ) {
-    final since = pgNow();
     void Function({required bool connected})? ended;
     _inFlight++;
     _lent++;
@@ -1549,13 +1552,14 @@ final class PostgresDriver
     _Query<T> run, {
     required bool isScript,
     bool shares = false,
+    int? askedAt,
   }) async {
     final pool = _session;
     final limit = isScript ? null : queryTimeout;
     final probe = PoolWaitProbe.current;
     final poolWait = poolWaits;
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
-    final asked = pgNow();
+    final asked = askedAt ?? pgNow();
     int? waited;
     _inFlight++;
     try {
@@ -1600,7 +1604,7 @@ final class PostgresDriver
       }
       // The same without a future for every step: this is each query of an
       // application.
-      final ready = pool.takeReady();
+      final ready = pool.takeReady(asked);
       // Its caller may do anything with the list while it waits.
       final values = ready != null ? bindings : PgWriter.frozen(bindings);
       final connection =
@@ -1658,7 +1662,7 @@ final class PostgresDriver
     int? began;
     Object? lastWord;
     while (true) {
-      final ready = pool.takeLine();
+      final ready = pool.takeLine(began == null ? asked : pgNow());
       final line =
           ready ??
           await _acquiring<PgLine>(

@@ -1148,11 +1148,9 @@ final class PgWireConnection implements PgConnection {
   }
 
   void _finished(_Call<Object?> call) {
-    if (_settings.sharedReads > 1) {
-      _noteRun(call);
-    }
+    final now = _settings.sharedReads > 1 ? _noteRun(call) : null;
     if (_reads case final reads?) {
-      _readFinished(reads, call);
+      _readFinished(reads, call, now);
       return;
     }
     _active = null;
@@ -1229,7 +1227,7 @@ final class PgWireConnection implements PgConnection {
           ..work = work
           ..latest = min(_latest, now + _settings.queryTimeout.inMicroseconds);
       }
-      return _enter(call, isLate: limit <= Duration.zero);
+      return _enter(call, isLate: limit <= Duration.zero, now: now);
     } catch (error, stack) {
       return _failedAtOnce(transaction, error, stack);
     }
@@ -1261,7 +1259,8 @@ final class PgWireConnection implements PgConnection {
     return told.future;
   }
 
-  Future<T> _enter<T>(_Call<T> call, {required bool isLate}) {
+  /// [call] was made [now] ([pgNow]), if that was looked up.
+  Future<T> _enter<T>(_Call<T> call, {required bool isLate, int? now}) {
     queries++;
     if (call.transaction == null) {
       call.asker = TransactionLevel.zoneToAsk;
@@ -1288,7 +1287,7 @@ final class PgWireConnection implements PgConnection {
     // caller at once, with the others still in the queue. A ROLLBACK that
     // overtook them would leave them to run outside the transaction.
     if (_active == null && _queue.isEmpty && !_isBlocked) {
-      isLate ? _tooLate(call) : _start(call);
+      isLate ? _tooLate(call) : _start(call, now);
     } else {
       call.freeze();
       _checkOpen(); // The code of a value may have closed it.
@@ -1363,7 +1362,7 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  void _start(_Call<Object?> call) {
+  void _start(_Call<Object?> call, [int? now]) {
     final transaction = call.transaction;
     if (transaction != null && call.cancellable) {
       if (call.payer?.error ?? transaction.refused case final error?) {
@@ -1405,7 +1404,7 @@ final class PgWireConnection implements PgConnection {
     }
     _active = call;
     if (_settings.sharedReads > 1) {
-      call.begun = pgNow();
+      call.begun = now ?? pgNow();
     }
     try {
       _send(call);
@@ -1935,20 +1934,21 @@ final class PgWireConnection implements PgConnection {
     };
   }
 
-  /// The next one of those sent is the one that is answered.
-  void _nextRead(_Reads reads) {
+  /// The next one of those sent is the one that is answered, from [now] on.
+  void _nextRead(_Reads reads, [int? now]) {
     final next = _active = reads.sent.isEmpty ? null : reads.sent.removeFirst();
     if (next != null) {
-      next.begun = pgNow();
+      next.begun = now ?? pgNow();
       _alarm.by(next.deadline);
     }
   }
 
   /// Keeps what the run of [call] says about the next one of its statement.
-  void _noteRun(_Call<Object?> call) {
+  /// Gives the time ([pgNow]) if it had to look.
+  int? _noteRun(_Call<Object?> call) {
     final statement = call.statement;
     if (call.simple || call.transaction != null || !statement.isRead) {
-      return;
+      return null;
     }
     final now = pgNow();
     if (call.cancelled) {
@@ -1962,9 +1962,10 @@ final class PgWireConnection implements PgConnection {
         now,
       );
     }
+    return now;
   }
 
-  void _readFinished(_Reads reads, _Call<Object?> call) {
+  void _readFinished(_Reads reads, _Call<Object?> call, int? now) {
     if (reads.isStopped && _isStopped(call)) {
       // By our cancel, or it may as well have been: that undid it.
       call.error = PgNotRun(
@@ -1972,7 +1973,7 @@ final class PgWireConnection implements PgConnection {
         wasSent: true,
       );
     }
-    _nextRead(reads);
+    _nextRead(reads, now);
     if (!call.isDropped) {
       reads.told.add(call);
     }

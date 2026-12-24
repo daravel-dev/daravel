@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'pg_alarm.dart' show pgNow;
 import 'pg_pool.dart';
 import 'sim.dart';
 
@@ -312,7 +313,7 @@ final class Play {
   Future<void> _one(Caller caller) async {
     final PgWireConnection connection;
     try {
-      connection = pool.takeReady() ?? await pool.acquire();
+      connection = pool.takeReady(pgNow()) ?? await pool.acquire();
     } catch (error) {
       _failed(caller, error);
       return;
@@ -368,7 +369,7 @@ final class Play {
       _asks(caller);
       final PgLine line;
       try {
-        line = pool.takeLine() ?? await pool.waitForLine();
+        line = pool.takeLine(pgNow()) ?? await pool.waitForLine();
       } catch (error) {
         _failed(caller, error);
         return;
