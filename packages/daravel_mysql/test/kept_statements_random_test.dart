@@ -16,6 +16,9 @@ import '../../daravel/test/database/support/kept_twins.dart';
 /// one that prepares each anew. `{db}` in a step is the database of the
 /// application, `{db}_2` another one with tables of the same names.
 ///
+/// Left out is what the guide asks a restart for: on MySQL, not on MariaDB, a
+/// number or a date that another process has made a text or a `BIT`.
+///
 /// Runs when `DARAVEL_TEST_MYSQL_ROOT` is set, a user that may create
 /// databases, with the same few seeds each time. `DARAVEL_KEPT_SECONDS` runs
 /// others for that long, `DARAVEL_KEPT_SEED` is the first of them, else one at
@@ -43,13 +46,37 @@ void main() {
       addTearDown(kept.close);
       addTearDown(fresh.close);
 
+      final version = await fresh.other.select('SELECT VERSION() AS v');
+      final isMariaDb = '${version.single['v']}'.contains('MariaDB');
+
       Future<Difference?> play(List<String> tables, List<Step> steps) async {
         await kept.begin(tables);
         await fresh.begin(tables);
+        // The columns that were numbers or dates since the statements were
+        // prepared, and those of them that another process has made another.
+        var counted = await fresh.countedColumns();
+        String? exception;
         for (final (i, step) in steps.indexed) {
           final (a, b) = (await kept.run(step), await fresh.run(step));
+          if (step case Script(:final sql)
+              when RegExp(
+                r'\b(?:alter|drop|create)\b',
+                caseSensitive: false,
+              ).hasMatch(sql)) {
+            // A change of its own has all prepared again.
+            counted = await fresh.countedColumns();
+            exception = null;
+          } else if (step is Other && !isMariaDb) {
+            final now = await fresh.countedColumns();
+            counted = counted.union(now);
+            final all = await fresh.countedColumns(all: true);
+            final texts = counted.difference(now).intersection(all);
+            exception = texts.isEmpty
+                ? null
+                : 'a number or a date made a text or a bit';
+          }
           if (a.join('\n') != b.join('\n')) {
-            return Difference(i + 1, step, a, b, null);
+            return Difference(i + 1, step, a, b, exception);
           }
         }
         final (a, b) = (await kept.contents(), await fresh.contents());
@@ -60,13 +87,14 @@ void main() {
                 const Script('(the tables)'),
                 a,
                 b,
-                null,
+                exception,
               );
       }
 
       final faults = <String>[];
       final watch = Stopwatch()..start();
       var seeds = 0;
+      var exceptions = 0;
       for (
         var seed = from;
         seconds == 0
@@ -81,11 +109,14 @@ void main() {
         if (found == null) {
           continue;
         }
-        final (few, last) = await fewest(
-          steps,
-          found,
-          (steps) => play(tables, steps),
-        );
+        if (found.exception != null) {
+          exceptions++;
+          continue;
+        }
+        final (few, last) = await fewest(steps, found, (steps) async {
+          final it = await play(tables, steps);
+          return it?.exception == null ? it : null;
+        });
         faults.add(
           'DARAVEL_KEPT_SEED=$seed\n${tables.take(2).join('\n')}\n'
           '${few.join('\n')}\n=> $last',
@@ -97,7 +128,7 @@ void main() {
       final tally =
           '$seeds seeds, ${kept.answers} answers of which ${kept.errors} were '
           'errors, prepared ${kept.prepares} times and ${fresh.prepares} times '
-          'without keeping';
+          'without keeping; $exceptions times the exception of the guide';
       if (seconds > 0) {
         print(tally);
       }
@@ -262,6 +293,17 @@ final class _Lane {
     }
   }
 
+  /// The columns that hold numbers or dates, or [all], as `table.column`.
+  Future<Set<String>> countedColumns({bool all = false}) async => {
+    for (final row in await other.select(
+      "SELECT CONCAT(table_name, '.', column_name) AS name "
+      'FROM information_schema.columns WHERE table_schema = ? AND '
+      'data_type REGEXP ?',
+      [database, if (all) '.' else 'int|decimal|float|double|date|time|year'],
+    ))
+      '${row['name']}',
+  };
+
   Future<List<String>> contents() async {
     final all = <String>[];
     for (final database in [database, '${database}_2']) {
@@ -359,12 +401,13 @@ final class _Steps {
       final any = of(anyValues);
       final looks = _shape(any);
       // What MySQL makes of a text that is no number, or no date, beside a
-      // column of one is not said either.
+      // column of one is not said either, nor of a number beside a date.
       final fits =
-          looks.isEmpty ||
+          any == null ||
           (RegExp('date|time').hasMatch(type)
-              ? looks.startsWith('t')
-              : RegExp('char|text|json|bin').hasMatch(type) ||
+              ? looks.startsWith('t') || any is DateTime
+              : looks.isEmpty ||
+                    RegExp('char|text|json|bin').hasMatch(type) ||
                     !'tx'.contains(looks[0]));
       return fits ? any : null;
     }
@@ -392,7 +435,12 @@ final class _Steps {
       for (final c in ['a', 'b', 'c', 'd'])
         if (RegExp('int|dec|double|float').hasMatch(types['$t.$c'] ?? '')) c,
     ]);
-    Object? nv() => value(t, n);
+    // Nor is a number divided by a date, when the column is one by now.
+    Object? nv() {
+      final it = value(t, n);
+      return it is DateTime || _shape(it).startsWith(RegExp('[tx]')) ? 5 : it;
+    }
+
     Object? cv() => value(t, c);
     Object? dv() => value(t, d);
     Object? ev() => value(u, e);
@@ -438,7 +486,9 @@ final class _Steps {
       ),
       ('SELECT id, $c FROM $t ORDER BY id LIMIT ? OFFSET ?', [id, id]),
       ('SELECT id, $n $sign ? AS v FROM $t ORDER BY id', [nv]),
-      ('SELECT id, ? $sign $n AS v FROM $t ORDER BY id', [nv]),
+      // Not `? / price`: how many digits it has MySQL decides anew, and
+      // otherwise, when another process has changed the table.
+      if (sign != '/') ('SELECT id, ? $sign $n AS v FROM $t ORDER BY id', [nv]),
       ('SELECT ? AS v', [cv]),
       ('SELECT CAST(? AS $cast) AS v', [cv]),
       ("SELECT ? = 'a' AS v, \"a\" AS w", [cv]),
@@ -468,7 +518,12 @@ final class _Steps {
         "SELECT id, $c->>'\$.b' AS v FROM $t WHERE $c->>'\$.b' = ? ORDER BY id",
         [cv],
       ),
-      ('SELECT id, DATE($c) AS v FROM $t WHERE DATE($c) = ? ORDER BY id', [cv]),
+      (
+        'SELECT id, DATE($c) AS v FROM $t WHERE DATE($c) = ? ORDER BY id',
+        [
+          () => of(const ['2026-01-02', '2026-01-03', null]),
+        ],
+      ),
       ('SELECT id, CONCAT($c, ?) AS v FROM $t ORDER BY id', [cv]),
     ]);
   }
@@ -504,10 +559,15 @@ final class _Steps {
   /// each look has a statement of its own here.
   static String _shape(Object? value) => switch (value) {
     String() || Map<String, Object?>() => switch ('$value') {
+      // With its length, its sign and its blanks: how many digits a quotient
+      // has comes from the first one too.
       final text when RegExp(r'^\s*[-+]?\d+\s*$').hasMatch(text) =>
-        text.trim().length > 9 ? 'I' : 'i',
+        'i${text.length}${text.trim() == text ? '' : '_'}'
+            '${text.trim().startsWith(RegExp('[-+]')) ? '-' : ''}',
       final text when double.tryParse(text)?.isFinite ?? false =>
         text.contains('e') ? 'e' : 'd${text.split('.').last.length}',
+      // No day of the calendar.
+      '2026-02-30' => 'x',
       final text when text.startsWith('20') => 't${text.length}',
       _ => 'x',
     },
@@ -534,11 +594,16 @@ final class _Steps {
       () => [
         'ALTER TABLE {db}.$t DROP ${of(const ['e', 'f'])}',
       ],
-      () => [
-        'ALTER TABLE {db}.$t RENAME COLUMN $c TO x, RENAME COLUMN '
-            '${c == 'a' ? 'b' : 'a'} TO $c, '
-            'RENAME COLUMN x TO ${c == 'a' ? 'b' : 'a'}',
-      ],
+      () {
+        final d = c == 'a' ? 'b' : 'a';
+        final was = types['$t.$c']!;
+        types['$t.$c'] = types['$t.$d']!;
+        types['$t.$d'] = was;
+        return [
+          'ALTER TABLE {db}.$t RENAME COLUMN $c TO x, '
+              'RENAME COLUMN $d TO $c, RENAME COLUMN x TO $d',
+        ];
+      },
       () => ['DROP TABLE {db}.$t; ${created('{db}.$t', isKnown: true)}'],
       () => ['CREATE INDEX i${random.nextInt(99)} ON {db}.$t ($c)'],
     ])();
@@ -655,7 +720,8 @@ final class _Steps {
         case < 92:
           steps.add(Other(change()));
         case < 96:
-          steps.add(Script(change().first));
+          // The way that empties the column first: [types] is what it is then.
+          steps.add(Script(change().last));
         default:
           steps.add(session());
       }
