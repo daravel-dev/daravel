@@ -692,7 +692,19 @@ final class Container {
           pending = Future<void>.error(error, stackTrace);
         }
         if (pending is Future<void>) {
-          _end(scope, pending, outer, onUncaughtError, onFailure);
+          // Nearly every scope has nothing to dispose of: no `await` for it.
+          pending.then<void>(
+            (_) => scope._disposeEmpty()
+                ? null
+                : _end(scope, null, outer, onUncaughtError, onFailure),
+            onError: (Object error, StackTrace stackTrace) => _end(
+              scope,
+              Future<void>.error(error, stackTrace),
+              outer,
+              onUncaughtError,
+              onFailure,
+            ),
+          );
           return;
         }
         // Only what the scope is to dispose of needs its zone.
