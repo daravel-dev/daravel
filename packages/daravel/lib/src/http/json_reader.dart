@@ -213,29 +213,30 @@ final class JsonReader {
   /// The text whose opening quote is at [_at].
   String? _string({bool isKey = false}) {
     final bytes = _bytes;
+    final length = bytes.length;
     final start = _at + 1;
     var isAscii = true;
-    var hash = 0;
-    for (var at = start; at < bytes.length; at++) {
+    var at = start;
+    while (at < length) {
       final byte = bytes[at];
-      if (byte == _quote) {
+      if (byte > _quote) {
+        if (byte == _backslash) {
+          return _escaped(start, at);
+        }
+        if (byte >= 0x80) {
+          isAscii = false;
+        }
+      } else if (byte == _quote) {
         _at = at + 1;
         return !isAscii
             ? _decoded(start, at)
             : isKey && at - start <= _longestKey
-            ? _key(start, at, hash)
+            ? _key(start, at)
             : String.fromCharCodes(bytes, start, at);
-      }
-      if (byte == _backslash) {
-        return _escaped(start, at);
-      }
-      if (byte < 0x20) {
+      } else if (byte < 0x20) {
         return _giveUp();
       }
-      if (byte >= 0x80) {
-        isAscii = false;
-      }
-      hash = (hash * 31 + byte) & 0x3FFFFFFF;
+      at++;
     }
     return _giveUp();
   }
@@ -245,16 +246,24 @@ final class JsonReader {
   static final List<String> _keys = List.filled(256, '');
   static const int _longestKey = 32;
 
-  String _key(int start, int end, int hash) {
+  String _key(int start, int end) {
     final bytes = _bytes;
-    final place = (hash ^ (hash >> 8)) & 0xFF;
+    final length = end - start;
+    // By its length and three of its letters (the quotes around an empty
+    // one): two keys of one place only take turns in it.
+    final place =
+        (length * 7 +
+            bytes[start] * 31 +
+            bytes[start + (length >> 1)] * 5 +
+            bytes[end - 1]) &
+        0xFF;
     final kept = _keys[place];
-    if (kept.length == end - start) {
+    if (kept.length == length) {
       var i = 0;
-      while (i < kept.length && kept.codeUnitAt(i) == bytes[start + i]) {
+      while (i < length && kept.codeUnitAt(i) == bytes[start + i]) {
         i++;
       }
-      if (i == kept.length) {
+      if (i == length) {
         return kept;
       }
     }
