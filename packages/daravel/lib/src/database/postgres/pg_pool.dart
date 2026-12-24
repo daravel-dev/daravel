@@ -46,8 +46,10 @@ final class PgWirePool implements PgPool {
   /// The ones of [_all] that are still opening.
   final Set<PgWireConnection> _opening = <PgWireConnection>{};
 
-  /// Why the last attempt to open one failed; null once one has opened since.
+  /// Why the last attempt to open one failed, and when; null once one has
+  /// opened since.
   Object? _refusal;
+  int _refusedAt = 0;
 
   /// Those that wait for a connection of their own, and the reads that would
   /// share one.
@@ -369,6 +371,7 @@ final class PgWirePool implements PgPool {
       } catch (error) {
         if (_isOfServer(error)) {
           _refusal = error;
+          _refusedAt = pgNow();
         }
         if (hasNoConnectionLeft(error) &&
             _all.length > 1 &&
@@ -405,13 +408,25 @@ final class PgWirePool implements PgPool {
       : error is IOException || error is pg.PgException;
 
   /// What those are told that have waited too long: that no connection became
-  /// free, or why there is none at all.
-  Object get _whyNone => switch (_refusal) {
-    final refusal?
-        when !_all.any((one) => one.isOpen && !_opening.contains(one)) =>
-      refusal,
-    _ => TimeoutException(pgPoolTimeout, _settings.connectTimeout),
-  };
+  /// free, or why there is none at all. An older refusal is not why when an
+  /// attempt since then has been without an answer for nearly the whole
+  /// connect timeout: whoever waits began a moment before it, and gives up
+  /// before it does.
+  Object get _whyNone {
+    if (_all.any((one) => one.isOpen && !_opening.contains(one))) {
+      return TimeoutException(pgPoolTimeout, _settings.connectTimeout);
+    }
+    final late = pgNow() - _settings.connectTimeout.inMicroseconds * 9 ~/ 10;
+    final refusal = _refusal;
+    if (_opening.any(
+      (one) =>
+          one.openedAt <= late &&
+          (refusal == null || one.openedAt >= _refusedAt),
+    )) {
+      return TimeoutException(pgConnectTimeout, _settings.connectTimeout);
+    }
+    return refusal ?? TimeoutException(pgPoolTimeout, _settings.connectTimeout);
+  }
 
   bool _isUsable(PgWireConnection connection, int now) =>
       connection.isOpen &&

@@ -135,6 +135,9 @@ class MySQLConnectionPool {
   /// has opened since.
   Object? _refusal;
 
+  /// Daravel: runs since then.
+  final Stopwatch _sinceRefusal = Stopwatch()..start();
+
   /// Daravel: how long each connection that is being opened has taken.
   final Set<Stopwatch> _openings = {};
 
@@ -143,14 +146,14 @@ class MySQLConnectionPool {
   Object? get whyNone {
     if (allConnectionsQty > 0) return null;
     // The task began to wait a moment before it began to open one, and gives
-    // up before that does.
-    final isLate =
-        _openings.any((it) => it.elapsedMilliseconds >= timeoutMs * 0.9);
-    return _refusal ??
-        (isLate
-            ? TimeoutException(
-                'MySQL connection timed out', Duration(milliseconds: timeoutMs))
-            : null);
+    // up before that does. A refusal from before then is not why.
+    final isLate = _openings.any((it) =>
+        it.elapsedMilliseconds >= timeoutMs * 0.9 &&
+        (_refusal == null || it.elapsed <= _sinceRefusal.elapsed));
+    return isLate
+        ? TimeoutException(
+            'MySQL connection timed out', Duration(milliseconds: timeoutMs))
+        : _refusal;
   }
 
   /// Daravel: how many tasks have come that [takeReady] had nothing for.
@@ -524,6 +527,7 @@ class MySQLConnectionPool {
               error is MySQLException ||
               error is TimeoutException)) {
         _refusal = error;
+        _sinceRefusal.reset();
       }
       if (opening != null) {
         _connecting.remove(opening);

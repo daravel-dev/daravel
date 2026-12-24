@@ -190,8 +190,13 @@ void main() {
     );
   });
 
-  // The second as on Windows.
-  for (final delay in [Duration.zero, const Duration(seconds: 2)]) {
+  // The second as on Windows, where it comes on top of its own two. The third
+  // is not heard within the connect timeout, as from a host that is gone.
+  for (final delay in [
+    Duration.zero,
+    const Duration(seconds: 2),
+    const Duration(seconds: 5),
+  ]) {
     test('all that wait hear of it when the last connection goes, and new '
         'ones are refused after ${delay.inSeconds} s', () async {
       const connectTimeout = Duration(seconds: 3);

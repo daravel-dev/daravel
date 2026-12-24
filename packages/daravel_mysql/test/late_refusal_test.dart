@@ -73,6 +73,28 @@ void main() {
     });
   }
 
+  for (final ms in [700, 5000]) {
+    test('they hear it as well when the server was full before it was gone: '
+        'refused after $ms ms', () async {
+      final db = await open(pool: 3);
+      server.room = 1;
+      final asked = db.transaction((tx) async {
+        await tx.select('SELECT ? AS n', [1]);
+        // Another connection is refused for want of room.
+        expect(await ask(db, 1), [isA<PoolExhaustedException>()]);
+      });
+      await asked;
+      expect(server.refused, greaterThan(0));
+      refusedAfter = Duration(milliseconds: ms);
+      server.drop();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(
+        await ask(db, 6),
+        everyElement(isA<DatabaseUnreachableException>()),
+      );
+    });
+  }
+
   test('a pool that was refused a connection opens one later', () async {
     final db = await open();
     refusedAfter = Duration.zero;
