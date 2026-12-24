@@ -926,6 +926,14 @@ The server also reads the text of a statement by the `sql_mode` it was prepared
 under (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). After a `SET` of `sql_mode` with
 `DB.unprepared`, or with `DB.statement` and no bindings, each is prepared again.
 
+**On MySQL, restart the application, workers included, after a migration that
+makes a number or a date column a text or a `BIT`** (`DECIMAL` to `VARCHAR`). MySQL itself
+goes on with the type a parameter had when another process changes the column:
+`code <= ?` still compares numbers, without an error, until the connections are
+new. In the same way `? / price`, a parameter divided by a `DECIMAL`, is rounded
+to four decimals after any change of the table. A wider number or a `DATE` made
+a `DATETIME` needs no restart otherwise, and MariaDB does not have this.
+
 To see what prepares cost, read the server's counters twice under
 traffic, a minute apart:
 

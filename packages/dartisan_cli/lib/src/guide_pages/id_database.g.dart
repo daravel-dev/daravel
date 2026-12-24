@@ -975,6 +975,16 @@ di-prepare (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). Setelah `SET` untuk `sql_mode`
 lewat `DB.unprepared`, atau lewat `DB.statement` tanpa binding, setiap statement
 di-prepare lagi.
 
+**Di MySQL, jalankan ulang aplikasi, termasuk worker, setelah migrasi yang
+mengubah kolom angka atau tanggal menjadi teks atau `BIT`** (`DECIMAL` menjadi
+`VARCHAR`).
+Bila proses lain mengubah kolomnya, MySQL sendiri tetap memakai tipe parameter
+yang lama: `code <= ?` masih membandingkan angka, tanpa error, sampai koneksinya
+baru. Begitu pula `? / price`, parameter yang dibagi kolom `DECIMAL`: hasilnya
+dibulatkan ke empat desimal setelah perubahan apa pun pada tabelnya. Selain itu,
+angka yang lebih lebar atau `DATE` yang menjadi `DATETIME` tidak perlu
+diikuti jalankan ulang, dan MariaDB tidak berperilaku begini.
+
 Untuk melihat biaya prepare, baca counter server dua kali saat ada trafik,
 berjarak satu menit:
 
