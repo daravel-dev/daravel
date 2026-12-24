@@ -177,7 +177,18 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   berhenti menjawab menghasilkan `503` sebelum `DB_CONNECT_TIMEOUT`. Periksa alert
   yang menghitungnya.
 - **Koneksi antrean dengan nama sendiri disebut dengan nama itu** di
-  `JobContext.connection`, di event antrean, dan di `failed_jobs`.
+  `JobContext.connection`, di event antrean, dan di `failed_jobs`. Ini berlaku untuk
+  Anda hanya bila memakai `withQueueDriver('tenant_b', ...)` buatan sendiri. Baris yang
+  ditulis 1.32 menyebut driver-nya di sana (`redis`, `database`), dan `queue:retry`
+  memasukkan job-nya ke koneksi dengan nama itu. Isi dulu nama yang benar di baris
+  tersebut: `update failed_jobs set connection = 'tenant_b' where uuid = '...'`.
+- **`SESSION_DRIVER=file` atau cache store `file`: jalankan semua proses aplikasi
+  sebagai satu user**, termasuk perintah yang Anda ketik di server. Di Linux dan macOS,
+  session kini juga disimpan dan diakhiri dengan lock file, yaitu
+  `.daravel-remove.lock` di direktori session (`mutex/forget.lock` di direktori cache).
+  Bila file itu dibuat user lain, server mencatat peringatan yang menyebut file-nya,
+  dan setiap isolate hanya menunggu dirinya sendiri. Serahkan file itu
+  ke user yang menjalankan server, atau hapus.
 - **`DARAVEL_ENGINE=native`: query baca yang pendek berbagi koneksi bila pool sudah
   terpakai semua.** Isi `DB_PGSQL_SHARED_READS=0` atau `DB_MYSQL_SHARED_READS=0` bila
   view, operator, atau cast di query Anda memanggil function buatan sendiri yang
@@ -185,9 +196,11 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   ([Database](database.md#query-baca-pendek-yang-berbagi-koneksi)).
 - **`DARAVEL_ENGINE=native` berjalan di core milik Daravel sendiri bila build-nya
   punya library itu**, tidak lagi di `relic_native`. Build mengambil library tersebut
-  bila sudah dirilis untuk platformnya. `HTTP_NATIVE_BACKEND=relic` mengembalikannya
-  tanpa build baru; `core: false` di bawah `hooks: user_defines: daravel_native:` di
-  `pubspec.yaml` tidak mengambil apa pun. Di core ini:
+  bila sudah dirilis untuk platformnya, juga untuk server yang memakai `dart:io`, dan
+  mencoba sampai lima detik bila tidak ada akses ke luar. `HTTP_NATIVE_BACKEND=relic`
+  mengembalikannya tanpa build baru; `core: false` di bawah
+  `hooks: user_defines: daravel_native:` di `pubspec.yaml` tidak mengambil apa pun. Di
+  core ini:
   - `HTTP_NATIVE_MAX_CONNECTIONS` dihitung per isolate, tidak lagi untuk seluruh
     proses: bagi nilainya dengan `APP_ISOLATES`;
   - body request yang chunked dilayani, juga dengan
@@ -214,6 +227,7 @@ Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
   `PostgresClient`, `RawSocketOpener`, `ReplacingFailedJobProvider`,
   `ReservationQueueDriver`, `ReservationReclaimableQueueDriver`,
   `ReservationState`, `ServerTransportUpgradable`, dan `UnknownCommitException`
+- `package:daravel_native`: `nativeTransport`
 - `package:daravel_session`: `RenewingSessionHandler`
 
 ## Singleton tidak mengambil apa pun milik satu request

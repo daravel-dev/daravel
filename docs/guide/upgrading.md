@@ -162,7 +162,18 @@ them.
   `HTTP_MAX_CONCURRENCY=auto`, and a database that stands still gives a `503` before
   `DB_CONNECT_TIMEOUT`. Look at an alert that counts them.
 - **A queue connection with a name of its own is called by that name** in
-  `JobContext.connection`, in the queue's events and in `failed_jobs`.
+  `JobContext.connection`, in the queue's events and in `failed_jobs`. Concerns you
+  only with a `withQueueDriver('tenant_b', ...)` of your own. A row that 1.32 wrote
+  names the driver there (`redis`, `database`), and `queue:retry` pushes its job onto
+  the connection of that name. Put the right name into the row first:
+  `update failed_jobs set connection = 'tenant_b' where uuid = '...'`.
+- **`SESSION_DRIVER=file` or a `file` cache store: run all processes of the
+  application as one user**, the commands you type on the server too. On Linux and
+  macOS a session is now saved and ended under a lock file as well,
+  `.daravel-remove.lock` in the directory of the sessions (`mutex/forget.lock` in that
+  of the cache). When another user made it, the server logs a warning that names the
+  file, and each isolate waits only for itself. Give the file to the user
+  of the server, or delete it.
 - **`DARAVEL_ENGINE=native`: short reads share a connection when the pool is
   taken.** Set `DB_PGSQL_SHARED_READS=0` or `DB_MYSQL_SHARED_READS=0` when a view,
   an operator or a cast in your queries calls a function of your own that writes,
@@ -170,8 +181,9 @@ them.
   ([Database](database.md#short-reads-that-share-a-connection)).
 - **`DARAVEL_ENGINE=native` runs on Daravel's own core where the build has its
   library**, no longer on `relic_native`. A build fetches the library where one is
-  released for the platform. `HTTP_NATIVE_BACKEND=relic` goes back, without a new
-  build; `core: false` under `hooks: user_defines: daravel_native:` in
+  released for the platform, also for a server on `dart:io`, and tries for up to five
+  seconds where nothing can go out. `HTTP_NATIVE_BACKEND=relic` goes back, without a
+  new build; `core: false` under `hooks: user_defines: daravel_native:` in
   `pubspec.yaml` fetches nothing. On the core:
   - `HTTP_NATIVE_MAX_CONNECTIONS` counts in each isolate, no longer in the whole
     process: divide it by `APP_ISOLATES`;
@@ -198,6 +210,7 @@ reports a clash:
   `PostgresClient`, `RawSocketOpener`, `ReplacingFailedJobProvider`,
   `ReservationQueueDriver`, `ReservationReclaimableQueueDriver`,
   `ReservationState`, `ServerTransportUpgradable` and `UnknownCommitException`
+- `package:daravel_native`: `nativeTransport`
 - `package:daravel_session`: `RenewingSessionHandler`
 
 ## A singleton takes nothing of one request
