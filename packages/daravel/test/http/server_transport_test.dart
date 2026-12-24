@@ -901,6 +901,33 @@ void main() {
       expect(engine.transportHeld, isTrue);
     });
 
+    test(
+      'a transport whose close fails at once is logged and dropped',
+      () async {
+        final transport = _FakeTransport('fake-broken')
+          ..closeError = StateError('no such listener');
+        final (engine, fake) = await serve(
+          transport: transport,
+          engine: 'fake-broken',
+        );
+        final stopped = Completer<void>();
+        final uncaught = <Object>[];
+        runZonedGuarded(
+          () => unawaited(engine.stop().whenComplete(stopped.complete)),
+          (error, _) => uncaught.add(error),
+        );
+        await stopped.future;
+        expect(uncaught, isEmpty);
+        expect(fake.listener.forced, isTrue);
+        expect(
+          memory.records.where(
+            (record) => record.message == 'Error while closing server',
+          ),
+          hasLength(1),
+        );
+      },
+    );
+
     test('the shutdown timeout bounds the wait for requests', () async {
       final transport = _FakeTransport('fake-hang')..closeHangs = true;
       final (engine, fake) = await serve(
@@ -935,6 +962,7 @@ final class _FakeTransport implements ServerTransport {
   final Object? bindError;
   final String? note;
   bool closeHangs = false;
+  Object? closeError;
   bool forceCloseHangs = false;
 
   /// Whether the listener's close waits for the exchanges handed over, as
@@ -983,6 +1011,8 @@ final class _FakeTransport implements ServerTransport {
     return listener = _FakeListener(
       closing: () => closeHangs
           ? Completer<void>().future
+          : closeError != null
+          ? Future<void>.error(closeError!)
           : closeUntilAnswered
           ? Future.wait(_answers)
           : Future<void>.value(),

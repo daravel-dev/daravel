@@ -89,8 +89,9 @@ extension _TransportServing on ServerEngine {
       if (!force && !_forced) {
         // Accepts nothing from this call on ([ServerTransportListener.close]):
         // what a request that asked for the stop waits for. It cannot wait
-        // for the close itself, which waits for that request.
-        final closing = listener.close();
+        // for the close itself, which waits for that request. The close may
+        // fail at once, before it is awaited below.
+        final closing = listener.close()..ignore();
         if (!_closed.isCompleted) {
           _closed.complete();
         }
