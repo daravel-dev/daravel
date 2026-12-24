@@ -494,6 +494,7 @@ String pageHead({
   required String prefix,
   required String lang,
   String description =
+      'Write like Laravel. Build with Dart. Accelerated by Rust. '
       'A batteries-included web framework for Dart: your app compiles to a '
       'native bundle you copy to the server.',
 }) =>

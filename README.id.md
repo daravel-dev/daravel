@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:0f74f34f832b -->
+<!-- sha256:525c01003382 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/daravel-logo-horizontal-on-dark.svg">
@@ -12,8 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi menjadi bundle native yang tinggal disalin ke server.</strong><br>
-  Framework backend untuk Dart yang terinspirasi Laravel dan berjalan native secara AOT.
+  <strong>Write like Laravel. Build with Dart. Accelerated by Rust.</strong><br>
+  Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi menjadi bundle native yang tinggal disalin ke server.<br>
+  Bagian Rust-nya adalah core HTTP native opsional, <a href="docs/guide/id/deployment.md#core-milik-daravel-sendiri">masih eksperimental dan aktif lewat satu setelan</a>.
 </p>
 
 <p align="center">

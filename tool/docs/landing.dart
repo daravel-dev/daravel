@@ -280,14 +280,15 @@ const List<_Way> _ways = [
 const Map<String, Map<String, String>> _text = {
   'en': {
     'title': 'Daravel: a batteries-included web framework for Dart',
-    'h1':
-        'A batteries-included web framework for Dart: your app compiles to a '
-        'native bundle you copy to the server.',
+    'h1': 'Write like Laravel. Build with Dart. Accelerated by Rust.',
     'lede':
-        'Routes, form requests, an Eloquent-style ORM, Sanctum tokens, queues '
+        'A batteries-included web framework for Dart: your app compiles to a '
+        'native bundle you copy to the server. Routes, form requests, an Eloquent-style ORM, Sanctum tokens, queues '
         'and a scheduler, in Dart. The server is compiled ahead of time into '
         'one folder that you copy as is; it uses every core and runs next to '
-        'your Laravel application on the same database.',
+        'your Laravel application on the same database. Its native HTTP core, '
+        'written in Rust, is optional and experimental: one setting turns it '
+        'on.',
     'start': 'Get started',
     'migrate': 'Migrating from Laravel',
     'copy': 'Copy',
@@ -338,15 +339,15 @@ const Map<String, Map<String, String>> _text = {
   },
   'id': {
     'title': 'Daravel: framework web Dart yang serba lengkap',
-    'h1':
-        'Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi '
-        'menjadi bundle native yang tinggal disalin ke server.',
+    'h1': 'Write like Laravel. Build with Dart. Accelerated by Rust.',
     'lede':
-        'Route, form request, ORM gaya Eloquent, token Sanctum, queue, dan '
+        'Framework web Dart yang serba lengkap: aplikasi Anda dikompilasi '
+        'menjadi bundle native yang tinggal disalin ke server. Route, form request, ORM gaya Eloquent, token Sanctum, queue, dan '
         'scheduler, dalam Dart. Server-nya dikompilasi AOT menjadi satu '
         'folder yang tinggal disalin apa adanya; ia memakai semua core dan '
         'berjalan berdampingan dengan aplikasi Laravel Anda di database yang '
-        'sama.',
+        'sama. Core HTTP native-nya, yang ditulis dalam Rust, opsional dan '
+        'masih eksperimental: satu setelan mengaktifkannya.',
     'start': 'Mulai',
     'migrate': 'Migrasi dari Laravel',
     'copy': 'Salin',
