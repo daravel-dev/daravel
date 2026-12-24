@@ -1087,20 +1087,31 @@ void main() {
 
     test('is left alone when the reads elsewhere end no sooner: then the '
         'server is slow, and a cancel gives it more to do', () async {
-      final server = _Server();
       const pool = 6;
-      final driver = await open(server, pool: pool);
-      server
-        ..takes = ((session) => Duration(milliseconds: 60 + 4 * session))
-        ..hold();
-      final reads = [for (var i = 0; i < pool * 8; i++) ask(driver, i)];
-      await until(() => server.asked.length >= pool);
-      server.open();
-      expect(await all(reads), [for (var i = 0; i < pool * 8; i++) i]);
-      expect(server.cancels, 0);
-      expect(server.asked, hasLength(pool * 8), reason: 'none ran twice');
-      // A busy machine can make one of them slower than the others.
-    }, retry: 2);
+      // An answer that this process hears of late looks like a slow read: such
+      // a run says nothing. The slowest takes 80 ms, and twice the fastest is
+      // 120.
+      for (var attempt = 1; ; attempt++) {
+        final server = _Server();
+        final driver = await open(server, pool: pool);
+        server
+          ..takes = ((session) => Duration(milliseconds: 60 + 4 * session))
+          ..hold();
+        final heldUp = _HeldUp();
+        final reads = [for (var i = 0; i < pool * 8; i++) ask(driver, i)];
+        await until(() => server.asked.length >= pool);
+        server.open();
+        final got = await all(reads);
+        final longest = heldUp.stop();
+        expect(got, [for (var i = 0; i < pool * 8; i++) i]);
+        if (longest > const Duration(milliseconds: 30) && attempt < 20) {
+          continue;
+        }
+        expect(server.cancels, 0, reason: 'held up for $longest at most');
+        expect(server.asked, hasLength(pool * 8), reason: 'none ran twice');
+        return;
+      }
+    });
   });
 
   group('A read past its time', () {
@@ -1161,26 +1172,36 @@ void main() {
       ]);
     });
 
-    test('leaves the connection in use until its answer has come', () async {
-      final server = _Server();
-      final driver = await open(
-        server,
-        queryTimeout: const Duration(milliseconds: 300),
-      );
-      server.hold();
-      final first = ask(driver, 99);
-      await until(() => server.asked.length == 1);
-      final reads = all([for (var i = 0; i < 3; i++) ask(driver, i)]);
-      server.release();
-      expect(await first, 99);
-      expect(await reads, everyElement(isA<Exception>()));
-      expect(server.asked, hasLength(4));
-      expect(driver.poolUsage()!.inUse, 1);
-      server.open();
-      await until(() => driver.poolUsage()!.inUse == 0);
-      expect(await ask(driver, 7), 7);
-      expect(server.sessions, 1);
-    });
+    // The second as on Windows, where one write ends before the next begins.
+    for (final pause in [Duration.zero, const Duration(milliseconds: 2)]) {
+      test('leaves the connection in use until its answer has come, with '
+          '${pause.inMilliseconds} ms between two answers', () async {
+        final server = _Server();
+        final driver = await open(
+          server,
+          queryTimeout: const Duration(milliseconds: 300),
+        );
+        server.hold();
+        final first = ask(driver, 99);
+        await until(() => server.asked.length == 1);
+        final reads = all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+        server.release();
+        expect(await first, 99);
+        expect(await reads, everyElement(isA<Exception>()));
+        expect(server.asked, hasLength(4));
+        expect(driver.poolUsage()!.inUse, 1);
+        if (pause > Duration.zero) {
+          server.takes = (_) => pause;
+        }
+        server.open();
+        await until(() => driver.poolUsage()!.inUse == 0);
+        expect(await ask(driver, 7), 7);
+        // The last of them is alone once the others are answered, and then it
+        // is cancelled: that may still come, so the connection is not used
+        // again.
+        await until(() => server.sessions == 1 + server.cancels);
+      });
+    }
 
     test(
       'is not sent any more when its work was cancelled while it waited',
@@ -1931,6 +1952,30 @@ int _endOf(List<int> answer, String type) {
   }
 }
 
+/// For how long this process did nothing, at most, until it is asked.
+final class _HeldUp {
+  _HeldUp() {
+    _timer = Timer.periodic(const Duration(milliseconds: 2), (_) => _look());
+  }
+
+  late final Timer _timer;
+  final Stopwatch _since = Stopwatch()..start();
+  Duration _longest = Duration.zero;
+
+  void _look() {
+    if (_since.elapsed > _longest) {
+      _longest = _since.elapsed;
+    }
+    _since.reset();
+  }
+
+  Duration stop() {
+    _look();
+    _timer.cancel();
+    return _longest;
+  }
+}
+
 final class _Unsendable {
   Object toJson() => throw StateError('no');
 }
@@ -2000,8 +2045,10 @@ final class _Server {
   /// With TLS: lets nobody more in until told to.
   FakeTlsGate holdLogins() => _tls!.gate = FakeTlsGate();
 
-  /// Sessions, without the cancel requests.
-  int get sessions => _fake.sessions - cancels;
+  /// How many sessions were asked for. Not the connections: one for a cancel
+  /// may be there before it says so, and says nothing when the answer comes
+  /// first.
+  int sessions = 0;
 
   /// Answers nothing from now on.
   void hold() => _set((_) => true);
@@ -2083,6 +2130,7 @@ final class _Server {
   }
 
   Future<void> start({bool tls = false}) async {
+    sessions = 0;
     // Each session answers one after the other, and reads on meanwhile.
     final last = Expando<Future<void>>();
     final known = Expando<Map<String, String>>();
@@ -2097,6 +2145,7 @@ final class _Server {
 
     void onBatch(FakeSession session, String type) {
       if (type == '') {
+        sessions++;
         session.messages.clear();
         if (_open.length >= room) {
           // Counted when the client has heard it, not when it is said.
