@@ -1,6 +1,6 @@
 ### Changed
 
-- PostgreSQL: a plain write that comes again keeps one plan for any values; since 1.33 the server planned each run anew. That is an `INSERT` of values, and an `UPDATE` or `DELETE` whose only condition is the primary key, as the query builder and the models write them, outside a transaction. An insert into a table with a foreign key cost the server a third less CPU in our test (53 instead of 81 µs). A `plan_cache_mode` of the role or the database stays. See [Database](docs/guide/database.md#what-a-connection-keeps).
+- PostgreSQL: a plain write that comes again keeps one plan for any values; since 1.33 the server planned each run anew. That is an `INSERT` of values, and an `UPDATE` or `DELETE` whose only condition is the primary key, as the query builder and the models write them, outside a transaction. An insert into a table with a foreign key cost the server a third less CPU in our test with all data in memory (53 instead of 81 µs), and a fifth less where each commit waits for a disk. A `plan_cache_mode` of the role or the database stays. See [Database](docs/guide/database.md#what-a-connection-keeps).
 
 ### Upgrade notes
 
