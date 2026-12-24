@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:c7714ed0f124 -->
+<!-- sha256:32db7ee8336e -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -198,8 +198,10 @@ punya scope: service scoped ditolak juga di sana, `Request.current` bernilai
 `null`, baris log tidak punya request id, dan pekerjaan itu tidak ikut dibatalkan
 bersama request pertama. Pemanggilan yang tanpa scope akan menulis untuk seluruh
 isolate, seperti `Context.add` atau `setCurrentLocale`, melempar `StateError`.
-Pekerjaan itu tetap berada di dalam transaksi request tersebut, bila ada, jadi
-loop atau stream yang hidup selama proses berjalan tempatnya di `runDetached`.
+Pekerjaan itu tetap berada di dalam transaksi request tersebut, bila ada, dan
+selama ia berjalan, hasil yang dikembalikan request itu tetap tertahan di memori.
+Karena itu loop atau stream yang hidup selama proses berjalan tempatnya di
+`runDetached`, yang tidak melakukan keduanya.
 
 Singleton yang berupa `Future` dibuat lagi untuk request berikutnya bila gagal.
 Request yang sedang menunggu `Future` yang sama saat ia gagal akan menunggu
