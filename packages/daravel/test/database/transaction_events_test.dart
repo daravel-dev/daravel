@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// Fails before `BEGIN`, as a pool that times out does.
 final class _Refusing implements DatabaseDriver {
   @override
@@ -97,7 +99,7 @@ void main() {
 
   test('the application forwards them to its events', () async {
     final base = Directory.systemTemp.createTempSync('daravel_tx_events');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final seen = <Object>[];
     final app = Application.configure(basePath: base.path)
         .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -131,7 +133,7 @@ void main() {
   test('a listener of the events that fails is logged, and the transaction '
       'goes on', () async {
     final base = Directory.systemTemp.createTempSync('daravel_tx_events');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final lines = <String>[];
     final uncaught = <Object>[];
     Future<Never> fail(Object event) async =>
