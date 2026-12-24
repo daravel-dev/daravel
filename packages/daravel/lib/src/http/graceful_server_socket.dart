@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math' as math;
 
+import 'open_files.dart';
 import 'server_engine.dart';
 
 /// A [ServerSocket] whose stream of connections ends only when [finish] is
@@ -52,10 +54,16 @@ final class GracefulServerSocket extends StreamView<Socket>
   static const Duration _pace = Duration(milliseconds: 1);
 
   /// How many connections wait at most to be handed on: with more, it is no
-  /// burst, and all are, for the server to refuse what it cannot do. On the
-  /// last call of [stopAccepting] no more than these are taken in: each holds
-  /// a file.
+  /// burst, and all are, for the server to refuse what it cannot do.
   static const int mostWaiting = 512;
+
+  /// How many connections the last call of [stopAccepting] takes in at most.
+  ///
+  /// What bounds it first is the files the process may still open
+  /// ([OpenFiles.room]). This is the bound for the memory: a connection that
+  /// waits holds about 3 KB, and as much again in the kernel. The time is no
+  /// bound: to refuse as many takes a fraction of a second.
+  static const int mostTakenIn = 8192;
 
   /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there, and
   /// then [listeners] times); each connection accepted is handed on through
@@ -139,18 +147,28 @@ final class GracefulServerSocket extends StreamView<Socket>
   bool _isHurried = false;
   set isHurried(bool value) {
     _isHurried = value;
-    if (value) {
+    // Not at a stop: in its last call to refuse them takes the time in which
+    // others connect, and it would not see its end; and after it only those
+    // who are not handed on yet can be [isLate].
+    if (value && _stopping == null) {
       _handOnAll();
     }
   }
 
   void _arrived(Socket connection) {
+    if (_finishing != null) {
+      connection.destroy();
+      return;
+    }
     if (_isLastCall) {
       _waiting.add(connection);
-      if (_waiting.length >= mostWaiting && !_isFull.isCompleted) {
-        _isFull.complete();
-        // Now, before the next one is accepted.
-        unawaited(_closeListeners());
+      if (_waiting.length >= _roomUntil && !_isFull.isCompleted) {
+        _lookForRoom();
+        if (_waiting.length >= _roomUntil) {
+          _isFull.complete();
+          // Now, before the next one is accepted.
+          unawaited(_closeListeners());
+        }
       }
       return;
     }
@@ -199,8 +217,10 @@ final class GracefulServerSocket extends StreamView<Socket>
   static const Duration lastCall = Duration(seconds: 2);
 
   /// Accepts who has connected already, for [lastCall] or half of [within]
-  /// and [mostWaiting] of them at most, and then no more; those accepted stay
-  /// with the server listening on this stream. Idempotent: every caller gets
+  /// and [mostTakenIn] of them at most, or as many as there are files for
+  /// ([room], asked again and again: the other workers take from the same),
+  /// and then no more; those accepted stay with the server listening on this
+  /// stream. Idempotent: every caller gets
   /// the same future, which completes once the listening sockets are closed
   /// and all are handed on, or [within] has passed: whoever is left then is
   /// let go without an answer.
@@ -209,45 +229,88 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// request, and closing the listening socket resets it.
   /// They are handed on once the listening sockets are closed: a request
   /// served in between lets others connect behind it.
-  Future<void> stopAccepting({Duration within = const Duration(seconds: 4)}) =>
-      _stopping ??= _stopAccepting(within);
+  Future<void> stopAccepting({
+    Duration within = const Duration(seconds: 4),
+    int? Function()? room,
+  }) => _stopping ??= _stopAccepting(within, room ?? OpenFiles().room);
+
+  /// Whether there is no time left to serve those of the last call that are
+  /// handed on now, and they are better refused: once three quarters of what
+  /// there was when it ended have gone by. The last quarter is for the
+  /// answers, to them and to those before them.
+  bool get isLate => _isLate;
+  bool _isLate = false;
 
   Future<void>? _stopping;
   bool _isLastCall = false;
 
-  /// Completes when [mostWaiting] have come on the last call.
+  /// Completes when no more can be taken in on the last call.
   final Completer<void> _isFull = Completer<void>();
 
-  Future<void> _stopAccepting(Duration within) async {
+  late int? Function() _room;
+
+  /// How many may wait until the files are looked at again.
+  int _roomUntil = 0;
+
+  /// A sixteenth of the room at a time, for the other workers take from it as
+  /// well, and at the same moment; what is left once that is little is not
+  /// worth a look for each.
+  void _lookForRoom() {
+    final room = _room() ?? mostWaiting - _waiting.length;
+    _roomUntil = math.min(
+      mostTakenIn,
+      _waiting.length +
+          (room < 32 ? 0 : math.min(math.max(room ~/ 16, 16), 512)),
+    );
+  }
+
+  Future<void> _stopAccepting(Duration within, int? Function() room) async {
     final watch = Stopwatch()..start();
     _accepting = false;
+    // Who is left of a burst stays first in line: one number and one
+    // deadline for all.
     _portion?.cancel();
     _portion = null;
-    _handOnAll();
+    _room = room;
+    _lookForRoom();
     _isLastCall = true;
     final half = within ~/ 2;
     await _takeIn(half < lastCall ? half : lastCall);
-    await _closeListeners();
+    final left = within - watch.elapsed;
+    await _closeListeners().timeout(
+      left.isNegative ? Duration.zero : left,
+      onTimeout: () {},
+    );
     _isLastCall = false;
     // A few at a time, so that what else there is to do is done as well: the
     // answers to those before them, and the timers of the stop.
+    final ended = watch.elapsed;
+    final late = ended + (within - ended) * 0.75;
     while (_waiting.isNotEmpty) {
+      _isLate = watch.elapsed > late;
       if (watch.elapsed >= within) {
-        for (final connection in _waiting) {
-          connection.destroy();
-        }
-        _waiting.clear();
+        _letGo();
         break;
       }
-      for (var n = 0; n < portion && _waiting.isNotEmpty; n++) {
+      // To refuse one takes a fraction of what it takes to serve it.
+      final most = _isHurried ? 8 * portion : portion;
+      for (var n = 0; n < most && _waiting.isNotEmpty; n++) {
         _connections.add(_waiting.removeFirst());
       }
       await Future<void>.delayed(Duration.zero);
     }
   }
 
-  /// Accepts until nobody waits, or [atMost] has passed, or as many have come
-  /// as it keeps ([mostWaiting]), or somebody else closes the listeners.
+  /// Closes the connections that wait to be handed on.
+  void _letGo() {
+    for (final connection in _waiting) {
+      connection.destroy();
+    }
+    _waiting.clear();
+  }
+
+  /// Accepts until nobody waits, or [atMost] has passed, or there is no room
+  /// for more, or somebody else closes the listeners.
   ///
   /// Nothing tells how many wait. But `dart:io` reports connections as they
   /// come, up to [_reported] to each of the [listeners] that the isolate
@@ -311,9 +374,9 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   Future<void> _finish() async {
     _accepting = false;
-    await _closeListeners();
-    _handOnAll();
     _portion?.cancel();
+    _letGo(); // The server closes them unread anyway.
+    await _closeListeners();
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }

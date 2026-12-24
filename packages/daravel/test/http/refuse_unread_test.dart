@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:daravel/src/http/request_framing.dart';
 import 'package:test/test.dart';
 
@@ -217,7 +218,10 @@ void main() {
         socket.listen((_) {
           handed++;
           socket.add(answer);
-          RequestFramingSocket.handing!.answered();
+          // Closed with its connection.
+          // ignore: close_sinks
+          final connection = RequestFramingSocket.handing!;
+          connection.answered(connection.number);
         });
       });
       final one = await Socket.connect('127.0.0.1', server.port);
@@ -251,7 +255,10 @@ void main() {
       socket.listen((_) {
         handed++;
         socket.add(answer);
-        RequestFramingSocket.handing!.answered();
+        // Closed with its connection.
+        // ignore: close_sinks
+        final connection = RequestFramingSocket.handing!;
+        connection.answered(connection.number);
       });
     });
     final one = await Socket.connect('127.0.0.1', server.port);
@@ -263,5 +270,77 @@ void main() {
       expect(await taken.moveNext(), isTrue);
     }
     expect(handed, 10);
+  });
+
+  test('two requests at once cost the connection the cheap refusal only until '
+      'the next that dart:io serves', () async {
+    var isRefusing = false;
+    var refused = 0;
+    final answer = ascii.encode(
+      'HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n',
+    );
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      wrap: (connection) => RequestFramingSocket(
+        connection,
+        refusal: (_) {
+          refused++;
+          return answer;
+        },
+        refuses: () => isRefusing,
+        idleTimeout: const Duration(minutes: 1),
+      ),
+    );
+    addTearDown(socket.finish);
+    final served = <String>[];
+    final server = HttpServer.listenOn(socket);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      // As the engine does.
+      // Closed with its connection.
+      // ignore: close_sinks
+      final connection = RequestFramingSocket.handing;
+      final number = connection?.number ?? 0;
+      served.add(request.uri.path);
+      request.response.headers.contentLength = 0;
+      await request.response.close();
+      connection?.answered(number);
+    });
+    final one = await Socket.connect('127.0.0.1', socket.port);
+    addTearDown(one.destroy);
+    one.setOption(SocketOption.tcpNoDelay, true);
+    final taken = StreamIterator(one);
+    var read = '';
+    Future<int> next() async {
+      while (!read.contains('\r\n\r\n')) {
+        expect(await taken.moveNext(), isTrue);
+        read += latin1.decode(taken.current);
+      }
+      final status = int.parse(read.substring(9, 12));
+      read = read.substring(read.indexOf('\r\n\r\n') + 4);
+      return status;
+    }
+
+    String ask(String path) => 'GET $path HTTP/1.1\r\nHost: a\r\n\r\n';
+    one.write(ask('/a') + ask('/b'));
+    expect([await next(), await next()], [200, 200]);
+    // Nobody can tell that the answer to the second is out.
+    isRefusing = true;
+    one.write(ask('/c'));
+    expect(await next(), 200);
+    expect(refused, 0);
+    await pumpEventQueue();
+    one.write(ask('/d'));
+    expect(await next(), 503);
+    // And never before an answer that is under way.
+    isRefusing = false;
+    one.write(ask('/e') + ask('/f') + ask('/g'));
+    await one.flush();
+    isRefusing = true;
+    one.write(ask('/h'));
+    expect([await next(), await next(), await next()], [200, 200, 200]);
+    await next();
+    expect(served.take(6), ['/a', '/b', '/c', '/e', '/f', '/g']);
   });
 }

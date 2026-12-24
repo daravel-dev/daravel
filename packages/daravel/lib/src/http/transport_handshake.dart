@@ -29,6 +29,17 @@ bool asksForWebSocket(String method, String version, Headers headers) {
           );
 }
 
+/// Whether it is also a handshake as `WebSocketTransformer.isUpgradeRequest`
+/// knows one: with a key and the version.
+@internal
+bool isWebSocketHandshake(String method, String version, Headers headers) {
+  final versions = headers.all('sec-websocket-version');
+  return versions.length == 1 &&
+      versions.single == '13' &&
+      headers.all('sec-websocket-key').length == 1 &&
+      asksForWebSocket(method, version, headers);
+}
+
 /// A request for a WebSocket on a [ServerTransport], as the [HttpRequest]
 /// that `WebSocketTransformer.upgrade` reads: the server upgrades it as one
 /// of `dart:io`, limits and refusals included. It has what an upgrade uses

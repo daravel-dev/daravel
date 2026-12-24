@@ -128,6 +128,10 @@ final class PoolUse {
       return null;
     }
     final pace = _pace!;
+    if (_given - pace.lastEnded >= waiting) {
+      // It gives them again: as many as still wait, since the last reading.
+      return null;
+    }
     final fastest = pace.of(size) ?? pace.whole;
     final waitUs = Pace.waitUs(
       waiting,
