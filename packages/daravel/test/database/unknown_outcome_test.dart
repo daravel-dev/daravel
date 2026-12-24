@@ -142,6 +142,45 @@ void unknownOutcomeTests(
     expect(await count('desk'), 1);
   });
 
+  for (final verb in ['ROLLBACK TO', 'RELEASE']) {
+    test('a savepoint that goes with a $verb one around it is an error, and '
+        'none of its callbacks after a commit run', () async {
+      final app = await boot();
+      final heard = <String>[];
+      await app.run(
+        () => expectLater(
+          DB.transaction(() async {
+            await insert('desk');
+            await DB.statement('SAVEPOINT mine');
+            await DB.transaction(() async {
+              await DB.afterCommit(() => heard.add('commit'));
+              await insert('charge');
+              await DB.statement('$verb SAVEPOINT mine');
+            });
+          }),
+          throwsA(isA<QueryException>()),
+        ),
+      );
+      expect(heard, isEmpty);
+      expect(await count('desk'), 0);
+      expect(await count('charge'), 0);
+    });
+  }
+
+  test('a savepoint after a ROLLBACK TO is as every other', () async {
+    final app = await boot();
+    await app.run(
+      () => DB.transaction(() async {
+        await DB.statement('SAVEPOINT mine');
+        await insert('desk');
+        await DB.statement('ROLLBACK TO SAVEPOINT mine');
+        await DB.transaction(() => insert('charge'));
+      }),
+    );
+    expect(await count('desk'), 0);
+    expect(await count('charge'), 1);
+  });
+
   for (final end in ['COMMIT', 'ROLLBACK']) {
     test('$end AND CHAIN in a savepoint is an error', () async {
       final app = await boot();

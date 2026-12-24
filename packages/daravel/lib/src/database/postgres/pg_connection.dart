@@ -1122,6 +1122,11 @@ final class PgWireConnection implements PgConnection {
       // `COMMIT AND CHAIN`, or a script that begins another one, is told by no
       // state between two statements.
       _hasEndedTransaction = true;
+    } else if (call.isOfBody &&
+        (tag == 'ROLLBACK' || tag == 'RELEASE') &&
+        !call.statement.sql.contains('daravel_sp_')) {
+      // One of the application takes the savepoints set after its own along.
+      call.transaction!.mayHaveEnded = true;
     }
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
@@ -2804,9 +2809,9 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   /// `SET LOCAL search_path` for one: then it keeps and uses nothing by name.
   bool mayRename = false;
 
-  /// Whether a statement of its body may have ended it, and begun another in
-  /// which its savepoints are unknown: what ends one must be sent then, for the
-  /// server to say so.
+  /// Whether a statement of its body may have ended it and begun another, or
+  /// gone back to a savepoint of its own: those set by `DB.transaction` may be
+  /// gone with that. What ends one must be sent then, for the server to say so.
   bool mayHaveEnded = false;
 
   /// Whether its body is a migration's: one whose script ends the transaction,
