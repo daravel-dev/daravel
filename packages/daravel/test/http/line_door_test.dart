@@ -309,6 +309,67 @@ void main() {
     expect(gate.running, 1);
   });
 
+  test('handlers that start and end together: a wave that comes just before '
+      'they end waits for one of them, not for as many as there are', () async {
+    final worker = _Worker(turns: 8, limitMs: 10);
+    for (var cycle = 0; cycle < 50; cycle++) {
+      final from = cycle * 300.0;
+      for (final at in [0, 79, 159]) {
+        await worker.until(from + at);
+        for (var n = 0; n < 8; n++) {
+          worker.come(80);
+        }
+      }
+      await worker.until(from + 299);
+    }
+    expect(worker.refused, 0);
+    expect(worker.longestMs, 1);
+  });
+
+  test('a handler that stops has no room left from before', () async {
+    final worker = _Worker(limitMs: 30);
+    for (var n = 0; n < 100; n++) {
+      worker.come(0.5);
+    }
+    worker.come(1000); // The last of them stands still, from 50 ms on.
+    await worker.until(51);
+    worker.come(0.5);
+    await worker.until(86);
+    for (var n = 0; n < 100; n++) {
+      worker.come(0.5);
+    }
+    expect(worker.refused, 100);
+  });
+
+  test('refusals for something else are no storm for a line that the server '
+      'itself makes either', () async {
+    final worker = _Worker(limitMs: 30, most: 8);
+    worker
+      ..come(100)
+      ..come(1);
+    for (final ms in [31, 32]) {
+      await worker.until(ms.toDouble());
+      // HTTP_MAX_IN_FLIGHT refuses it, and nobody would wait for the pool.
+      worker.gate.refused(heldUs: 0);
+    }
+    await worker.until(200);
+    expect(worker.served, 2);
+  });
+
+  test('a line that has ended takes with it what others were refused for: who '
+      'comes next stays', () async {
+    final worker = _Worker(limitMs: 30)..come(31.5);
+    worker.come(1000);
+    await worker.until(31);
+    expect([worker.come(1), worker.come(1)], [false, false]);
+    await worker.until(32);
+    expect(worker.gate.waiting, 0);
+    expect(worker.come(1), isTrue);
+    await worker.until(200);
+    expect(worker.sentAway, 0);
+    expect(worker.gate.waiting, 1);
+  });
+
   test('what an observer of the line throws costs nobody a turn', () async {
     final errors = <Object>[];
     await runZonedGuarded(() async {

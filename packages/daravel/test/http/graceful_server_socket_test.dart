@@ -8,6 +8,8 @@ import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:daravel/src/http/open_files.dart';
 import 'package:test/test.dart';
 
+import 'support/slow_to_close.dart';
+
 void main() {
   test('finish completes before listening', () async {
     final socket = await GracefulServerSocket.bind(
@@ -386,6 +388,86 @@ void main() {
     await socket.finish();
   }, testOn: 'linux');
 
+  for (final (name, forced) in [
+    ('waits no longer than it is given', false),
+    ('ends at once when it is forced', true),
+  ]) {
+    test('a listener that closes slowly: the stop $name, and who waits is '
+        'served or let go', () async {
+      final slow = SlowToClose();
+      final socket = await slow.boundBy(
+        () => GracefulServerSocket.bind('127.0.0.1', 0),
+      );
+      final taken = <Socket>[];
+      socket.listen(taken.add);
+      final connections = [for (var n = 0; n < 40; n++) _Connection()];
+      connections.forEach(slow.connections.add);
+      final watch = Stopwatch()..start();
+      final within = Duration(milliseconds: forced ? 20000 : 300);
+      final stopping = socket.stopAccepting(within: within, room: () => 60000);
+      while (!slow.isClosing) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      if (forced) {
+        unawaited(socket.finish());
+      }
+      await stopping;
+      if (forced) {
+        expect(watch.elapsedMilliseconds, lessThan(5000));
+      } else {
+        expect(watch.elapsedMilliseconds, inInclusiveRange(299, 5000));
+      }
+      expect(
+        connections.where((one) => !taken.contains(one) && !one.isDestroyed),
+        isEmpty,
+      );
+      slow.closed.complete();
+      await socket.finish();
+    });
+  }
+
+  test('several workers that stop at once take no more files than there '
+      'are', () async {
+    final sockets = [
+      for (var n = 0; n < 5; n++)
+        await GracefulServerSocket.bind('127.0.0.1', 0, shared: true),
+    ];
+    for (final socket in sockets) {
+      socket.listen((connection) => connection.destroy());
+    }
+    int taken() => sockets.fold(0, (all, socket) => all + socket.accepted);
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectEach, (
+      ports.sendPort,
+      [for (final socket in sockets) socket.port],
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    // Of 64 that are free half is kept, and each looks before any other took
+    // one of them.
+    await Future.wait([
+      for (final socket in sockets)
+        socket.stopAccepting(room: () => max(0, 32 - taken())),
+    ]);
+    clients.kill(priority: Isolate.immediate);
+    expect(taken(), inInclusiveRange(5, 32));
+    for (final socket in sockets) {
+      await socket.finish();
+    }
+  }, testOn: 'linux');
+
+  test('with no file left it takes nobody in', () async {
+    final slow = SlowToClose()..closed.complete();
+    final socket = await slow.boundBy(
+      () => GracefulServerSocket.bind('127.0.0.1', 0),
+    );
+    socket.listen((_) {});
+    final stopping = socket.stopAccepting(room: () => 0);
+    expect(slow.isClosing, isTrue, reason: 'before another can come');
+    await stopping;
+    await socket.finish();
+  });
+
   test('who is handed on is late already when it would be by the time those '
       'before it are served', () async {
     final socket = await GracefulServerSocket.bind(
@@ -500,6 +582,39 @@ Future<void> _lateServer(SendPort ports) async {
 Future<void> _connect((SendPort, int) to) => _open(to, 200);
 
 Future<void> _connectMany((SendPort, int) to) => _open(to, 1500);
+
+/// The same for 100 connections to each of several ports.
+Future<void> _connectEach((SendPort, List<int>) to) async {
+  final (ports, each) = to;
+  ports.send(null);
+  final sockets = await Future.wait([
+    for (final port in each)
+      for (var n = 0; n < 100; n++) Socket.connect('127.0.0.1', port),
+  ]);
+  await Future<void>.delayed(const Duration(minutes: 1));
+  for (final socket in sockets) {
+    socket.destroy();
+  }
+}
+
+/// A connection of which only its end matters.
+final class _Connection extends Stream<Uint8List> implements Socket {
+  bool isDestroyed = false;
+
+  @override
+  void destroy() => isDestroyed = true;
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => const Stream<Uint8List>.empty().listen(onData);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 /// Tells that it begins, opens [count] connections, and keeps them.
 Future<void> _open((SendPort, int) to, int count) async {

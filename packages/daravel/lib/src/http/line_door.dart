@@ -6,18 +6,20 @@ import 'package:meta/meta.dart';
 /// join.
 ///
 /// The requests before it, times what a turn took in the last round in which
-/// all of them were taken, are how long it would wait; for longer than
-/// [limitUs] it is refused. Once a turn is free, all that was read is over, so
-/// nothing is known of an earlier line or a storm; and when none has come back
-/// for longer than one takes, the first in line tells as well, by its age. The
-/// line may become as long again as it was when the first turn came back, and
-/// whoever is in it stays: a burst, or a fixed number of clients who each send
-/// the next request after an answer, is no storm. In one, others come on top:
-/// each refusal takes one place off that allowance, and once nothing is left of
-/// it, who has waited one and a half times the limit is sent away. The
-/// allowance is good for a wait as long as that too, or for any in a line that
-/// the server itself makes (`isOurs`): without `HTTP_MAX_CONCURRENCY=auto`
-/// those in it would be at work, each waiting for a query at a time.
+/// all of them were taken, less the time since the last one came back, are how
+/// long it would wait; for longer than [limitUs] it is refused. Once a turn is
+/// free, all that was read is over, so nothing is known of an earlier line or a
+/// storm; and when none has come back for longer than one takes, the first in
+/// line tells as well, by its age. The line may become as long again as it was
+/// when the first turn came back, and whoever is in it stays: a burst, or a
+/// fixed number of clients who each send the next request after an answer, is
+/// no storm. In one, others come on top: each refusal takes one place off that
+/// allowance, and once nothing is left of it, who has waited one and a half
+/// times the limit is sent away. The allowance ends with the line, and is good
+/// for nothing while no turn has come back for [limitUs]. It is good for a wait
+/// of one and a half times the limit as well, or for any in a line that the
+/// server itself makes (`isOurs`): without `HTTP_MAX_CONCURRENCY=auto` those in
+/// it would be at work, each waiting for a query at a time.
 ///
 /// It knows no gate and no clock, and works for each request in the same few
 /// steps, however long the line is.
@@ -46,6 +48,10 @@ final class LineDoor {
   /// before one was over.
   double? _turnUs;
 
+  /// How many turns there are besides the one that comes back next, and may
+  /// come back with it.
+  int _others = 0;
+
   /// How long the line may become again; `null` until the first turn came back
   /// or the first request was refused.
   int? _allowed;
@@ -58,6 +64,9 @@ final class LineDoor {
     _allowed = null;
   }
 
+  /// Nobody is in line any more: who comes next is in another one.
+  void emptied() => _allowed = null;
+
   /// A turn came back at [nowUs] while all [turns] were taken and [before]
   /// requests waited for one.
   void ended(int nowUs, {required int before, required int turns}) {
@@ -65,6 +74,7 @@ final class LineDoor {
     _lastUs = nowUs;
     if (++_round >= turns && _round >= few) {
       _turnUs = (nowUs - _roundUs) / _round;
+      _others = turns - 1;
       _round = 0;
       _roundUs = nowUs;
     }
@@ -99,9 +109,16 @@ final class LineDoor {
     if (turnUs == null) {
       return firstUs;
     }
-    final paced = (before * turnUs).round();
-    final wait = nowUs - _lastUs > turnUs ? math.max(paced, firstUs) : paced;
-    return before < _allowed! && (isOurs || wait <= _boundUs)
+    // Handlers that work side by side come back in clumps: the time since
+    // the last one did is part of the wait for those that come next.
+    final sinceUs = nowUs - _lastUs;
+    final paced = math.max(
+      0,
+      (before * turnUs - math.min(sinceUs, _others * turnUs)).round(),
+    );
+    final wait = sinceUs > turnUs ? math.max(paced, firstUs) : paced;
+    final hasRoom = before < (_allowed ?? 0) && sinceUs <= limitUs;
+    return hasRoom && (isOurs || wait <= _boundUs)
         ? math.min(wait, limitUs)
         : wait;
   }

@@ -994,7 +994,7 @@ are refused, and each of them takes one place off that allowance, until the
 line is no longer than the limit says. Once nothing is left of it, a request
 that has waited one and a half times `HTTP_MAX_QUEUE_DELAY` for its turn gets
 the `503` as well. Its handler has not run. Before, whoever is in line stays
-there, and all of this ends with the line, once a handler is free.
+there, and all of this ends with the line, once nobody is in it.
 
 ### A pool that hands out nothing
 

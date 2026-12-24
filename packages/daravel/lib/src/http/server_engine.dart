@@ -1065,7 +1065,8 @@ final class ServerEngine {
   Completer<void>? _idle;
 
   /// Whether a stop with `force` was asked while a drain was under way.
-  bool _forced = false;
+  bool get _forced => _force.isCompleted;
+  final Completer<void> _force = Completer<void>();
 
   /// What the drain waits on during its grace: completed when the grace is
   /// over, or by a forced stop.
@@ -1840,7 +1841,9 @@ final class ServerEngine {
   /// at most.
   void _countShed(String method, String path) {
     _shed++;
-    _gate?.refused();
+    if (_gate case final gate?) {
+      gate.refused(heldUs: _heldUs(gate));
+    }
     onShed?.call();
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastShedLogMs >= 1000) {
@@ -2378,7 +2381,9 @@ final class ServerEngine {
       unawaited(_drain(force));
     } else if (force) {
       // The drain under way stops waiting, and closes what is left.
-      _forced = true;
+      if (!_forced) {
+        _force.complete();
+      }
       unawaited(_socket?.finish()); // also when it still takes some in
       _grace?.complete();
       _grace = null;
@@ -2478,7 +2483,7 @@ final class ServerEngine {
             timer.cancel();
           }
           await _within(
-            socket.finish(),
+            Future.any([socket.finish(), _force.future]),
             options.shutdownTimeout - drainWatch.elapsed,
           );
         }
@@ -2520,7 +2525,11 @@ final class ServerEngine {
           // threw, left the port bound and accepting connections nobody
           // served. Idempotent after the drain above.
           if (socket != null) {
-            await _within(socket.finish(), const Duration(seconds: 1));
+            final left = options.shutdownTimeout - drainWatch.elapsed;
+            await _within(
+              socket.finish(),
+              left < mostForClosing ? left : mostForClosing,
+            );
           }
         }
       }
@@ -2541,6 +2550,11 @@ final class ServerEngine {
       }
     }
   }
+
+  /// How long a forced stop waits for what it closes to be closed. That is
+  /// done at once, unless the system or a [ServerTransport] hangs.
+  @internal
+  static const Duration mostForClosing = Duration(seconds: 1);
 
   /// Waits for [step], which never fails, for [atMost]: it goes on, and the
   /// stop as well.
@@ -2867,9 +2881,7 @@ final class ServerEngine {
                     final wait = gate.enter();
                     holdsHandler = wait == null || await wait;
                   }
-                  if (gate != null &&
-                      !holdsHandler &&
-                      !(_stopping && _isHandshake(raw!))) {
+                  if (gate != null && !holdsHandler) {
                     _countShed(request.method, request.path);
                     response = _refusal();
                   } else {

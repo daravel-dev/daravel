@@ -1058,7 +1058,7 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ### Antrean yang ditemui request
-<!-- sha256:2f28c3b366c9 -->
+<!-- sha256:99a197eabdcf -->
 
 Di belakang [batas handler](#konkurensi-handler) request mengantre, dan saat
 badai di antrean itulah waktunya habis. Ditolak atau tidaknya sebuah request
@@ -1085,8 +1085,8 @@ mengurangi jatah tadi satu tempat, sampai antrean tidak lebih panjang daripada
 yang dibolehkan batas. Begitu jatahnya habis, request yang sudah menunggu
 gilirannya satu setengah kali `HTTP_MAX_QUEUE_DELAY` juga mendapat `503`.
 Handler-nya belum berjalan. Sebelum itu, siapa pun yang sudah mengantre tetap
-di sana, dan semua ini berakhir bersama antreannya, begitu ada handler yang
-kosong.
+di sana, dan semua ini berakhir bersama antreannya, begitu tidak ada lagi yang
+mengantre.
 
 ### Pool yang tidak memberi koneksi sama sekali
 <!-- sha256:dc558a7c1cb6 -->

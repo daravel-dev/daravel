@@ -100,6 +100,9 @@ final class HandlerGate {
 
   void _leaveLine({required bool hasTurn}) {
     _line.removeFirst().turn.complete(hasTurn);
+    if (_line.isEmpty) {
+      door?.emptied();
+    }
     _tell(-1);
   }
 
@@ -157,9 +160,9 @@ final class HandlerGate {
   }
 
   /// A request was refused or sent away, for whatever reason: the [door] is
-  /// told when the line was one.
-  void refused() {
-    if (door case final door? when nextWaitUs() > door.limitUs) {
+  /// told when the line was one, by the same [heldUs] as it was refused with.
+  void refused({int? heldUs}) {
+    if (door case final door? when nextWaitUs(heldUs: heldUs) > door.limitUs) {
       door.refused(before: before);
     }
   }

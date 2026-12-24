@@ -248,20 +248,22 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// Completes when no more can be taken in on the last call.
   final Completer<void> _isFull = Completer<void>();
 
+  /// Completes with [finish]: nothing of [stopAccepting] is waited for then.
+  final Completer<void> _isFinishing = Completer<void>();
+
   late int? Function() _room;
 
   /// How many may wait until the files are looked at again.
   int _roomUntil = 0;
 
   /// A sixteenth of the room at a time, for the other workers take from it as
-  /// well, and at the same moment; what is left once that is little is not
-  /// worth a look for each.
+  /// well, and at the same moment: up to 16 of them never take more than there
+  /// is. What is left once that is less than one is not taken.
   void _lookForRoom() {
     final room = _room() ?? mostWaiting - _waiting.length;
     _roomUntil = math.min(
       mostTakenIn,
-      _waiting.length +
-          (room < 32 ? 0 : math.min(math.max(room ~/ 16, 16), 512)),
+      _waiting.length + math.min(room ~/ 16, 512),
     );
   }
 
@@ -275,13 +277,13 @@ final class GracefulServerSocket extends StreamView<Socket>
     _room = room;
     _lookForRoom();
     _isLastCall = true;
-    final half = within ~/ 2;
-    await _takeIn(half < lastCall ? half : lastCall);
+    if (_waiting.length < _roomUntil) {
+      final half = within ~/ 2;
+      await _takeIn(half < lastCall ? half : lastCall);
+    }
     final left = within - watch.elapsed;
-    await _closeListeners().timeout(
-      left.isNegative ? Duration.zero : left,
-      onTimeout: () {},
-    );
+    await Future.any([_closeListeners(), _isFinishing.future])
+        .timeout(left.isNegative ? Duration.zero : left, onTimeout: () {});
     _isLastCall = false;
     // A few at a time, so that what else there is to do is done as well: the
     // answers to those before them, and the timers of the stop.
@@ -381,6 +383,7 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   Future<void> _finish() async {
     _accepting = false;
+    _isFinishing.complete();
     _portion?.cancel();
     _letGo(); // The server closes them unread anyway.
     await _closeListeners();
