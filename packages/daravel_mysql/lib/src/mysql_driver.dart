@@ -1787,6 +1787,7 @@ final class MySqlDriver
       ownTransaction,
     );
     final Future<T> running;
+    final begun = my.ReadBatch.now;
     try {
       ConnectionWaits.current?.begin(pool, maxConnections)(connected: true);
       PoolWaitProbe.current?.waited = Duration.zero;
@@ -1797,6 +1798,9 @@ final class MySqlDriver
     }
     return running.then((value) {
       final bool leftOpen;
+      if (!ownTransaction && _mayShare) {
+        _ended(my.ReadBatch.now - begun - _roundTrip.time);
+      }
       try {
         leftOpen = _used(connection, ownTransaction: ownTransaction);
       } catch (error, stack) {
@@ -1876,6 +1880,8 @@ final class MySqlDriver
     CancellationToken.current?.throwIfCancelled();
     // Whether [sql] may be with the server, and may write.
     var isLent = false;
+    // The batch that others of have to run again on this connection.
+    _SentReads? sent;
     _inFlight++;
     try {
       final shared = read != null && read.history.isShort
@@ -1901,18 +1907,26 @@ final class MySqlDriver
           queryWaited?.call(waited);
           return rows as T;
         }
-        // Stopped for the others, and so undone.
-        lent = await _whenFree(
-          pool,
-          sql,
-          bindings,
-          null,
-          (time) => waited += time,
-        );
+        // Stopped for the others, and so undone. It keeps the connection it
+        // had, unless that is closed.
+        lent = await shared.turn.future;
+        if (lent != null) {
+          sent = shared.sent;
+        } else {
+          lent = await _whenFree(
+            pool,
+            sql,
+            bindings,
+            null,
+            (time) => waited += time,
+          );
+        }
         try {
+          CancellationToken.current?.throwIfCancelled();
+          TransactionLevel.throwIfGivenUp();
           shared.checkTime(queryTimeout);
         } catch (_) {
-          await pool.giveBack(lent!);
+          await _handOn(pool, lent!, sent);
           rethrow;
         }
       }
@@ -1923,6 +1937,7 @@ final class MySqlDriver
       try {
         _lent++;
         try {
+          final begun = my.ReadBatch.now;
           value = read == null
               ? await body(connection)
               : await _timed(
@@ -1930,14 +1945,17 @@ final class MySqlDriver
                   read.history,
                   shared == null ? body : (c) => shared.within(this, c, body),
                 );
+          if (read == null && !ownTransaction) {
+            _ended(my.ReadBatch.now - begun - _roundTrip.time);
+          }
         } finally {
           leftOpen = _used(connection, ownTransaction: ownTransaction);
         }
       } catch (_) {
-        await pool.giveBack(lent, hadError: true);
+        await _handOn(pool, lent, sent, hadError: true);
         rethrow;
       }
-      if (pool.giveBack(lent) case final closing?) {
+      if (_handOn(pool, lent, sent) case final closing?) {
         await closing;
       }
       if (leftOpen) {
@@ -1960,6 +1978,29 @@ final class MySqlDriver
     } finally {
       _inFlight--;
     }
+  }
+
+  /// Gives [lent] to the next read of [sent] that has to run once more, and
+  /// back to [pool] after the last one, or when it is not whole any more: then
+  /// they look for another.
+  Future<void>? _handOn(
+    my.MySQLConnectionPool pool,
+    my.LentConnection lent,
+    _SentReads? sent, {
+    bool hadError = false,
+  }) {
+    if (sent != null) {
+      hadError = sent.hadError |= hadError;
+      while (sent.again.isNotEmpty) {
+        final next = sent.again.removeFirst();
+        if (lent.connection.isFree) {
+          next.turn.complete(lent);
+          return null;
+        }
+        next.turn.complete(null);
+      }
+    }
+    return pool.giveBack(lent, hadError: hadError);
   }
 
   /// What the caller of [sql] is told when [error] says that the server is
@@ -2030,6 +2071,8 @@ final class MySqlDriver
         now,
         isFirst: true,
       );
+      _ended(time);
+      _cancels.ended();
       return value;
     } on Exception catch (error) {
       if (error is StatementTimeoutException ||
@@ -2149,12 +2192,20 @@ final class MySqlDriver
       _sent.remove(sent);
       _lent -= reads.length - late;
       _used(connection, ownTransaction: false);
+      if (error == null && sent.isStopped) {
+        sent.again.addAll(reads.where((read) => read.wasStopped));
+      }
+      Future<void>? giveBack() {
+        if (sent.mayStillCome) {
+          batch.close();
+        }
+        return _handOn(pool, lent, sent, hadError: error != null);
+      }
+
       // A KILL that is on its way must not hit the next one.
       final back = switch (sent.stopping) {
-        null => pool.giveBack(lent, hadError: error != null),
-        final stopping => stopping.then(
-          (_) => pool.giveBack(lent, hadError: error != null),
-        ),
+        null => giveBack(),
+        final stopping => stopping.then((_) => giveBack()),
       };
       if (back == null) {
         _inFlight--;
@@ -2168,14 +2219,16 @@ final class MySqlDriver
             error,
             stackTrace,
             isFirst: i == 0,
-            isStopped: sent.isStopped,
+            isStopped: sent.isStopped && read.wasStopped,
           );
         }
       }
     }
 
+    for (final read in reads) {
+      read.sent = sent;
+    }
     batch.send(grace: backstopGrace).then((_) => ended(), onError: ended);
-    sent.uses = _uses;
     _sent.add(sent);
     _looks.by(pgNow() + PgReadHistory.longPatience);
     return true;
@@ -2185,15 +2238,33 @@ final class MySqlDriver
   final Set<_SentReads> _sent = {};
   late final PgAlarm _looks = PgAlarm(_lookAtSent);
 
-  /// How many uses of a connection have ended.
-  int _uses = 0;
+  /// When a statement last ended, and how long the server had it. None of a
+  /// batch does before all of it has.
+  int _lastEnd = -PgReadHistory.restTime;
+  int _lastTime = 0;
+
+  void _ended(int time) {
+    _lastTime = time;
+    _lastEnd = my.ReadBatch.now;
+  }
+
+  /// Whether statements elsewhere really end, in less than half the time that a
+  /// read has [ran] by [now]. If not, the server is slow and not this read, and
+  /// to stop it would only give the server more to do. That a connection is
+  /// free, or was used, says nothing of that.
+  bool _endSooner(my.MySQLConnectionPool pool, int ran, int now) =>
+      _lastTime < ran ~/ 2 &&
+      now - _lastEnd < (pool.hasRoom ? PgReadHistory.restTime : ran ~/ 2);
 
   /// How many reads were stopped for others, and ran once more.
   int _sentAgain = 0;
 
-  /// Sees to it that nobody waits long for one slow read of a batch while a
-  /// connection would be free for it: the server is asked to stop that read,
-  /// which undoes it, and it runs once more, alone.
+  /// How many may be.
+  final PgCancelBudget _cancels = PgCancelBudget();
+
+  /// Sees to it that nobody waits long for one slow read of a batch while
+  /// statements elsewhere end sooner: the server is asked to stop that read,
+  /// which undoes it, and it runs once more after the others, alone.
   int _lookAtSent(int now) {
     final pool = _pool;
     var next = never;
@@ -2204,24 +2275,21 @@ final class MySqlDriver
         continue; // The answer to its PING is on its way.
       }
       final history = sent.reads[turn].history;
-      final left =
-          batch.turnBegan +
-          history.patience +
-          _roundTrip.time -
-          my.ReadBatch.now;
+      final time = my.ReadBatch.now;
+      final ran = time - batch.turnBegan - _roundTrip.time;
+      final left = history.patience - ran;
       if (left > 0) {
         next = min(next, now + left);
       } else if (sent.suspect != turn) {
         // Perhaps this process was held up, and its answer is there unread.
-        sent
-          ..suspect = turn
-          ..uses = _uses;
+        sent.suspect = turn;
         next = min(next, now + 1000);
-      } else if (!pool.hasRoom && _uses == sent.uses) {
-        // No other gets on either: the server is slow, not this read.
-        next = min(next, now + PgReadHistory.longPatience);
+      } else if (sent.stopped != turn &&
+          (_cancels.isSpent || !_endSooner(pool, ran, time))) {
+        next = min(next, now + PgReadHistory.doubtfulTime);
       } else if (sent.stopped != turn) {
-        history.wasLong(my.ReadBatch.now);
+        history.wasLong(time);
+        _cancels.spend();
         sent
           ..stopped = turn
           ..stopping = _stop(sent);
@@ -2239,8 +2307,8 @@ final class MySqlDriver
       sent.isStopped = true;
       await stop.timeout(_orderLimit);
     } on TimeoutException {
-      // It may still come.
-      sent.batch.close();
+      // It may still come: nobody else gets this connection.
+      sent.mayStillCome = true;
     } finally {
       sent.stopping = null;
       _looks.by(pgNow()); // The next one may take as long.
@@ -2262,7 +2330,7 @@ final class MySqlDriver
     final read = shared.read;
     final time = read.ended - read.begun - (isFirst ? _roundTrip.time : 0);
     if (read.error case final error?) {
-      if (isStopped && error.errorCode == _interrupted) {
+      if (isStopped) {
         _sentAgain++;
         shared.answer.complete(null);
         return;
@@ -2289,6 +2357,8 @@ final class MySqlDriver
       read.ended,
       isFirst: isFirst,
     );
+    _ended(time);
+    _cancels.ended();
     shared.answer.complete(read.result);
   }
 
@@ -2306,7 +2376,6 @@ final class MySqlDriver
   /// which the pool closes the connection.
   bool _used(my.MySQLConnection connection, {required bool ownTransaction}) {
     _lent--;
-    _uses++;
     if (metrics != null) {
       _countStatements(connection);
     }
@@ -2733,9 +2802,6 @@ final class _SentReads {
   final List<_SharedRead> reads;
   final my.MayKill mayKill;
 
-  /// [MySqlDriver._uses] when it was looked at.
-  int uses = 0;
-
   /// The place of the one that took long at the last look, and of the last one
   /// that the server was asked to stop, once at most.
   int suspect = -1;
@@ -2744,6 +2810,14 @@ final class _SentReads {
   /// While it is asked, and whether it ever was.
   Future<void>? stopping;
   bool isStopped = false;
+
+  /// Whether nobody knows if a KILL was done.
+  bool mayStillCome = false;
+
+  /// Those that were stopped and have the connection once more, one after the
+  /// other, and whether one of them has failed on it.
+  final ListQueue<_SharedRead> again = ListQueue<_SharedRead>();
+  bool hadError = false;
 }
 
 /// A read that waits for a connection, or for others to take it along.
@@ -2765,6 +2839,15 @@ final class _SharedRead {
   /// Null when it was stopped for the others of its batch, and undone.
   final Completer<my.IResultSet?> answer = Completer<my.IResultSet?>();
   final Stopwatch _since = Stopwatch();
+
+  /// The batch it went with, and after a KILL that connection, once it is its
+  /// turn; null when it has to look for another.
+  late final _SentReads sent;
+  final Completer<my.LentConnection?> turn = Completer<my.LentConnection?>();
+
+  /// Whether a KILL has stopped it, and its caller still waits.
+  bool get wasStopped =>
+      !isLate && read.error?.errorCode == MySqlDriver._interrupted;
 
   /// Whether its caller has been told that it took too long.
   bool isLate = false;

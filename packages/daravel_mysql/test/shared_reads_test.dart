@@ -17,21 +17,25 @@ void main() {
   late MySqlDriver driver;
   final warnings = <String>[];
 
-  MySqlDriver make({int pool = 1, int shared = 4, Duration? timeout}) =>
-      MySqlDriver(
-        host: '127.0.0.1',
-        port: server.port,
-        database: 'd',
-        username: 'u',
-        password: 'p',
-        maxConnections: pool,
-        sharedReads: shared,
-        connectTimeout: const Duration(seconds: 2),
-        queryTimeout: timeout ?? const Duration(seconds: 20),
-        statementTimeoutMode: StatementTimeoutMode.client,
-        onWarning: warnings.add,
-        metrics: MetricsRegistry(),
-      );
+  MySqlDriver make({
+    int pool = 1,
+    int shared = 4,
+    Duration? timeout,
+    Duration connectTimeout = const Duration(seconds: 2),
+  }) => MySqlDriver(
+    host: '127.0.0.1',
+    port: server.port,
+    database: 'd',
+    username: 'u',
+    password: 'p',
+    maxConnections: pool,
+    sharedReads: shared,
+    connectTimeout: connectTimeout,
+    queryTimeout: timeout ?? const Duration(seconds: 20),
+    statementTimeoutMode: StatementTimeoutMode.client,
+    onWarning: warnings.add,
+    metrics: MetricsRegistry(),
+  );
 
   // It only read, so the driver says that nothing of it is saved.
   final lostWithOthers = isA<DatabaseUnreachableException>().having(
@@ -309,6 +313,7 @@ void main() {
       bool second = false,
       bool heeds = true,
       int? room,
+      Duration connectTimeout = const Duration(seconds: 2),
     }) async {
       server.room = room ?? server.room;
       server.other = (_, text) {
@@ -317,7 +322,7 @@ void main() {
         }
         return text.contains('@@server_uu') ? MySqlReply.text('one') : null;
       };
-      await open(make(pool: pool));
+      await open(make(pool: pool, connectTimeout: connectTimeout));
       final free = Completer<void>(), heads = Completer<void>();
       // The other connections are free once the batch is on its way: were
       // all free at once, they would divide the four reads.
@@ -437,6 +442,111 @@ void main() {
       expect(server.connections, 2);
       // Alone they would take 20 trips.
       expect(watch.elapsed, lessThan(trip * 10));
+    });
+
+    for (final stopped in [1, 2]) {
+      test('still has a connection for its second run, when others have all '
+          'the rest for longer than a connection is waited for: '
+          '$stopped of four', () async {
+        final (got, all, free) = await run(
+          second: stopped == 2,
+          connectTimeout: const Duration(milliseconds: 300),
+        );
+        final end = Completer<void>();
+        final others = <Future<void>>[];
+        // As the last KILL comes, they stand in front of whoever comes next.
+        final other = server.other;
+        server.other = (command, text) {
+          if (text.startsWith('KILL QUERY') && server.kills == stopped) {
+            for (var i = 0; i < 4; i++) {
+              others.add(
+                driver
+                    .transaction((_) => end.future)
+                    .then<void>((_) {}, onError: (_) {}),
+              );
+            }
+          }
+          return other(command, text);
+        };
+        while (others.isEmpty) {
+          await driver.execute('UPDATE t SET a = 1');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        expect(got, {1: 1, if (stopped == 1) 3: 3, 4: 4});
+        free.complete();
+        await all;
+        expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+        end.complete();
+        await Future.wait(others);
+        expect(await read(7), 7);
+        expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+      });
+    }
+
+    test('and whose KILL is never answered has its answer, and theirs, and '
+        'nobody else gets that connection', () async {
+      final (got, all, free) = await run(heeds: false);
+      final other = server.other;
+      server.other = (command, text) =>
+          text.startsWith('KILL QUERY') ? const [] : other(command, text);
+      while (server.kills == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      // Longer than the KILL is waited for.
+      await Future<void>.delayed(const Duration(milliseconds: 5300));
+      expect(got, isEmpty);
+      final before = server.connections;
+      free.complete();
+      await all;
+      expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+      expect(await Future.wait([read(7), read(8)]), [7, 8]);
+      expect(server.connections, before + 1);
+      expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+    });
+
+    test('and is stopped once more by somebody else is told so', () async {
+      final (got, all, free) = await run();
+      while (server.asked.where((value) => value == 2).length < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      server.fails.add(2);
+      free.complete();
+      await all;
+      expect(
+        got[2],
+        isA<MySQLServerException>().having((e) => e.errorCode, 'code', 1317),
+      );
+      expect(server.asked.where((value) => value == 2), hasLength(2));
+      expect(await read(7), 7);
+    });
+
+    test('is left alone when the reads elsewhere end no sooner: then the '
+        'server is slow, and a KILL gives it more to do', () async {
+      server.other = (_, text) {
+        if (text.contains('CONNECTION_ID() AS id')) {
+          return MySqlReply.texts({'id': '1', 'user': 'u'});
+        }
+        return text.contains('@@server_uu') ? MySqlReply.text('one') : null;
+      };
+      const pool = 4;
+      await open(make(pool: pool));
+      var turn = 0;
+      server.before = (_) =>
+          Future<void>.delayed(Duration(milliseconds: 110 + 7 * (turn++ % 5)));
+      // Some that go alone, so that a connection is always just given back.
+      final lone = [
+        for (var i = 0; i < 8; i++)
+          () async {
+            for (var n = 0; n < 4; n++) {
+              await driver.select('$sql FOR UPDATE', [100]);
+            }
+          }(),
+      ];
+      final reads = [for (var i = 1; i <= 4; i++) read(i)];
+      expect(await Future.wait(reads), [1, 2, 3, 4]);
+      await Future.wait(lone);
+      expect(server.kills, 0);
+      expect(server.asked.nonNulls, hasLength(4 + 32));
     });
 
     test('and whose KILL comes too late keeps its answer', () async {
