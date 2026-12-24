@@ -104,6 +104,11 @@ abstract final class Reply {
 final class FakeSession {
   FakeSession(this.socket);
 
+  final Completer<void> _left = Completer<void>();
+
+  /// Completes once the client has closed its side.
+  Future<void> get left => _left.future;
+
   final Socket socket;
 
   /// The messages read, as their type and body; the startup message, which has
@@ -173,6 +178,7 @@ final class FakePostgres {
           }
           pending.add(bytes);
         },
+        onDone: session._left.complete,
         onError: (_) {},
         cancelOnError: true,
       );

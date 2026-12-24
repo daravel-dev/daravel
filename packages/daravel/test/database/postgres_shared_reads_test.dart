@@ -1744,7 +1744,8 @@ final class _Server {
       if (type == '') {
         session.messages.clear();
         if (_open.length >= room) {
-          refused++;
+          // Counted when the client has heard it, not when it is said.
+          unawaited(session.left.then((_) => refused++));
           session.send(
             Reply.error('53300', 'too many clients', severity: 'FATAL'),
           );
