@@ -357,6 +357,57 @@ void main() {
       });
     });
 
+    test('a duplicate row that the body catches ends nothing: a table and a '
+        'nested transaction may come next', () async {
+      await create('ic_rows');
+      await db.transaction(() async {
+        await add(1);
+        await expectLater(add(1), throwsA(isA<QueryException>()));
+        await create('ic_new');
+        await db.transaction(() => add(2));
+        await expectLater(
+          db.transaction(() async {
+            await add(3);
+            throw StateError('broken');
+          }),
+          broken,
+        );
+        // The same within a nested one.
+        await db.transaction(() async {
+          await expectLater(
+            db.statement('INSERT INTO ic_rows VALUES (1)'),
+            throwsA(isA<QueryException>()),
+          );
+          await create('ic_more');
+          await db.transaction(() async {});
+        });
+      });
+      expect(await rows(), [1, 2]);
+    });
+
+    test('a duplicate row in a CREATE TABLE ... SELECT comes after its '
+        'commit: whether a transaction is open is asked', () async {
+      await create('ic_rows');
+      await expectLater(
+        db.transaction(() async {
+          await db.transaction(() async {
+            await create('ic_new');
+            await db.transaction(() => add(1)); // Open again from here.
+            await expectLater(
+              db.statement(
+                'CREATE TABLE ic_more (n INT UNIQUE) '
+                'SELECT 1 AS n UNION ALL SELECT 1',
+              ),
+              throwsA(
+                predicate<Object>((e) => '$e'.contains('1062'), 'error 1062'),
+              ),
+            );
+          });
+        }),
+        throwsA(predicate<Object>((e) => '$e'.contains('1305'), 'error 1305')),
+      );
+    });
+
     group('locked tables', () {
       // START TRANSACTION would unlock them without a word.
       for (final lock in [

@@ -483,8 +483,9 @@ final class Paper {
   bool _isUnclear = false;
 
   /// Whether the last answer in the open transaction was an error, which does
-  /// not tell whether the server rolled back at it. When a `CREATE` commits
-  /// then, nobody knows what, and the driver begins no transaction again.
+  /// not tell whether the server rolled back at it; a duplicate row is known
+  /// to roll nothing back. When a `CREATE` commits then, nobody knows what, and
+  /// the driver begins no transaction again.
   bool _isInDoubt = false;
 
   int _runs = 0;
@@ -540,7 +541,10 @@ final class Paper {
         switch (step) {
           case Insert(:final n):
             _ask();
-            n == 0 ? _refuse() : (_isOpen ? _rows : _saved).add(n);
+            if (n == 0) {
+              _refuse(isDuplicate: true);
+            }
+            (_isOpen ? _rows : _saved).add(n);
             _isInDoubt = false;
           case Deadlock():
             _ask();
@@ -645,9 +649,11 @@ final class Paper {
     }
   }
 
-  Never _refuse({bool mayRunAgain = false}) {
+  Never _refuse({bool mayRunAgain = false, bool isDuplicate = false}) {
     _isFailed = _isPostgres;
-    _isInDoubt = _isOpen;
+    if (_isOpen && !isDuplicate) {
+      _isInDoubt = true;
+    }
     throw _Refused('error', mayRunAgain: mayRunAgain);
   }
 

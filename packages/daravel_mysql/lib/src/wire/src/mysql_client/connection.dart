@@ -149,6 +149,14 @@ class MySQLConnection {
   /// Daravel: see [_mayBeRolledBack].
   static const int _lockWaitTimeout = 1205;
 
+  /// Daravel: a duplicate key, at which InnoDB takes back the statement and
+  /// leaves the transaction as it was ("InnoDB Error Handling" in the manual).
+  static const int _duplicateKey = 1062;
+
+  /// Daravel: the last error of the callback that is sure to have ended
+  /// nothing ([_noteFailed]).
+  MySQLServerException? _endedNothing;
+
   /// Daravel: whether the callback of the transaction has ended: what it left
   /// behind has nobody to do something about an error.
   bool _callbackEnded = false;
@@ -543,7 +551,8 @@ class MySQLConnection {
 
   /// Daravel: whether a transaction may have ended at an error: a command of
   /// it failed, and no answer since has said that one is open. An ERR packet
-  /// has no flags, and the server rolls back at some errors.
+  /// has no flags, and the server rolls back at some errors. A duplicate key is
+  /// none of them ([_noteFailed]).
   bool get transactionInDoubt => _failedWhileOpen;
 
   /// Whether the server said a transaction is open ([_statusFlags]).
@@ -1876,10 +1885,21 @@ class MySQLConnection {
     }
   }
 
+  /// Notes that a statement of the callback with [effect] failed. The code
+  /// alone does not say that the transaction is still open: `CREATE TABLE ...
+  /// SELECT` and a procedure can commit, and then meet a duplicate key.
+  void _noteFailed(MySQLServerException error, TransactionEffect effect) {
+    if (error.errorCode == _duplicateKey && effect == TransactionEffect.none) {
+      _endedNothing = error;
+    }
+  }
+
   void _noteErrorInTransaction(MySQLServerException error) {
     if (_endsTransaction(error.errorCode)) _transactionEndedBy ??= error;
     if (error.errorCode == _lockWaitTimeout) _mayBeRolledBack = true;
-    if (transactionOpen) _failedWhileOpen = true;
+    if (transactionOpen && !identical(error, _endedNothing)) {
+      _failedWhileOpen = true;
+    }
   }
 
   /// Daravel: with the code of [error], so that what retries a transaction
@@ -1953,7 +1973,7 @@ class MySQLConnection {
       FutureOr<T> Function(MySQLConnection conn) callback) async {
     _hasCallbackSentEnd = false;
     // A failing START or ROLLBACK leaves no transaction state behind.
-    _transactionEndedBy = null;
+    _transactionEndedBy = _endedNothing = null;
     _callbackEnded = false;
     _transactionFailedAt = null;
     _isEnding = true; // Not of the callback yet.
@@ -3745,6 +3765,9 @@ final class _BufferedReply implements _Reply {
       return;
     }
     _endLimit();
+    if (effect case final effect? when error is MySQLServerException) {
+      _connection._noteFailed(error, effect);
+    }
     if (inTransaction) {
       if (error is MySQLServerException) {
         _connection._noteErrorInTransaction(error);
