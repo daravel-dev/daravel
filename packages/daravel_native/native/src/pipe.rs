@@ -546,6 +546,9 @@ impl Pipes {
                     *cx.budget = cx.budget.saturating_sub(n);
                     // On Unix a short read means there is no more, and the
                     // next bytes raise a new event.
+                    // (Two things end a read early, too: a message with
+                    // descriptors, and an urgent byte of TCP. What lies
+                    // behind them comes with the next bytes or the end.)
                     if cfg!(unix) && !closed && n < cx.scratch.len() {
                         return;
                     }

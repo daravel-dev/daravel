@@ -130,6 +130,20 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ("taken", "http", "if moves || was_empty {", "if was_empty && (moves || true) {"),
     // The time to ask again, from the end of the answer.
     ("idle", "http", "        c.deadline = cx.now + idle;\n", "        let _ = idle;\n"),
+    // An end or an error that was there already when the read came back short:
+    // no later event tells of it.
+    (
+        "short-http",
+        "http",
+        "if cfg!(unix) && !closed && n < scratch.len() {",
+        "if (!closed || true) && n < scratch.len() {",
+    ),
+    (
+        "short-pipe",
+        "pipe",
+        "if cfg!(unix) && !closed && n < cx.scratch.len() {",
+        "if (!closed || true) && n < cx.scratch.len() {",
+    ),
     // The two times of a client that says and reads nothing more.
     (
         "stall",

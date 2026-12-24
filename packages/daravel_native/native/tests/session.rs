@@ -789,6 +789,62 @@ fn a_reset_is_heard_while_reading_rests() {
     assert_ne!(end.number, 0);
 }
 
+/// A read that comes back short ends the turn of a socket, unless the event said
+/// that there is an end or an error behind it: no other event says so again.
+#[test]
+fn what_lies_behind_the_last_bytes_is_heard() {
+    for resets in [false, true] {
+        let mut lab = Lab::new();
+        let mut peer = opened(&mut lab);
+        let mut c = lab.client();
+        lab.turn();
+        peer.write_all(b"bye").unwrap();
+        c.write_all(GET).unwrap();
+        for s in [&peer, &c] {
+            if resets {
+                socket2::SockRef::from(s).set_linger(Some(Duration::ZERO)).unwrap();
+            } else {
+                s.shutdown(Shutdown::Write).unwrap();
+            }
+        }
+        let keeps = (!resets).then_some((peer, c));
+        std::thread::sleep(Duration::from_millis(20));
+        // One turn has it all.
+        let said = lab.turn();
+        let of_peer: Vec<_> =
+            said.iter().filter(|s| s.id == 9).map(|s| (s.kind, s.number != 0, &s.bytes[..])).collect();
+        assert_eq!(of_peer, [(5, false, &b"bye"[..]), (6, resets, &b""[..])], "resets: {resets}");
+        let asked: Vec<_> = said.iter().filter(|s| s.kind == 1).map(|s| s.id).collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(said.iter().filter(|s| s.kind == 3).count(), resets as usize);
+        // Who has ended asks nothing more, and the answer says so.
+        if let Some((_peer, mut c)) = keeps {
+            lab.say = answer(asked[0], 0, 1, b"1");
+            let got = lab.rest(&mut c);
+            assert!(got.ends_with("connection: close\r\n\r\n1"), "{got}");
+        }
+    }
+}
+
+/// A read ends at an urgent byte as well, and no event tells of what lies
+/// behind it: that comes with the next bytes, and nothing is lost.
+#[test]
+#[cfg(all(target_os = "linux", not(miri)))]
+fn a_read_that_ends_at_an_urgent_byte_loses_nothing() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    peer.write_all(b"with").unwrap();
+    assert_eq!(socket2::SockRef::from(&peer).send_out_of_band(b"U").unwrap(), 1);
+    peer.write_all(b"behind").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let mut got: Vec<u8> = (0..5).flat_map(|_| lab.turn()).flat_map(|s| s.bytes).collect();
+    peer.write_all(b"!").unwrap();
+    while !got.ends_with(b"!") {
+        got.extend(lab.until(5).bytes);
+    }
+    assert_eq!(got, b"withbehind!");
+}
+
 #[test]
 fn an_upgraded_connection_counts() {
     let mut lab = Lab::with(|l| l.connections = 1);
@@ -2366,6 +2422,52 @@ mod local {
         assert_eq!(all(&mut lab), []);
         lab.say.extend(numbered(8, 9, 0, None));
         assert_eq!(all(&mut lab), [(5, 0, b"wait".to_vec()), (6, 0, vec![])]);
+    }
+
+    /// The same as over TCP: [what_lies_behind_the_last_bytes_is_heard].
+    #[test]
+    fn an_end_behind_the_last_bytes_is_heard() {
+        for closes in [false, true] {
+            let mut lab = Lab::new();
+            let (mut peer, _place) = opened(&mut lab, if closes { "behind-close" } else { "behind-end" });
+            peer.write_all(b"bye").unwrap();
+            peer.shutdown(Shutdown::Write).unwrap();
+            let keeps = (!closes).then_some(peer);
+            let said: Vec<_> = lab.turn().into_iter().map(|s| (s.kind, s.number, s.bytes)).collect();
+            assert_eq!(said, [(5, 0, b"bye".to_vec()), (6, 0, vec![])]);
+            drop(keeps);
+        }
+    }
+
+    /// A read ends at a message with descriptors, and no event tells of what
+    /// lies behind it. No server that Dart connects to sends any. Should one do
+    /// so: nothing is lost, the rest comes with the next bytes or the end.
+    #[test]
+    fn a_read_that_ends_at_a_descriptor_loses_nothing() {
+        use std::os::fd::AsRawFd;
+        let mut lab = Lab::new();
+        let (mut peer, _place) = opened(&mut lab, "descriptor");
+        let mut control = [0u64; 8];
+        // SAFETY: the pieces and the room for one descriptor live until the
+        // call returns.
+        let sent = unsafe {
+            let mut piece = libc::iovec { iov_base: b"with".as_ptr() as *mut _, iov_len: 4 };
+            let mut m: libc::msghdr = std::mem::zeroed();
+            (m.msg_iov, m.msg_iovlen) = (&mut piece, 1);
+            (m.msg_control, m.msg_controllen) = (control.as_mut_ptr().cast(), libc::CMSG_SPACE(4) as _);
+            let c = libc::CMSG_FIRSTHDR(&m);
+            ((*c).cmsg_level, (*c).cmsg_type) = (libc::SOL_SOCKET, libc::SCM_RIGHTS);
+            (*c).cmsg_len = libc::CMSG_LEN(4) as _;
+            libc::CMSG_DATA(c).cast::<i32>().write_unaligned(peer.as_raw_fd());
+            libc::sendmsg(peer.as_raw_fd(), &m, 0)
+        };
+        assert_eq!(sent, 4);
+        peer.write_all(b"behind").unwrap();
+        let before: Vec<u8> = all(&mut lab).into_iter().flat_map(|s| s.2).collect();
+        assert!(b"withbehind".starts_with(&before) && before.len() >= 4, "{before:?}");
+        peer.write_all(b"!").unwrap();
+        let after = all(&mut lab).into_iter().flat_map(|s| s.2);
+        assert_eq!(before.into_iter().chain(after).collect::<Vec<_>>(), b"withbehind!");
     }
 
     #[test]
