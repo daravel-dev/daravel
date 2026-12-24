@@ -142,6 +142,22 @@ void unknownOutcomeTests(
     expect(await count('desk'), 1);
   });
 
+  for (final end in ['COMMIT', 'ROLLBACK']) {
+    test('$end AND CHAIN in a savepoint is an error', () async {
+      final app = await boot();
+      await app.run(
+        () => expectLater(
+          DB.transaction(() async {
+            await insert('desk');
+            await DB.transaction(() => DB.unprepared('$end AND CHAIN'));
+          }),
+          throwsA(isA<QueryException>()),
+        ),
+      );
+      expect(await count('desk'), end == 'COMMIT' ? 1 : 0);
+    });
+  }
+
   test('not when a write in it may have happened, also one whose error the '
       'body caught', () async {
     final app = await boot();

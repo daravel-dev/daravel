@@ -1580,6 +1580,9 @@ final class PgWireConnection implements PgConnection {
     }
     final wasInDoubt = _isInDoubt;
     final wasOfCommit = _isOfCommit;
+    if (call.isOfBody && call.effect != TransactionEffect.none) {
+      call.transaction!.mayHaveEnded = true;
+    }
     // Now, for its answer may be lost.
     if (call.isOfBody && call.effect.maySave) {
       _isOfCommit = _isInDoubt && _isOfCommit || call.effect.commits;
@@ -2729,6 +2732,7 @@ final class PgWireConnection implements PgConnection {
       !_isClosed &&
       !isBusy &&
       transaction.failure == null &&
+      !transaction.mayHaveEnded &&
       (!transaction.begun || _status == _inTransaction);
 
   static pg.PgException _failedState() => pg.PgException(
@@ -2799,6 +2803,11 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   /// Whether a name may stand for another table in it than outside, since a
   /// `SET LOCAL search_path` for one: then it keeps and uses nothing by name.
   bool mayRename = false;
+
+  /// Whether a statement of its body may have ended it, and begun another in
+  /// which its savepoints are unknown: what ends one must be sent then, for the
+  /// server to say so.
+  bool mayHaveEnded = false;
 
   /// Whether its body is a migration's: one whose script ends the transaction,
   /// as a dump with a COMMIT in it does, goes on, or it would have run and not
