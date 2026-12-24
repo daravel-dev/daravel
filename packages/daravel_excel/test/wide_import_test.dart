@@ -6,6 +6,7 @@ import 'package:daravel_excel/src/csv.dart';
 import 'package:daravel_excel/src/importer.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
 import 'support/wide_imports.dart';
 
 /// Rows of which most is empty: what an import gets of them, and what they
@@ -26,7 +27,7 @@ void main() {
 
   tearDown(() async {
     await app.shutdown();
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   });
 
   test('each kind of import gets a key for each column, and null where a row '

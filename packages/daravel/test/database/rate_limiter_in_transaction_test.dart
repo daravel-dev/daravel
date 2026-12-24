@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// `CACHE_LIMITER=database` in a `DB.transaction` on the same connection: an
 /// error that ends the transaction, or for which `attempts:` starts it again,
 /// is thrown; on PostgreSQL that is every error of a query. After any other,
@@ -74,7 +76,7 @@ void _tests(String? postgres) {
   tearDown(() async {
     await app.shutdown();
     Container.setRoot(null);
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   });
 
   RateLimiter limiter() => app.container.make<RateLimiter>();

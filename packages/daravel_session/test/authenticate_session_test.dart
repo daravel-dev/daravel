@@ -7,6 +7,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `auth.session` and `logoutOtherDevices`: a session ends once the password
 /// of its user is another one, on every device but the one that changed it.
 /// In every driver; what is kept in the database on PostgreSQL too, with
@@ -56,7 +58,7 @@ void main() {
     users = _Users(wait);
     admins = _Users((_) async {});
     final base = Directory.systemTemp.createTempSync('daravel_auth_session');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final started = app = _app(base.path, env, users, admins, wait);
     await app.boot();
     addTearDown(started.shutdown);

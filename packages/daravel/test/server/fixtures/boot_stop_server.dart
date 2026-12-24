@@ -67,6 +67,8 @@ final class _KeptLog implements LogHandler {
 
   @override
   void handle(LogRecord record) {
+    // As one that writes each line at once.
+    Config.get<String>('app.name');
     _lines.add(record.message);
     if (record.message.contains('while starting')) {
       _stopping.start();

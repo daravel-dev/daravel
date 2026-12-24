@@ -8,6 +8,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `DARAVEL_TEST_MYSQL=mysql://daravel:secret@127.0.0.1:3306/daravel_test`
 /// (MySQL or MariaDB); skipped without it.
 final String? _url = Platform.environment['DARAVEL_TEST_MYSQL'];
@@ -55,7 +57,7 @@ void main() {
       await app.run(clean);
       await app.shutdown();
       Container.setRoot(null);
-      dir.deleteSync(recursive: true);
+      await deleteTempDirectory(dir);
     });
 
     RateLimiter limiter() => app.container.make<RateLimiter>();

@@ -9,6 +9,8 @@ import 'package:daravel_payments/commands.dart';
 import 'package:daravel_payments/daravel_payments.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// What `Payment.checkout` leaves behind when the gateway answers late,
 /// twice or never, or the process ends in between: a record that its
 /// notification and `payment:check` find, and one payment for the order.
@@ -134,7 +136,7 @@ void _tests(Map<String, String> env) {
     await app.shutdown();
     await gateway.close(force: true);
     Container.setRoot(null);
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   });
 
   Future<PaymentCheckout> checkout({

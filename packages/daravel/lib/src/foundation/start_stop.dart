@@ -50,7 +50,8 @@ final class StartStop {
   bool _parentGone = false;
 
   /// What to do when the parent goes away once the server runs, in place of
-  /// [stop].
+  /// [stop]. The process waits for it, so it has to end, and exits then,
+  /// also when it fails.
   Future<void> Function()? onParentGone;
 
   /// Hears the signals until [handOver].
@@ -74,7 +75,8 @@ final class StartStop {
         _parentGone = true;
         if (onParentGone case final gone?) {
           _asked = true;
-          await gone();
+          // Nobody else ends an orphan, which would keep its port.
+          await _exitAfter(gone);
         } else {
           _ask('Parent process is gone');
         }
@@ -90,13 +92,17 @@ final class StartStop {
     // process at once.
     handOver();
     final limit = within();
-    _deadline = Timer(limit, () => unawaited(_exitOverdue(limit)));
+    _deadline = Timer(
+      limit,
+      () => unawaited(_exitAfter(() => onOverdue(limit))),
+    );
     stop(why);
   }
 
-  /// Ends the process with 0, as a stop that was asked for does, whatever
-  /// [onOverdue] meets: a process manager takes another code for a crash.
-  Future<void> _exitOverdue(Duration limit) async {
+  /// Ends the process with 0 after [last], as a stop that was asked for
+  /// does, whatever that meets: a process manager takes another code for a
+  /// crash.
+  Future<void> _exitAfter(Future<void> Function() last) async {
     void report(Object? error) =>
         stderr.writeln('While the process exits: $error');
     try {
@@ -115,7 +121,7 @@ final class StartStop {
         ..addErrorListener(uncaught.sendPort)
         ..setErrorsFatal(false);
       try {
-        await onOverdue(limit);
+        await last();
       } on Object catch (error) {
         report(error);
       }
