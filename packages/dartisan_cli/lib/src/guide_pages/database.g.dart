@@ -998,7 +998,8 @@ then parsed as it comes, as before 1.33. You need not think of these cases:
   one) is not run by name there. When a column changes its *type*, a
   transaction that reads it by name, or compares it with a value of the old
   type, can still fail once in each isolate, with `0A000` or an error of
-  class `42`; the next one works. The values you write are stored as the
+  class `42`; the next one works. Those that run at the same moment can each
+  fail once. The values you write are stored as the
   column is now ([below](#what-a-connection-keeps)).
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** The connection prepares again.
 - **A temporary table, or any `CREATE`, `ALTER` or `DROP` of the application.** A
@@ -1051,7 +1052,8 @@ give no error. **Restart the application, workers included, after a migration
 that**
 
 - makes a column narrower or gives it another kind of type: `timestamp` to
-  `date`, `numeric` to `integer`, `text` to `jsonb`, `citext` or an array. Until
+  `date`, `numeric` to `integer`, `json` to `jsonb` or `text`, `text` to
+  `jsonb`, `citext` or an array. Until
   the connections are new, a kept statement compares and calculates with the
   old type: `at < $1` on a column that is a `date` by now still sees the time of
   day of the `DateTime`, so a `DELETE` can remove a day too many.

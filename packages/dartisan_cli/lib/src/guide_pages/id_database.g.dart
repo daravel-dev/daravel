@@ -1050,7 +1050,8 @@ perlu Anda pikirkan:
   berubah, transaksi yang membaca kolom itu dengan namanya, atau
   membandingkannya dengan nilai bertipe lama, masih bisa gagal satu kali di
   setiap isolate, dengan `0A000` atau error kelas `42`; transaksi berikutnya
-  berjalan. Nilai yang Anda tulis disimpan sesuai tipe kolom saat itu
+  berjalan. Beberapa transaksi yang berjalan pada saat yang sama bisa gagal
+  masing-masing satu kali. Nilai yang Anda tulis disimpan sesuai tipe kolom saat itu
   ([di bawah](#apa-yang-disimpan-koneksi)).
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
 - **Tabel sementara, atau `CREATE`, `ALTER`, atau `DROP` apa pun dari aplikasi.**
@@ -1107,7 +1108,8 @@ memunculkan error. **Jalankan ulang aplikasi, termasuk worker, setelah migrasi
 yang**
 
 - mempersempit kolom atau memberinya jenis tipe lain: `timestamp` menjadi `date`,
-  `numeric` menjadi `integer`, `text` menjadi `jsonb`, `citext`, atau array. Sampai
+  `numeric` menjadi `integer`, `json` menjadi `jsonb` atau `text`, `text` menjadi
+  `jsonb`, `citext`, atau array. Sampai
   koneksinya baru, statement yang disimpan membandingkan dan menghitung dengan
   tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
   `DateTime`-nya, sehingga `DELETE` bisa menghapus satu hari terlalu banyak.

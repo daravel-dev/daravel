@@ -1029,7 +1029,7 @@ sampai kepada yang menunggu statement-nya: sisanya di-commit. Jadi pakai
 `await` pada setiap statement.
 
 ### Client PostgreSQL
-<!-- sha256:16ab06ba471b -->
+<!-- sha256:d04c706ae26c -->
 
 Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
 dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
@@ -1064,7 +1064,8 @@ perlu Anda pikirkan:
   berubah, transaksi yang membaca kolom itu dengan namanya, atau
   membandingkannya dengan nilai bertipe lama, masih bisa gagal satu kali di
   setiap isolate, dengan `0A000` atau error kelas `42`; transaksi berikutnya
-  berjalan. Nilai yang Anda tulis disimpan sesuai tipe kolom saat itu
+  berjalan. Beberapa transaksi yang berjalan pada saat yang sama bisa gagal
+  masing-masing satu kali. Nilai yang Anda tulis disimpan sesuai tipe kolom saat itu
   ([di bawah](#apa-yang-disimpan-koneksi)).
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
 - **Tabel sementara, atau `CREATE`, `ALTER`, atau `DROP` apa pun dari aplikasi.**
@@ -1086,7 +1087,7 @@ perlu Anda pikirkan:
   `DB_STATEMENT_CACHE_SIZE=0` bila Anda memakainya.
 
 #### Apa yang disimpan koneksi
-<!-- sha256:95331788b7e2 -->
+<!-- sha256:007b43966487 -->
 
 PostgreSQL menentukan tipe setiap parameter saat me-prepare statement, lalu
 memegangnya terus. Teks yang dikirim untuk kolom `integer` yang sejak itu
@@ -1122,7 +1123,8 @@ memunculkan error. **Jalankan ulang aplikasi, termasuk worker, setelah migrasi
 yang**
 
 - mempersempit kolom atau memberinya jenis tipe lain: `timestamp` menjadi `date`,
-  `numeric` menjadi `integer`, `text` menjadi `jsonb`, `citext`, atau array. Sampai
+  `numeric` menjadi `integer`, `json` menjadi `jsonb` atau `text`, `text` menjadi
+  `jsonb`, `citext`, atau array. Sampai
   koneksinya baru, statement yang disimpan membandingkan dan menghitung dengan
   tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
   `DateTime`-nya, sehingga `DELETE` bisa menghapus satu hari terlalu banyak.
