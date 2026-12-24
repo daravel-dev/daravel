@@ -2414,6 +2414,9 @@ final class QueueManager {
     // As the same owner, whom the store lets take it again. What still waits
     // to give it back then leaves it alone.
     final left = _waiting.remove(uniqueKey)?..passOn();
+    // Not only when they are tried again: while the store is down, each push
+    // of one id would leave one more there, until no other has a place.
+    _unreleased.remove(left);
     final unique = store.lock(uniqueKey, ttl: ttl, owner: left?.unique?.owner);
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
     try {

@@ -228,6 +228,22 @@ void main() {
       expect(await push(3), isNull);
     });
 
+    test('so it is after a thousand dispatches of the id that failed, and for '
+        'an id that came after them', () async {
+      locks.losesAnswer = true;
+      await expectLater(push(1), throwsStateError);
+      for (var i = 0; i < 1000; i++) {
+        await expectLater(push(2), throwsStateError);
+      }
+      locks.down = false;
+      await expectLater(push(10), throwsStateError);
+      locks
+        ..losesAnswer = false
+        ..down = false;
+      expect(await push(3), isNotNull);
+      expect(await push(10), isNotNull);
+    });
+
     test('the push of another job gives it back', () async {
       await outage();
       await push(10);
