@@ -16,8 +16,10 @@ import 'support/kept_twins.dart';
 /// guide asks a restart for, "What a connection keeps", and the one transaction
 /// of an isolate that fails after a type has changed: that one runs again.
 ///
-/// Runs when `DARAVEL_TEST_PG` is set. `DARAVEL_KEPT_SECONDS` runs new seeds
-/// for that long, `DARAVEL_KEPT_SEED` is the first of them.
+/// Runs when `DARAVEL_TEST_PG` is set, with the same few seeds each time: a new
+/// one could meet an exception of the guide that the test does not know, in a
+/// change that has nothing to do with it. `DARAVEL_KEPT_SECONDS` runs others for
+/// that long, `DARAVEL_KEPT_SEED` is the first of them, else one at random.
 void main() {
   final environment = Platform.environment;
   final url = environment['DARAVEL_TEST_PG'];

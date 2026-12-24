@@ -17,8 +17,9 @@ import '../../daravel/test/database/support/kept_twins.dart';
 /// application, `{db}_2` another one with tables of the same names.
 ///
 /// Runs when `DARAVEL_TEST_MYSQL_ROOT` is set, a user that may create
-/// databases. `DARAVEL_KEPT_SECONDS` runs new seeds for that long,
-/// `DARAVEL_KEPT_SEED` is the first of them.
+/// databases, with the same few seeds each time. `DARAVEL_KEPT_SECONDS` runs
+/// others for that long, `DARAVEL_KEPT_SEED` is the first of them, else one at
+/// random.
 void main() {
   final environment = Platform.environment;
   final url = environment['DARAVEL_TEST_MYSQL_ROOT'];

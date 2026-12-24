@@ -112,8 +112,12 @@ String codeOf(Object error) {
 /// A transaction that the test rolls back.
 final class _Undone implements Exception {}
 
-/// The error the guide allows once after another process has changed a type.
-final class _Stale implements Exception {}
+/// An error that may be the one the guide allows after another process has
+/// changed a type.
+final class _Stale implements Exception {
+  _Stale(this.code);
+  final String code;
+}
 
 /// The application on a database of its own, and another process beside it.
 final class Lane {
@@ -183,13 +187,23 @@ final class Lane {
       return seen;
     }
     final done = <Other, String>{};
+    (int, String)? failed;
     while (true) {
       seen.clear();
       try {
         await _block(step, seen, done);
+        if (failed case (final at, final code)) {
+          if (at < seen.length && seen[at] == code) {
+            // It fails so each time: an error of the statement itself, and the
+            // one that is allowed may still come.
+            mayBeStale = true;
+          } else {
+            staleTransactions++;
+          }
+        }
         return seen;
-      } on _Stale {
-        staleTransactions++;
+      } on _Stale catch (stale) {
+        failed = (seen.length, stale.code);
         mayBeStale = false;
       }
     }
@@ -264,9 +278,15 @@ final class Lane {
 
   Future<Object?> _run(Run run) async {
     final on = await app.executor();
-    return _reads.hasMatch(run.sql)
-        ? await on.select(run.sql, run.values)
-        : await on.execute(run.sql, run.values);
+    if (!_reads.hasMatch(run.sql)) {
+      return on.execute(run.sql, run.values);
+    }
+    final rows = await on.select(run.sql, run.values);
+    // An `UPDATE ... RETURNING` gives them as they lie on the disk, which
+    // depends on when the server has cleaned a page.
+    return run.sql.contains('ORDER BY')
+        ? rows
+        : (rows.map(shown).toList()..sort());
   }
 
   Future<String> _tell(
@@ -281,7 +301,7 @@ final class Lane {
           inBlock &&
           mayBeStale &&
           (code == 'error 0A000' || code.startsWith('error 42'))) {
-        throw _Stale();
+        throw _Stale(code);
       }
       return code;
     }
@@ -430,7 +450,8 @@ const Map<String, Set<String>> _wider = {
   'numeric': _texts,
   'text': _texts,
   'character varying': _texts,
-  'json': {'jsonb', ..._texts},
+  // `jsonb || $1` is another operator, and a text column takes what is no JSON.
+  'json': {},
   'boolean': {},
   'timestamp without time zone': _times,
   'timestamp with time zone': _times,
@@ -438,12 +459,28 @@ const Map<String, Set<String>> _wider = {
   'uuid': _texts,
 };
 
+/// A parameter beside a column of a domain has the type under it.
+const Map<String, String> _domains = {
+  'word': 'character varying',
+  'small': 'integer',
+};
+
+/// Those with a `||` of their own. Beside any other the parameter of
+/// `column || $1` is a text, and a kept statement goes on with that.
+const _joined = {'jsonb', 'bytea', 'bit', 'integer[]', 'text[]'};
+
 /// Whether the guide asks for a restart after a column of type [before] has
-/// become one of type [after].
+/// become one of type [after]: narrower, or of another kind.
 bool asksForRestart(String before, String after) {
-  final (from, to) = (baseOf(before), baseOf(after));
+  final (from, to) = (
+    _domains[before] ?? baseOf(before),
+    _domains[after] ?? baseOf(after),
+  );
+  if (from == to) {
+    return false;
+  }
   final wider = _wider[from];
-  return from != to && wider != null && !wider.contains(to);
+  return _joined.contains(to) || wider != null && !wider.contains(to);
 }
 
 /// Values of every kind an application gives.
@@ -711,10 +748,14 @@ final class Steps {
         places: [on(c)],
       ),
       () => (
-        sql: 'SELECT sum($n) AS s, max($n) AS m FROM $t WHERE $n $op \$1',
+        sql:
+            'SELECT sum($n ORDER BY id) AS s, max($n) AS m FROM $t WHERE $n $op \$1',
         places: [on(n)],
       ),
-      () => (sql: 'SELECT sum($n * \$1) AS s FROM $t', places: [on(n)]),
+      () => (
+        sql: 'SELECT sum($n * \$1 ORDER BY id) AS s FROM $t',
+        places: [on(n)],
+      ),
       () => (
         sql:
             'SELECT $t.id, $u.id AS other FROM $t JOIN $u ON $t.id = $u.id '
