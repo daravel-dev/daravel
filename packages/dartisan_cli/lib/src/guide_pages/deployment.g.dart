@@ -1083,8 +1083,8 @@ drains in this order:
    files for: a quarter of the limit (`ulimit -n`) stays free for the
    application. Whoever is left is reset. In a storm that can be thousands
    of requests. The oldest are served, as long as the server keeps up and
-   half of the time that was left has not gone by. Once it falls behind by
-   `HTTP_MAX_QUEUE_DELAY`, or that half is over, it starts none
+   half of the time that was left has not gone by. Once it had to refuse a
+   request for `HTTP_MAX_QUEUE_DELAY`, or that half is over, it starts none
    of them any more: all others get their `503` with `Retry-After` at once,
    also when the server could have served some of them later. The connections accepted just
    before, whose request is still on its way, are kept and answered, for

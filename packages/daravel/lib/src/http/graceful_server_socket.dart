@@ -289,7 +289,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   Duration? _lateAt;
   Stopwatch _sinceStop = Stopwatch();
 
-  /// From now on it [isLate]: the server has fallen behind.
+  /// From now on it [isLate]: the server has fallen behind, and refused a
+  /// request for that.
   ///
   /// Nothing happens where nobody waited when the last call ended: the
   /// requests of the connections there are, are judged as at any other time.

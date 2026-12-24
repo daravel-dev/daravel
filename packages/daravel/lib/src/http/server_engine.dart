@@ -1574,9 +1574,9 @@ final class ServerEngine {
   /// reached, or a stop has more to answer than it has time for
   /// ([GracefulServerSocket.isLate]), or is over.
   ///
-  /// In a stop [ServeOptions.maxQueueDelay] is reached once and for good: see
-  /// [GracefulServerSocket.refuseRest]. [ServeOptions.maxInFlight] is not: it
-  /// says how many are served at once, and not that the server is behind.
+  /// It is asked before anybody knows what was read: that may be half a
+  /// request, or one that is never refused. What follows from a refusal is for
+  /// [_countShed].
   bool _overloadedAt(int nowUs) {
     if (_isOver) {
       _endOverdue();
@@ -1594,11 +1594,7 @@ final class ServerEngine {
       return false;
     }
     final delayUs = delay.inMicroseconds;
-    if (_loopOrPoolUs(nowUs) <= delayUs && _lineWaitUs(nowUs) <= delayUs) {
-      return false;
-    }
-    _socket?.refuseRest();
-    return true;
+    return _loopOrPoolUs(nowUs) > delayUs || _lineWaitUs(nowUs) > delayUs;
   }
 
   /// Closes all connections of a stop whose time is over, whose own timer is
@@ -1907,8 +1903,13 @@ final class ServerEngine {
 
   /// Counts a request refused by load shedding and logs why, once a second
   /// at most.
+  ///
+  /// In a stop [ServeOptions.maxQueueDelay] refuses once and for good: see
+  /// [GracefulServerSocket.refuseRest]. [ServeOptions.maxInFlight] does not: it
+  /// says how many are served at once, and not that the server is behind.
   void _countShed(String method, String path) {
     _shed++;
+    final wasLate = _socket?.isLate ?? false;
     // Not when only [ServeOptions.maxInFlight] refuses it.
     final most = options.maxInFlight;
     if (most == null ||
@@ -1916,6 +1917,9 @@ final class ServerEngine {
         _lineWaitUs(ServeClock.read()) >
             (options.maxQueueDelay?.inMicroseconds ?? 0)) {
       _gate?.refused();
+    }
+    if (most == null || _inFlight < most) {
+      _socket?.refuseRest();
     }
     onShed?.call();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -1927,7 +1931,7 @@ final class ServerEngine {
         reason = 'the time of the stop is over (SHUTDOWN_TIMEOUT)';
       } else if (limit != null && _inFlight >= limit) {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
-      } else if (_socket?.isLate ?? false) {
+      } else if (wasLate) {
         reason = 'more had connected before the stop than it has time for';
       } else {
         String ms(int us) => (us / 1000).toStringAsFixed(0);

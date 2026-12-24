@@ -205,6 +205,9 @@ final class _Arrived extends Stream<Uint8List> implements Socket {
     }
   }
 
+  /// The first line of its request is read, and the rest is on its way.
+  void reportHalf() => _request.add(latin1.encode('GET $_path HTTP/1.1\r\n'));
+
   @override
   StreamSubscription<Uint8List> listen(
     void Function(Uint8List event)? onData, {
@@ -780,6 +783,64 @@ void main() {
         isEmpty,
       );
     });
+
+    for (final (what, path) in [
+      ('half a request', null),
+      ('a health probe', '/up'),
+    ]) {
+      test('$what that is read while the event loop is behind for a moment '
+          'refuses nobody: the next one is served', () async {
+        if (dartIoOnly('of the line that GracefulServerSocket keeps')
+            case final why?) {
+          markTestSkipped(why);
+          return;
+        }
+        final listener = SlowToClose()..closed.complete();
+        final (_, engine) = await listener.boundBy(
+          () => serving(
+            // Half of what `/behind` takes, and twice what is left of that in
+            // the average of the lag.
+            maxQueueDelay: const Duration(milliseconds: 100),
+            // So that it has sent its request by then, on any machine.
+            drainGrace: const Duration(seconds: 1),
+            shared: false, // One listener.
+          ),
+        );
+        final early = _Arrived(path ?? '/ping');
+        listener.connections.add(early);
+        await until(() => early.isHandedOn, 'the early one handed on');
+        final clients = [
+          for (var n = 0; n < 40; n++) _Arrived(n == 0 ? '/behind' : '/ping'),
+        ];
+        clients.forEach(listener.connections.add);
+        var wasBehind = false;
+        onBehind = () {
+          wasBehind = true;
+          path == null ? early.reportHalf() : early.report();
+        };
+        addTearDown(() => onBehind = null);
+        // The next one when the event loop has caught up, a few ticks of the
+        // timer that measures it later. Only one: on a slow machine more of
+        // them would put it behind again.
+        var turns = 0;
+        final reports = Timer.periodic(const Duration(milliseconds: 5), (_) {
+          if (!clients.last.isHandedOn) {
+            return;
+          }
+          if (!wasBehind) {
+            clients.first.report();
+          } else if (++turns == 5) {
+            clients[1].report();
+          }
+        });
+        addTearDown(reports.cancel);
+        await engine.stop();
+        // Not that it is refused.
+        expect(early.answer, path == null ? '' : contains('"draining"'));
+        expect(clients.first.answer, startsWith('HTTP/1.1 200'));
+        expect(clients[1].answer, startsWith('HTTP/1.1 200'));
+      });
+    }
 
     for (final (which, before) in [
       ('taken in by its last call', false),
