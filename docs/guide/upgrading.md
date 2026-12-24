@@ -87,6 +87,10 @@ them.
   statements of that body fail, and so does the transaction. A migration goes on
   as before. On PostgreSQL, MySQL and MariaDB, `attempts:` no longer runs such a
   body again, also not for a deadlock after a `ROLLBACK`.
+- **MySQL and MariaDB: send nothing to the executor of a driver's own `transaction`
+  once its body has returned**, from a timer for example. That is a
+  `MySQLClientException` now; such a statement ran outside the transaction. Send it
+  to the driver, or `await` it in the body. `DB.transaction` refused it already.
 - **`chunkById`: select its column** (`git grep -n "chunkById("`), or name it with
   `alias:`. Without it, the call is a `StateError` after the first page, also when
   that is the only one.

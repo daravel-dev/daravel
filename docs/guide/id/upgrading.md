@@ -65,7 +65,7 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   ingin tetap memakai TCP.
 
 ## Yang gagal saat berjalan
-<!-- sha256:11b9fc0588ec -->
+<!-- sha256:9c149590755d -->
 
 - **Daftarkan service yang mengambil sesuatu milik satu request dengan `scoped`**,
   atau biarkan singleton menyimpan container
@@ -96,6 +96,11 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   berikutnya di body itu gagal, begitu juga transaksinya. Migration tetap berjalan
   seperti semula. Di PostgreSQL, MySQL, dan MariaDB, `attempts:` tidak lagi
   mengulang body seperti itu, juga tidak karena deadlock sesudah `ROLLBACK`.
+- **MySQL dan MariaDB: jangan kirim apa pun ke executor dari `transaction` milik driver
+  sesudah body-nya selesai**, misalnya dari timer. Kini itu menjadi
+  `MySQLClientException`; dulu statement seperti itu berjalan di luar transaksi. Kirim
+  ke driver-nya, atau beri `await` di dalam body. `DB.transaction` sudah menolaknya
+  sejak dulu.
 - **`chunkById`: ikutkan kolomnya di select** (`git grep -n "chunkById("`), atau
   sebutkan namanya dengan `alias:`. Tanpa itu, pemanggilannya menjadi `StateError`
   sesudah halaman pertama, juga bila hanya ada satu halaman.
