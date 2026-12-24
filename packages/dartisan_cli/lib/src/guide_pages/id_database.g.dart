@@ -2597,6 +2597,12 @@ Server yang ada tetapi kehabisan koneksi tidak dianggap mati: pool yang masih
 punya koneksi lain menunggu koneksi itu, dan pool yang tidak punya sama sekali
 melempar [`PoolExhaustedException`](operations.md#koneksi-database), yang juga menjadi `503`.
 
+Panggilan yang sedang menunggu koneksi dari pool saat server mati menerima error
+yang sama setelah `DB_CONNECT_TIMEOUT`, bukan kabar bahwa pool penuh (dengan
+`DB_PGSQL_CLIENT=package` masih begitu). Windows butuh sekitar dua detik untuk
+menolak koneksi ke port yang tidak didengarkan siapa pun, jadi di sana gangguan
+baru terlihat lebih lambat daripada di Linux.
+
 Request yang tidak menangkapnya dijawab `503` dengan `Retry-After` dan
 `{"message": "Service Unavailable"}`, sama seperti saat pool penuh atau Redis
 mati, dan log mendapat satu baris per detik untuk setiap koneksi, dengan jumlah

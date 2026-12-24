@@ -15,6 +15,7 @@ import 'package:test/test.dart';
 
 import '../support/writes_in_parts.dart';
 import 'support/fake_postgres.dart';
+import 'support/late_refusal.dart';
 
 /// Daravel's own PostgreSQL connection against a server that a test writes:
 /// what a real one never does, or does once in a while.
@@ -1646,16 +1647,73 @@ void main() {
       await pool.close();
     });
 
-    test('that cannot connect tells every one of them', () async {
-      final server = await FakePostgres.start(onBatch: (_, _) {});
-      final config = settings(server, maxConnections: 1);
+    // The second as on Windows, which takes as long as the connect may.
+    for (final delay in [Duration.zero, const Duration(seconds: 2)]) {
+      test('that cannot connect tells every one of them, refused after '
+          '${delay.inSeconds} s', () async {
+        final server = await FakePostgres.start(onBatch: (_, _) {});
+        final config = settings(server, maxConnections: 1);
+        await server.stop();
+        refuseAfter(delay);
+        final pool = PgWirePool(config);
+        await Future.wait([
+          for (var i = 0; i < 3; i++)
+            expectLater(
+              pool.withConnection((_) async {}),
+              throwsA(isA<SocketException>()),
+            ),
+        ]);
+        await pool.close();
+      });
+    }
+
+    test('whose connections are in use says that none became free, though it '
+        'was refused another, or was once', () async {
+      final server = await FakePostgres.start(
+        onBatch: (session, _) => session.send(Reply.trusted),
+      );
+      addTearDown(server.stop);
+      var isRefused = true;
+      ClientSockets.use((host, port, {timeout}) async {
+        if (!isRefused) {
+          return RawSocket.connect(host, port, timeout: timeout);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        throw const SocketException('refused');
+      });
+      addTearDown(() => ClientSockets.use(null));
+      final noneFree = throwsA(
+        isA<TimeoutException>().having((e) => e.message, '', pgPoolTimeout),
+      );
+      final isTheRefusal = throwsA(isA<SocketException>());
+      final pool = PgWirePool(
+        settings(server, connectTimeout: const Duration(milliseconds: 400)),
+      );
+      await expectLater(pool.withConnection((_) async {}), isTheRefusal);
+      isRefused = false;
+      final leave = Completer<void>();
+      final isIn = Completer<PgConnection>();
+      final holder = pool.withConnection((connection) {
+        isIn.complete(connection);
+        return leave.future;
+      });
+      final held = await isIn.future;
+      isRefused = true;
+      await Future.wait([
+        expectLater(pool.withConnection((_) async {}), isTheRefusal),
+        expectLater(pool.withConnection((_) async {}), isTheRefusal),
+        expectLater(pool.withConnection((_) async {}), noneFree),
+      ]);
+      isRefused = false;
+      // The other place is taken as well, and both sessions end.
+      final second = pool.withConnection((_) => leave.future);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(server.sessions, 2);
       await server.stop();
-      final pool = PgWirePool(config);
-      for (final attempt in [
-        for (var i = 0; i < 3; i++) pool.withConnection((_) async {}),
-      ]) {
-        await expectLater(attempt, throwsA(isA<SocketException>()));
-      }
+      await held.closed;
+      await expectLater(pool.withConnection((_) async {}), noneFree);
+      leave.complete();
+      await Future.wait([holder, second]);
       await pool.close();
     });
 

@@ -4,6 +4,7 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 import 'support/fake_postgres.dart';
+import 'support/late_refusal.dart';
 
 /// A server that has fewer connections to give than the pool may open: what
 /// `max_connections` is when several isolates, or two versions during a
@@ -189,26 +190,35 @@ void main() {
     );
   });
 
-  test('all that wait hear of it when the last connection goes', () async {
-    final full = await _Full.start()
-      ..room = 1;
-    final db = full.driver(pool: 3);
-    await db.connect();
-    full.work = const Duration(milliseconds: 100);
-    final asked = [
-      for (var i = 0; i < 6; i++)
-        db
-            .select('select n')
-            .then<Object?>((_) => null, onError: (Object error) => error),
-    ];
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    full.room = 0;
-    await full.server.stop();
-    final watch = Stopwatch()..start();
-    final errors = await Future.wait(asked);
-    expect(errors, everyElement(isNotNull));
-    expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
-  });
+  // The second as on Windows.
+  for (final delay in [Duration.zero, const Duration(seconds: 2)]) {
+    test('all that wait hear of it when the last connection goes, and new '
+        'ones are refused after ${delay.inSeconds} s', () async {
+      const connectTimeout = Duration(seconds: 3);
+      final full = await _Full.start()
+        ..room = 1;
+      final db = full.driver(pool: 3, connectTimeout: connectTimeout);
+      await db.connect();
+      full.work = const Duration(milliseconds: 100);
+      final asked = [
+        for (var i = 0; i < 6; i++)
+          db
+              .select('select n')
+              .then<Object?>((_) => null, onError: (Object error) => error),
+      ];
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      full.room = 0;
+      await full.server.stop();
+      refuseAfter(delay);
+      final watch = Stopwatch()..start();
+      final errors = await Future.wait(asked);
+      // The first was sent already. No other hears that the pool was too small.
+      expect(errors.first, isA<Exception>());
+      expect(errors.skip(1), everyElement(isA<DatabaseUnreachableException>()));
+      // A place is waited for that long at most, and then a connection.
+      expect(watch.elapsed, lessThan(connectTimeout * 2));
+    });
+  }
 
   for (final sharedReads in [0, 8]) {
     test('who waits gets a connection once the server has room, though nobody '

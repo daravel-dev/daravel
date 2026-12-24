@@ -155,6 +155,10 @@ bool endsConnection(Object error) =>
 const int limit = 1 << 32;
 
 const String pgPoolTimeout = 'Failed to acquire pool lock.';
+const String pgConnectTimeout = 'Failed to acquire connection.';
+
+/// Of `dart:io`; no connection of the model fails with one.
+abstract interface class IOException implements Exception {}
 
 abstract interface class PgConnection {}
 
@@ -267,7 +271,7 @@ final class PgWireConnection implements PgConnection {
       deadline == null
           ? _connectTimeout
           : Duration(microseconds: deadline - openedAt),
-      () => shut(TimeoutException('Failed to acquire connection.')),
+      () => shut(TimeoutException(pgConnectTimeout)),
     );
     try {
       await waiting.future;

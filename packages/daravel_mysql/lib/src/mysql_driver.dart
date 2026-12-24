@@ -2391,8 +2391,9 @@ final class MySqlDriver
   /// The next connection of [pool] that is free, waiting at most
   /// [connectTimeout] for it: the pool queues callers without a bound, so one
   /// held by long transactions would make every request wait for ever. A
-  /// caller that gives up gets a [PoolExhaustedException]; the connection the
-  /// pool hands it later goes straight back.
+  /// caller that gives up gets a [PoolExhaustedException], or hears why the
+  /// pool can open none; the connection the pool hands it later goes straight
+  /// back.
   ///
   /// Null when [shared] was sent meanwhile, on the connection of another read
   /// ([_goTogether]).
@@ -2407,12 +2408,26 @@ final class MySqlDriver
     final probe = PoolWaitProbe.current;
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
     final result = Completer<my.LentConnection?>();
+    Object explained(Object error) =>
+        my.MySQLConnectionPool.hasNoConnectionLeft(error)
+        ? PoolExhaustedException.refused(
+            name,
+            error,
+            sql: sql,
+            bindings: bindings,
+          )
+        : error;
     final wait = _PoolWait((waited) {
       ended?.call(connected: false);
-      result.completeError(
-        PoolExhaustedException(name, waited, sql: sql, bindings: bindings),
-        StackTrace.current,
-      );
+      result.completeError(switch (pool.whyNone) {
+        final error? => explained(error),
+        null => PoolExhaustedException(
+          name,
+          waited,
+          sql: sql,
+          bindings: bindings,
+        ),
+      }, StackTrace.current);
     });
     _waits.add(wait);
     if (_waitTimer == null) {
@@ -2467,17 +2482,7 @@ final class MySqlDriver
             }
             _endWait(wait);
             ended?.call(connected: false);
-            result.completeError(
-              my.MySQLConnectionPool.hasNoConnectionLeft(error)
-                  ? PoolExhaustedException.refused(
-                      name,
-                      error,
-                      sql: sql,
-                      bindings: bindings,
-                    )
-                  : error,
-              stack,
-            );
+            result.completeError(explained(error), stack);
           },
         );
     return result.future;

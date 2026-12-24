@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:postgres/postgres.dart' as pg;
@@ -41,6 +42,12 @@ final class PgWirePool implements PgPool {
   /// How long the pool stays as it is after the server refused it another
   /// connection: it asks again once in that time, and not for each query.
   static const int _pause = 1000000;
+
+  /// The ones of [_all] that are still opening.
+  final Set<PgWireConnection> _opening = <PgWireConnection>{};
+
+  /// Why the last attempt to open one failed; null once one has opened since.
+  Object? _refusal;
 
   /// Those that wait for a connection of their own, and the reads that would
   /// share one.
@@ -345,8 +352,10 @@ final class PgWirePool implements PgPool {
       _all.add(connection);
       try {
         _checkOpen();
+        _opening.add(connection);
         // The first has the whole time, however long its place was waited for.
         await connection.connect(deadline: isFirst ? null : deadline);
+        _refusal = null;
         _checkOpen();
         if (!connection.isSpent) {
           return connection;
@@ -358,6 +367,9 @@ final class PgWirePool implements PgPool {
           );
         }
       } catch (error) {
+        if (_isOfServer(error)) {
+          _refusal = error;
+        }
         if (hasNoConnectionLeft(error) &&
             _all.length > 1 &&
             !_isClosing &&
@@ -378,11 +390,28 @@ final class PgWirePool implements PgPool {
           await _drop(connection);
           rethrow;
         }
+      } finally {
+        _opening.remove(connection);
       }
       _all.remove(connection);
       unawaited(connection.close(force: true));
     }
   }
+
+  /// Whether [error] of a connection that was opened would meet everybody, and
+  /// is not about the work that needed one: its time limit, say.
+  static bool _isOfServer(Object error) => error is TimeoutException
+      ? error.message == pgConnectTimeout
+      : error is IOException || error is pg.PgException;
+
+  /// What those are told that have waited too long: that no connection became
+  /// free, or why there is none at all.
+  Object get _whyNone => switch (_refusal) {
+    final refusal?
+        when !_all.any((one) => one.isOpen && !_opening.contains(one)) =>
+      refusal,
+    _ => TimeoutException(pgPoolTimeout, _settings.connectTimeout),
+  };
 
   bool _isUsable(PgWireConnection connection, int now) =>
       connection.isOpen &&
@@ -401,12 +430,10 @@ final class PgWirePool implements PgPool {
 
   int _waitedTooLong(int now) {
     var next = never;
+    final reason = _whyNone;
     for (final waiting in [_waiters, _readers]) {
       while (waiting.isNotEmpty && waiting.first.deadline <= now) {
-        waiting.removeFirst().turn.completeError(
-          TimeoutException(pgPoolTimeout, _settings.connectTimeout),
-          StackTrace.empty,
-        );
+        waiting.removeFirst().turn.completeError(reason, StackTrace.empty);
       }
       // All wait equally long, so the first is due first.
       if (waiting.isNotEmpty) {

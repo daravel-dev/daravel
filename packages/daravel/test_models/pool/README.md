@@ -42,6 +42,7 @@ Not in it:
 - A read that is sent again on a connection of its own, and one whose time is over while it waits for a line.
 - The age and the use of a connection as reasons to replace it.
 - More than two connections, and so many callers as a real pool has.
+- What somebody is told who has waited too long (`_whyNone`): it changes nothing in the pool, and the look leaves it out.
 - How long somebody waits: only the order of times counts. Who gets a place late has the whole time for the first connect again, and so may hear of a failure long after its first deadline.
 - What comes between a deadline and its alarm, which really rings up to a millisecond later and here at once.
 - The pools of the other drivers.

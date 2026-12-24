@@ -131,6 +131,28 @@ class MySQLConnectionPool {
   final Queue<_Waiter> _waiters = Queue();
   int _pendingConnections = 0;
 
+  /// Daravel: why the last attempt to open a connection failed; null once one
+  /// has opened since.
+  Object? _refusal;
+
+  /// Daravel: how long each connection that is being opened has taken.
+  final Set<Stopwatch> _openings = {};
+
+  /// Daravel: why the pool has no connection at all, when that is so because
+  /// none could be opened: what a task that gives up waiting is to be told.
+  Object? get whyNone {
+    if (allConnectionsQty > 0) return null;
+    // The task began to wait a moment before it began to open one, and gives
+    // up before that does.
+    final isLate =
+        _openings.any((it) => it.elapsedMilliseconds >= timeoutMs * 0.9);
+    return _refusal ??
+        (isLate
+            ? TimeoutException('MySQL connection timed out',
+                Duration(milliseconds: timeoutMs))
+            : null);
+  }
+
   /// Daravel: how many tasks have come that [takeReady] had nothing for.
   int _came = 0;
 
@@ -398,6 +420,8 @@ class MySQLConnectionPool {
 
   Future<_PooledConnection> _createAndTrackConnection() async {
     _pendingConnections++;
+    final opening = Stopwatch()..start();
+    _openings.add(opening);
     var created = false;
     final closes = _closes;
     try {
@@ -417,6 +441,7 @@ class MySQLConnectionPool {
       conn.openedInAutocommit = conn.autocommit;
       final pooled = _PooledConnection(conn)..markBorrowed();
       _activeConnections.add(pooled);
+      _refusal = null;
 
       conn.onClose(() {
         // Closed by the server: its slot is free for a waiting task.
@@ -439,6 +464,7 @@ class MySQLConnectionPool {
       throw _RefusedBesideOthers(error, stackTrace);
     } finally {
       _pendingConnections--;
+      _openings.remove(opening);
       // A failed attempt frees its slot without returning a connection; a
       // task waiting for a slot waited forever (after a server restart).
       if (!created) _wakeNextWaiter();
@@ -491,7 +517,14 @@ class MySQLConnectionPool {
             Duration(milliseconds: timeoutMs));
       });
       return conn;
-    } catch (_) {
+    } catch (error) {
+      // Not an error about the work of the task that needed the connection.
+      if (closes == _closes &&
+          (error is IOException ||
+              error is MySQLException ||
+              error is TimeoutException)) {
+        _refusal = error;
+      }
       if (opening != null) {
         _connecting.remove(opening);
         // Daravel: nobody else has it. A statement may still be running, which

@@ -2457,6 +2457,12 @@ others waits for these, and one that has none throws a
 [`PoolExhaustedException`](operations.md#database-connections),
 which is a `503` too.
 
+A call that waits for a connection of the pool while the server is gone hears
+the same after `DB_CONNECT_TIMEOUT`, not that the pool is full (with
+`DB_PGSQL_CLIENT=package` it still does). Windows takes about two seconds to
+refuse a connection to a port where nothing listens, so an outage shows later
+there than on Linux.
+
 A request that does not catch it is answered `503` with `Retry-After` and
 `{"message": "Service Unavailable"}`, as for a full pool or a Redis that is
 down, and the log gets one line a second for each connection, with the number of
