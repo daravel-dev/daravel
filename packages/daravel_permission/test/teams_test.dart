@@ -339,6 +339,22 @@ void teamTests({String? databaseUrl, bool postgres = false}) {
     });
   });
 
+  test('what the factory of a singleton goes on with sets no team', () async {
+    final app = await migrated();
+    app.container.singleton<Future<StringBuffer>>((_) async {
+      await Future<void>.delayed(Duration.zero);
+      setPermissionsTeamId(1);
+      return StringBuffer();
+    });
+    await app.run(() async {
+      await expectLater(
+        app.container.make<Future<StringBuffer>>(),
+        throwsStateError,
+      );
+    });
+    expect(getPermissionsTeamId(), isNull);
+  });
+
   test('a role holds in the team it was given in; a global role in any '
       'team it is given in', () async {
     final app = await migrated();

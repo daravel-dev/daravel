@@ -229,13 +229,18 @@ final class CancellationToken {
   ///
   /// Keep [body] short: nothing stops it. For several steps that belong
   /// together, [unbroken] first asks whether the work is still wanted.
-  static R uncancellable<R>(R Function() body) =>
+  static R uncancellable<R>(R Function() body) {
+    final values = uncancellableValues;
+    return values == null ? body() : runZoned(body, zoneValues: values);
+  }
+
+  /// What the zone of [uncancellable] holds, for a zone that is made for
+  /// something else too; null where nothing can be cancelled.
+  @internal
+  static Map<Object?, Object?>? get uncancellableValues =>
       current == null && Zone.current[limitKey] != true
-      ? body()
-      : runZoned(
-          body,
-          zoneValues: <Object?, Object?>{_key: null, _spared: Zone.current},
-        );
+      ? null
+      : {_key: null, _spared: Zone.current};
 
   /// Runs [steps] to their end once they have begun: for steps that do harm
   /// when only the first of them happen, such as taking the old roles away

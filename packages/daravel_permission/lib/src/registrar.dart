@@ -110,6 +110,8 @@ final class PermissionRegistrar {
         }
       }
     } else {
+      // ignore: invalid_use_of_internal_member (as the framework's own setters)
+      Scope.ensureNotLeftBySingleton('setPermissionsTeamId');
       _isolateTeam = team;
     }
   }

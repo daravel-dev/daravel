@@ -160,6 +160,366 @@ void _tests(ScopeOpener open) {
     });
   });
 
+  group('what a factory goes on with after it has returned', () {
+    final late = throwsA(
+      isA<ScopeRequiredException>().having(
+        (error) => '${error.path}',
+        'path',
+        '[Future<Greeter>, Visitor]',
+      ),
+    );
+
+    test('has no scope: an async factory after its first await', () async {
+      c.singleton<Future<Greeter>>((c) async {
+        await Future<void>.delayed(Duration.zero);
+        return Greeter(c.make<Visitor>());
+      });
+      for (final name in ['A', 'B']) {
+        await open(c, name, (_) async {
+          c.make<Visitor>();
+          await expectLater(c.make<Future<Greeter>>(), late);
+        });
+      }
+    });
+
+    test('is made again for the next when its future fails, and kept when '
+        'it does not', () async {
+      var tries = 0;
+      c.singleton<Future<Greeter>>((_) async {
+        await Future<void>.delayed(Duration.zero);
+        if (tries++ == 0) {
+          throw const FormatException('not yet');
+        }
+        return Greeter(Visitor('nobody'));
+      });
+      final seen = <Object>[];
+      for (final name in ['A', 'B', 'C']) {
+        await open(c, name, (_) async {
+          try {
+            seen.add(
+              await c.make<Future<Greeter>>().timeout(
+                const Duration(seconds: 5),
+              ),
+            );
+          } on Object catch (error) {
+            seen.add(error);
+          }
+        });
+      }
+      expect(seen, [isFormatException, isA<Greeter>(), same(seen[1])]);
+      expect(tries, 2);
+    });
+
+    test('nor its first part, whose refusal names both', () async {
+      c.singleton<Future<Greeter>>((c) async => Greeter(c.make<Visitor>()));
+      await open(c, 'A', (_) async {
+        await expectLater(
+          c.make<Future<Greeter>>(),
+          _refuses(['Visitor', 'Greeter']),
+        );
+      });
+    });
+
+    final starts = <String, void Function(void Function() work)>{
+      'a timer': (work) => Timer(Duration.zero, work),
+      'a microtask': scheduleMicrotask,
+      'a future': (work) => unawaited(Future(work)),
+      'a stream': (work) =>
+          Stream.fromFuture(Future.value(1)).listen((_) => work()),
+    };
+    // What builds a singleton, or is part of it.
+    final makes = <String, void Function(Container c, void Function() start)>{
+      'a factory': (c, start) => c.singleton<Helper>((_) {
+        start();
+        return Helper(Visitor('nobody'));
+      }),
+      'a decorator': (c, start) => c
+        ..singleton<Helper>((_) => Helper(Visitor('nobody')))
+        ..extend<Helper>((helper, _) {
+          start();
+          return helper;
+        }),
+      'a hook': (c, start) => c
+        ..singleton<Helper>((_) => Helper(Visitor('nobody')))
+        ..resolving<Helper>((_, _) => start()),
+      'a transient of the factory': (c, start) => c
+        ..bind<Visitor>((_) {
+          start();
+          return Visitor('nobody');
+        }, name: 'part')
+        ..singleton<Helper>((c) => Helper(c.make<Visitor>(name: 'part'))),
+      'a deferred registration': (c, start) => c.deferred([Helper], (c) {
+        start();
+        c.singleton<Helper>((_) => Helper(Visitor('nobody')));
+      }),
+    };
+    for (final MapEntry(key: what, value: make) in makes.entries) {
+      for (final MapEntry(key: how, value: start) in starts.entries) {
+        test('$how that $what starts', () async {
+          final seen = Completer<List<Object?>>();
+          make(
+            c,
+            () => start(() {
+              Object? made;
+              try {
+                made = c.make<Visitor>();
+              } on Object catch (error) {
+                made = error;
+              }
+              seen.complete([
+                Container.current,
+                c.currentScope,
+                Request.current,
+                made,
+              ]);
+            }),
+          );
+          await open(c, 'A', (scope) async {
+            scope.put<Request>(Request.fake(path: '/a'));
+            c
+              ..make<Visitor>()
+              ..make<Helper>();
+            // The request goes on, with its own scope.
+            expect(await seen.future, [
+              same(c),
+              isNull,
+              isNull,
+              isA<ScopeRequiredException>(),
+            ]);
+            expect(c.make<Visitor>().name, 'A');
+          });
+        });
+      }
+    }
+
+    test('has the rest of the zone it was asked for in, and its error comes '
+        'to who asked', () async {
+      final key = Object();
+      c.singleton<Future<Greeter>>((_) async {
+        await Future<void>.delayed(Duration.zero);
+        throw FormatException('${Zone.current[key]}');
+      });
+      await open(
+        c,
+        'A',
+        (_) => runZoned(
+          () => expectLater(
+            c.make<Future<Greeter>>().timeout(const Duration(seconds: 5)),
+            throwsFormatException,
+          ),
+          zoneValues: {key: 'around'},
+        ),
+      );
+    });
+
+    test('is not cancelled with the request that asked first', () async {
+      final gate = Completer<void>();
+      c.singleton<Future<Greeter>>((_) async {
+        await gate.future;
+        CancellationToken.current?.throwIfCancelled();
+        return Greeter(Visitor('nobody'));
+      });
+      final token = CancellationToken();
+      late final Future<Greeter> made;
+      await open(c, 'A', (_) {
+        token.run(() => made = c.make<Future<Greeter>>());
+      });
+      token.cancel('too late');
+      gate.complete();
+      expect((await made).visitor.name, 'nobody');
+    });
+
+    test('may open a scope of its own', () async {
+      final seen = Completer<String>();
+      c.singleton<Helper>((c) {
+        Timer.run(
+          () => c.runScoped('own', (_) {
+            seen.complete(c.make<Visitor>().name);
+          }),
+        );
+        return Helper(Visitor('nobody'));
+      });
+      await open(c, 'A', (_) async {
+        c.make<Helper>();
+        expect(await seen.future, 'own');
+      });
+    });
+
+    test('names the singleton that asks, not the one it was left by', () async {
+      final seen = Completer<Object>();
+      c
+        ..singleton<Helper>((c) => Helper(c.make<Visitor>()))
+        ..singleton<LazyGreeter>((c) {
+          Timer(Duration.zero, () {
+            try {
+              c.make<Helper>();
+            } on Object catch (error) {
+              seen.complete(error);
+            }
+          });
+          return LazyGreeter(c);
+        });
+      await open(c, 'A', (_) async {
+        c.make<LazyGreeter>();
+        expect(
+          await seen.future,
+          isA<ScopeRequiredException>().having(
+            (error) => '${error.path}',
+            'path',
+            '[Helper, Visitor]',
+          ),
+        );
+      });
+    });
+
+    test('writes nothing for the whole isolate, and may read', () async {
+      final writes = <String, void Function()>{
+        'Context': () => Context.add('who', 'A'),
+        'Context.addHidden': () => Context.addHidden('who', 'A'),
+        'Log.withContext': () => Log.withContext({'who': 'A'}),
+        'setCurrentLocale': () => setCurrentLocale('xx'),
+      };
+      final locale = currentLocale;
+      c.instance<Logger>(Logger());
+      final refused = <String>[];
+      c.singleton<Future<Greeter>>((_) async {
+        await Future<void>.delayed(Duration.zero);
+        for (final MapEntry(:key, :value) in writes.entries) {
+          try {
+            value();
+          } on StateError catch (error) {
+            expect(error.message, contains('Future<Greeter>'));
+            refused.add(key);
+          }
+        }
+        expect(Context.get<String>('who'), isNull);
+        expect(currentLocale, locale);
+        return Greeter(Visitor('nobody'));
+      });
+      await open(c, 'A', (_) => c.make<Future<Greeter>>());
+      expect(refused, writes.keys);
+      expect(Context.has('who'), isFalse);
+      expect(currentLocale, locale);
+    });
+
+    test('is made again when a decorated future fails', () async {
+      var tries = 0;
+      c.singleton<Future<Greeter>>((_) async => Greeter(Visitor('nobody')));
+      final seen = <Object>[];
+      for (final name in ['A', 'B']) {
+        await open(c, name, (_) async {
+          if (name == 'A') {
+            await c.make<Future<Greeter>>();
+            c.extend<Future<Greeter>>((made, _) async {
+              final greeter = await made;
+              return tries++ == 0 ? throw const FormatException('no') : greeter;
+            });
+          }
+          try {
+            seen.add(
+              await c.make<Future<Greeter>>().timeout(
+                const Duration(seconds: 5),
+              ),
+            );
+          } on Object catch (error) {
+            seen.add(error);
+          }
+        });
+      }
+      expect(seen, [isFormatException, isA<Greeter>()]);
+    });
+
+    test('keepsScoped keeps the zones a factory opened around it', () async {
+      final caught = Completer<Object>();
+      c
+        ..singleton<Helper>((c) {
+          scheduleMicrotask(() => throw const FormatException('late'));
+          return Helper(c.make<Visitor>());
+        }, keepsScoped: true)
+        ..singleton<LazyGreeter>((c) {
+          runZonedGuarded(
+            () => c.make<Helper>(),
+            (error, _) => caught.complete(error),
+          );
+          return LazyGreeter(c);
+        });
+      await open(c, 'A', (_) async {
+        c.make<LazyGreeter>();
+        expect(c.make<Helper>().visitor.name, 'A');
+        expect(
+          await caught.future.timeout(const Duration(seconds: 5)),
+          isFormatException,
+        );
+      });
+    });
+
+    test('keeps the scope with keepsScoped, also below a singleton '
+        'without it', () async {
+      Future<Helper> later(Container c) async {
+        await Future<void>.delayed(Duration.zero);
+        return Helper(c.make<Visitor>());
+      }
+
+      c
+        ..singleton<Future<Helper>>(later, keepsScoped: true)
+        ..singleton<Helper>((c) => Helper(c()), keepsScoped: true)
+        ..singleton<LazyGreeter>((c) {
+          c
+            ..make<Helper>()
+            ..make<Future<Helper>>();
+          return LazyGreeter(c);
+        });
+      await open(c, 'A', (_) async {
+        c.make<LazyGreeter>();
+        expect(c.make<Helper>().visitor.name, 'A');
+        expect((await c.make<Future<Helper>>()).visitor.name, 'A');
+      });
+    });
+  });
+
+  group('a deferred registration', () {
+    test('is refused what belongs to the request, in every one', () async {
+      c.deferred([Greeter, Helper], (c) {
+        final visitor = c.make<Visitor>();
+        c.instance<Greeter>(Greeter(visitor));
+      });
+      for (final name in ['A', 'B']) {
+        await open(c, name, (_) {
+          expect(() => c.make<Greeter>(), _refuses(['Visitor', 'Greeter']));
+          expect(() => c.make<Helper>(), _refuses(['Visitor', 'Greeter']));
+        });
+      }
+    });
+
+    test('may register what each request makes for itself', () async {
+      c.deferred([Helper], (c) => c.scoped<Helper>((c) => Helper(c())));
+      final names = [
+        for (final name in ['A', 'B'])
+          await open(c, name, (_) => c.make<Helper>().visitor.name),
+      ];
+      expect(names, ['A', 'B']);
+    });
+
+    test('that fails runs once, and each that asks gets its error', () async {
+      var tries = 0;
+      c.deferred([Greeter, Helper], (c) {
+        tries++;
+        c.extend<LazyGreeter>((made, _) => made);
+        throw const FormatException('not here');
+      });
+      for (final name in ['A', 'B']) {
+        await open(c, name, (_) {
+          expect(() => c.make<Greeter>(), throwsFormatException);
+          expect(() => c.make<Helper>(), throwsFormatException);
+          expect(c.bound<Greeter>(), isTrue);
+        });
+      }
+      expect(tries, 1, reason: 'what it registered before stays');
+      c.instance<Greeter>(Greeter(Visitor('nobody')));
+      expect(c.make<Greeter>().visitor.name, 'nobody');
+    });
+  });
+
   test(
     'work left behind makes no scoped instance once its scope is over',
     () async {
