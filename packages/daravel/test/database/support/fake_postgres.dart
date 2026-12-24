@@ -189,7 +189,11 @@ final class FakePostgres {
           }
           pending.add(bytes);
         },
-        onDone: session._left.complete,
+        onDone: () {
+          session._left.complete();
+          // Else each client that left keeps a file here until [stop].
+          socket.destroy();
+        },
         onError: (_) {},
         cancelOnError: true,
       );

@@ -588,7 +588,7 @@ void main() {
 
       var rows = 0;
       var errors = 0;
-      await runZonedGuarded(() async {
+      Future<void> rounds() async {
         final server = await FakePostgres.start(
           onBatch: (session, last) =>
               session.send(last == '' ? Reply.trusted : broken()),
@@ -622,7 +622,15 @@ void main() {
         for (var batch = 0; batch < 20; batch++) {
           await Future.wait([for (var i = 0; i < 100; i++) round()]);
         }
-      }, (error, _) => uncaught.add(error));
+      }
+
+      // An error does not leave the zone: its future would never complete.
+      final over = Completer<void>();
+      runZonedGuarded<void>(
+        () => rounds().then(over.complete, onError: over.completeError),
+        (error, _) => uncaught.add(error),
+      );
+      await over.future;
       expect(uncaught, isEmpty);
       expect(rows + errors, 2000);
       expect(rows, greaterThan(100));
