@@ -337,8 +337,11 @@ final class PgWireConnection implements PgConnection {
 
   // Reads that share it.
 
-  /// The model has no slow read stopped for others, so nobody asks [hasRoom].
-  void beginSharing({required bool Function(int now) hasRoom}) {
+  /// The model has no slow read stopped for others, so nobody asks these.
+  void beginSharing({
+    required bool Function(int now) hasRoom,
+    required bool Function(int time, int now) endSooner,
+  }) {
     if (isBusy || isDirty) {
       throw StateError('Shared while it has a user.');
     }
@@ -357,6 +360,7 @@ final class PgWireConnection implements PgConnection {
       isOpen && !isSpent && !isDirty && isSharing && !takesNoMore;
 
   bool moves(int now) => reads.isEmpty || !isSlow;
+  bool endsWithin(int time, int now) => false;
 
   Future<void> get quiet =>
       isBusy ? (_quiet ??= Completer<void>()).future : Future<void>.value();
