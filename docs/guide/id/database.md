@@ -1224,7 +1224,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:354058c4abb2 -->
+<!-- sha256:04b8d1e7d5f0 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1282,10 +1282,12 @@ skrip, procedure, atau trigger,
 beri migrasinya `bool get withinTransaction => false`.
 
 Di luar migrasi, isi `DB.transaction` yang mengirim `COMMIT` atau `ROLLBACK`
-sebagai SQL, juga di dalam skrip, sudah mengakhiri transaksinya di MySQL dan
-MariaDB. Statement berikutnya gagal dan tidak dikirim, kecuali bila itu
-`START TRANSACTION` atau `BEGIN`. Untuk commit, biarkan isinya selesai; untuk
-rollback, lempar exception.
+sebagai SQL, juga di dalam skrip, sudah mengakhiri transaksinya di MySQL,
+MariaDB, dan PostgreSQL. Statement berikutnya gagal dan tidak dikirim, kecuali
+bila itu `START TRANSACTION` atau `BEGIN` di MySQL dan MariaDB. Di PostgreSQL
+hanya skrip yang sama yang bisa memulai transaksi baru (`COMMIT; BEGIN`), dan
+tanpa itu `DB.transaction`-nya ikut gagal. Untuk commit, biarkan isinya selesai;
+untuk rollback, lempar exception.
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock

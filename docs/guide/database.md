@@ -1192,10 +1192,12 @@ script, a procedure or a trigger, give the migration
 `bool get withinTransaction => false`.
 
 Outside a migration, a body of `DB.transaction` that sends `COMMIT` or
-`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL and
-MariaDB. Its next statement fails and is not sent, unless it is
-`START TRANSACTION` or `BEGIN`. Return from the body to commit, and throw to
-roll back.
+`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL,
+MariaDB and PostgreSQL. Its next statement fails and is not sent, unless it is
+`START TRANSACTION` or `BEGIN` on MySQL and MariaDB. On PostgreSQL only the
+same script can begin another (`COMMIT; BEGIN`), and without one the
+`DB.transaction` fails too. Return from the body to commit, and throw to roll
+back.
 
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
