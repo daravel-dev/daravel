@@ -344,5 +344,24 @@ void main() {
         expect(await value(tx), 'a1', reason: 'in a transaction, $set');
       });
     }
+
+    // With a binding it is a prepared statement itself, kept like the others.
+    for (final set in [
+      'SET SESSION sql_mode = ?',
+      'set @@session.sql_mode=?',
+      '\n  /* as text */ SET SESSION SQL_MODE = ?',
+    ]) {
+      for (var i = 0; i < 2; i++) {
+        expect(await value(db), 1, reason: 'before $set');
+        await db.execute(set, ['PIPES_AS_CONCAT']);
+        expect(await value(db), 'a1', reason: set);
+        await db.execute(set, [mode]);
+      }
+      await db.transaction((tx) async {
+        expect(await value(tx), 1);
+        await tx.execute(set, ['PIPES_AS_CONCAT']);
+        expect(await value(tx), 'a1', reason: 'in a transaction, $set');
+      });
+    }
   });
 }

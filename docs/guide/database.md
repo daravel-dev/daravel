@@ -924,7 +924,7 @@ each database a connection of its own in the configuration.
 
 The server also reads the text of a statement by the `sql_mode` it was prepared
 under (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). After a `SET` of `sql_mode` with
-`DB.unprepared`, or with `DB.statement` and no bindings, each is prepared again.
+`DB.unprepared` or `DB.statement`, each is prepared again.
 
 **On MySQL, restart the application, workers included, after a migration that
 makes a number or a date column a text or a `BIT`** (`DECIMAL` to `VARCHAR`). MySQL itself

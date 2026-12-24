@@ -938,7 +938,7 @@ koneksi (`statement_timeout_mode`) atau dengan
 `MySqlDriver(statementTimeoutMode:)`.
 
 ### Prepared statement di MySQL dan MariaDB
-<!-- sha256:0d210c532fe8 -->
+<!-- sha256:3cf02134d5b7 -->
 
 Query dengan binding berjalan sebagai prepared statement di sisi server, dan
 setiap koneksi pool menyimpan statement yang sudah di-prepare-nya, sehingga
@@ -984,8 +984,7 @@ beri setiap database koneksinya sendiri di konfigurasi.
 
 Server juga membaca teks statement menurut `sql_mode` yang berlaku saat ia
 di-prepare (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). Setelah `SET` untuk `sql_mode`
-lewat `DB.unprepared`, atau lewat `DB.statement` tanpa binding, setiap statement
-di-prepare lagi.
+lewat `DB.unprepared` atau `DB.statement`, setiap statement di-prepare lagi.
 
 **Di MySQL, jalankan ulang aplikasi, termasuk worker, setelah migrasi yang
 mengubah kolom angka atau tanggal menjadi teks atau `BIT`** (`DECIMAL` menjadi

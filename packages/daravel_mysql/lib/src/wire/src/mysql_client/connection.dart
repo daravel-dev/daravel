@@ -1298,6 +1298,9 @@ class MySQLConnection {
         stmt = null;
         values = null;
       } else if (params is List) {
+        if (_setsMode(query)) {
+          return null;
+        }
         values = _StmtParams.of(this, params);
         stmt = _knownStmt((false, query, values.key));
         if (stmt == null) {
@@ -1498,6 +1501,9 @@ class MySQLConnection {
     if (plan.usePrepared) {
       // Before anything is sent: it may throw.
       final prepareTimeout = limit?.call();
+      if (_setsMode(plan.query)) {
+        _invalidateAutoPreparedStmts();
+      }
       final preparing = _getOrCreateAutoPreparedStmt(
           plan.query, iterable, plan.positionalParams);
       final (stmt, values) = limit == null
@@ -2272,6 +2278,29 @@ class MySQLConnection {
       _ => false,
     };
     return (!alone || query.contains(';')) && _otherMeaning.hasMatch(query);
+  }
+
+  static final _mode = RegExp(r'\bsql_mode\b', caseSensitive: false);
+
+  /// Daravel: whether [query], which is sent with values, may set the
+  /// `sql_mode` (see [_mayChangeMeaning]). Asked of every such statement: the
+  /// usual ones are out after one letter, a `SELECT` after three.
+  static bool _setsMode(String query) {
+    var at = 0;
+    while (at < query.length && query.codeUnitAt(at) <= 0x20) {
+      at++;
+    }
+    if (at + 3 > query.length) {
+      return false;
+    }
+    return switch (query.codeUnitAt(at) | 0x20) {
+      0x73 => query.codeUnitAt(at + 1) | 0x20 == 0x65 &&
+          query.codeUnitAt(at + 2) | 0x20 == 0x74 &&
+          _mode.hasMatch(query),
+      // Behind a comment.
+      0x2f || 0x2d || 0x23 => _mode.hasMatch(query),
+      _ => false,
+    };
   }
 
   void _invalidateAutoPreparedStmts() {
