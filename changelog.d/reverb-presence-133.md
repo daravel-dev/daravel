@@ -1,0 +1,9 @@
+### Fixed
+
+- Presence channels with `REVERB_SCALING_ENABLED`, the database or Redis: when a server or a worker isolate dies, the clients of every server get `member_removed` for its members who have no connection elsewhere, within two minutes (as soon as it starts again under the same name). A client that was on the channel already showed them until it subscribed again. With Redis, the members of a dead server also stayed in Redis on a channel that nobody joined or left.
+- The same channels: a server that was silent (a stalled process, a database or Redis it could not reach) and lives after all no longer loses its members for good. It notices with its next heartbeat, puts its members back, and the clients get `member_added`. The same brings them back after Redis lost its data (a restart without persistence, a `FLUSHDB`; on a Redis Cluster not when only one node lost it, unless that node had the heartbeat). After an outage, the first server to be back waits until it has sent its own heartbeat for 30 seconds before it takes others for dead.
+- The same channels: a user whose first two connections (two tabs, two devices) join at the same moment is announced with `member_added`; each took itself for the second one. A member that leaves is announced as gone also when its connection was no longer in the shared state by then.
+
+### Upgrade notes
+
+- With `REVERB_SCALING_ENABLED`, `broadcast_servers.server` and `broadcast_members.server` in the database, and the heartbeat keys (`daravel:broadcast:server:*`) and the entries of the channels in Redis, now hold `<server>/<worker>#<life>`, a new name each time a worker isolate starts, where they held `<server>/<worker>`. No migration is needed, and servers of 1.32 and 1.33 share the tables and keys while you deploy. A query of your own that compares the whole name has to compare what is in front of the `#`.

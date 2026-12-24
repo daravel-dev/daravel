@@ -5,4 +5,4 @@
 
 ### Upgrade notes
 
-- Upgrading can change what an application sees: `CoordinatorTimeoutException` and `CoordinatorOverloaded` are `CacheUnreachableException`s too, so an `on CacheUnreachableException` and `e.unavailable` or `e.render` for it now get them. A call refused because the coordinator's queue is full throws `CoordinatorOverloaded`, a subtype of the `CoordinatorException` that it threw before.
+- `CoordinatorTimeoutException` and `CoordinatorOverloaded` are `CacheUnreachableException`s too, so an `on CacheUnreachableException` and `e.unavailable` or `e.render` for it now get them. A call refused because the coordinator's queue is full throws `CoordinatorOverloaded`, a subtype of the `CoordinatorException` that it threw before.
