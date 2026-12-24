@@ -65,7 +65,11 @@ void main() {
   final core = testCore();
   group(
     'dart:io',
-    () => contract(RawSocket.connect, isDartIoOnWindows: Platform.isWindows),
+    () => contract(
+      RawSocket.connect,
+      isDartIoOnWindows: Platform.isWindows,
+      isDartIoOnMacOS: Platform.isMacOS,
+    ),
   );
   group(
     'the native core',
@@ -250,11 +254,13 @@ void unixConnects(Connect connect) {
 /// and it tells no error of a reset that meets a write under way. The system
 /// itself throws away what is unread when a reset comes. So the clients go by
 /// what `write` returns (their tests with `WritesInParts`), and are done with
-/// `readClosed`.
+/// `readClosed`. The last is so with [isDartIoOnMacOS] too, where a connection
+/// that both sides have ended knows no reset.
 void contract(
   Connect connect, {
   bool isUnix = false,
   bool isDartIoOnWindows = false,
+  bool isDartIoOnMacOS = false,
 }) {
   final onlyTcp = isUnix ? 'of TCP' : null;
   late ServerSocket server;
@@ -686,7 +692,7 @@ void contract(
     await heard.says('done');
     // dart:io says so before what is unread, which is lost then.
     expect(heard.once.skip(heard.once.length - 3), [
-      isDartIoOnWindows ? 'readClosed' : 'error',
+      isDartIoOnWindows || isDartIoOnMacOS ? 'readClosed' : 'error',
       'closed',
       'done',
     ]);
