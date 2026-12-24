@@ -175,6 +175,88 @@ void main() {
       ]);
     });
 
+    test('behind a COMMIT of the body itself is refused, and nothing of it is '
+        'sent', () async {
+      final driver = await open();
+      await inserts(driver, 5);
+      for (final commit in ['COMMIT', 'COMMIT;', 'COMMIT; SELECT 1']) {
+        await expectLater(
+          driver.transaction((tx) async {
+            await inserts(tx, 1);
+            await UnpreparedExecutor.run(tx, commit);
+            await expectLater(inserts(tx, 1), throwsA(isA<pg.PgException>()));
+          }),
+          throwsA(isA<pg.PgException>()),
+        );
+        expect(await mode(driver), each);
+        await inserts(driver, 1);
+      }
+      expect((await modes()).sublist(3), [
+        ...List.filled(2, usual),
+        // In the transaction, and the next one outside of it.
+        for (var i = 0; i < 3; i++) ...[each, usual],
+      ]);
+    });
+
+    test('stays as it is in a transaction that the body has begun after '
+        'another, and so do an update, a delete and the reads', () async {
+      await watched();
+      final driver = await open();
+      await inserts(driver, 5);
+      for (var i = 1; i < 6; i++) {
+        await driver.execute(update, ['kept', i]);
+        await driver.execute(delete, [1000 + i]);
+      }
+      expect((await logged()).last, usual);
+      await eye.execute('TRUNCATE kept_writes_log');
+      final ends = [
+        'COMMIT; BEGIN',
+        'COMMIT AND CHAIN',
+        'ROLLBACK; BEGIN',
+        'ROLLBACK AND CHAIN',
+      ];
+      for (final end in ends) {
+        await driver.transaction((tx) async {
+          await tx.execute('SELECT 1');
+          await UnpreparedExecutor.run(tx, end);
+          final id = await tx.insertGetId(insert, [end]);
+          await tx.execute(update, ['$end, changed', id]);
+          expect(await mode(tx), each);
+          await tx.execute(delete, [1]);
+          expect(await mode(tx), each);
+        });
+        expect(await mode(driver), each);
+        await inserts(driver, 1);
+      }
+      expect((await modes()).sublist(2), [
+        ...List.filled(2, usual),
+        for (final _ in ends) ...[each, usual],
+      ]);
+      // An update for each, and the row 1 once.
+      expect(await logged(), List.filled(ends.length + 1, each));
+    });
+
+    test('of a migration that has committed itself has nothing in front of '
+        'it, and leaves nothing behind', () async {
+      final driver = await open();
+      await inserts(driver, 5);
+      await runZoned(
+        () => driver.transaction((tx) async {
+          await inserts(tx, 1);
+          await UnpreparedExecutor.run(tx, 'COMMIT');
+          await inserts(tx, 2);
+          expect(await mode(tx), each);
+        }),
+        zoneValues: const {#daravelMigration: true},
+      );
+      await inserts(driver, 1);
+      expect((await modes()).sublist(3), [
+        ...List.filled(2, usual),
+        ...List.filled(3, each),
+        usual,
+      ]);
+    });
+
     test('that fails leaves nothing behind, and the next one is as '
         'before', () async {
       await eye.execute('CREATE UNIQUE INDEX ON $table (a)');
