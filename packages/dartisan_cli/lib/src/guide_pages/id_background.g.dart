@@ -571,16 +571,22 @@ berhenti:
   lagi 30 detik kemudian (`DatabaseQueue(listenRetry:)`); sementara itu
   worker melakukan polling.
 - Push yang gagal melepas unique lock yang diambilnya, sehingga dispatch
-  berikutnya dari unique job tidak dilewati. Dispatch debounced baru
+  berikutnya dari unique job tidak dilewati. Bila koneksi ke database terputus
+  di tengah push, job-nya bisa saja sudah masuk queue, dan dispatch berikutnya
+  memasukkan satu lagi. Dispatch debounced baru
   menggantikan dispatch sebelumnya setelah ia sendiri masuk queue: bila
   push-nya gagal, yang sebelumnya tetap berjalan; bila store gagal tepat
   setelah push, hal itu dicatat di log dan keduanya bisa berjalan; di dalam
   transaction pada koneksi tabel cache, bila itu bukan koneksi default, error-nya
   dilempar sehingga transaction itu di-rollback. Bila penyimpanan lock saat itu juga mati (queue dan lock
   berada di satu database yang hilang tepat setelah commit), order-nya
-  tersimpan, job-nya tidak masuk queue, dan unique lock-nya tetap ada sampai
-  `uniqueFor` lewat: dispatch berikutnya untuk order itu dilewati sampai saat
-  itu, selama setahun bila job tidak menetapkan `uniqueFor`.
+  tersimpan, job-nya tidak masuk queue, dan unique lock-nya untuk sementara
+  tetap ada. Dispatch berikutnya untuk order itu di isolate yang sama tetap masuk
+  queue. Untuk isolate lain, isolate tadi mencoba melepas lock-nya lagi selama
+  satu jam, setiap kali ia melakukan push atau worker-nya mencari job. Bila ia
+  berhenti sebelum itu, atau tidak melakukan keduanya, lock-nya tetap ada sampai
+  `uniqueFor` lewat, dan dispatch di tempat lain dilewati sampai saat itu,
+  selama setahun bila job tidak menetapkan `uniqueFor`.
 - Di queue Redis, seperti di queue database, job yang payload-nya tidak bisa
   di-decode dihapus dan dicatat di `failed_jobs`.
 - Unique job yang selesai mengembalikan lock-nya bersama barisnya bila queue dan

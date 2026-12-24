@@ -518,16 +518,21 @@ does not stop:
   be opened, or that drops, is opened again 30 seconds later
   (`DatabaseQueue(listenRetry:)`); meanwhile the worker polls.
 - A push that fails releases the unique-job lock it took, so the next dispatch
-  of the unique job is not skipped. A debounced dispatch replaces the ones
+  of the unique job is not skipped. When the connection to the database was lost
+  during the push, the job may be on the queue all the same, and a further
+  dispatch then queues a second one. A debounced dispatch replaces the ones
   before it only once it is queued, so when its push fails they still run; when
   the store fails just after the push, that is logged, and both may run; inside
   a transaction on the connection of the cache table, when that is not the
   default connection, it is thrown, so that the transaction rolls back. When the
   lock store is down at that moment too (the queue and the locks in one
   database that goes away just after the commit), the order is stored, its
-  job is not queued, and its unique lock stays until `uniqueFor` has passed:
-  a later dispatch for that order is skipped until then, for a year when
-  the job sets no `uniqueFor`.
+  job is not queued, and its unique lock stays for now. The next dispatch for
+  that order in the same isolate is queued all the same. For the others the
+  isolate tries the release again for an hour, whenever it pushes a job or its
+  worker looks for one. When it ends before, or does neither, the lock stays
+  until `uniqueFor` has passed, and the dispatches elsewhere are skipped until
+  then, for a year when the job sets no `uniqueFor`.
 - On the Redis queue, as on the database queue, a job whose payload does not
   decode is removed and recorded in `failed_jobs`.
 - A finished unique job gives its lock back together with its row when the

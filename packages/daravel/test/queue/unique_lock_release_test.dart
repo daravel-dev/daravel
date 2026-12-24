@@ -13,7 +13,7 @@ final class Report extends Job {
   @override
   String get jobName => 'report';
   @override
-  String get uniqueId => 'daily';
+  String get uniqueId => number < 10 ? 'daily' : 'report $number';
   @override
   Duration get uniqueFor => const Duration(hours: 8);
   @override
@@ -32,6 +32,12 @@ final class _Locks implements CacheStore {
   final MemoryStore _inner = MemoryStore();
   bool down = false;
 
+  /// The first lock that was asked for, with the prefix of the store.
+  String? first;
+
+  /// Whether it goes away once it has taken a lock, before it says so.
+  bool losesAnswer = false;
+
   /// Until when a release waits.
   Completer<void>? stalls;
 
@@ -41,8 +47,16 @@ final class _Locks implements CacheStore {
   @override
   StateScope get scope => _inner.scope;
   @override
-  Future<bool> acquireLock(String name, String owner, Duration ttl) =>
-      _ask(() => _inner.acquireLock(name, owner, ttl));
+  Future<bool> acquireLock(String name, String owner, Duration ttl) async {
+    first ??= name;
+    final taken = _ask(() => _inner.acquireLock(name, owner, ttl));
+    if (losesAnswer) {
+      down = true;
+      throw StateError('the lock store went away');
+    }
+    return taken;
+  }
+
   @override
   Future<bool> releaseLock(String name, String owner) async {
     await stalls?.future;
@@ -71,6 +85,9 @@ final class _Dying implements QueueDriver {
   final MemoryQueue _inner = MemoryQueue();
   bool dies = false;
 
+  /// What a push does before it fails.
+  void Function()? refuses;
+
   @override
   String get name => 'dying';
   @override
@@ -80,7 +97,14 @@ final class _Dying implements QueueDriver {
     JobPayload payload, {
     required String queue,
     Duration? delay,
-  }) => _inner.push(payload, queue: queue, delay: delay);
+  }) async {
+    if (refuses case final refuses?) {
+      refuses();
+      throw StateError('the queue is down');
+    }
+    return _inner.push(payload, queue: queue, delay: delay);
+  }
+
   @override
   Future<QueuedJob?> pop(String queue) => _inner.pop(queue);
   @override
@@ -160,6 +184,95 @@ void main() {
     dying.dies = false;
     expect(ran, [1]);
     expect(await push(2), isNotNull);
+  });
+
+  group('a push fails and the store is down then:', () {
+    /// Whether another process gets the lock.
+    Future<bool> isFree() async {
+      await pumpEventQueue();
+      final key = locks.first!;
+      if (!await locks.acquireLock(key, 'other', const Duration(hours: 1))) {
+        return false;
+      }
+      return locks.releaseLock(key, 'other');
+    }
+
+    Future<void> outage() async {
+      dying.refuses = () => locks.down = true;
+      await expectLater(push(1), throwsStateError);
+      locks.down = false;
+      dying.refuses = null;
+      expect(await isFree(), isFalse);
+    }
+
+    setUp(() => boot('dying'));
+
+    test('the next dispatch of the id is queued', () async {
+      await outage();
+      expect(await push(2), isNotNull);
+      expect(await push(3), isNull, reason: 'the second one has the lock');
+      expect(await isFree(), isFalse);
+      await workOne();
+      expect(ran, [2]);
+      expect(await isFree(), isTrue);
+    });
+
+    test('so it is when the answer of the store was lost', () async {
+      locks.losesAnswer = true;
+      await expectLater(push(1), throwsStateError);
+      locks
+        ..losesAnswer = false
+        ..down = false;
+      expect(await isFree(), isFalse);
+      expect(await push(2), isNotNull);
+      expect(await push(3), isNull);
+    });
+
+    test('the push of another job gives it back', () async {
+      await outage();
+      await push(10);
+      expect(await isFree(), isTrue);
+    });
+
+    test('a worker that looks for a job gives it back', () async {
+      await outage();
+      expect(await workOne(), isFalse);
+      expect(await isFree(), isTrue);
+    });
+
+    for (final (minutes, freed) in [(50, true), (61, false)]) {
+      test('after $minutes minutes it is ${freed ? '' : 'not '}tried again, '
+          'and a second after a try that failed', () async {
+        Clock.fake(DateTime.utc(2026, 12, 23, 8));
+        await outage();
+        locks.down = true;
+        await workOne();
+        await pumpEventQueue();
+        locks.down = false;
+        await workOne();
+        expect(await isFree(), isFalse, reason: 'too soon');
+        Clock.travel(Duration(minutes: minutes));
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        await workOne();
+        expect(await isFree(), freed);
+      });
+    }
+
+    test('a later owner keeps the lock', () async {
+      await outage();
+      await locks.forceReleaseLock(locks.first!);
+      expect(
+        await locks.acquireLock(
+          locks.first!,
+          'other',
+          const Duration(hours: 1),
+        ),
+        isTrue,
+      );
+      await push(10);
+      await pumpEventQueue();
+      expect(await push(2), isNull);
+    });
   });
 
   for (final fails in [false, true]) {

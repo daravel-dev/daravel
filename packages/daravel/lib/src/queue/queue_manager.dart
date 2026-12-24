@@ -2273,7 +2273,7 @@ final class QueueManager {
         if (identical(_waiting[key], locks)) {
           _waiting.remove(key);
         }
-        return CancellationToken.uncancellable(locks.release);
+        return CancellationToken.uncancellable(() => _release(locks));
       },
       queries: [
         for (final store in {lockStore?.store, lockStore?.lockStore})
@@ -2283,10 +2283,80 @@ final class QueueManager {
     );
   }
 
+  /// Gives back [locks] now. A unique lock that the store did not take back
+  /// is left to the next push of its id here ([_waiting]), and is tried again
+  /// for the other processes ([_releaseAgain]).
+  Future<void> _release(_DispatchLocks locks) async {
+    await locks.release();
+    final key = locks.uniqueKey;
+    if (locks._released || key == null) {
+      return;
+    }
+    if (_unreleased.length < 1000 || _unreleased.containsKey(locks)) {
+      _waiting.putIfAbsent(key, () => locks);
+      _unreleased.putIfAbsent(locks, Clock.now);
+    }
+  }
+
   /// The locks of jobs that will never be queued and that are not given back
   /// yet, by lock key: the next push here takes one over, or it would be
   /// skipped as a duplicate of such a job.
   final Map<String, _DispatchLocks> _waiting = {};
+
+  /// Those of [_waiting] that the store did not take back, and since when.
+  final Map<_DispatchLocks, DateTime> _unreleased = Map.identity();
+  bool _releasing = false;
+  int _releasesFailed = 0;
+  final Stopwatch _releaseWait = Stopwatch();
+
+  /// Tries the locks of [_unreleased] again, as the worker does those of its
+  /// finished jobs: at a push and when a worker looks for a job, at first at
+  /// once, after a failure a second later and then less often, up to once in
+  /// half a minute, for an hour. No timer: it would keep a command running.
+  ///
+  /// The caller does not wait, and may be in a transaction that rolls back,
+  /// so this runs outside of its zone.
+  void _releaseAgain() {
+    if (_unreleased.isEmpty ||
+        _releasing ||
+        _releaseWait.isRunning &&
+            _releaseWait.elapsed <
+                Duration(
+                  seconds: math.min(30, 1 << math.min(_releasesFailed - 1, 5)),
+                )) {
+      return;
+    }
+    _releasing = true;
+    unawaited(
+      Zone.root.run(() async {
+        try {
+          for (final MapEntry(key: locks, value: since)
+              in _unreleased.entries.toList()) {
+            if (!locks._released &&
+                Clock.now().difference(since) < const Duration(hours: 1)) {
+              await _giveBack(locks);
+              if (!locks._released) {
+                _releasesFailed++;
+                _releaseWait
+                  ..reset()
+                  ..start();
+                return;
+              }
+            } else if (identical(_waiting[locks.uniqueKey], locks)) {
+              _waiting.remove(locks.uniqueKey);
+            }
+            _unreleased.remove(locks);
+          }
+          _releasesFailed = 0;
+          _releaseWait
+            ..stop()
+            ..reset();
+        } finally {
+          _releasing = false;
+        }
+      }),
+    );
+  }
 
   /// The unique locks being taken for transactions, by lock key.
   final Map<String, List<_LockTake>> _takes = {};
@@ -2359,7 +2429,7 @@ final class QueueManager {
     } catch (_) {
       // The store may have the key, and only its answer is lost.
       if (take == null || take.isOpen) {
-        await locks.release();
+        await _release(locks);
       } else if (take.rolledBack) {
         // Not waited for, here or by the next push: on a database of one
         // connection that push may hold the one this needs.
@@ -2415,6 +2485,7 @@ final class QueueManager {
     String connection,
     _DispatchLocks locks,
   ) async {
+    _releaseAgain(); // Here: this push has taken over the one of its id.
     try {
       if (locks.isLost) {
         final unique = locks.unique!;
@@ -3005,6 +3076,7 @@ final class QueueWorker {
   Future<bool> runNextJob(QueueDriver driver, WorkerOptions options) async {
     final processor = manager.processor;
     unawaited(processor._releaseAgain());
+    manager._releaseAgain();
     if (_paused) {
       return false;
     }
@@ -3392,12 +3464,14 @@ final class _DispatchLocks {
   /// a job that is still to be pushed.
   bool isLost = false;
 
+  /// Whether there is nothing to give back: false again after a store that
+  /// failed, which may still have the unique lock.
   bool _released = false;
 
   /// Leaves the lock to another push, which has its owner.
   void passOn() => _released = true;
 
-  /// Gives back the one it holds, once.
+  /// Gives back the one it holds, once; again after a store that failed.
   Future<void> release() async {
     if (_released) {
       return;
@@ -3409,6 +3483,7 @@ final class _DispatchLocks {
         await CancellationToken.uncancellable(undo);
       }
     } on Object catch (error, stackTrace) {
+      _released = unique == null; // A job has a unique lock or a debounce.
       logger?.error(
         'Could not undo the locks of a failed push of ${job.displayName}',
         error: error,
