@@ -4,6 +4,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_excel/daravel_excel.dart';
 import 'package:daravel_excel/src/importer.dart';
 
+import '../../../daravel/test/support/temp_directory.dart';
 import 'wide_imports.dart';
 
 /// Imports sheets of [rows] rows that are as wide as a sheet can be and have
@@ -52,6 +53,6 @@ Future<void> main() async {
     stdout.writeln('ok');
   } finally {
     await app.shutdown();
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   }
 }
