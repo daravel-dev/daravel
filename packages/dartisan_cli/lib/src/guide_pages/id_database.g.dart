@@ -2567,6 +2567,77 @@ try {
 ```
 <!-- /include -->
 
+## Saat server database mati
+
+Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
+Query, atau awal sebuah transaksi, saat itu melempar
+`DatabaseUnreachableException`, sebuah `QueryException` dengan error dari driver
+di `previous`:
+
+| Server | Yang termasuk |
+|---|---|
+| semuanya | koneksi yang ditolak, di-reset, atau terputus, tidak ada rute ke host, login yang tidak selesai dalam `DB_CONNECT_TIMEOUT` |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (sedang berhenti, crash, sedang mulai) |
+| MySQL, MariaDB | 1053 (sedang berhenti), 1927, 3169, dan 4031 (sesinya diakhiri), serta koneksi yang terputus, yang di klien C bernomor 2006 dan 2013 |
+| SQLite | tidak ada: SQLite tidak punya server. Database yang busy atau locked berarti ada transaksi lain (`attempts:`), dan file yang tidak bisa dibuka adalah kesalahan konfigurasi |
+
+Server yang ada tetapi kehabisan koneksi tidak dianggap mati: pool yang masih
+punya koneksi lain menunggu koneksi itu, dan pool yang tidak punya sama sekali
+melempar [`PoolExhaustedException`](operations.md#koneksi-database), yang juga menjadi `503`.
+
+Request yang tidak menangkapnya dijawab `503` dengan `Retry-After` dan
+`{"message": "Service Unavailable"}`, sama seperti saat pool penuh atau Redis
+mati, dan log mendapat satu baris per detik untuk setiap koneksi, dengan jumlah
+sisanya di `suppressed`. Selama gangguan berlangsung, stack trace-nya hanya ikut
+sekali per menit.
+
+Kesalahan konfigurasi tetap `500`, dengan pesan asli dari server di log, karena
+menunggu tidak akan memperbaikinya: password yang salah, database yang tidak
+dikenal, user tanpa hak akses, nama host yang tidak ada. Nama host yang berhenti
+dikenali setelah aplikasi pernah terhubung dianggap mati: container yang
+dihentikan ikut membawa namanya.
+
+- **Setelah `503`, tidak ada yang tersimpan dari statement yang gagal atau dari
+  transaksinya; penulisan di luar transaksi yang koneksinya terputus setelah
+  dikirim, atau `COMMIT` tanpa jawaban, mungkin sudah terjadi dan menjadi `500`
+  tanpa `Retry-After`.** Yang pertama melempar `UnknownWriteException` dan
+  `COMMIT` dari `DB.transaction` melempar
+  [`UnknownCommitException`](#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit):
+  periksa dulu apakah datanya sudah ada sebelum mengulang.
+- **Yang sudah disimpan request itu sebelumnya**, di statement atau transaksi
+  lain, tetap tersimpan setelah `503`, dan request yang dikirim ulang akan
+  menulisnya lagi. Taruh semua penulisan sebuah request dalam satu transaksi,
+  atau jadikan route-nya [`.idempotent()`](routing.md#percobaan-ulang-yang-aman).
+- **Transaksi yang berakhir sebelum `COMMIT`-nya sendiri** menjadi `500` bila
+  koneksinya kemudian terputus: aplikasi mengirim `COMMIT` sendiri, atau, di
+  MySQL dan MariaDB, statement yang meng-commit (`CREATE`, `ALTER`,
+  `TRUNCATE`). Begitu juga bila statement itu tidak mendapat jawaban. Beberapa
+  kasus menjadi `500` walaupun tidak ada yang tersimpan, karena tidak ada yang
+  bisa memastikannya: di MySQL dan MariaDB setelah `CALL` atau `EXECUTE`,
+  setelah script yang tidak bisa dibaca dengan pasti, saat `autocommit` mati,
+  dan di belakang proxy yang tidak meneruskan apakah transaksi masih terbuka.
+- **Sesuatu yang tersimpan di koneksi lain di dalam sebuah transaksi**, lewat
+  satu penulisan di sana, lewat skrip atau procedure (juga yang gagal di tengah
+  jalan), atau lewat transaksi tersendiri yang sudah di-commit, tidak ikut
+  di-rollback. Gangguan pada transaksi yang membungkusnya lalu menjadi
+  `500`. Begitu juga setelah penulisan di sana yang melewati batas waktu
+  (`DB_QUERY_TIMEOUT`) dan server tidak menyatakan sudah menghentikannya.
+  Penulisan ke tabel cache `database` tidak dihitung.
+- **View yang memanggil function yang menulis** tidak terlihat: `SELECT` dari
+  view itu di luar transaksi dianggap hanya membaca, dan koneksinya yang
+  terputus menjadi `503`. `SELECT` yang memanggil function seperti itu secara
+  langsung dihitung sebagai penulisan.
+- **Gangguan setelah commit** juga menjadi `500`, karena datanya sudah tersimpan:
+  di `DB.afterCommit`, saat job yang menunggu commit dimasukkan ke antrean, atau
+  saat menyimpan session database dari request selain `GET`.
+- **Job** yang mengalaminya gagal pada percobaan itu, seperti dengan error lain.
+  Worker yang tidak bisa mengambil job akan menunggu dan tidak menghitung apa pun.
+
+`on QueryException` juga menangkapnya. Sebutkan lebih dulu bila perlu
+penanganan lain, misalnya menampilkan isi cache yang masih ada. Driver buatan
+sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
+yang berarti demikian.
+
 ## Mengulang transaksi
 
 ```dart
@@ -2582,6 +2653,15 @@ satu error tersebut. Di antara
 percobaan ada jeda acak 2 sampai 250 ms tanpa memegang koneksi, sehingga isolate
 yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.
+
+Callback tidak dijalankan lagi bila hasil kerjanya mungkin sudah ada: setelah
+`COMMIT` di dalamnya, atau di MySQL dan MariaDB perubahan skema; setelah
+penulisan atau `COMMIT` di dalamnya yang jawabannya hilang, di koneksi mana
+pun, juga bila callback menangkap error itu; dan bila error-nya berasal dari
+pekerjaan setelah commit. `CALL` tidak dihitung, jadi procedure yang
+meng-commit jangan ditaruh di transaksi dengan `attempts:`. Penulisan di koneksi
+lain yang sudah dikonfirmasi juga tidak dihitung: penulisan itu terjadi sekali
+untuk setiap percobaan.
 
 Muat model yang Anda ubah di dalam callback. Rollback membatalkan baris di
 database, bukan objeknya: model yang dimuat di luar dianggap sudah tersimpan
@@ -2653,9 +2733,10 @@ dengan `UniqueConstraintViolationException` karena pekerjaannya sudah selesai.
 
 Server yang menolak `COMMIT` (constraint yang ditunda, kegagalan serialisasi)
 sudah melakukan rollback, dan server yang sudah mengonfirmasinya sudah
-melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu statement
-di luar transaksi yang koneksinya putus sama tidak pastinya, dan tidak punya
-tipe sendiri.
+melakukan commit, juga bila koneksinya putus tepat setelah itu. Satu penulisan
+di luar transaksi yang koneksinya putus sama tidak pastinya: ia melempar
+`UnknownWriteException`, dan route dengan `.idempotent()` juga tidak menjalankan
+handler-nya lagi untuk itu.
 
 ## Transaksi yang tertinggal terbuka
 

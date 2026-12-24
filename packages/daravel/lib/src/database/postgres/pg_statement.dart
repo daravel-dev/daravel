@@ -5,6 +5,8 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:postgres/postgres.dart' as pg;
 
 import '../column_rows.dart';
+import '../query/transaction_effect.dart';
+import '../query_executor.dart' show SqlDialect;
 import '../result_buffer.dart';
 import '../row_buffer.dart';
 import '../statement_cache.dart';
@@ -150,6 +152,19 @@ final class PgStatement {
 
   /// How much its last `ResultBuffer` needed, for the next one.
   final RowBufferSize size = RowBufferSize();
+
+  /// What it can do to a transaction, when it is sent with the simple protocol
+  /// and may be a script, and when not.
+  late final TransactionEffect effectAsScript = TransactionEffect.of(
+    sql,
+    SqlDialect.postgres,
+    isScript: true,
+  );
+  late final TransactionEffect effect = TransactionEffect.of(
+    sql,
+    SqlDialect.postgres,
+    isScript: false,
+  );
 
   /// Whether it may share a connection with others, as its text says.
   late final bool isRead = isPlainRead(sql);

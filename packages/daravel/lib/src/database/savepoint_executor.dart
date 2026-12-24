@@ -33,3 +33,22 @@ abstract interface class SavepointExecutor {
       ? (executor as SavepointExecutor).rollbackToSavepoint(name)
       : executor.execute('ROLLBACK TO SAVEPOINT $name');
 }
+
+/// The executor of a transaction whose driver knows whether the server still
+/// has that transaction: a `COMMIT` in SQL of the application ends it, on MySQL
+/// a change of the schema does, and what follows is saved at once.
+abstract interface class OpenTransaction {
+  /// Whether nothing of it can be saved yet. False from the moment a statement
+  /// is sent that may end it (`TransactionEffect.of` tells), for its answer may
+  /// be lost; true again only once an answer has proved that the first
+  /// transaction, and not one begun since, is still open. The driver's own
+  /// `COMMIT` or `ROLLBACK` at the end does not count.
+  bool get isStillOpen;
+
+  /// Whether it has ended as far as an answer says, or the text of a statement
+  /// that was sent and that nothing has disproved (`TransactionEffect.commits`):
+  /// what came before is saved, and the body must not run again. False for
+  /// what only cannot be ruled out, such as the call of a procedure, for which
+  /// [isStillOpen] is false.
+  bool get hasEnded;
+}

@@ -76,6 +76,7 @@ final class PostgresDriver
         SessionTerminatingDriver,
         AdvisoryLockingDriver,
         QueryErrors,
+        UnreachableErrors,
         ColumnSelect,
         MissingTableErrors,
         PoolWaitTeller,
@@ -774,6 +775,67 @@ final class PostgresDriver
   static bool isRetryable(Object error) =>
       error is pg.ServerException && retryableCodes.contains(error.code);
 
+  /// The SQLSTATE codes of a server that is going, coming or full: `57P01`
+  /// admin_shutdown (also `pg_terminate_backend`), `57P02` crash_shutdown,
+  /// `57P03` cannot_connect_now (it starts, or recovers) and `53300`
+  /// too_many_connections (the server's limit, a role's or a database's).
+  static const Set<String> unreachableCodes = {
+    '57P01',
+    '57P02',
+    '57P03',
+    '53300',
+  };
+
+  /// What the clients say of a connection that is gone, both of them: neither
+  /// has a type or a code for it.
+  static const List<String> _lost = [
+    'The underlying socket to Postgres has been closed unexpectedly',
+    'Socket error: ',
+    'Connection is closing down',
+    'Unable to send message: the connection is closing or already closed',
+    'Unable to send message: the connection to the server was closed ',
+    'Attempting to execute query, but connection is not open',
+    'Could not initialize SSL connection, connection closed during handshake',
+    'The connection was closed: a read that shared it was not answered in time',
+  ];
+
+  @override
+  bool isUnreachable(Object error) => switch (error) {
+    // Whatever ended the connection, nobody may be invited to try again.
+    UnknownCommitException() => false,
+    pg.ServerException(:final code) => unreachableCodes.contains(code),
+    pg.PgException(:final message) => _lost.any(message.startsWith),
+    // The login that did not end within the connect timeout.
+    TimeoutException(:final message) => message == pgConnectTimeout,
+    _ => UnreachableErrors.ofSocket(error, wasReached: _pool != null),
+  };
+
+  /// What a client says before it sends a statement: its connection had been
+  /// closed by then.
+  static const List<String> _notSent = [
+    'Connection is closing down',
+    'Unable to send message: ',
+    'Attempting to execute query, but connection is not open',
+  ];
+
+  /// Every one of [unreachableCodes]: the server rolls the statement back
+  /// before it says so.
+  @override
+  bool hasEnded(Object error) => error is pg.ServerException;
+
+  @override
+  bool mayStillRun(Object error) => switch (error) {
+    pg.ServerException() || UnknownCommitException() => false,
+    TimeoutException(:final message) =>
+      message == pgNotCancelled ||
+          // Of `Future.timeout`, by which `package:postgres` gives up.
+          (message?.startsWith('Future not completed') ?? false),
+    pg.PgException(:final message) => message.startsWith(
+      'Query cancellation failed',
+    ),
+    _ => false,
+  };
+
   /// Whether [error] is a data exception (SQLSTATE class 22): a value the
   /// server could not read as its column's type (`'abc'` for a uuid, a
   /// date or a boolean, a number out of range).
@@ -914,7 +976,7 @@ final class PostgresDriver
         if (proceed != null && !proceed()) {
           return (ended: false, reassigned: false);
         }
-        final executor = _PgExecutor(connection, queryTimeout);
+        final executor = _PgExecutor(connection, queryTimeout, connection);
         var sent = 0;
         // Each statement of the ending; nothing awaited before the first.
         Future<List<Map<String, Object?>>> run(
@@ -1556,6 +1618,8 @@ final class PostgresDriver
     final poolWait = poolWaits;
     final ended = ConnectionWaits.current?.begin(pool, maxConnections);
     final asked = pgNow();
+    // Whether [sql] may be with the server, and may write.
+    var isLent = false;
     int? waited;
     _inFlight++;
     try {
@@ -1565,6 +1629,7 @@ final class PostgresDriver
         int? wait;
         final result = await _acquiring(
           () => pool.withConnection((connection) async {
+            isLent = true;
             ended?.call(connected: true);
             try {
               wait = pgNow() - asked;
@@ -1610,6 +1675,7 @@ final class PostgresDriver
             sql: sql,
             bindings: bindings,
           );
+      isLent = true;
       final since = ready != null ? asked : pgNow();
       Object? failure;
       try {
@@ -1633,6 +1699,14 @@ final class PostgresDriver
           await retiring;
         }
       }
+    } on Exception catch (error, stack) {
+      final unreachable = isLent
+          ? _neverSent(error, sql, bindings)
+          : _unreachable(error, sql, bindings);
+      if (unreachable == null) {
+        rethrow;
+      }
+      Error.throwWithStackTrace(unreachable, stack);
     } finally {
       _inFlight--;
       ended?.call(connected: false);
@@ -1641,6 +1715,34 @@ final class PostgresDriver
       }
     }
   }
+
+  /// What the caller of [sql] is told when [error] says that the server is
+  /// gone, and it is known that [sql] changed nothing: the server never got
+  /// it, which only the driver can know, or it is a read that shared its
+  /// connection. Null for every other error.
+  DatabaseUnreachableException? _unreachable(
+    Object error,
+    String sql,
+    List<Object?> bindings,
+  ) => error is QueryException || !isUnreachable(error)
+      ? null
+      : DatabaseUnreachableException(name, error, sql: sql, bindings: bindings);
+
+  /// The same for a statement that had its connection already.
+  DatabaseUnreachableException? _neverSent(
+    Object error,
+    String sql,
+    List<Object?> bindings,
+  ) => error is Exception && _isBeforeSending(error)
+      ? _unreachable(error, sql, bindings)
+      : null;
+
+  /// Whether a client says with [error] that it found its connection closed
+  /// when it was to send the statement.
+  static bool _isBeforeSending(Exception error) =>
+      error is pg.PgException &&
+      error is! pg.ServerException &&
+      _notSent.any(error.message.startsWith);
 
   /// [run], one short read, on a connection that others may use meanwhile
   /// (`DB_PGSQL_SHARED_READS`). It asked at [asked] ([pgNow]); [connected] is
@@ -1871,7 +1973,8 @@ final class PostgresDriver
                 token?.throwIfCancelled();
                 return _TxOutcome<T>.value(
                   await connection.transaction<T>(
-                    (session) => body(_PgExecutor(session, queryTimeout)),
+                    (session) =>
+                        body(_PgExecutor(session, queryTimeout, connection)),
                   ),
                 );
               } on pg.PgException {
@@ -1962,11 +2065,22 @@ final class _TxOutcome<T> {
 }
 
 final class _PgExecutor
-    implements ColumnSelect, UnpreparedExecutor, SavepointExecutor {
-  _PgExecutor(this._session, this._queryTimeout);
+    implements
+        ColumnSelect,
+        UnpreparedExecutor,
+        SavepointExecutor,
+        OpenTransaction {
+  _PgExecutor(this._session, this._queryTimeout, this._connection);
 
   final PgSession _session;
   final Duration _queryTimeout;
+  final PgConnection _connection;
+
+  @override
+  bool get isStillOpen => !_connection.mayHaveSaved;
+
+  @override
+  bool get hasEnded => _connection.hasEndedTransaction;
 
   Future<T> _run<T>(_Statement<T> run, {bool isScript = false}) =>
       _traced(() => _limited(run, isScript ? null : _queryTimeout));

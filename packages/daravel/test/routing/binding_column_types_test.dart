@@ -217,7 +217,7 @@ void main() {
   test('a failed column read reaches every request waiting for it', () async {
     // Two requests, each in an error zone of its own, wait for the same
     // read of the column types, and it fails (nothing listens on port 1):
-    // both answer 500. A future shared across the zones would leave the
+    // both answer 503. A future shared across the zones would leave the
     // second waiting for ever.
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
@@ -241,7 +241,7 @@ void main() {
       client.get('/by-number/7'),
       client.get('/by-number/8'),
     ]).timeout(const Duration(seconds: 20));
-    expect([for (final r in responses) r.status], [500, 500]);
+    expect([for (final r in responses) r.status], [503, 503]);
   });
 
   final pg = Platform.environment['DARAVEL_TEST_PG'];

@@ -8,6 +8,8 @@ import '../../foundation/cancellation.dart';
 import '../../foundation/clock.dart';
 import '../column_rows.dart';
 import '../postgres_infinity.dart';
+import '../query/transaction_effect.dart';
+import '../query_executor.dart' show SqlDialect;
 import '../statement_cache.dart';
 import 'pg_errors.dart' show unknownCommit;
 
@@ -94,6 +96,16 @@ abstract interface class PgConnection implements PgSession {
 
   /// Runs [body] between `BEGIN` and `COMMIT`; any error rolls back.
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body);
+
+  /// Whether something of the body of [transaction] may be saved before it is
+  /// committed: a statement within it ended it (a `COMMIT` of the
+  /// application), also when another one is open by now, or was sent and may
+  /// have, and its answer has not come. The `COMMIT` or `ROLLBACK` of
+  /// [transaction] itself does not count.
+  bool get mayHaveSaved;
+
+  /// Whether it has ended, and not only may have by a text that cannot be read.
+  bool get hasEndedTransaction;
 }
 
 /// A pool of connections.
@@ -147,9 +159,17 @@ final class PgSettings {
   final Future<void> Function(PgConnection connection) onOpen;
 }
 
+/// The message of the [TimeoutException] of a statement whose time was over
+/// and whose cancel the server did not answer either: it may still run.
+const String pgNotCancelled = 'Query timed out and could not be canceled.';
+
 /// The message of the [TimeoutException] when no connection became free
 /// within the connect timeout, in both clients.
 const String pgPoolTimeout = 'Failed to acquire pool lock.';
+
+/// The message of the [TimeoutException] when a connection was not logged in
+/// within the connect timeout, in both clients.
+const String pgConnectTimeout = 'Failed to acquire connection.';
 
 /// PostgreSQL's types that arrive as something else than what PDO gives.
 abstract final class PgOid {
@@ -321,7 +341,10 @@ final class PackageColumns {
 }
 
 final class _PackageSession implements PgSession {
-  _PackageSession(this._session, this._dateText, this._columns);
+  _PackageSession(this._session, this._dateText, this._columns, [this._watch]);
+
+  /// Told each statement of a transaction, before it is sent and after.
+  final void Function(String sql, {required bool isScript})? _watch;
 
   final pg.Session _session;
   final PgDateText _dateText;
@@ -331,11 +354,28 @@ final class _PackageSession implements PgSession {
     String sql,
     List<Object?> parameters,
     Duration? timeout,
-  ) => _session.execute(
-    pg.Sql(sql),
-    parameters: pgParameters(parameters),
-    timeout: timeout,
+  ) => _watched(
+    sql,
+    isScript: false,
+    () => _session.execute(
+      pg.Sql(sql),
+      parameters: pgParameters(parameters),
+      timeout: timeout,
+    ),
   );
+
+  Future<pg.Result> _watched(
+    String sql,
+    Future<pg.Result> Function() send, {
+    required bool isScript,
+  }) {
+    final watch = _watch;
+    if (watch == null) {
+      return send();
+    }
+    watch(sql, isScript: isScript);
+    return send().whenComplete(() => watch(sql, isScript: isScript));
+  }
 
   @override
   Future<List<Map<String, Object?>>> select(
@@ -464,11 +504,15 @@ final class _PackageSession implements PgSession {
     CancellationToken? work,
   }) async {
     // A String, not pg.Sql: no placeholder parsing, sent as it is.
-    await _session.execute(
+    await _watched(
       sql,
-      queryMode: pg.QueryMode.simple,
-      ignoreRows: true,
-      timeout: timeout,
+      isScript: true,
+      () => _session.execute(
+        sql,
+        queryMode: pg.QueryMode.simple,
+        ignoreRows: true,
+        timeout: timeout,
+      ),
     );
   }
 }
@@ -496,6 +540,29 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   bool get isIdle => _connection.transactionStatus == pg.TransactionStatus.idle;
 
   @override
+  bool get mayHaveSaved => _mayHaveSaved || !_isBodyOver && isIdle;
+  bool _mayHaveSaved = false;
+  bool _isBodyOver = false;
+
+  @override
+  bool get hasEndedTransaction => _hasEnded || !_isBodyOver && isIdle;
+  bool _hasEnded = false;
+
+  /// Before each statement of the body, which begins when BEGIN has its answer:
+  /// from then on an idle connection has ended it. That a transaction is open
+  /// does not take away what the text of a statement before may have done: this
+  /// client tells no tags, and that state may still be the one before it.
+  void _watchEnd(String sql, {required bool isScript}) {
+    final effect = TransactionEffect.of(
+      sql,
+      SqlDialect.postgres,
+      isScript: isScript,
+    );
+    _mayHaveSaved = mayHaveSaved || effect.maySave;
+    _hasEnded = hasEndedTransaction || effect.commits;
+  }
+
+  @override
   Object get identity => _connection;
 
   @override
@@ -507,11 +574,19 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   @override
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body) async {
     var commits = false;
+    _mayHaveSaved = _hasEnded = _isBodyOver = false;
     try {
       return await _connection.runTx((session) async {
-        final result = await body(
-          _PackageSession(session, _dateText, _columns),
-        );
+        final T result;
+        try {
+          result = await body(
+            _PackageSession(session, _dateText, _columns, _watchEnd),
+          );
+        } finally {
+          _mayHaveSaved = mayHaveSaved;
+          _hasEnded = hasEndedTransaction;
+          _isBodyOver = true;
+        }
         // One that has failed is sent a ROLLBACK.
         commits =
             isOpen &&
@@ -521,7 +596,7 @@ final class PackageConnection extends _PackageSession implements PgConnection {
     } catch (error) {
       final isRefusal =
           error is pg.ServerException && error.severity == pg.Severity.error;
-      if (commits && !isOpen && !isRefusal) {
+      if (commits && !isRefusal) {
         throw unknownCommit(error);
       }
       rethrow;

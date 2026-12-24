@@ -2422,6 +2422,76 @@ try {
 ```
 <!-- /include -->
 
+## When the server is gone
+
+A database server that cannot be reached is an outage, not a bug of the
+application. A query, or the start of a transaction, then throws
+`DatabaseUnreachableException`, a `QueryException` with the driver's error in
+`previous`:
+
+| Server | What counts |
+|---|---|
+| every one | a refused, reset or lost connection, no route to the host, a login that did not end within `DB_CONNECT_TIMEOUT` |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts) |
+| MySQL, MariaDB | 1053 (it stops), 1927, 3169 and 4031 (the session was ended), and a lost connection, which the C client numbers 2006 and 2013 |
+| SQLite | nothing: it has no server. A busy or locked database is another transaction (`attempts:`), and a file that does not open is a mistake |
+
+A server that is there and has no connection left is not gone: a pool that has
+others waits for these, and one that has none throws a
+[`PoolExhaustedException`](operations.md#database-connections),
+which is a `503` too.
+
+A request that does not catch it is answered `503` with `Retry-After` and
+`{"message": "Service Unavailable"}`, as for a full pool or a Redis that is
+down, and the log gets one line a second for each connection, with the number of
+the others as `suppressed`. While it lasts, the stack trace is in it once a
+minute.
+
+A mistake of the configuration stays a `500` with the server's own words in the
+log, for no wait repairs it: a wrong password, an unknown database, a user
+without rights, a host name that does not exist. A host name that stops
+resolving after the application was connected counts as gone: a stopped container
+takes its name with it.
+
+- **After a `503` nothing of the failed statement, or of its transaction, is
+  saved; a write whose connection was lost after it was sent outside a
+  transaction, or a `COMMIT` without an answer, may have happened and is a `500`
+  without `Retry-After`.** The first throws `UnknownWriteException` and the
+  `COMMIT` of `DB.transaction` an
+  [`UnknownCommitException`](#when-nobody-knows-whether-it-committed): look
+  whether the write is there before you repeat it.
+- **What the request had saved before that**, in another statement or
+  transaction, stays saved after the `503`, and a request that comes again writes
+  it again. Keep the writes of a request in one transaction, or make the route
+  [`.idempotent()`](routing.md#safe-retries).
+- **A transaction that ended before its own `COMMIT`** is a `500` when it is
+  lost later: the application sent a `COMMIT` itself, or, on MySQL and MariaDB,
+  a statement that commits (`CREATE`, `ALTER`, `TRUNCATE`). So it is when that
+  statement got no answer. A few are a `500` although nothing was saved, for
+  nobody can tell: on MySQL and MariaDB after a `CALL` or `EXECUTE`, after a
+  script that cannot be read for certain, with `autocommit` off, and behind a
+  proxy that does not pass on whether a transaction is open.
+- **Something saved on another connection inside a transaction**, by a single
+  write there, by a script or a procedure (also one that failed on its way), or
+  by a transaction of its own that committed, is not rolled back with it. An
+  outage of the transaction around it is then a `500`. So it is
+  after a write there that ran out of time (`DB_QUERY_TIMEOUT`) when the server
+  did not say that it stopped it.
+  Writes to the tables of the `database` cache do not count.
+- **A view that calls a function that writes** is not seen: a `SELECT` from it
+  outside a transaction is taken for one that only reads, and its lost
+  connection is a `503`. A `SELECT` that calls such a function itself counts as
+  a write.
+- **An outage after the commit** is a `500` too, for the rows are saved: in
+  `DB.afterCommit`, a job that is queued then, or saving the database session of a
+  request other than a `GET`.
+- **A job** that meets it fails its attempt like with any other error. A worker
+  that cannot fetch a job waits and counts nothing.
+
+`on QueryException` catches it too. Name it first to do something else, such as
+show what a cache still holds. A driver of your own implements
+`UnreachableErrors` to say which of its errors mean this.
+
 ## Retrying transactions
 
 ```dart
@@ -2435,6 +2505,14 @@ errors) run the whole callback again. When an exception implements
 `TransactionFailure`, Daravel checks its `cause` for these errors. Between
 attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
+
+The callback does not run again when its work may be there already: after a
+`COMMIT` in it, or on MySQL and MariaDB a change of the schema; after a write
+or a `COMMIT` in it whose answer was lost, on any connection, also when the
+callback caught that error; and when the error is one of work after a commit.
+A `CALL` does not count, so a procedure that commits must not be in a
+transaction with `attempts:`. Neither does a write on another connection that
+was confirmed: it is done once for each attempt.
 
 Load the models you change inside the callback. A rollback undoes the rows, not
 the objects: a model loaded outside counts as saved after the first attempt, so
@@ -2495,9 +2573,10 @@ index on the key and do the work again: the repeat then does it, or fails with a
 
 A server that refuses the `COMMIT` (a deferred constraint, a serialization
 failure) has rolled back, and one that has confirmed it has committed, even
-when the connection ends right after that. A single statement outside a
-transaction whose connection is lost is just as uncertain, and has no type of
-its own.
+when the connection ends right after that. A single write outside a
+transaction whose connection is lost is just as uncertain: it throws an
+`UnknownWriteException`, and a route with `.idempotent()` does not run its
+handler again for it either.
 
 ## Transactions left open
 

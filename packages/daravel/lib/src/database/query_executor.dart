@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:meta/meta.dart';
 
 import '../foundation/cancellation.dart';
 import '../foundation/wait_marks.dart';
 import 'column_rows.dart';
+import 'query/sql_effect.dart';
 import 'savepoint_executor.dart';
 
 /// SQL dialects known to the framework.
@@ -427,7 +429,10 @@ abstract interface class UnknownCommitException implements Exception {
 /// Internal: the error of a transaction that the database ended under its
 /// body. No application error implements it.
 @internal
-abstract interface class LostTransaction {}
+abstract interface class LostTransaction {
+  /// What the database ended it with: a [QueryException] or a driver error.
+  Object get cause;
+}
 
 /// A driver that recognises its own transient errors (deadlocks, lock
 /// timeouts), so `DB.transaction(attempts: n)` retries them.
@@ -435,6 +440,62 @@ abstract interface class RetryableErrors {
   /// Whether [error] is transient (a deadlock or lock timeout) and the
   /// transaction may be retried.
   bool isRetryableError(Object error);
+}
+
+/// A driver that recognises its database server being out of reach among its
+/// errors, so they surface as [DatabaseUnreachableException] and a request
+/// that meets one is answered `503`: refused, reset or lost connections, a
+/// server that is starting or stopping, one that takes no more connections.
+///
+/// Not a mistake of the configuration, which no wait repairs: a password the
+/// server refuses, a database it does not know, a host name nobody knows.
+///
+/// A driver throws the [DatabaseUnreachableException] of a statement it never
+/// sent (no connection could be opened for it) itself. Every other error may
+/// belong to a statement the server got, and a write outside a transaction is
+/// then an [UnknownWriteException]. A `COMMIT` that got no answer is an
+/// [UnknownCommitException], never one of these.
+abstract interface class UnreachableErrors {
+  /// Whether [error], of a statement or of opening the connection, says that
+  /// the server cannot be reached.
+  bool isUnreachable(Object error);
+
+  /// Whether [error] is the server's own word that it ended the statement and
+  /// nothing of it is left. A connection that is lost says nothing; when in
+  /// doubt it is false.
+  bool hasEnded(Object error);
+
+  /// Whether the statement that ended with [error] may still run on the
+  /// server, or have run: it was given up when its time was over, and the
+  /// server did not answer that either. Asked only of an error that is not
+  /// [isUnreachable].
+  bool mayStillRun(Object error);
+
+  /// [isUnreachable] for what the socket says, the same for every server.
+  ///
+  /// [wasReached] says whether this driver has been connected before. A name
+  /// that does not resolve and a socket file that is not there are mistakes
+  /// of the configuration until then; after it they were right, and a
+  /// stopped container takes its name with it. The process having no file
+  /// descriptor left, or not being allowed to connect, never says anything
+  /// about the server.
+  static bool ofSocket(Object error, {required bool wasReached}) {
+    switch (error) {
+      case SocketException(:final message, :final osError):
+        // EPERM, EACCES, ENFILE, EMFILE; WSAEACCES, WSAEMFILE.
+        const ownFault = {1, 13, 23, 24, 10013, 10024};
+        final code = osError?.errorCode;
+        if (message.startsWith('Failed host lookup') || code == 2) {
+          return wasReached;
+        }
+        return !ownFault.contains(code);
+      case HandshakeException(:final message):
+        // It had agreed to TLS. Any other failure is about a certificate.
+        return message.startsWith('Connection terminated during handshake');
+      default:
+        return false;
+    }
+  }
 }
 
 /// A driver that recognises a value its database refused to read as the
@@ -632,6 +693,66 @@ final class PoolExhaustedException extends QueryException {
   final Duration waited;
 }
 
+/// The database server cannot be reached: it refused the connection, closed
+/// it under the statement, is starting or stopping, or takes no more
+/// connections. [previous] is the driver's error, and [sql] is empty when the
+/// connection was wanted for a transaction. A request that does not catch it
+/// is answered `503` with `Retry-After`.
+///
+/// Nothing has happened: the statement was never sent, the server says that it
+/// ended it, it only reads, or its transaction is rolled back. A write outside
+/// a transaction whose connection was lost after it was sent is an
+/// [UnknownWriteException]. It is about this statement: work after a commit
+/// (`DB.afterCommit`) can throw it out of `DB.transaction`, whose rows are
+/// saved then, and the answer is a `500`. The `COMMIT` of `DB.transaction` whose
+/// answer never came throws an [UnknownCommitException]: nobody can say whether
+/// the transaction happened either, so nothing may invite to try it again.
+///
+/// Not for a mistake of the configuration (a wrong password, an unknown
+/// database, a host name that does not exist); SQLite has no server and never
+/// throws it.
+final class DatabaseUnreachableException extends QueryException {
+  /// The server of [connectionName] could not be reached for [sql].
+  DatabaseUnreachableException(
+    String connectionName,
+    Object previous, {
+    String sql = '',
+    List<Object?> bindings = const <Object?>[],
+  }) : super(connectionName, sql, bindings, previous);
+
+  @override
+  String get message => sql.isEmpty
+      ? '${'$previous'.split('\n').first.trim()} '
+            '(Connection: $connectionName)'
+      : super.message;
+}
+
+/// The connection to the database was lost after a statement was sent, and
+/// nobody can say whether it ran: a write outside a transaction (or a
+/// `COMMIT` in SQL of one's own) may have happened; or it was lost in a
+/// transaction of which something may be saved, or in which something was on
+/// another connection. [previous] is the driver's error.
+///
+/// A [DatabaseUnreachableException] says that nothing happened and that the
+/// client may try again; this one does not. A request that does not catch it
+/// is answered `500` without `Retry-After`, for a client or a proxy that
+/// repeats a `POST` would write twice. Look whether the write is there, or put
+/// it into `DB.transaction`, where only the `COMMIT` can be in doubt.
+final class UnknownWriteException extends QueryException {
+  /// [sql] was sent on [connectionName], and its answer never came.
+  UnknownWriteException(
+    super.connectionName,
+    super.sql,
+    super.bindings,
+    super.previous,
+  );
+
+  @override
+  String get message =>
+      'The connection was lost, and the statement may have '
+      'run: ${super.message}';
+}
+
 const String _tooManyAdvice =
     'All pools together want more connections than the server has: lower '
     'DB_POOL_SIZE, APP_ISOLATES or APP_PROCESSES, or raise its '
@@ -666,14 +787,25 @@ final class _NoConnectionLeft implements Exception {
 
 /// Wraps an executor so a failing query throws [QueryException], or
 /// [UniqueConstraintViolationException] when [errors] recognises one, as
-/// Laravel's `runQueryCallback` does. The exception is thrown with the
+/// Laravel's `runQueryCallback` does, or, when [unreachable] says that the
+/// server is gone, [DatabaseUnreachableException] or, for a write that may have
+/// happened, [UnknownWriteException]. The exception is thrown with the
 /// driver's stack trace, or, when the driver failed without one, with the
 /// trace of the call that ran the query.
 final class QueryExceptionExecutor
     implements ColumnSelect, UnpreparedExecutor, SavepointExecutor {
-  /// Wraps [inner], recognising unique violations through [errors].
-  QueryExceptionExecutor(this.inner, this.connectionName, this.errors)
-    : manager = null;
+  /// Wraps [inner], recognising unique violations through [errors] and a
+  /// server that is gone through [unreachable].
+  QueryExceptionExecutor(
+    this.inner,
+    this.connectionName,
+    this._errors, {
+    this._unreachable,
+    this._isInTransaction,
+  }) : manager = null,
+       _driver = null,
+       _onUnknown = null,
+       _onDone = null;
 
   /// The executor of a connection of [manager].
   @internal
@@ -681,8 +813,12 @@ final class QueryExceptionExecutor
     this.manager,
     this.inner,
     this.connectionName,
-    this.errors,
-  );
+    this._driver, {
+    this._isInTransaction,
+    this._onUnknown,
+    this._onDone,
+  }) : _errors = null,
+       _unreachable = null;
 
   /// The `DatabaseManager` whose connection this is, when one made it.
   @internal
@@ -695,10 +831,34 @@ final class QueryExceptionExecutor
   final String connectionName;
 
   /// The driver's error classifier, when it has one.
-  final QueryErrors? errors;
+  QueryErrors? get errors => switch (_driver) {
+    final QueryErrors driver => driver,
+    _ => _errors,
+  };
+  final QueryErrors? _errors;
+
+  /// The driver of [manager]'s connection. What it can recognise is asked for
+  /// when a query fails, not for each one.
+  final Object? _driver;
+
+  /// The driver, when it recognises a server that is out of reach.
+  UnreachableErrors? get unreachable => switch (_driver) {
+    final UnreachableErrors driver => driver,
+    _ => _unreachable,
+  };
+  final UnreachableErrors? _unreachable;
 
   @override
   SqlDialect get dialect => inner.dialect;
+
+  /// Whether the transaction [inner] runs in is still open, and so goes with
+  /// its connection; null for none.
+  final bool Function()? _isInTransaction;
+
+  /// Told a statement that may have run without an answer, and one that ran,
+  /// also when it failed on its way.
+  final void Function(String sql)? _onUnknown;
+  final void Function(String sql, SqlDialect dialect)? _onDone;
 
   /// The error of [sql] as its caller gets it: [error], when it is none of the
   /// query itself.
@@ -711,7 +871,48 @@ final class QueryExceptionExecutor
       ? error
       : errors?.isUniqueConstraintError(error) ?? false
       ? UniqueConstraintViolationException(connectionName, sql, bindings, error)
-      : QueryException(connectionName, sql, bindings, error);
+      : !(unreachable?.isUnreachable(error) ?? false)
+      ? _refused(sql, bindings, error)
+      : _leftNothing(sql, error)
+      ? DatabaseUnreachableException(
+          connectionName,
+          error,
+          sql: sql,
+          bindings: bindings,
+        )
+      : _unknown(sql, bindings, error);
+
+  QueryException _refused(String sql, List<Object?> bindings, Object error) {
+    if (unreachable != null &&
+        unreachable!.mayStillRun(error) &&
+        !_leftNothing(sql, error)) {
+      _onUnknown?.call(sql);
+    }
+    return QueryException(connectionName, sql, bindings, error);
+  }
+
+  UnknownWriteException _unknown(
+    String sql,
+    List<Object?> bindings,
+    Object error,
+  ) {
+    _onUnknown?.call(sql);
+    return UnknownWriteException(connectionName, sql, bindings, error);
+  }
+
+  /// Whether it is certain that [sql], which was sent and failed with [error],
+  /// a server that is gone, changed nothing.
+  bool _leftNothing(String sql, Object error) =>
+      switch (_isInTransaction?.call()) {
+        true when SqlEffect.leavesTransactionOpen(sql, dialect) => true,
+        // The transaction has committed before, and with it what a second try
+        // would write again, even when this statement only reads.
+        false => false,
+        _ =>
+          SqlEffect.onlyReads(sql, dialect) ||
+              unreachable!.hasEnded(error) &&
+                  SqlEffect.isAllOrNothing(sql, dialect),
+      };
 
   // One future for a query. An error is thrown on at once, never a turn later:
   // of two queries that fail together, whoever awaits the first must be able
@@ -739,6 +940,7 @@ final class QueryExceptionExecutor
     return told = running.then(
       (result) {
         mark?.leave();
+        _onDone?.call(sql, dialect);
         return result;
       },
       onError: (Object error, StackTrace stack) =>
@@ -776,11 +978,20 @@ final class QueryExceptionExecutor
         error is OperationCancelledException) {
       Error.throwWithStackTrace(error, stack);
     }
+    // Before the next line: that a write may have happened is noted here.
+    final explained = explain(sql, bindings, error);
+    // What a script did before the statement that failed is saved as well.
+    if (_onDone != null &&
+        explained is! DatabaseUnreachableException &&
+        explained is! PoolExhaustedException &&
+        SqlEffect.failsInPart(sql, dialect)) {
+      _onDone(sql, dialect);
+    }
     // Stopped by the driver because the work ran out of time, or failed
     // in work given up meanwhile: whatever it says, nobody waits for it.
     CancellationToken.current?.throwIfCancelled();
     Error.throwWithStackTrace(
-      explain(sql, bindings, error),
+      explained,
       // A driver that completes a query from a socket callback may fail it
       // without a stack trace, and the exception would then say which SQL
       // failed but not which code ran it: the trace of this call, with the

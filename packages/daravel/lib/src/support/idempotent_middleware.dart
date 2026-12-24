@@ -9,6 +9,7 @@ import '../cache/cache.dart';
 import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../database/query_executor.dart';
+import '../database/saved_apart.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/lock_extensions.dart';
@@ -40,8 +41,9 @@ import '../logging/logger.dart';
 /// transaction that a middleware opened around the route, it is written, and
 /// the key given back, once that has committed; after a rollback there is no
 /// record, and a repeat runs the handler. When nobody knows whether it
-/// committed ([UnknownCommitException]), the record says that, and a repeat
-/// gets a 409.
+/// committed ([UnknownCommitException]), or whether a write of the handler
+/// outside of it happened ([UnknownWriteException]), the record says that, and
+/// a repeat gets a 409.
 final class IdempotentMiddleware implements Middleware {
   /// See `RouteEntry.idempotent` for the arguments.
   const IdempotentMiddleware({
@@ -107,6 +109,9 @@ final class IdempotentMiddleware implements Middleware {
     'content-length',
     'date',
   };
+
+  /// Of which record the try before this one was undone, in which scope.
+  static const String _undoneAttribute = 'daravel.idempotent.undone';
 
   static const String _apartAttribute = 'daravel.idempotent.apart';
 
@@ -261,7 +266,13 @@ final class IdempotentMiddleware implements Middleware {
       );
     });
 
-    if ((await look()).stored case final known?) {
+    // A transaction around the route that was rolled back is tried again, by
+    // the server and with this very request: what [settle] wrote for the try
+    // before is for others. It stays until this try has its answer.
+    final own = (record, Scope.current);
+    bool isForOthers(Map<String, Object?> stored) =>
+        stored['u'] == true && request.attributes[_undoneAttribute] == own;
+    if ((await look()).stored case final known? when !isForOthers(known)) {
       return _replay(request, known, fingerprint);
     }
     // A name of its own: Redis keeps locks and values in one key space.
@@ -316,7 +327,7 @@ final class IdempotentMiddleware implements Middleware {
       final (:stored, :damage, :empty) = free
           ? (stored: null, damage: null, empty: true)
           : await look(lock: within);
-      if (stored != null) {
+      if (stored != null && !isForOthers(stored)) {
         return await _replay(request, stored, fingerprint);
       }
       if (within && !free && empty) {
@@ -373,10 +384,12 @@ final class IdempotentMiddleware implements Middleware {
       Future<void> settle(Response response, [Object? error]) async {
         request.attributes.remove(runningAttribute);
         // Of the handler's own transaction: no refusal, whatever it is shown
-        // as.
+        // as, also when the handler caught the error.
+        final scope = Scope.current;
         final isUnknown =
             request.handlerBegan &&
-            DatabaseManager.isUnknownCommit(error ?? response.exception);
+            (DatabaseManager.isUnknownCommit(error ?? response.exception) ||
+                (SavedApart.of(scope)?.isUnknown ?? false));
         if (!isUnknown && !_isFinal(request, response)) {
           return;
         }
@@ -387,35 +400,41 @@ final class IdempotentMiddleware implements Middleware {
         settled = true;
         Future<void> keep(String value) async {
           running = false;
-          if (await _store(cache, record, value, longest, logger)) {
+          Future<void> write() =>
+              _write(cache, record, value, replaces: isForOthers);
+          if (await _store(write, longest, logger)) {
             await giveBack();
           } else {
-            _storeLater(
-              cache,
-              record,
-              value,
-              heartbeat,
-              giveBack,
-              longest,
-              logger,
-            );
+            _storeLater(write, heartbeat, giveBack, longest, logger);
           }
         }
 
         // Once no transaction is left around it, whatever becomes of them:
         // one that rolls back would take the record with it.
-        Future<void> keepUnknown() => DatabaseManager.afterOutcome(
-          committed: () => keep(_unknown(fingerprint)),
-          rolledBack: keepUnknown,
-        );
+        Future<void> keepUnknown({required bool isUndone}) =>
+            DatabaseManager.afterOutcome(
+              committed: () {
+                if (isUndone) {
+                  request.attributes[_undoneAttribute] = own;
+                } else {
+                  // The order may be there: not for this request either.
+                  request.attributes.remove(_undoneAttribute);
+                }
+                return keep(_unknown(fingerprint));
+              },
+              rolledBack: () => keepUnknown(isUndone: isUndone),
+            );
 
         await CancellationToken.uncancellable(
           () => DatabaseManager.afterOutcome(
             committed: () => keep(value),
             // The order is gone with the transaction, so a repeat must run;
-            // unless it may be there.
+            // unless it may be there, or something of it is on another
+            // connection.
             rolledBack: () => isUnknown || DatabaseManager.isRollbackUnknown
-                ? keepUnknown()
+                ? keepUnknown(isUndone: false)
+                : SavedApart.of(scope)?.outlastsRollback ?? false
+                ? keepUnknown(isUndone: true)
                 : giveBack(),
           ),
         );
@@ -639,8 +658,9 @@ final class IdempotentMiddleware implements Middleware {
   Future<void> _write(
     CacheRepository cache,
     String record,
-    String value,
-  ) async {
+    String value, {
+    required bool Function(Map<String, Object?> stored) replaces,
+  }) async {
     final limit = CancellationToken()
       ..expireIn(lockFor, 'the answer was not stored in time');
     final overdue = Completer<void>();
@@ -662,7 +682,10 @@ final class IdempotentMiddleware implements Middleware {
       } on DamagedCacheEntryException {
         return; // Of a run too.
       }
-      if (there == null || there == _ended) {
+      final stored = _decode(there);
+      if (there == null ||
+          there == _ended ||
+          stored != null && replaces(stored)) {
         limit.throwIfCancelled();
         await cache.put(record, value, ttl: ttl);
       }
@@ -675,18 +698,16 @@ final class IdempotentMiddleware implements Middleware {
     }
   }
 
-  /// Calls [_write]. Whether it is written; three tries, since the handler
+  /// Calls [write]. Whether it is written; three tries, since the handler
   /// is done and nothing else keeps it from running again.
   Future<bool> _store(
-    CacheRepository cache,
-    String record,
-    String value,
+    Future<void> Function() write,
     Duration longest,
     Logger? logger,
   ) async {
     for (final wait in const [200, 1000, null]) {
       try {
-        await _write(cache, record, value);
+        await write();
         return true;
       } on Object catch (error, stackTrace) {
         if (wait == null) {
@@ -709,9 +730,7 @@ final class IdempotentMiddleware implements Middleware {
   /// [heartbeat] extends the lock, and then calls [giveBack]. An outage longer than [lockFor] ends the
   /// lock, so the record must be there soon after the store is.
   void _storeLater(
-    CacheRepository cache,
-    String record,
-    String value,
+    Future<void> Function() write,
     Timer heartbeat,
     Future<void> Function() giveBack,
     Duration longest,
@@ -725,9 +744,7 @@ final class IdempotentMiddleware implements Middleware {
       }
       busy = true;
       try {
-        await CancellationToken.uncancellable(
-          () => _write(cache, record, value),
-        );
+        await CancellationToken.uncancellable(write);
       } on Object catch (error, stackTrace) {
         busy = false;
         if (since.elapsed >= longest) {

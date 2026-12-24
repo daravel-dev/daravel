@@ -64,6 +64,20 @@ void main() {
     );
   });
 
+  test('a write that answers with rows after its time may be saved', () async {
+    // The rows of `RETURNING`: the server has not said that it stopped it.
+    answerWhenStopped();
+    await open();
+    await expectLater(
+      driver.select('INSERT INTO t VALUES (?) RETURNING n', [7]),
+      throwsA(
+        isA<StatementTimeoutException>()
+            .having((e) => e.isUnanswered, 'isUnanswered', isTrue)
+            .having(driver.mayStillRun, 'mayStillRun', isTrue),
+      ),
+    );
+  });
+
   test('a write whose OK comes with the end of the connection', () async {
     await open();
     server.answer = (value, right) {

@@ -816,6 +816,17 @@ final class Scope {
     _ => null,
   };
 
+  /// The scopes the current zone is in, from the innermost out; one may come
+  /// several times in a row.
+  @internal
+  static Iterable<Scope> get around sync* {
+    for (Zone? zone = Zone.current; zone != null; zone = zone.parent) {
+      if (zone[Container._scopeKey] case final Scope scope) {
+        yield scope;
+      }
+    }
+  }
+
   /// The last opened of the waits the scope's work has open.
   @internal
   WaitMark? lastWait;
