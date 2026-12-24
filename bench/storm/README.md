@@ -33,7 +33,8 @@ published.
   (database queue, embedded worker), a WebSocket echo. Sessions, cache and
   rate limits are in Redis. One HTTP isolate for each core of `--server-cpus`,
   every other setting as the framework has it with `APP_ENV=production`,
-  plus `HTTP_CANCEL_ON_TIMEOUT=enforce`, which `dartisan new` writes, and
+  plus `HTTP_CANCEL_ON_TIMEOUT=enforce`, which `dartisan new` writes, sessions and
+  tokens that outlast the soak, and
   without the access log.
 - **The mix**: 45 % read, 17 % write, 10 % page, 10 % `/me` with each guard,
   4 % jobs, 3 % uploads, 0.1 % logins.
@@ -79,7 +80,7 @@ count as spread), but at least:
 | connections of the database | every 10 s | 2 |
 | p99 of the requests due in 10 s | each 10 s | 5 ms, and half of the second quarter |
 
-`soak.py` is that comparison; `python3 -I bench/storm/soak.py` tests it.
+A soak needs 7 minutes at least. `soak.py` is that comparison; `python3 -I bench/storm/soak.py` tests it.
 `--server-env STORM_PLANT=map,files` plants a fault that it has to find (also
 `listener`, `connections` and `latency`; `app/lib/app.dart`), and the workflow
 takes one too when it is started by hand.
@@ -103,6 +104,27 @@ stay, connections of the database when more than 4 do.
   a proxy in front, or arm64.
 - The spread on the runner itself is not known yet: the numbers below are of our
   machine. Each run keeps its samples for 90 days as an artifact.
+
+An hour on each engine, 24 December 2026, both at the same time on the same four
+cores of our machine, as the second quarter -> the last (in brackets the spread
+of the second):
+
+| | native | dart:io |
+|---|---|---|
+| resident memory, MB | 102.0 -> 105.5 (1.2) | 111.6 -> 112.4 (3.4) |
+| open files | 47 -> 47 (0) | 38 -> 38 (0) |
+| connections of the database | 22 -> 22 (0) | 22 -> 22 (0) |
+| p99 of 10 s, ms | 3.1 -> 3.2 (0.1) | 3.6 -> 3.6 (0.4) |
+| writes / jobs answered with success | 364,760 / 73,439: all there once | 365,748 / 73,083: all there once |
+
+All four held. The runs were red all the same for 28 and 26 answers of `401` in
+the last ten seconds: the tokens of the load had come to their 60 minutes. Now
+they last longer than the soak. The memory of native rose by 6 MB over the whole
+hour, which is below what this run can call a leak and not proof that it ends.
+
+Planted faults, each red: `listener` 912 -> 1,788 MB, `files` 175 -> 324,
+`connections` 84 -> 159 (5 minutes each); `map` 107.5 -> 115.5 MB and `latency`
+13.8 -> 22.9 ms (13 minutes; in 5 they were just below what is a finding).
 
 ## Results, 23 December 2026
 

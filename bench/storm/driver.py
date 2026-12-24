@@ -70,6 +70,9 @@ def settings(**env):
              DB_CONNECTION=A.db, DB_HOST='127.0.0.1', DB_PORT='5432' if A.db == 'pgsql' else '3306', DB_DATABASE='storm',
              DB_USERNAME='postgres' if A.db == 'pgsql' else 'root', DB_PASSWORD='secret', REDIS_HOST='127.0.0.1',
              CACHE_STORE='redis', CACHE_LIMITER='redis', SESSION_DRIVER='redis', QUEUE_CONNECTION='database', SERVER_EMBED_QUEUE='true')
+    # The load signs in once, before the first scene: 60 and 120 minutes as the
+    # framework has them, and as much longer as a soak lasts.
+    e.update(JWT_TTL=str(60 + int(A.soak_minutes)), SESSION_LIFETIME=str(120 + int(A.soak_minutes)))
     e.update(x.split('=', 1) for x in (A.server_env or '').split())
     e.update(env)
     return e

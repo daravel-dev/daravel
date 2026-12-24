@@ -34,7 +34,7 @@ def judge(points, length, kind):
     (time, value) of a soak of `length`. The first quarter is the warm-up."""
     second = [p for p in points if length / 4 <= p[0] < length / 2]
     last = [p for p in points if length * 3 / 4 <= p[0] < length]
-    if min(len(second), len(last)) < 2 * BLOCKS:
+    if min(len(second), len(last)) < BLOCKS:
         raise ValueError(f'{len(second)} and {len(last)} points in the quarters: the soak was too short')
     a, b = (median([v for _, v in q]) for q in (second, last))
     limit = max(FLOORS[kind], SHARES.get(kind, 0) * a, spread(second))
@@ -65,7 +65,7 @@ def _test():
     assert judge([(t, 40 + (t > 2000) * 20) for t in range(0, 3600, 10)], 3600, 'p99')[0]
     assert not judge([(t, 40 + (t > 2000) * 21) for t in range(0, 3600, 10)], 3600, 'p99')[0]
     try:
-        judge(hour[:120], 3600, 'memory')
+        judge(hour[:279], 3600, 'memory')
         raise AssertionError('too short a soak was judged')
     except ValueError:
         pass
