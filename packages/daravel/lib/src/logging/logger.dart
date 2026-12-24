@@ -981,6 +981,7 @@ final class Logger {
   void withContext(Map<String, Object?> context) {
     final scope = _scope();
     if (scope == null) {
+      Scope.ensureNotLeftBySingleton('Log.withContext');
       shareContext(context);
       return;
     }

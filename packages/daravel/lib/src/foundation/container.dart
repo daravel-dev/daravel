@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
+import 'cancellation.dart';
 import 'exceptions.dart';
 import 'wait_marks.dart';
 
@@ -53,6 +54,10 @@ final class _Binding {
 
 /// A singleton while its factory runs. It outlives [scope], so nothing of
 /// that scope may go into it: the next request would get it too.
+///
+/// Its factory runs in a zone that has this build where the caller's has the
+/// scope. What the factory starts and leaves behind stays in that zone, and
+/// finds no scope there once the factory has returned.
 final class _SingletonBuild {
   _SingletonBuild(this.container, this.key, this.scope)
     : _start = container._resolutionStack.length;
@@ -60,9 +65,12 @@ final class _SingletonBuild {
   final Container container;
   final BindingKey key;
 
-  /// The scope the singleton was asked for in. A scope the factory opens
+  /// The scope the singleton was asked for in, until it is made: the factory
+  /// itself finds it, to be refused by name, and so do the records of the
+  /// framework (a log line, the time of a query). A scope the factory opens
   /// itself is another one, and ends with what it made.
-  final Scope? scope;
+  Scope? scope;
+
   final int _start;
 
   Never refuse(BindingKey scoped) {
@@ -135,8 +143,18 @@ final class Container {
   /// c.singleton((c) => Reports(c)); // later: _container.make<Tenant>()
   /// ```
   ///
-  /// With [keepsScoped] the factory may take them, and every later request
-  /// gets those of the first.
+  /// What [factory] starts and leaves running, an `async` body after its first
+  /// `await` included, has no scope at all and is not cancelled with that
+  /// request. It keeps the rest of its zone, a transaction and the zone its
+  /// errors go to included: a loop belongs in `runDetached`. A singleton that
+  /// is a `Future` is forgotten when it fails, and the next request builds it
+  /// again. The error of one that nobody awaits is not reported, and requests
+  /// that wait for one together do not all get it: a `SharedResult` held by
+  /// the singleton gives it to each. It keeps that error, so put a new one in
+  /// its place when it has failed.
+  ///
+  /// With [keepsScoped] the factory may take them, also later, and every
+  /// later request gets those of the first.
   void singleton<T extends Object>(
     Factory<T> factory, {
     String? name,
@@ -173,10 +191,7 @@ final class Container {
     final key = _canonical(BindingKey(T, name));
     final existing = _instances[key];
     if (existing != null) {
-      _instances[key] = _forSingleton(
-        key,
-        () => decorator(existing as T, this),
-      );
+      _keep(key, _forSingleton(key, () => decorator(existing as T, this)));
       return;
     }
     _extenders
@@ -215,7 +230,9 @@ final class Container {
   }
 
   /// Registers [register] to run lazily the first time any of [provides] is
-  /// resolved (deferred service providers).
+  /// resolved (deferred service providers). It is refused what belongs to one
+  /// request, as the factory of a [singleton]. It runs once: when it throws,
+  /// each that asks gets that error.
   void deferred(
     List<Type> provides,
     void Function(Container container) register,
@@ -292,8 +309,7 @@ final class Container {
     if (binding == null) {
       final register = _deferred[key.type];
       if (register != null) {
-        _deferred.removeWhere((_, callback) => identical(callback, register));
-        register(this);
+        _registerDeferred(key, register);
         // Re-resolve: the provider may have registered an alias for the key.
         return _makeByKey(requested);
       }
@@ -305,12 +321,22 @@ final class Container {
     switch (binding.lifetime) {
       case .singleton:
         final created = _buildSingleton(key, binding);
-        _instances[key] = created;
+        _keep(key, created);
         return created;
       case .transient:
         return _build(key, binding);
       case .scoped:
         if (scope == null) {
+          final late = Zone.current[_scopeKey];
+          if (late is _SingletonBuild) {
+            // One that this work makes is the one that asks.
+            _building?.refuse(key);
+            throw ScopeRequiredException(
+              key,
+              singleton: late.key,
+              path: [late.key, key],
+            );
+          }
           throw ScopeRequiredException(key);
         }
         scope
@@ -336,16 +362,60 @@ final class Container {
   T? resolved<T extends Object>({String? name}) =>
       _instances[BindingKey(T, name)] as T?;
 
-  /// Runs [build], which makes the singleton [key] or decorates it.
+  /// Runs [build], which makes the singleton [key] or decorates it, in a zone
+  /// without the scope of the caller: what it goes on with later (after an
+  /// `await`, in a timer, a stream) belongs to no request, as the singleton
+  /// does not. The rest of the caller's zone stays, a transaction and the
+  /// zone its errors go to included, or who awaits a future it gives would
+  /// wait for ever; but not its cancellation, which is of that request only.
   T _forSingleton<T>(BindingKey key, T Function() build) {
     final outer = _building;
-    _building = _bindings[key]?.keepsScoped ?? false
-        ? null
-        : _SingletonBuild(this, key, currentScope);
+    final scope = currentScope;
+    if (_bindings[key]?.keepsScoped ?? false) {
+      _building = null;
+      try {
+        // Where the factory of another singleton asks, the zone has no scope
+        // to go on with.
+        return scope == null || identical(Zone.current[_scopeKey], scope)
+            ? build()
+            : runZoned(build, zoneValues: <Object?, Object?>{_scopeKey: scope});
+      } finally {
+        _building = outer;
+      }
+    }
+    final building = _building = _SingletonBuild(this, key, scope);
     try {
-      return build();
+      return scope == null
+          ? build()
+          : runZoned(
+              build,
+              zoneValues: <Object?, Object?>{
+                ...?CancellationToken.uncancellableValues,
+                _scopeKey: building,
+              },
+            );
     } finally {
+      building.scope = null;
       _building = outer;
+    }
+  }
+
+  /// Keeps [made] as the singleton [key]. A future is forgotten when it fails:
+  /// a later request would wait for ever for its error, which stays in the
+  /// error zone of the first, and gets a future of its own instead.
+  void _keep(BindingKey key, Object made) {
+    _instances[key] = made;
+    if (made is Future<Object?>) {
+      unawaited(
+        made.then<void>(
+          (_) {},
+          onError: (Object _) {
+            if (identical(_instances[key], made)) {
+              _instances.remove(key);
+            }
+          },
+        ),
+      );
     }
   }
 
@@ -373,6 +443,28 @@ final class Container {
     }
   }
 
+  /// Runs [register], the deferred provider of [key]. What it registers stays,
+  /// so it takes nothing of a scope, as the factory of a singleton.
+  ///
+  /// It runs once, also when it fails: a second time it would decorate and tag
+  /// again what it has registered. The next that asks gets the same error.
+  void _registerDeferred(BindingKey key, void Function(Container) register) {
+    final types = [
+      for (final MapEntry(:key, :value) in _deferred.entries)
+        if (identical(value, register)) key,
+    ];
+    types.forEach(_deferred.remove);
+    try {
+      _forSingleton(key, () => register(this));
+    } on Object catch (error, stackTrace) {
+      Never again(Container _) => Error.throwWithStackTrace(error, stackTrace);
+      for (final type in types) {
+        _deferred.putIfAbsent(type, () => again);
+      }
+      rethrow;
+    }
+  }
+
   /// Builds each registered singleton anew, as its first [make] does, by its
   /// key; what is made is not kept. For the tests that build every one of
   /// them inside a request.
@@ -384,29 +476,38 @@ final class Container {
   };
 
   /// Makes each registered singleton that is not made yet, except those with
-  /// `keepsScoped`, and answers what the others threw, by their key.
+  /// `keepsScoped`, and answers what the others threw, by their key. One that
+  /// is a future has [within] to fail.
   @internal
-  Map<BindingKey, Object> buildSingletons() {
+  Future<Map<BindingKey, Object>> buildSingletons({
+    Duration within = const Duration(seconds: 5),
+  }) async {
     final failed = <BindingKey, Object>{};
-    while (_deferred.isNotEmpty) {
-      final register = _deferred.values.first;
-      final types = [
-        for (final MapEntry(:key, :value) in _deferred.entries)
-          if (identical(value, register)) key,
-      ];
-      types.forEach(_deferred.remove);
+    while (true) {
+      final next = _deferred.entries
+          .where((entry) => !failed.containsKey(BindingKey(entry.key)))
+          .firstOrNull;
+      if (next == null) {
+        break;
+      }
       try {
-        register(this);
+        _registerDeferred(BindingKey(next.key), next.value);
       } on Object catch (error) {
-        for (final type in types) {
-          failed[BindingKey(type)] = error;
+        final again = _deferred[next.key];
+        for (final MapEntry(:key, :value) in _deferred.entries) {
+          if (identical(value, again)) {
+            failed[BindingKey(key)] = error;
+          }
         }
       }
     }
     for (final MapEntry(:key, :value) in _bindings.entries.toList()) {
       if (value.lifetime == Lifetime.singleton && !value.keepsScoped) {
         try {
-          _makeByKey(key);
+          final made = _makeByKey(key);
+          if (made is Future<Object?>) {
+            await made.then<void>((_) {}).timeout(within, onTimeout: () {});
+          }
         } on Object catch (error) {
           failed[key] = error;
         }
@@ -419,8 +520,9 @@ final class Container {
   // Scopes & zones
   // ---------------------------------------------------------------------------
 
-  /// The [Scope] of the current zone, if any.
-  Scope? get currentScope => Zone.current[_scopeKey] as Scope?;
+  /// The [Scope] of the current zone, if any. Do not keep it: ask again when
+  /// it is needed.
+  Scope? get currentScope => Scope.current;
 
   /// Runs [body] with this container as [Container.current] in a child zone,
   /// without a [Scope]: what boot uses so facades (`App`, `Config`, `env`)
@@ -709,7 +811,11 @@ final class Scope {
 
   /// The scope of the current zone, if any.
   @internal
-  static Scope? get current => Zone.current[Container._scopeKey] as Scope?;
+  static Scope? get current => switch (Zone.current[Container._scopeKey]) {
+    final Scope scope => scope,
+    final _SingletonBuild building => building.scope,
+    _ => null,
+  };
 
   /// The scopes the current zone is in, from the innermost out; one may come
   /// several times in a row.
@@ -725,6 +831,21 @@ final class Scope {
   /// The last opened of the waits the scope's work has open.
   @internal
   WaitMark? lastWait;
+
+  /// Throws a [StateError] in what the factory of a singleton left running,
+  /// for the calls that write [what] to the current scope and, where there is
+  /// none, for the whole isolate: said there it is of one request still, and
+  /// would reach every other.
+  @internal
+  static void ensureNotLeftBySingleton(String what) {
+    if (Zone.current[Container._scopeKey] case final _SingletonBuild build
+        when build.scope == null) {
+      throw StateError(
+        '$what belongs to one request, job or command, and this runs on after '
+        'the factory of the singleton [${build.key}], which has none.',
+      );
+    }
+  }
 
   final Map<BindingKey, Object> _instances = {};
   final List<FutureOr<void> Function()> _disposers = [];

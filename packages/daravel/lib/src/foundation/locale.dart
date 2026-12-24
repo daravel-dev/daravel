@@ -56,6 +56,7 @@ void setCurrentLocale(String locale) {
   if (scope != null) {
     scope.put<_ActiveLocale>(_ActiveLocale(locale));
   } else {
+    Scope.ensureNotLeftBySingleton('setCurrentLocale');
     _application.value = locale;
   }
 }
