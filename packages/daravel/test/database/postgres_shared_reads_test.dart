@@ -902,6 +902,9 @@ void main() {
         queryTimeout: const Duration(milliseconds: 400),
       );
       final watch = Stopwatch()..start();
+      for (final other in batch.skip(1)) {
+        other.ignore(); // Its time can end too, on a slow machine.
+      }
       expect(await all([batch.first]), [isA<TimeoutException>()]);
       expect(watch.elapsedMilliseconds, inInclusiveRange(300, 600));
       expect(server.cancels, 2, reason: 'for the others, and at its end');
@@ -1028,6 +1031,9 @@ void main() {
       server
         ..passesOn = Completer<void>()
         ..cancelTakes = const Duration(milliseconds: 45);
+      for (final other in batch.skip(1)) {
+        other.ignore(); // Its time can end too, on a slow machine.
+      }
       expect(await all([batch.first]), [isA<TimeoutException>()]);
       server.passesOn!.complete();
     });

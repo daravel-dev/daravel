@@ -702,6 +702,30 @@ void main() {
       });
     }
 
+    test('and whose cancel never gets through is the reason when COMMIT was '
+        'still waiting for that', () async {
+      final chaos = await proxy();
+      final driver = await open(
+        through: chaos,
+        connectTimeout: const Duration(seconds: 1),
+      );
+      await chaos.arm(const Chaos(cancel: 'swallow'), trace: true);
+      final error = await driver
+          .transaction(
+            (tx) => inTime(() => tx.select('SELECT pg_sleep(0.2)::text AS a')),
+          )
+          .then<Object?>((_) => null, onError: (Object error) => error);
+      // COMMIT is the one simple query (`Q`) of these.
+      final sent = [
+        for (final message in (await chaos.stats())['messages']! as List)
+          if ((message as List)[0] == 'up') message[1],
+      ];
+      expect(sent, contains('S'));
+      expect(sent, isNot(contains('Q')));
+      expect(error, isA<pg.PgException>());
+      expect(error, isNot(isA<UnknownCommitException>()));
+    });
+
     test('in front of a script says so, and not that it waited for a '
         'connection', () async {
       final chaos = await proxy();

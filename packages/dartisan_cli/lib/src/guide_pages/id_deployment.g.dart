@@ -1155,9 +1155,14 @@ server menguras koneksinya dengan urutan berikut:
    menerima. Satu worker menerima sampai 8.192 koneksi, dan tidak lebih dari
    file yang masih bisa dibuka: seperempat batasnya (`ulimit -n`) tetap
    kosong untuk aplikasi. Sisanya di-reset. Saat badai jumlahnya bisa ribuan
-   request: semuanya dinilai seperti sebelum berhenti
-   (`HTTP_MAX_QUEUE_DELAY`, `HTTP_MAX_IN_FLIGHT`), dan yang tidak kebagian
-   waktu mendapat `503` dengan `Retry-After`. Koneksi yang baru saja diterima
+   request. Yang datang paling awal dilayani, selama server masih sanggup dan
+   separuh waktu yang tersisa belum lewat. Begitu server harus menolak
+   satu request karena `HTTP_MAX_QUEUE_DELAY`, atau separuh waktu itu habis,
+   atau sisa waktunya tinggal cukup untuk menolak yang lain (diperkirakan dari
+   lamanya menerima koneksi mereka dan dari keterlambatan event loop), tidak
+   ada lagi yang mulai dikerjakan: semua sisanya langsung mendapat `503` dengan
+   `Retry-After`, juga bila sebagian sebenarnya masih bisa dilayani
+   kemudian. Koneksi yang baru saja diterima
    dan request-nya masih dalam perjalanan tetap dipertahankan dan
    dijawab, paling lama `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi
    `SHUTDOWN_TIMEOUT`). Request yang sudah tiba saat itu tetap dibaca dan
@@ -1168,6 +1173,9 @@ server menguras koneksinya dengan urutan berikut:
 4. Request yang sedang berjalan diselesaikan dalam `SHUTDOWN_TIMEOUT`;
    WebSocket yang terbuka diberi tahu bahwa server akan berhenti (untuk
    server Pusher, tersebar dalam `REVERB_DRAIN_SPREAD`).
+5. Setelah `SHUTDOWN_TIMEOUT` habis, koneksi yang tersisa ditutup. Request
+   yang saat itu masih menunggu handler
+   ([`HTTP_MAX_CONCURRENCY`](#konkurensi-handler)) tidak lagi dikerjakan.
 
 Saat `SIGTERM`, proses berakhir setelah request terakhir yang sedang
 berjalan dijawab dan embedded worker berhenti, keduanya dalam

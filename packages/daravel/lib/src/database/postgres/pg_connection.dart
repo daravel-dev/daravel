@@ -1122,6 +1122,11 @@ final class PgWireConnection implements PgConnection {
       // `COMMIT AND CHAIN`, or a script that begins another one, is told by no
       // state between two statements.
       _hasEndedTransaction = true;
+    } else if (call.isOfBody &&
+        (tag == 'ROLLBACK' || tag == 'RELEASE') &&
+        !call.statement.sql.contains('daravel_sp_')) {
+      // One of the application takes the savepoints set after its own along.
+      call.transaction!.mayHaveEnded = true;
     }
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
@@ -1572,11 +1577,17 @@ final class PgWireConnection implements PgConnection {
       }
     }
     _active = call;
+    if (!call.cancellable) {
+      transaction?.isEndSent = true;
+    }
     if (_settings.sharedReads > 1) {
       call.begun = now ?? pgNow();
     }
     final wasInDoubt = _isInDoubt;
     final wasOfCommit = _isOfCommit;
+    if (call.isOfBody && call.effect != TransactionEffect.none) {
+      call.transaction!.mayHaveEnded = true;
+    }
     // Now, for its answer may be lost.
     if (call.isOfBody && call.effect.maySave) {
       _isOfCommit = _isInDoubt && _isOfCommit || call.effect.commits;
@@ -2662,6 +2673,9 @@ final class PgWireConnection implements PgConnection {
         if (error is PgServerError && !endsConnection(error)) {
           rethrow; // The server has refused it.
         }
+        if (!transaction.isEndSent) {
+          rethrow; // It waited for a cancel, and the connection ended first.
+        }
         throw unknownCommit(error);
       }
       if (transaction.failure case final failure?) {
@@ -2723,6 +2737,7 @@ final class PgWireConnection implements PgConnection {
       !_isClosed &&
       !isBusy &&
       transaction.failure == null &&
+      !transaction.mayHaveEnded &&
       (!transaction.begun || _status == _inTransaction);
 
   static pg.PgException _failedState() => pg.PgException(
@@ -2793,6 +2808,11 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   /// Whether a name may stand for another table in it than outside, since a
   /// `SET LOCAL search_path` for one: then it keeps and uses nothing by name.
   bool mayRename = false;
+
+  /// Whether a statement of its body may have ended it and begun another, or
+  /// gone back to a savepoint of its own: those set by `DB.transaction` may be
+  /// gone with that. What ends one must be sent then, for the server to say so.
+  bool mayHaveEnded = false;
 
   /// Whether its body is a migration's: one whose script ends the transaction,
   /// as a dump with a COMMIT in it does, goes on, or it would have run and not
@@ -2886,6 +2906,10 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   /// Whether it takes no more statements: its body is done, or a COMMIT or
   /// ROLLBACK is on its way.
   bool isOver = false;
+
+  /// Whether that COMMIT or ROLLBACK was given to the socket, and does not
+  /// wait for its turn any more.
+  bool isEndSent = false;
 
   @override
   Future<List<Map<String, Object?>>> select(

@@ -68,6 +68,17 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// bound: to refuse as many takes a fraction of a second.
   static const int mostTakenIn = 8192;
 
+  /// How many connections are handed on at once when they are refused
+  /// ([isLate]).
+  ///
+  /// On a machine under load each turn of the event loop takes some hundred
+  /// milliseconds, whatever there is to do in it: with a small portion for
+  /// each the time was over before the last of them. All of [mostTakenIn] at
+  /// once is a turn of seconds there, and nothing would end the stop. Only
+  /// when less than three turns are left all that wait are handed on: later
+  /// they would not be answered.
+  static const int refusedAtOnce = 1024;
+
   /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there, and
   /// then [listeners] times); each connection accepted is handed on through
   /// [wrap], if given.
@@ -151,8 +162,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   set isHurried(bool value) {
     _isHurried = value;
     // Not at a stop: in its last call to refuse them takes the time in which
-    // others connect, and it would not see its end; and after it only those
-    // who are not handed on yet can be [isLate].
+    // others connect, and it would not see its end; and after it
+    // [refuseRest] is for that.
     if (value && _stopping == null) {
       _handOnAll();
     }
@@ -225,8 +236,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// and then no more; those accepted stay with the server listening on this
   /// stream. Idempotent: every caller gets
   /// the same future, which completes once the listening sockets are closed
-  /// and all are handed on, or [within] has passed: whoever is left then is
-  /// let go without an answer.
+  /// and all are handed on: the oldest to be served, the others to be refused
+  /// once it [isLate].
   ///
   /// The kernel completes a connection by itself: its client has sent a
   /// request, and closing the listening socket resets it.
@@ -237,6 +248,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     int? Function()? room,
     @visibleForTesting int? Function()? queue,
     @visibleForTesting bool? isWindows,
+    @visibleForTesting Stopwatch? watch,
   }) {
     if (_stopping case final stopping?) {
       return stopping;
@@ -244,6 +256,9 @@ final class GracefulServerSocket extends StreamView<Socket>
     _isWindows = isWindows ?? Platform.isWindows;
     if (queue != null) {
       _queue = queue;
+    }
+    if (watch != null) {
+      _sinceStop = watch;
     }
     return _stopping = _stopAccepting(within, room ?? OpenFiles().room);
   }
@@ -256,25 +271,46 @@ final class GracefulServerSocket extends StreamView<Socket>
       ? () => null
       : AcceptQueue(address, port).length;
 
-  /// Whether there is no time left to serve those of the last call that are
-  /// handed on now, and they are better refused: once three quarters of what
-  /// there was when it ended have gone by, or will have when those before them
-  /// are served. The last quarter is for the answers, to them and to those
-  /// before them.
+  /// Whether those of the last call are refused from now on, all of them and
+  /// for good: once the server falls behind ([refuseRest]), or half of the
+  /// time there was when it ended has gone by, or no more is left than the
+  /// refusals take ([_refusals], or three turns of the event loop as long as
+  /// the last). Before that the oldest are served, as long as it goes well.
   ///
-  /// It is asked when a request has been read. That can be long after its
-  /// connection was handed on, and after the last of them was: on a machine
-  /// that is late all are handed on before one is read.
+  /// It is asked for each request that has been read, and looks at the clock
+  /// itself: on a machine that is late a timer waits behind the requests it is
+  /// to keep out.
   bool get isLate {
     final lateAt = _lateAt;
-    return _isLate || lateAt != null && _sinceStop.elapsed > lateAt;
+    return _isLate || lateAt != null && _sinceStop.elapsed >= lateAt;
   }
 
   bool _isLate = false;
 
-  /// When that is on the clock [_sinceStop]; `null` when nobody waited.
+  /// When the refusals begin, on the clock [_sinceStop]; `null` when nobody
+  /// waited.
   Duration? _lateAt;
-  final Stopwatch _sinceStop = Stopwatch();
+
+  /// How many the last call took in in turns that were full, and how long
+  /// those took: what a connection costs on this machine at this moment.
+  int _takenIn = 0;
+  Duration _takingIn = Duration.zero;
+
+  /// How long it takes at most to refuse all that wait. To read a request and
+  /// to answer it with a `503` takes three to four times as long as to accept
+  /// its connection, on a machine at rest and on one that is late.
+  Duration get _refusals => _takenIn == 0
+      ? Duration.zero
+      : _takingIn * (5 * _waiting.length / _takenIn);
+
+  Stopwatch _sinceStop = Stopwatch();
+
+  /// From now on it [isLate]: the server has fallen behind, and refused a
+  /// request for that.
+  ///
+  /// Nothing happens where nobody waited when the last call ended: the
+  /// requests of the connections there are, are judged as at any other time.
+  void refuseRest() => _isLate = _lateAt != null;
 
   Future<void>? _stopping;
   bool _isLastCall = false;
@@ -319,31 +355,41 @@ final class GracefulServerSocket extends StreamView<Socket>
     await Future.any([_closeListeners(), _isFinishing.future])
         .timeout(left.isNegative ? Duration.zero : left, onTimeout: () {});
     _isLastCall = false;
-    // A few at a time, so that what else there is to do is done as well: the
-    // answers to those before them, and the timers of the stop.
-    final ended = watch.elapsed;
-    final late = ended + (within - ended) * 0.75;
-    if (_waiting.isNotEmpty) {
-      _lateAt = late;
+    if (_waiting.isEmpty) {
+      return;
     }
-    var before = ended;
-    var turn = Duration.zero;
+    final ended = watch.elapsed;
+    final half = ended + (within - ended) ~/ 2;
+    var last = ended;
+    // Those that are served a few at a time, and the next when their requests
+    // have been read: more at once put a server on a busy machine behind by
+    // themselves, and it would refuse all others for that. On Windows, where
+    // [_pace] takes a tick of the clock, they are read before any timer.
+    final pace = _isWindows ? Duration.zero : _pace;
     while (_waiting.isNotEmpty) {
-      // Those served now may take as long as those before them did.
       final now = watch.elapsed;
-      turn = now - before;
-      before = now;
-      _isLate = _isLate || now + turn > late;
       if (now >= within) {
         _letGo();
         break;
       }
-      // To refuse one takes a fraction of what it takes to serve it.
-      final most = _isLate || _isHurried ? 8 * portion : portion;
+      final threeTurns = (now - last) * 3;
+      last = now;
+      // The moment moves on as the line gets shorter: whoever was late by the
+      // last look stays it.
+      _isLate = isLate;
+      final refusals = _refusals;
+      final latest = within - (refusals > threeTurns ? refusals : threeTurns);
+      _lateAt = latest < half ? latest : half;
+      _isLate = isLate;
+      final most = !_isLate
+          ? portion ~/ 2
+          : within - now < threeTurns
+          ? _waiting.length
+          : refusedAtOnce;
       for (var n = 0; n < most && _waiting.isNotEmpty; n++) {
         _connections.add(_waiting.removeFirst());
       }
-      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(isLate ? Duration.zero : pace);
     }
   }
 
@@ -376,20 +422,26 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// connections accepted by the system before the isolate asks: while
   /// somebody waits, as many come in a turn.
   Future<void> _takeIn(Duration atMost) async {
-    final watch = Stopwatch()..start();
+    final watch = _sinceStop;
+    final end = watch.elapsed + atMost;
     final nobody = _isWindows ? _acceptedAhead : 1;
     // Turns in a row in which nobody came, and in which few did.
     var quiet = 0;
     var calm = 0;
     var tells = false;
     var isLast = false;
-    for (var turns = 1; watch.elapsed < atMost; turns++) {
+    for (var turns = 1; watch.elapsed < end; turns++) {
       final before = _accepted;
+      final began = watch.elapsed;
       await Future.any([Future<void>.delayed(_turn), _isFull.future]);
       if (isLast || _closing != null || _isFull.isCompleted) {
         return;
       }
       final came = _accepted - before;
+      if (came >= _reported) {
+        _takenIn += came;
+        _takingIn += watch.elapsed - began;
+      }
       quiet = came < nobody ? quiet + 1 : 0;
       calm = came < _reported ? calm + 1 : 0;
       if (quiet < _turns && turns % _turns != 0) {
