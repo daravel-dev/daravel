@@ -1257,7 +1257,7 @@ final class ServerEngine {
       // Measured for [HandlerConcurrency.auto] alone: nothing is refused.
       return 0;
     }
-    return max(_loopOrPoolUs(nowUs), _lineWaitUs());
+    return max(_loopOrPoolUs(nowUs), _lineWaitUs(nowUs));
   }
 
   /// How far the event loop is behind, or the standing wait for a pooled
@@ -1270,11 +1270,11 @@ final class ServerEngine {
   /// How long the next request would wait for a handler, as far as it counts
   /// ([HandlerGate.nextWaitUs]). Zero without [ServeOptions.maxQueueDelay], as
   /// the rest of [queueDelay].
-  int _lineWaitUs() {
+  int _lineWaitUs(int nowUs) {
     final gate = _gate;
     return gate == null || options.maxQueueDelay == null
         ? 0
-        : gate.nextWaitUs(heldUs: _heldUs(gate));
+        : gate.nextWaitUs(heldUs: _heldUs(gate), nowUs: nowUs);
   }
 
   /// What a wait in [gate]'s line counts as when it is not the first
@@ -1555,7 +1555,7 @@ final class ServerEngine {
       return false;
     }
     final delayUs = delay.inMicroseconds;
-    return _loopOrPoolUs(nowUs) > delayUs || _lineWaitUs() > delayUs;
+    return _loopOrPoolUs(nowUs) > delayUs || _lineWaitUs(nowUs) > delayUs;
   }
 
   /// The turn of a handler that came through [gate], in whose zone it runs.
@@ -1853,8 +1853,9 @@ final class ServerEngine {
         reason = 'more had connected before the stop than it has time for';
       } else {
         String ms(int us) => (us / 1000).toStringAsFixed(0);
-        final lag = _currentLagUs(ServeClock.read());
-        final waited = _lineWaitUs();
+        final nowUs = ServeClock.read();
+        final lag = _currentLagUs(nowUs);
+        final waited = _lineWaitUs(nowUs);
         // As [_queueDelayUs] reads it: not a wait left from before the
         // lag timer stopped.
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;

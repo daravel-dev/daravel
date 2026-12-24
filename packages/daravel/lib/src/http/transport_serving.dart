@@ -503,7 +503,7 @@ final class _Serving {
       scope.put<Request>(request);
       FutureOr<Response> answer;
       try {
-        final wait = gate?.enter();
+        final wait = gate?.enter(nowUs: arrived);
         answer = wait == null
             ? _handle()
             : wait.then((isLetIn) => isLetIn ? _handle() : _sentAway());
