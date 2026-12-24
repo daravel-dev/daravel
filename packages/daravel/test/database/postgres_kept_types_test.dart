@@ -114,6 +114,8 @@ void main() {
               '2026-01-02 15:30:00',
               '2026-01-02 15:30:00+08',
               '2026-01-02 15:30+08',
+              // As long as one without an offset.
+              '2026-01-02 15:30:+8',
             ],
           ),
           ('timestamptz', 'timestamp', DateTime.utc(2026), [at]),

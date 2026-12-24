@@ -78,22 +78,40 @@ bool _isAsWritten(int type, String text) => switch (type) {
 
 const int _zero = 0x30, _nine = 0x39, _dash = 0x2d, _colon = 0x3a, _dot = 0x2e;
 
-/// Whether [text] begins as `2026-01-02`; the digits are the server's to
-/// check.
+/// Whether [text] begins as `2026-01-02`.
 bool _hasDate(String text) =>
-    text.codeUnitAt(4) == _dash && text.codeUnitAt(7) == _dash;
+    text.codeUnitAt(4) == _dash &&
+    text.codeUnitAt(7) == _dash &&
+    _isDigits(text, 0, 4) &&
+    _isDigits(text, 5, 7) &&
+    _isDigits(text, 8, 10);
 
 /// `2026-01-02 15:30:00`, or what `dateParameter` writes:
-/// `2026-01-02T15:30:00.000Z`, with three or six digits.
+/// `2026-01-02T15:30:00.000Z`, with three or six digits. Each digit is looked
+/// at: `2026-01-02 15:30:+8` is as long, and has an offset.
 bool _isTime(String text) {
   final length = text.length;
   return (length == 19 ||
           (length == 24 || length == 27) &&
               text.codeUnitAt(19) == _dot &&
+              _isDigits(text, 20, length - 1) &&
               text.codeUnitAt(length - 1) == 0x5a) &&
       _hasDate(text) &&
       text.codeUnitAt(13) == _colon &&
-      text.codeUnitAt(16) == _colon;
+      text.codeUnitAt(16) == _colon &&
+      _isDigits(text, 11, 13) &&
+      _isDigits(text, 14, 16) &&
+      _isDigits(text, 17, 19);
+}
+
+bool _isDigits(String text, int start, int end) {
+  for (var i = start; i < end; i++) {
+    final c = text.codeUnitAt(i);
+    if (c < _zero || c > _nine) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool _isUuid(String text) {
