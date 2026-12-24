@@ -553,16 +553,16 @@ final class ProcessSupervisor {
           portOf(index, bank: 0),
           timeout: _atMost(const Duration(seconds: 1), left()),
         );
-        // Linux can connect a socket to itself when it dials a free port
-        // of the ephemeral range (TCP simultaneous open): source port ==
-        // target port, nobody listening. Not a ready child.
-        final selfConnected = socket.port == socket.remotePort;
-        socket.destroy();
-        if (!selfConnected) {
+        if (!_isItself(socket)) {
           return;
         }
         throw const SocketException('connected to itself');
-      } on SocketException {
+      } on Object catch (error) {
+        // A child that leaves as it is asked resets the connection, for
+        // which `dart:io` has a bare OSError: not ready either.
+        if (error is! SocketException && error is! OSError) {
+          rethrow;
+        }
         if (left() <= Duration.zero) {
           throw TimeoutException(
             'Process $index did not listen on port '
@@ -1127,6 +1127,18 @@ final class ProcessSupervisor {
     }
   }
 
+  /// Whether [socket], which it closes, is connected to itself: Linux does
+  /// that to one that dials a free port of the ephemeral range (TCP
+  /// simultaneous open). Its source port is the target port, and nobody
+  /// listens there. Throws an [OSError] when the other side has reset it.
+  static bool _isItself(Socket socket) {
+    try {
+      return socket.port == socket.remotePort;
+    } finally {
+      socket.destroy();
+    }
+  }
+
   /// Whether something accepts a connection on [port].
   Future<bool> _accepts(
     int port, {
@@ -1134,9 +1146,7 @@ final class ProcessSupervisor {
   }) async {
     try {
       final socket = await Socket.connect(options.host, port, timeout: within);
-      final selfConnected = socket.port == socket.remotePort;
-      socket.destroy();
-      return !selfConnected;
+      return !_isItself(socket);
     } on Object {
       return false;
     }
@@ -1166,9 +1176,7 @@ final class ProcessSupervisor {
               port,
               timeout: _atMost(const Duration(seconds: 1), left()),
             );
-            final selfConnected = socket.port == socket.remotePort;
-            socket.destroy();
-            if (!selfConnected) {
+            if (!_isItself(socket)) {
               return;
             }
           } else {

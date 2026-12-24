@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'fake_postgres.dart';
+import '../../support/no_delay.dart';
 
 /// Holds up those that ask for TLS until [goOn].
 final class FakeTlsGate {
@@ -65,9 +66,8 @@ final class FakeTlsPostgres {
   void hold() => _holds = true;
 
   Future<void> _serve(Socket client) async {
-    client
-      ..setOption(SocketOption.tcpNoDelay, true)
-      ..done.ignore();
+    noDelay(client);
+    client.done.ignore();
     Socket? tunnel;
     final early = BytesBuilder();
     client.listen((data) {

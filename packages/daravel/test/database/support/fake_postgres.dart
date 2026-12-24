@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../support/no_delay.dart';
+
 /// Messages as a PostgreSQL server writes them.
 abstract final class Reply {
   static Uint8List message(String type, [List<int> body = const []]) =>
@@ -151,7 +153,7 @@ final class FakePostgres {
       clients = server;
     }
     clients.listen((socket) {
-      socket.setOption(SocketOption.tcpNoDelay, true);
+      noDelay(socket);
       fake.sessions++;
       final session = FakeSession(socket);
       fake._sockets.add(socket);

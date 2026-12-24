@@ -13,6 +13,7 @@ import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
+import '../support/options_refused.dart';
 import '../support/writes_in_parts.dart';
 import 'support/fake_postgres.dart';
 import 'support/late_refusal.dart';
@@ -137,6 +138,19 @@ void main() {
       expect(bound[i].contains(value), isTrue, reason: 'statement $i');
     }
     expect(sockets.single.cut, greaterThan(20));
+  });
+
+  test('A socket that takes no option is one all the same', () async {
+    final sockets = <OptionsRefused>[];
+    ClientSockets.use((host, port, {timeout}) async {
+      final socket = await RawSocket.connect(host, port, timeout: timeout);
+      sockets.add(OptionsRefused(socket));
+      return sockets.last;
+    });
+    addTearDown(() => ClientSockets.use(null));
+    final (connection, _) = await open((session, _) => session.send(reply));
+    isTheReply(await connection.select('select', const []));
+    expect(sockets.single.refused, greaterThan(0));
   });
 
   test(

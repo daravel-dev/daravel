@@ -254,6 +254,27 @@ void main() {
     ]);
   });
 
+  test(
+    'a child whose connection is reset as it is made is asked again',
+    () async {
+      var asked = 0;
+      final manager = await IOOverrides.runZoned(
+        started,
+        socketConnect: (host, port, {sourceAddress, sourcePort = 0, timeout}) {
+          if (asked++ < 2) {
+            // As `dart:io` tells it: no SocketException.
+            throw const OSError('Connection reset by peer', 104);
+          }
+          return Zone.root.run(
+            () => Socket.connect(host, port, timeout: timeout),
+          );
+        },
+      );
+      expect(asked, 4);
+      expect(manager.generation, 0);
+    },
+  );
+
   test('a swap starts the executable at the launcher path on the other '
       'bank, waits for its readiness, then stops the old generation', () async {
     final manager = await started(nextExecutable: () => 'release-2/server');

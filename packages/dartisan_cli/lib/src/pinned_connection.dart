@@ -50,6 +50,10 @@ Future<ConnectionTask<Socket>> pinnedConnection(
         return await task.socket;
       } on SocketException catch (error) {
         failure = error;
+      } on OSError catch (error) {
+        // As `dart:io` tells of a connection that is reset the moment it is
+        // made.
+        failure = SocketException('Connection failed', osError: error);
       } finally {
         cancelTcp = null;
       }

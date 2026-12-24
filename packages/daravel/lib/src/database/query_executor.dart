@@ -480,15 +480,19 @@ abstract interface class UnreachableErrors {
   /// descriptor left, or not being allowed to connect, never says anything
   /// about the server.
   static bool ofSocket(Object error, {required bool wasReached}) {
+    // EPERM, EACCES, ENFILE, EMFILE; WSAEACCES, WSAEMFILE.
+    const ownFault = {1, 13, 23, 24, 10013, 10024};
     switch (error) {
       case SocketException(:final message, :final osError):
-        // EPERM, EACCES, ENFILE, EMFILE; WSAEACCES, WSAEMFILE.
-        const ownFault = {1, 13, 23, 24, 10013, 10024};
         final code = osError?.errorCode;
         if (message.startsWith('Failed host lookup') || code == 2) {
           return wasReached;
         }
         return !ownFault.contains(code);
+      case OSError(:final errorCode):
+        // What `dart:io` throws, bare, for a connection that was reset the
+        // moment it was made; `package:postgres` hands it on.
+        return !ownFault.contains(errorCode);
       case HandshakeException(:final message):
         // It had agreed to TLS. Any other failure is about a certificate.
         return message.startsWith('Connection terminated during handshake');

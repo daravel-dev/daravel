@@ -70,16 +70,27 @@ abstract final class ClientSockets {
 
   /// A plain connection of [client] to [host], from [openerFor] or from
   /// `dart:io`; with [secure], one that the caller puts TLS on.
+  ///
+  /// It fails with a [SocketException]. `dart:io` itself throws a bare
+  /// [OSError], which is none, when the other side resets the connection the
+  /// moment it is made.
   static Future<RawSocket> connect(
     Object host,
     int port, {
     required String client,
     bool secure = false,
     Duration? timeout,
-  }) {
+  }) async {
     final opener = openerFor(host, client: client, secure: secure);
-    return opener == null
-        ? RawSocket.connect(host, port, timeout: timeout)
-        : opener(host, port, timeout: timeout);
+    try {
+      return await (opener == null
+          ? RawSocket.connect(host, port, timeout: timeout)
+          : opener(host, port, timeout: timeout));
+    } on OSError catch (error, stack) {
+      Error.throwWithStackTrace(
+        SocketException('Connection failed', osError: error, port: port),
+        stack,
+      );
+    }
   }
 }

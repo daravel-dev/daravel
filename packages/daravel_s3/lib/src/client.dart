@@ -201,6 +201,18 @@ final class S3Client {
           method: method,
           mayHaveBeenSent: opened,
         );
+      } on OSError catch (error) {
+        // As `dart:io` tells of a connection that is reset the moment it is
+        // made: no SocketException.
+        if (attempt < retries) {
+          await Future<void>.delayed(backoff(attempt));
+          continue;
+        }
+        throw ConnectionException(
+          'Could not reach ${_shown(target)}: ${error.message}',
+          method: method,
+          mayHaveBeenSent: opened,
+        );
       } on HttpException catch (error) {
         // A connection closed or reset before any response: nothing was
         // processed, so the call is sent again. Other HttpExceptions (a

@@ -30,7 +30,7 @@ Future<RawSocket> openPgSocket(
   );
   opened(raw);
   if (!endpoint.isUnixSocket) {
-    raw.setOption(SocketOption.tcpNoDelay, true);
+    _noDelay(raw);
     _keepAlive(raw);
   }
   return sslMode == pg.SslMode.disable
@@ -216,6 +216,15 @@ final class _Beneath implements StreamSubscription<RawSocketEvent> {
 
   @override
   Future<E> asFuture<E>([E? futureValue]) => _events.asFuture(futureValue);
+}
+
+void _noDelay(RawSocket socket) {
+  try {
+    socket.setOption(SocketOption.tcpNoDelay, true);
+  } on OSError {
+    // macOS says so of a connection that was reset. What the server sent
+    // before, and the reset, are heard by whoever reads.
+  }
 }
 
 /// Turns TCP keep-alive on, with the timings of the operating system, so that

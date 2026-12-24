@@ -11,7 +11,9 @@ import 'package:daravel/daravel.dart' show ClientSockets;
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/options_refused.dart';
 import 'support/fake_redis.dart';
+import 'support/no_delay.dart';
 import 'support/tls.dart';
 
 /// A server that keeps what each connection sent, chunk by chunk, and says
@@ -19,7 +21,7 @@ import 'support/tls.dart';
 final class _Listening {
   _Listening._(this._server) {
     _server.listen((socket) {
-      socket.setOption(SocketOption.tcpNoDelay, true);
+      noDelay(socket);
       socket.done.ignore();
       final heard = <String>[];
       connections.add((socket, heard));
@@ -379,6 +381,30 @@ void main() {
       expect(asked, List.filled(2, '127.0.0.1:${server.port}'));
     });
 
+    test('a socket that takes no option is one all the same, and the end of '
+        'its server is a RedisConnectionException', () async {
+      final sockets = <OptionsRefused>[];
+      ClientSockets.use((host, port, {timeout}) async {
+        final socket = await RawSocket.connect(host, port, timeout: timeout);
+        sockets.add(OptionsRefused(socket));
+        return sockets.last;
+      });
+      final client = RedisClient(RedisConnectionConfig(port: server.port));
+      addTearDown(client.close);
+      final sent = client.command(['FIRST']);
+      await server.heard(0, 'FIRST');
+      server.say(0, '+ok\r\n');
+      expect(await sent, 'ok');
+      expect(sockets.single.refused, 1);
+      final lost = expectLater(
+        client.command(['SECOND']),
+        throwsA(isA<RedisConnectionException>()),
+      );
+      await server.heard(0, 'SECOND');
+      server.connections.single.$1.destroy();
+      await lost;
+    });
+
     test('does not open one with TLS', () async {
       final told = <String>[];
       ClientSockets.use(
@@ -438,7 +464,7 @@ Future<void> _answer((SendPort, Duration, String?) of) async {
     (server, port) = (secure, secure.port);
   }
   server.listen((socket) {
-    socket.setOption(SocketOption.tcpNoDelay, true);
+    noDelay(socket);
     socket.done.ignore();
     final decoder = RespDecoder(
       (_) => Timer(wait, () => socket.add(latin1.encode('+PONG\r\n'))),

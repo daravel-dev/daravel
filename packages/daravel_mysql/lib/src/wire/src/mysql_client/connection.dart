@@ -337,7 +337,12 @@ class MySQLConnection {
     // logger.d("Socket connection established");
     if (socket.address.type != InternetAddressType.unix) {
       // no support for extensions on sockets
-      socket.setOption(SocketOption.tcpNoDelay, true);
+      try {
+        socket.setOption(SocketOption.tcpNoDelay, true);
+      } on OSError {
+        // Daravel: macOS says so of a connection that was reset. What the
+        // server sent before, and the reset, are heard by whoever reads.
+      }
     }
 
     final client = MySQLConnection._(

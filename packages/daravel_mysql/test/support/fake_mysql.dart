@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'no_delay.dart';
+
 /// A server for tests that say themselves what is answered, and when. It
 /// takes any login. A prepared statement has one integer parameter and gives
 /// it back as the column `n`. `SELECT 1` gives a row, `@@aurora_version` and an
@@ -178,8 +180,8 @@ final class _Session {
     _fake
       ..connections += 1
       ..open += 1;
+    noDelay(_socket);
     _socket
-      ..setOption(SocketOption.tcpNoDelay, true)
       ..done.ignore()
       ..add(
         MySqlReply.packet(0, [

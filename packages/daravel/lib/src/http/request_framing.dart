@@ -1300,9 +1300,18 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   @override
   InternetAddress get remoteAddress => _peer?.address ?? _inner.remoteAddress;
 
+  /// False for a connection that was reset, of which macOS says that the
+  /// option is not valid. `HttpServer` sets one on each connection it is
+  /// handed, before it listens to it: an [OSError] would leave the connection
+  /// open with nobody to hear of its end, and be an error of the server.
   @override
-  bool setOption(SocketOption option, bool enabled) =>
-      _inner.setOption(option, enabled);
+  bool setOption(SocketOption option, bool enabled) {
+    try {
+      return _inner.setOption(option, enabled);
+    } on OSError {
+      return false;
+    }
+  }
 
   @override
   Uint8List getRawOption(RawSocketOption option) => _inner.getRawOption(option);

@@ -1,0 +1,4 @@
+### Fixed
+
+- A connection that the other side resets the moment it is made is told as every other failure of a connection. Dart throws an `OSError` for it, which is no `SocketException`, on macOS also when a connection that is reset already gets its first option, and it went past what waits for the usual errors: a Redis command threw it instead of a `RedisConnectionException`, the HTTP client and S3 instead of a `ConnectionException` (and S3 did not try again), mail instead of an `SmtpException`, a database was not taken for unreachable, a proxied route (`UpstreamProxy`) answered 500 instead of 502, and a server with several processes gave up its start.
+- The server on macOS: a client that has reset its connection before the server gets to it is no longer logged as an uncaught error and counted as one, and its file is closed at once.

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'no_delay.dart';
+
 /// What a [FakeRedis] does with its clients.
 enum FakeRedisMode {
   /// Answers.
@@ -110,7 +112,7 @@ final class FakeRedis {
     final connection = ++connections;
     _byNumber[connection] = socket;
     // Each reply on its own, as it is said, not held back for the next.
-    socket.setOption(SocketOption.tcpNoDelay, true);
+    noDelay(socket);
     // A write to a client that went away: its own socket reports it.
     socket.done.ignore();
     var buffer = '';

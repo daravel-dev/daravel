@@ -68,4 +68,28 @@ void main() {
     task.cancel();
     await ended;
   });
+
+  test('an address that resets the connect at once is not the last one '
+      'tried', () async {
+    var asked = 0;
+    final task = await IOOverrides.runZoned(
+      () => pinnedConnection(Uri.parse('http://localhost:${listener.port}'), [
+        InternetAddress.loopbackIPv6,
+        InternetAddress.loopbackIPv4,
+      ], timeout: const Duration(seconds: 20)),
+      socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) async {
+        if (asked++ > 0) {
+          return Zone.root.run(() => Socket.startConnect(host, port));
+        }
+        // As `dart:io` tells it: no SocketException.
+        return ConnectionTask.fromSocket(
+          Future(() => throw const OSError('Connection reset by peer', 104)),
+          () {},
+        );
+      },
+    );
+    final socket = await task.socket;
+    addTearDown(socket.destroy);
+    expect(asked, 2);
+  });
 }

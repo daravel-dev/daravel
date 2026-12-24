@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../../support/no_delay.dart';
+
 /// A program of its own between a PostgreSQL client and a real server, which
 /// hurts what passes through it at a byte that a test names.
 ///
@@ -190,7 +192,7 @@ final class _Proxy {
   }
 
   Future<void> accept(Socket client) async {
-    client.setOption(SocketOption.tcpNoDelay, true);
+    noDelay(client);
     final link = _Link(this, client);
     links.add(link);
     unawaited(client.done.then<void>((_) {}, onError: (_) {}));
@@ -238,7 +240,7 @@ final class _Link {
     }
     try {
       final socket = server = await Socket.connect(proxy.host, proxy.port);
-      socket.setOption(SocketOption.tcpNoDelay, true);
+      noDelay(socket);
       unawaited(socket.done.then<void>((_) {}, onError: (_) {}));
       if (_ended) {
         socket.destroy();

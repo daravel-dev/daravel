@@ -13,6 +13,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
+import 'support/no_delay.dart';
+
 /// `DARAVEL_TEST_MYSQL=mysql://daravel:secret@127.0.0.1:3306/daravel_test`;
 /// skipped without it.
 final String? _url = Platform.environment['DARAVEL_TEST_MYSQL'];
@@ -143,7 +145,7 @@ final class _Relay {
     var isCommitted = false;
     _sockets.addAll([client, server]);
     for (final socket in [client, server]) {
-      socket.setOption(SocketOption.tcpNoDelay, true);
+      noDelay(socket);
       socket.done.ignore();
     }
     void end([Object? _]) {

@@ -73,7 +73,7 @@ void main() {
     fail('no ConnectionException');
   }
 
-  Matcher fields({
+  TypeMatcher<ConnectionException> fields({
     required String method,
     required bool sent,
     bool timeout = false,
@@ -86,7 +86,8 @@ void main() {
 
   /// A client whose attempts connect, in turn, as [plan] says: `drop` to
   /// a server that reads the request and closes the connection, `refuse`
-  /// to a port nobody listens on, `stall` never. It retries once per
+  /// to a port nobody listens on, `reset` with the error `dart:io` has for a
+  /// connect that is reset at once, `stall` never. It retries once per
   /// further step, without delay, and times out after [timeout].
   Future<S3Client> planned(
     List<String> plan, {
@@ -109,6 +110,14 @@ void main() {
             switch (plan[attempt++]) {
               'drop' => Socket.startConnect(InternetAddress.loopbackIPv4, port),
               'refuse' => Socket.startConnect(InternetAddress.loopbackIPv4, 1),
+              'reset' => Future.value(
+                ConnectionTask.fromSocket(
+                  Future(
+                    () => throw const OSError('Connection reset by peer', 104),
+                  ),
+                  () {},
+                ),
+              ),
               _ => Future.value(
                 ConnectionTask.fromSocket(Completer<Socket>().future, () {}),
               ),
@@ -117,6 +126,18 @@ void main() {
     addTearDown(s3.close);
     return s3;
   }
+
+  test('reset while it connects: tried again, and not sent', () async {
+    final s3 = await planned(['refuse', 'reset', 'reset']);
+    expect(
+      await failure(s3.send('GET', 'k')),
+      fields(
+        method: 'GET',
+        sent: false,
+        arm: 'Could not reach',
+      ).having((e) => e.message, 'message', endsWith('reset by peer')),
+    );
+  });
 
   test('refused before the request opened: not sent', () async {
     // Nothing listens on port 1: refused.

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 
 import 'store_server.dart';
+import '../../support/no_delay.dart';
 
 /// When a [CuttingProxy] ends the connection of a message.
 enum Cut {
@@ -36,7 +37,7 @@ final class CuttingProxy {
       // ignore: close_sinks
       final upstream = await Socket.connect(host, port);
       for (final socket in [client, upstream]) {
-        socket.setOption(SocketOption.tcpNoDelay, true);
+        noDelay(socket);
         // A write that fails says so on `done`; the pair ends anyhow.
         socket.done.ignore();
       }

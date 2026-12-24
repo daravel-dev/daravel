@@ -37,7 +37,12 @@ final class RedisConnection {
       onDone: () => _ended('Connection closed.'),
       cancelOnError: true,
     );
-    _socket.setOption(SocketOption.tcpNoDelay, true);
+    try {
+      _socket.setOption(SocketOption.tcpNoDelay, true);
+    } on OSError {
+      // macOS says so of a connection that was reset. The reset itself comes
+      // as an event.
+    }
   }
 
   /// Opens a connection and authenticates (`AUTH`), then selects the
