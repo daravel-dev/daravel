@@ -865,6 +865,33 @@ class Page<T> {}
       }
     });
 
+    test('the files that register singletons, from 1.33 on', () {
+      write('bootstrap/app.dart', 'c.singleton((c) => Reports(c()));\n');
+      write('lib/app/billing.dart', 'c.singleton<Billing>(Billing.new);\n');
+      write('lib/app/words.dart', '// A singleton is one for all.\n');
+      write('test/app_test.dart', 'c.singleton((_) => Fake());\n');
+      for (final from in ['1.31.0', '1.32.4', null]) {
+        final notes = upgradeNotes(project.path, from: from, to: '1.33.0');
+        expect(
+          notes,
+          contains(
+            allOf(
+              startsWith(
+                '${p.join('bootstrap', 'app.dart')}, '
+                '${p.join('lib', 'app', 'billing.dart')}: ',
+              ),
+              contains('dartisan doctor'),
+              isNot(contains('_test')),
+            ),
+          ),
+          reason: '$from',
+        );
+      }
+      for (final (from, to) in [('1.31.0', '1.32.0'), ('1.33.0', '1.33.1')]) {
+        expect(upgradeNotes(project.path, from: from, to: to), isEmpty);
+      }
+    });
+
     test('a version too large for an int still gets the notes', () {
       write('.env', 'HTTP_MAX_QUEUE_DELAY=200ms\n');
       expect(
