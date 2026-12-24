@@ -1084,12 +1084,16 @@ as the query builder and the models write them, for
 - an `INSERT` of values, of one row or several, without `ON CONFLICT`,
 - an `UPDATE` or a `DELETE` whose only condition is the primary key with one
   value. That it is the primary key, the server is asked once for each statement.
+  A table that others inherit from (`INHERITS`) is left out, for its key does not
+  hold in those.
 
 What the write sets off runs under `auto` as well: the check of a foreign key,
 and the queries of a trigger. After five runs PostgreSQL decides by its estimate
 whether one plan for all values will do for them. When a trigger of yours needs
 a plan for each value, give its function the setting:
-`ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan`. The log of
+`ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan`. A function
+that reads the setting and puts it back with `set_config(..., false)` leaves the
+whole session at `auto`; this clause does not, nor does `SET LOCAL`. The log of
 the server and `pg_stat_statements` show the `set_config` in front of each such
 write.
 

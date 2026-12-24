@@ -1149,14 +1149,18 @@ untuk
 - `INSERT` berisi nilai, satu baris atau beberapa, tanpa `ON CONFLICT`,
 - `UPDATE` atau `DELETE` yang syaratnya hanya primary key dengan satu nilai.
   Apakah kolom itu memang primary key, ditanyakan ke server satu kali untuk
-  setiap statement.
+  setiap statement. Tabel yang diwarisi tabel lain (`INHERITS`) tidak termasuk,
+  karena primary key-nya tidak berlaku di tabel-tabel itu.
 
 Yang dipicu oleh penulisan itu juga berjalan dengan `auto`: pemeriksaan foreign
 key, dan query di dalam trigger. Setelah lima kali berjalan, PostgreSQL
 memutuskan menurut perkiraannya apakah satu rencana untuk semua nilai sudah
 cukup. Bila trigger Anda memerlukan rencana untuk setiap nilai, berikan
 pengaturannya pada fungsinya:
-`ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan`. Log server
+`ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan`. Fungsi yang
+membaca pengaturan itu lalu mengembalikannya dengan `set_config(..., false)`
+membuat seluruh sesi tetap pada `auto`; klausa ini tidak, begitu pula
+`SET LOCAL`. Log server
 dan `pg_stat_statements` menampilkan `set_config` di depan setiap penulisan
 seperti itu.
 
