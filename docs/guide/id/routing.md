@@ -360,7 +360,7 @@ didaftarkan paket (`role`, `permission`, `session`, `csrf`, `teobiefy`, ...)
 ditulis sebagai string: paket-paket itu belum punya token.
 
 ## Rate limiting
-<!-- sha256:663669decd1d -->
+<!-- sha256:667b0e37f643 -->
 
 Limiter bernama didefinisikan di `withRateLimits` dan diterapkan dengan
 `Mw.throttle('<name>')` (`throttle:<name>`):
@@ -396,6 +396,17 @@ sistem tidak mengakhiri maupun memperpanjang jendela. `limiter.clear` langsung
 memulai hitungan sebuah key dari awal; selama paling lama 200 ms worker lain
 masih bisa memakai hit yang sudah mereka lease sebelumnya (jumlahnya tidak
 pernah lebih dari satu batas) atau menjawab `429` dari memori.
+
+Coordinator menyimpan hitungan untuk sekitar 100.000 key. Setiap kali
+kelebihannya mencapai 6.250 key, jendela yang sudah berakhir dibuang. Hanya bila
+yang tersisa masih lebih dari 100.000, jendela yang masih terbuka ikut dibuang
+sampai jumlah itu: kira-kira yang hit-nya paling sedikit lebih dulu (yang
+dibedakan adalah 1 hit, 2 sampai 3, 4 sampai 7, dan seterusnya), dan di antara yang
+setara, yang paling lama tidak dipakai. Jadi banjir key yang masing-masing hanya
+punya satu hit tidak menggusur login yang sudah gagal beberapa kali. Key yang
+hitungannya dibuang mulai lagi dari nol, dan server mencatat peringatan saat itu
+pertama kali terjadi sebelum jendelanya berakhir. `CACHE_LIMITER=database` atau
+`redis` tidak punya batas seperti itu.
 
 Fixed window bisa meloloskan sampai dua kali batas di sekitar reset.
 `Limit.perMinute(60).slidingWindow()` juga menimbang jendela sebelumnya,

@@ -383,6 +383,38 @@ final class Container {
         key: () => _buildSingleton(key, value),
   };
 
+  /// Makes each registered singleton that is not made yet, except those with
+  /// `keepsScoped`, and answers what the others threw, by their key.
+  @internal
+  Map<BindingKey, Object> buildSingletons() {
+    final failed = <BindingKey, Object>{};
+    while (_deferred.isNotEmpty) {
+      final register = _deferred.values.first;
+      final types = [
+        for (final MapEntry(:key, :value) in _deferred.entries)
+          if (identical(value, register)) key,
+      ];
+      types.forEach(_deferred.remove);
+      try {
+        register(this);
+      } on Object catch (error) {
+        for (final type in types) {
+          failed[BindingKey(type)] = error;
+        }
+      }
+    }
+    for (final MapEntry(:key, :value) in _bindings.entries.toList()) {
+      if (value.lifetime == Lifetime.singleton && !value.keepsScoped) {
+        try {
+          _makeByKey(key);
+        } on Object catch (error) {
+          failed[key] = error;
+        }
+      }
+    }
+    return failed;
+  }
+
   // ---------------------------------------------------------------------------
   // Scopes & zones
   // ---------------------------------------------------------------------------

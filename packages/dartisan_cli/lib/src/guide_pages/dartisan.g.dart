@@ -23,7 +23,7 @@ options.
 | Command | What it does |
 | :-- | :-- |
 | `about` | Versions, environment, drivers and paths |
-| `doctor [--production]` | Checks configuration, database, storage, the port and the HTTP engine ("Native"), in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
+| `doctor [--production]` | Checks configuration, database, storage, the port, the HTTP engine ("Native") and whether a singleton [takes what belongs to one request](architecture.md#service-container), in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
 | `doctor --live [--url] [--token] [--queues] [--json]` | Asks the server running on this machine to diagnose itself (`DOCTOR_LIVE_TOKEN`): memory, readiness, the database pool, queues, each isolate's event loop lag and recent errors, see [Operations](operations.md#asking-a-running-server-doctor---live) |
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |

@@ -1479,7 +1479,8 @@ ctor MemoryQueue.new generative
 ctor MemoryQueue.new(clock:) optional DateTime Function()?
 ctor MemoryRateLimitStore.new generative
 ctor MemoryRateLimitStore.new(clock:) optional DateTime Function()?
-ctor MemoryRateLimitStore.new(maxKeys:) optional int = 100000
+ctor MemoryRateLimitStore.new(maxKeys:) optional int = defaultMaxKeys
+ctor MemoryRateLimitStore.new(onLiveEviction:) optional void Function()?
 ctor MemoryStore.new generative
 ctor MemoryStore.new(clock:) optional DateTime Function()?
 ctor MemoryStore.new(maxEntries:) optional int = 10000
@@ -4871,6 +4872,7 @@ member Application.boot method -> Future<void>
 member Application.bootForInspection method -> Future<void>
 member Application.booted getter -> bool
 member Application.broadcastChannels getter -> ChannelRegistry
+member Application.buildSingletons method -> Future<Map<BindingKey, Object>>
 member Application.config field late final ConfigRepository
 member Application.configChecks getter -> List<Iterable<ConfigIssue> Function(Env, ConfigRepository)>
 member Application.configure static method -> ApplicationBuilder
@@ -10029,6 +10031,7 @@ member MemoryRateLimitStore.availableInSync(1) required int
 member MemoryRateLimitStore.availableInSync(2) required Duration
 member MemoryRateLimitStore.clear method -> Future<void>
 member MemoryRateLimitStore.clear(0) required String
+member MemoryRateLimitStore.defaultMaxKeys field static const int
 member MemoryRateLimitStore.flush method -> Future<void>
 member MemoryRateLimitStore.maxKeys field final int
 member MemoryRateLimitStore.releaseSync method -> int
@@ -17469,13 +17472,13 @@ type CoordinatorException final class extends DaravelException
 type CoordinatorHealth final class implements CoordinatorMessage
 type CoordinatorHello final class
 type CoordinatorMessage abstract interface class
-type CoordinatorOverloaded final class extends CoordinatorException
+type CoordinatorOverloaded final class extends CoordinatorException implements CacheUnreachableException
 type CoordinatorPriority enum
 type CoordinatorReply final class
 type CoordinatorRequest final class
 type CoordinatorService abstract interface class
 type CoordinatorState enum
-type CoordinatorTimeoutException final class extends CoordinatorException
+type CoordinatorTimeoutException final class extends CoordinatorException implements CacheUnreachableException
 type CorruptPayloadException final class extends DaravelException
 type CorsConfig final class
 type CorsMiddleware final class implements Middleware

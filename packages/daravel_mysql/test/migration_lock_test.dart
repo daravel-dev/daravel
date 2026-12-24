@@ -406,6 +406,8 @@ final class _Proxy {
     addTearDown(proxy._server.close);
     proxy._server.listen((client) async {
       final upstream = await Socket.connect(host, port);
+      // MariaDB ends a silent session with a reset.
+      upstream.done.ignore();
       addTearDown(upstream.destroy);
       proxy
         .._forward(client, upstream, onDone: proxy._left.complete)

@@ -772,7 +772,7 @@ paling baik dipantau dari sisi database (`pg_stat_activity` di
 PostgreSQL), dibandingkan dengan rumus di atas.
 
 ### Seberapa banyak yang dipikul coordinator
-<!-- sha256:c7830c2bfeab -->
+<!-- sha256:d2853b592253 -->
 
 Satu proses punya satu coordinator, di event loop supervisor, dan
 coordinator itu menjawab setiap isolate proses tersebut satu pesan demi
@@ -817,6 +817,14 @@ coordinator:stats` menampilkan lag antrean, panggilan yang kedaluwarsa dan
 ditolak, serta round trip setiap service untuk server yang sedang
 berjalan, beserta sarannya; baca `coordinator_health`,
 `coordinator_deferred`, dan `coordinator_shed_total` di `/metrics`.
+
+Panggilan cache yang ditolak coordinator karena antreannya penuh, atau
+yang tidak dijawabnya tepat waktu, berakhir dengan error berjenis
+`CacheUnreachableException`: request mendapat `503` dengan `Retry-After`.
+`Cache.remember` dan `Cache.flexible` menghitung nilainya sendiri, mungkin
+bersamaan dengan pemanggil lain, dan menyimpannya kalau saat itu coordinator
+sudah menjawab lagi. `Cache.get` biasa menghasilkan error, bukan miss, supaya
+server yang sudah kewalahan tidak mengirim setiap pembaca ke database.
 
 Jadi, saat coordinator tertinggal atau jenuh lebih dari sesaat, atau
 `coordinator_expired_total` dan `coordinator_shed_total` terus naik,

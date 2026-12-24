@@ -269,6 +269,12 @@ final class _Bucket {
 
   int hits = 0;
 
+  /// How much it has counted, in steps that double: 0, 1, 2 to 3, 4 to 7...
+  int get step => hits.bitLength;
+
+  /// One more than the highest [step].
+  static const int steps = 65;
+
   /// When the window ends, in microseconds of the store's own time
   /// ([MemoryRateLimitStore._now]).
   final int endsAt;
@@ -332,8 +338,13 @@ final class RateLimitGrant implements CoordinatorMessage {
 /// `RateLimiter` (hits + reset time per key): O(1) time and two integers per
 /// key, whatever the limit.
 final class MemoryRateLimitStore implements RateLimitStore {
-  /// A store keeping at most [maxKeys] keys; [clock] is for tests.
-  MemoryRateLimitStore({this._clock, this.maxKeys = 100000});
+  /// A store keeping [maxKeys] open windows; [onLiveEviction] is told the
+  /// first time that one goes before it is over. [clock] is for tests.
+  MemoryRateLimitStore({
+    this._clock,
+    this.maxKeys = defaultMaxKeys,
+    this._onLiveEviction,
+  });
 
   final DateTime Function()? _clock;
 
@@ -355,15 +366,25 @@ final class MemoryRateLimitStore implements RateLimitStore {
   static Duration _left(int end, int now) =>
       Duration(milliseconds: (end - now + 999) ~/ 1000);
 
-  /// Keys retained before the least-recently-touched ones are evicted.
+  /// The most open windows kept. Once there are a sixteenth more keys than
+  /// that, the windows that are over go; only when more than [maxKeys] are
+  /// left do open ones go too, down to that number: those that have counted
+  /// the fewest hits first (in steps that double: 0, 1, 2 to 3, 4 to 7...),
+  /// and of equal ones the least recently touched. So keys with one hit each,
+  /// however many, drive out none with several, unless those alone are
+  /// [maxKeys]. What a window that goes has counted is forgotten: the next
+  /// attempt of its key is the first again.
   final int maxKeys;
+
+  /// [maxKeys] unless it is given.
+  static const int defaultMaxKeys = 100000;
+
+  /// Called once, the first time that a window goes before it is over.
+  void Function()? _onLiveEviction;
   final Map<String, _Bucket> _buckets = <String, _Bucket>{};
 
   /// The [_Bucket.generation] of the last window started.
   int _generations = 0;
-
-  /// Evictions left before the next sweep of windows that are over.
-  int _evictionsBeforeSweep = 0;
 
   @override
   StateScope get scope => StateScope.isolate;
@@ -502,19 +523,44 @@ final class MemoryRateLimitStore implements RateLimitStore {
       );
     }
     _buckets[key] = bucket;
-    if (_buckets.length > maxKeys) {
-      if (_evictionsBeforeSweep-- <= 0) {
-        // Windows that are over go before live ones, which are evicted only
-        // under real pressure; one pass per maxKeys / 16 evictions keeps the
-        // cost amortised.
-        _buckets.removeWhere((_, b) => now >= b.endsAt);
-        _evictionsBeforeSweep = maxKeys ~/ 16 < 1 ? 1 : maxKeys ~/ 16;
-      }
-      while (_buckets.length > maxKeys) {
-        _buckets.remove(_buckets.keys.first);
-      }
+    if (_buckets.length > maxKeys + maxKeys ~/ 16) {
+      _makeRoom(bucket, now);
     }
     return bucket;
+  }
+
+  /// Takes windows away until there are no more than [maxKeys], in the order
+  /// that [maxKeys] tells; never [latest], the one that is asked for. Not
+  /// before a sixteenth too many are there, so that the look at all of them is
+  /// paid for by as many new keys.
+  void _makeRoom(_Bucket latest, int now) {
+    final going = List<int>.filled(_Bucket.steps, 0);
+    _buckets.removeWhere((_, bucket) {
+      if (identical(bucket, latest)) {
+        return false;
+      }
+      if (now >= bucket.endsAt) {
+        return true;
+      }
+      going[bucket.step]++;
+      return false;
+    });
+    var over = _buckets.length - maxKeys;
+    if (over <= 0) {
+      return;
+    }
+    // How many go of each step: all of the lowest, the oldest of the last.
+    for (var step = 0; step < going.length; step++) {
+      if (going[step] > over) {
+        going[step] = over;
+      }
+      over -= going[step];
+    }
+    _buckets.removeWhere(
+      (_, bucket) => !identical(bucket, latest) && going[bucket.step]-- > 0,
+    );
+    _onLiveEviction?.call();
+    _onLiveEviction = null;
   }
 }
 
