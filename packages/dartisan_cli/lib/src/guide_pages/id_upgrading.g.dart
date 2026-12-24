@@ -47,6 +47,11 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
   setelah `ROLLBACK`-nya, dan penulisan di koneksi lain tetap ada. Jangan langsung
   mengulang pekerjaannya, dan periksa callback yang membatalkan sesuatu di luar
   database.
+- **`DB_PGSQL_CLIENT=package` dan SQLite: jangan menulis apa pun setelah `COMMIT`
+  atau `ROLLBACK` sebagai SQL di body yang sama.** Penulisan itu langsung tersimpan
+  sendiri, seperti di 1.33: body yang mengirim `ROLLBACK`, menambah satu baris, lalu
+  selesai mendapat `StateError`, padahal barisnya ada di database. Client PostgreSQL
+  milik Daravel dan driver untuk MySQL dan MariaDB menolak penulisan seperti itu.
 - **MySQL dan MariaDB: panggil procedure yang meng-commit di luar `DB.transaction`**
   (`git grep -niw "call" -- '*.dart' '*.sql'`). Bila procedure itu mengakhiri
   transaksinya, tidak ada yang tahu apakah dengan `COMMIT` atau `ROLLBACK`, dan
@@ -62,6 +67,24 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
   atau `ROLLBACK TO` maupun `RELEASE` ke savepoint yang Anda buat sebelumnya. Hanya
   1.33.0 yang melaporkannya berhasil: di 1.32, sejak 1.33.1, dan dengan
   `DB_PGSQL_CLIENT=package`, itu adalah error.
+- **PostgreSQL: query di dalam trigger bisa berjalan dengan rencana lain.** Bila
+  dipicu oleh penulisan biasa di luar transaksi (`INSERT` berisi nilai, `UPDATE` atau
+  `DELETE` dengan primary key), query itu berjalan dengan `plan_cache_mode = auto`,
+  yaitu default PostgreSQL, bukan lagi dengan `force_custom_plan` seperti di 1.33.
+  Setelah lima kali berjalan, server boleh menyimpan satu rencana untuk semua nilai,
+  dan itu bisa lambat bila beberapa nilai jauh lebih sering muncul daripada yang
+  lain. Berikan pengaturannya pada fungsi seperti itu:
+
+  ```sql
+  ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan;
+  ```
+
+  Fungsi yang membaca pengaturan itu lalu mengembalikannya dengan
+  `set_config(..., false)` membuat session tetap pada `auto`: pakai klausa di atas
+  atau `SET LOCAL`. Log server dan `pg_stat_statements` kini menampilkan `set_config`
+  di depan setiap penulisan seperti itu. Tidak ada yang berubah dengan
+  `DB_STATEMENT_CACHE_SIZE=0` atau `DB_PGSQL_CLIENT=package`
+  ([Database](database.md#apa-yang-disimpan-koneksi)).
 
 ## Langkah-langkahnya
 

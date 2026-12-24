@@ -40,6 +40,11 @@ An application on 1.33 that moves to 1.34 needs only the next section.
   `DB.afterRollback` callback. An earlier `COMMIT`, what a script did after its
   `ROLLBACK`, and a write on another connection stay. Do not simply repeat the
   work, and check callbacks that undo something outside the database.
+- **`DB_PGSQL_CLIENT=package` and SQLite: write nothing after a `COMMIT` or
+  `ROLLBACK` as SQL in the same body.** It is saved at once and on its own, as in
+  1.33: a body that sends `ROLLBACK`, inserts a row and returns gets the
+  `StateError`, and the row is there. Daravel's PostgreSQL client and the
+  driver for MySQL and MariaDB refuse such a write.
 - **MySQL and MariaDB: call a procedure that commits outside `DB.transaction`**
   (`git grep -niw "call" -- '*.dart' '*.sql'`). When it has ended the transaction,
   nobody can say whether by `COMMIT` or `ROLLBACK`, and that is the same
@@ -54,6 +59,22 @@ An application on 1.33 that moves to 1.34 needs only the next section.
   after `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN`, or a `ROLLBACK TO` or `RELEASE` of a
   savepoint that you set before it. Only 1.33.0 told it success: it is an error
   in 1.32, since 1.33.1, and with `DB_PGSQL_CLIENT=package`.
+- **PostgreSQL: the queries of a trigger may run with another plan.** When a plain
+  write outside a transaction sets it off (an `INSERT` of values, an `UPDATE` or
+  `DELETE` by the primary key), they run under `plan_cache_mode = auto`, the default
+  of PostgreSQL, and no longer under `force_custom_plan` as in 1.33. After five runs
+  the server may keep one plan for all values, and that can be slow where a few
+  values are much more frequent than others. Give such a function the setting:
+
+  ```sql
+  ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan;
+  ```
+
+  A function that reads the setting and puts it back with `set_config(..., false)`
+  leaves the session at `auto`: use the clause above or `SET LOCAL`. The log of the
+  server and `pg_stat_statements` now show a `set_config` in front of each such
+  write. Nothing changes with `DB_STATEMENT_CACHE_SIZE=0` or
+  `DB_PGSQL_CLIENT=package` ([Database](database.md#what-a-connection-keeps)).
 
 ## The steps
 

@@ -2663,10 +2663,14 @@ after it along. When a `DB.transaction` was begun in between, that one fails. In
 `DB.transaction` inside another, a `COMMIT` or `ROLLBACK` as SQL ends the outer one
 too, so both fail.
 
-Three things are not seen or not refused:
+Four things are not seen or not refused:
 
 - A procedure that ends the transaction and begins another looks as if it had
   done nothing. The body may then be told success, and be run again.
+- What a body writes after its own `COMMIT` or `ROLLBACK`, without a `BEGIN` in
+  between, is saved at once with `DB_PGSQL_CLIENT=package` and on SQLite. It
+  stays there when the body throws and when `DB.transaction` does. Daravel's
+  PostgreSQL client and the driver for MySQL and MariaDB refuse such a write.
 - A migration may end its transaction and goes on ([above](#migrations)). It is
   recorded, also when its `ROLLBACK` took rows away. The same holds for a
   `DB.transaction` on another connection that it opens.

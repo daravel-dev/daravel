@@ -2825,10 +2825,15 @@ antaranya, transaksi itu gagal. Di `DB.transaction` yang berada di dalam
 `DB.transaction` lain, `COMMIT` atau `ROLLBACK` sebagai SQL juga mengakhiri
 transaksi luarnya, jadi keduanya gagal.
 
-Tiga hal tidak terlihat atau tidak ditolak:
+Empat hal tidak terlihat atau tidak ditolak:
 
 - Procedure yang mengakhiri transaksi lalu memulai yang baru tampak seolah tidak
   berbuat apa-apa. Body-nya bisa dilaporkan berhasil, dan bisa diulang.
+- Yang ditulis body setelah `COMMIT` atau `ROLLBACK`-nya sendiri, tanpa `BEGIN` di
+  antaranya, langsung tersimpan dengan `DB_PGSQL_CLIENT=package` dan di SQLite.
+  Data itu tetap ada walaupun body atau `DB.transaction` kemudian melempar error.
+  Client PostgreSQL milik Daravel dan driver untuk MySQL dan MariaDB menolak
+  penulisan seperti itu.
 - Migrasi boleh mengakhiri transaksinya dan tetap berjalan ([di atas](#migrasi)).
   Migrasi itu tetap dicatat, juga bila `ROLLBACK`-nya membuang baris. Itu berlaku
   juga untuk `DB.transaction` di koneksi lain yang dibukanya.
