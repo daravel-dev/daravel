@@ -1347,34 +1347,30 @@ final class PostgresDriver
   }) async {
     try {
       return await run();
-    } on TimeoutException catch (error, stack) {
-      if (error.message != pgPoolTimeout) {
-        rethrow;
+    } on Exception catch (error, stack) {
+      if (_exhausted(error, sql, bindings) case final exhausted?) {
+        Error.throwWithStackTrace(exhausted, stack);
       }
-      Error.throwWithStackTrace(
-        PoolExhaustedException(
-          name,
-          connectTimeout,
-          sql: sql,
-          bindings: bindings,
-        ),
-        stack,
-      );
-    } on pg.ServerException catch (error, stack) {
-      if (!hasNoConnectionLeft(error)) {
-        rethrow;
-      }
-      Error.throwWithStackTrace(
-        PoolExhaustedException.refused(
-          name,
-          error,
-          sql: sql,
-          bindings: bindings,
-        ),
-        stack,
-      );
+      rethrow;
     }
   }
+
+  /// What [error] is reported as when it says that the pool gave none.
+  PoolExhaustedException? _exhausted(
+    Exception error,
+    String sql,
+    List<Object?> bindings,
+  ) => switch (error) {
+    TimeoutException(message: pgPoolTimeout) => PoolExhaustedException(
+      name,
+      connectTimeout,
+      sql: sql,
+      bindings: bindings,
+    ),
+    pg.ServerException() when hasNoConnectionLeft(error) =>
+      PoolExhaustedException.refused(name, error, sql: sql, bindings: bindings),
+    _ => null,
+  };
 
   /// When the pool last said that the server has no connection left.
   Stopwatch? _saidFull;
@@ -1607,13 +1603,16 @@ final class PostgresDriver
       final ready = pool.takeReady(asked);
       // Its caller may do anything with the list while it waits.
       final values = ready != null ? bindings : PgWriter.frozen(bindings);
-      final connection =
-          ready ??
-          await _acquiring<PgWireConnection>(
-            pool.acquire,
-            sql: sql,
-            bindings: bindings,
-          );
+      final PgWireConnection connection;
+      try {
+        connection = ready ?? await pool.acquire();
+      } on Exception catch (error, stack) {
+        // As [_acquiring], without its future: under load most queries wait.
+        if (_exhausted(error, sql, bindings) case final exhausted?) {
+          Error.throwWithStackTrace(exhausted, stack);
+        }
+        rethrow;
+      }
       final since = ready != null ? asked : pgNow();
       Object? failure;
       try {
