@@ -69,6 +69,36 @@ void main() {
     });
   });
 
+  test('a pool that gives connections again refuses nobody whose turn comes '
+      'soon, before the next reading as well', () {
+    final use = PoolUse(2);
+    for (var n = 0; n < 4; n++) {
+      use.join();
+    }
+    // None is given: longer than the limit and the patience.
+    var now = 0;
+    for (; now <= 250000; now += 5000) {
+      use.look(now, 30000);
+    }
+    expect(use.noneFreeForUs, isNotNull);
+    void give() {
+      use
+        ..leave()
+        ..moved();
+    }
+
+    give();
+    use.look(now, 30000);
+    expect(use.noneFreeForUs, isNotNull, reason: 'one of two, for three');
+    give();
+    expect(use.noneFreeForUs, isNull);
+    // A long line is not served soon because two were given.
+    for (var n = 0; n < 40; n++) {
+      use.join();
+    }
+    expect(use.noneFreeForUs, isNotNull);
+  });
+
   group('a busy pool with a queue', () {
     test('brings the limit to what uses its connections, and two', () {
       start(ConcurrencyController(min: 1));

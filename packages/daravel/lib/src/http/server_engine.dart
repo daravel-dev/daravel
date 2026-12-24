@@ -1511,16 +1511,28 @@ final class ServerEngine {
   /// `/metrics`.
   ///
   /// Nor a WebSocket handshake while the server stops, which is upgraded and
-  /// told to go away: its client then connects elsewhere ([_upgrade]).
+  /// told to go away: its client then connects elsewhere ([_upgrade]). Up to
+  /// [_mostLateHandshakes] of them, for each is one more in flight than there
+  /// may be. Asked once for each request.
   bool _mustShed(HttpRequest httpRequest, int nowUs) {
-    if (!_overloadedAt(nowUs) || _stopping && _isHandshake(httpRequest)) {
+    if (!_overloadedAt(nowUs)) {
       return false;
     }
     final path = httpRequest.uri.path;
     return !_neverShed.contains(path) &&
         !_isPublish(path) &&
-        !_doctorAsked(httpRequest);
+        !_doctorAsked(httpRequest) &&
+        !(_stopping && _isHandshake(httpRequest) && _takesLateHandshake());
   }
+
+  /// How many WebSocket handshakes a server that stops lets in beyond its
+  /// limits. The others get their `503`, as whoever connects a moment later
+  /// finds no server.
+  static const int _mostLateHandshakes = 256;
+  int _lateHandshakes = 0;
+
+  bool _takesLateHandshake() =>
+      _lateHandshakes < _mostLateHandshakes && ++_lateHandshakes > 0;
 
   static bool _isHandshake(HttpRequest httpRequest) {
     try {
@@ -1705,7 +1717,11 @@ final class ServerEngine {
   /// server less than a reconnect; one with a body is answered without
   /// waiting for it, and its connection is closed after the answer, so a
   /// client streaming into an overloaded worker is not kept.
-  void _shedRequest(HttpRequest httpRequest, RequestFramingSocket? connection) {
+  void _shedRequest(
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+    int number,
+  ) {
     if (_stopping) {
       httpRequest.response.persistentConnection = false;
     }
@@ -1728,7 +1744,7 @@ final class ServerEngine {
     response.write(_refusalBody);
     unawaited(
       response.close().then<void>(
-        (_) => connection?.answered(),
+        (_) => connection?.answered(number),
         onError: (Object _) {
           // Client gone.
         },
@@ -2461,7 +2477,10 @@ final class ServerEngine {
             await waited.future;
             timer.cancel();
           }
-          await socket.finish();
+          await _within(
+            socket.finish(),
+            options.shutdownTimeout - drainWatch.elapsed,
+          );
         }
         // What is left of the shutdown timeout once the grace was spent, so
         // the whole drain stays within it.
@@ -2500,7 +2519,9 @@ final class ServerEngine {
           // stays the caller's): without this a forced stop, or a close that
           // threw, left the port bound and accepting connections nobody
           // served. Idempotent after the drain above.
-          await socket?.finish();
+          if (socket != null) {
+            await _within(socket.finish(), const Duration(seconds: 1));
+          }
         }
       }
     } catch (error, stackTrace) {
@@ -2520,6 +2541,11 @@ final class ServerEngine {
       }
     }
   }
+
+  /// Waits for [step], which never fails, for [atMost]: it goes on, and the
+  /// stop as well.
+  static Future<void> _within(Future<void> step, Duration atMost) => step
+      .timeout(atMost.isNegative ? Duration.zero : atMost, onTimeout: () {});
 
   final Random _drainRandom = Random();
 
@@ -2728,6 +2754,7 @@ final class ServerEngine {
   void _handle(HttpRequest httpRequest) {
     final arrived = ServeClock.read();
     final connection = RequestFramingSocket.handing;
+    final number = connection?.number ?? 0;
     if (RequestFraming.isRefused(httpRequest)) {
       // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
       // next to a `Content-Length`, or `chunked` named twice) and was
@@ -2748,7 +2775,7 @@ final class ServerEngine {
       return;
     }
     if (_mustShed(httpRequest, arrived)) {
-      _shedRequest(httpRequest, connection);
+      _shedRequest(httpRequest, connection, number);
       return;
     }
     if (_headersTooLarge(httpRequest) case final reason?) {
@@ -2941,7 +2968,7 @@ final class ServerEngine {
                       sinkZone: _zone,
                       head: raw!.method == 'HEAD',
                     );
-                    connection?.answered();
+                    connection?.answered(number);
                     if (refused) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();

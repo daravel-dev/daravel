@@ -651,6 +651,49 @@ void main() {
       expect(engine.shedRequests, 1);
     });
 
+    test('during the drain WebSocket handshakes are let in beyond '
+        'HTTP_MAX_IN_FLIGHT, 256 of them, and nothing that only looks like '
+        'one', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      release = Completer<void>();
+      final statuses = <int>[];
+      void ask([Map<String, String> without = const {}]) => unawaited(
+        fake
+            .send(
+              _FakeExchange(
+                'GET',
+                '/slow',
+                headers: {
+                  'connection': 'Upgrade',
+                  'upgrade': 'websocket',
+                  'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+                  'sec-websocket-version': '13',
+                  ...without,
+                }..removeWhere((_, value) => value.isEmpty),
+              ),
+            )
+            .then((response) => statuses.add(response.status)),
+      );
+      ask();
+      await pumpEventQueue();
+      final stopping = engine.stop();
+      await pumpEventQueue();
+      ask({'sec-websocket-key': ''});
+      ask({'sec-websocket-version': ''});
+      ask({'sec-websocket-version': '8'});
+      await pumpEventQueue();
+      expect(statuses, [503, 503, 503]);
+      expect(engine.inFlight, 1);
+      for (var n = 0; n < 300; n++) {
+        ask();
+      }
+      await pumpEventQueue();
+      expect(engine.inFlight, 1 + 256);
+      expect(statuses, List.filled(3 + 300 - 256, 503));
+      release.complete();
+      await stopping;
+    });
+
     test('HTTP_MAX_QUEUE_DELAY: refused once the loop is behind, served '
         'once it has caught up', () async {
       final (engine, fake) = await serve(

@@ -156,6 +156,10 @@ final class GracefulServerSocket extends StreamView<Socket>
   }
 
   void _arrived(Socket connection) {
+    if (_finishing != null) {
+      connection.destroy();
+      return;
+    }
     if (_isLastCall) {
       _waiting.add(connection);
       if (_waiting.length >= _roomUntil && !_isFull.isCompleted) {
@@ -263,15 +267,20 @@ final class GracefulServerSocket extends StreamView<Socket>
   Future<void> _stopAccepting(Duration within, int? Function() room) async {
     final watch = Stopwatch()..start();
     _accepting = false;
+    // Who is left of a burst stays first in line: one number and one
+    // deadline for all.
     _portion?.cancel();
     _portion = null;
-    _handOnAll();
     _room = room;
     _lookForRoom();
     _isLastCall = true;
     final half = within ~/ 2;
     await _takeIn(half < lastCall ? half : lastCall);
-    await _closeListeners();
+    final left = within - watch.elapsed;
+    await _closeListeners().timeout(
+      left.isNegative ? Duration.zero : left,
+      onTimeout: () {},
+    );
     _isLastCall = false;
     // A few at a time, so that what else there is to do is done as well: the
     // answers to those before them, and the timers of the stop.
@@ -280,10 +289,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     while (_waiting.isNotEmpty) {
       _isLate = watch.elapsed > late;
       if (watch.elapsed >= within) {
-        for (final connection in _waiting) {
-          connection.destroy();
-        }
-        _waiting.clear();
+        _letGo();
         break;
       }
       // To refuse one takes a fraction of what it takes to serve it.
@@ -293,6 +299,14 @@ final class GracefulServerSocket extends StreamView<Socket>
       }
       await Future<void>.delayed(Duration.zero);
     }
+  }
+
+  /// Closes the connections that wait to be handed on.
+  void _letGo() {
+    for (final connection in _waiting) {
+      connection.destroy();
+    }
+    _waiting.clear();
   }
 
   /// Accepts until nobody waits, or [atMost] has passed, or there is no room
@@ -360,9 +374,9 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   Future<void> _finish() async {
     _accepting = false;
-    await _closeListeners();
-    _handOnAll();
     _portion?.cancel();
+    _letGo(); // The server closes them unread anyway.
+    await _closeListeners();
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }

@@ -181,6 +181,77 @@ void main() {
     await socket.finish();
   });
 
+  test('who waits already when it stops counts with those of the last call, '
+      'and is handed on with them', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
+    );
+    // How many it had accepted as each was handed on.
+    final accepted = <int>[];
+    socket.listen((connection) {
+      accepted.add(socket.accepted);
+      connection.destroy();
+    });
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    while (socket.accepted - accepted.length < 50) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    final before = accepted.length;
+    await socket.stopAccepting(room: () => 60000);
+    clients.kill(priority: Isolate.immediate);
+    expect(before, lessThan(1000));
+    expect(socket.accepted, 1500);
+    expect(accepted, hasLength(1500));
+    expect(accepted.skip(before).toSet(), {1500});
+    await socket.finish();
+  }, testOn: 'linux');
+
+  test('a stop that is forced hands nobody on who still waits: they are '
+      'closed', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
+    );
+    final taken = <Socket>[];
+    socket.listen(taken.add);
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    Future<void>? forced;
+    await socket.stopAccepting(
+      room: () {
+        // In the middle of the last call.
+        if (socket.accepted > 700) {
+          forced ??= Future(socket.finish);
+        }
+        return 60000;
+      },
+    );
+    await forced!;
+    final handedOn = taken.length;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    clients.kill(priority: Isolate.immediate);
+    expect(socket.accepted, greaterThan(700));
+    expect(handedOn, lessThan(200));
+    expect(taken, hasLength(handedOn));
+    for (final end in taken) {
+      end.destroy();
+    }
+  }, testOn: 'linux');
+
   // How many files there is room for, as the system says it while others take
   // from it as well, and how many of 1,500 connections are taken in.
   for (final (name, room, least, most) in [

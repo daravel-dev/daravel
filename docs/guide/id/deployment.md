@@ -766,7 +766,7 @@ tidak ada yang ditahan); worker
 tanpa batas tidak memiliki kedua series itu.
 
 ### Membiarkan worker memilih: `auto`
-<!-- sha256:ed6baa85a503 -->
+<!-- sha256:6137028dd506 -->
 
 `HTTP_MAX_CONCURRENCY=auto` (`serve --max-concurrency=auto`), default-nya,
 membuat tiap worker menentukan N sendiri. Worker mulai tanpa batas yang berlaku, dan
@@ -791,12 +791,12 @@ handler yang menunggu koneksi, dan memutuskan tiap 50 ms.
   Handler yang sudah 100 kali diberi koneksi (untuk satu query, atau untuk
   satu transaksi utuh), seperti ekspor, akan memegang gilirannya lama. Giliran itu diserahkan ke antrean terdepan, dan sejak itu
   apa yang ditunggunya tidak lagi menurunkan batas.
-- **Lama menunggu giliran saja tidak menolak siapa pun, selama antreannya
-  tidak terus memanjang.** Dengan sebuah angka, lama itu dihitung sebagai
-  queue delay. Pada batas yang dipilih worker sendiri, antrean yang terus
-  memanjang berarti beban melebihi kemampuan worker, dan request
-  [ditolak](#antrean-yang-ditemui-request). Untuk antrean yang tidak
-  memanjang, yang dihitung adalah berapa lama sebuah
+- **Lama menunggu giliran saja tidak menolak siapa pun, selama tidak ada yang
+  datang di atasnya.** Dengan sebuah angka, lama itu dihitung sebagai
+  queue delay. Pada batas yang dipilih worker sendiri, antrean yang menjadi
+  lebih panjang daripada sebelumnya berarti beban melebihi kemampuan worker,
+  dan request [ditolak](#antrean-yang-ditemui-request). Untuk antrean yang
+  tidak begitu, yang dihitung adalah berapa lama sebuah
   query akan menunggu koneksi seandainya semua yang mengantre sudah masuk,
   sehingga [load shedding](#load-shedding) mulai kira-kira di titik yang
   sama seperti tanpa batas: request dengan banyak query mengantre lebih lama
@@ -923,7 +923,7 @@ Yang perlu diketahui tentangnya:
   bisa berbeda.
 
 ## Load shedding
-<!-- sha256:443992a7c377 -->
+<!-- sha256:9ae9234e2a7b -->
 
 Tanpa batas, worker yang kelebihan beban menerima setiap koneksi yang
 diberikan `dart:io` dan menjawabnya makin lama makin lambat, sampai semua
@@ -1009,8 +1009,8 @@ awal saat burst: set bila itu pertukaran yang Anda inginkan.
   yang handler-nya menunggu database menahan setiap request in-flight selagi menunggu salah satu dari `DB_POOL_SIZE` koneksi,
   dan event loop-nya tidak tertinggal, jadi antrean itu diukur di tempat ia
   terbentuk. Seperti CoDel, waktu tunggu dibaca per interval 100 ms (yang
-  ditambahkan `auto` bukan waktu tunggu terukur dan punya aturan sendiri: dua
-  jendela masing-masing sedikitnya 50 ms). Pool
+  ditambahkan `auto` bukan waktu tunggu terukur dan punya
+  [aturan sendiri](#antrean-yang-ditemui-request)). Pool
   punya antrean yang menetap bila waktu tunggu terpendek pun di atas batas
   pada dua interval berturut-turut, masing-masing dengan sedikitnya dua
   waktu tunggu. Satu query yang mendapat koneksinya lebih cepat berarti
@@ -1058,42 +1058,35 @@ server butuh lebih banyak isolate atau instance, bukan batas yang lebih
 tinggi.
 
 ### Antrean yang ditemui request
-<!-- sha256:e9727e6fbd22 -->
+<!-- sha256:2f28c3b366c9 -->
 
 Di belakang [batas handler](#konkurensi-handler) request mengantre, dan saat
 badai di antrean itulah waktunya habis. Ditolak atau tidaknya sebuah request
 baru bergantung pada antrean yang ditemuinya sendiri: berapa request di
-depannya, dengan kecepatan giliran yang baru saja diberikan. Bila hasilnya
-lebih dari `HTTP_MAX_QUEUE_DELAY`, request itu ditolak; request berikutnya,
-setelah beberapa giliran kembali, boleh masuk. Jadi yang diterima menunggu
-kira-kira selama batas itu, dan worker tetap sibuk.
+depannya, dikali lama satu giliran belakangan ini. Bila hasilnya lebih dari
+`HTTP_MAX_QUEUE_DELAY`, request itu ditolak; request berikutnya, setelah
+beberapa giliran kembali, boleh masuk. Jadi yang diterima menunggu kira-kira
+selama batas itu, dan worker tetap sibuk.
 
-Itu baru dimulai ketika antrean menunjukkan bahwa yang datang melebihi
-kemampuan worker:
+Lama satu giliran hanya dibaca selagi semua giliran terpakai, dan dilupakan
+begitu ada yang kosong. Jadi request yang menemukan handler kosong, atau tidak
+ada siapa pun di depannya, tidak pernah ditolak karena badai atau detik lambat
+sebelumnya. Bila tidak ada giliran yang kembali lebih lama daripada lama satu
+giliran, lama menunggu request terdepan ikut dihitung.
 
-- antrean memanjang selama dua jendela 50 ms berturut-turut, diukur dari
-  antrean terpendek di masing-masing, dan satu request lagi akan menunggu
-  lebih lama dari batas, atau
-- request terdepan sudah menunggu lebih lama dari batas, dan satu request lagi
-  juga akan begitu, sejauh kecepatannya diketahui. (Dengan `auto`: lebih
-  lama daripada query-nya akan menunggu koneksi seandainya tidak ada antrean.)
-
-Dan itu berakhir begitu tidak ada lagi yang mengantre (saat badai antrean bisa
-kosong sesaat, karena yang lain baru saja ditolak: itu bukan akhirnya), atau
-setelah selama satu detik tidak ada yang perlu ditolak. Semua yang terbaca dari sebuah
-antrean hilang bersamanya: request yang menemukan handler kosong, atau tidak
-ada siapa pun di depannya, tidak pernah ditolak karena badai atau detik
-lambat sebelumnya.
-Sebuah burst memanjangkan antrean satu kali, lalu antrean itu menyusut, dan
-klien berjumlah tetap yang masing-masing menunggu jawabannya tidak membuatnya
-lebih panjang daripada jumlah mereka: keduanya tidak ditolak karena antrean
-yang tidak terus memanjang.
-
-Sebelum dikenali, badai sudah memasukkan lebih banyak request ke antrean
-daripada yang bisa dikerjakan worker selama batas itu. Karena itu, selama
-antrean terus memanjang dan sampai request kembali diterima tanpa syarat,
-request yang sudah menunggu gilirannya satu setengah kali
-`HTTP_MAX_QUEUE_DELAY` juga mendapat `503`. Handler-nya belum berjalan.
+Antrean yang panjang saja bukan badai. Sebuah burst dijawab satu demi satu,
+dan klien berjumlah tetap yang masing-masing menunggu jawabannya tidak membuat
+antrean lebih panjang daripada jumlah mereka. Karena itu antrean boleh menjadi
+sepanjang ketika giliran pertama kembali: dengan sebuah angka, selama request
+di dalamnya menunggu tidak lebih dari satu setengah kali batas; dengan `auto`,
+berapa pun lamanya. Saat badai, request lain datang di atasnya dan menemukan
+antrean yang lebih panjang daripada itu: request itu ditolak, dan masing-masing
+mengurangi jatah tadi satu tempat, sampai antrean tidak lebih panjang daripada
+yang dibolehkan batas. Begitu jatahnya habis, request yang sudah menunggu
+gilirannya satu setengah kali `HTTP_MAX_QUEUE_DELAY` juga mendapat `503`.
+Handler-nya belum berjalan. Sebelum itu, siapa pun yang sudah mengantre tetap
+di sana, dan semua ini berakhir bersama antreannya, begitu ada handler yang
+kosong.
 
 ### Pool yang tidak memberi koneksi sama sekali
 <!-- sha256:dc558a7c1cb6 -->

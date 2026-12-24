@@ -854,18 +854,23 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   int _unseen = 0;
   static const int _mostUnseen = 32;
 
-  /// The requests of this connection that were answered: those `dart:io` was
-  /// given, once their answer is flushed ([answered]), and those refused here.
+  /// The requests of this connection up to the last that was answered: those
+  /// `dart:io` was given, once their answer is flushed ([answered]), and those
+  /// refused here.
   int _answers = 0;
+
+  /// Those that were whole before the bytes `dart:io` was given last.
+  int _wholeBefore = 0;
 
   /// Whether every request that came was answered. `dart:io` reads one
   /// request ahead while an answer is under way, so a client that sends
   /// several at once would otherwise get a refusal before the answer to an
   /// earlier one, or in the middle of it.
   ///
-  /// An answer nobody told of counts as under way for good, and `dart:io`
-  /// gets all that follows: after an upgrade, a failed write, or a request
-  /// that `dart:io` read later than it was given ([handing]).
+  /// An answer nobody told of counts as under way, and `dart:io` gets what
+  /// follows: for good after an upgrade or a failed write, and after a request
+  /// that `dart:io` read later than it was given ([handing]) until a later one
+  /// was answered of which it is known which one it is.
   bool get _isAnswered => _framing._isBetween && _framing._whole == _answers;
 
   /// The connection that `dart:io` is being given bytes of right now: a
@@ -876,12 +881,23 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   // ignore: close_sinks
   static RequestFramingSocket? _handing;
 
-  /// The answer to a request that came while this was [handing] is written
-  /// and flushed. Called once for each, or never.
-  void answered() => _answers++;
+  /// Which request of the connection comes while this is [handing], counted
+  /// from 0: asked then, for [answered]. `dart:io` hands on none before the
+  /// answer to the one before is done, so what was whole before these bytes
+  /// was answered.
+  int get number => _wholeBefore;
 
-  void _hand(EventSink<Uint8List> sink, Uint8List bytes) {
+  /// The answer to request [number], and with it to those before, is written
+  /// and flushed. Called once for each, or never.
+  void answered(int number) {
+    if (number >= _answers) {
+      _answers = number + 1;
+    }
+  }
+
+  void _hand(EventSink<Uint8List> sink, Uint8List bytes, int wholeBefore) {
     _handing = this;
+    _wholeBefore = wholeBefore;
     try {
       sink.add(bytes);
     } finally {
@@ -1034,12 +1050,13 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
             if (_isRefusedForGood) {
               return; // Sent before the client read that it was the last.
             }
+            final whole = _framing._whole;
             final refusal = _refusal;
             if (refusal == null || !(_refuses?.call() ?? true)) {
               _unseen = 0;
               _seenUs = _lastTickUs;
               if (_framing.take(bytes) case final handed?) {
-                _hand(sink, handed);
+                _hand(sink, handed, whole);
               }
               return;
             }
@@ -1064,7 +1081,7 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
               _seenUs = _clock.elapsedMicroseconds;
             }
             if (handed != null) {
-              _hand(sink, handed);
+              _hand(sink, handed, whole);
             }
           },
           handleDone: (sink) {
