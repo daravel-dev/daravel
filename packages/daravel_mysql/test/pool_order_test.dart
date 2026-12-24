@@ -75,30 +75,48 @@ void main() {
       });
     }
 
-    // In turns, not in time: a slow machine changes nothing.
-    for (final pool in [1, 3]) {
-      test('closed each time, 30 callers on a pool of $pool: none waits '
-          'much longer than one round', () async {
-        final driver = _driver(pool: pool);
-        addTearDown(driver.close);
-        await driver.connect();
-        var turns = 0;
-        var longest = 0;
+    // The place in the queue, not how many others run first: a connection
+    // that is slow to open is passed by those behind it, on the other places
+    // of the pool, however fair the queue is.
+    for (final size in [1, 3]) {
+      test('closed each time, 30 callers on a pool of $size: each gets the '
+          'next connection in the order of asking', () async {
+        final url = Uri.parse(_url!);
+        final [user, password] = url.userInfo.split(':');
+        var opened = 0;
+        final pool = MySQLConnectionPool(
+          host: url.host,
+          port: url.port,
+          userName: user,
+          password: password,
+          databaseName: url.pathSegments.first,
+          maxConnections: size,
+          secure: false,
+          allowPublicKeyRetrieval: true,
+          // Asked once per connection, when it begins to open.
+          connectAttributes: () => {'turn': '${opened++}'},
+        );
+        addTearDown(pool.close);
+        var asked = 0;
+        final turns = <int>[];
+        var most = 0;
         await Future.wait([
           for (var caller = 0; caller < 30; caller++)
             () async {
               for (var i = 0; i < 20; i++) {
-                final asked = turns;
-                await driver.transaction((tx) async {
-                  longest = max(longest, turns++ - asked);
-                  await tx.execute('SET foreign_key_checks = 0');
+                final place = asked++;
+                await pool.withConnection((connection) async {
+                  final turn = connection.connectAttributes['turn']!;
+                  turns.add(int.parse(turn) - place);
+                  most = max(most, pool.allConnectionsQty);
+                  connection.closeOnRelease = true;
+                  await connection.execute('SELECT 1');
                 });
               }
             }(),
         ]);
-        expect(turns, 600);
-        expect(longest, lessThanOrEqualTo(30 + pool));
-        expect(driver.sessionIds().length, lessThanOrEqualTo(pool));
+        expect(turns, List.filled(600, 0));
+        expect(most, lessThanOrEqualTo(size));
       });
     }
   });

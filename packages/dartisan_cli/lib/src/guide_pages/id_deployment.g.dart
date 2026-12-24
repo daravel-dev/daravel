@@ -1949,12 +1949,13 @@ tertinggal) hanya catatan di sana: restart sesudahnya tetap berjalan. Port
 yang sudah dipakai juga hanya menjadi catatan: saat redeploy, server yang
 akan diganti masih memegangnya sampai restart yang diizinkan gate, jadi
 `doctor --production` tetap lolos. `doctor` tidak bisa membedakan server
-itu dari program lain di port tersebut. Program yang memegangnya sendirian
-membuat `serve` yang baru gagal saat bind, tetapi baru setelah perintah di
-atas memindahkan `current` (arahkan kembali ke rilis sebelumnya untuk
-rollback); di Linux, program yang bind dengan `SO_REUSEPORT`, seperti
-`serve`, membiarkan server baru start di sampingnya dan berbagi koneksi,
-tanpa error. Error bind lain, misalnya `APP_HOST` yang bukan alamat mesin
+itu dari program lain di port tersebut. Selama ada yang lain listen di sana,
+`serve` yang baru gagal saat bind (`Address already in use`), tetapi baru
+setelah perintah di atas memindahkan `current` (arahkan kembali ke rilis
+sebelumnya untuk rollback). Itu juga berlaku untuk server Daravel yang lain:
+isolate dalam satu proses bisa berbagi port, dua proses tidak, jadi server baru
+tidak pernah bisa start di samping yang lama di port yang sama ([Deploy tanpa
+jeda](#deploy-tanpa-jeda) menunjukkan cara yang berhasil). Error bind lain, misalnya `APP_HOST` yang bukan alamat mesin
 ini atau port yang tidak boleh di-bind, tetap peringatan dan menggagalkan
 gate.
 
@@ -2053,6 +2054,57 @@ melalui Caddy, dan percayai Caddy untuk header yang diisinya dengan
 `TRUSTED_PROXIES=127.0.0.1` dan `TRUSTED_HEADERS=for,proto,host`. Untuk
 memindahkan aplikasi Laravel endpoint demi endpoint di belakang Caddy yang
 sama, lihat [Migrasi dari Laravel](migrating-from-laravel.md).
+
+### Deploy tanpa jeda
+
+`systemctl restart` menghentikan server lama, baru kemudian menjalankan yang
+baru. Di antaranya tidak ada yang listen di port itu, dan proxy menjawab `502`:
+0,9 detik dalam pengukuran kami, yang menghilangkan 1.800 dari 60.000 request
+pada 2.000 request per detik. Supaya tidak ada yang hilang, jalankan dua proses
+di belakang proxy dan biarkan `SIGHUP` [menggantinya](#berganti-ke-rilis-baru).
+Proses baru start di dua port lain, dan yang lama baru berhenti setelah yang
+baru siap.
+
+Ubah baris ini di `api.service`:
+
+```ini
+Environment=APP_PROCESSES=2 APP_ISOLATES=2 SHUTDOWN_DRAIN_DELAY=2s SHUTDOWN_TIMEOUT=25s
+ExecReload=/bin/kill -HUP $MAINPID
+```
+
+Setiap proses punya pool dan store cache `process` sendiri, jadi `CACHE_STORE`,
+`CACHE_LIMITER`, dan `QUEUE_UNIQUE_LOCK_STORE` harus menunjuk ke store bersama;
+kalau tidak, server tidak mau start.
+
+Proxy mencantumkan kedua pasang port dan hanya mengirim request ke proses yang
+`/up/ready`-nya menjawab `200`. Di HAProxy:
+
+```
+backend api
+    option httpchk
+    http-check send meth GET uri /up/ready ver HTTP/1.1 hdr Host api.example.com
+    default-server check inter 500ms fall 1 rise 1
+    retries 3
+    option redispatch
+    server p0 127.0.0.1:8000
+    server p1 127.0.0.1:8001
+    server p2 127.0.0.1:8002
+    server p3 127.0.0.1:8003
+```
+
+Start pertama dengan pengaturan ini masih berupa restart. Setelah itu, baris
+terakhir deploy cukup me-reload server:
+
+```bash
+sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
+```
+
+`reload` langsung kembali; log mencatat kapan swap selesai, atau
+`Swap rolled back` beserta alasannya, dan dalam hal itu rilis lama tetap
+melayani. Dengan konfigurasi HAProxy ini, swap pada 2.000 request per detik
+tidak menghilangkan satu pun dari 60.000 request, di `dart:io` maupun di engine
+native. Cara yang sama dengan Caddy ada di
+[Berganti ke rilis baru](#berganti-ke-rilis-baru); yang itu tidak diukur.
 
 ## Backup
 

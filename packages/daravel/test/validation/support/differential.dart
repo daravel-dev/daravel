@@ -883,7 +883,11 @@ final class Probe extends RuleSpec {
       line.write(' <$key: ${describe(c.sibling(key))}>');
     }
     line
-      ..write(' booleans=${c.booleans.toList()}')
+      // The frozen copy adds the key a rule was written under.
+      ..write(
+        ' booleans=${[for (final b in c.booleans)
+          if (!b.contains('*')) b]}',
+      )
       ..write(' names=${c.attributeNames}')
       ..write(' data=${_dataOf(c.data, log)}')
       ..write(' memo=${_memoKeys(c.memo, c.data)}');
@@ -1477,11 +1481,98 @@ final class Differential {
   Future<String?> compare(DiffCase c, [DiffStats? stats]) async {
     final (:data, :renamed, :kept) = plainKeys(c.data, c.rules);
     final plain = c.withData(data);
-    final now = await today(plain);
-    final then = await before(plain);
+    var now = await today(plain);
+    var then = await before(plain);
+    if ('${then.early} ${then.validated}'.contains(_cannotModify) &&
+        !'${now.early} ${now.validated}'.contains(_cannotModify)) {
+      // The frozen copy writes into the input when it puts what a rule below
+      // names into a parent it took whole. On an input that cannot be
+      // written to it is no reference, so both get one that can.
+      final writable = plain.withData(_writable(data)! as Map<String, Object?>);
+      now = await today(writable);
+      then = await before(writable);
+    }
     stats?.count(c, then, renamed: renamed, kept: kept);
-    return now.differsFrom(then);
+    final difference = now.differsFrom(then);
+    if (difference != null && _leavesOutElements(plain)) {
+      stats?.elementsLeftOut++;
+      return null;
+    }
+    if (difference != null && _keysMeet(plain)) {
+      stats?.keysMeeting++;
+      return null;
+    }
+    return difference;
   }
+
+  /// Whether an exclude rule of [c] can leave out an element of a list. The
+  /// frozen copy leaves it in place, so it is no reference for what follows
+  /// (`excluded_elements_test.dart` has the rules for it).
+  static bool _leavesOutElements(DiffCase c) {
+    for (final MapEntry(:key, value: specs) in c.rules.entries) {
+      final written = '$specs';
+      if (!written.contains('exclude')) {
+        continue;
+      }
+      if (written.contains('Each')) {
+        return true;
+      }
+      for (final path in PathPattern.parse(key).expand(c.data)) {
+        Object? held = c.data;
+        for (final segment in path.segments) {
+          if (held is List) {
+            return true;
+          }
+          held = held is Map ? held[segment.key] : null;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Whether several keys of [c] reach one attribute. The frozen copy runs
+  /// their rules apart, so it is no reference for what they do together
+  /// (`rules_of_one_attribute_test.dart` has the rules for it).
+  static bool _keysMeet(DiffCase c) {
+    final seen = <String>{};
+    bool meets(PathPattern pattern, List<Object?> specs) {
+      Iterable<MapEntry<String, List<Object?>>> below(Object? spec) =>
+          switch (spec) {
+            EachNested(:final rules) => rules.entries,
+            Each(:final rules) => rules.expand(below),
+            Conditional(:final rules, :final otherwise) => [
+              ...rules,
+              ...otherwise,
+            ].expand(below),
+            _ => const [],
+          };
+      final nested = [for (final spec in specs) ...below(spec)];
+      for (final path in pattern.expand(c.data)) {
+        // A key given by two forEach of one attribute is one key.
+        if (!seen.add(path.dotted) ||
+            nested.any(
+              (e) => meets(PathPattern.exact(path).append(e.key), e.value),
+            )) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return c.rules.entries.any((e) => meets(PathPattern.parse(e.key), e.value));
+  }
+
+  static const String _cannotModify = 'Unsupported operation: Cannot modify';
+
+  static Object? _writable(Object? value) => switch (value) {
+    final List<Object?> list => <Object?>[
+      for (final item in list) _writable(item),
+    ],
+    final Map<String, Object?> map => <String, Object?>{
+      for (final MapEntry(:key, :value) in map.entries) key: _writable(value),
+    },
+    _ => value,
+  };
 
   /// The parts of the path API that are called without a validator, on
   /// [data]: `ValidationContext.dig` and `exists` and
@@ -1600,6 +1691,13 @@ final class DiffStats {
   /// The exceptions thrown, by their type.
   final Map<String, int> exceptions = {};
 
+  /// Cases that differ where an exclude rule can leave out an element of a
+  /// list, for which the frozen copy is no reference.
+  int elementsLeftOut = 0;
+
+  /// Cases that differ where several keys reach one attribute.
+  int keysMeeting = 0;
+
   /// Keys holding a dot or an asterisk that both copies were given as
   /// they are, and those renamed first ([plainKeys]).
   int keptKeys = 0;
@@ -1654,6 +1752,9 @@ final class DiffStats {
         '$notBuilt threw in the constructor); validated() held something in '
         '$validatedSomething, a rule or a forEach callback wrote down what it '
         'was shown in $shown\n'
+        '  differ where an exclude rule can leave out an element: '
+        '$elementsLeftOut, where several keys reach one attribute: '
+        '$keysMeeting\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
         '  data keys with a dot or an asterisk: $keptKeys compared as they '

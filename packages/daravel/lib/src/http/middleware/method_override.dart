@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import '../../routing/route_entry.dart';
 import '../../routing/router.dart';
 import '../body_type.dart';
+import '../../server/ready_timeout.dart';
 import '../http_exceptions.dart';
 import '../middleware.dart';
 import '../middleware_chain.dart';
@@ -145,7 +146,7 @@ final class MethodOverrideMiddleware implements MiddlewareStep {
               onTimeout: () {
                 final error = ServiceUnavailableHttpException(
                   'The request did not complete within '
-                  '${timeout.inSeconds}s.',
+                  '${readyTimeoutText(timeout)}.',
                 );
                 request.abortBodyRead(error);
                 throw error;

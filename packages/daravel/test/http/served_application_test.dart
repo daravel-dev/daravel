@@ -508,7 +508,8 @@ void main() {
         ),
       ),
     );
-  });
+    // It compiles the server and starts it, which waits 120 s each.
+  }, timeout: const Timeout(Duration(minutes: 5)));
 
   group('DB_POOL_SIZE=auto with five isolates on PostgreSQL:', () {
     ServerProcess? process;

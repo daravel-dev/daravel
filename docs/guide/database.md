@@ -1252,10 +1252,12 @@ script, a procedure or a trigger, give the migration
 `bool get withinTransaction => false`.
 
 Outside a migration, a body of `DB.transaction` that sends `COMMIT` or
-`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL and
-MariaDB. Its next statement fails and is not sent, unless it is
-`START TRANSACTION` or `BEGIN`. Return from the body to commit, and throw to
-roll back.
+`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL,
+MariaDB and PostgreSQL. Its next statement fails and is not sent, unless it is
+`START TRANSACTION` or `BEGIN` on MySQL and MariaDB. On PostgreSQL only the
+same script can begin another (`COMMIT; BEGIN`), and without one the
+`DB.transaction` fails too. Return from the body to commit, and throw to roll
+back.
 
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
@@ -1348,7 +1350,11 @@ foreign keys and the columns of the indexes:
 - `change()` states the type, `nullable()`, the default and
   `autoIncrement` of a column again, as in Laravel. Its primary key,
   `UNIQUE`, foreign key, collation and `CHECK`s stay; only the list of an
-  `enumeration` is replaced.
+  `enumeration` is replaced. Daravel knows its own by the type
+  (`VARCHAR(255)`) and the form, `CHECK ("status" IN ('a', 'b'))` without a
+  name. When that list goes and none takes its place, `migrate` says so. A
+  list you write yourself is safe with a name:
+  `CONSTRAINT known_status CHECK (...)`.
 - `renameColumn` renames the column in indexes, triggers, views and the
   foreign keys of other tables. In a rebuild it needs SQLite 3.25.
 - `dropColumn` drops the indexes, `UNIQUE`s and foreign keys that have the
@@ -1760,6 +1766,10 @@ await DB.transaction(() async {
 ```
 <!-- /include -->
 
+A query runs as it is when you call it, and a subquery counts as it is when you
+give it to another query: what you add to either builder afterwards is for its
+next use.
+
 Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and
@@ -2028,13 +2038,26 @@ needs `SELECT` on the table and `UPDATE` on at least one of its columns, for a
 denied`). With row level security, a limited `delete` passes over the rows that
 no policy lets the role update, without an error.
 
-Three things the query builder cannot see. A SQLite table that declares a
-column of its own named `_rowid_` hides the row's address: a limit or a join
-writes every row with the same value there. A PostgreSQL foreign table over a
+A SQLite table with columns of its own named `_rowid_`, `rowid` and `oid`, all
+three, hides the address of its rows: a limit or a join on it is an
+`UnsupportedError`.
+
+Two things the query builder cannot see. A PostgreSQL foreign table over a
 partitioned remote table has the same address for rows of different
 partitions. And a selected function that returns several rows (`unnest`) does
 not count: a limit counts the rows of the table. Write by key in these cases
 too.
+
+`insert`, `insertOrIgnore`, `insertGetId` and `upsert` write the rows you give
+them. A condition of the query has no say in it, so a query with a `where`,
+`join`, `having`, `limit`, `offset`, `union` or `fromSub` is refused with an
+`UnsupportedError`, where Laravel leaves the condition out. Put the value into
+the row, or use `update()`:
+
+```dart
+await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
+await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
+```
 
 ## Matching a pattern
 

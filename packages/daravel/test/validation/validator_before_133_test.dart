@@ -19,6 +19,10 @@ import 'support/validator_before_133.dart' as before;
 /// them is compared. (`input_path_differential_test.dart` compares with an
 /// older copy that has its own rules as well.)
 ///
+/// Two runs of one validator at once are not among them: 1.32 refuses every
+/// second one, today's only one begun while a rule or hook waits
+/// (`overlapping_runs_test.dart`).
+///
 /// `DARAVEL_BEFORE_133_CASES` runs more cases than the usual, and
 /// `DARAVEL_BEFORE_133_FIRST` starts at another one.
 void main() {
@@ -181,7 +185,6 @@ final Map<String, Pattern> _marks = {
   'a hook': RegExp(r'^hook'),
   'an input changed by a rule': RegExp(r'^shown: changes'),
   'boolean attributes': RegExp(r'^shown: .*booleans \{\S'),
-  'two runs at once': RegExp(r'^at once'),
   'a change while it runs': RegExp(r'^changed at once'),
   'an error added by a callback': RegExp(r'^adds: '),
   'an answer as a request gets it': RegExp(r'^answer: '),
@@ -352,19 +355,10 @@ Future<List<String>> _outcome(_Case c, _Subject Function(_Case) make) async {
       subject.rules['later'] = [Rules.required()];
       await step('validate', () => answer);
       await after();
-    case 0 || 1 || 2:
+    case 0 || 1 || 2 || 3:
       await step('run', subject.run);
       await after();
       await step('validate', subject.validate);
-      await after();
-    case 3:
-      out.add('at once');
-      await Future.wait([
-        step('run', subject.run),
-        random.nextBool()
-            ? step('run', subject.run)
-            : step('validate', subject.validate),
-      ]);
       await after();
     case 4 || 5:
       await step('answer', subject.answer);

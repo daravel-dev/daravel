@@ -184,9 +184,11 @@ return [
     });
 
     test('a CA file that is not on this machine is named', () async {
-      final result = await adopt('${mysql}MYSQL_ATTR_SSL_CA=/none/ca.pem\n');
-      expect(mysqlTls(result.db), 'verified against /none/ca.pem');
-      expect(result.out, contains('/none/ca.pem'));
+      // Of a folder that is there: Windows gives a path without a drive one.
+      final missing = p.join(laravel.path, 'none', 'ca.pem');
+      final result = await adopt('${mysql}MYSQL_ATTR_SSL_CA=$missing\n');
+      expect(mysqlTls(result.db), 'verified against $missing');
+      expect(result.out, contains(missing));
       expect(result.out, contains('not on this machine'));
     });
 

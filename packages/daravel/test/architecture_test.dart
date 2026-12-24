@@ -417,9 +417,10 @@ const Map<String, (int, String)> _knownDotReaders = {
         '`unique` ignores, the denominator of a `dimensions` ratio',
   ),
   'rules.dart: int.parse': (
-    2,
-    'the exponent of a decimal string the decimal pattern matched, the '
-        'count of a relative date of `after` (`+1 day`)',
+    3,
+    'the fields of a date that `DateTime.tryParse` read, the exponent of a '
+        'decimal string the decimal pattern matched, the count of a relative '
+        'date of `after` (`+1 day`)',
   ),
   'rules.dart: num.tryParse': (
     4,
@@ -678,7 +679,7 @@ const Map<String, String> _knownFutureFields = {
   'http/graceful_server_socket.dart:_finishing':
       'the server socket, one owner (stop, HttpServer.close); never fails',
   'http/graceful_server_socket.dart:_isFull':
-      'completed with no error; awaited by the one stop only',
+      'completed with no error; awaited by the stop of the socket only',
   'http/handler_gate.dart:turn':
       'one request in line for its handler; completed with no error',
   'http/kernel.dart:result': 'per request, one zone',

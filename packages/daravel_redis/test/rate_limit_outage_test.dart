@@ -74,6 +74,8 @@ void main() {
       expect(await limiter.attempts('ann', minute), 2);
 
       final storm = await Storm.redisDown(redis);
+      // Windows takes two seconds to say that a port refuses.
+      final asking = Stopwatch()..start();
       var checked = 0;
       for (var i = 0; i < 8; i++) {
         if (!await limiter.tooManyAttempts('ann', 5, minute)) {
@@ -82,10 +84,8 @@ void main() {
         }
       }
       expect(checked, 5);
-      expect(
-        await limiter.availableIn('ann', 5, minute),
-        greaterThan(const Duration(seconds: 50)),
-      );
+      final left = await limiter.availableIn('ann', 5, minute);
+      expect(left, greaterThan(const Duration(seconds: 50) - asking.elapsed));
       expect(errors, everyElement(isA<CacheUnreachableException>()));
 
       await storm.end();

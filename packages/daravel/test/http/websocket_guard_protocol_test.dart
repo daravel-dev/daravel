@@ -91,17 +91,21 @@ void main() {
     return client;
   }
 
+  /// Counted in turns of 20 ms, as [seenBy]: on the clock the limit could
+  /// pass while a busy machine does not let this isolate run at all.
   Future<bool> sessionEnds(Duration within) async {
-    final deadline = DateTime.now().add(within);
-    while (engine.openWebSockets > 0 && DateTime.now().isBefore(deadline)) {
+    for (
+      var waited = 0;
+      engine.openWebSockets > 0 && waited < within.inMilliseconds;
+      waited += 20
+    ) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     return engine.openWebSockets == 0;
   }
 
   Future<List<String>> seenBy(String id) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
-    while ((seen[id]?.isEmpty ?? true) && DateTime.now().isBefore(deadline)) {
+    for (var turn = 0; turn < 500 && (seen[id]?.isEmpty ?? true); turn++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     return seen[id] ?? const [];
