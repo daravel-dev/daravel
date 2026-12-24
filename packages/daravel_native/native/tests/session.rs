@@ -398,6 +398,25 @@ fn a_socket_ends_one_way_at_a_time() {
     assert_eq!(got, "still");
 }
 
+/// The system tells the poll of each shutdown, also of one that ended before:
+/// to say it again at that event would be a turn for nothing, without end.
+#[test]
+fn an_end_is_said_once() {
+    let mut lab = Lab::new();
+    let mut peer = opened(&mut lab);
+    lab.say.extend(record(9, &9u64.to_le_bytes()));
+    for _ in 0..5 {
+        assert!(lab.turn().is_empty());
+    }
+    let mut events = mio::Events::with_capacity(8);
+    lab.core.poll.poll(&mut events, Some(Duration::from_millis(20))).unwrap();
+    assert_eq!(events.iter().count(), 0);
+    // The other way is still open.
+    assert_eq!(peer.read(&mut [0; 8]).unwrap(), 0);
+    peer.write_all(b"still").unwrap();
+    assert_eq!(lab.until(5).bytes, b"still");
+}
+
 #[test]
 fn what_was_written_arrives_after_a_close() {
     let mut lab = Lab::new();
@@ -2226,6 +2245,83 @@ mod local {
         assert_eq!(lab.core.sockets(false), 0);
     }
 
+    /// Dart takes nothing more at 256 KB until it hears the word it asked for:
+    /// also when the peer has read, and the next write takes what waited along
+    /// before the poll could tell of the room.
+    #[test]
+    fn a_write_that_takes_along_what_waited_says_so() {
+        let mut lab = Lab::new();
+        let (mut peer, _place) = opened(&mut lab, "along");
+        peer.set_nonblocking(true).unwrap();
+        lab.say.extend(write(9, &[1; 300_000]));
+        lab.say.extend(record(10, &9u64.to_le_bytes()));
+        assert_eq!(all(&mut lab), [], "not all of it fits");
+        let mut got = 0;
+        while let Ok(n) = peer.read(&mut [0; 65536]) {
+            got += n;
+        }
+        assert!((100_000..300_000).contains(&got), "{got}");
+        lab.say.extend(write(9, b"more"));
+        assert_eq!(all(&mut lab), [(7, 0, vec![])]);
+        while let Ok(n) = peer.read(&mut [0; 65536]) {
+            got += n;
+        }
+        assert_eq!(got, 300_004);
+        // Said once, and not again without a question.
+        lab.say.extend(write(9, b"more"));
+        assert_eq!(all(&mut lab), []);
+    }
+
+    /// The same for the end of this side, which waits for what is before it.
+    #[test]
+    fn the_end_of_this_side_goes_out_behind_what_waited() {
+        let mut lab = Lab::new();
+        let (mut peer, _place) = opened(&mut lab, "behind");
+        lab.say.extend(write(9, &[1; 300_000]));
+        lab.say.extend(record(9, &9u64.to_le_bytes()));
+        lab.turn();
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            peer.read_to_end(&mut got).unwrap();
+            (got.len(), peer)
+        });
+        let end = Instant::now() + Duration::from_secs(5);
+        while !reader.is_finished() {
+            assert!(Instant::now() < end, "the peer hears of no end");
+            assert!(lab.turn().is_empty());
+        }
+        assert_eq!(reader.join().unwrap().0, 300_000);
+    }
+
+    /// A server says why it ends a session and closes, while Dart has more
+    /// unread than it takes and something for it waits.
+    #[test]
+    fn a_pause_does_not_cost_the_last_words_of_a_peer() {
+        let mut lab = Lab::new();
+        for has_read in [true, false] {
+            let (mut peer, _place) = opened(&mut lab, if has_read { "read" } else { "not" });
+            peer.set_nonblocking(true).unwrap();
+            lab.say.extend(numbered(8, 9, 1, None));
+            lab.say.extend(write(9, &[1; 300_000]));
+            lab.turn();
+            // More than one read takes.
+            let words: Vec<u8> = (0..150_000u32).map(|n| (n % 251) as u8).collect();
+            peer.write_all(&words).unwrap();
+            if has_read {
+                while let Ok(n) = peer.read(&mut [0; 65536]) {
+                    assert!(n > 0);
+                }
+            }
+            drop(peer);
+            let said = all(&mut lab);
+            let (last, before) = said.split_last().unwrap();
+            assert_eq!((last.0, last.1), (6, if has_read { 32 } else { 104 }));
+            assert!(before.iter().all(|s| s.0 == 5));
+            assert!(before.iter().flat_map(|s| &s.2).eq(&words), "{} records before the error", before.len());
+            assert_eq!(lab.core.sockets(false), 0);
+        }
+    }
+
     #[test]
     fn a_pause_does_not_hide_that_the_peer_left() {
         let mut lab = Lab::new();
@@ -2236,7 +2332,7 @@ mod local {
         drop(peer);
         assert_eq!(all(&mut lab), []);
         lab.say.extend(write(9, b"x"));
-        assert_eq!(all(&mut lab), [(6, 32, vec![])]);
+        assert_eq!(all(&mut lab), [(5, 0, b"wait".to_vec()), (6, 32, vec![])]);
         // And with nothing for it, all of it comes after the pause.
         let (mut peer, _place) = opened(&mut lab, "resume");
         lab.say.extend(numbered(8, 9, 1, None));

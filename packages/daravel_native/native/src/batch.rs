@@ -224,7 +224,7 @@ impl Out {
 
     /// Writes what waits and then `parts` (at most 6); keeps what the socket
     /// does not take. Whether it took any. A socket that fails is found by its
-    /// next read.
+    /// next read, and by no `SIGPIPE`: Dart ignores that for the whole process.
     pub fn send(&mut self, sock: &mut TcpStream, parts: &[&[u8]]) -> bool {
         let mut moves = false;
         while self.sent < self.b.len() {

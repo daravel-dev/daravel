@@ -54,7 +54,7 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         RawSocket.connect,
   }) async {
     if (host is InternetAddress && host.type == InternetAddressType.unix) {
-      return offersUnixSockets && _isPath(host.address)
+      return offersUnixSockets && !_isForDartIo(host.address)
           ? _connectUnix(core, host, port, timeout)
           : otherwise(host, port, timeout: timeout);
     }
@@ -104,11 +104,15 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     ),
   );
 
-  /// What the core takes: the file of a socket, within the length that Linux
-  /// has room for. `dart:io` knows the names without a file (`@`), and what
-  /// to say of the rest.
+  /// `dart:io` knows the names without a file (`@`), and what to say of a path
+  /// that is longer than Linux has room for.
+  static bool _isForDartIo(String path) =>
+      path.startsWith('@') || utf8.encode(path).length >= 108;
+
+  /// The core takes the rest, if it is one: the system would read a path up to
+  /// its NUL, and so connect to the file of another.
   static bool _isPath(String path) =>
-      !path.startsWith('@') && utf8.encode(path).length < 108;
+      path.isNotEmpty && !path.contains('\u0000') && !_isForDartIo(path);
 
   /// What Linux says when the queue of the server is full. No event tells
   /// when it is not any more, so the connect asks again, less and less often.
@@ -151,6 +155,20 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     int port,
     Duration timeout,
   ) {
+    for (final address in addresses) {
+      if (address.type == InternetAddressType.unix &&
+          !_isPath(address.address)) {
+        return Future.error(
+          SocketException(
+            "Not the path of a Unix socket: '${address.address}'",
+            osError: const OSError('Invalid argument', 22),
+            address: address,
+            port: port,
+          ),
+          StackTrace.current,
+        );
+      }
+    }
     final done = Completer<CoreSocket>();
     final watch = Stopwatch()..start();
     final trying = <int>{};
@@ -291,6 +309,9 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
 
   /// The peer sends no more, or this side reads no more.
   bool _isReadClosed = false;
+
+  /// This side reads no more.
+  bool _isDeaf = false;
   bool _toldReadClosed = false;
   bool _isPaused = false;
 
@@ -317,10 +338,21 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       return;
     }
     _isGone = true;
-    _fail(systemError(error));
+    if (_available == 0 || _isDeaf) {
+      _fail(systemError(error));
+      return;
+    }
+    // What the peer said last comes first, such as why a server ends a
+    // session. Who waits to write may try again, and hears of it then.
+    _failure = systemError(error);
+    _isFull = false;
+    _tellWrite();
   }
 
   bool _isGone = false;
+
+  /// The error of a socket that is gone, while something is unread.
+  OSError? _failure;
 
   void _fail(OSError os) {
     _events.addError(
@@ -348,6 +380,9 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       _toldReadClosed = true;
       if (_isWriteClosed) unawaited(close());
       _events.add(RawSocketEvent.readClosed);
+    }
+    if (_failure case final os? when _available == 0 || _isDeaf) {
+      if (!_isClosing) _fail(os);
     }
   }
 
@@ -399,6 +434,7 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       }
     }
     _available -= want;
+    if (_available == 0 && _failure != null) _more();
     if (_isPaused && _available < _mostUnread ~/ 2) {
       _isPaused = false;
       _core.pauseSocket(_id, paused: false);
@@ -442,10 +478,11 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       throw RangeError.value(offset + count);
     }
     if (_isClosing || count == 0) return 0;
-    if (_isWriteClosed) {
+    if (_isWriteClosed || _failure != null) {
       // The system refuses it: the error comes as an event, after this.
       scheduleMicrotask(() {
-        if (!_isClosing) _fail(systemError(Platform.isWindows ? 10058 : 32));
+        if (_isClosing) return;
+        _fail(_failure ?? systemError(Platform.isWindows ? 10058 : 32));
       });
       return 0;
     }
@@ -525,7 +562,7 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       if (_isWriteClosed) {
         unawaited(close());
       } else {
-        _isReadClosed = true;
+        _isReadClosed = _isDeaf = true;
         _core.deafenSocket(_id);
         _more();
       }
