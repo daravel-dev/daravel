@@ -1,7 +1,5 @@
 ### Fixed
 
-- PostgreSQL: a transaction whose `COMMIT` was never sent, since the cancel of a statement before it did not get through, fails with that reason and not with an `UnknownCommitException`.
-- PostgreSQL: a `DB.transaction` inside another fails again when its savepoint is gone: after `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN` or a script such as `ROLLBACK; BEGIN` in it, and after a `ROLLBACK TO` or `RELEASE` of a savepoint that the application set before it. The inner one was told success, also for rows that `ROLLBACK TO` had taken away, and its `DB.afterCommit` callbacks ran. Since 1.33.0; 1.32 and `DB_PGSQL_CLIENT=package` have the error.
 - SQLite: `attempts:` does not run a body again that has sent `COMMIT; BEGIN` when the database is busy after it. What was saved by the `COMMIT` was written a second time. PostgreSQL, MySQL and MariaDB have that since 1.33.0.
 - SQLite: a body of `DB.transaction` whose last statement is a `COMMIT` is told success. The work was saved, and the caller got "cannot commit - no transaction is active".
 
