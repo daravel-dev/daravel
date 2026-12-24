@@ -29,13 +29,14 @@ final class ModelQuery<T extends Model> {
   /// A query on the model of [definition]; `Model.query()` and the
   /// generated statics create it. Relations listed in the definition's `with`
   /// are eager loaded by default.
-  ModelQuery(this.definition, {DatabaseManager? db})
-    : _db = db ?? Container.current.make<DatabaseManager>(),
-      builder = (db ?? Container.current.make<DatabaseManager>()).table(
-        definition.table,
-        connection: definition.connection,
-      ) {
-    _with.addAll({for (final name in definition.withRelations) name: null});
+  ModelQuery(ModelDefinition<T> definition, {DatabaseManager? db})
+    : this._on(definition, db ?? Container.current.make<DatabaseManager>());
+
+  ModelQuery._on(this.definition, this._db)
+    : builder = _db.table(definition.table, connection: definition.connection) {
+    for (final name in definition.withRelations) {
+      _with[name] = null;
+    }
   }
 
   /// A copy of [other] that can change without touching it: its builder,
