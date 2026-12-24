@@ -613,7 +613,8 @@ final class Container {
   /// keeps the scope alive after the call completes: the caller gets the
   /// result at once and the scope is disposed when that future completes
   /// (`Application.handle` holds a request's scope while its streamed body
-  /// is read, as the server engine does). It is not called when [body]
+  /// is read, as the server engine does). One that may fail is made in the
+  /// zone of that call, or its failure is not heard. It is not called when [body]
   /// failed, nor when a stray error has already failed the call, whose
   /// result then reaches nobody: the scope is disposed at once. If
   /// [holdOpen] itself throws, the scope is disposed and the call fails

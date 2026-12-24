@@ -204,6 +204,9 @@ abstract interface class ServerTransportExchange {
   /// whole (a streamed body to its end), and fails when it could not be
   /// (its source failed, or the peer went away while it streamed).
   ///
+  /// The future is one of the zone of this call: made in another error zone,
+  /// it would tell the request nothing of a failure, and that would never end.
+  ///
   /// What is handed over whole within the call may give [written], which
   /// the engine does not wait for.
   Future<void> respond(ServerTransportResponse response);
