@@ -8,7 +8,8 @@ import 'dart:io';
 /// in this directory, with DARAVEL_TEST_MYSQL or DARAVEL_TEST_PG set as for
 /// the driver's own run. `DARAVEL_TEST_SOCKETS=io` runs the same on
 /// `dart:io`'s sockets. Each file runs through one written here, which
-/// chooses the sockets and calls its `main`.
+/// chooses the sockets and calls its `main`. For the Unix sockets there are
+/// DARAVEL_TEST_MYSQL_SOCKET and DARAVEL_TEST_PG_SOCKET.
 Future<void> main(List<String> args) async {
   final (package, uses) = switch (args.firstOrNull) {
     'mysql' => ('daravel_mysql', RegExp('')),

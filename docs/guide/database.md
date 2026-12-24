@@ -396,6 +396,45 @@ Daravel's tests compare the result with Laravel's own:
 As in Laravel, `DB_URL` applies to every built-in connection, and
 `DB_CONNECTION` picks which one is used.
 
+### A database on the same machine
+
+A database server on the machine of the application is reached over its Unix
+socket with less work than over TCP at `127.0.0.1`: no packets are made and
+taken apart. What the database and Daravel do stays the same. Requests with one
+to three short statements took the application 5 to 10 % less CPU in our
+measurements, on PostgreSQL and on MySQL.
+
+```dotenv
+# PostgreSQL: the directory of the socket, or the file in it
+DB_HOST=/var/run/postgresql
+
+# MySQL and MariaDB: the file, as in Laravel. It wins over DB_HOST.
+DB_SOCKET=/var/run/mysqld/mysqld.sock
+```
+
+`dartisan doctor` names the setting when it finds such a server reached over
+TCP. What to know before you change it:
+
+- **The login may be another one.** PostgreSQL has lines of their own for the
+  socket in `pg_hba.conf` (`local`), often `peer`: the role is then the system
+  user that runs the application, without a password. For MySQL the connection
+  comes from `localhost`, so it needs the account `'app'@'localhost'` and not
+  `'app'@'127.0.0.1'`.
+- **The user of the application needs access** to the file and its directory. An
+  error of the connection names the path.
+- **No TLS.** Nothing leaves the machine. Take `DB_SSLMODE` out: PostgreSQL
+  has no TLS on a socket and the connection would fail.
+- **`DB_URL`** with a host wins over `DB_HOST`. Leave the host out of it
+  (`postgres://app:secret@/shop`), or use the settings of their own. For MySQL,
+  `?unix_socket=/path` does what `DB_SOCKET` does, and either wins over the host
+  of the URL: a `DB_SOCKET` that is left over in `.env` takes the connection
+  there.
+- **In containers** the socket is a file in the container of the database. The
+  application needs it through a volume that both mount.
+
+On Linux [Daravel's own core](deployment.md#daravels-own-core) carries these
+connections too; elsewhere `dart:io` does.
+
 ### TLS to the database server
 
 `DB_SSLMODE` (or `?sslmode=` in `DB_URL`) sets TLS for PostgreSQL and

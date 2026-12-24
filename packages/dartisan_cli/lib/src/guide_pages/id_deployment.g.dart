@@ -1473,9 +1473,10 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
 `HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
 sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
 Core ini membaca dan menulis HTTP/1.1, dan membawa koneksi TCP biasa milik
-klien MySQL, MariaDB, PostgreSQL, dan Redis di event loop yang sama; koneksi
-dengan TLS dan lewat unix socket tetap di `dart:io`. WebSocket berjalan di
-atasnya.
+klien MySQL, MariaDB, PostgreSQL, dan Redis di event loop yang sama; di Linux
+juga koneksi ke database lewat
+[Unix socket](database.md#database-di-mesin-yang-sama)-nya. Koneksi dengan TLS
+tetap di `dart:io`. WebSocket berjalan di atasnya.
 
 Core ini eksperimental, sama seperti engine-nya, dan library-nya baru masuk ke
 build kalau aplikasi memintanya, di `pubspec.yaml` milik aplikasi (dalam pub
@@ -1924,6 +1925,11 @@ ssh deploy@vps "cd $RELEASE && ln -s /srv/api/shared/.env .env \
 Aplikasi membaca `.env` dari direktori kerjanya, jadi setiap rilis menautkan
 `.env` dan `storage/` bersama. Rollback berarti mengarahkan `current` ke
 rilis sebelumnya lalu me-restart.
+
+Kalau database-nya juga berjalan di server ini, hubungi lewat
+[Unix socket](database.md#database-di-mesin-yang-sama)-nya: beban CPU-nya lebih
+ringan daripada TCP. Dengan `PrivateTmp=true`, seperti di unit di bawah, socket
+yang ada di `/tmp` tidak terlihat oleh aplikasi.
 
 `doctor` memeriksa direktori tempat command itu dijalankan; karena itu
 perintah di atas pindah dulu ke direktori rilis. Di sana `doctor` melaporkan

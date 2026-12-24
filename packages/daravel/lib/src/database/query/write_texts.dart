@@ -45,8 +45,9 @@ final class WriteTexts {
   ].fold(0, (sum, length) => sum + length);
 
   /// The insert of [row] into [table] returning [returning], from [compile]
-  /// when it is not known.
-  String insert(
+  /// when it is not known; null with a JSON path among the columns, as for
+  /// [update]. No value of either may be SQL itself ([haveNoSql]).
+  String? insert(
     String table,
     Map<String, Object?> row,
     String? returning,
@@ -54,7 +55,7 @@ final class WriteTexts {
   ) => _text(_inserts, table, row.keys, returning, null, compile);
 
   /// The update of [table] that sets the columns of [values] where [key].
-  String update(
+  String? update(
     String table,
     Map<String, Object?> values,
     KeyCondition key,
@@ -63,9 +64,19 @@ final class WriteTexts {
 
   /// The delete from [table] where [key].
   String delete(String table, KeyCondition key, String Function() compile) =>
-      _text(_deletes, table, const [], key.column, key.isNull, compile);
+      _text(_deletes, table, const [], key.column, key.isNull, compile)!;
 
-  static String _text(
+  /// Whether none of [values] is SQL itself.
+  static bool haveNoSql(Map<String, Object?> values) {
+    for (final value in values.values) {
+      if (value is RawExpression) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static String? _text(
     Map<String, List<_Kept>> sort,
     String table,
     Iterable<String> columns,
@@ -82,6 +93,10 @@ final class WriteTexts {
           return text.sql;
         }
       }
+    }
+    // The names of a kept text were looked at when it was made.
+    if (!columns.every(KeyCondition.isPlain)) {
+      return null;
     }
     // One that is refused throws here, and is never kept.
     final sql = compile();
@@ -185,14 +200,4 @@ final class KeyCondition {
   /// Whether [column] is not a JSON path, whose text and value the dialects
   /// make in ways of their own.
   static bool isPlain(String column) => !column.contains('->');
-
-  /// Whether every one of [values] is a plain column with a plain value.
-  static bool arePlain(Map<String, Object?> values) {
-    for (final column in values.keys) {
-      if (!isPlain(column)) {
-        return false;
-      }
-    }
-    return !values.values.any((value) => value is RawExpression);
-  }
 }

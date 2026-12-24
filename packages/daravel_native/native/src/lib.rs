@@ -9,6 +9,7 @@ pub mod http;
 pub mod http1;
 pub mod json;
 pub mod listener;
+pub mod local;
 pub mod pipe;
 mod sync;
 pub mod wire;

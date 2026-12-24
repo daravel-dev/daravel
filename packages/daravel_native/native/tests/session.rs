@@ -2105,3 +2105,252 @@ fn a_client_that_reads_is_not_cut_while_dart_adds_to_its_answer() {
         assert_eq!(lab.core.open_connections(), 1);
     }
 }
+
+// ---- sockets of this machine ----
+
+/// With the error numbers of Linux, where Dart asks for them.
+#[cfg(target_os = "linux")]
+mod local {
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use super::{Lab, numbered, record};
+
+    /// A directory of its own for each test, gone with it.
+    struct Place(PathBuf);
+
+    impl Place {
+        fn new(name: &str) -> Place {
+            let at = std::env::temp_dir().join(format!("dn-{}-{name}", std::process::id()));
+            std::fs::create_dir(&at).unwrap();
+            Place(at)
+        }
+        fn file(&self) -> PathBuf {
+            self.0.join("s")
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn connect(id: u64, path: &Path) -> Vec<u8> {
+        let path = path.as_os_str().as_encoded_bytes();
+        let mut b = id.to_le_bytes().to_vec();
+        b.extend_from_slice(&1000u32.to_le_bytes());
+        b.extend_from_slice(&5432u16.to_le_bytes());
+        b.extend_from_slice(&[path.len() as u8, 1]);
+        b.extend_from_slice(path);
+        record(5, &b)
+    }
+
+    fn write(id: u64, bytes: &[u8]) -> Vec<u8> {
+        let mut b = id.to_le_bytes().to_vec();
+        b.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(bytes);
+        record(6, &b)
+    }
+
+    fn opened(lab: &mut Lab, name: &str) -> (UnixStream, Place) {
+        let place = Place::new(name);
+        let l = UnixListener::bind(place.file()).unwrap();
+        lab.say.extend(connect(9, &place.file()));
+        let s = lab.turn();
+        assert_eq!((s.len(), s[0].kind, s[0].id, s[0].number, s[0].bytes.len()), (1, 4, 9, 0, 0), "open at once");
+        (l.accept().unwrap().0, place)
+    }
+
+    /// What is told until nothing is for a while: kind, number, bytes.
+    fn all(lab: &mut Lab) -> Vec<(u32, u32, Vec<u8>)> {
+        let mut said = Vec::new();
+        let mut quiet = 0;
+        while quiet < 10 {
+            let now = lab.turn();
+            quiet = if now.is_empty() { quiet + 1 } else { 0 };
+            said.extend(now.into_iter().map(|s| (s.kind, s.number, s.bytes)));
+        }
+        said
+    }
+
+    #[test]
+    fn bytes_go_both_ways_and_one_way_ends_at_a_time() {
+        let mut lab = Lab::new();
+        let (mut peer, _place) = opened(&mut lab, "ways");
+        peer.write_all(b"hello").unwrap();
+        assert_eq!(lab.until(5).bytes, b"hello");
+        peer.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(all(&mut lab), [(6, 0, vec![])]);
+        lab.say.extend(write(9, b"still"));
+        lab.say.extend(record(9, &9u64.to_le_bytes()));
+        lab.turn();
+        let mut got = String::new();
+        peer.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "still");
+    }
+
+    #[test]
+    fn a_peer_that_closed_is_an_end_and_an_error_once_something_is_for_it() {
+        let mut lab = Lab::new();
+        let (mut peer, _place) = opened(&mut lab, "closed");
+        peer.write_all(b"bye").unwrap();
+        drop(peer);
+        assert_eq!(all(&mut lab), [(5, 0, b"bye".to_vec()), (6, 0, vec![])]);
+        lab.say.extend(write(9, b"x"));
+        assert_eq!(all(&mut lab), [(6, 32, vec![])]);
+        assert_eq!(lab.core.sockets(false), 0);
+    }
+
+    /// As a server says why it ends a session, while the next statement is on
+    /// its way.
+    #[test]
+    fn the_last_words_of_a_peer_come_before_the_error() {
+        let mut lab = Lab::new();
+        let (mut peer, _place) = opened(&mut lab, "words");
+        peer.write_all(b"shutting down").unwrap();
+        drop(peer);
+        lab.say.extend(write(9, b"select"));
+        assert_eq!(all(&mut lab), [(5, 0, b"shutting down".to_vec()), (6, 32, vec![])]);
+        // It had not read what it was sent before.
+        let (mut peer, _place) = opened(&mut lab, "unread");
+        lab.say.extend(write(9, b"select"));
+        lab.turn();
+        peer.write_all(b"shutting down").unwrap();
+        drop(peer);
+        assert_eq!(all(&mut lab), [(5, 0, b"shutting down".to_vec()), (6, 104, vec![])]);
+        assert_eq!(lab.core.sockets(false), 0);
+    }
+
+    #[test]
+    fn a_pause_does_not_hide_that_the_peer_left() {
+        let mut lab = Lab::new();
+        let (mut peer, _place) = opened(&mut lab, "pause");
+        lab.say.extend(numbered(8, 9, 1, None));
+        lab.turn();
+        peer.write_all(b"wait").unwrap();
+        drop(peer);
+        assert_eq!(all(&mut lab), []);
+        lab.say.extend(write(9, b"x"));
+        assert_eq!(all(&mut lab), [(6, 32, vec![])]);
+        // And with nothing for it, all of it comes after the pause.
+        let (mut peer, _place) = opened(&mut lab, "resume");
+        lab.say.extend(numbered(8, 9, 1, None));
+        lab.turn();
+        peer.write_all(b"wait").unwrap();
+        drop(peer);
+        assert_eq!(all(&mut lab), []);
+        lab.say.extend(numbered(8, 9, 0, None));
+        assert_eq!(all(&mut lab), [(5, 0, b"wait".to_vec()), (6, 0, vec![])]);
+    }
+
+    #[test]
+    fn a_connect_that_fails() {
+        let mut lab = Lab::new();
+        let place = Place::new("fails");
+        let error = |lab: &mut Lab, path: &Path| {
+            lab.say.extend(connect(1, path));
+            let s = lab.turn();
+            assert_eq!((s.len(), s[0].kind, s[0].id), (1, 4, 1));
+            s[0].number
+        };
+        assert_eq!(error(&mut lab, &place.file()), 2, "nothing there");
+        drop(UnixListener::bind(place.file()).unwrap());
+        assert_eq!(error(&mut lab, &place.file()), 111, "nobody listens");
+        assert_ne!(error(&mut lab, &place.0.join("x".repeat(120))), 0, "longer than the system takes");
+        assert_eq!(lab.core.sockets(false), 0);
+        assert!(lab.core.due().is_none());
+    }
+
+    #[test]
+    fn a_full_queue_is_an_error_and_no_wait() {
+        let mut lab = Lab::new();
+        let place = Place::new("full");
+        let s = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        s.bind(&socket2::SockAddr::unix(place.file()).unwrap()).unwrap();
+        s.listen(1).unwrap();
+        let mut numbers = Vec::new();
+        for id in 1..=4 {
+            lab.say.extend(connect(id, &place.file()));
+            numbers.push(lab.turn()[0].number);
+        }
+        assert_eq!(numbers, [0, 0, 11, 11]);
+        s.accept().unwrap();
+        lab.say.extend(connect(5, &place.file()));
+        assert_eq!(lab.turn()[0].number, 0);
+    }
+
+    /// Dart would be woken for each statement a second time.
+    #[test]
+    fn a_peer_that_reads_wakes_nobody() {
+        let mut lab = Lab::new();
+        let (mut peer, _place) = opened(&mut lab, "wakes");
+        all(&mut lab);
+        let mut events = mio::Events::with_capacity(8);
+        for _ in 0..3 {
+            lab.say.extend(write(9, b"select 1"));
+            lab.turn();
+            peer.read_exact(&mut [0; 8]).unwrap();
+            lab.core.poll.poll(&mut events, Some(Duration::from_millis(5))).unwrap();
+            assert_eq!(events.iter().count(), 0);
+        }
+    }
+
+    #[test]
+    fn what_did_not_fit_goes_out_as_the_peer_reads() {
+        let mut lab = Lab::new();
+        for closes in [false, true] {
+            let (mut peer, _place) = opened(&mut lab, if closes { "closes" } else { "fits" });
+            let bytes: Vec<u8> = (0..8_000_000u32).map(|n| (n % 251) as u8).collect();
+            lab.say.extend(write(9, &bytes));
+            lab.say.extend(record(if closes { 7 } else { 10 }, &9u64.to_le_bytes()));
+            let reader = std::thread::spawn(move || {
+                let mut got = vec![0; 8_000_000];
+                peer.read_exact(&mut got).unwrap();
+                (got, peer)
+            });
+            let mut said = Vec::new();
+            while !reader.is_finished() {
+                said.extend(lab.turn().into_iter().map(|s| s.kind));
+            }
+            let (got, mut peer) = reader.join().unwrap();
+            assert!(got == bytes);
+            said.extend(all(&mut lab).into_iter().map(|s| s.0));
+            if closes {
+                assert_eq!((said, peer.read(&mut [0]).unwrap()), (vec![], 0));
+            } else {
+                assert_eq!(said, [7], "all of it is with the system, said once");
+                // Nothing waits any more: it is as quiet as before.
+                lab.say.extend(write(9, b"x"));
+                lab.turn();
+                peer.read_exact(&mut [0]).unwrap();
+                let mut events = mio::Events::with_capacity(8);
+                lab.core.poll.poll(&mut events, Some(Duration::from_millis(5))).unwrap();
+                assert_eq!(events.iter().count(), 0);
+                lab.say.extend(record(7, &9u64.to_le_bytes()));
+                lab.turn();
+            }
+            assert_eq!(lab.core.sockets(false), 0);
+        }
+    }
+
+    #[test]
+    fn a_closed_socket_does_not_wait_for_a_peer_that_left() {
+        let mut lab = Lab::new();
+        let (peer, _place) = opened(&mut lab, "left");
+        lab.say.extend(write(9, &vec![1; 2_000_000]));
+        lab.say.extend(record(7, &9u64.to_le_bytes()));
+        lab.turn();
+        assert_eq!(lab.core.sockets(false), 1);
+        drop(peer);
+        let start = Instant::now();
+        while lab.core.sockets(false) > 0 {
+            assert!(start.elapsed() < Duration::from_secs(2), "it waits for the end of its time");
+            assert!(lab.turn().is_empty());
+        }
+    }
+}

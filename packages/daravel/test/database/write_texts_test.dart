@@ -288,6 +288,20 @@ void main() {
     }
   });
 
+  test('nor is one kept when only a column that is set is a JSON path', () {
+    WriteTexts.clear();
+    final grammar = QueryGrammar.forDialect(.postgres);
+    final byId = _where('t', [const BasicWhere('id', '=', 7)]);
+    grammar.compileUpdate(byId, {'meta': 'x'});
+    expect(WriteTexts.length, 1);
+    for (var i = 0; i < 2; i++) {
+      final update = grammar.compileUpdate(byId, {'meta->a': 'x'});
+      expect(update.sql, contains('jsonb_set'));
+      expect(update.bindings, ['"x"', 7]);
+    }
+    expect(WriteTexts.length, 1);
+  });
+
   test('a grammar of the application keeps none, and gets none', () {
     final custom = _Bracketed();
     final sqlite = QueryGrammar.forDialect(.sqlite);

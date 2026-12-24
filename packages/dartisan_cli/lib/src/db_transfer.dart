@@ -34,7 +34,7 @@ ConnectionConfig connectionFromSpec(
 /// A connection for messages: the driver and database, never a password.
 String describeConnection(ConnectionConfig c) => c.driver == 'sqlite'
     ? 'sqlite:${c.database}'
-    : '${c.driver}://${c.host}:${c.port}/${c.database}';
+    : '${c.driver}://${c.unixSocket ?? '${c.host}:${c.port}'}/${c.database}';
 
 /// What [DatabaseTransfer.run] did (or would do, for a dry run).
 final class TransferReport {

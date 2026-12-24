@@ -74,6 +74,8 @@ finish what they began, and once with peers that do nothing more. Then:
   gone once every time is;
 - a stop takes in who had connected, as far as there is room;
 - who has left is gone, and what Dart closed leaves within its deadlines;
+- a peer on a Unix socket that closed is an end, and an error once Dart wrote
+  what it did not take, after its last words;
 - each slot is free or used, once, and only who has one waits in the queue.
 
 Some scenes are small enough to be run to the end. The others go to a depth.

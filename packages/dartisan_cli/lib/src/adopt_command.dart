@@ -20,6 +20,7 @@ const List<String> adoptedEnvKeys = [
   'DB_CONNECTION',
   'DB_HOST',
   'DB_PORT',
+  'DB_SOCKET',
   'DB_DATABASE',
   'DB_USERNAME',
   'DB_PASSWORD',
@@ -147,6 +148,10 @@ final class AdoptCommand extends Command<int> {
     final own = target.existsSync()
         ? Env.parse(target.readAsStringSync())
         : const <String, String>{};
+    if ((own['DB_SOCKET'] ?? '').isNotEmpty) {
+      // It would win over the DB_HOST of Laravel.
+      adopted['DB_SOCKET'] ??= '';
+    }
     final connection = LaravelConnection(
       laravel,
       adopted['DB_CONNECTION'] ?? 'sqlite',

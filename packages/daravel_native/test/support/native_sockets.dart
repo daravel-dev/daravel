@@ -22,7 +22,7 @@ void onNativeSockets(FutureOr<void> Function() main) {
     ClientSockets.use((host, port, {timeout}) {
       opened++;
       return CoreSocket.connect(core, host, port, timeout: timeout);
-    });
+    }, unixSockets: CoreSocket.offersUnixSockets);
     tearDownAll(() => print('[$opened connections on the native core]'));
   }
   main();
