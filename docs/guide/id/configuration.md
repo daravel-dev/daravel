@@ -124,7 +124,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:81eb7d63da18 -->
+<!-- sha256:a71a13470be9 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -173,7 +173,7 @@ setelah boot.
 | `DB_LOG_CONNECTIONS` | `false` | Apakah koneksi database yang dibuka atau ditutup dicatat ke log, pada level `debug`; sejak 1.31.0, sebelumnya kedua baris itu selalu ditulis |
 | `CACHE_STORE`, `CACHE_PREFIX` | `process` | Penyimpanan cache (`process`, dibagi isolate-isolate server melalui coordinator-nya, nilai berbentuk JSON berpindah sebagai JSON, yang bertipe sebagai objek; `memory`, di setiap isolate; `file`, `database`, `redis`; `array` milik Laravel sama dengan `memory`) dan prefix key ([Cache](background.md#cache)) |
 | `CACHE_PROCESS_MAX_ENTRIES` | `10000` | Jumlah entri yang disimpan store `process` untuk seluruh server; yang paling lama tidak dipakai dibuang lebih dulu, jadi naikkan bila store ini menampung banyak key yang harus bertahan sampai kedaluwarsa (counter per client), atau simpan key itu di `database` atau Redis |
-| `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Id JWT yang dicabut yang disimpan untuk seluruh server bila cache store-nya ada di memori, di store tersendiri yang tidak dapat digusur key aplikasi; id yang kedaluwarsa dibuang lebih dulu, dan membuang id yang masih berlaku mencatat peringatan satu kali ([Autentikasi](auth.md)) |
+| `JWT_DENYLIST_MAX_ENTRIES` | `100000` | Id JWT yang dicabut yang disimpan untuk seluruh server bila cache store-nya ada di memori, di store tersendiri yang tidak dapat digusur key aplikasi; bila penuh, id yang kedaluwarsa dibuang lebih dulu, tetapi tidak pada setiap id baru, dan membuang id yang masih berlaku mencatat peringatan satu kali ([Autentikasi](auth.md)) |
 | `CACHE_PROCESS_L1_TTL` | `0` (mati) | Dengan store `process`, berapa lama setiap worker isolate memakai ulang nilai yang dibacanya (`250ms`) sebelum bertanya lagi ke coordinator, tidak pernah lebih lama dari TTL nilai itu sendiri; sesi driver `cache` selalu bertanya ke coordinator. Nilai yang bukan JSON biasa (`List<String>`, sebuah objek) lalu dipakai bersama di dalam satu isolate, bukan disalin: jangan ubah nilai itu setelah menyimpan atau membacanya |
 | `CACHE_LIMITER` | coordinator | Penyimpanan cache untuk rate limit (`cache.limiter` dari Laravel); `database` membaginya antarmesin, dengan satu statement per percobaan |
 | `QUEUE_CONNECTION` | `sync` | `sync`, `memory`, `database`, atau `redis` ([Redis](redis.md)) |

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'format.dart';
 import 'ole2.dart';
+import 'sheet_rows.dart';
 import 'xlsx_reader.dart';
 import 'zip.dart';
 

@@ -53,7 +53,8 @@ final RegExp _idempotencyRecord = RegExp(r'idempotency:[0-9a-f]{64}$');
 /// [jwtDenylistMaxEntries] (`JWT_DENYLIST_MAX_ENTRIES`), so keys the
 /// application caches cannot evict them. Expired ids go first; if a live
 /// one must go, [onWarning] is told once (a revoked token would be
-/// accepted again).
+/// accepted again). So it is when more keys than [MemoryRateLimitStore.maxKeys]
+/// have an open window, and a count is dropped before that is over.
 Coordinator createStandardCoordinator({
   int processCacheMaxEntries = 10000,
   int jwtDenylistMaxEntries = 100000,
@@ -68,7 +69,18 @@ Coordinator createStandardCoordinator({
   var warned = false;
   var warnedOfAnswer = false;
   return coordinator
-    ..register(RateLimitService())
+    ..register(
+      RateLimitService(
+        MemoryRateLimitStore(
+          onLiveEviction: () => onWarning?.call(
+            'Rate limits: more than ${MemoryRateLimitStore.defaultMaxKeys} '
+            'keys had an open window, so the counts of those with the fewest '
+            'hits were dropped and start again. '
+            'CACHE_LIMITER=database or redis has no such bound.',
+          ),
+        ),
+      ),
+    )
     ..register(
       ProcessCacheService(
         MemoryStore(

@@ -442,8 +442,11 @@ build, Windows 11, Dart 3.13.4):
 The memory is the process's whole peak, the runtime included; it does not
 grow with the rows. Reading streams a sheet the same way; the shared
 strings of an XLSX (text that Excel stores once per workbook) are held in
-memory while the workbook is read. A `.xls` is not streamed: see
-[Formats](#formats).
+memory while the workbook is read. They may have at most 256 MiB of XML
+(`XlsxReader.maxPartBytes`), and so may one row of a sheet; more is a
+`ZipFormatException`. A sheet may have any size. A row of a CSV may have at most
+268,435,456 characters; more, such as after a quote that is never closed, is a
+`FormatException`. A `.xls` is not streamed: see [Formats](#formats).
 
 ## Laravel Excel files
 

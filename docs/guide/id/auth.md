@@ -139,7 +139,7 @@ dinamai `passwordKey`, yang dikeluarkan Daravel sebagai tambahan:
 `passwordKey` tidak pernah menjadi kolom pencarian.
 
 ## JWT
-<!-- sha256:7e851d1e367c -->
+<!-- sha256:0ccddf501f98 -->
 
 `Auth.issueJwt(user)` menandatangani token HS256 dengan `JWT_SECRET` (atau
 `APP_KEY`), atau EdDSA atau ES256 dengan `JWT_PUBLIC_KEY` / `JWT_PRIVATE_KEY`.
@@ -165,11 +165,15 @@ cache store-nya `process` atau yang disimpan di setiap isolate (`memory`, atau
 buatan sendiri yang scope-nya isolate), id yang dicabut
 mendapat store tersendiri di coordinator, sehingga semua worker isolate
 menolak token itu dan key yang di-cache aplikasi tidak dapat
-menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000):
-id yang kedaluwarsa dibuang lebih dulu, dan bila id yang masih berlaku
-harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
+menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000).
+Bila penuh, id yang kedaluwarsa dihapus, paling sering sekali untuk setiap
+seperenam belas dari jumlah itu id baru; bila itu tidak memberi tempat, atau
+baru saja dilakukan, yang dibuang adalah id yang pencabutan atau pemakaian
+terakhirnya paling lama. Bila token itu belum kedaluwarsa, **token itu diterima
+lagi** sampai kedaluwarsa, dan server mencatat peringatan
+saat itu pertama kali terjadi. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
-`database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
+`CACHE_STORE=database` atau `redis`, yang tidak punya batas seperti itu. Id token tanpa `exp`, yang hanya lolos bila
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
 semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
 18 Januari 2038, mendekati batas kolom `expiration`-nya. Id dengan panjang dan
