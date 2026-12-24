@@ -8,17 +8,25 @@ import 'package:daravel/daravel.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
+import 'support/test_databases.dart';
+
 /// Plain writes keep one plan for any values, in a session that plans every
 /// other statement for its own. The tables tell which it was: a column gets
 /// `plan_cache_mode` by its default, or by a trigger. Runs when
 /// `DARAVEL_TEST_PG` is set, and through a pooler with
 /// `DARAVEL_TEST_PGBOUNCER`; PostgreSQL 12 or newer.
 void main() {
-  final url = Platform.environment['DARAVEL_TEST_PG'];
-  if (url == null || url.isEmpty) {
+  final shared = Platform.environment['DARAVEL_TEST_PG'];
+  if (shared == null || shared.isEmpty) {
     test('kept writes (skipped: DARAVEL_TEST_PG not set)', () {}, skip: true);
     return;
   }
+  // Tests here change what every session of the database gets: its
+  // `plan_cache_mode`, and who may call `set_config`.
+  final pooler = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
+  late final String url;
+  setUpAll(() async => url = await ownPostgresDatabase(shared, 'kept_writes'));
+
   const table = 'kept_writes';
   const each = 'force_custom_plan', usual = 'auto';
   const insert = 'INSERT INTO "$table" ("a") VALUES (\$1) RETURNING "id"';
@@ -723,9 +731,11 @@ void main() {
     });
   });
 
-  final bouncer = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
-  if (bouncer != null && bouncer.isNotEmpty) {
+  if (pooler != null && pooler.isNotEmpty) {
     test('Behind a pooler that swaps sessions nothing is set', () async {
+      final bouncer = Uri.parse(pooler)
+          .replace(path: Uri.parse(url).path)
+          .toString();
       final drivers = [
         for (var i = 0; i < 3; i++) await open(through: bouncer, pool: 4),
       ];
