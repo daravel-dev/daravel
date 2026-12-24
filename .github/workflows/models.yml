@@ -2,13 +2,16 @@ name: Models
 
 # TLC on the models in TLA+ (packages/*/test_models): every configuration has
 # to hold (check.sh), and without any one of its guards the model has to fail
-# (mutants.sh). For a pull request those models whose directory it changes,
-# their stamps.txt included; every week all of them. That a change of the code
-# reaches a stamp is for ci.yml (tool/models.dart). Not a required check.
+# (mutants.sh). Of the Redis queue also whether recorded runs are in the model
+# (queue_traces_test.dart). For a pull request those models whose directory it
+# changes, their stamps.txt included; every week all of them. That a change of
+# the code reaches a stamp is for ci.yml (tool/models.dart). Not a required
+# check.
 on:
   pull_request:
     paths:
       - "packages/*/test_models/**"
+      - "packages/daravel_redis/test/**queue_trace*"
       - ".github/workflows/models.yml"
   schedule:
     - cron: "41 3 * * 1"
@@ -44,8 +47,12 @@ jobs:
           picked=()
           for check in packages/*/test_models/*/check.sh; do
             model=$(dirname "$check")
+            of=("$model" .github/workflows/models.yml)
+            if [ "$model" = packages/daravel_redis/test_models/queue ]; then
+              of+=("packages/daravel_redis/test/*queue_trace*")
+            fi
             if [ "$EVENT" != pull_request ] ||
-              ! git diff --quiet HEAD^1 HEAD -- "$model" .github/workflows/models.yml; then
+              ! git diff --quiet HEAD^1 HEAD -- "${of[@]}"; then
               picked+=("$model")
             fi
           done
@@ -75,9 +82,59 @@ jobs:
         run: |
           java -version
           for cfg in *.cfg; do
+            # Needs a recorded run: the job below has them.
+            if [ "$cfg" = QueueTrace.cfg ]; then continue; fi
             echo "::group::${cfg%.cfg}"
             ./check.sh "${cfg%.cfg}"
             echo "::endgroup::"
           done
       - name: Without any one guard it does not
         run: ./mutants.sh
+
+  traces:
+    name: Recorded runs of the Redis queue
+    needs: pick
+    if: contains(fromJSON(needs.pick.outputs.models), 'packages/daravel_redis/test_models/queue')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DARAVEL_TEST_REDIS: redis://127.0.0.1:6379/15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+
+      - name: Resolve workspace
+        run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
+      # The one that check.sh loads and whose checksum it knows; Mixed is its
+      # shortest configuration.
+      - name: tla2tools.jar
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/tla
+        run: |
+          java -version
+          packages/daravel_redis/test_models/queue/check.sh Mixed
+          jar=$(ls "$XDG_CACHE_HOME"/daravel/tla2tools-*.jar)
+          echo "TLA2TOOLS=$jar" >> "$GITHUB_ENV"
+
+      # The test is skipped where something it needs is missing. Here that is
+      # an error: with --run-skipped it runs all the same, and fails.
+      - name: Each recorded run is in the model, and without a guard it is not
+        working-directory: packages/daravel_redis
+        run: dart test test/queue_traces_test.dart --run-skipped --reporter=expanded

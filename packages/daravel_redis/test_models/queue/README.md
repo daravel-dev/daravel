@@ -110,7 +110,8 @@ there an order of the model's steps that does what was recorded, with the same
 arguments and the same answers? `test/queue_traces_test.dart` records the runs
 and asks TLC. It needs a Redis in `DARAVEL_TEST_REDIS`, Java, and the
 `tla2tools.jar` of `TLA2TOOLS` or the one that `check.sh` has loaded; without
-one of them it is skipped and says which.
+one of them it is skipped and says which. `models.yml` runs it beside the
+configurations, also for a pull request that changes the test.
 
 ```sh
 DARAVEL_TEST_REDIS=redis://127.0.0.1:6379/15 TLA2TOOLS=/path/tla2tools.jar \
