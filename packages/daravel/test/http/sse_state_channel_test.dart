@@ -849,15 +849,16 @@ void main() {
       final chunks = <String>[];
       final client = sseStream(
         source.stream,
-        heartbeat: const Duration(milliseconds: 60),
+        heartbeat: const Duration(milliseconds: 250),
         endStreamWith: null,
         maxBufferedBytes: null,
       ).listen((chunk) => chunks.add(utf8.decode(chunk)));
       addTearDown(client.cancel);
       await Future<void>.delayed(const Duration(milliseconds: 10));
       client.pause();
-      // Past the beat at 60 ms and the one at 120 ms.
-      await Future<void>.delayed(const Duration(milliseconds: 140));
+      // Past the beats at 250 and 500 ms, and far from the next: on Windows
+      // each of the waits below takes 16 ms or 32.
+      await Future<void>.delayed(const Duration(milliseconds: 540));
       chunks.clear();
       client.resume();
       await Future<void>.delayed(const Duration(milliseconds: 15));
