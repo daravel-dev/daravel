@@ -81,7 +81,9 @@ struct Pipe {
     ahead: Vec<u8>,
     /// The peer has said its last.
     ended: bool,
+    /// Dart has said its last, and whether the peer was told.
     shut: bool,
+    told: bool,
     /// The peer refused what came, or left without its end: an event said
     /// so, and no later one will.
     broken: bool,
@@ -115,14 +117,25 @@ impl Pipe {
     /// something waits for it: the system tells of room there each time the
     /// peer takes a message, which would wake Dart for each. To ask anew also
     /// brings back what the poll has told before: that the peer has left.
-    fn watch(&mut self, token: Token, cx: &mut Cx) {
+    ///
+    /// Nothing would ever send what waits when the system refuses this: the
+    /// socket is lost then.
+    fn watch(&mut self, token: Token, cx: &mut Cx) -> io::Result<()> {
         let waits = !self.out.is_empty();
         if self.local && waits != self.watched {
             let how = if waits { Interest::READABLE | Interest::WRITABLE } else { Interest::READABLE };
-            if cx.registry.reregister(&mut self.sock, token, how).is_ok() {
-                self.watched = waits;
-            }
+            cx.registry.reregister(&mut self.sock, token, how)?;
+            self.watched = waits;
         }
+        Ok(())
+    }
+
+    /// Whether what the peer said last goes to Dart also while it pauses: it
+    /// is gone, and the error that says so must not come before. A client
+    /// that left HTTP has no such right. What the system holds of it would be
+    /// ours, for as many as care to come and go.
+    fn has_last_words(&self) -> bool {
+        self.broken && !self.adopted
     }
 
     /// Whether the peer may be sending still when Dart has said all, and has
@@ -217,6 +230,7 @@ impl Pipes {
             ahead,
             ended: false,
             shut: false,
+            told: false,
             broken: false,
             parts: false,
             late: 0,
@@ -276,6 +290,7 @@ impl Pipes {
                     ahead: Vec::new(),
                     ended: false,
                     shut: false,
+                    told: false,
                     broken: false,
                     parts: false,
                     late: 0,
@@ -305,7 +320,13 @@ impl Pipes {
                 State::Connecting => p.out.keep(b),
                 _ => {
                     p.out.send(&mut p.sock, &[b]);
-                    p.watch(Self::token(k), cx);
+                    if let Err(e) = p.watch(Self::token(k), cx) {
+                        self.lost(k, ENDED, code(&e), cx);
+                    } else {
+                        // It may have taken along what waited before, and the
+                        // poll does not tell of that any more.
+                        Self::sent(p, cx.batch);
+                    }
                 }
             }
         }
@@ -335,7 +356,8 @@ impl Pipes {
         if std::mem::take(&mut p.tell) {
             batch.told(WRITTEN, p.id, 0, &[]);
         }
-        if p.shut {
+        // Once: the poll tells of each time, and that would be the next one.
+        if p.shut && !std::mem::replace(&mut p.told, true) {
             let _ = p.sock.shutdown(Shutdown::Write);
         }
     }
@@ -351,6 +373,7 @@ impl Pipes {
         }
         p.state = State::Closing;
         p.ahead = Vec::new();
+        p.tell = false;
         p.last = cx.now + closing;
         p.deadline = p.last.min(cx.now + LINGER);
         (p.paused, p.deaf) = (false, false);
@@ -377,7 +400,7 @@ impl Pipes {
     pub fn pause(&mut self, id: u64, how: u32, cx: &mut Cx) {
         if let Some((k, p)) = self.find(id) {
             p.deaf |= how == 2;
-            p.paused = how != 0 || p.deaf;
+            p.paused = how != 0 && !p.has_last_words() || p.deaf;
             if !p.paused && std::mem::take(&mut p.unread) {
                 cx.queue.push(p.lane(), Self::token(k).0);
             }
@@ -419,12 +442,15 @@ impl Pipes {
         // something for it.
         let left = e.is_write_closed() && !(p.local && p.out.is_empty());
         let broken = e.is_error() || left;
-        // Once both sides ended, the last is what always comes. To send takes
-        // the error of the system.
-        p.broken |= broken && (!p.shut || !p.out.is_empty());
+        // Once both sides ended, that they left is what always comes, and no
+        // error. To send takes the error of the system.
+        p.broken |= e.is_error() || left && (!p.shut || !p.out.is_empty());
+        p.paused &= !p.has_last_words() || p.deaf;
         if e.is_writable() {
             p.go_on(cx.now);
-            p.watch(Self::token(k), cx);
+            if let Err(e) = p.watch(Self::token(k), cx) {
+                return self.lost(k, ENDED, code(&e), cx);
+            }
             Self::sent(p, cx.batch);
             if p.state == State::Closing && p.out.is_empty() {
                 self.part(k, cx);
@@ -564,7 +590,10 @@ impl Pipes {
             // buffer is free; a slow peer may have read a little.
             if p.state == State::Closing {
                 let moves = p.go_on(cx.now);
-                p.watch(Self::token(k), cx);
+                if let Err(e) = p.watch(Self::token(k), cx) {
+                    self.lost(k, ENDED, code(&e), cx);
+                    continue;
+                }
                 if p.out.is_empty() && !p.parts {
                     self.part(k, cx);
                     continue;
@@ -585,4 +614,45 @@ impl Pipes {
 
 fn code(e: &io::Error) -> u32 {
     e.raw_os_error().map_or(5, |n| n.unsigned_abs().max(1))
+}
+
+#[cfg(test)]
+#[cfg(all(target_os = "linux", not(miri)))] // Miri has no Unix sockets.
+mod tests {
+    use super::*;
+    use crate::batch::Queue;
+
+    /// What waits would never be sent, and Dart would never hear of it.
+    #[test]
+    fn a_poll_that_refuses_a_socket_loses_it() {
+        let place = std::env::temp_dir().join(format!("dn-{}-refused", std::process::id()));
+        let _l = std::os::unix::net::UnixListener::bind(&place).unwrap();
+        // The second poll does not know the socket, and refuses to change it.
+        let polls = [mio::Poll::new().unwrap(), mio::Poll::new().unwrap()];
+        let (mut pipes, mut batch, mut queue) = (Pipes::default(), Batch::default(), Queue::default());
+        let mut turn = |poll: usize, pipes: &mut Pipes, batch: &mut Batch, op: fn(&mut Pipes, &[u8], &mut Cx), rec| {
+            let mut cx = Cx {
+                registry: polls[poll].registry(),
+                batch,
+                scratch: &mut vec![0; SCRATCH],
+                budget: &mut SCRATCH.clone(),
+                queue: &mut queue,
+                now: Instant::now(),
+            };
+            op(pipes, rec, &mut cx);
+        };
+        let path = place.as_os_str().as_encoded_bytes();
+        let id = 9u64.to_le_bytes();
+        let connect = [&id[..], &[0; 4], &[0, 0, path.len() as u8, 1], path].concat();
+        turn(0, &mut pipes, &mut batch, |p, rec, cx| p.connect(rec, cx).unwrap(), &connect);
+        std::fs::remove_file(&place).unwrap();
+        assert_eq!(pipes.count(false), 1);
+        let n = 2_000_000u32;
+        let write = [&id[..], &n.to_le_bytes(), &[0; 4], &vec![1; n as usize]].concat();
+        batch = Batch::default();
+        turn(1, &mut pipes, &mut batch, |p, rec, cx| p.write(rec, cx).unwrap(), &write);
+        assert_eq!(pipes.count(false), 0);
+        assert_eq!((&batch.b[..4], &batch.b[8..16]), (&ENDED.to_le_bytes()[..], &id[..]));
+        assert_ne!(batch.b[16..20], [0; 4], "an error");
+    }
 }

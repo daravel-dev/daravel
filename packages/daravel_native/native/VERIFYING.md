@@ -23,8 +23,8 @@ there without a fault. Two can never pass, because the time is the core's own
 `a_flood_after_the_close_is_cut_off`. The connections end before the test has
 sent enough. We do not change the limits of the core for that.
 
-The tests of `listener.rs` are left out under Miri, which has no
-`SO_REUSEPORT`.
+The tests of `listener.rs` and those over Unix sockets are left out under Miri,
+which has neither `SO_REUSEPORT` nor `AF_UNIX`.
 
 ## Kani: every input up to a bound
 
@@ -75,7 +75,12 @@ finish what they began, and once with peers that do nothing more. Then:
 - a stop takes in who had connected, as far as there is room;
 - who has left is gone, and what Dart closed leaves within its deadlines;
 - a peer on a Unix socket that closed is an end, and an error once Dart wrote
-  what it did not take, after its last words;
+  what it did not take;
+- what a peer that Dart connected to said last comes before the error that it is
+  gone, also while Dart pauses;
+- when Dart has asked whether all is sent (`WRITTEN`) and nothing waits, it is
+  told, not before and once; and a side that Dart ended ends for the peer, after
+  what waited;
 - each slot is free or used, once, and only who has one waits in the queue.
 
 Some scenes are small enough to be run to the end. The others go to a depth.
@@ -84,10 +89,11 @@ that the core had, or would have without that line.
 
 Not in it: Windows and macOS, bodies in chunks, `100 Continue`, heads
 that come in pieces and their time, a part of an answer that is neither the
-first nor the last, the word that all is sent (`FLUSHED`), a socket that Dart
-shuts on one side or pauses for good, the helper thread (Loom, below), failures
-of the system such as no more descriptors, and more events in one poll in another
-order than they came. The flags of its poll are those we saw on Linux 6.8.
+first nor the last, the word that all of an answer is sent (`FLUSHED`), a socket
+that Dart pauses for good, the helper thread (Loom, below), failures of the
+system such as no more descriptors, a TCP peer that closes both ways at once, a
+poll that tells of room only when there is a good part of it, and more events in
+one poll in another order than they came. The flags of its poll are those we saw on Linux 6.8.
 
 ## Loom: the two threads of `ffi.rs`
 

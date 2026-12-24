@@ -7,7 +7,7 @@ impl Pipes {
                 0u8.hash(to);
                 continue;
             };
-            let flags = [p.paused, p.deaf, p.unread, p.ended, p.shut, p.broken, p.parts, p.tell, p.adopted, p.local, p.watched];
+            let flags = [p.paused, p.deaf, p.unread, p.ended, p.shut, p.told, p.broken, p.parts, p.tell, p.adopted, p.local, p.watched];
             let state = match p.state {
                 State::Connecting => 1u8,
                 State::Open => 2,

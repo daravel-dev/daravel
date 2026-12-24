@@ -207,6 +207,39 @@ void unixConnects(Connect connect) {
     );
     expect('$ours', allOf('$theirs', contains('length of path')));
   });
+
+  test('what is no path of a file: an error that names it', () async {
+    final there = unixAddress();
+    final server = await ServerSocket.bind(there, 0);
+    addTearDown(server.close);
+    // Up to its NUL it would be the file of another server.
+    final cut = '${there.address}\u0000b';
+    Future<RawSocket> given(Object host, int port, {Duration? timeout}) =>
+        CoreSocket.connectAny(
+          testCore()!,
+          [host as InternetAddress],
+          port,
+          const Duration(seconds: 5),
+        );
+    final paths = [
+      for (final path in ['', cut, '\u0000name'])
+        for (final connect in [connect, given]) (path, connect),
+      // `connect` leaves these to dart:io.
+      ('@name', given),
+      for (final length in [108, 255, 256, 300])
+        ('/'.padRight(length, 'x'), given),
+    ];
+    for (final (path, connect) in paths) {
+      await expectLater(
+        connect(InternetAddress(path, type: InternetAddressType.unix), 1),
+        throwsA(
+          isA<SocketException>()
+              .having((e) => e.message, 'message', contains("'$path'"))
+              .having((e) => e.osError?.errorCode, 'errorCode', 22),
+        ),
+      );
+    }
+  });
 }
 
 void contract(Connect connect, {bool isUnix = false}) {
@@ -230,6 +263,20 @@ void contract(Connect connect, {bool isUnix = false}) {
     await accepted.cancel();
     await server.close();
   });
+
+  /// A peer that is a RawSocket too: it reads and writes at once.
+  Future<(RawSocket, RawSocket)> rawPair() async {
+    final raw = await RawServerSocket.bind(
+      isUnix ? unixAddress() : InternetAddress.loopbackIPv4,
+      0,
+    );
+    final socket = await connect(raw.address, raw.port);
+    final peer = await raw.first;
+    if (!isUnix) peer.setOption(SocketOption.tcpNoDelay, true);
+    addTearDown(peer.close);
+    addTearDown(socket.close);
+    return (socket, peer);
+  }
 
   Future<(RawSocket, Socket)> pair() async {
     final socket = await connect(server.address, server.port);
@@ -507,6 +554,85 @@ void contract(Connect connect, {bool isUnix = false}) {
     expect(heard.said, ['write', 'error', 'closed', 'done']);
   });
 
+  group('the peer reads what it finds, says its last and leaves, while '
+      'something waits for it:', () {
+    /// How much it said: a server on this machine more than the client takes
+    /// without reading, where its system has the room.
+    Future<(RawSocket, Heard, int)> left({required bool isPaused}) async {
+      final (socket, peer) = await rawPair();
+      final heard = Heard(socket);
+      await heard.says('write');
+      while (socket.write(Uint8List(1 << 20)) > 0) {
+        await settle();
+      }
+      isPaused ? heard.subscription.pause() : socket.readEventsEnabled = false;
+      peer.writeEventsEnabled = false;
+      const most = 400000;
+      var said = 0;
+      for (var i = 0; i < 6; i++) {
+        said += peer.write(Uint8List(most - said));
+        await settle();
+      }
+      expect(said, greaterThan(100000));
+      final hasRead = Completer<void>();
+      peer.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        while (peer.available() > 0) {
+          peer.read();
+        }
+        if (!hasRead.isCompleted) hasRead.complete();
+      }, onError: (_) {});
+      await hasRead.future;
+      await peer.close();
+      await settle();
+      return (socket, heard, said);
+    }
+
+    for (final isPaused in [true, false]) {
+      test('all of it comes, ${isPaused ? 'paused' : 'not reading'}', () async {
+        final (socket, heard, said) = await left(isPaused: isPaused);
+        expect(heard.bytes.length, 0);
+        isPaused
+            ? heard.subscription.resume()
+            : socket.readEventsEnabled = true;
+        await heard.until(
+          () => heard.said.any(const {'readClosed', 'error'}.contains),
+        );
+        expect(heard.bytes.length, said);
+        // One that wrote nothing more hears of a plain end from dart:io.
+        socket.write([1]);
+        socket.write([1]);
+        await heard.says('done');
+        expect(heard.once.skip(heard.once.indexOf('error')), [
+          'error',
+          'closed',
+          'done',
+        ]);
+      });
+    }
+
+    test('who writes on hears of it, and need not read first', () async {
+      final (socket, heard, _) = await left(isPaused: false);
+      socket.writeEventsEnabled = true;
+      await heard.until(() => heard.said.where((w) => w == 'write').length > 1);
+      // The first may still find room in the system.
+      socket.write([1]);
+      await settle();
+      socket.write([1]);
+      await heard.says('done');
+      expect(heard.once.skip(1), ['error', 'closed', 'done']);
+    });
+
+    test('nobody reads, and nobody wants to', () async {
+      final (socket, heard, _) = await left(isPaused: false);
+      socket.shutdown(SocketDirection.receive);
+      socket.write([1]);
+      await settle();
+      socket.write([1]);
+      await heard.says('done');
+    });
+  });
+
   group('read', () {
     test('with a length: an event for as long as there is more', () async {
       final (socket, peer) = await pair();
@@ -662,6 +788,47 @@ void contract(Connect connect, {bool isUnix = false}) {
       for (var i = 0; i < data.length; i += 61) {
         if (all[i] != data[i]) fail('different at $i');
       }
+    });
+
+    test('a peer that reads, and a write before that is known', () async {
+      final (socket, peer) = await rawPair();
+      socket.writeEventsEnabled = false;
+      const size = 4 << 20;
+      final data = Uint8List.fromList(List.generate(size, (i) => i % 251));
+      var at = 0;
+      void write(int most) {
+        while (at < size && most > 0) {
+          final n = socket.write(data, at, min(most, size - at));
+          at += n;
+          most -= n;
+          if (n == 0) {
+            socket.writeEventsEnabled = true;
+            return;
+          }
+        }
+      }
+
+      socket.listen((event) {
+        if (event == RawSocketEvent.write) write(240 << 10);
+      });
+      final got = BytesBuilder(copy: false);
+      peer.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        while (peer.available() > 0) {
+          got.add(peer.read()!);
+        }
+        // Nobody could tell the writer yet that there is room again.
+        write(8 << 10);
+      });
+      // One write, more than the system has room for on a Unix socket, and
+      // less than makes the writer wait.
+      write(240 << 10);
+      final end = Stopwatch()..start();
+      while (got.length < size && end.elapsed < const Duration(seconds: 10)) {
+        await settle();
+      }
+      expect((got.length, at), (size, size));
+      expect(got.takeBytes(), data);
     });
 
     test('ranges', () async {
