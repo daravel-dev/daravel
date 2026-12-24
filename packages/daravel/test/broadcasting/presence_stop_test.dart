@@ -129,7 +129,13 @@ void presenceStopTests({
         final server = await start(
           'a',
           isolates: 2,
-          more: {'TEST_STATE_GOES_FIRST': '$channelGoesFirst'},
+          more: {
+            'TEST_STATE_GOES_FIRST': '$channelGoesFirst',
+            // The connections close at random moments of it. All that did
+            // before the server had stopped to accept have left in time, and
+            // on Windows that took as long as the two seconds of the default.
+            if (channelGoesFirst) 'REVERB_DRAIN_SPREAD': '10',
+          },
         );
         for (var i = 1; i <= 10; i++) {
           await (await _Client.connect(server)).join('m$i');
