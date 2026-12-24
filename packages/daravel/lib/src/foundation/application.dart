@@ -3455,8 +3455,8 @@ final class Application {
       starting.onParentGone = () async {
         probe.logger.warning('Parent process is gone; stopping.');
         // One SHUTDOWN_TIMEOUT for all of it: the server and the workers,
-        // then what serveWith releases; exit at its end in any case, so
-        // an orphan never lingers.
+        // then what serveWith releases. The process exits at its end in any
+        // case, so an orphan never lingers.
         final clock = Stopwatch()..start();
         Duration left() {
           final rest = options.shutdownTimeout - clock.elapsed;
@@ -3468,7 +3468,6 @@ final class Application {
           stopEmbedded(),
         ]).timeout(left(), onTimeout: () => const <void>[]);
         await released.future.timeout(left(), onTimeout: () {});
-        exit(0);
       };
       if (options.isolates <= 1) {
         probeShutDown = Future<void>.value();
@@ -4470,7 +4469,8 @@ final class Application {
           'The server has stopped, but ${limit.inSeconds} s later $held. '
           'The process ends now.',
         );
-        await logger.close();
+        // Bound: after the release this container is no root.
+        await container.runBound(logger.close);
       }).catchError(
         (Object error, StackTrace stackTrace) => logger.error(
           'The time the process has to end is not limited',

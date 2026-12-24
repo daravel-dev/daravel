@@ -7,7 +7,7 @@ import 'package:daravel/src/server/memory_watch.dart';
 
 /// `Application.serveWith` for stop_held_test.dart:
 ///
-///     held_server <port> [memory|hook|stuck|supervised|processes]...
+///     held_server <port> [memory|hook|stuck|supervised|processes|log]...
 ///
 /// `GET /flexible` keeps a value that is stale after 50 ms; its second
 /// computation never ends. `GET /remember` and `POST /idempotent` never end.
@@ -16,7 +16,8 @@ import 'package:daravel/src/server/memory_watch.dart';
 /// `supervised`, two isolates serve and a hook of the supervisor leaves a
 /// timer in the main one; with `memory`, the server is over its memory limit
 /// once `GET /timer` was called; with `processes`, two processes serve and a
-/// provider leaves a timer in the one that started them.
+/// provider leaves a timer in the one that started them; with `log`, a log
+/// handler keeps its lines and prints them when it closes ([_KeptLog]).
 var _left = false;
 
 final class _High extends MemoryProbe {
@@ -45,6 +46,28 @@ final class _LeavesTimer extends ServiceProvider {
   }
 }
 
+/// Prints what it kept when it closes, with a name that a facade gives, as a
+/// handler that writes to the database uses.
+final class _KeptLog implements LogHandler {
+  final List<String> _lines = [];
+
+  @override
+  void handle(LogRecord record) => _lines.add(record.message);
+
+  @override
+  Future<void> close() async {
+    final name = Config.get<String>('app.name');
+    stdout.writeln('kept for $name: ${_lines.join(' | ')}');
+    _lines.clear();
+  }
+}
+
+final class _Logs extends ServiceProvider {
+  @override
+  void boot(Container container) =>
+      container.make<Logger>().addHandler(_KeptLog());
+}
+
 Future<void> main(List<String> arguments) => serveHeld(arguments);
 
 /// [main], after [register] in each isolate: what `package:daravel_native`
@@ -64,6 +87,7 @@ Future<void> serveHeld(
     var app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
           'APP_ENV': 'local',
+          'APP_NAME': 'Held',
           'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
           'CACHE_STORE': 'process',
           'QUEUE_CONNECTION': 'sync',
@@ -129,6 +153,9 @@ Future<void> serveHeld(
     }
     if (arguments.contains('processes')) {
       app = app.withProviders([_LeavesTimer()]);
+    }
+    if (arguments.contains('log')) {
+      app = app.withProviders([_Logs()]);
     }
     return app.create();
   }
