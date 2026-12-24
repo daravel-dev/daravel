@@ -241,18 +241,92 @@ void main() {
     await socket.finish();
   }, testOn: 'linux');
 
+  test('a quarter of the files stays free for the application, however often '
+      'it looks', () async {
+    // The soft limit of a systemd service.
+    var taken = 0;
+    final files = OpenFiles(limit: () => 1024, open: () => 100 + taken);
+    await _lastCall(
+      (accepted) {
+        taken = accepted;
+        return files.room();
+      },
+      least: 600,
+      most: 1024 - 100 - 256,
+    );
+  }, testOn: 'linux');
+
+  test('no room is left when the look itself finds no file', () {
+    Never none() => throw const FileSystemException('', '', OSError('', 24));
+    expect(OpenFiles(limit: none).room(), 0);
+    var open = 100;
+    final files = OpenFiles(
+      limit: () => 1024,
+      open: () => open < 900 ? open : none(),
+    );
+    expect(files.room(), 668);
+    open = 900;
+    expect(files.room(), 0);
+    expect(
+      OpenFiles(
+        limit: () => throw const FileSystemException('', '', OSError('', 2)),
+      ).room(),
+      isNull,
+      reason: 'no /proc',
+    );
+  });
+
+  test('with the time running out who is handed on is late, also while the '
+      'server hurries', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
+    );
+    final late = <bool>[];
+    socket.listen((connection) {
+      late.add(socket.isLate);
+      if (!socket.isLate) {
+        sleep(const Duration(milliseconds: 2)); // It is served.
+      }
+      connection.destroy();
+    });
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    final hurry = Timer.periodic(
+      const Duration(milliseconds: 5),
+      (_) => socket.isHurried = true,
+    );
+    await socket.stopAccepting(
+      within: const Duration(milliseconds: 1500),
+      room: () => 60000,
+    );
+    hurry.cancel();
+    clients.kill(priority: Isolate.immediate);
+    expect(late, hasLength(1500));
+    expect(late.first, isFalse);
+    expect(late.last, isTrue);
+    expect(late.where((late) => !late).length, greaterThan(150));
+    await socket.finish();
+  }, testOn: 'linux');
+
   test('says how many files there is room for: less than are free, and less '
       'with each that is open', () async {
     // The other tests in this process open and close files as well: it takes
     // a moment in which they do not.
     final seen = <int>[];
     while (seen.length < 100) {
-      final before = OpenFiles.room()!;
+      final before = OpenFiles().room()!;
       expect(before, greaterThan(0));
       final open = [
         for (var n = 0; n < 40; n++) File('/proc/self/limits').openSync(),
       ];
-      final less = before - OpenFiles.room()!;
+      final less = before - OpenFiles().room()!;
       for (final file in open) {
         file.closeSync();
       }

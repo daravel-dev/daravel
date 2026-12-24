@@ -481,6 +481,38 @@ void main() {
       }
     }, testOn: 'linux');
 
+    test('a burst that had connected is served whole when there is time, '
+        'though that takes longer than HTTP_MAX_QUEUE_DELAY', () async {
+      if (dartIoOnly('the native engines take them in at once')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(
+        maxQueueDelay: const Duration(milliseconds: 300),
+        shutdownTimeout: const Duration(seconds: 20),
+      );
+      final ports = ReceivePort();
+      final clients = await Isolate.spawn(_ask, (
+        to: ports.sendPort,
+        port: engine.port!,
+        path: '/busy',
+        count: 200,
+      ));
+      addTearDown(() {
+        clients.kill(priority: Isolate.immediate);
+        ports.close();
+      });
+      final said = StreamIterator(ports);
+      await said.moveNext();
+      sleep(const Duration(milliseconds: 250));
+      // A second of work.
+      await engine.stop();
+      await said.moveNext();
+      final answers = said.current as List<String>;
+      expect(answers.where((a) => a.contains('200 OK')), hasLength(200));
+    });
+
     test('a refusal while it stops ends its connection: what the client sent '
         'behind it is not answered', () async {
       if (dartIoOnly('of the refusal before dart:io reads') case final why?) {

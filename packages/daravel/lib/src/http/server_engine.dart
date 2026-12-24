@@ -2455,7 +2455,6 @@ final class ServerEngine {
           // what is left goes by meanwhile.
           await socket.stopAccepting(
             within: options.shutdownTimeout - drainWatch.elapsed,
-            longestWait: options.maxQueueDelay,
           );
           final rest = options.shutdownTimeout - drainWatch.elapsed;
           final grace = options.drainGrace < rest ? options.drainGrace : rest;
@@ -2849,12 +2848,14 @@ final class ServerEngine {
                     final wait = gate.enter();
                     holdsHandler = wait == null || await wait;
                   }
-                  if (gate != null && !holdsHandler) {
+                  if (gate != null &&
+                      !holdsHandler &&
+                      !(_stopping && _isHandshake(raw!))) {
                     _countShed(request.method, request.path);
                     response = _refusal();
                   } else {
                     if (slot != null) {
-                      slot.waits = turn = _turn(gate);
+                      slot.waits = turn = _turn(holdsHandler ? gate : null);
                     }
                     final answer = _respond(request);
                     response = answer is Future<Response>

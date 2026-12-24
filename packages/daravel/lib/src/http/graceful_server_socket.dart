@@ -147,9 +147,10 @@ final class GracefulServerSocket extends StreamView<Socket>
   bool _isHurried = false;
   set isHurried(bool value) {
     _isHurried = value;
-    // Not in the last call: to refuse them takes the time in which others
-    // connect, and it would not see its end.
-    if (value && !_isLastCall) {
+    // Not at a stop: in its last call to refuse them takes the time in which
+    // others connect, and it would not see its end; and after it only those
+    // who are not handed on yet can be [isLate].
+    if (value && _stopping == null) {
       _handOnAll();
     }
   }
@@ -226,14 +227,13 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// served in between lets others connect behind it.
   Future<void> stopAccepting({
     Duration within = const Duration(seconds: 4),
-    Duration? longestWait,
-    int? Function() room = OpenFiles.room,
-  }) => _stopping ??= _stopAccepting(within, longestWait, room);
+    int? Function()? room,
+  }) => _stopping ??= _stopAccepting(within, room ?? OpenFiles().room);
 
-  /// Whether those of the last call that are handed on have waited for too
-  /// long to be served, and are better refused: longer than `longestWait`
-  /// since it ended, or than three quarters of the time that was left then.
-  /// The last quarter is for the answers, to them and to those before them.
+  /// Whether there is no time left to serve those of the last call that are
+  /// handed on now, and they are better refused: once three quarters of what
+  /// there was when it ended have gone by. The last quarter is for the
+  /// answers, to them and to those before them.
   bool get isLate => _isLate;
   bool _isLate = false;
 
@@ -243,26 +243,24 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// Completes when no more can be taken in on the last call.
   final Completer<void> _isFull = Completer<void>();
 
-  int? Function() _room = OpenFiles.room;
+  late int? Function() _room;
 
   /// How many may wait until the files are looked at again.
   int _roomUntil = 0;
 
-  /// Half of the room at a time, for the other workers take from it as well;
-  /// what is left once that is little is not worth a look for each.
+  /// A sixteenth of the room at a time, for the other workers take from it as
+  /// well, and at the same moment; what is left once that is little is not
+  /// worth a look for each.
   void _lookForRoom() {
     final room = _room() ?? mostWaiting - _waiting.length;
     _roomUntil = math.min(
       mostTakenIn,
-      _waiting.length + (room < 32 ? 0 : math.min(room ~/ 2, 512)),
+      _waiting.length +
+          (room < 32 ? 0 : math.min(math.max(room ~/ 16, 16), 512)),
     );
   }
 
-  Future<void> _stopAccepting(
-    Duration within,
-    Duration? longestWait,
-    int? Function() room,
-  ) async {
+  Future<void> _stopAccepting(Duration within, int? Function() room) async {
     final watch = Stopwatch()..start();
     _accepting = false;
     _portion?.cancel();
@@ -278,10 +276,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     // A few at a time, so that what else there is to do is done as well: the
     // answers to those before them, and the timers of the stop.
     final ended = watch.elapsed;
-    final most = (within - ended) * 0.75;
-    final late =
-        ended +
-        (longestWait != null && longestWait < most ? longestWait : most);
+    final late = ended + (within - ended) * 0.75;
     while (_waiting.isNotEmpty) {
       _isLate = watch.elapsed > late;
       if (watch.elapsed >= within) {
@@ -291,7 +286,9 @@ final class GracefulServerSocket extends StreamView<Socket>
         _waiting.clear();
         break;
       }
-      for (var n = 0; n < portion && _waiting.isNotEmpty; n++) {
+      // To refuse one takes a fraction of what it takes to serve it.
+      final most = _isHurried ? 8 * portion : portion;
+      for (var n = 0; n < most && _waiting.isNotEmpty; n++) {
         _connections.add(_waiting.removeFirst());
       }
       await Future<void>.delayed(Duration.zero);
