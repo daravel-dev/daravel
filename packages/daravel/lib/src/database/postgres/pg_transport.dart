@@ -151,18 +151,23 @@ final class _Beneath implements StreamSubscription<RawSocketEvent> {
   /// The one held back.
   Object? error;
 
-  /// How long the last words to the server may take to leave.
-  static const Duration _goodbye = Duration(seconds: 1);
+  /// Half of how long the last words to the server may take to leave.
+  static const Duration _goodbye = Duration(milliseconds: 500);
 
   /// Told when TLS closes; over with [closed], when it has.
   ///
   /// It closes this socket once that has taken all it was given: never, when
-  /// it is full and the network is gone.
+  /// it is full and the network is gone. An isolate that was busy finds the
+  /// first half over, and TLS has the second to itself.
   Future<void> close(Future<void> closed) {
     isOpen = false;
     _heldBack?.call();
     return Zone.root.run(
-      () => closed.timeout(_goodbye, onTimeout: () => _ended(_socket)),
+      () => closed.timeout(
+        _goodbye,
+        onTimeout: () =>
+            closed.timeout(_goodbye, onTimeout: () => _ended(_socket)),
+      ),
     );
   }
 
