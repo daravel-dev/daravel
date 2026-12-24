@@ -83,6 +83,26 @@ void main() {
     expect(app.container.resolved<Clock>(), same(app.container.make<Clock>()));
   });
 
+  test('names one that asks after its first await, and does not wait for one '
+      'that never ends', () async {
+    final app = await appWith(
+      (c) => c
+        ..scoped<Visitor>((_) => Visitor())
+        ..singleton<Future<Greeter>>((c) async {
+          await Future<void>.delayed(Duration.zero);
+          return Greeter(c<Visitor>());
+        })
+        ..singleton<Future<Clock>>((_) async => Clock())
+        ..singleton<Future<Listener>>((_) => Completer<Listener>().future),
+    );
+    final failed = await app.buildSingletons();
+    expect(failed.keys, [const BindingKey(Future<Greeter>)]);
+    expect(
+      (failed.values.single as ScopeRequiredException).singleton,
+      const BindingKey(Future<Greeter>),
+    );
+  });
+
   test('a deferred provider that fails is named too, and the rest is still '
       'made', () async {
     final app = await appWith(
