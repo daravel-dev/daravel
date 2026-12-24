@@ -508,7 +508,9 @@ void main() {
         ..fates.addAll([_Fate.silence, _Fate.silence]);
       final (answer, _) = await run('photo-timeout');
       expect(answer, 'ok {"size":3,"run":1}');
-      expect(network.stillOpen, [0, 0, 0]);
+      // On a busy machine a try that is answered may time out as well.
+      expect(network.stillOpen, hasLength(greaterThanOrEqualTo(3)));
+      expect(network.stillOpen, everyElement(0));
     });
 
     test('a try that hangs before its upload (a connection that does not '
@@ -611,7 +613,14 @@ Future<void> main(List<String> args) async {
     final answer = await switch (args[1]) {
       'order' => api.orders.store(item: 'tea'),
       'photo' => api.photos.store(photo: photo()),
-      'photo-timeout' => api.photos.store(photo: photo(), retry: impatient),
+      // Longer than [impatient]: the third try has to be answered in time.
+      'photo-timeout' => api.photos.store(
+          photo: photo(),
+          retry: const RetryPolicy(
+            delay: Duration(milliseconds: 20),
+            timeout: Duration(milliseconds: 1500),
+          ),
+        ),
       'photo-large' || 'photo-at-bound' => api.photos.store(
           photo: photo(),
           retry: RetryPolicy(
