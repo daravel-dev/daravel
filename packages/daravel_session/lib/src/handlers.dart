@@ -166,9 +166,10 @@ final class FileSessionHandler
     await remove(id);
   }
 
-  /// Of several at the same moment one alone answers true. A file that
-  /// another request has open cannot be deleted for that moment on Windows, so
-  /// that is tried again, for five seconds at most.
+  /// Of several at the same moment one alone answers true. It waits for its
+  /// turn while another call replaces or removes the session, for 30 seconds
+  /// at most. A file that another request has open then cannot be deleted for
+  /// that moment on Windows, so that is tried again, for five seconds at most.
   @override
   Future<bool> remove(String id) => deleteOnce(_file(id), turns: _turns);
 

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:daravel_session/src/session_file.dart';
 import 'package:path/path.dart' as p;
@@ -89,7 +90,11 @@ void main() {
 
   test('without a lock file that can be opened a session still ends', () async {
     // As one that belongs to another user.
-    Directory(p.join(dir.path, '.daravel-remove.lock')).createSync();
+    final lock = p.join(dir.path, '.daravel-remove.lock');
+    Directory(lock).createSync();
+    final log = MemoryHandler();
+    Container.setRoot(Container()..instance<Logger>(Logger(handlers: [log])));
+    addTearDown(() => Container.setRoot(null));
     await handler.write('session', 'a:0:{}');
     expect(await handler.replace('session', 'a:1:{i:0;i:0;}'), isTrue);
     expect(await handler.remove('session'), isTrue);
@@ -99,6 +104,8 @@ void main() {
     await handler.write('session', 'a:0:{}');
     await handler.destroy('session');
     expect(await handler.read('session'), isNull);
+    expect(log.records, hasLength(1));
+    log.assertLogged(LogLevel.warning, lock);
   });
 
   test('in a read-only directory the error is that of the delete', () async {

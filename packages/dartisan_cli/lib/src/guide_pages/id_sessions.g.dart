@@ -318,7 +318,8 @@ Redis, `UPDATE` di database, dan giliran di driver `file` serta cache store
 semua isolate dan proses pada mesin itu. Untuk itu semua session berbagi satu
 berkas lock (`.daravel-remove.lock` di direktori driver `file`), jadi jalankan
 proses-prosesnya sebagai user yang sama; proses yang mati tidak meninggalkan
-lock. `SessionHandler` buatan Anda juga harus melakukannya dalam satu langkah,
+lock. Proses yang tidak bisa memakai berkas itu mencatat satu peringatan di log
+dan hanya bergiliran di dalam masing-masing isolate. `SessionHandler` buatan Anda juga harus melakukannya dalam satu langkah,
 dengan mengimplementasikan `ReplacingSessionHandler`: tanpa itu, session hanya
 dibaca lagi sebelum ditulis. Handler yang bisa memperpanjang umur
 session tanpa payload-nya mengimplementasikan `RenewingSessionHandler`, dan

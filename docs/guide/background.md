@@ -33,7 +33,8 @@ or Redis. `replace` and `forget` of one key take turns of their own, so what
 was forgotten is not written back by a `replace`, as in every store. `put`,
 `replace` and `forget` do not wait for the turns of the first four: an
 `increment` or a `touch` at the same moment can write the value it had read
-over theirs.
+over theirs. `flush` of the `file` store waits for no turn either: a `replace`
+at the same moment can write its key back.
 `increment` on the `database` store counts only a whole number
 (digits, or a whole number stored as one) and otherwise leaves the value
 alone and throws, where Laravel's answers `false`; the `memory`, `process`

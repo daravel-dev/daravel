@@ -293,7 +293,7 @@ tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
 ### Session yang berakhir selagi request berjalan
-<!-- sha256:44d21b486c36 -->
+<!-- sha256:3d054302d640 -->
 
 Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
 dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
@@ -321,7 +321,8 @@ Redis, `UPDATE` di database, dan giliran di driver `file` serta cache store
 semua isolate dan proses pada mesin itu. Untuk itu semua session berbagi satu
 berkas lock (`.daravel-remove.lock` di direktori driver `file`), jadi jalankan
 proses-prosesnya sebagai user yang sama; proses yang mati tidak meninggalkan
-lock. `SessionHandler` buatan Anda juga harus melakukannya dalam satu langkah,
+lock. Proses yang tidak bisa memakai berkas itu mencatat satu peringatan di log
+dan hanya bergiliran di dalam masing-masing isolate. `SessionHandler` buatan Anda juga harus melakukannya dalam satu langkah,
 dengan mengimplementasikan `ReplacingSessionHandler`: tanpa itu, session hanya
 dibaca lagi sebelum ditulis. Handler yang bisa memperpanjang umur
 session tanpa payload-nya mengimplementasikan `RenewingSessionHandler`, dan

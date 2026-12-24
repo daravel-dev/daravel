@@ -6,4 +6,4 @@
 
 ### Upgrade notes
 
-- The `file` session driver keeps one lock file for all sessions, `.daravel-remove.lock` in its directory, on Linux too, and the `file` cache store `mutex/forget.lock`. Run the processes that share such a directory as the same user: one that cannot open the file takes turns only with itself.
+- The `file` session driver keeps one lock file for all sessions, `.daravel-remove.lock` in its directory, on Linux too, and the `file` cache store `mutex/forget.lock`. Run the processes that share such a directory as the same user: one that cannot use the file takes turns only within each isolate, and logs a warning once that names the file and what to do.

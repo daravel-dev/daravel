@@ -294,7 +294,9 @@ Every driver of the framework does this in one step: `SET ... XX` in Redis, an
 store, where saving a session and ending it come one after the other in all
 isolates and processes of the machine. All sessions share one lock file for
 that (`.daravel-remove.lock` in the directory of the `file` driver), so run the
-processes as the same user; one that dies leaves no lock behind. A
+processes as the same user; one that dies leaves no lock behind. Where a
+process cannot use that file, it logs a warning once and takes turns only
+within each isolate. A
 `SessionHandler` of your own must do it in one step too, by implementing
 `ReplacingSessionHandler`: for one that does not, the session is only read
 again before it is written. One that can extend the

@@ -5,7 +5,9 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
+import '../foundation/container.dart';
 import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
 
@@ -17,6 +19,7 @@ import '../database/database_manager.dart';
 import '../database/query/query_builder.dart';
 import '../database/query/query_grammar.dart';
 import '../database/query_executor.dart';
+import '../logging/logger.dart';
 import '../server/coordinator.dart';
 import '../server/coordinator_ops.dart';
 import 'cache.dart';
@@ -1556,7 +1559,8 @@ final class FileStore
   /// Where the lock file cannot be opened (another user made it, a read-only
   /// directory) or the file system knows no locks, [body] runs all the same,
   /// apart from the calls of this isolate alone: a logout that several
-  /// requests take for theirs is better than one that never succeeds.
+  /// requests take for theirs is better than one that never succeeds. The log
+  /// says so once ([_warnNoLock]).
   @internal
   static Future<T> oneAtATime<T>(
     File lock,
@@ -1601,8 +1605,11 @@ final class FileStore
           held = !await (shared
               ? mutex.lockShared(left)
               : mutex.lockAlone(left));
-        } on FileSystemException {
+        } on FileSystemException catch (error) {
           // No lock to be had here, now or later: see above.
+          unawaited(
+            CancellationToken.uncancellable(() => _warnNoLock(lock, error)),
+          );
         }
         if (held) {
           throw tooLong();
@@ -1613,6 +1620,48 @@ final class FileStore
       }
     } finally {
       leave();
+    }
+  }
+
+  /// The lock files of [_warnNoLock] in this isolate.
+  static final Set<String> _warned = {};
+
+  /// Logs that [lock] cannot be used, because of [error], and what to do: once
+  /// for each process, whose isolates ask the coordinator which of them is the
+  /// first. Never fails, and nobody waits for it.
+  static Future<void> _warnNoLock(File lock, FileSystemException error) async {
+    if (_warned.contains(lock.path)) {
+      return;
+    }
+    try {
+      final container = Container.currentOrNull;
+      final logger = container?.tryMake<Logger>();
+      if (container == null || logger == null) {
+        return; // Nowhere to say it yet.
+      }
+      _warned.add(lock.path);
+      if (container.tryMake<CoordinatorChannel>() case final channel?) {
+        try {
+          final first = await ProcessStore(channel)
+              .add('daravel:no-file-lock:${lock.path}', true);
+          if (!first) {
+            return;
+          }
+        } on Exception {
+          // Without the coordinator each isolate says it.
+        }
+      }
+      logger.warning(
+        'The lock file ${lock.path} cannot be used '
+        '(${error.message}: ${error.osError}). Calls for one key or session '
+        'in this directory take turns only within each isolate until it can. '
+        'Run all processes that use the directory as one user, and give that '
+        'user the file, or delete it. If that is so already, the system '
+        'refuses file locks there: allow them (`k` in an AppArmor profile), '
+        'or use another directory.',
+      );
+    } on Object {
+      // A logger that fails: the call goes on all the same.
     }
   }
 

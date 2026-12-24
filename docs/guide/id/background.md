@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:00f2ae2886f8 -->
+<!-- sha256:e48020d78aba -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -38,7 +38,9 @@ milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
 gilirannya sendiri, jadi yang sudah dilupakan tidak ditulis kembali oleh
 `replace`, seperti di setiap store. `put`, `replace`, dan `forget` tidak
 menunggu giliran keempat operasi pertama: `increment` atau `touch` pada saat
-yang sama bisa menimpanya dengan nilai yang sudah dibacanya. `increment` pada store
+yang sama bisa menimpanya dengan nilai yang sudah dibacanya. `flush` pada store
+`file` juga tidak menunggu giliran: `replace` pada saat yang sama bisa menulis
+kembali key-nya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
 galat, sedangkan Laravel menjawab `false`; store `memory`,
