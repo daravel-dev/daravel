@@ -1,6 +1,6 @@
 name: horizon_demo
 description: A Daravel Horizon demo application (queue supervisors and dashboard).
-version: 1.32.0
+version: 1.32.1
 publish_to: none
 
 environment:

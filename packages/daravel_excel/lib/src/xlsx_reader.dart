@@ -1,24 +1,11 @@
-import 'dart:convert';
-
 import 'package:xml/xml_events.dart';
 
 import 'cells.dart';
 import 'format.dart';
+import 'sheet_rows.dart';
 import 'xls_reader.dart' show XlsReader;
+import 'xml_chunks.dart';
 import 'zip.dart';
-
-/// A sheet row as read: its 1-based [number] in the sheet and its cells
-/// from column A, `null` for empty ones.
-final class SheetRow {
-  /// Row [number] (from 1) with its [cells].
-  const SheetRow(this.number, this.cells);
-
-  /// The row number, from 1.
-  final int number;
-
-  /// The cell values, in column order.
-  final List<Object?> cells;
-}
 
 /// A sheet of a workbook: its [name] and where its XML lives.
 final class SheetInfo {
@@ -49,9 +36,15 @@ final class XlsxReader {
   final bool date1904;
   final List<String> _shared;
 
-  /// The largest part loaded whole (workbook, relationships, shared
-  /// strings): a defence against ZIP bombs.
+  /// The most XML, inflated, that is held at once: of a part loaded whole
+  /// (workbook, relationships, shared strings), or of one row of a sheet. A
+  /// larger one is a [ZipFormatException].
   static const int maxPartBytes = 256 * 1024 * 1024;
+
+  /// The most relationships of a workbook: one for each sheet and a few more.
+  /// All are kept until the workbook is open. A workbook with more is a
+  /// [ZipFormatException].
+  static const int _maxRelationships = 65536;
 
   /// Opens the workbook in [source]. A legacy `.xls` workbook throws a
   /// [ZipFormatException] that names [XlsReader]; another OLE2 compound
@@ -74,33 +67,45 @@ final class XlsxReader {
     }
     final rels = <String, (String, String)>{};
     if (zip.entries.containsKey('xl/_rels/workbook.xml.rels')) {
-      await for (final event in _events(zip, 'xl/_rels/workbook.xml.rels')) {
+      await for (final event in _part(zip, 'xl/_rels/workbook.xml.rels')) {
         if (event is XmlStartElementEvent &&
-            _local(event.name) == 'Relationship') {
-          final id = _attr(event, 'Id');
-          final target = _attr(event, 'Target');
-          final type = _attr(event, 'Type') ?? '';
+            localName(event.name) == 'Relationship') {
+          final id = attributeOf(event, 'Id');
+          final target = attributeOf(event, 'Target');
+          final type = attributeOf(event, 'Type') ?? '';
           if (id != null && target != null) {
+            if (rels.length == _maxRelationships) {
+              throw const ZipFormatException(
+                'The workbook has more than $_maxRelationships relationships.',
+              );
+            }
             rels[id] = (type, _resolve(target));
           }
         }
       }
     }
     final sheets = <SheetInfo>[];
+    final paths = <String>{};
     var date1904 = false;
-    await for (final event in _events(zip, 'xl/workbook.xml')) {
-      if (event is XmlStartElementEvent && _local(event.name) == 'workbookPr') {
+    await for (final event in _part(zip, 'xl/workbook.xml')) {
+      if (event is XmlStartElementEvent &&
+          localName(event.name) == 'workbookPr') {
         // An xsd:boolean.
-        final value = _attr(event, 'date1904');
+        final value = attributeOf(event, 'date1904');
         date1904 = value == '1' || value == 'true';
       }
-      if (event is XmlStartElementEvent && _local(event.name) == 'sheet') {
-        final id = _attr(event, 'id');
+      if (event is XmlStartElementEvent && localName(event.name) == 'sheet') {
+        final id = attributeOf(event, 'id');
         final path = id == null ? null : rels[id]?.$2;
         if (path != null) {
+          // It would be read once for each of them, and a sheet takes a few
+          // dozen bytes here.
+          if (!paths.add(path)) {
+            throw ZipFormatException('Two sheets of the workbook are $path.');
+          }
           sheets.add(
             SheetInfo(
-              _attr(event, 'name') ?? 'Sheet${sheets.length + 1}',
+              attributeOf(event, 'name') ?? 'Sheet${sheets.length + 1}',
               path,
             ),
           );
@@ -114,14 +119,16 @@ final class XlsxReader {
         .firstOrNull;
     if (sharedPath != null && zip.entries.containsKey(sharedPath)) {
       var text = StringBuffer();
+      var inItem = false;
       var inText = false;
       var phonetic = 0;
-      await for (final event in _events(zip, sharedPath)) {
+      await for (final event in _part(zip, sharedPath)) {
         switch (event) {
           case XmlStartElementEvent(:final name, :final isSelfClosing):
-            switch (_local(name)) {
+            switch (localName(name)) {
               case 'si':
                 text = StringBuffer();
+                inItem = !isSelfClosing;
                 if (isSelfClosing) {
                   shared.add('');
                 }
@@ -131,8 +138,10 @@ final class XlsxReader {
                 inText = !isSelfClosing;
             }
           case XmlEndElementEvent(:final name):
-            switch (_local(name)) {
-              case 'si':
+            switch (localName(name)) {
+              // Once for each `<si>`: no copy of the text for a lone `</si>`.
+              case 'si' when inItem:
+                inItem = false;
                 shared.add(text.toString());
               case 'rPh':
                 phonetic--;
@@ -152,166 +161,35 @@ final class XlsxReader {
 
   /// The rows of [sheet], in order, with their row numbers.
   Stream<SheetRow> rows(SheetInfo sheet) async* {
-    var cells = <Object?>[];
-    var rowNumber = 0;
-    var column = 0;
-    String? type;
-    var valueText = StringBuffer();
-    var inline = StringBuffer();
-    var inValue = false;
-    var inInlineText = false;
-    var hasValue = false;
-
-    Object? cellValue() {
-      final raw = valueText.toString();
-      switch (type) {
-        case 's':
-          final index = int.tryParse(raw.trim());
-          return index != null && index >= 0 && index < _shared.length
-              ? _shared[index]
-              : null;
-        case 'inlineStr':
-          return inline.toString();
-        case 'str' || 'e':
-          return raw;
-        case 'b':
-          return raw.trim() == '1';
-        default:
-          if (!hasValue) return null;
-          final text = raw.trim();
-          return int.tryParse(text) ?? double.tryParse(text) ?? text;
+    final rows = SheetRows(sheet._path, _shared, maxHeld: maxPartBytes);
+    await for (final chunk in _zip.read(sheet._path)) {
+      for (final row in rows.add(chunk)) {
+        yield row;
       }
     }
-
-    await for (final event in _events(_zip, sheet._path, maxBytes: null)) {
-      switch (event) {
-        case XmlStartElementEvent(:final name, :final isSelfClosing):
-          switch (_local(name)) {
-            case 'row':
-              rowNumber =
-                  int.tryParse(_attr(event, 'r') ?? '') ?? rowNumber + 1;
-              cells = <Object?>[];
-              column = 0;
-              if (isSelfClosing) {
-                yield SheetRow(rowNumber, cells);
-              }
-            case 'c':
-              final ref = _attr(event, 'r');
-              column = ref == null ? column : _referenceColumn(ref);
-              // Cells without `r` count on from the last: past XFD too, a
-              // row is longer than a worksheet allows.
-              if (column >= maxColumns) {
-                throw const FormatException(
-                  'A row holds more than the $maxColumns columns a worksheet '
-                  'allows.',
-                );
-              }
-              type = _attr(event, 't');
-              valueText = StringBuffer();
-              inline = StringBuffer();
-              hasValue = false;
-              if (isSelfClosing) {
-                column++;
-              }
-            case 'v':
-              inValue = !isSelfClosing;
-              hasValue = true;
-            case 't':
-              inInlineText = !isSelfClosing;
-          }
-        case XmlEndElementEvent(:final name):
-          switch (_local(name)) {
-            case 'v':
-              inValue = false;
-            case 't':
-              inInlineText = false;
-            case 'c':
-              final cell = cellValue();
-              if (cell != null) {
-                // At its column, as PhpSpreadsheet writes a cell by its
-                // coordinate: a reference given twice, or going back, sets
-                // that cell again (the last one wins) instead of growing the
-                // row, which so never passes maxColumns.
-                if (column < cells.length) {
-                  cells[column] = cell;
-                } else {
-                  while (cells.length < column) {
-                    cells.add(null);
-                  }
-                  cells.add(cell);
-                }
-              }
-              column++;
-            case 'row':
-              yield SheetRow(rowNumber, cells);
-          }
-        case XmlTextEvent(value: final text) ||
-            XmlCDATAEvent(value: final text):
-          if (inValue) {
-            valueText.write(text);
-          }
-          if (inInlineText) {
-            inline.write(text);
-          }
-        default:
-      }
+    for (final row in rows.close()) {
+      yield row;
     }
   }
 
   /// Closes the file.
   Future<void> close() => _zip.close();
 
-  /// The XML of [path]. Only the rows of a sheet, which are handed on one by
-  /// one, are read without a limit: whatever is held whole has one, wherever
-  /// the workbook says that it lies.
-  static Stream<XmlEvent> _events(
+  /// The XML events of [path], a part that is held whole.
+  static Stream<XmlEvent> _part(ZipReader zip, String path) =>
+      _batches(zip, path).expand((events) => events);
+
+  static Stream<Iterable<XmlEvent>> _batches(
     ZipReader zip,
-    String path, {
-    int? maxBytes = maxPartBytes,
-  }) => zip
-      .read(path, maxBytes: maxBytes)
-      .transform(const Utf8Decoder(allowMalformed: true))
-      .toXmlEvents()
-      .normalizeEvents()
-      .flatten();
-
-  /// The zero-based column of the cell reference [ref] (`B7` → 1): one
-  /// or more letters, then one or more digits, nothing else, as
-  /// PhpSpreadsheet's `Coordinate::coordinateFromString` reads it. Any
-  /// other shape (`""`, `1A1`, `12A34B5`) is a [FormatException]; it used
-  /// to have its digits dropped wherever they were.
-  static int _referenceColumn(String ref) {
-    var letters = 0;
-    while (letters < ref.length && _isLetter(ref.codeUnitAt(letters))) {
-      letters++;
+    String path,
+  ) async* {
+    final xml = XmlChunks(path);
+    await for (final chunk in zip.read(path, maxBytes: maxPartBytes)) {
+      final events = xml.add(chunk);
+      events.forEach(xml.pass);
+      yield events;
     }
-    var digits = letters;
-    while (digits < ref.length && _isDigit(ref.codeUnitAt(digits))) {
-      digits++;
-    }
-    if (letters == 0 || digits == letters || digits != ref.length) {
-      final shown = ref.length <= 16 ? ref : '${ref.substring(0, 16)}…';
-      throw FormatException('Not a cell reference: "$shown"');
-    }
-    return columnIndex(ref.substring(0, letters));
-  }
-
-  static bool _isLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7a;
-
-  static bool _isDigit(int c) => c >= 0x30 && c <= 0x39;
-
-  static String _local(String name) {
-    final colon = name.indexOf(':');
-    return colon < 0 ? name : name.substring(colon + 1);
-  }
-
-  static String? _attr(XmlStartElementEvent event, String local) {
-    for (final attribute in event.attributes) {
-      if (_local(attribute.name) == local) {
-        return attribute.value;
-      }
-    }
-    return null;
+    yield xml.close();
   }
 
   /// A relationship target relative to `xl/`, or absolute from the root.

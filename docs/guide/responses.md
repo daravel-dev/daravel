@@ -425,10 +425,15 @@ written against either backend works with both. On top of that:
   resume from the last `id` it received.
 - A client that stops reading (a paused tab, a phone on a bad network) is
   not queued for without limit: the source is read as fast as it produces,
-  and once more than `maxBufferedBytes` (1 MiB) wait for the client, the
-  stream ends with `retry: 1000` instead of its end event and the source is
-  cancelled, so `EventSource` reconnects a second later. One event larger
-  than that, or several sent at once, still reach a client that reads. Pass
+  and once more than `maxBufferedBytes` (1 MiB) wait for the client and do
+  not become less for a quarter of a second, the stream ends with
+  `retry: 1000` instead of its end event and the source is cancelled, so
+  `EventSource` reconnects a second later. One event larger than that still
+  reaches a client that reads, and so do several sent at once; the stream
+  goes on when each write ends within that quarter of a second, so send
+  large data in several events. Past four times `maxBufferedBytes` the
+  stream ends without waiting: count with that much memory for a client
+  that is behind. Pass
   `maxBufferedBytes: null` to pause the source while the client is behind
   instead, for a generator that honours pause.
 
@@ -652,8 +657,8 @@ void sessionRoutes(Router router) {
   `bench/`).
 
 A client that stops reading costs one frame per event name. With
-`Response.sse`'s default `maxBufferedBytes`, it is cut off past 1 MiB and
-leaves the channel. When all the events of a channel together can be
+`Response.sse`'s default `maxBufferedBytes`, it is cut off when it stays
+past 1 MiB and leaves the channel. When all the events of a channel together can be
 larger than that, set a larger `maxBufferedBytes`, or a client on a slow
 network is cut off again at every reconnect, by the state it gets first.
 With `maxBufferedBytes: null`, the channel holds the

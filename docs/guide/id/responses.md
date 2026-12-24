@@ -416,7 +416,7 @@ terlalu besar untuk ditahan, atau yang perlu mulai dibaca klien sebelum
 query halaman terakhir berjalan; gunakan paginasi bila memungkinkan.
 
 ## Server-sent events dan WebSocket
-<!-- sha256:7041f4dd8a27 -->
+<!-- sha256:420b1b6d57d4 -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -451,11 +451,15 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   diterimanya.
 - Client yang berhenti membaca (tab yang di-pause, ponsel di jaringan buruk)
   tidak diantrekan tanpa batas: sumber dibaca secepat ia menghasilkan, dan
-  begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client, stream
-  diakhiri dengan `retry: 1000` alih-alih event penutupnya dan sumber
-  dibatalkan, sehingga `EventSource` tersambung ulang sedetik kemudian. Satu
-  event yang lebih besar dari itu, atau beberapa yang dikirim sekaligus,
-  tetap sampai ke client yang membaca. Beri
+  begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client dan tidak
+  berkurang selama seperempat detik, stream diakhiri dengan `retry: 1000`
+  alih-alih event penutupnya dan sumber dibatalkan, sehingga `EventSource`
+  tersambung ulang sedetik kemudian. Satu event yang lebih besar dari itu
+  tetap sampai ke client yang membaca, begitu juga beberapa yang dikirim
+  sekaligus; stream berlanjut kalau setiap penulisan selesai dalam
+  seperempat detik itu, jadi kirim data besar dalam beberapa event. Lewat
+  empat kali `maxBufferedBytes`, stream langsung diakhiri: perhitungkan
+  memori sebanyak itu untuk client yang tertinggal. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
 
@@ -617,7 +621,7 @@ Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ini.
 
 ### State channel
-<!-- sha256:5ffbf5160201 -->
+<!-- sha256:6f94cdbcb8b0 -->
 
 Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
 berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream
@@ -697,7 +701,7 @@ void sessionRoutes(Router router) {
 
 Client yang berhenti membaca hanya memakan satu frame per nama event.
 Dengan `maxBufferedBytes` bawaan `Response.sse`, client itu diputus
-setelah 1 MiB dan keluar dari channel. Kalau semua event sebuah channel
+kalau tetap tertinggal lebih dari 1 MiB, dan keluar dari channel. Kalau semua event sebuah channel
 bersama-sama bisa lebih besar dari itu, beri `maxBufferedBytes` yang lebih
 besar; kalau tidak, client di jaringan lambat diputus lagi setiap kali
 tersambung ulang, oleh state yang pertama ia terima.

@@ -149,13 +149,13 @@ void main() {
     timeout: timeout(),
     () async {
       final server = await start();
-      await server.until(
-        'three pids',
-        () async => !(await server.pids).contains(null),
-      );
+      // Not only that each answers: the supervisor looks now and then, and
+      // one that ends before it was seen to listen fails the whole start.
+      await server.seen('3 processes listening');
       server
         ..serving = await server.pids
         ..write('hang', 'wait');
+      expect(server.serving, everyElement(isNotNull));
       Process.killPid(server.serving[1]!, ProcessSignal.sigkill);
       await server.seen('Received SIGTERM while starting');
       server.unhang();

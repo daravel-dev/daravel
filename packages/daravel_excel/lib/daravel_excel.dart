@@ -19,9 +19,10 @@ export 'src/exporter.dart' show ExcelType;
 export 'src/failure.dart';
 export 'src/format.dart' show UnsupportedSpreadsheetFormatException;
 export 'src/ole2.dart' show XlsFormatException;
+export 'src/sheet_rows.dart' show SheetRow;
 export 'src/styles.dart'
     show BorderStyle, CellStyle, HorizontalAlignment, VerticalAlignment;
 export 'src/xls_reader.dart' show XlsReader;
-export 'src/xlsx_reader.dart' show SheetInfo, SheetRow, XlsxReader;
+export 'src/xlsx_reader.dart' show SheetInfo, XlsxReader;
 export 'src/xlsx_writer.dart' show XlsxWriter;
 export 'src/zip.dart' show RandomAccessSource, ZipFormatException;

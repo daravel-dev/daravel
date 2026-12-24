@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import '../server/process_supervisor.dart' show watchSupervisorParent;
 
@@ -25,7 +26,8 @@ final class StartStop {
   /// environment that says so is loaded by the boot.
   final Duration Function() within;
 
-  /// Tells that the stop took longer than [within].
+  /// Tells that the stop took longer than [within]. The process waits for
+  /// it, so it has to end; it exits also when this fails.
   final Future<void> Function(Duration within) onOverdue;
 
   final List<StreamSubscription<ProcessSignal>> _signals = [];
@@ -48,7 +50,8 @@ final class StartStop {
   bool _parentGone = false;
 
   /// What to do when the parent goes away once the server runs, in place of
-  /// [stop].
+  /// [stop]. The process waits for it, so it has to end, and exits then,
+  /// also when it fails.
   Future<void> Function()? onParentGone;
 
   /// Hears the signals until [handOver].
@@ -72,7 +75,8 @@ final class StartStop {
         _parentGone = true;
         if (onParentGone case final gone?) {
           _asked = true;
-          await gone();
+          // Nobody else ends an orphan, which would keep its port.
+          await _exitAfter(gone);
         } else {
           _ask('Parent process is gone');
         }
@@ -88,11 +92,48 @@ final class StartStop {
     // process at once.
     handOver();
     final limit = within();
-    _deadline = Timer(limit, () async {
-      await onOverdue(limit);
-      exit(0);
-    });
+    _deadline = Timer(
+      limit,
+      () => unawaited(_exitAfter(() => onOverdue(limit))),
+    );
     stop(why);
+  }
+
+  /// Ends the process with 0 after [last], as a stop that was asked for
+  /// does, whatever that meets: a process manager takes another code for a
+  /// crash.
+  Future<void> _exitAfter(Future<void> Function() last) async {
+    void report(Object? error) =>
+        stderr.writeln('While the process exits: $error');
+    try {
+      // An error that nothing catches ends the process with 255 before the
+      // exit below. It may come from any zone: what guards a server hands on
+      // the errors of an application that has not booted.
+      final reported = Completer<void>();
+      final uncaught = RawReceivePort((Object? message) {
+        if (message case [final Object? error, ...]) {
+          report(error);
+        } else {
+          reported.complete();
+        }
+      });
+      Isolate.current
+        ..addErrorListener(uncaught.sendPort)
+        ..setErrorsFatal(false);
+      try {
+        await last();
+      } on Object catch (error) {
+        report(error);
+      }
+      // The errors come as messages, each in a later turn: this one comes
+      // after those of all that has run by now.
+      await Future<void>.delayed(Duration.zero);
+      uncaught.sendPort.send(null);
+      await reported.future;
+      await stderr.flush().timeout(const Duration(seconds: 1));
+    } finally {
+      exit(0);
+    }
   }
 
   /// Leaves the signals to what serves, which watches them by now.

@@ -55,7 +55,11 @@ final class SharedResult<T> {
 
   /// Completes, with nothing, when the computation has ended, whether it
   /// succeeded or failed; never fails.
-  Future<void> get done => _settled;
+  Future<void> get done async {
+    // Not the future of the outcome itself: a `timeout` on it would refuse
+    // an `onTimeout` that returns nothing.
+    await _settled;
+  }
 }
 
 final class _Outcome<T> {

@@ -138,6 +138,21 @@ void stopHeld(
     },
   );
 
+  test(
+    'what the log says then is written by a handler that uses a facade',
+    () async {
+      final (code, output) = await stopped(['/timer'], modes: ['log']);
+      expect(code, 0);
+      final kept = output.split('\n').where((l) => l.startsWith('kept for'));
+      expect(
+        kept.last,
+        'kept for Held: $held, but 3 s later its process still '
+        'runs: something of the application (a timer, a listener, an open '
+        'connection) keeps it. The process ends now.',
+      );
+    },
+  );
+
   test('a withShutdown hook that never ends: the log names it', () async {
     final (code, output) = await stopped([], modes: ['hook']);
     expect(code, 0);
