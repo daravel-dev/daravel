@@ -8,7 +8,6 @@ import 'pg_alarm.dart';
 import 'pg_client.dart';
 import 'pg_connection.dart';
 import 'pg_errors.dart';
-import 'pg_shared_reads.dart' show PgReadHistory;
 import 'pg_statement.dart';
 
 /// A pool of [PgWireConnection]s with the rules of the pool of
@@ -169,8 +168,9 @@ final class PgWirePool implements PgPool {
     }
   }
 
-  /// When a connection last went from one user to the next.
-  int _passedOn = -PgReadHistory.longPatience;
+  /// When a connection last went from one user to the next: whoever waited for
+  /// it goes on in the same turn of the event loop.
+  int _passedOn = 0;
 
   /// How many connections that become free are for [_waiters], because reads
   /// were kept away from them for that: for whoever is first among these by
@@ -500,7 +500,10 @@ final class PgWirePool implements PgPool {
 
   PgLine _begin(PgWireConnection connection, int now) {
     final line = PgLine._(
-      connection..beginSharing(hasRoom: (now) => _hasRoom(connection, now)),
+      connection..beginSharing(
+        hasRoom: (now) => _hasRoom(connection, now),
+        endSooner: (time, now) => _endSooner(connection, time, now),
+      ),
       now,
     );
     _lines.add(line);
@@ -513,14 +516,25 @@ final class PgWirePool implements PgPool {
     return line;
   }
 
+  /// Whether another connection than [stuck] gets on at [now] and has ended its
+  /// last statement in less than [time]. That one has begun, or that a
+  /// connection went to its next user, says nothing: so it does on a server
+  /// that is slow for all. No longer once the pool closes: those that were not
+  /// sent would find no other.
+  bool _endSooner(PgWireConnection stuck, int time, int now) =>
+      !_isClosing &&
+      _all.any(
+        (other) =>
+            !identical(other, stuck) &&
+            other.endsWithin(time, now) &&
+            other.moves(now),
+      );
+
   /// Whether a read would get on at [now] on another connection than [stuck].
-  /// When no other moves either, nor goes from one user to the next, it is the
-  /// server that is slow, and to cancel would only give it more to do.
   bool _hasRoom(PgWireConnection stuck, int now) =>
       !_isClosing &&
       (_free.isNotEmpty ||
           _taken < _room ||
-          now - _passedOn < PgReadHistory.longPatience ||
           _lines.any(
             (line) =>
                 !identical(line.connection, stuck) &&

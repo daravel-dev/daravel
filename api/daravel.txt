@@ -1749,6 +1749,7 @@ ctor PersonalAccessToken.new(tokenableId:) required Object
 ctor PersonalAccessToken.new(tokenableType:) required String
 ctor PgAlarm.new generative
 ctor PgAlarm.new(0) required int Function(int)
+ctor PgCancelBudget.new generative
 ctor PgReadHistory.new generative
 ctor PgRoundTrip.new generative
 ctor PhpJsonEncoder.new const generative
@@ -4217,6 +4218,7 @@ lib database_driver.dart ColumnSelect
 lib database_driver.dart ColumnTable
 lib database_driver.dart OpenTransaction
 lib database_driver.dart PgAlarm
+lib database_driver.dart PgCancelBudget
 lib database_driver.dart PgReadHistory
 lib database_driver.dart PgRoundTrip
 lib database_driver.dart ResultBuffer
@@ -11585,6 +11587,11 @@ member PersonalAccessToken.tokenableType field final String
 member PgAlarm.by method -> void
 member PgAlarm.by(0) required int
 member PgAlarm.stop method -> void
+member PgCancelBudget.ended method -> void
+member PgCancelBudget.isSpent getter -> bool
+member PgCancelBudget.most field static const int
+member PgCancelBudget.share field static const int
+member PgCancelBudget.spend method -> void
 member PgReadHistory.doubtfulTime field static const int
 member PgReadHistory.isShort field var bool
 member PgReadHistory.longPatience field static const int
@@ -17921,6 +17928,7 @@ type PendingMail final class
 type PendingRequest final class
 type PersonalAccessToken final class
 type PgAlarm final class
+type PgCancelBudget final class
 type PgReadHistory final class
 type PgRoundTrip final class
 type PhpJsonEncoder final class

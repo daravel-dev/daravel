@@ -1123,7 +1123,9 @@ atau `row.function` tidak terlihat olehnya. Ia juga tidak tahu bahwa `lower(id)`
 adalah fungsi Anda sendiri bila Anda membuat `lower(integer)` di samping milik
 PostgreSQL. Isi `DB_PGSQL_SHARED_READS=0` bila lewat salah satu jalan itu query Anda
 mencapai fungsi buatan sendiri yang menulis, mengambil lock, atau mengubah
-setelan (fungsi `VOLATILE`).
+setelan (fungsi `VOLATILE`). Policy row-level security juga tidak ada di dalam
+teks query: isi `0` juga bila salah satunya memanggil fungsi seperti itu, karena
+query baca yang dijalankan sekali lagi akan memanggilnya sekali lagi.
 
 Harganya: koneksi yang bermasalah membawa lebih dari satu query baca:
 
@@ -1144,9 +1146,14 @@ Bila setelan ini mati, tidak ada query baca yang dikirim lagi.
 Dua hal lagi yang perlu diketahui:
 
 - Query baca yang tadinya pendek bisa saja kali ini lambat, karena nilainya lain
-  atau tertahan lock. Setelah 50 ms, bila ada koneksi lain yang lancar, yang
-  antre di belakangnya tidak menunggu lagi: yang belum dikirim pindah ke koneksi
-  lain, dan yang lambat dibatalkan lalu dijalankan sekali lagi, sendirian. Apa
+  atau tertahan lock. Setelah 50 ms, bila statement di koneksi lain selesai
+  dalam waktu kurang dari setengah waktu yang sudah ia habiskan, ia dibatalkan.
+  Yang sudah dikirim di belakangnya mendapat jawabannya, yang belum dikirim
+  pindah ke koneksi lain, dan yang lambat dijalankan sekali lagi: di koneksi yang
+  sama, setelah mereka dan sendirian, dalam sisa waktunya. Beberapa query lambat
+  di satu koneksi berjalan bergantian. Bila server sedang lambat untuk semua,
+  tidak ada yang dibatalkan, dan setelah 20 yang pertama tidak pernah lebih dari
+  satu di antara lima puluh. Apa
   pun yang sudah dilakukan query yang dibatalkan itu diurungkan oleh PostgreSQL. Query yang
   lambat itu selesai sedikit lebih lama, log PostgreSQL mencatat
   `canceling statement due to user request`, dan
@@ -1200,10 +1207,13 @@ Harganya:
   sampai delapan setiap kalinya. Koneksinya ditutup, dan query baca berikutnya
   membuka yang baru.
 - Query baca yang pendek menunggu yang paling lambat di antara yang dikirim
-  bersamanya. Setelah 50 ms, bila ada koneksi lain yang lancar, Daravel
-  menghentikan yang lambat itu dengan `KILL QUERY`, yang juga mengurungkan
-  perubahannya (kecuali di tabel MyISAM), lalu menjalankannya sekali lagi,
-  sendirian. `db_pool_reads_sent_again_total` menghitungnya.
+  bersamanya. Setelah 50 ms, bila statement di tempat lain selesai dalam waktu
+  kurang dari setengah waktu yang sudah dihabiskan query itu, Daravel
+  menghentikannya dengan `KILL QUERY`, yang juga mengurungkan perubahannya
+  (kecuali di tabel MyISAM), lalu menjalankannya sekali lagi: di koneksi yang
+  sama, setelah yang lain dan sendirian. Seperti di PostgreSQL, ini hanya untuk
+  sedikit query, dan tidak terjadi bila server sedang lambat untuk semua.
+  `db_pool_reads_sent_again_total` menghitungnya.
 - Server database yang tidak punya sisa CPU bisa menjadi lebih lambat karenanya.
   Dalam satu pengujian aplikasi di server dengan dua core yang sibuk, di
   samping lima query berdurasi 2 ms sekaligus, 5 % query baca pendek yang paling

@@ -8,11 +8,16 @@ import 'pg_alarm.dart';
 /// connection.
 final class PgNotRun implements Exception {
   /// Because of [cause]; [wasSent] says whether the server had it.
-  PgNotRun(this.cause, {this.wasSent = false});
+  PgNotRun(this.cause, {this.wasSent = false}) : isStopped = false;
 
-  /// What happened to the connection.
+  /// Cancelled for the reads behind it, on a connection that is whole
+  /// ([PgWireConnection.again]); [cause] is what the server said.
+  PgNotRun.stopped(this.cause) : wasSent = true, isStopped = true;
+
+  /// What happened to it, or to the connection.
   final Object cause;
   final bool wasSent;
+  final bool isStopped;
 
   @override
   String toString() => '${wasSent ? 'Not run' : 'Never sent'}: $cause';
@@ -81,6 +86,27 @@ final class PgReadHistory {
     _doubt = 0;
     _restsUntil = now + restTime;
   }
+}
+
+/// How many reads may be cancelled for those behind them: a small share of all
+/// statements, whatever the rule for each of them says. Each such cancel costs
+/// the server a second run, and the pool a connection.
+final class PgCancelBudget {
+  /// One for so many statements, and so many at once.
+  static const int share = 50, most = 20;
+  int _saved = share * most;
+
+  /// A statement has ended.
+  void ended() {
+    if (_saved < share * most) {
+      _saved++;
+    }
+  }
+
+  bool get isSpent => _saved < share;
+
+  /// One is cancelled.
+  void spend() => _saved -= share;
 }
 
 /// How long the way to the server and back takes: the shortest run seen

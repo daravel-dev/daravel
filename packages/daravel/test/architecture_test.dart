@@ -640,6 +640,8 @@ const Map<String, String> _knownFutureFields = {
       'awaited only by the caller of its statement; others have _over',
   'database/postgres/pg_connection.dart:quiet': 'completed with no error',
   'database/postgres/pg_connection.dart:settled': 'completed with no error',
+  'database/postgres/pg_connection.dart:stopping':
+      'never fails (a cancel for others keeps its error); awaited with a limit',
   'database/postgres/pg_pool.dart:turn':
       'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':

@@ -250,6 +250,35 @@ void main() {
     expect(history.isShort, isFalse, reason: 'a big one');
   });
 
+  test('Few reads are cancelled for others, whatever happens', () {
+    final budget = PgCancelBudget();
+    var cancels = 0;
+    void cancelAll() {
+      while (!budget.isSpent) {
+        budget.spend();
+        cancels++;
+      }
+    }
+
+    cancelAll();
+    expect(cancels, PgCancelBudget.most);
+    for (var i = 0; i < 1000; i++) {
+      budget.ended();
+      cancelAll();
+    }
+    expect(
+      cancels,
+      PgCancelBudget.most + 1000 ~/ PgCancelBudget.share,
+      reason: 'one for so many reads',
+    );
+    for (var i = 0; i < 100000; i++) {
+      budget.ended();
+    }
+    cancels = 0;
+    cancelAll();
+    expect(cancels, PgCancelBudget.most, reason: 'no more are saved up');
+  });
+
   test('The way to the server does not make a read long', () {
     final trip = PgRoundTrip();
     expect(trip.without(20000), 0);
@@ -521,15 +550,37 @@ void main() {
     },
   );
 
+  /// The last words of a PostgreSQL process, or of something else.
+  List<int> lastWords({
+    String code = '57P01',
+    String? routine = 'ProcessInterrupts',
+  }) => Reply.message('E', [
+    for (final field in [
+      'SFATAL',
+      'VFATAL',
+      'C$code',
+      'Mterminating connection due to administrator command',
+      if (routine != null) 'R$routine',
+    ]) ...[...latin1.encode(field), 0],
+    0,
+  ]);
+
   group('A read that takes long, with others behind it,', () {
     /// Two lines: a slow read with one more sent behind it, and one that gets
     /// on.
     Future<(_Server, PostgresDriver, List<Future<Object?>>)> run({
       int pool = 2,
       int slow = 1,
+      Duration queryTimeout = const Duration(seconds: 5),
+      Duration connectTimeout = const Duration(seconds: 5),
     }) async {
       final server = _Server();
-      final driver = await open(server, pool: pool);
+      final driver = await open(
+        server,
+        pool: pool,
+        queryTimeout: queryTimeout,
+        connectTimeout: connectTimeout,
+      );
       server.hold();
       final heads = [for (var i = 0; i < pool; i++) ask(driver, i)];
       await until(() => server.asked.length == pool);
@@ -570,10 +621,13 @@ void main() {
               .timeout(const Duration(seconds: 3)),
           [11, 13, 14, 15],
         );
-        await until(() => server.asked.length == 10);
+        // One after the other, on the connection they had.
+        await until(() => server.asked.length == 9);
         server.open();
         expect(await all([batch[0], batch[2]]), [10, 12]);
         expect(server.cancels, 1);
+        expect(server.asked, hasLength(10));
+        expect(server.sessions, 2);
         expect(driver.poolUsage()!.readsSentAgain, 2);
       },
     );
@@ -591,10 +645,11 @@ void main() {
           [11, 12, 14, 15, 16, 17, 18],
         );
         expect(watch.elapsedMilliseconds, lessThan(1000));
-        await until(() => server.asked.length == 14);
+        await until(() => server.asked.length == 13);
         server.open();
         expect(await all([batch[0], batch[3]]), [10, 13]);
         expect(server.cancels, 2);
+        expect(server.asked, hasLength(14));
         expect(driver.poolUsage()!.readsSentAgain, 2);
       },
     );
@@ -764,6 +819,154 @@ void main() {
         expect(server.sessions, 3);
       },
     );
+
+    group('and is cancelled for them, still has a connection for its second '
+        'run:', () {
+      test('when others have all the rest for longer than a connection is '
+          'waited for', () async {
+        final (server, driver, batch) = await run(
+          connectTimeout: const Duration(milliseconds: 300),
+        );
+        final end = Completer<void>();
+        final others = [
+          for (var i = 0; i < 4; i++) driver.transaction((_) => end.future),
+        ];
+        final waited = all(others);
+        await until(() => server.cancels == 1);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        server.open();
+        expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+        end.complete();
+        await waited;
+        expect(driver.poolUsage()!.readsSentAgain, 1);
+        expect(await ask(driver, 7), 7);
+        expect(driver.poolUsage()!.inUse, 0);
+      });
+
+      test('when the pool closes meanwhile, which waits for it', () async {
+        final (server, driver, batch) = await run();
+        server.cancelTakes = const Duration(milliseconds: 50);
+        await until(() => server.cancels == 1);
+        var isClosed = false;
+        final closed = driver.close().whenComplete(() => isClosed = true);
+        await until(() => server.asked.length == 9);
+        expect(isClosed, isFalse);
+        server.open();
+        expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+        await closed;
+      });
+
+      test('when the server has none left to give', () async {
+        final (server, driver, batch) = await run();
+        server.room = 0;
+        await all(batch.skip(1));
+        await until(() => server.asked.length == 9);
+        server.open();
+        expect(await batch.first, 10);
+        expect(server.refused, 0);
+        expect(await ask(driver, 7), 7);
+      });
+
+      test('and another when that one ends before it', () async {
+        final (server, driver, batch) = await run();
+        // With one more behind it, which holds it back.
+        server.holdOnly({10, 14});
+        await until(() => server.cancels == 1);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        server.drop(of: 14);
+        server.open();
+        final got = await all(batch);
+        expect(got.removeAt(4), isA<Exception>(), reason: 'it was begun');
+        expect(got, [10, 11, 12, 13, 15]);
+        expect(await ask(driver, 7), 7);
+      });
+    });
+
+    test('and is cancelled for them has the one time it had', () async {
+      final (server, driver, batch) = await run(
+        queryTimeout: const Duration(milliseconds: 400),
+      );
+      final watch = Stopwatch()..start();
+      expect(await all([batch.first]), [isA<TimeoutException>()]);
+      expect(watch.elapsedMilliseconds, inInclusiveRange(300, 600));
+      expect(server.cancels, 2, reason: 'for the others, and at its end');
+      server.open();
+      expect(await ask(driver, 7), 7);
+    });
+
+    test('and is stopped by the server itself when it runs again: that is its '
+        'answer', () async {
+      final (server, _, batch) = await run();
+      await until(() => server.asked.length == 9);
+      server
+        ..answers[10] = ((right) => [
+          for (final message in _split(right).takeWhile((m) => m[0] != 0x44))
+            ...message,
+          ...Reply.error('57014', 'canceling statement due to its timeout'),
+          ...Reply.ready(),
+        ])
+        ..open();
+      expect(await all([batch.first]), [
+        isA<pg.ServerException>().having((e) => e.code, 'code', '57014'),
+      ]);
+      expect(server.asked, hasLength(9), reason: 'no third time');
+    });
+
+    test('and is hit by the cancel once more, which came late: nobody is told '
+        'of that', () async {
+      final (server, _, batch) = await run();
+      final passedOn = server.passesOn = Completer<void>();
+      await until(() => server.asked.length == 9);
+      server.cancelHeld();
+      await until(() => server.asked.length == 10);
+      passedOn.complete();
+      server.open();
+      expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+    });
+
+    test(
+      'and is hit once more as its connection ends runs on another',
+      () async {
+        final (server, driver, batch) = await run();
+        final passedOn = server.passesOn = Completer<void>();
+        await until(() => server.asked.length == 9);
+        server
+          ..endsAfterCancel = const []
+          ..cancelHeld();
+        await until(() => server.asked.length == 10);
+        passedOn.complete();
+        server.open();
+        expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+        expect(await ask(driver, 7), 7);
+      },
+    );
+
+    test('and whose connection ends right after its cancel runs on another: '
+        'nobody is told of that cancel', () async {
+      final (server, driver, batch) = await run();
+      server.endsAfterCancel = lastWords();
+      final got = all(batch);
+      await until(() => server.asked.length == 11);
+      server.open();
+      expect(await got, [for (var i = 0; i < 6; i++) 10 + i]);
+      expect(await ask(driver, 7), 7);
+    });
+
+    test('is left alone when the reads elsewhere end no sooner: then the '
+        'server is slow, and a cancel gives it more to do', () async {
+      final server = _Server();
+      const pool = 6;
+      final driver = await open(server, pool: pool);
+      server
+        ..takes = ((session) => Duration(milliseconds: 60 + 4 * session))
+        ..hold();
+      final reads = [for (var i = 0; i < pool * 8; i++) ask(driver, i)];
+      await until(() => server.asked.length >= pool);
+      server.open();
+      expect(await all(reads), [for (var i = 0; i < pool * 8; i++) i]);
+      expect(server.cancels, 0);
+      expect(server.asked, hasLength(pool * 8), reason: 'none ran twice');
+    });
   });
 
   group('A read past its time', () {
@@ -989,21 +1192,6 @@ void main() {
     expect(server.asked, [1, 10, 11, 12, 20, 21, 22]);
     expect(driver.poolUsage()!.inUse, 0);
   });
-
-  /// The last words of a PostgreSQL process, or of something else.
-  List<int> lastWords({
-    String code = '57P01',
-    String? routine = 'ProcessInterrupts',
-  }) => Reply.message('E', [
-    for (final field in [
-      'SFATAL',
-      'VFATAL',
-      'C$code',
-      'Mterminating connection due to administrator command',
-      if (routine != null) 'R$routine',
-    ]) ...[...latin1.encode(field), 0],
-    0,
-  ]);
 
   group('A connection that the server ends', () {
     /// Six reads in one line; the server answers two, says [words] to the
@@ -1639,6 +1827,16 @@ final class _Server {
   /// From the end of a cancel request to the error of what it hit.
   Duration cancelTakes = Duration.zero;
 
+  /// How long a session takes for each answer, by its number.
+  Duration Function(int session)? takes;
+
+  /// While it is not completed, a cancel that was obeyed does not end its own
+  /// connection: whoever sent it does not know that it was passed on.
+  Completer<void>? passesOn;
+
+  /// What it says before it ends a session of which a read was cancelled.
+  List<int>? endsAfterCancel;
+
   /// Whether a cancel hits all that wait, and not only the first.
   bool cancelsAll = false;
 
@@ -1690,11 +1888,33 @@ final class _Server {
   int room = 1 << 30;
   int refused = 0;
 
-  void drop() {
+  /// Ends every session without a word, or only the one that was asked for
+  /// the value [of].
+  void drop({int? of}) {
     for (final session in _open) {
-      session.socket.destroy();
+      if (of == null || _under[session]!.contains(of)) {
+        session.socket.destroy();
+      }
     }
   }
+
+  /// Another cancel arrives for what is held.
+  void cancelHeld() {
+    for (final session in _open) {
+      _cancel(session);
+    }
+  }
+
+  void _cancel(FakeSession session) {
+    final held = _under[session]!.where(_isHeld).toList();
+    final hit = cancelsAll ? held : held.take(1).toList();
+    _under[session]!.removeAll(hit);
+    _cancelled.addAll(hit);
+    _set(_isHeld);
+  }
+
+  final Set<int> _cancelled = {};
+  final Expando<Set<int>> _under = Expando();
 
   /// Says [words] and resets every session (Linux).
   void reset(List<int> words) {
@@ -1723,28 +1943,23 @@ final class _Server {
   Future<void> start({bool tls = false}) async {
     // Each session answers one after the other, and reads on meanwhile.
     final last = Expando<Future<void>>();
-    final cancelled = <int>{};
-    final under = Expando<Set<int>>();
     final known = Expando<Map<String, String>>();
     final tags = Expando<Uint8List>();
-    void onCancel(Uint8List request) {
+    Future<void> onCancel(Uint8List request) async {
       cancels++;
       if (!heedsCancel) {
         return;
       }
-      final session = _open[ByteData.sublistView(request).getInt32(12)];
-      final held = under[session]!.where(_isHeld).toList();
-      final hit = cancelsAll ? held : held.take(1).toList();
-      under[session]!.removeAll(hit);
-      cancelled.addAll(hit);
-      _set(_isHeld);
+      _cancel(_open[ByteData.sublistView(request).getInt32(12)]);
+      await passesOn?.future;
     }
 
     void onBatch(FakeSession session, String type) {
       if (type == '') {
         session.messages.clear();
         if (_open.length >= room) {
-          refused++;
+          // Counted when the client has heard it, not when it is said.
+          unawaited(session.left.then((_) => refused++));
           session.send(
             Reply.error('53300', 'too many clients', severity: 'FATAL'),
           );
@@ -1753,7 +1968,7 @@ final class _Server {
         }
         final welcome = Reply.trustedWith(_open.length);
         _open.add(session);
-        under[session] = {};
+        _under[session] = {};
         unawaited(session.socket.done.then((_) {}, onError: (_) {}));
         if (login?.future case final login?) {
           unawaited(login.then((_) => session.send(welcome)));
@@ -1826,19 +2041,24 @@ final class _Server {
           ? ByteData.sublistView(first).getInt64(0)
           : int.parse(latin1.decode(first));
       asked.add(value);
-      under[session]!.add(value);
+      _under[session]!.add(value);
       final turn = last[session] ?? Future<void>.value();
       last[session] = turn.then((_) async {
         while (_isHeld(value)) {
-          if (cancelled.remove(value)) {
+          if (_cancelled.remove(value)) {
             await Future<void>.delayed(cancelTakes);
             session.send([
               // What it closes comes before anything can be cancelled.
               for (final _ in messages.takeWhile((m) => m.$1 == 'C'))
                 ...Reply.message('3'),
               ...Reply.error('57014', 'canceling statement'),
-              ...Reply.ready(),
+              ...endsAfterCancel ?? Reply.ready(),
             ]);
+            if (endsAfterCancel != null) {
+              _ended.add(session);
+              await session.socket.flush();
+              session.socket.destroy();
+            }
             return;
           }
           await _changed.future;
@@ -1848,6 +2068,9 @@ final class _Server {
           if (_dropped.contains(value)) {
             return;
           }
+        }
+        if (takes?.call(_open.indexOf(session)) case final time?) {
+          await Future<void>.delayed(time);
         }
         final right = [
           for (final (type, _) in messages)
@@ -1866,7 +2089,7 @@ final class _Server {
         if (_ended.contains(session)) {
           return;
         }
-        under[session]!.remove(value);
+        _under[session]!.remove(value);
         if (ends[value] case (final words, final times) when times > 0) {
           ends[value] = (words, times - 1);
           _ended.add(session);

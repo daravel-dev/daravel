@@ -1061,6 +1061,9 @@ view, an operator, a cast or `row.function`, nor that `lower(id)` is one of your
 own when you have made a `lower(integer)` beside the one of PostgreSQL. Set
 `DB_PGSQL_SHARED_READS=0` when your queries reach a function of your own in one
 of these ways that writes, takes a lock or changes a setting (a `VOLATILE` one).
+The policies of row-level security are not in the text either: set it to `0` as
+well when one of them calls such a function, for a read that is run once more
+calls it once more.
 
 What it costs is that a connection in trouble has more than one read on it:
 
@@ -1080,9 +1083,13 @@ and you get the error. With the setting off, no read is ever sent again.
 Two more things to know:
 
 - A read that was short before can be slow this time, for another value or
-  behind a lock. After 50 ms, when another connection gets on, those behind it
-  stop waiting: what was not sent goes elsewhere, and the slow one is cancelled
-  and runs once more, alone. PostgreSQL undoes what a cancelled query did. The
+  behind a lock. After 50 ms, when statements on another connection end in less
+  than half the time it has taken, it is cancelled. Those sent behind it get
+  their answers, what was not sent goes elsewhere, and the slow one runs once
+  more: on the same connection, after them and alone, in the time it has left.
+  Several slow ones on one connection run one after the other. On a server that
+  is slow for everybody none is cancelled, and beyond a first 20 never more than
+  one in fifty. PostgreSQL undoes what a cancelled query did. The
   slow read comes that much later, its log says
   `canceling statement due to user request`, and
   `db_pool_reads_sent_again_total` counts it.
@@ -1129,8 +1136,11 @@ What it costs:
   the reads that are on their way, once for each connection and up to eight
   each time. The connection is closed, and the next read opens another.
 - A short read waits for the slowest one that was sent with it. After 50 ms,
-  when another connection gets on, Daravel stops that one with `KILL QUERY`,
-  which undoes it (not in a MyISAM table), and it runs once more, alone.
+  when statements elsewhere end in less than half the time that one has taken,
+  Daravel stops it with `KILL QUERY`, which undoes it (not in a MyISAM table),
+  and it runs once more: on the same connection, after the others and alone.
+  As on PostgreSQL, that is for few reads, and not on a server that is slow for
+  everybody.
   `db_pool_reads_sent_again_total` counts it.
 - A database server that has no CPU to spare can get slower with it. In one
   test of an application on a server with two busy cores, beside five queries
