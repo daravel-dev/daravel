@@ -159,6 +159,9 @@ impl Link {
         self.armed.store(true, Ordering::Release);
         if p.asleep {
             p.asleep = false;
+            // Without the lock, which is the first thing it takes: it would
+            // wake only to wait for this thread.
+            drop(p);
             self.cv.notify_one();
         } else if let Some(until) = p.polls
             && due.is_some_and(|due| until.is_none_or(|until| due < until))
