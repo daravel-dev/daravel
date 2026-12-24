@@ -6,6 +6,7 @@ import '../query_executor.dart';
 import '../sql_bindings.dart';
 import 'group_limit.dart';
 import 'query_ast.dart';
+import 'select_texts.dart';
 import 'sql_tokens.dart';
 import 'write_texts.dart';
 
@@ -35,6 +36,92 @@ final class Compilation {
   /// The bindings collected so far.
   final List<Object?> bindings = <Object?>[];
 
+  /// The statement so far, in order: a [String] as it is written, or an [int]
+  /// for a list of placeholders ([_bindAll]). The text is made of these and
+  /// of nothing else, which is what lets [SelectTexts] find it by them.
+  ///
+  /// Of one length, with [_count] used: enough for nearly every statement,
+  /// and short enough for the fast allocation of the VM.
+  List<Object?> _pieces = List.filled(24, null);
+  int _count = 0;
+
+  /// Whether the text may be asked for again: not with SQL that the
+  /// application wrote, which may be another each time.
+  bool _again = true;
+
+  void _write(String text) => _add(text);
+
+  void _add(Object piece) {
+    if (_count == _pieces.length) {
+      _pieces = List.filled(_count * 4, null)..setRange(0, _count, _pieces);
+    }
+    _pieces[_count++] = piece;
+  }
+
+  /// Writes the placeholders of [values] with `, ` between them. As one
+  /// piece where they are `?` or `$n`: how many there are, and above it the
+  /// number of the first, or 0 when they have none.
+  void _bindAll(List<Object?> values) {
+    if (!grammar._keepsSelects) {
+      for (var i = 0; i < values.length; i++) {
+        if (i > 0) {
+          _write(', ');
+        }
+        _write(bind(values[i]));
+      }
+      return;
+    }
+    final first = bindings.length + 1;
+    final numbered = grammar.parameter(first) != '?';
+    _add((numbered ? first * _listBound : 0) + values.length);
+    bindings.addAll(values);
+  }
+
+  /// More values than a list can have.
+  static const int _listBound = 0x100000000;
+
+  /// What [write] writes, as a text of its own that is no piece of this.
+  String _taken(void Function() write) {
+    final from = _count;
+    write();
+    final text = _render(_pieces, from, _count);
+    _count = from;
+    return text;
+  }
+
+  /// The whole statement.
+  CompiledQuery _finish() => CompiledQuery(
+    _again && grammar._keepsSelects
+        ? SelectTexts.of(_pieces, _count, _render)
+        : _render(_pieces, 0, _count),
+    bindings,
+  );
+
+  /// The text of [pieces] from [start] to [end]. Static, as nothing else may
+  /// have a say in it: a text is kept for its pieces, whichever grammar
+  /// wrote them.
+  static String _render(List<Object?> pieces, int start, int end) {
+    final buffer = StringBuffer();
+    for (var at = start; at < end; at++) {
+      final piece = pieces[at];
+      if (piece is int) {
+        final first = piece ~/ _listBound;
+        final count = piece % _listBound;
+        for (var i = 0; i < count; i++) {
+          if (i > 0) {
+            buffer.write(', ');
+          }
+          buffer.write(
+            first == 0 ? '?' : PostgresQueryGrammar._placeholder(first + i),
+          );
+        }
+      } else {
+        buffer.write(piece);
+      }
+    }
+    return '$buffer';
+  }
+
   /// Registers [value] and returns its placeholder (`?` or `$n`).
   String bind(Object? value) {
     bindings.add(value);
@@ -47,6 +134,7 @@ final class Compilation {
   /// `$n`, except in strings, quoted names and comments, and `??` is written
   /// as the operator `?`, as [SqlBindings.expand] reads them.
   String raw(RawExpression expression) {
+    _again = false;
     final RawExpression(:sql, bindings: values) = expression;
     if (grammar.parameter(1) != '?') {
       return _numbered(sql, values);
@@ -152,7 +240,7 @@ abstract class QueryGrammar {
       return identifier.sql;
     }
     final text = '$identifier';
-    final known = _wrapped[quoteOpen] ??= {};
+    final known = _names;
     final before = known[text];
     if (before != null) {
       return before;
@@ -172,6 +260,12 @@ abstract class QueryGrammar {
   /// The names quoted before, by the quote: an application has few, and asks
   /// for them with every query. One that is refused is never in here.
   static final Map<String, Map<String, String>> _wrapped = {};
+
+  /// Those with the quotes of this grammar.
+  Map<String, String> get _names => _wrapped[quoteOpen] ??= {};
+
+  static final Map<String, String> _quotedNames = _wrapped['"'] ??= {};
+  static final Map<String, String> _backtickedNames = _wrapped['`'] ??= {};
 
   /// The names kept, for an application that makes them up.
   static const int _keptNames = 1000;
@@ -308,95 +402,131 @@ abstract class QueryGrammar {
   /// The `SELECT` statement of [query].
   CompiledQuery compileSelect(QueryAst query) {
     final c = Compilation(this);
-    final sql = _select(query, c);
-    return CompiledQuery(sql, c.bindings);
+    _select(query, c);
+    return c._finish();
   }
 
-  String _select(QueryAst query, Compilation c) {
+  /// Whether [SelectTexts] keeps the selects of this grammar. Only those of
+  /// the framework's own: nobody knows what another writes, or how often.
+  bool get _keepsSelects => false;
+
+  void _select(QueryAst query, Compilation c) {
     final group = query.groupLimit;
-    return group == null
-        ? _plainSelect(query, c)
-        : _groupLimited(query, group, c);
+    if (group == null) {
+      _plainSelect(query, c);
+    } else {
+      _groupLimited(query, group, c);
+    }
   }
+
+  /// Writes [items] with `, ` between them.
+  static void _list<T>(
+    List<T> items,
+    Compilation c,
+    void Function(T item, Compilation c) write,
+  ) {
+    for (var i = 0; i < items.length; i++) {
+      if (i > 0) {
+        c._write(', ');
+      }
+      write(items[i], c);
+    }
+  }
+
+  /// Writes [column], a name or a [RawExpression].
+  void _name(Object column, Compilation c) =>
+      c._write(column is RawExpression ? c.raw(column) : wrap(column));
 
   /// The `SELECT` of [query]; without its orders, limit and offset unless
-  /// [ordered], and with the columns [extra] gives after the selected ones.
-  String _plainSelect(
+  /// [ordered], and with the columns [extra] writes after the selected ones.
+  void _plainSelect(
     QueryAst query,
     Compilation c, {
     bool ordered = true,
-    String Function()? extra,
+    void Function()? extra,
   }) {
-    final buffer = StringBuffer('SELECT ');
-    if (query.distinct) {
-      buffer.write('DISTINCT ');
-    }
-    final aggregate = query.aggregate;
-    if (aggregate != null) {
-      final column = aggregate.column is RawExpression
-          ? c.raw(aggregate.column as RawExpression)
-          : wrap(aggregate.column);
-      buffer.write(
-        '${aggregate.function.toUpperCase()}(${query.distinct ? 'DISTINCT ' : ''}$column) AS ${_quote('aggregate')}',
-      );
-    } else if (query.columns.isEmpty) {
-      buffer.write('*');
+    if (query.unions.isEmpty) {
+      _rows(query, c, extra);
     } else {
-      buffer.write(query.columns.map((col) => _column(col, c)).join(', '));
-    }
-    if (extra != null) {
-      buffer.write(', ${extra()}');
-    }
-    buffer.write(' FROM ${_from(query, c)}');
-    for (final join in query.joins) {
-      buffer.write(_join(join, c));
-    }
-    final where = _wheres(query.wheres, c);
-    if (where.isNotEmpty) {
-      buffer.write(' WHERE $where');
-    }
-    if (query.groups.isNotEmpty) {
-      buffer.write(
-        ' GROUP BY ${query.groups.map((g) => g is RawExpression ? c.raw(g) : wrap(g)).join(', ')}',
-      );
-    }
-    if (query.havings.isNotEmpty) {
-      buffer.write(' HAVING ${_havings(query.havings, c)}');
-    }
-    if (query.unions.isNotEmpty) {
-      final base = buffer.toString();
-      buffer
-        ..clear()
-        ..write(wrapUnion(base));
-      for (final union in query.unions) {
-        buffer.write(
-          ' UNION ${union.all ? 'ALL ' : ''}${wrapUnion(_select(union.query, c))}',
-        );
-      }
+      _union(query, c, extra);
     }
     if (!ordered) {
-      return buffer.toString();
+      return;
     }
     if (query.orders.isNotEmpty && query.aggregate == null) {
-      buffer.write(
-        ' ORDER BY ${query.orders.map((o) => _order(o, c)).join(', ')}',
-      );
+      c._write(' ORDER BY ');
+      _list(query.orders, c, _order);
     }
-    buffer.write(compileLimitOffset(query.limit, query.offset, c));
-    buffer.write(lockClause(query.lock));
-    return buffer.toString();
+    _limitOffset(query.limit, query.offset, c);
+    if (query.lock != LockMode.none || !_keepsSelects) {
+      c._write(lockClause(query.lock));
+    }
+  }
+
+  void _union(QueryAst query, Compilation c, void Function()? extra) {
+    c._again = false;
+    c._write(wrapUnion(c._taken(() => _rows(query, c, extra))));
+    for (final union in query.unions) {
+      c._write(union.all ? ' UNION ALL ' : ' UNION ');
+      c._write(wrapUnion(c._taken(() => _select(union.query, c))));
+    }
+  }
+
+  /// [_plainSelect] up to its unions.
+  void _rows(QueryAst query, Compilation c, void Function()? extra) {
+    c._write(query.distinct ? 'SELECT DISTINCT ' : 'SELECT ');
+    final aggregate = query.aggregate;
+    if (aggregate != null) {
+      c
+        .._write(aggregate.function.toUpperCase())
+        .._write(query.distinct ? '(DISTINCT ' : '(');
+      _name(aggregate.column, c);
+      c
+        .._write(') AS ')
+        .._write(wrap('aggregate'));
+    } else if (query.columns.isEmpty) {
+      c._write('*');
+    } else {
+      _list(query.columns, c, _column);
+    }
+    if (extra != null) {
+      c._write(', ');
+      extra();
+    }
+    c._write(' FROM ');
+    _from(query, c);
+    for (final join in query.joins) {
+      _join(join, c);
+    }
+    _whereClause(query.wheres, c);
+    if (query.groups.isNotEmpty) {
+      c._write(' GROUP BY ');
+      _list(query.groups, c, _name);
+    }
+    if (query.havings.isNotEmpty) {
+      c._write(' HAVING ');
+      _havings(query.havings, c);
+    }
   }
 
   /// One entry of a select list.
-  String _column(Object column, Compilation c) => switch (column) {
-    RawExpression() => c.raw(column),
-    SubSelect(:final query, :final alias, :final exists) =>
-      '${_subSelect(query, exists, c)} AS ${_quote(alias)}',
-    _ => wrap(column),
-  };
+  void _column(Object column, Compilation c) {
+    if (column is SubSelect) {
+      _subSelect(column.query, c, column.exists ? 'EXISTS(' : '(');
+      c
+        .._write(' AS ')
+        .._write(_quote(column.alias));
+    } else {
+      _name(column, c);
+    }
+  }
 
-  String _subSelect(QueryAst query, bool exists, Compilation c) =>
-      '${exists ? 'EXISTS' : ''}(${_select(query, c)})';
+  /// [query] in parentheses, the first of them in [open].
+  void _subSelect(QueryAst query, Compilation c, String open) {
+    c._write(open);
+    _select(query, c);
+    c._write(')');
+  }
 
   /// [query] with the bounds of [group] for each parent: its rows, as
   /// written, numbered per parent by the names they have, those of each
@@ -411,7 +541,8 @@ abstract class QueryGrammar {
   /// function, or bind a parameter a grouped query does not recognise as
   /// the one it groups by. A `DISTINCT` query is made distinct first: a
   /// row number would make every row distinct.
-  String _groupLimited(QueryAst query, GroupLimit group, Compilation c) {
+  void _groupLimited(QueryAst query, GroupLimit group, Compilation c) {
+    c._again = false;
     final projection = Projection(query.columns, group.table, dialect: dialect);
     for (final name in projection.outputs) {
       if (name.startsWith(GroupLimit.reservedPrefix)) {
@@ -472,32 +603,38 @@ abstract class QueryGrammar {
         orders.add('${_numbered(key)} ${_tieDirection(query.orders)}');
       }
     }
-    final rows = _plainSelect(
+    final source = _quote(GroupLimit.sourceAlias);
+    final row = _quote(GroupLimit.rowNumberColumn);
+    final order = orders.isEmpty ? '' : ' ORDER BY ${orders.join(', ')}';
+    c._write(
+      'SELECT * FROM (SELECT $source.*, ROW_NUMBER() OVER (PARTITION BY '
+      '${_numbered(group.partition)}$order) AS $row FROM (',
+    );
+    _plainSelect(
       query,
       c,
       ordered: false,
       extra: hidden.isEmpty
           ? null
-          : () => [
-              for (final (i, expression) in hidden.indexed)
-                '${expression is RawExpression ? c.raw(expression) : wrap(expression)} '
-                    'AS ${_quote(GroupLimit.orderColumn(i))}',
-            ].join(', '),
+          : () {
+              for (final (i, expression) in hidden.indexed) {
+                if (i > 0) {
+                  c._write(', ');
+                }
+                _name(expression, c);
+                c._write(' AS ${_quote(GroupLimit.orderColumn(i))}');
+              }
+            },
     );
-    final source = _quote(GroupLimit.sourceAlias);
-    final row = _quote(GroupLimit.rowNumberColumn);
-    final order = orders.isEmpty ? '' : ' ORDER BY ${orders.join(', ')}';
-    final numbered =
-        'SELECT $source.*, ROW_NUMBER() OVER (PARTITION BY '
-        '${_numbered(group.partition)}$order) AS $row FROM '
-        '($rows$_computedOnce) AS $source';
     final GroupLimit(:limit, :offset) = group;
     final bounds = [
       if (offset != null) '$row > ${c.bind(offset)}',
       if (limit != null) '$row <= ${c.bind((offset ?? 0) + limit)}',
     ];
-    return 'SELECT * FROM ($numbered) AS ${_quote(GroupLimit.tableAlias)} '
-        'WHERE ${bounds.join(' AND ')} ORDER BY $row';
+    c._write(
+      '$_computedOnce) AS $source) AS ${_quote(GroupLimit.tableAlias)} '
+      'WHERE ${bounds.join(' AND ')} ORDER BY $row',
+    );
   }
 
   /// Ends the rows a group limit numbers so the database computes them
@@ -577,151 +714,230 @@ abstract class QueryGrammar {
     return last == null || last.raw != null ? 'ASC' : last.direction;
   }
 
-  String _from(QueryAst query, Compilation c) {
+  void _from(QueryAst query, Compilation c) {
     final sub = query.fromSubQuery;
     if (sub != null) {
-      return '(${_select(sub, c)}) AS ${_quote(query.tableAlias ?? query.table)}';
+      _subSelect(sub, c, '(');
+    } else {
+      c._write(wrap(query.table));
     }
-    final alias = query.tableAlias;
-    return alias == null
-        ? wrap(query.table)
-        : '${wrap(query.table)} AS ${_quote(alias)}';
+    final alias = query.tableAlias ?? (sub == null ? null : query.table);
+    if (alias != null) {
+      c
+        .._write(' AS ')
+        .._write(_quote(alias));
+    }
   }
 
-  String _join(JoinClause join, Compilation c) {
-    final keyword = switch (join.type) {
-      .inner => 'INNER JOIN',
-      .left => 'LEFT JOIN',
-      .right => 'RIGHT JOIN',
-      .cross => 'CROSS JOIN',
-    };
+  void _join(JoinClause join, Compilation c) {
+    c._write(switch (join.type) {
+      .inner => ' INNER JOIN ',
+      .left => ' LEFT JOIN ',
+      .right => ' RIGHT JOIN ',
+      .cross => ' CROSS JOIN ',
+    });
     final sub = join.subQuery;
-    final target = sub != null
-        ? '(${_select(sub, c)}) AS ${_quote(join.alias ?? join.table)}'
-        : join.alias == null
-        ? wrap(join.table)
-        : '${wrap(join.table)} AS ${_quote(join.alias!)}';
-    if (join.conditions.isEmpty) {
-      return ' $keyword $target';
+    if (sub != null) {
+      _subSelect(sub, c, '(');
+    } else {
+      c._write(wrap(join.table));
     }
-    final buffer = StringBuffer(' $keyword $target ON ');
+    final alias = join.alias ?? (sub == null ? null : join.table);
+    if (alias != null) {
+      c
+        .._write(' AS ')
+        .._write(_quote(alias));
+    }
     for (var i = 0; i < join.conditions.length; i++) {
       final cond = join.conditions[i];
-      if (i > 0) {
-        buffer.write(' ${SqlTokens.boolean(cond.boolean)} ');
-      }
-      final first = cond.first is RawExpression
-          ? c.raw(cond.first as RawExpression)
-          : wrap(cond.first);
-      final second = cond.isValue ? c.bind(cond.second) : wrap(cond.second!);
-      buffer.write('$first ${SqlTokens.operator(cond.operator)} $second');
+      c._write(i == 0 ? ' ON ' : _connector(cond.boolean));
+      _name(cond.first, c);
+      _operator(SqlTokens.operator(cond.operator), c);
+      c._write(cond.isValue ? c.bind(cond.second) : wrap(cond.second!));
     }
-    return buffer.toString();
   }
 
-  String _wheres(List<WhereClause> wheres, Compilation c) {
-    final buffer = StringBuffer();
+  /// ` AND ` or ` OR `.
+  static String _connector(String boolean) =>
+      SqlTokens.boolean(boolean) == 'AND' ? ' AND ' : ' OR ';
+
+  /// Writes the checked [operator] with a space on each side.
+  static void _operator(String operator, Compilation c) {
+    if (operator == '=') {
+      c._write(' = ');
+    } else {
+      c
+        .._write(' ')
+        .._write(operator)
+        .._write(' ');
+    }
+  }
+
+  /// ` WHERE ` and [wheres]; nothing when they write nothing.
+  void _whereClause(List<WhereClause> wheres, Compilation c) {
+    if (wheres.isEmpty) {
+      return;
+    }
+    c._write(' WHERE ');
+    final from = c._count;
+    _wheres(wheres, c);
+    // `whereRaw('')` alone.
+    if (c._count == from + 1 && c._pieces[from] == '') {
+      c._count = from - 1;
+    }
+  }
+
+  void _wheres(List<WhereClause> wheres, Compilation c) {
     for (var i = 0; i < wheres.length; i++) {
       final where = wheres[i];
       if (i > 0) {
-        buffer.write(' ${SqlTokens.boolean(where.boolean)} ');
+        c._write(_connector(where.boolean));
       }
-      buffer.write(_where(where, c));
+      _where(where, c);
     }
-    return buffer.toString();
   }
 
-  String _where(WhereClause where, Compilation c) => switch (where) {
-    BasicWhere(:final column, :final operator, :final value, :final escaped) =>
-      '${column is RawExpression ? c.raw(column) : wrap(column)} '
-          '${SqlTokens.compiledOperator(operator)} '
-          '${switch (value) {
-            final RawExpression raw => c.raw(raw),
-            final QueryAst query => _subSelect(query, false, c),
-            _ => c.bind(_operand(column, value)),
-          }}'
-          "${escaped ? " ESCAPE '${BasicWhere.likeEscape}'" : ''}",
-    ColumnWhere(:final first, :final operator, :final second) =>
-      '${wrap(first)} ${SqlTokens.operator(operator)} ${wrap(second)}',
-    InWhere(:final column, :final values, :final subQuery, :final not) => _in(
-      column,
-      values,
-      subQuery,
-      not,
-      c,
-    ),
-    NullWhere(:final column, :final not) =>
-      '${wrap(column)} IS ${not ? 'NOT ' : ''}NULL',
-    BetweenWhere(:final column, :final from, :final to, :final not) =>
-      '${wrap(column)} ${not ? 'NOT ' : ''}BETWEEN ${c.bind(from)} AND ${c.bind(to)}',
-    NestedWhere(:final wheres, :final not) =>
-      '${not ? 'NOT ' : ''}(${_wheres(wheres, c)})',
-    ExistsWhere(:final subQuery, :final not) =>
-      '${not ? 'NOT ' : ''}EXISTS (${_select(subQuery, c)})',
-    RawWhere(:final sql, :final bindings) => c.raw(
-      RawExpression(sql, bindings),
-    ),
-    DatePartWhere(:final column, :final part, :final operator, :final value) =>
-      '${datePart(part, wrap(column))} ${SqlTokens.operator(operator)} '
-          '${c.bind(value)}',
-    JsonWhere(
-      :final column,
-      :final kind,
-      :final operator,
-      :final value,
-      :final not,
-    ) =>
-      jsonWhere(column, kind, SqlTokens.operator(operator), value, not, c),
-  };
-
-  String _in(
-    String column,
-    List<Object?> values,
-    QueryAst? subQuery,
-    bool not,
-    Compilation c,
-  ) {
-    if (subQuery != null) {
-      return '${wrap(column)} ${not ? 'NOT ' : ''}IN (${_select(subQuery, c)})';
+  void _where(WhereClause where, Compilation c) {
+    switch (where) {
+      case BasicWhere(
+        :final column,
+        :final operator,
+        :final value,
+        :final escaped,
+      ):
+        _name(column, c);
+        _operator(SqlTokens.compiledOperator(operator), c);
+        switch (value) {
+          case final RawExpression raw:
+            c._write(c.raw(raw));
+          case final QueryAst query:
+            _subSelect(query, c, '(');
+          default:
+            c._write(c.bind(_operand(column, value)));
+        }
+        if (escaped) {
+          c._write(" ESCAPE '${BasicWhere.likeEscape}'");
+        }
+      case ColumnWhere(:final first, :final operator, :final second):
+        c._write(wrap(first));
+        _operator(SqlTokens.operator(operator), c);
+        c._write(wrap(second));
+      case InWhere(:final column, :final values, :final subQuery, :final not):
+        if (subQuery == null && values.isEmpty) {
+          c._write(not ? '1 = 1' : '0 = 1');
+          return;
+        }
+        c
+          .._write(wrap(column))
+          .._write(not ? ' NOT IN (' : ' IN (');
+        if (subQuery != null) {
+          _select(subQuery, c);
+        } else {
+          c._bindAll(values);
+        }
+        c._write(')');
+      case NullWhere(:final column, :final not):
+        c
+          .._write(wrap(column))
+          .._write(not ? ' IS NOT NULL' : ' IS NULL');
+      case BetweenWhere(:final column, :final from, :final to, :final not):
+        c
+          .._write(wrap(column))
+          .._write(not ? ' NOT BETWEEN ' : ' BETWEEN ')
+          .._write(c.bind(from))
+          .._write(' AND ')
+          .._write(c.bind(to));
+      case NestedWhere(:final wheres, :final not):
+        c._write(not ? 'NOT (' : '(');
+        _wheres(wheres, c);
+        c._write(')');
+      case ExistsWhere(:final subQuery, :final not):
+        _subSelect(subQuery, c, not ? 'NOT EXISTS (' : 'EXISTS (');
+      case RawWhere(:final sql, :final bindings):
+        c._write(c.raw(RawExpression(sql, bindings)));
+      case DatePartWhere(
+        :final column,
+        :final part,
+        :final operator,
+        :final value,
+      ):
+        c._write(datePart(part, wrap(column)));
+        _operator(SqlTokens.operator(operator), c);
+        c._write(c.bind(value));
+      case JsonWhere(
+        :final column,
+        :final kind,
+        :final operator,
+        :final value,
+        :final not,
+      ):
+        // On SQLite its text follows the value.
+        c
+          .._again = false
+          .._write(
+            jsonWhere(
+              column,
+              kind,
+              SqlTokens.operator(operator),
+              value,
+              not,
+              c,
+            ),
+          );
     }
-    if (values.isEmpty) {
-      return not ? '1 = 1' : '0 = 1';
-    }
-    return '${wrap(column)} ${not ? 'NOT ' : ''}IN (${values.map(c.bind).join(', ')})';
   }
 
-  String _havings(List<HavingClause> havings, Compilation c) {
-    final buffer = StringBuffer();
+  void _havings(List<HavingClause> havings, Compilation c) {
     for (var i = 0; i < havings.length; i++) {
       final having = havings[i];
       if (i > 0) {
-        buffer.write(' ${SqlTokens.boolean(having.boolean)} ');
+        c._write(_connector(having.boolean));
       }
       final raw = having.raw;
       if (raw != null) {
-        buffer.write(c.raw(raw));
+        c._write(c.raw(raw));
       } else {
-        final column = having.column is RawExpression
-            ? c.raw(having.column! as RawExpression)
-            : wrap(having.column!);
-        buffer.write(
-          '$column ${SqlTokens.operator(having.operator!)} '
-          '${c.bind(having.value)}',
-        );
+        _name(having.column!, c);
+        _operator(SqlTokens.operator(having.operator!), c);
+        c._write(c.bind(having.value));
       }
     }
-    return buffer.toString();
   }
 
-  String _order(OrderClause order, Compilation c) {
+  void _order(OrderClause order, Compilation c) {
     final raw = order.raw;
     if (raw != null) {
-      return c.raw(raw);
+      c._write(c.raw(raw));
+      return;
     }
-    final column = order.column is RawExpression
-        ? c.raw(order.column as RawExpression)
-        : wrap(order.column);
-    return '$column ${order.direction}';
+    _name(order.column, c);
+    switch (order.direction) {
+      case 'ASC':
+        c._write(' ASC');
+      case 'DESC':
+        c._write(' DESC');
+      case final direction:
+        c._write(' $direction');
+    }
+  }
+
+  /// [compileLimitOffset], in pieces where the grammar is known to write
+  /// nothing else.
+  void _limitOffset(int? limit, int? offset, Compilation c) {
+    if (!_keepsSelects || (limit == null && offset != null)) {
+      c._write(compileLimitOffset(limit, offset, c));
+      return;
+    }
+    if (limit != null) {
+      c
+        .._write(' LIMIT ')
+        .._write(c.bind(limit));
+    }
+    if (offset != null) {
+      c
+        .._write(' OFFSET ')
+        .._write(c.bind(offset));
+    }
   }
 
   /// `LIMIT`/`OFFSET` fragment (MySQL needs a limit when offset is given).
@@ -1107,10 +1323,14 @@ abstract class QueryGrammar {
     if (!_narrowed(query)) {
       return wrap(query.table);
     }
-    final joins = dialect.isMySqlFamily
-        ? query.joins.map((join) => _join(join, c)).join()
-        : '';
-    return '${_from(query, c)}$joins';
+    return c._taken(() {
+      _from(query, c);
+      if (dialect.isMySqlFamily) {
+        for (final join in query.joins) {
+          _join(join, c);
+        }
+      }
+    });
   }
 
   /// What follows the table, or the values, of an update or a delete, which
@@ -1131,12 +1351,16 @@ abstract class QueryGrammar {
       return ' WHERE ($address) IN (WITH $rows SELECT ${names.join(', ')} '
           'FROM $_pickedName)';
     }
-    final where = _wheres(query.wheres, c);
-    final order = query.limit == null || query.orders.isEmpty
-        ? ''
-        : ' ORDER BY ${query.orders.map((o) => _order(o, c)).join(', ')}';
-    return '${where.isEmpty ? '' : ' WHERE $where'}$order'
-        '${compileLimitOffset(query.limit, null, c)}';
+    return c._taken(() {
+      _whereClause(query.wheres, c);
+      if (query.limit != null) {
+        if (query.orders.isNotEmpty) {
+          c._write(' ORDER BY ');
+          _list(query.orders, c, _order);
+        }
+        _limitOffset(query.limit, null, c);
+      }
+    });
   }
 
   /// Whether an order of [query] reads an alias it selects (a `withCount`
@@ -1229,7 +1453,7 @@ abstract class QueryGrammar {
         ? ''
         : ' FOR $lock OF ${_quote(query.tableName.split('.').last)}';
     return (
-      '$_pickedName AS (${_select(pick, c)}$locked)',
+      '$_pickedName AS (${c._taken(() => _select(pick, c))}$locked)',
       [...names.map(_quote)],
     );
   }
@@ -1240,11 +1464,9 @@ abstract class QueryGrammar {
 
   /// The query returning whether [query] has a row.
   CompiledQuery compileExists(QueryAst query) {
-    final inner = compileSelect(query);
-    return CompiledQuery(
-      'SELECT EXISTS(${inner.sql}) AS ${_quote('exists')}',
-      inner.bindings,
-    );
+    final c = Compilation(this).._write('SELECT ');
+    _column(SubSelect(query, 'exists', exists: true), c);
+    return c._finish();
   }
 
   String _value(Object? value, Compilation c) =>
@@ -1258,6 +1480,12 @@ abstract class QueryGrammar {
 final class SqliteQueryGrammar extends QueryGrammar {
   /// The SQLite grammar.
   const SqliteQueryGrammar();
+
+  @override
+  Map<String, String> get _names => QueryGrammar._quotedNames;
+
+  @override
+  bool get _keepsSelects => true;
 
   @override
   WriteTexts? get _texts => WriteTexts.of(dialect);
@@ -1448,6 +1676,12 @@ final class PostgresQueryGrammar extends QueryGrammar {
   const PostgresQueryGrammar();
 
   @override
+  Map<String, String> get _names => QueryGrammar._quotedNames;
+
+  @override
+  bool get _keepsSelects => true;
+
+  @override
   WriteTexts? get _texts => WriteTexts.of(dialect);
 
   // `->>` is text, and PostgreSQL has no implicit cast from a number.
@@ -1503,7 +1737,9 @@ final class PostgresQueryGrammar extends QueryGrammar {
   SqlDialect get dialect => SqlDialect.postgres;
 
   @override
-  String parameter(int index) =>
+  String parameter(int index) => _placeholder(index);
+
+  static String _placeholder(int index) =>
       index <= _first.length ? _first[index - 1] : '\$$index';
 
   /// The placeholders of nearly every statement, a page of 50 included.
@@ -1579,6 +1815,12 @@ final class MySqlQueryGrammar extends QueryGrammar {
   /// The MySQL grammar, or MariaDB's with [dialect]: backtick quoting and
   /// `ON DUPLICATE KEY UPDATE`.
   const MySqlQueryGrammar([this.dialect = SqlDialect.mysql]);
+
+  @override
+  Map<String, String> get _names => QueryGrammar._backtickedNames;
+
+  @override
+  bool get _keepsSelects => true;
 
   @override
   WriteTexts? get _texts =>
