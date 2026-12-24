@@ -146,68 +146,155 @@ abstract final class SqlEffect {
     return effects.reduce((a, b) => a.index > b.index ? a : b);
   }
 
-  /// The first statement of [sql] that ends the transaction it is sent in, or
+  /// The last statement of [sql] that ends the transaction it is sent in, or
   /// may; null when none does. With [isScript] the text may hold several.
-  static TransactionEnd? firstEnd(
+  /// [isOpen] says whether a transaction is open before it, and the answer
+  /// whether one is after it: with none, a change of the schema on MySQL has
+  /// nothing to commit.
+  static ({TransactionEnd? end, bool isOpen}) lastEnd(
     String sql,
     SqlDialect dialect, {
     required bool isScript,
+    bool isOpen = true,
   }) {
     if (_plainWord(sql) != null && (!isScript || !sql.contains(';'))) {
-      return null; // Nearly all, and some are long.
+      return (end: null, isOpen: isOpen); // Nearly all, and some are long.
     }
+    final isMySql = dialect.isMySqlFamily;
     final (statements, :isCertain) = _read(sql, dialect);
+    TransactionEnd? last;
     TransactionEnd? possible;
+    var isInBody = false;
     for (final (i, words)
         in (isScript ? statements : statements.take(1)).indexed) {
       final isRead = isCertain || i + 1 < statements.length;
       final [first, ...rest] = [for (final word in words) word.text];
+      if (isInBody) {
+        isInBody = first != 'end';
+        continue;
+      }
+      if ((first == 'create' || first == 'alter') &&
+          _holdsStatements(rest) &&
+          rest.contains('begin')) {
+        // What follows is the body of what it makes, and does not run.
+        if (!isMySql) {
+          isInBody = true;
+          continue;
+        }
+        possible ??= TransactionEnd(hasSaved: true, isFirst: i == 0);
+        break;
+      }
       if (first == 'rollback' || first == 'abort') {
         if (_effectOf(words, sql, dialect, isCertain: isRead) !=
             TransactionEffect.none) {
-          return TransactionEnd(
-            rollback: [
-              first,
-              ...rest.takeWhile(_ofRollback.contains),
-            ].join(' ').toUpperCase(),
+          final named = rest.takeWhile(_ofEnd.contains).toList();
+          isOpen = named.contains('chain') && !named.contains('no');
+          last = TransactionEnd(
+            hasSaved: false,
+            name: [first, ...named].join(' ').toUpperCase(),
             isCertain: isRead,
             isFirst: i == 0,
+            mayHaveRolledBack: true,
           );
         }
         continue;
       }
-      // What follows is the body of what it makes, or of a block.
-      final holdsOthers =
-          (first == 'create' || first == 'alter') &&
-              rest.any(_withBody.contains) ||
-          first == 'begin' && rest.firstOrNull == 'not';
-      if (!holdsOthers &&
-          (first == 'commit' ||
-              first == 'end' ||
-              dialect.isMySqlFamily &&
-                  (first == 'begin' ||
-                      first == 'start' && rest.firstOrNull == 'transaction' ||
-                      _changingSchema.contains(first) &&
-                          !rest.contains('temporary')))) {
-        return TransactionEnd(isCertain: isRead, isFirst: i == 0);
+      final isBegin =
+          first == 'begin' && rest.firstOrNull != 'not' ||
+          first == 'start' && rest.firstOrNull == 'transaction';
+      if (first == 'commit' ||
+          first == 'end' ||
+          // These commit what is open.
+          isMySql &&
+              isOpen &&
+              (isBegin ||
+                  _changingSchema.contains(first) &&
+                      !rest.contains('temporary'))) {
+        final named = rest.takeWhile(_ofEnd.contains).toList();
+        isOpen = isBegin || named.contains('chain') && !named.contains('no');
+        last = TransactionEnd(
+          hasSaved: true,
+          name: [first, ...named].join(' ').toUpperCase(),
+          isCertain: isRead,
+          isFirst: i == 0,
+          mayHaveRolledBack: last?.mayHaveRolledBack ?? false,
+        );
+        continue;
       }
-      if (_effectOf(words, sql, dialect, isCertain: isRead) !=
-          TransactionEffect.none) {
-        possible ??= TransactionEnd(isCertain: false, isFirst: i == 0);
+      if (isBegin) {
+        isOpen = true;
+        continue;
       }
-      if (holdsOthers) {
-        break;
+      final effect = _effectOf(words, sql, dialect, isCertain: isRead);
+      if (effect != TransactionEffect.none) {
+        final saves = effect.commits;
+        possible ??= TransactionEnd(
+          hasSaved: saves ? true : null,
+          name: first.toUpperCase(),
+          isFirst: i == 0,
+          mayHaveRolledBack: !saves,
+        );
       }
     }
-    return possible;
+    if (!isCertain && (isScript || statements.isEmpty)) {
+      // Only what these words are in can have rolled anything back.
+      final mayRollBack = _rollingBack.hasMatch(sql);
+      if (last == null) {
+        possible ??= TransactionEnd(
+          hasSaved: mayRollBack ? null : true,
+          mayHaveRolledBack: mayRollBack,
+        );
+      } else if (mayRollBack && last.hasSaved != false) {
+        last = const TransactionEnd(
+          hasSaved: null,
+          isCertain: true,
+          mayHaveRolledBack: true,
+        );
+      }
+    }
+    return (end: last ?? possible, isOpen: isOpen);
   }
 
-  static const Set<String> _ofRollback = {
+  /// Whether the statement at [index] of the script [sql] goes back to a
+  /// savepoint; null when the text cannot be read as far as that.
+  static bool? isRollbackTo(String sql, SqlDialect dialect, int index) {
+    final (statements, :isCertain) = _read(sql, dialect);
+    if (index >= statements.length ||
+        index + 1 == statements.length && !isCertain) {
+      return null;
+    }
+    final words = statements[index];
+    return const {'rollback', 'abort'}.contains(words.first.text) &&
+        _effectOf(words, sql, dialect, isCertain: true) ==
+            TransactionEffect.none;
+  }
+
+  static final RegExp _rollingBack = RegExp(
+    r'\b(?:rollback|abort|call|execute)\b',
+    caseSensitive: false,
+  );
+
+  static const Set<String> _ofEnd = {
     'work', 'transaction', 'and', 'no', 'chain', 'release', //
   };
 
+  /// Whether what a `CREATE` or `ALTER` with [rest] behind it is about has
+  /// statements of its own: a word behind that, `event`, may be a column.
+  static bool _holdsStatements(List<String> rest) => _withBody.contains(
+    rest.contains('definer')
+        ? rest.firstWhere(
+            (word) => word == 'view' || _withBody.contains(word),
+            orElse: () => '',
+          )
+        : rest.where((word) => !_beforeKind.contains(word)).firstOrNull,
+  );
+
   static const Set<String> _withBody = {
     'procedure', 'function', 'trigger', 'event', 'package', //
+  };
+
+  static const Set<String> _beforeKind = {
+    'or', 'replace', 'temporary', 'temp', 'aggregate', 'constraint', //
   };
 
   static const Set<String> _changingSchema = {
@@ -456,15 +543,18 @@ abstract final class SqlEffect {
           final end = text.indexOf(isMySql ? '\n' : _lineEnd, i);
           i = end < 0 ? text.length : end + 1;
         } else if (text.startsWith('/*', i)) {
-          final end = text.indexOf('*/', i + 2);
-          // `/*!` and `/*M!` are run, and PostgreSQL's comments nest.
-          if (end < 0 ||
-              text.startsWith('!', i + 2) ||
-              text.startsWith('m!', i + 2) ||
-              text.substring(i + 2, end).contains('/*')) {
+          final end = dialect == SqlDialect.postgres
+              ? _commentEnd(text, i)
+              : text.indexOf('*/', i + 2) + 2;
+          // `/*!` and `/*M!` are run.
+          if (end < 2 ||
+              isMySql &&
+                  (text.startsWith('!', i + 2) ||
+                      text.startsWith('m!', i + 2) ||
+                      text.substring(i + 2, end - 2).contains('/*'))) {
             return null;
           }
-          i = end + 2;
+          i = end;
         } else {
           break;
         }
@@ -539,6 +629,20 @@ abstract final class SqlEffect {
     }
   }
 
+  /// The end of the comment that begins at [start]: PostgreSQL's nest. 0 when
+  /// it has none.
+  static int _commentEnd(String text, int start) {
+    var depth = 0;
+    for (final sign in _commentSign.allMatches(text, start)) {
+      depth += sign[0] == '/*' ? 1 : -1;
+      if (depth == 0) {
+        return sign.end;
+      }
+    }
+    return 0;
+  }
+
+  static final RegExp _commentSign = RegExp(r'/\*|\*/');
   static final RegExp _lineEnd = RegExp(r'[\r\n]');
   static final RegExp _number = RegExp(r'[0-9][\w.]*');
   static final RegExp _dollarTag = RegExp(
@@ -591,21 +695,31 @@ final class _Word {
   final bool isCalled;
 }
 
-/// A statement that ends the transaction it is sent in ([SqlEffect.firstEnd]).
+/// How the body of a transaction ended it, as far as its text says
+/// ([SqlEffect.lastEnd]).
 final class TransactionEnd {
-  /// One that rolls back is named by [rollback].
+  /// See the fields.
   const TransactionEnd({
-    required this.isCertain,
-    required this.isFirst,
-    this.rollback,
+    required this.hasSaved,
+    this.name,
+    this.isCertain = false,
+    this.isFirst = false,
+    this.mayHaveRolledBack = false,
   });
 
-  /// The words of a `ROLLBACK`, in capitals; null for what commits.
-  final String? rollback;
+  /// Whether it saved what was open; null when nobody can say.
+  final bool? hasSaved;
 
-  /// Whether the transaction has ended for certain once the text has run.
+  /// Its words in capitals; null when they cannot be read.
+  final String? name;
+
+  /// Whether a transaction has ended for certain once the text has run.
   final bool isCertain;
 
   /// Whether no other statement stands before it.
   final bool isFirst;
+
+  /// Whether the text also has something that may roll back: when it fails on
+  /// its way, that may have been the last to run.
+  final bool mayHaveRolledBack;
 }

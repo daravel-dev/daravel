@@ -403,14 +403,17 @@ void main() {
       });
     });
 
-    test('a ROLLBACK after what commits by itself takes nothing back, and '
-        'one after a temporary table does', () async {
+    test('a ROLLBACK behind what commits by itself, or behind a temporary '
+        'table, is an error', () async {
       await create('ic_rows');
-      await db.transaction(() async {
-        await add(1);
-        await db.unprepared('CREATE TABLE ic_more (n INT); ROLLBACK');
-      });
-      expect(await rows(), [1]);
+      await expectLater(
+        db.transaction(() async {
+          await add(1);
+          await db.unprepared('CREATE TABLE ic_more (n INT); ROLLBACK');
+        }),
+        throwsStateError,
+      );
+      expect(await rows(), [1], reason: 'the CREATE has saved it');
       for (final script in [true, false]) {
         await expectLater(
           db.transaction(() async {
@@ -427,7 +430,7 @@ void main() {
             isA<StateError>().having(
               (error) => error.message,
               'message',
-              contains('sent ROLLBACK as SQL'),
+              contains('with ROLLBACK as SQL'),
             ),
           ),
         );

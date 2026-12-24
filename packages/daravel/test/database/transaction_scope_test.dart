@@ -54,8 +54,8 @@ void main() {
         (error) => error.message,
         'message',
         allOf(
-          contains('sent $statement as SQL'),
-          contains('Throw in the body of DB.transaction'),
+          contains('with $statement as SQL, so its work may be lost'),
+          contains('throw in it to roll back'),
         ),
       ),
     );
@@ -98,14 +98,123 @@ void main() {
       expect(await names(), ['a']);
     });
 
-    test('has what it committed before the ROLLBACK', () async {
-      await db.transaction(() async {
-        await db.statement("INSERT INTO items VALUES ('a')");
-        await db.unprepared('COMMIT; BEGIN');
-        await db.unprepared('ROLLBACK; BEGIN');
+    for (final (name, script, fails, saved, rows) in [
+      ('a COMMIT', 'COMMIT', false, true, ['a']),
+      ('a COMMIT and another', 'COMMIT; BEGIN', false, true, ['a']),
+      (
+        'a COMMIT of what came after its ROLLBACK',
+        "ROLLBACK; BEGIN; INSERT INTO items VALUES ('b'); COMMIT",
+        false,
+        true,
+        ['b'],
+      ),
+      (
+        'work that ran alone after its ROLLBACK',
+        "ROLLBACK; INSERT INTO items VALUES ('b')",
+        false,
+        false,
+        ['b'],
+      ),
+      (
+        'a ROLLBACK after its COMMIT',
+        "COMMIT; BEGIN; INSERT INTO items VALUES ('b'); ROLLBACK",
+        false,
+        false,
+        ['a'],
+      ),
+      (
+        'a script that failed in the transaction it had begun',
+        'ROLLBACK; BEGIN; SELECT * FROM missing',
+        true,
+        false,
+        <String>[],
+      ),
+      (
+        'a script that failed after its ROLLBACK',
+        'SELECT 1; ROLLBACK; SELECT * FROM missing',
+        true,
+        false,
+        <String>[],
+      ),
+      (
+        'a script that failed before its ROLLBACK',
+        'SELECT * FROM missing; ROLLBACK',
+        true,
+        true,
+        ['a'],
+      ),
+      (
+        'a column named event before its ROLLBACK',
+        'CREATE TABLE audit (event TEXT); ROLLBACK; BEGIN',
+        false,
+        false,
+        <String>[],
+      ),
+      (
+        'a trigger with an END before its ROLLBACK',
+        'CREATE TRIGGER t AFTER INSERT ON items BEGIN SELECT 1; END; ROLLBACK',
+        false,
+        false,
+        <String>[],
+      ),
+    ]) {
+      test('is told ${saved ? 'success' : 'an error'} after $name', () async {
+        final heard = <String>[];
+        final done = db.transaction(() async {
+          await db.afterCommit(() => heard.add('commit'));
+          db.afterRollback(() => heard.add('rollback'));
+          await db.statement("INSERT INTO items VALUES ('a')");
+          final ran = db.unprepared(script);
+          fails
+              ? await expectLater(ran, throwsA(isA<QueryException>()))
+              : await ran;
+        });
+        saved ? await done : await expectLater(done, saying('ROLLBACK'));
+        expect(heard, [saved ? 'commit' : 'rollback']);
+        expect(await names(), rows);
       });
-      expect(await names(), ['a']);
-    });
+    }
+
+    test(
+      'is not run again when the database is busy after its COMMIT',
+      () async {
+        final second = db.forConnection(
+          'main',
+          ConnectionConfig(
+            driver: 'sqlite',
+            database: db.config.connections['main']!.database,
+            options: {'busy_timeout': 0},
+          ),
+        );
+        addTearDown(second.closeAll);
+        var runs = 0;
+        await expectLater(
+          second.transaction(() async {
+            runs++;
+            await second.statement("INSERT INTO items VALUES ('a')");
+            await second.unprepared('COMMIT; BEGIN');
+            final executor = await db.executor();
+            await (executor as UnpreparedExecutor).unprepared(
+              'BEGIN IMMEDIATE',
+            );
+            try {
+              await second.statement("INSERT INTO items VALUES ('b')");
+            } finally {
+              await (executor as UnpreparedExecutor).unprepared('ROLLBACK');
+            }
+          }, attempts: 3),
+          throwsA(
+            isA<QueryException>().having(
+              (error) => '$error',
+              'message',
+              contains('database is locked'),
+            ),
+          ),
+        );
+        expect(runs, 1);
+        expect(await names(), ['a']);
+      },
+    );
 
     test('throws its own error, if it has one', () async {
       final mine = StateError('mine');

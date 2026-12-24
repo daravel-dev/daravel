@@ -2114,7 +2114,8 @@ final class _PgExecutor
         ColumnSelect,
         UnpreparedExecutor,
         SavepointExecutor,
-        OpenTransaction {
+        OpenTransaction,
+        SeenEnd {
   _PgExecutor(this._session, this._queryTimeout, this._connection);
 
   final PgSession _session;
@@ -2126,6 +2127,9 @@ final class _PgExecutor
 
   @override
   bool get hasEnded => _connection.hasEndedTransaction;
+
+  @override
+  BodyEnd get bodyEnd => _connection.bodyEnd;
 
   Future<T> _run<T>(_Statement<T> run, {bool isScript = false}) =>
       _traced(() => _limited(run, isScript ? null : _queryTimeout));

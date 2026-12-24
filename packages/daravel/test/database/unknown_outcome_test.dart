@@ -218,15 +218,18 @@ void unknownOutcomeTests(
     expect(await count('desk'), 1);
   });
 
-  group('a body that rolls its transaction back with SQL is no success:', () {
-    Matcher saying(String statement) => throwsA(
-      isA<StateError>().having(
-        (error) => error.message,
-        'message',
-        allOf(contains('sent $statement as SQL'), contains('Throw in the')),
+  Matcher saysItMayBeLost(String what) => throwsA(
+    isA<StateError>().having(
+      (error) => error.message,
+      'message',
+      allOf(
+        contains('with $what, so its work may be lost'),
+        contains('throw in it'),
       ),
-    );
+    ),
+  );
 
+  group('a body that rolls its transaction back with SQL is no success:', () {
     /// A transaction with [work] behind an insert, tried up to three times.
     Future<void> refused(
       Future<void> Function() work,
@@ -246,7 +249,7 @@ void unknownOutcomeTests(
             await insert('desk');
             await work();
           }, attempts: 3),
-          saying(statement),
+          saysItMayBeLost('$statement as SQL'),
         );
       });
       expect(runs, 1);
@@ -298,7 +301,7 @@ void unknownOutcomeTests(
               await insert('charge', 'other');
               await DB.manager.statement('ROLLBACK', const [], 'other');
             }, connection: 'other'),
-            saying('ROLLBACK'),
+            saysItMayBeLost('ROLLBACK as SQL'),
           );
         }),
       );
@@ -323,6 +326,24 @@ void unknownOutcomeTests(
           throwsA(isA<QueryException>()),
         );
       }, 'ROLLBACK');
+    });
+
+    test('nor is it tried again for a deadlock in the same script', () async {
+      final app = await boot();
+      final deadlock = isPostgres
+          ? r"DO $$ BEGIN RAISE EXCEPTION 'x' USING ERRCODE = '40001'; END $$"
+          : "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213";
+      await app.run(
+        () => expectLater(
+          DB.transaction(() async {
+            runs++;
+            await insert('desk');
+            await DB.unprepared('ROLLBACK AND CHAIN; $deadlock');
+          }, attempts: 3),
+          throwsA(isA<QueryException>()),
+        ),
+      );
+      expect(runs, 1);
     });
 
     test('nor is it tried again for a deadlock after it', () async {
@@ -390,9 +411,10 @@ void unknownOutcomeTests(
       });
     }
 
-    test('a script that fails before its ROLLBACK', () async {
+    test('a script that fails before its ROLLBACK, where the server tells how '
+        'far it came', () async {
       final app = await boot();
-      await app.run(
+      final done = app.run(
         () => DB.transaction(() async {
           await insert('desk');
           await DB.unprepared('SAVEPOINT mine');
@@ -403,7 +425,9 @@ void unknownOutcomeTests(
           await DB.unprepared('ROLLBACK TO SAVEPOINT mine');
         }),
       );
-      expect(await count('desk'), 1);
+      final tells = isPostgres && env['DB_PGSQL_CLIENT'] == 'daravel';
+      tells ? await done : await expectLater(done, throwsA(isA<StateError>()));
+      expect(await count('desk'), tells ? 1 : 0);
     });
   });
 
@@ -432,18 +456,163 @@ void unknownOutcomeTests(
     expect(await count('chair'), 1);
   });
 
-  test('a body that has committed before its ROLLBACK is as it was', () async {
-    final app = await boot();
-    await app.run(
-      () => DB.transaction(() async {
-        await insert('desk');
-        await DB.unprepared('COMMIT AND CHAIN');
-        await insert('charge');
-        await DB.unprepared('ROLLBACK');
-      }),
-    );
-    expect(await count('desk'), 1);
-    expect(await count('charge'), 0);
+  group('of several ends the last one counts:', () {
+    final begin = isPostgres ? 'BEGIN' : 'START TRANSACTION';
+    const charge = "INSERT INTO orders (item) VALUES ('charge')";
+    Future<void> caught(Future<void> Function() work) =>
+        expectLater(work(), throwsA(isA<QueryException>()));
+
+    for (final (name, work, saved, rows)
+        in <(String, Future<void> Function(), bool, List<String>)>[
+          (
+            'a script that commits what came after its ROLLBACK',
+            () => DB.unprepared('ROLLBACK; $begin; $charge; COMMIT'),
+            true,
+            ['charge'],
+          ),
+          (
+            'work that runs alone after a ROLLBACK',
+            () => DB.unprepared('ROLLBACK; $charge'),
+            false,
+            ['charge'],
+          ),
+          (
+            'a ROLLBACK after a COMMIT',
+            () async {
+              await DB.unprepared('COMMIT AND CHAIN');
+              await insert('charge');
+              await DB.unprepared('ROLLBACK');
+            },
+            false,
+            ['desk'],
+          ),
+          (
+            'a script that fails in the transaction it has begun',
+            () => caught(
+              () => DB.unprepared('ROLLBACK; $begin; SELECT * FROM missing'),
+            ),
+            false,
+            [],
+          ),
+          (
+            'a script that fails after a ROLLBACK that is not its first',
+            () => caught(
+              () => DB.unprepared('SELECT 1; ROLLBACK; SELECT * FROM missing'),
+            ),
+            false,
+            [],
+          ),
+          if (isPostgres) ...[
+            (
+              'a column named event before a ROLLBACK',
+              () => DB.unprepared(
+                'CREATE TABLE audit (event TEXT); ROLLBACK; BEGIN',
+              ),
+              false,
+              [],
+            ),
+            (
+              'a ROLLBACK behind a comment in a comment',
+              () => DB.unprepared('/* a /* b */ */ ROLLBACK'),
+              false,
+              [],
+            ),
+            for (final commit in [
+              'COMMIT',
+              'COMMIT AND CHAIN',
+              'COMMIT; BEGIN',
+            ])
+              (
+                'a $commit that the server refuses, for a statement had failed',
+                () async {
+                  await caught(() => DB.select('SELECT * FROM missing'));
+                  await DB.unprepared(commit);
+                },
+                false,
+                [],
+              ),
+            (
+              'a ROLLBACK TO in a script with a COMMIT',
+              () => DB.unprepared(
+                'COMMIT; BEGIN; SAVEPOINT mine; ROLLBACK TO mine; SELECT 1',
+              ),
+              true,
+              ['desk'],
+            ),
+          ] else ...[
+            (
+              'a ROLLBACK, a START TRANSACTION and a COMMIT, one by one',
+              () async {
+                await DB.statement('ROLLBACK');
+                await DB.statement('START TRANSACTION');
+                await insert('charge');
+                await DB.statement('COMMIT');
+              },
+              true,
+              ['charge'],
+            ),
+            (
+              'a dump whose first comment is run',
+              () => DB.unprepared(
+                '/*!40101 SET NAMES utf8mb4 */; $charge; COMMIT',
+              ),
+              true,
+              ['charge', 'desk'],
+            ),
+            (
+              'a table that was there already, though CREATE commits',
+              () => caught(() => DB.statement('CREATE TABLE orders (id INT)')),
+              true,
+              ['desk'],
+            ),
+          ],
+        ]) {
+      test(name, () async {
+        final app = await boot();
+        final heard = <String>[];
+        final done = app.run(
+          () => DB.transaction(() async {
+            runs++;
+            await DB.afterCommit(() => heard.add('commit'));
+            DB.afterRollback(() => heard.add('rollback'));
+            await insert('desk');
+            await work();
+          }, attempts: 3),
+        );
+        saved
+            ? await done
+            : await expectLater(done, throwsA(isNot(isA<TestFailure>())));
+        expect(runs, 1);
+        expect(heard, [saved ? 'commit' : 'rollback']);
+        expect([
+          for (final item in ['charge', 'desk'])
+            if (await count(item) == 1) item,
+        ], rows);
+      });
+    }
+
+    if (!isPostgres) {
+      for (final (end, rows) in [('COMMIT', 1), ('ROLLBACK', 0)]) {
+        test('a procedure with a $end: nobody says which it was', () async {
+          final app = await boot();
+          await app.run(() async {
+            await DB.unprepared('DROP PROCEDURE IF EXISTS ends_it');
+            await DB.unprepared('CREATE PROCEDURE ends_it() BEGIN $end; END');
+            await expectLater(
+              DB.transaction(() async {
+                runs++;
+                await insert('desk');
+                await DB.unprepared('CALL ends_it()');
+              }, attempts: 3),
+              saysItMayBeLost('CALL as SQL'),
+            );
+            await DB.unprepared('DROP PROCEDURE ends_it');
+          });
+          expect(runs, 1);
+          expect(await count('desk'), rows);
+        });
+      }
+    }
   });
 
   for (final verb in ['ROLLBACK TO', 'RELEASE']) {

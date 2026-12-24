@@ -49,7 +49,9 @@ void main() {
     ]);
     check(TransactionEffect.rollsBack, pg, ['ROLLBACK', 'ABORT']);
     // Its comments nest.
-    check(TransactionEffect.unknown, pg, ['/* /* */ */ SELECT 1']);
+    check(TransactionEffect.none, pg, ['/* /* */ */ SELECT 1']);
+    check(TransactionEffect.rollsBack, pg, ['/* /* */ */ ROLLBACK']);
+    check(TransactionEffect.unknown, pg, ['/* /* */ SELECT 1']);
   });
 
   test('PostgreSQL, a script', () {
@@ -205,14 +207,31 @@ void main() {
     ]);
   });
 
-  group('the first end of a transaction', () {
-    /// As `ROLLBACK first`, `end`, `end?` for one that is not certain.
-    String? of(String sql, SqlDialect dialect, {bool isScript = true}) {
-      final end = SqlEffect.firstEnd(sql, dialect, isScript: isScript);
-      return end == null
-          ? null
-          : '${end.rollback ?? 'end'}${end.isCertain ? '' : '?'}'
-                '${end.isFirst ? ' first' : ''}';
+  group('the last end of a transaction', () {
+    /// As `saved COMMIT`, `lost ROLLBACK`, `unknown CALL`, and with a `?` when
+    /// it is not certain that it ended.
+    String? of(
+      String sql,
+      SqlDialect dialect, {
+      bool isScript = true,
+      bool isOpen = true,
+    }) {
+      final (:end, isOpen: _) = SqlEffect.lastEnd(
+        sql,
+        dialect,
+        isScript: isScript,
+        isOpen: isOpen,
+      );
+      if (end == null) {
+        return null;
+      }
+      final what = switch (end.hasSaved) {
+        true => 'saved',
+        false => 'lost',
+        null => 'unknown',
+      };
+      return '$what${end.name == null ? '' : ' ${end.name}'}'
+          '${end.isCertain ? '' : '?'}';
     }
 
     void check(Map<String, String?> texts, List<SqlDialect> dialects) {
@@ -230,67 +249,74 @@ void main() {
         'SELECT 1': null,
         "INSERT INTO a VALUES ('; ROLLBACK')": null,
         'SAVEPOINT a; ROLLBACK TO a; ROLLBACK WORK TO SAVEPOINT a': null,
-        'ROLLBACK': 'ROLLBACK first',
-        ' /* it */ rollback\nwork;': 'ROLLBACK WORK first',
-        'SELECT 1; Rollback': 'ROLLBACK',
-        'ROLLBACK TO a; ROLLBACK AND NO CHAIN': 'ROLLBACK AND NO CHAIN',
-        'ROLLBACK AND CHAIN; COMMIT': 'ROLLBACK AND CHAIN first',
-        'COMMIT; ROLLBACK': 'end first',
-        'SELECT 1; END': 'end',
+        'ROLLBACK': 'lost ROLLBACK',
+        ' /* it */ rollback\nwork;': 'lost ROLLBACK WORK',
+        'SELECT 1; Rollback': 'lost ROLLBACK',
+        'ROLLBACK TO a; ROLLBACK AND NO CHAIN': 'lost ROLLBACK AND NO CHAIN',
+        'ROLLBACK; BEGIN; DELETE FROM a; COMMIT': 'saved COMMIT',
+        'COMMIT; ROLLBACK': 'lost ROLLBACK',
+        'CREATE TEMPORARY TABLE a (event TEXT); ROLLBACK': 'lost ROLLBACK',
         // Nothing of a text goes into an error.
-        "ROLLBACK 'secret' word": 'ROLLBACK first',
+        "ROLLBACK 'secret' word": 'lost ROLLBACK',
       }, SqlDialect.values);
     });
 
     test('of one statement only that counts', () {
       expect(of('SELECT 1; ROLLBACK', my, isScript: false), isNull);
-      expect(of('ROLLBACK; x', my, isScript: false), 'ROLLBACK first');
-    });
-
-    test('where the text cannot be read to its end', () {
-      check({
-        'ROLLBACK /*! TO a */': 'ROLLBACK? first',
-        'ROLLBACK; /*! x */': 'ROLLBACK? first',
-        'ROLLBACK; SELECT 1 /*! x */': 'ROLLBACK first',
-      }, SqlDialect.values);
+      expect(of('ROLLBACK; x', my, isScript: false), 'lost ROLLBACK');
     });
 
     test('PostgreSQL and SQLite', () {
       check(
         {
-          'CREATE TABLE a (id INT); ROLLBACK': 'ROLLBACK',
-          'BEGIN; ROLLBACK': 'ROLLBACK',
+          'BEGIN; CREATE TABLE a (event TEXT)': null,
+          'ROLLBACK /*! TO a */': 'lost ROLLBACK',
           'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END': null,
+          'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END; '
+                  'ROLLBACK':
+              'lost ROLLBACK',
         },
         [pg, SqlDialect.sqlite],
       );
       check(
         {
-          'ABORT': 'ABORT first',
-          "PREPARE TRANSACTION 'a'": 'end? first',
+          'ABORT': 'lost ABORT',
+          "PREPARE TRANSACTION 'a'": 'saved PREPARE?',
           r'DO $$ BEGIN ROLLBACK; END $$': null,
+          '/* a /* b */ */ ROLLBACK': 'lost ROLLBACK',
+          '/* a /* b */ ROLLBACK': 'unknown?',
         },
         [pg],
       );
+      check({'/* a /* b */ ROLLBACK': 'lost ROLLBACK'}, [SqlDialect.sqlite]);
     });
 
     test('MySQL and MariaDB', () {
       check(
         {
-          'START TRANSACTION': 'end first',
-          'BEGIN': 'end first',
-          'DROP TABLE a; ROLLBACK': 'end first',
-          'CREATE TEMPORARY TABLE a (id INT)': 'end? first',
-          'CREATE TEMPORARY TABLE a (id INT); ROLLBACK': 'ROLLBACK',
-          'SET autocommit = 1': 'end? first',
-          'CALL work()': 'end? first',
+          'START TRANSACTION': 'saved START TRANSACTION',
+          'DROP TABLE a': 'saved DROP',
+          'DROP TABLE a; ROLLBACK': 'lost ROLLBACK',
+          // Nothing is open that it could commit.
+          'ROLLBACK; DROP TABLE a': 'lost ROLLBACK',
+          'ROLLBACK; BEGIN; DROP TABLE a': 'saved DROP',
+          'CREATE TEMPORARY TABLE a (id INT)': 'saved CREATE?',
+          'SET autocommit = 1': 'saved SET?',
+          'CALL work()': 'unknown CALL?',
+          'CALL work(); COMMIT': 'saved COMMIT',
           // The body of what it makes, which does not run.
-          'CREATE PROCEDURE a() BEGIN DELETE FROM b; ROLLBACK; END':
-              'end? first',
-          'BEGIN NOT ATOMIC DELETE FROM b; ROLLBACK; END': 'end? first',
+          'CREATE DEFINER=a@b PROCEDURE a() BEGIN DELETE FROM b; ROLLBACK; END':
+              'saved?',
+          'ROLLBACK /*! TO a */': 'lost ROLLBACK?',
+          // What cannot be read has no word that rolls back, or has one.
+          '/*!40101 SET NAMES utf8 */; COMMIT': 'saved?',
+          '/*!40101 SET NAMES utf8 */; ROLLBACK': 'unknown?',
+          'COMMIT; /*!40101 SET NAMES utf8 */': 'saved COMMIT?',
+          'COMMIT; /*!40101 BEGIN */; ROLLBACK': 'unknown',
         },
         [my, SqlDialect.mariadb],
       );
+      expect(of('START TRANSACTION', my, isOpen: false), isNull);
     });
   });
 

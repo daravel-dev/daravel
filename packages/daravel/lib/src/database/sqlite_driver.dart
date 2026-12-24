@@ -668,6 +668,7 @@ final class SqliteDriver
             // SQLITE_BUSY_SNAPSHOT, and two that both read first could
             // never both upgrade.
             _database.execute('BEGIN IMMEDIATE');
+            bodyHasSaved = false;
             try {
               final result = await runZoned(
                 () => body(this),
@@ -676,7 +677,9 @@ final class SqliteDriver
               if (_goneBy case final error?) {
                 throw error;
               }
-              _database.execute('COMMIT');
+              if (!(bodyHasSaved && _database.autocommit)) {
+                _database.execute('COMMIT');
+              }
               return result;
             } catch (error, stack) {
               _rollbackQuietly();
@@ -697,6 +700,11 @@ final class SqliteDriver
         })
         .whenComplete(release.complete);
   }
+
+  /// Set by the manager when the last end of the transaction that its body sent
+  /// was a `COMMIT`: with none open since, there is nothing left to commit.
+  @internal
+  bool bodyHasSaved = false;
 
   /// Whether SQLite has no transaction open: asked inside [transaction], it
   /// has rolled that one back ([_rollbackQuietly]).

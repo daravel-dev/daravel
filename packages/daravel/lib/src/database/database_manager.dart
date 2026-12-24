@@ -1113,10 +1113,12 @@ final class DatabaseManager {
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
         final isOwn = !_isOfAnother(connectionName, error);
-        final hasEnded = switch (attemptScope?.connection) {
-          final OpenTransaction open => open.hasEnded,
-          _ => false,
-        };
+        final hasEnded =
+            (attemptScope?.traffic.hasEnded ?? false) ||
+            switch (attemptScope?.connection) {
+              final OpenTransaction open => open.hasEnded,
+              _ => false,
+            };
         final again =
             attempt < attempts &&
             isOwn &&
@@ -1124,7 +1126,6 @@ final class DatabaseManager {
             // Its work is there already, or may be: also when its body caught
             // the error that said so.
             !hasEnded &&
-            attemptScope?.traffic.rollback == null &&
             !(attemptScope?.traffic.apart.isUnknown ?? false) &&
             !isAfterCommit(error);
         if (!(attemptScope?.isAllOpen ?? true)) {
@@ -1498,15 +1499,19 @@ final class DatabaseManager {
       scope.close(error);
       throw error;
     }
-    if (scope._parent == null) {
-      if (scope.traffic.rollback case final statement?) {
+    if (scope._parent == null && scope.traffic.hasEnded) {
+      if (scope.traffic.unsaved case final statement?) {
         final error = StateError(
-          'The transaction was rolled back by its own body, which sent '
-          '$statement as SQL. Throw in the body of DB.transaction to roll '
-          'back, and return from it to commit.',
+          'The body of DB.transaction ended the transaction itself, with '
+          '$statement, so its work may be lost, all of it or a part. Look what '
+          'is saved before you run it again. Return from the body to commit, '
+          'and throw in it to roll back.',
         );
         scope.close(error);
         throw error;
+      }
+      if (scope.connection case final SqliteDriver driver) {
+        driver.bodyHasSaved = true;
       }
     }
     // In the same turn as the check: late work must not open one now.
@@ -2888,7 +2893,7 @@ final class _TransactionScope implements GivenUpLevel {
       !traffic.apart.outlastsRollback &&
       switch (connection) {
         final OpenTransaction open => open.isStillOpen,
-        _ => true,
+        _ => !traffic.hasEnded,
       };
 
   /// Whether a callback of a savepoint started this one, and the function
@@ -3545,34 +3550,72 @@ final class _Traffic {
   void noteWrite(String sql, SqlDialect dialect) =>
       hasWritten = hasWritten || DatabaseManager._writes(sql, dialect);
 
-  /// The `ROLLBACK` by which its body ended the transaction, as SQL of its own;
-  /// null when nothing did, or something else before it.
-  String? get rollback => _end?.rollback;
+  /// Whether its body has ended the transaction with SQL of its own, also when
+  /// another one is open by now.
+  bool get hasEnded => _end != null;
+
+  /// What it did that with, when the last end is not known to have saved what
+  /// was open; null else.
+  String? get unsaved => switch (_end) {
+    null || TransactionEnd(hasSaved: true) => null,
+    TransactionEnd(:final name?) => name,
+    _ => 'a statement of its own',
+  };
   TransactionEnd? _end;
 
-  /// Notes that [sql] ran on [connection], or that it failed there, if it is
-  /// the first to end the transaction. A migration may do that, as a dump with
-  /// its own `COMMIT` does.
+  /// Whether a transaction is open as far as the texts say.
+  bool _isOpen = true;
+
+  /// Notes what [sql], which ran on [connection] or failed there, did to the
+  /// transaction. What the connection sees counts, and the text for the rest. A
+  /// migration may end its own, as a dump with a `COMMIT` in it does.
   void noteEnd(
     String sql,
     QueryExecutor connection, {
     required bool isScript,
     bool hasFailed = false,
   }) {
-    if (_end != null) {
-      return;
-    }
-    final end = SqlEffect.firstEnd(sql, connection.dialect, isScript: isScript);
+    final (:end, :isOpen) = SqlEffect.lastEnd(
+      sql,
+      connection.dialect,
+      isScript: isScript,
+      isOpen: _isOpen,
+    );
+    _isOpen = isOpen;
     if (end == null || Zone.current[#daravelMigration] != null) {
       return;
     }
-    // Of a script that failed only its first statement is known to have run.
-    if (!hasFailed && end.isCertain ||
-        (!hasFailed || end.isFirst) &&
-            connection is OpenTransaction &&
-            (connection as OpenTransaction).hasEnded) {
-      _end = end;
+    final seen = connection is SeenEnd
+        ? (connection as SeenEnd).bodyEnd
+        : BodyEnd.unseen;
+    final hasEnded = switch (connection) {
+      _ when seen != BodyEnd.unseen => seen != BodyEnd.none,
+      // It failed on its way: with one begun since, nobody sees how far it came.
+      final SqliteDriver driver when hasFailed =>
+        driver.rolledBackItself || end.isCertain && isOpen,
+      final SqliteDriver driver => end.isCertain || driver.rolledBackItself,
+      _ when end.isCertain && !hasFailed => true,
+      // What it says does not go away again, so only of the first.
+      final OpenTransaction open =>
+        open.hasEnded && (end.isCertain || _end == null),
+      _ => hasFailed,
+    };
+    if (!hasEnded) {
+      return;
     }
+    _end = TransactionEnd(
+      name: switch (end.name) {
+        null => null,
+        final name when seen == BodyEnd.rolledBack && end.hasSaved == true =>
+          '$name as SQL, which the server answered with ROLLBACK',
+        final name => '$name as SQL',
+      },
+      hasSaved: switch (seen) {
+        BodyEnd.saved => true,
+        BodyEnd.rolledBack => false,
+        _ => hasFailed && end.mayHaveRolledBack ? null : end.hasSaved,
+      },
+    );
   }
 
   /// The savepoints that roll back, until their callbacks have run.

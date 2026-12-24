@@ -11,9 +11,12 @@ import '../../foundation/cancellation.dart';
 import '../column_rows.dart';
 import '../postgres_driver.dart' show PostgresDriver;
 import '../postgres_infinity.dart';
+import '../query_executor.dart' show SqlDialect;
+import '../query/sql_effect.dart';
 import '../query/transaction_effect.dart';
 import '../result_buffer.dart';
 import '../row_buffer.dart';
+import '../savepoint_executor.dart';
 import '../transaction_level.dart';
 import 'pg_alarm.dart';
 import 'pg_auth.dart';
@@ -507,6 +510,14 @@ final class PgWireConnection implements PgConnection {
   /// yet what became of it; and whether its text says that it commits.
   bool _isInDoubt = false;
   bool _isOfCommit = false;
+
+  /// What the server answered last to a statement of the body that ends it.
+  @override
+  BodyEnd get bodyEnd => _bodyEnd;
+  BodyEnd _bodyEnd = BodyEnd.none;
+
+  /// How many statements of the script that runs have been answered.
+  int _scriptAt = 0;
 
   // --- Opening ------------------------------------------------------------
 
@@ -1135,12 +1146,11 @@ final class PgWireConnection implements PgConnection {
       // `COMMIT AND CHAIN`, or a script that begins another one, is told by no
       // state between two statements.
       _hasEndedTransaction = true;
-    } else if (call.isOfBody &&
-        (tag == 'ROLLBACK' || tag == 'RELEASE') &&
-        !call.statement.sql.contains('daravel_sp_')) {
-      // One of the application takes the savepoints set after its own along.
-      call.transaction!.mayHaveEnded = true;
+      _bodyEnd = BodyEnd.saved;
+    } else if (call.isOfBody && (tag == 'ROLLBACK' || tag == 'RELEASE')) {
+      _noteRollback(call, tag);
     }
+    _scriptAt++;
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
       _leftOver.clear();
@@ -1172,6 +1182,23 @@ final class PgWireConnection implements PgConnection {
     _session.commandComplete(tag, call.statement.hints);
   }
 
+  /// Notes a [tag] that `ROLLBACK`, `ROLLBACK TO` and `RELEASE` have, and a
+  /// `COMMIT` that was refused.
+  void _noteRollback(_Call<Object?> call, String tag) {
+    final sql = call.statement.sql;
+    if (!sql.contains('daravel_sp_')) {
+      // One of the application takes the savepoints set after its own along.
+      call.transaction!.mayHaveEnded = true;
+    }
+    if (tag == 'ROLLBACK' &&
+        call.effect != TransactionEffect.none &&
+        !(call.simple &&
+            (SqlEffect.isRollbackTo(sql, SqlDialect.postgres, _scriptAt) ??
+                true))) {
+      _bodyEnd = BodyEnd.rolledBack;
+    }
+  }
+
   void _ready(_Call<Object?> call, int status) {
     if (status != _idle && status != _inTransaction && status != _failed) {
       throw FormatException('It is ready in a state $status.');
@@ -1188,6 +1215,9 @@ final class PgWireConnection implements PgConnection {
         _isInDoubt = false;
       } else if (_hasBegun || call.error == null) {
         _hasEndedTransaction = true;
+        if (_bodyEnd == BodyEnd.none || call.tag == 'ROLLBACK') {
+          _bodyEnd = BodyEnd.rolledBack; // A COMMIT has told its tag.
+        }
       }
     }
     call.answered = true;
@@ -1636,6 +1666,7 @@ final class PgWireConnection implements PgConnection {
     }
     final wasInDoubt = _isInDoubt;
     final wasOfCommit = _isOfCommit;
+    _scriptAt = 0;
     if (call.isOfBody && call.effect != TransactionEffect.none) {
       call.transaction!.mayHaveEnded = true;
     }
@@ -2734,6 +2765,7 @@ final class PgWireConnection implements PgConnection {
     final transaction = _transaction = _WireTransaction(this);
     _hasBegun = false;
     _hasEndedTransaction = false;
+    _bodyEnd = BodyEnd.none;
     _isInDoubt = false;
     // The end of a transaction is not cancelled halfway: past this the
     // connection is closed.

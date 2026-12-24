@@ -52,3 +52,26 @@ abstract interface class OpenTransaction {
   /// [isStillOpen] is false.
   bool get hasEnded;
 }
+
+/// The executor of a transaction whose driver sees how the body ended it, by
+/// what the server answered and not by the text that was sent.
+@internal
+abstract interface class SeenEnd {
+  /// The last end so far.
+  BodyEnd get bodyEnd;
+}
+
+/// See [SeenEnd].
+enum BodyEnd {
+  /// The body has not ended the transaction.
+  none,
+
+  /// What was open is saved.
+  saved,
+
+  /// It was rolled back, also at a `COMMIT`.
+  rolledBack,
+
+  /// This client is not told.
+  unseen,
+}
