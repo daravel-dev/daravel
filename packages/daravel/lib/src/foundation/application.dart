@@ -3017,7 +3017,9 @@ final class Application {
   /// ```
   ///
   /// What was made stays, and a factory that connects or starts something
-  /// does so here. A singleton with `keepsScoped` is not made. No middleware ran for the request here:
+  /// does so here. One that is a `Future` has five seconds to fail. A
+  /// singleton with `keepsScoped` is not made. No middleware ran for the
+  /// request here:
   /// what one puts into the scope (`Session` asked for by its type, say) is a
   /// [BindingResolutionException], and a factory that takes a session, a user,
   /// a locale or a [Context] value only when there is one is not found.

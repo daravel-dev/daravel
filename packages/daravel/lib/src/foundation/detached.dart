@@ -149,7 +149,12 @@ FutureOr<void> _defaultStop<T>(T value) {
 ///
 /// The task is registered with the application and stopped when it shuts
 /// down: [stop], or by default a `Timer` cancelled and a
-/// `StreamSubscription` cancelled. Detached work measures time with the
+/// `StreamSubscription` cancelled. Until then only [Detached.cancel] lets it
+/// go, also when its work is over: a stream that has ended, or a one-shot
+/// `Timer` that has fired and has a [stop] or is not what [body] returns.
+/// (One that is, without a [stop], is let go by itself some time after.) So
+/// a request does not start one each time without cancelling it; for a
+/// future, use [runDetachedAsync]. Detached work measures time with the
 /// wall clock (`DateTime.now`, `Timer`), not `Clock`: a frozen test clock
 /// must not stop it.
 ///

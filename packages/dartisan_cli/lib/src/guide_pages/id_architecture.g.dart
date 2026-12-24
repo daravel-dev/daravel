@@ -190,10 +190,18 @@ final class Invoices {
 <!-- /include -->
 
 `singleton(factory, keepsScoped: true)` mengizinkannya untuk satu binding:
-semua request berikutnya lalu mendapat apa yang dimiliki request pertama. Yang
-diperiksa hanya factory itu sendiri. Pekerjaan yang ia mulai dan tinggalkan
-berjalan, misalnya isi fungsi `async` setelah `await` pertamanya, tetap berjalan
-di scope request pertama: pakai `runDetached` untuk itu.
+semua request berikutnya lalu mendapat apa yang dimiliki request pertama.
+
+Pekerjaan yang dimulai factory dan ditinggalkan berjalan, misalnya isi fungsi
+`async` setelah `await` pertamanya, timer, atau stream yang ia dengarkan, tidak
+punya scope: service scoped ditolak juga di sana, `Request.current` bernilai
+`null`, baris log tidak punya request id, dan pekerjaan itu tidak ikut dibatalkan
+bersama request pertama. Pekerjaan itu tetap berada di dalam transaksi request
+tersebut, bila ada, jadi loop atau stream yang hidup selama proses berjalan
+tempatnya di `runDetached`. Singleton yang berupa `Future` dibuat lagi untuk
+request berikutnya bila gagal. Request yang sedang menunggu `Future` yang sama
+saat ia gagal akan menunggu selamanya, kecuali yang pertama: simpan
+`SharedResult` di singleton itu, yang memberikan error-nya ke setiap request.
 
 `dartisan doctor` menemukan singleton seperti ini sebelum ada request yang
 mengalaminya. Ia membuat setiap singleton yang terdaftar, di dalam request
