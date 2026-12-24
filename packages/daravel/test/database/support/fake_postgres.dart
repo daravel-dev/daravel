@@ -115,7 +115,10 @@ final class FakeSession {
   /// no type, is ''.
   final List<(String, Uint8List)> messages = [];
 
-  void send(List<int> bytes) => socket.add(bytes);
+  /// As a [Uint8List]: Windows takes 64 KiB with each write, and `dart:io`
+  /// copies all that is left of any other list for each of them. 40 MB took
+  /// longer than the client that is tested waits.
+  void send(List<int> bytes) => socket.add(Uint8List.fromList(bytes));
 }
 
 /// A server that answers as a test tells it: the startup message, and every
