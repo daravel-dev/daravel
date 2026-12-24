@@ -60,6 +60,9 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   `verify-full`), atau terima keadaan itu dengan `DB_REQUIRE_AUTH=password`
   ([Database](database.md#cara-postgresql-boleh-meminta-password)). SCRAM dan md5
   tetap seperti semula.
+- **MySQL dan MariaDB: cari `DB_SOCKET` di `.env`.** Yang berasal dari Laravel dulu
+  diabaikan; kini nilainya mengalahkan `DB_HOST`, juga host di `DB_URL`. Kosongkan bila
+  ingin tetap memakai TCP.
 
 ## Yang gagal saat berjalan
 
@@ -75,6 +78,18 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   commit tanpa job itu, pasang `catchError` atau `ignore()` pada `Queue.dispatch`.
   Untuk melanjutkan sesudah query yang mungkin gagal, beri `await` dan tangkap
   errornya di dalam body ([Database](database.md#query)).
+- **Database yang mati menghasilkan `503` dengan `Retry-After`, tidak lagi `500`.** Buat
+  alert untuk `500` juga menghitung `503`, atau pantau `/up/ready`. Klien boleh
+  mengulang request seperti itu: taruh semua penulisannya di satu transaksi, atau
+  jadikan route-nya `.idempotent()`. Penulisan yang mungkin sudah terjadi tetap `500`
+  ([Database](database.md#saat-server-database-mati)).
+- **Tangkap `DatabaseUnreachableException`, bukan error dari driver**
+  (`git grep -nE "on (SocketException|ServerException|MySQLClientException)"`), di
+  sekitar `DB.connection()`, query pertama sebuah proses, atau awal transaksi. Error
+  dari driver ada di `previous`-nya. `on QueryException` juga menangkapnya.
+- **Apakah halaman error Anda menentukan status dari jenis errornya?** Ambil status dan
+  header-nya dari `e.statusOf(error, request)`
+  ([Halaman error buatan sendiri](responses.md#halaman-error-buatan-sendiri)).
 - **Akhiri transaksi dengan return atau throw, bukan dengan `COMMIT` atau `ROLLBACK`
   sebagai SQL** (`git grep -nE "'(COMMIT|ROLLBACK)"`). Di PostgreSQL, statement
   berikutnya di body itu gagal, begitu juga transaksinya. Migration tetap berjalan
@@ -173,7 +188,9 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
 Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
 `dart analyze` melaporkan bentrok:
 
-- `package:daravel`: `ClientSockets`, `JobStillQueuedException`, `JsonCell`,
+- `package:daravel`: `ClientSockets`, `DatabaseUnreachableException`,
+  `TransactionEffect`, `UnknownWriteException`, `UnreachableErrors`,
+  `JobStillQueuedException`, `JsonCell`,
   `JsonCellForm`, `JsonCells`, `MissingTableErrors`, `PoolWaitTeller`,
   `PostgresClient`, `RawSocketOpener`, `ReplacingFailedJobProvider`,
   `ReservationQueueDriver`, `ReservationReclaimableQueueDriver`,

@@ -53,6 +53,9 @@ them.
   `verify-full`), or accept it with `DB_REQUIRE_AUTH=password`
   ([Database](database.md#how-postgresql-may-ask-for-the-password)). SCRAM and
   md5 are as before.
+- **MySQL and MariaDB: look for `DB_SOCKET` in `.env`.** One that came from Laravel was
+  ignored; now it wins over `DB_HOST`, and over the host of a `DB_URL`. Leave it empty
+  to stay with TCP.
 
 ## What fails while it runs
 
@@ -67,6 +70,18 @@ them.
   without the job, put `catchError` or `ignore()` on `Queue.dispatch`. To keep
   going after a query that may fail, `await` it and catch its error in the body
   ([Database](database.md#querying)).
+- **A database that is gone is a `503` with `Retry-After`, no longer a `500`.** Let an
+  alert on `500` count `503` too, or watch `/up/ready`. A client may repeat such a
+  request: keep its writes in one transaction, or make the route `.idempotent()`. A
+  write that may have happened stays a `500`
+  ([Database](database.md#when-the-server-is-gone)).
+- **Catch `DatabaseUnreachableException`, not the driver's error**
+  (`git grep -nE "on (SocketException|ServerException|MySQLClientException)"`), around
+  `DB.connection()`, the first query of a process or the start of a transaction. The
+  driver's error is its `previous`. An `on QueryException` catches it as well.
+- **Does your error page set the status by the type of the error?** Take it, and the
+  headers, from `e.statusOf(error, request)`
+  ([An error page of your own](responses.md#an-error-page-of-your-own)).
 - **End a transaction by returning or throwing, not with `COMMIT` or `ROLLBACK`
   as SQL** (`git grep -nE "'(COMMIT|ROLLBACK)"`). On PostgreSQL the later
   statements of that body fail, and so does the transaction. A migration goes on
@@ -158,7 +173,9 @@ them.
 Rename yours, or hide the package's name in the import, where `dart analyze`
 reports a clash:
 
-- `package:daravel`: `ClientSockets`, `JobStillQueuedException`, `JsonCell`,
+- `package:daravel`: `ClientSockets`, `DatabaseUnreachableException`,
+  `TransactionEffect`, `UnknownWriteException`, `UnreachableErrors`,
+  `JobStillQueuedException`, `JsonCell`,
   `JsonCellForm`, `JsonCells`, `MissingTableErrors`, `PoolWaitTeller`,
   `PostgresClient`, `RawSocketOpener`, `ReplacingFailedJobProvider`,
   `ReservationQueueDriver`, `ReservationReclaimableQueueDriver`,
