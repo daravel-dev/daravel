@@ -142,6 +142,82 @@ void unknownOutcomeTests(
     expect(await count('desk'), 1);
   });
 
+  /// Two transactions that meet in their first try, of which the server lets
+  /// one go on: [work] does what brings that about, and calls `meet` between.
+  Future<void> collide(
+    Future<void> Function(int one, Future<void> Function() meet) work,
+  ) async {
+    final app = await boot();
+    final met = Completer<void>();
+    var waiting = 0, committed = 0;
+    Future<void> meet() {
+      if (++waiting == 2) {
+        met.complete();
+      }
+      return met.future;
+    }
+
+    await app.run(() async {
+      await insert('first');
+      await insert('second');
+      await Future.wait([
+        for (final one in [0, 1])
+          DB.transaction(() async {
+            runs++;
+            await DB.afterCommit(() => committed++);
+            await insert('charge', 'other');
+            await work(one, meet);
+            await insert('desk');
+          }, attempts: 5),
+      ]);
+    });
+    expect(runs, greaterThan(2));
+    expect(committed, 2);
+    expect(await count('desk'), 2);
+    // As the guide says: what the other connection has confirmed is there once
+    // for each try.
+    expect(await count('charge'), runs);
+  }
+
+  test('a deadlock of two is tried again as a whole', () async {
+    await collide((one, meet) async {
+      final rows = ['first', 'second'];
+      for (final item in one == 0 ? rows : rows.reversed) {
+        await DB.table('orders').where('id', item == 'first' ? 1 : 2).update({
+          'item': item,
+        });
+        await meet();
+      }
+    });
+  });
+
+  if (isPostgres) {
+    test('so is a serialization failure of two', () async {
+      await collide((one, meet) async {
+        await DB.statement('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+        await DB.table('orders').where('item', 'desk').count();
+        await meet();
+      });
+    });
+  }
+
+  test('a body whose last statement is a COMMIT has committed', () async {
+    final app = await boot();
+    final heard = <String>[];
+    await app.run(
+      () => DB.transaction(() async {
+        runs++;
+        await DB.afterCommit(() => heard.add('commit'));
+        DB.afterRollback(() => heard.add('rollback'));
+        await insert('desk');
+        await DB.unprepared('COMMIT');
+      }, attempts: 3),
+    );
+    expect(runs, 1);
+    expect(heard, ['commit']);
+    expect(await count('desk'), 1);
+  });
+
   for (final verb in ['ROLLBACK TO', 'RELEASE']) {
     test('a savepoint that goes with a $verb one around it is an error, and '
         'none of its callbacks after a commit run', () async {
