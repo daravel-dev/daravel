@@ -1138,6 +1138,28 @@ berjalan, statement direncanakan untuk nilai yang sedang dipakai, sama seperti
 tanpa statement yang disimpan. `plan_cache_mode` yang Anda atur untuk role
 atau database-nya tetap berlaku.
 
+Penulisan biasa adalah pengecualiannya: nilainya tidak berpengaruh pada cara
+menjalankannya, dan bagi server merencanakannya kira-kira semahal
+menjalankannya. Karena itu penulisan seperti ini dikirim dengan
+`plan_cache_mode` bernilai `auto`, yaitu default PostgreSQL, hanya untuk
+penulisan itu sendiri; pengaturannya berakhir bersamanya, juga bila ia gagal. Ini
+berlaku di luar transaksi, dalam bentuk yang ditulis query builder dan model,
+untuk
+
+- `INSERT` berisi nilai, satu baris atau beberapa, tanpa `ON CONFLICT`,
+- `UPDATE` atau `DELETE` yang syaratnya hanya primary key dengan satu nilai.
+  Apakah kolom itu memang primary key, ditanyakan ke server satu kali untuk
+  setiap statement.
+
+Yang dipicu oleh penulisan itu juga berjalan dengan `auto`: pemeriksaan foreign
+key, dan query di dalam trigger. Setelah lima kali berjalan, PostgreSQL
+memutuskan menurut perkiraannya apakah satu rencana untuk semua nilai sudah
+cukup. Bila trigger Anda memerlukan rencana untuk setiap nilai, berikan
+pengaturannya pada fungsinya:
+`ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan`. Log server
+dan `pg_stat_statements` menampilkan `set_config` di depan setiap penulisan
+seperti itu.
+
 Transaksi driver yang body-nya selesai saat masih ada statement yang berjalan
 tetap utuh: yang berhasil memiliki semuanya, yang gagal tidak memiliki apa
 pun. Statement itu berjalan menurut urutannya sebelum `COMMIT`; bila satu

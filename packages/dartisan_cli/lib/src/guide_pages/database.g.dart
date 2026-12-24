@@ -1079,6 +1079,24 @@ session (PostgreSQL 12 and later): each run is planned for the values at
 hand, as without kept statements. A `plan_cache_mode` that you set for the
 role or the database stays.
 
+A plain write is the exception: its values say nothing about how to run it, and
+to plan it costs the server about as much as to run it. So it goes with
+`plan_cache_mode` set to `auto`, the default of PostgreSQL, for that write alone;
+the setting ends with it, also when it fails. This holds outside a transaction,
+as the query builder and the models write them, for
+
+- an `INSERT` of values, of one row or several, without `ON CONFLICT`,
+- an `UPDATE` or a `DELETE` whose only condition is the primary key with one
+  value. That it is the primary key, the server is asked once for each statement.
+
+What the write sets off runs under `auto` as well: the check of a foreign key,
+and the queries of a trigger. After five runs PostgreSQL decides by its estimate
+whether one plan for all values will do for them. When a trigger of yours needs
+a plan for each value, give its function the setting:
+`ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan`. The log of
+the server and `pg_stat_statements` show the `set_config` in front of each such
+write.
+
 A driver transaction whose body returns with statements still running is
 whole: success has everything, failure has nothing. Those statements run in
 their order before `COMMIT`; if one of them fails, the ones behind it are not

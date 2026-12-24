@@ -346,6 +346,31 @@ SQLite is a file, not a server: it has no connection limit, and it is the
 wrong choice for production with several isolates (see
 [Database](database.md#sqlite-or-postgresql)).
 
+### When a pool of 20 pays
+
+In one case: one isolate, many requests that write at the same time, and a
+database that waits for its disk at each commit while its cores have time left.
+With more connections, more commits go to the disk together. We measured requests
+that insert one row each, on the native engine and PostgreSQL 16 with
+`synchronous_commit` on, `DB_POOL_SIZE=20` against `10`:
+
+| Isolates | Connections in all | Cores of the database | 64 requests at once | 16 requests at once |
+|---|---|---|---|---|
+| 1 | 20 instead of 10 | 2 | 13 % more requests a second, 14 % less CPU in the application | 11 % more, 19 % less CPU |
+| 1 | 20 instead of 10 | 6 | 12 % more, 10 % less CPU | as many, 5 % less CPU |
+| 4 | 80 instead of 40 | 2 | 7 % fewer | as many |
+| 4 | 80 instead of 40 | 6 | as many | as many |
+
+Where no commit waits for a disk (`synchronous_commit` off, all data in memory),
+one isolate gained 3 to 7 % at 64 requests and nothing at 16. Four isolates lost
+7 to 9 % at 64, and on two cores the slowest 1 % took 11 ms instead of 5: there
+the cores of the database are the limit, and more connections only give them more
+to switch between.
+
+So count the connections of all isolates together, and leave the number as it is
+unless `db_pool_waiting` stays above zero while the cores of the database are
+not busy. Then try 20 with your own load, and check `max_connections` first.
+
 ## Load shedding
 
 Without a limit an overloaded worker queues every request until all of them

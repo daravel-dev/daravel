@@ -370,6 +370,34 @@ SQLite adalah file, bukan server: SQLite tidak punya batas koneksi, dan bukan
 pilihan yang tepat untuk production dengan beberapa isolate (lihat
 [Database](database.md#sqlite-atau-postgresql)).
 
+### Kapan pool berisi 20 koneksi menguntungkan
+
+Hanya dalam satu keadaan: satu isolate, banyak request yang menulis pada saat
+yang sama, dan database yang menunggu disk-nya pada setiap commit sementara
+core-nya masih longgar. Dengan koneksi yang lebih banyak, lebih banyak commit
+ditulis ke disk sekaligus. Kami mengukur request yang masing-masing menambahkan
+satu baris, dengan engine native dan PostgreSQL 16 yang `synchronous_commit`-nya
+aktif, `DB_POOL_SIZE=20` dibandingkan dengan `10`:
+
+| Isolate | Jumlah seluruh koneksi | Core database | 64 request bersamaan | 16 request bersamaan |
+|---|---|---|---|---|
+| 1 | 20, bukan 10 | 2 | 13 % lebih banyak request per detik, CPU aplikasi 14 % lebih sedikit | 11 % lebih banyak, CPU 19 % lebih sedikit |
+| 1 | 20, bukan 10 | 6 | 12 % lebih banyak, CPU 10 % lebih sedikit | sama banyak, CPU 5 % lebih sedikit |
+| 4 | 80, bukan 40 | 2 | 7 % lebih sedikit | sama banyak |
+| 4 | 80, bukan 40 | 6 | sama banyak | sama banyak |
+
+Bila commit tidak perlu menunggu disk (`synchronous_commit` dimatikan, semua data
+ada di memori), satu isolate melayani 3 sampai 7 % lebih banyak pada 64 request
+dan tidak berubah pada 16. Empat isolate justru turun 7 sampai 9 % pada 64
+request, dan dengan dua core, 1 % yang paling lambat memerlukan 11 ms, bukan 5:
+di situ batasnya adalah core database, dan tambahan koneksi hanya membuat core
+itu lebih sering berganti pekerjaan.
+
+Jadi, hitung koneksi semua isolate sekaligus, dan biarkan angkanya apa adanya
+kecuali `db_pool_waiting` terus di atas nol padahal core database tidak sibuk.
+Bila begitu, coba 20 dengan beban Anda sendiri, dan periksa dulu
+`max_connections`.
+
 ## Load shedding
 
 Tanpa batas, worker yang kelebihan beban mengantrekan setiap request sampai
