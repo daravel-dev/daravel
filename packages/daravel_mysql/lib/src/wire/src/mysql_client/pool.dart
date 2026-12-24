@@ -148,8 +148,8 @@ class MySQLConnectionPool {
         _openings.any((it) => it.elapsedMilliseconds >= timeoutMs * 0.9);
     return _refusal ??
         (isLate
-            ? TimeoutException('MySQL connection timed out',
-                Duration(milliseconds: timeoutMs))
+            ? TimeoutException(
+                'MySQL connection timed out', Duration(milliseconds: timeoutMs))
             : null);
   }
 
