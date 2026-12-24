@@ -1114,9 +1114,8 @@ final class FileStore
   static const String _locksName = 'locks';
   static const String _mutexName = 'mutex';
 
-  /// The lock file of the forgets that go one after the other (Windows and
-  /// macOS), beside the mutexes of the keys.
-  static const String _forgetName = 'forget.lock';
+  /// The lock file of [_inTurn], beside the mutexes of the keys.
+  static const String _turnsName = 'forget.lock';
 
   /// Runs [body] holding the OS mutex of the lock [name] (apart from the
   /// mutex of a key of the same name).
@@ -1370,7 +1369,7 @@ final class FileStore
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
       try {
-        await temp.rename(target.path);
+        await debugRenameFile(temp, target.path);
         return;
       } on FileSystemException catch (e) {
         final code = e.osError?.errorCode;
@@ -1478,6 +1477,13 @@ final class FileStore
 
   static Future<void> _deleteFile(File file) => file.delete();
 
+  /// Renames a file; replaced in tests by one that takes its time.
+  @visibleForTesting
+  static Future<void> Function(File file, String path) debugRenameFile =
+      _renameFile;
+
+  static Future<void> _renameFile(File file, String path) => file.rename(path);
+
   /// Treats this system as Windows for the busy-file retries, in tests.
   @visibleForTesting
   static bool debugTreatAsWindows = false;
@@ -1488,8 +1494,8 @@ final class FileStore
   /// [_replace] does, and an error past [_replaceTimeout]. Taken for "already
   /// gone", it let `forget` answer true and leave the entry (#617).
   ///
-  /// Whether this call deleted [file]: of several at once, one alone did,
-  /// except on Windows ([_deleteInTurn]) and macOS ([debugDeletesInTurn]).
+  /// Whether this call deleted [file]. Of several at the same moment more
+  /// than one can on Windows and macOS: [forget] makes them one at a time.
   static Future<bool> _delete(File file) async {
     final waited = Stopwatch()..start();
     for (var wait = 1; ; wait = min(wait * 2, 20)) {
@@ -1518,22 +1524,24 @@ final class FileStore
         (code == 5 || code == 32);
   }
 
-  /// Whether several deletes of one file at the same moment can all succeed
-  /// here, as on macOS, so that [forget] makes them [oneAtATime]. Windows,
-  /// where they can too, has a way of its own ([_deleteInTurn]).
-  @visibleForTesting
-  static bool debugDeletesInTurn = Platform.isMacOS;
+  /// The last call of [oneAtATime] in this isolate, per lock file and queue.
+  static final Map<(String, int?), Future<void>> _turns = {};
 
-  /// The last call of [oneAtATime] in this isolate, per lock file.
-  static final Map<String, Future<void>> _turns = <String, Future<void>>{};
+  /// How many queues the keys of one lock file have in an isolate, and so
+  /// how often it has the file open at most: a thousand calls at once must not
+  /// take every descriptor of the process.
+  static const int _queues = 64;
 
-  /// Runs [body] while no other call for the same [lock] file does, in this
-  /// isolate, another one or another process; an error when its turn has not
-  /// come [timeout] after the call. Also for the session files of
+  /// Runs [body] while no other call for the same [lock] file and [key] does,
+  /// in this isolate, another one or another process; an error when its turn
+  /// has not come [timeout] after the call. Calls that are [shared] keep the
+  /// others out, but not each other in another isolate or process, where a
+  /// wait takes a millisecond. Also for the session files of
   /// `daravel_session`.
   ///
   /// The calls of this isolate queue first, so one of them at a time has the
-  /// file open. A [FileMutex], not the lock of a [RandomAccessFile]: except on
+  /// file open for each of the [_queues]; a [body] must not wait for another
+  /// call. A [FileMutex], not the lock of a [RandomAccessFile]: except on
   /// Windows that one belongs to the process, and its isolates share it.
   ///
   /// Where the lock file cannot be opened (another user made it, a read-only
@@ -1544,6 +1552,8 @@ final class FileStore
   static Future<T> oneAtATime<T>(
     File lock,
     Future<T> Function() body, {
+    String? key,
+    bool shared = false,
     Duration timeout = _lockTimeout,
   }) async {
     final waited = Stopwatch()..start();
@@ -1551,13 +1561,15 @@ final class FileStore
       'The lock file was held for longer than $timeout',
       lock.path,
     );
-    final previous = _turns[lock.path];
+    final slot = key == null ? null : FileMutex.slotOf(key);
+    final place = (lock.path, slot == null ? null : slot % _queues);
+    final previous = _turns[place];
     final done = Completer<void>();
-    final turn = _turns[lock.path] = done.future;
+    final turn = _turns[place] = done.future;
     void leave() {
       done.complete();
-      if (identical(_turns[lock.path], turn)) {
-        unawaited(_turns.remove(lock.path));
+      if (identical(_turns[place], turn)) {
+        unawaited(_turns.remove(place));
       }
     }
 
@@ -1575,8 +1587,11 @@ final class FileStore
       try {
         var held = false;
         try {
-          mutex = await FileMutex.open(lock);
-          held = !await mutex.lock(timeout - waited.elapsed);
+          mutex = await FileMutex.open(lock, slot: slot);
+          final left = timeout - waited.elapsed;
+          held = !await (shared
+              ? mutex.lockShared(left)
+              : mutex.lockAlone(left));
         } on FileSystemException {
           // No lock to be had here, now or later: see above.
         }
@@ -1592,72 +1607,25 @@ final class FileStore
     }
   }
 
-  /// [_delete] on Windows, where two deletes of one file at the same moment
-  /// can both succeed: they go one after the other, also from other isolates
-  /// and processes, so one alone answers true.
+  /// Runs the [body] of a [forget] of [key] while no other [forget] and no
+  /// [replace] of it runs, in this isolate, another one or another process;
+  /// [replacing], that of a [replace] while no [forget] does.
   ///
-  /// Each holds the byte of its key ([hash]) in one lock file for all keys: a
-  /// file per key would stay for every key ever forgotten. Windows locks bytes
-  /// past the end of a file, per handle, and releases them when a process
-  /// ends. The turn is not the key's mutex ([_exclusive]), and nothing else is
-  /// locked while it is held.
-  ///
-  /// A file that a reader has open cannot be deleted for that moment. That is
-  /// tried again; it is not "already gone", which would leave the entry. The
-  /// whole call gives up after [_replaceTimeout].
-  ///
-  /// Where the lock file cannot be opened, the deletes of this isolate alone
-  /// go one after the other, as [oneAtATime] does elsewhere.
-  Future<bool> _deleteInTurn(File file, String hash) async {
-    final turns = File(p.join(directory, _mutexName, _forgetName));
-    final byte = int.parse(hash.substring(0, 8), radix: 16);
-    RandomAccessFile? handle;
-    for (var attempt = 1; handle == null; attempt++) {
-      try {
-        await turns.parent.create(recursive: true);
-        handle = await turns.open(mode: FileMode.append);
-      } on FileSystemException {
-        if (attempt >= _attempts) {
-          return oneAtATime(turns, () => _delete(file));
-        }
-      }
-    }
-    try {
-      // A Stopwatch, not Clock.now(): a test that freezes the clock still
-      // gives up.
-      final waited = Stopwatch()..start();
-      while (true) {
-        try {
-          await handle.lock(FileLock.exclusive, byte, byte + 1);
-          break;
-        } on FileSystemException {
-          if (!await file.exists()) {
-            return false; // The one before deleted it.
-          }
-          if (waited.elapsed > _replaceTimeout) {
-            rethrow;
-          }
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 1));
-      }
-      for (var wait = 1; ; wait = min(wait * 2, 20)) {
-        try {
-          await debugDeleteFile(file);
-          return true;
-        } on FileSystemException catch (error) {
-          if (!_busy(error)) {
-            return false; // Already gone.
-          }
-          if (waited.elapsed > _replaceTimeout) {
-            rethrow;
-          }
-        }
-        await Future<void>.delayed(Duration(milliseconds: wait));
-      }
-    } finally {
-      await handle.close();
-    }
-  }
+  /// All keys share one lock file, in which each has bytes of its own: the
+  /// file that the mutex of a key ([_exclusive]) needs stays for ever, and a
+  /// session is a key. The two are apart: a [forget] does not wait for an
+  /// [increment]. The system gives a turn up when its process ends; what a
+  /// [replace] was writing then is a temporary file that [pruneExpired] takes.
+  Future<T> _inTurn<T>(
+    String key,
+    Future<T> Function() body, {
+    bool replacing = false,
+  }) => oneAtATime(
+    File(p.join(directory, _mutexName, _turnsName)),
+    body,
+    key: key,
+    shared: replacing,
+  );
 
   @override
   Future<Object?> get(String key) async => (await _read(key))?['v'];
@@ -1765,17 +1733,23 @@ final class FileStore
         return true;
       });
 
-  /// Without the key's lock, whose file would stay for every key ever
-  /// replaced (one per session): it is a [put] after a look. A [forget]
-  /// between the two is undone, and as with [put] a [touch] or an [increment]
-  /// at the same moment may write the value it read before.
+  /// A [put] after a look, and no [forget] comes between the two
+  /// ([_inTurn]). As with [put], a [touch] or an [increment] at the same
+  /// moment may write the value it read before.
   @override
   Future<bool> replace(String key, Object? value, {Duration? ttl}) async {
-    if (await _readStrict(key) == null) {
+    // One that is not there needs no turn, and makes no lock file.
+    if (FileSystemEntity.typeSync(_path(key), followLinks: false) ==
+        FileSystemEntityType.notFound) {
       return false;
     }
-    await _write(key, value, ttl);
-    return true;
+    return _inTurn(key, () async {
+      if (await _readStrict(key) == null) {
+        return false;
+      }
+      await _write(key, value, ttl);
+      return true;
+    }, replacing: true);
   }
 
   /// Atomic across processes and the isolates of each: no increment is
@@ -1800,22 +1774,9 @@ final class FileStore
   @override
   Future<void> forever(String key, Object? value) => _write(key, value, null);
 
+  /// Of several at the same moment one alone answers true ([_inTurn]).
   @override
   Future<bool> forget(String key) async {
-    // Windows takes its turn in [_deleteInTurn], also in a test that sets
-    // this: a second one with the same lock file would wait for the first.
-    if (!debugDeletesInTurn || Platform.isWindows) {
-      return _forget(key);
-    }
-    final type = await FileSystemEntity.type(_path(key), followLinks: false);
-    return type != FileSystemEntityType.notFound &&
-        await oneAtATime(
-          File(p.join(directory, _mutexName, _forgetName)),
-          () => _forget(key),
-        );
-  }
-
-  Future<bool> _forget(String key) async {
     final path = _path(key);
     // Whatever is there: a link that leads nowhere does not "exist".
     switch (await FileSystemEntity.type(path, followLinks: false)) {
@@ -1830,10 +1791,7 @@ final class FileStore
           return false;
         }
       default:
-        final file = File(path);
-        return Platform.isWindows
-            ? _deleteInTurn(file, _hash(key))
-            : _delete(file);
+        return _inTurn(key, () => _delete(File(path)));
     }
     return true;
   }

@@ -23,10 +23,7 @@ Future<void> _asOnMacOS(File file) async {
   }
 }
 
-void _macOS() {
-  FileStore.debugDeleteFile = _asOnMacOS;
-  FileStore.debugDeletesInTurn = true;
-}
+void _macOS() => FileStore.debugDeleteFile = _asOnMacOS;
 
 const int _keys = 100;
 
@@ -56,7 +53,6 @@ void main() {
   late Directory dir;
   late FileStore store;
   final delete = FileStore.debugDeleteFile;
-  final inTurn = FileStore.debugDeletesInTurn;
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('file_store_turns');
@@ -65,7 +61,6 @@ void main() {
   });
   tearDown(() {
     FileStore.debugDeleteFile = delete;
-    FileStore.debugDeletesInTurn = inTurn;
     dir.deleteSync(recursive: true);
   });
 
@@ -101,10 +96,11 @@ void main() {
 
   test('a missing key waits for nobody', () async {
     final lock = File(p.join(dir.path, 'mutex', 'forget.lock'));
-    final held = await FileMutex.open(lock);
+    final held = await FileMutex.open(lock, slot: FileMutex.slotOf('nothing'));
     addTearDown(held.close);
     expect(await held.tryLock(), isTrue);
     expect(await store.forget('nothing'), isFalse);
+    expect(await store.replace('nothing', 1), isFalse);
   });
 
   test('a turn held for too long is an error, and the next one comes '
@@ -179,6 +175,38 @@ void main() {
     expect(turns, ['first', 'third', 'fourth']);
   });
 
+  test('shared turns of a key go beside each other, one alone waits for them '
+      'and is not overtaken', () async {
+    final lock = File(p.join(dir.path, 'turns.lock'));
+    const soon = Duration(milliseconds: 50);
+    // As another isolate or process has them.
+    Future<FileMutex> other(String key) =>
+        FileMutex.open(lock, slot: FileMutex.slotOf(key));
+    final held = await other('k');
+    expect(await held.lockShared(soon), isTrue);
+    Future<String> turn({bool shared = false, String key = 'k'}) =>
+        FileStore.oneAtATime(
+          lock,
+          () async => 'mine',
+          key: key,
+          shared: shared,
+          timeout: const Duration(seconds: 10),
+        );
+    expect(await turn(shared: true), 'mine');
+    expect(await turn(key: 'another'), 'mine');
+
+    var done = false;
+    final alone = turn().whenComplete(() => done = true);
+    await Future<void>.delayed(soon);
+    expect(done, isFalse);
+    final late = await other('k');
+    addTearDown(late.close);
+    expect(await late.lockShared(soon), isFalse);
+    await held.close();
+    expect(await alone, 'mine');
+    expect(await late.lockShared(soon), isTrue);
+  });
+
   test('a turn that fails gives the next one its own', () async {
     final lock = File(p.join(dir.path, 'turns.lock'));
     final turns = <String>[];
@@ -213,9 +241,11 @@ void main() {
           () => OpenFileMutex.debugCommand = 1032,
         ),
     ]) {
-      test('$name a forget goes on', () async {
+      test('$name a replace and a forget go on', () async {
         prepare();
         await store.put('k', 1);
+        expect(await store.replace('k', 2), isTrue);
+        expect(await store.get('k'), 2);
         expect(await store.forget('k'), isTrue);
         expect(await store.get('k'), isNull);
         expect(await store.forget('k'), isFalse);
@@ -236,7 +266,7 @@ void main() {
     });
   });
 
-  test('a forget in a read-only directory answers as without turns', () async {
+  test('a forget in a read-only directory answers all the same', () async {
     await store.put('k', 1);
     Process.runSync('chmod', ['-R', 'a-w', dir.path]);
     addTearDown(() => Process.runSync('chmod', ['-R', 'u+w', dir.path]));
@@ -248,14 +278,11 @@ void main() {
       // As it should.
     }
     FileStore.debugDeleteFile = delete;
-    for (final turns in [false, true]) {
-      FileStore.debugDeletesInTurn = turns;
-      expect(await store.forget('k'), isFalse, reason: '$turns');
-      expect(await store.get('k'), 1);
-    }
+    expect(await store.forget('k'), isFalse);
+    expect(await store.get('k'), 1);
   }, testOn: '!windows');
 
-  test('many forgets at once have one lock file open', () async {
+  test('many forgets at once have the lock file open a few times', () async {
     for (var i = 0; i < 300; i++) {
       await store.put('m$i', i);
     }
@@ -269,6 +296,6 @@ void main() {
       for (var i = 0; i < 300; i++) store.forget('m$i'),
     ]);
     expect(done, everyElement(isTrue));
-    expect(most, 1);
+    expect(most, inInclusiveRange(1, 64));
   }, testOn: 'linux');
 }
