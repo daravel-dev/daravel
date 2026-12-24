@@ -13,6 +13,9 @@ import 'package:test/test.dart';
 void main() {
   late ServerEngine engine;
 
+  /// What `/held` waits for.
+  late Completer<void> hold;
+
   setUp(() async {
     Future<void> aWhile() =>
         Future<void>.delayed(const Duration(milliseconds: 8));
@@ -46,6 +49,10 @@ void main() {
               return 'got $body';
             });
             router.get('/quick', (_) => 'quick');
+            router.get('/held', (_) async {
+              await hold.future;
+              return 'held';
+            });
           },
         )
         .create();
@@ -91,6 +98,7 @@ void main() {
   const get = 'GET /quick HTTP/1.1\r\nHost: a\r\n\r\n';
   const head = 'HEAD /slow HTTP/1.1\r\nHost: a\r\n\r\n';
   const slow = 'GET /slow HTTP/1.1\r\nHost: a\r\n\r\n';
+  const held = 'GET /held HTTP/1.1\r\nHost: a\r\n\r\n';
   const parts = 'GET /parts HTTP/1.1\r\nHost: a\r\n\r\n';
   const large = 'GET /large HTTP/1.1\r\nHost: a\r\n\r\n';
   const post = 'POST /body HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n';
@@ -171,13 +179,15 @@ void main() {
       while (engine.inFlight > 0) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
-      other.write(slow);
+      hold = Completer<void>();
+      other.write(held);
       while (engine.inFlight == 0) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
       socket.write(get);
       expect((await answers.next('GET')).status, 503);
-      expect((await others.next('GET')).body, 'slow');
+      hold.complete();
+      expect((await others.next('GET')).body, 'held');
       while (engine.inFlight > 0) {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }

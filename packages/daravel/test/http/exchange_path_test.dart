@@ -442,18 +442,23 @@ void main() {
     final end = DateTime.now().add(const Duration(seconds: 20));
     while (!waited.any((own) => own.contains(refusal)) &&
         DateTime.now().isBefore(end)) {
-      final own = <String>[];
-      transport.onExchange(_Exchange(own, 'GET', '/slow'));
-      if (own.isEmpty) {
-        waited.add(own);
-      } else {
-        refusedAtOnce++;
+      // Four at a time: where a timer fires with a tick of the clock (Windows)
+      // the wait below is as long as the handler's.
+      for (var n = 0; n < 4; n++) {
+        final own = <String>[];
+        transport.onExchange(_Exchange(own, 'GET', '/slow'));
+        if (own.isEmpty) {
+          waited.add(own);
+        } else {
+          refusedAtOnce++;
+        }
       }
       await Future<void>.delayed(const Duration(milliseconds: 1));
     }
     while (engine.inFlight > 0 && DateTime.now().isBefore(end)) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
+    expect(engine.inFlight, 0);
     final away = waited.where((own) => own.single == refusal).length;
     expect(away, greaterThan(0));
     expect(
