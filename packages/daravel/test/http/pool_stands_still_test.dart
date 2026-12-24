@@ -130,6 +130,12 @@ void main() {
     });
   }
 
+  /// Opens [count] connections for those who come next. Else they come as fast
+  /// as the system connects, and where that is slow the first have waited too
+  /// long, or are served, before the last is there.
+  Future<void> connect(int count) =>
+      Future.wait([for (var n = 0; n < count; n++) get('/cached')]);
+
   /// [count] users who open a page while the database answers nobody, one
   /// after the other.
   ///
@@ -351,6 +357,7 @@ void main() {
   test('a long line that moves refuses nobody whose turn comes soon', () async {
     slow = const Duration(milliseconds: 20);
     await serve();
+    await connect(160);
     // 160 at 200 a second: the last waits for 0.8 seconds.
     final burst = [for (var n = 0; n < 160; n++) get('/page')];
     // How long it gets depends on how fast they connect: some are answered by
