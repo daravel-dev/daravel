@@ -373,6 +373,24 @@ void main() {
       }
     });
 
+    test('leaves a trigger function the setting it was given', () async {
+      await eye.unprepared(
+        r'CREATE OR REPLACE FUNCTION kept_writes_log() RETURNS trigger AS $$ '
+        "BEGIN NEW.changed := current_setting('plan_cache_mode'); RETURN NEW; "
+        r'END $$ LANGUAGE plpgsql SET plan_cache_mode = force_custom_plan; '
+        'CREATE TRIGGER look BEFORE INSERT ON $table '
+        'FOR EACH ROW EXECUTE FUNCTION kept_writes_log()',
+      );
+      final driver = await open();
+      for (var i = 0; i < 6; i++) {
+        final row = (await driver.select('$insert, "changed", "mode"', [
+          'x',
+        ])).single;
+        expect(row['changed'], each);
+        expect(row['mode'], i < 3 ? each : usual);
+      }
+    });
+
     test('runs a deferred constraint, and what refuses it is its '
         'error', () async {
       await eye.unprepared(
