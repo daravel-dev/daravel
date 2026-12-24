@@ -1080,8 +1080,10 @@ drains in this order:
    application. Whoever is left is reset. In a storm that can be thousands
    of requests. The oldest are served, as long as the server keeps up and
    half of the time that was left has not gone by. Once it had to refuse a
-   request for `HTTP_MAX_QUEUE_DELAY`, or that half is over, it starts none
-   of them any more: all others get their `503` with `Retry-After` at once,
+   request for `HTTP_MAX_QUEUE_DELAY`, or that half is over, or no more time
+   is left than it takes to refuse the others (reckoned from what it cost to
+   accept their connections and from how late the event loop is), it starts
+   none of them any more: all others get their `503` with `Retry-After` at once,
    also when the server could have served some of them later. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by

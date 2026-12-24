@@ -1,6 +1,6 @@
 ### Changed
 
-- `dart:io`: of the connections a server takes in when it stops, it serves the oldest as long as it keeps up and for half of the time that is left at most. Once it had to refuse a request for `HTTP_MAX_QUEUE_DELAY`, or that half is over, all others get their `503` with `Retry-After` at once. It went on for three quarters of the time and refused who was left in portions, and served and refused by turns while it was behind. In a storm more get a `503` than before, and the stop ends sooner; a burst it can serve is served whole on a busier machine than before.
+- `dart:io`: of the connections a server takes in when it stops, it serves the oldest as long as it keeps up and for half of the time that is left at most. Once it had to refuse a request for `HTTP_MAX_QUEUE_DELAY`, or that half is over, or the refusals need all the time there is (reckoned from what it cost to accept the connections), all others get their `503` with `Retry-After` at once. It went on for three quarters of the time and refused who was left in portions, and served and refused by turns while it was behind. In a storm more get a `503` than before, and the stop ends sooner; a burst it can serve is served whole on a busier machine than before.
 
 ### Fixed
 

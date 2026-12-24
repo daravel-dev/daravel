@@ -1163,7 +1163,7 @@ untuk Anda:
   dengan `keepalive`.
 
 ## Shutdown yang rapi dan deploy bergilir
-<!-- sha256:a4ea87937597 -->
+<!-- sha256:79e996317ac9 -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -1178,7 +1178,9 @@ server menguras koneksinya dengan urutan berikut:
    request. Yang datang paling awal dilayani, selama server masih sanggup dan
    separuh waktu yang tersisa belum lewat. Begitu server harus menolak
    satu request karena `HTTP_MAX_QUEUE_DELAY`, atau separuh waktu itu habis,
-   tidak ada lagi yang mulai dikerjakan: semua sisanya langsung mendapat `503` dengan
+   atau sisa waktunya tinggal cukup untuk menolak yang lain (diperkirakan dari
+   lamanya menerima koneksi mereka dan dari keterlambatan event loop), tidak
+   ada lagi yang mulai dikerjakan: semua sisanya langsung mendapat `503` dengan
    `Retry-After`, juga bila sebagian sebenarnya masih bisa dilayani
    kemudian. Koneksi yang baru saja diterima
    dan request-nya masih dalam perjalanan tetap dipertahankan dan

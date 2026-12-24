@@ -378,14 +378,19 @@ void main() {
     late int turns;
     int? atFirstRefusal;
 
+    /// Whether one was served after another had been refused.
+    late bool isServedAgain;
+
     /// [count] connect, each accepted in [accepted] ms of the clock, to a
     /// server that takes 5 ms to serve one and [refused] ms to refuse one, and
-    /// is behind after [behindAfter] of them. It has [within].
+    /// is behind after [behindAfter] of them. Each turn of its event loop takes
+    /// [turn] ms besides. It has [within].
     Future<List<_Connection>> stop(
       int count, {
       required Duration within,
       double accepted = 0,
       double refused = 0,
+      double turn = 0,
       int? behindAfter,
     }) async {
       void work(double ms) =>
@@ -409,6 +414,7 @@ void main() {
         }
         if (!socket.isLate) {
           served++;
+          isServedAgain |= atFirstRefusal != null;
           work(5);
           return;
         }
@@ -427,7 +433,12 @@ void main() {
         zoneSpecification: ZoneSpecification(
           createTimer: (self, parent, zone, delay, run) {
             turns++;
-            return parent.createTimer(zone, delay, run);
+            return parent.createTimer(zone, delay, () {
+              if (taken.isNotEmpty) {
+                work(turn);
+              }
+              run();
+            });
           },
         ),
       );
@@ -443,6 +454,7 @@ void main() {
       served = 0;
       turns = 0;
       atFirstRefusal = null;
+      isServedAgain = false;
     });
 
     test('is served, the oldest first, until half of the time is over; then '
@@ -477,19 +489,97 @@ void main() {
       expect(socket.isLate, isFalse);
     });
 
-    test('has half of what the last call left for the refusals', () async {
+    test('is served for half of what the last call left, where the refusals '
+        'take less', () async {
+      final all = await stop(
+        1500,
+        within: const Duration(seconds: 3),
+        accepted: 0.1,
+        refused: 0.4,
+      );
+      // 150 ms to accept them, half of the rest to serve: 5 x 150 ms would do.
+      expect(served, 285);
+      expect(taken, all);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
+    test('is refused earlier where that takes longer than half of the time, '
+        'reckoned from what it cost to accept them', () async {
+      final all = await stop(
+        2500,
+        within: const Duration(seconds: 5),
+        accepted: 0.25,
+        refused: 1.1,
+      );
+      // 625 ms to accept them, 1.25 ms at most to refuse one. When 328 are
+      // served, at 2,265 ms, the 2,172 others take until 5,000 ms if they
+      // begin at 2,285 ms: 4 more. Half of the time ends at 2,812 ms, which is
+      // too late.
+      expect(served, 332);
+      expect(taken, all);
+      expect(all.where((one) => one.isDestroyed), isEmpty);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('is refused at once, all of them, where there is no time to serve '
+        'one', () async {
+      final all = await stop(
+        2500,
+        within: const Duration(seconds: 5),
+        accepted: 0.4,
+        refused: 1.5,
+      );
+      // A second to accept them, and 5 to refuse them.
+      expect(served, 0);
+      expect(taken, all);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('is refused earlier where three turns of the event loop take longer '
+        'than half of the time', () async {
+      final all = await stop(
+        1500,
+        within: const Duration(seconds: 3),
+        turn: 600,
+      );
+      // 8 to a turn, of 640 ms: after the first, three more end at 2,560 ms.
+      // So those of the second are the last, and what is left of them hears
+      // so from 1,080 ms on. Half of the time would be over after a third.
+      expect(served, 16);
+      expect(taken, all);
+      expect(all.where((one) => one.isDestroyed), isEmpty);
+    });
+
+    test('stays refused though the refusals take less as the line gets '
+        'shorter', () async {
       final all = await stop(
         1500,
         within: const Duration(seconds: 3),
         accepted: 0.25,
-        refused: 1,
+        refused: 0.1,
       );
-      // 375 ms to accept them, half of the rest to serve.
-      expect(served, 263);
+      // From 1,365 ms on. At 1,468 ms 278 are left, for whom 2,650 ms would be
+      // soon enough.
+      expect(served, 198);
+      expect(isServedAgain, isFalse);
       expect(taken, all);
-      expect(all.where((one) => one.isDestroyed), isEmpty);
-      expect(clock.elapsed, lessThan(const Duration(seconds: 3)));
     });
+
+    test(
+      'is refused all at once where less than three turns are left',
+      () async {
+        final all = await stop(
+          5000,
+          within: const Duration(seconds: 4),
+          turn: 500,
+        );
+        // Two portions, and then who is left: with one for each turn the time
+        // was over before the last of them.
+        expect(taken, all);
+        expect(all.where((one) => one.isDestroyed), isEmpty);
+        expect(clock.elapsed, lessThan(const Duration(seconds: 4)));
+      },
+    );
 
     test('is let go when the time is over, however many are left', () async {
       final all = await stop(
