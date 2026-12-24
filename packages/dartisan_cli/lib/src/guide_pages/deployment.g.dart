@@ -1123,6 +1123,89 @@ and give it time to take the server out of rotation before the signal
 (Kubernetes: a short `preStop` sleep; systemd and Caddy: Caddy's active
 health check). The server speaks plain HTTP; TLS is ended in front of it.
 
+### What became of every connection
+
+At the end of a stop the server writes one line that accounts for every
+connection, with the numbers in its fields:
+
+```text
+Server stopped: open 812, accepted 96: answered 604, refused 41, lost 3
+```
+
+```json
+{"engine": "io", "elapsed_ms": 1840, "timed_out": false,
+ "open": 812, "accepted": 96,
+ "answered": 604, "refused": 41, "idle_closed": 248, "gone": 9, "upgraded": 3,
+ "dropped_waiting": 0, "dropped_unread": 3, "dropped_handling": 0,
+ "write_failed": 0, "unresolved": 0,
+ "workers": 4, "missing_workers": []}
+```
+
+It is an `info` line when nothing was lost and a `warning` otherwise. With
+several isolates the supervisor writes it for all of them together; with
+[several processes](#several-processes) each process writes its own. A
+worker that is restarted alone (a rolling restart, `reverb:restart`) has a
+line of its own, `Worker 1 stopped: …`.
+
+`open` is how many connections were open when the stop began, `accepted` how
+many came after that. Each of them ends as exactly one of these, by its last
+request, so on `dart:io` the two together are the sum of the rest:
+
+| Field | The connection | Lost? |
+|---|---|---|
+| `answered` | got its last answer whole, whatever its status | no |
+| `refused` | got the server's own `503` with `Retry-After`, whole | no |
+| `idle_closed` | had been used, and waited for its next request | no |
+| `gone` | was ended by the client, or sent what is no HTTP | no |
+| `upgraded` | had become a WebSocket | no |
+| `dropped_waiting` | was accepted, and closed before the server began to read it | yes |
+| `dropped_unread` | was closed before a whole request had come: nothing, or a part | perhaps |
+| `dropped_handling` | was closed while its request was handled, or waited for a handler | yes |
+| `write_failed` | was closed in the middle of its answer: the time was over, the client left, or the body failed | yes |
+| `unresolved` | was still open when the server ended, and nobody knows its end | perhaps |
+
+`timed_out` says that `SHUTDOWN_TIMEOUT` ended the stop. `missing_workers`
+names the workers that served and never reported: they were killed two seconds
+after `SHUTDOWN_TIMEOUT`, or crashed in the drain. The numbers are then those
+of the others only.
+
+What to do when something was lost:
+
+- **`dropped_handling`.** Handlers took longer than the stop had time for.
+  Raise `SHUTDOWN_TIMEOUT` (and the platform's stop timeout with it), or move
+  the slow work to a [queue](background.md#queues). The handler went on after its
+  connection was closed, so the work may have been done although the client
+  saw an error. After a stop with force this is what was asked for.
+- **`dropped_waiting`.** More had connected than the stop could take in, or it
+  was forced. Take the server out of rotation before the signal
+  (`SHUTDOWN_DRAIN_DELAY`, a `preStop` sleep), and raise `SHUTDOWN_TIMEOUT`.
+- **`dropped_unread`.** Often harmless: browsers and proxies open connections
+  ahead of need and may never use them. If clients saw errors at that moment,
+  their requests were on the way: raise `ServeOptions.drainGrace`.
+- **`write_failed`.** With `timed_out`, clients that read too slowly, or
+  streams that do not end by themselves: raise `SHUTDOWN_TIMEOUT`, or end the
+  stream when the server stops. Without it, clients that left, or a body whose
+  source failed, which has a warning of its own.
+- **`missing_workers`.** Look for `Killing worker` or `exited unexpectedly`
+  above the line. A worker that is killed was blocked, mostly by a handler
+  that computes without pause, or held by something the application left open.
+- **`unresolved`.** Mostly refusals that were still on their way when the
+  process ended. Give the stop more time if there are many.
+
+Two things the line cannot tell. An answer counts once the operating system
+has all of it; whether the client read it, only the client knows. And a
+connection that still waited in the kernel when the port closed was never
+accepted, so it is in no number.
+
+The [native engine](#native-http-engine-experimental) knows less, and says
+`"unknown"` instead of a guess. Daravel's own core tells `open`, `answered`,
+`refused`, `upgraded`, `dropped_handling` and `unresolved`; `relic` tells
+`answered`, `refused` and `upgraded`, and `dropped_handling` only when it is
+0. An answer counts there when the library was given all of it, so one that was
+still being sent when the time was over is in `answered` and in `unresolved`.
+What the library refuses by itself is in no number. A `warning` there also
+means that requests were cut off and nobody knows how many.
+
 ## Native HTTP engine (experimental)
 
 Daravel serves HTTP with `dart:io`. From 1.31 the package `daravel_native`
@@ -1411,7 +1494,8 @@ and probes of both engines found them:
   the connection close before a response, which a client that retries an
   idempotent request takes as a reason to retry. `dart:io` stops accepting
   first. `/up/ready` answers `503` from the start of the drain on both, so
-  point the load balancer at it as above.
+  point the load balancer at it as above. The line at the end of the stop has
+  [`unknown`](#what-became-of-every-connection) where the library does not say.
 - **Logs.** The log lines of the server inside the engine are dropped: they
   name the path and query, which may carry a signed URL's signature. The
   application's `print` goes where it goes on `dart:io`. The native library

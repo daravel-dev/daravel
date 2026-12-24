@@ -1197,6 +1197,95 @@ beri waktu untuk mengeluarkan server dari rotasi sebelum sinyal dikirim
 health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
+### Nasib setiap koneksi
+
+Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
+setiap koneksi, dengan angkanya di field:
+
+```text
+Server stopped: open 812, accepted 96: answered 604, refused 41, lost 3
+```
+
+```json
+{"engine": "io", "elapsed_ms": 1840, "timed_out": false,
+ "open": 812, "accepted": 96,
+ "answered": 604, "refused": 41, "idle_closed": 248, "gone": 9, "upgraded": 3,
+ "dropped_waiting": 0, "dropped_unread": 3, "dropped_handling": 0,
+ "write_failed": 0, "unresolved": 0,
+ "workers": 4, "missing_workers": []}
+```
+
+Levelnya `info` bila tidak ada yang hilang, dan `warning` bila ada. Dengan
+beberapa isolate, supervisor menulisnya untuk semuanya sekaligus; dengan
+[beberapa proses](#beberapa-proses), tiap proses menulis barisnya
+sendiri. Worker yang di-restart sendirian (rolling restart, `reverb:restart`)
+punya barisnya sendiri, `Worker 1 stopped: …`.
+
+`open` adalah jumlah koneksi yang terbuka saat penghentian dimulai, `accepted`
+jumlah yang diterima sesudahnya. Setiap koneksi berakhir sebagai tepat satu
+dari yang berikut, menurut request terakhirnya. Jadi di `dart:io`, keduanya
+bila dijumlahkan sama dengan jumlah sisanya:
+
+| Field | Koneksinya | Hilang? |
+|---|---|---|
+| `answered` | menerima jawaban terakhirnya secara utuh, apa pun statusnya | tidak |
+| `refused` | menerima `503` dengan `Retry-After` dari server sendiri, secara utuh | tidak |
+| `idle_closed` | pernah dipakai, dan sedang menunggu request berikutnya | tidak |
+| `gone` | diakhiri oleh klien, atau mengirim sesuatu yang bukan HTTP | tidak |
+| `upgraded` | sudah menjadi WebSocket | tidak |
+| `dropped_waiting` | sudah diterima, lalu ditutup sebelum server mulai membacanya | ya |
+| `dropped_unread` | ditutup sebelum ada request yang utuh: belum ada apa-apa, atau baru sebagian | mungkin |
+| `dropped_handling` | ditutup saat request-nya sedang dikerjakan, atau menunggu handler | ya |
+| `write_failed` | ditutup di tengah jawabannya: waktunya habis, kliennya pergi, atau body-nya gagal | ya |
+| `unresolved` | masih terbuka saat server berakhir, dan akhirnya tidak diketahui | mungkin |
+
+`timed_out` berarti penghentian itu diakhiri oleh `SHUTDOWN_TIMEOUT`.
+`missing_workers` menyebut worker yang sempat melayani tetapi tidak pernah
+melapor: worker itu dimatikan paksa dua detik setelah `SHUTDOWN_TIMEOUT`, atau
+crash saat drain. Angka di baris itu lalu hanya milik worker yang lain.
+
+Yang perlu dilakukan bila ada yang hilang:
+
+- **`dropped_handling`.** Handler berjalan lebih lama daripada waktu yang
+  tersedia. Naikkan `SHUTDOWN_TIMEOUT` (beserta stop timeout platform), atau
+  pindahkan pekerjaan yang lambat ke [antrean](background.md#queue). Handler tetap
+  berjalan setelah koneksinya ditutup, jadi pekerjaannya mungkin selesai
+  walaupun klien melihat error. Pada penghentian paksa, memang inilah yang
+  diminta.
+- **`dropped_waiting`.** Yang terhubung lebih banyak daripada yang sanggup
+  diterima selama penghentian, atau penghentiannya dipaksa. Keluarkan server
+  dari rotasi sebelum sinyal dikirim (`SHUTDOWN_DRAIN_DELAY`, jeda `preStop`),
+  dan naikkan `SHUTDOWN_TIMEOUT`.
+- **`dropped_unread`.** Sering kali tidak berbahaya: browser dan proxy membuka
+  koneksi lebih dulu dan mungkin tidak pernah memakainya. Bila klien melihat
+  error pada saat itu, request mereka masih dalam perjalanan: naikkan
+  `ServeOptions.drainGrace`.
+- **`write_failed`.** Bersama `timed_out`: klien yang membaca terlalu lambat,
+  atau stream yang tidak berakhir sendiri. Naikkan `SHUTDOWN_TIMEOUT`, atau
+  akhiri stream itu saat server berhenti. Tanpa `timed_out`: klien yang pergi,
+  atau body yang sumbernya gagal, yang punya warning sendiri.
+- **`missing_workers`.** Cari `Killing worker` atau `exited unexpectedly` di
+  atas baris itu. Worker yang dimatikan paksa sedang terblokir, biasanya oleh
+  handler yang menghitung tanpa jeda, atau tertahan oleh sesuatu yang dibiarkan
+  terbuka oleh aplikasi.
+- **`unresolved`.** Biasanya penolakan yang masih dalam perjalanan saat proses
+  berakhir. Beri waktu lebih lama bila jumlahnya banyak.
+
+Ada dua hal yang tidak bisa diketahui baris ini. Sebuah jawaban dihitung begitu
+sistem operasi memegang seluruhnya; apakah klien membacanya, hanya klien yang
+tahu. Dan koneksi yang masih menunggu di kernel saat port ditutup tidak pernah
+diterima, jadi tidak masuk ke angka mana pun.
+
+[Engine native](#engine-http-native-eksperimental) tahu lebih sedikit, dan
+menulis `"unknown"` alih-alih menebak. Core milik Daravel memberi `open`,
+`answered`, `refused`, `upgraded`, `dropped_handling`, dan `unresolved`;
+`relic` memberi `answered`, `refused`, dan `upgraded`, serta
+`dropped_handling` hanya bila nilainya 0. Di sana sebuah jawaban dihitung saat
+library-nya sudah menerima seluruhnya, jadi jawaban yang masih dikirim ketika
+waktunya habis masuk ke `answered` dan juga ke `unresolved`. Yang ditolak
+library itu sendiri tidak masuk ke angka mana pun. `warning` di sana juga bisa
+berarti ada request yang terputus dan jumlahnya tidak diketahui.
+
 ## Engine HTTP native (eksperimental)
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
@@ -1501,7 +1590,9 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   melihat koneksi tertutup sebelum ada respons, yang bagi klien yang mengulang
   request idempoten menjadi alasan untuk mengulang. `dart:io` berhenti
   menerima lebih dulu. `/up/ready` menjawab `503` sejak awal drain di kedua
-  engine, jadi arahkan load balancer ke sana seperti di atas.
+  engine, jadi arahkan load balancer ke sana seperti di atas. Baris di akhir
+  penghentian berisi [`unknown`](#nasib-setiap-koneksi) untuk yang tidak
+  disampaikan library itu.
 - **Log.** Baris log server di dalam engine ini dibuang: baris itu memuat path
   dan query, yang bisa berisi signature dari signed URL. `print` milik
   aplikasi tetap keluar ke tempat yang sama seperti di `dart:io`. Library
