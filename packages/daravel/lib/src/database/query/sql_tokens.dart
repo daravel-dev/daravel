@@ -47,6 +47,9 @@ abstract final class SqlTokens {
   /// [value] in upper case, `!=` as `<>`; anything not in [operators]
   /// throws an [ArgumentError].
   static String operator(String value) {
+    if (value == '=') {
+      return value;
+    }
     final upper = value.toUpperCase();
     if (!operators.contains(upper)) {
       throw ArgumentError.value(value, 'operator', 'Unsupported SQL operator');
@@ -58,13 +61,21 @@ abstract final class SqlTokens {
   /// [caseSensitiveLikeOperators]; anything else throws an
   /// [ArgumentError].
   static String compiledOperator(String value) {
+    if (value == '=') {
+      return value;
+    }
     final upper = value.toUpperCase();
     return caseSensitiveLikeOperators.contains(upper) ? upper : operator(value);
   }
 
   /// `AND` or `OR` for [value] in any case; anything else throws an
   /// [ArgumentError].
-  static String boolean(String value) => switch (value.toUpperCase()) {
+  static String boolean(String value) => switch (value) {
+    'AND' || 'OR' => value,
+    _ => _boolean(value),
+  };
+
+  static String _boolean(String value) => switch (value.toUpperCase()) {
     'AND' => 'AND',
     'OR' => 'OR',
     _ => throw ArgumentError.value(
