@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:32db7ee8336e -->
+<!-- sha256:61994666291c -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -211,8 +211,8 @@ jadi ganti dengan yang baru bila sudah gagal.
 
 `dartisan doctor` menemukan singleton seperti ini sebelum ada request yang
 mengalaminya. Ia membuat setiap singleton yang terdaftar, di dalam request
-buatannya sendiri, dan gagal untuk setiap yang ditolak, jadi
-`doctor --production` sebelum deploy berhenti di situ. Factory yang membuka
+buatannya sendiri, dan gagal untuk setiap yang ditolak, beserta file dan baris yang
+memintanya, jadi `doctor --production` sebelum deploy berhenti di situ. Factory yang membuka
 koneksi atau memulai sesuatu juga melakukannya di `doctor`. Pengecekan yang sama
 di test aplikasi Anda:
 

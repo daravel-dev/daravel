@@ -211,8 +211,8 @@ jadi ganti dengan yang baru bila sudah gagal.
 
 `dartisan doctor` menemukan singleton seperti ini sebelum ada request yang
 mengalaminya. Ia membuat setiap singleton yang terdaftar, di dalam request
-buatannya sendiri, dan gagal untuk setiap yang ditolak, jadi
-`doctor --production` sebelum deploy berhenti di situ. Factory yang membuka
+buatannya sendiri, dan gagal untuk setiap yang ditolak, beserta file dan baris yang
+memintanya, jadi `doctor --production` sebelum deploy berhenti di situ. Factory yang membuka
 koneksi atau memulai sesuatu juga melakukannya di `doctor`. Pengecekan yang sama
 di test aplikasi Anda:
 

@@ -91,6 +91,37 @@ void main() {
       }
     });
 
+    test('says where it is asked for, and where it was registered', () async {
+      final [found] = about(
+        await checksWith(
+          (c) => c
+            ..scoped<_Tenant>((_) => _Tenant())
+            ..singleton<_Reports>(_Reports.of),
+        ),
+      ).toList();
+      // This file is not in the project: its path stays whole.
+      expect(found.detail, matches(RegExp(r'In .*doctor_test\.dart:\d+\.$')));
+
+      final [late] = about(
+        await checksWith(
+          (c) => c
+            ..scoped<_Tenant>((_) => _Tenant())
+            ..singleton<Future<_Reports>>((c) async {
+              await Future<void>.delayed(Duration.zero);
+              return _Reports.of(c);
+            }),
+        ),
+      ).toList();
+      expect(
+        late.detail,
+        matches(
+          RegExp(
+            r'In .*doctor_test\.dart:\d+, from .*doctor_test\.dart:\d+\.$',
+          ),
+        ),
+      );
+    });
+
     test('one that cannot be built here is noted, not failed', () async {
       final found = about(
         await checksWith(
@@ -3636,6 +3667,7 @@ class _Tenant {}
 
 class _Reports {
   _Reports(this.tenant);
+  static _Reports of(Container c) => _Reports(c());
   final _Tenant tenant;
 }
 

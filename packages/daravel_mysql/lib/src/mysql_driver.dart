@@ -51,6 +51,7 @@ final class MySqlDriver
         AdvisoryLockingDriver,
         RetryableErrors,
         QueryErrors,
+        UnreachableErrors,
         MissingTableErrors,
         DataExceptionErrors,
         RefusedValueErrors,
@@ -1285,6 +1286,50 @@ final class MySqlDriver
       error is MySQLServerException &&
       const {1213, 1205, 1020}.contains(error.errorCode);
 
+  /// The errors of a server that is going or full: 1040 (too many
+  /// connections), 1053 (shutdown in progress), 1203 (the server's
+  /// `max_user_connections`), 1927 (MariaDB: connection was killed), 3169
+  /// (MySQL: session was killed) and 4031 (MySQL: disconnected for
+  /// inactivity).
+  static const Set<int> unreachableCodes = {1040, 1053, 1203, 1927, 3169, 4031};
+
+  /// Also a connection that is lost (the C client's 2006 and 2013, which this
+  /// client words `Connection closed`), refused, or not logged in within the
+  /// connect timeout.
+  @override
+  bool isUnreachable(Object error) => switch (error) {
+    // Whatever ended the connection, nobody may be invited to try again.
+    UnknownCommitException() => false,
+    // Reads that shared a connection: they only read.
+    BatchLostException() => true,
+    // 1226 is any limit of the account; the others count per hour.
+    MySQLServerException(:final errorCode, :final message) =>
+      unreachableCodes.contains(errorCode) ||
+          errorCode == 1226 && message.contains('max_user_connections'),
+    // A statement that ran too long.
+    MySQLTimeoutException() => false,
+    MySQLClientException(:final message) =>
+      message == 'Connection closed' || message.endsWith(': connection closed'),
+    TransactionTimeoutException() => false,
+    TimeoutException() => true,
+    _ => UnreachableErrors.ofSocket(error, wasReached: _pool != null),
+  };
+
+  /// 1040, 1053 and 1203: the server refused the session, or it stops. Not the
+  /// errors of a session that was killed or was idle, which say nothing about
+  /// the statement.
+  @override
+  bool hasEnded(Object error) =>
+      error is MySQLServerException &&
+      const {1040, 1053, 1203, 1226}.contains(error.errorCode);
+
+  @override
+  bool mayStillRun(Object error) => switch (error) {
+    StatementTimeoutException(:final isUnanswered) => isUnanswered,
+    MySQLTimeoutException(:final isUnanswered) => isUnanswered,
+    _ => false,
+  };
+
   /// `ER_DUP_ENTRY` (1062), as Laravel matches "Integrity constraint
   /// violation: 1062".
   @override
@@ -1701,6 +1746,8 @@ final class MySqlDriver
           pool,
           lent,
           read == null ? body : (c) => _timed(c, read.history, body),
+          sql,
+          bindings,
           ownTransaction: ownTransaction,
           isQuery: isQuery,
         );
@@ -1723,13 +1770,22 @@ final class MySqlDriver
   Future<T> _onReady<T>(
     my.MySQLConnectionPool pool,
     my.LentConnection lent,
-    Future<T> Function(my.MySQLConnection connection) body, {
+    Future<T> Function(my.MySQLConnection connection) body,
+    String sql,
+    List<Object?> bindings, {
     required bool ownTransaction,
     required bool isQuery,
   }) {
     _inFlight++;
     _lent++;
     final connection = lent.connection;
+    Future<T> failed(Object error, StackTrace stack) => _failedOn(
+      pool,
+      lent,
+      ownTransaction ? error : _neverSent(error, sql, bindings) ?? error,
+      stack,
+      ownTransaction,
+    );
     final Future<T> running;
     try {
       ConnectionWaits.current?.begin(pool, maxConnections)(connected: true);
@@ -1737,31 +1793,27 @@ final class MySqlDriver
       _poolWait?.observe(0);
       running = body(connection);
     } catch (error, stack) {
-      return _failedOn(pool, lent, error, stack, ownTransaction);
+      return failed(error, stack);
     }
-    return running.then(
-      (value) {
-        final bool leftOpen;
-        try {
-          leftOpen = _used(connection, ownTransaction: ownTransaction);
-        } catch (error, stack) {
-          return _failedOn(pool, lent, error, stack, null);
-        }
-        if (pool.giveBack(lent) case final closing?) {
-          return _closed(closing, value, leftOpen, isQuery && !ownTransaction);
-        }
-        _inFlight--;
-        if (leftOpen) {
-          throw _leftOpen;
-        }
-        if (isQuery && !ownTransaction) {
-          queryWaited?.call(Duration.zero);
-        }
-        return value;
-      },
-      onError: (Object error, StackTrace stack) =>
-          _failedOn<T>(pool, lent, error, stack, ownTransaction),
-    );
+    return running.then((value) {
+      final bool leftOpen;
+      try {
+        leftOpen = _used(connection, ownTransaction: ownTransaction);
+      } catch (error, stack) {
+        return _failedOn(pool, lent, error, stack, null);
+      }
+      if (pool.giveBack(lent) case final closing?) {
+        return _closed(closing, value, leftOpen, isQuery && !ownTransaction);
+      }
+      _inFlight--;
+      if (leftOpen) {
+        throw _leftOpen;
+      }
+      if (isQuery && !ownTransaction) {
+        queryWaited?.call(Duration.zero);
+      }
+      return value;
+    }, onError: failed);
   }
 
   /// [value], once [closing] has closed the connection it came on.
@@ -1822,6 +1874,8 @@ final class MySqlDriver
     // Before a connection is asked for: this work was given up. One that has
     // to wait for the connection asks again after that.
     CancellationToken.current?.throwIfCancelled();
+    // Whether [sql] may be with the server, and may write.
+    var isLent = false;
     _inFlight++;
     try {
       final shared = read != null && read.history.isShort
@@ -1862,6 +1916,7 @@ final class MySqlDriver
           rethrow;
         }
       }
+      isLent = true;
       final connection = lent!.connection;
       final T value;
       var leftOpen = false;
@@ -1892,10 +1947,48 @@ final class MySqlDriver
         queryWaited?.call(waited);
       }
       return value;
+    } on Exception catch (error, stack) {
+      final unreachable = ownTransaction
+          ? null
+          : isLent
+          ? _neverSent(error, sql, bindings)
+          : _unreachable(error, sql, bindings);
+      if (unreachable == null) {
+        rethrow;
+      }
+      Error.throwWithStackTrace(unreachable, stack);
     } finally {
       _inFlight--;
     }
   }
+
+  /// What the caller of [sql] is told when [error] says that the server is
+  /// gone, and it is known that [sql] changed nothing: the server never got
+  /// it, which only the driver can know, or it is a read that shared its
+  /// connection. Null for every other error.
+  DatabaseUnreachableException? _unreachable(
+    Object error,
+    String sql,
+    List<Object?> bindings,
+  ) => error is QueryException || !isUnreachable(error)
+      ? null
+      : DatabaseUnreachableException(name, error, sql: sql, bindings: bindings);
+
+  /// The same for a statement that had its connection already.
+  DatabaseUnreachableException? _neverSent(
+    Object error,
+    String sql,
+    List<Object?> bindings,
+  ) => error is Exception && _isBeforeSending(error)
+      ? _unreachable(error, sql, bindings)
+      : null;
+
+  /// Whether the client says with [error] that it found its connection closed
+  /// when it was to send the statement.
+  static bool _isBeforeSending(Exception error) =>
+      error is MySQLClientException &&
+      error.message.startsWith('Can not ') &&
+      error.message.endsWith(': connection closed');
 
   /// What is known of the statements that reads ran, by their text.
   late final StatementCache<_ReadText> _texts = StatementCache();
@@ -2739,7 +2832,8 @@ final class _StatementCounts {
 }
 
 /// Runs statements on one connection (a pooled one, or a transaction's).
-final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
+final class _MySqlExecutor
+    implements ColumnSelect, UnpreparedExecutor, OpenTransaction {
   _MySqlExecutor(
     this._connection,
     this._queryTimeout,
@@ -3235,7 +3329,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
           await _ensureSingle(sql);
         }
         try {
-          return await _send(sql, values, rows, read);
+          return await _send(sql, values, rows, read, isScript: !checked);
         } finally {
           // Also when it failed: a SET that fails half-way may still have
           // changed the session.
@@ -3253,8 +3347,9 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     String sql,
     List<Object?>? values,
     my.RowsWanted? rows,
-    T Function(my.IResultSet result) read,
-  ) {
+    T Function(my.IResultSet result) read, {
+    bool isScript = false,
+  }) {
     final timeout = _queryTimeout;
     final bool limited;
     try {
@@ -3264,7 +3359,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
     }
     if (!limited && timeout == null) {
       return _connection
-          .execute(sql, values, false, null, true, rows)
+          .execute(sql, values, false, null, true, rows, isScript)
           .then(read);
     }
     final Future<my.IResultSet> running;
@@ -3285,9 +3380,18 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
         more: limit.more,
         numbers: true,
         rows: rows,
+        isScript: isScript,
       );
     } else if (inTransaction) {
-      running = _connection.execute(sql, values, false, null, true, rows);
+      running = _connection.execute(
+        sql,
+        values,
+        false,
+        null,
+        true,
+        rows,
+        isScript,
+      );
     } else {
       // Past the backstop the server did not stop it (an UPDATE on MySQL,
       // which bounds only SELECT, or a connection that stopped answering):
@@ -3302,6 +3406,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
           'Statement still running $backstop after it started; the '
           'connection was closed.',
           timeout: timeout,
+          isUnanswered: true,
         ),
         numbers: true,
         rows: rows,
@@ -3318,8 +3423,13 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
               code: errorCode,
               timeout: timeout,
             ),
-          MySQLTimeoutException(:final message) when !limit.ofWork =>
-            StatementTimeoutException(message, timeout: timeout),
+          MySQLTimeoutException(:final message, :final isUnanswered)
+              when !limit.ofWork =>
+            StatementTimeoutException(
+              message,
+              timeout: timeout,
+              isUnanswered: isUnanswered,
+            ),
           _ => error,
         };
         Error.throwWithStackTrace(told, stack);
@@ -3457,6 +3567,12 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   /// is open: a proxy that does not pass that on says nothing by its silence.
   final bool _told;
 
+  @override
+  bool get isStillOpen => inTransaction && !_connection.mayHaveSaved;
+
+  @override
+  bool get hasEnded => _connection.hasEndedEarly;
+
   /// The savepoints the server took inside a transaction.
   final Set<String> _savepoints = <String>{};
 
@@ -3469,7 +3585,7 @@ final class _MySqlExecutor implements ColumnSelect, UnpreparedExecutor {
   int _unlocked = 0;
 
   /// Whether a statement ran that may have ended the transaction in another
-  /// way ([_note]).
+  /// way than the commit of a `CREATE` ([_note]).
   bool _unknown = false;
 
   /// Statements that lock no tables and end a transaction, if at all, by the
@@ -3601,7 +3717,12 @@ enum StatementTimeoutMode {
 /// [QueryException.previous] of the failed query, and is never retried.
 final class StatementTimeoutException implements Exception {
   /// A statement that ran past [timeout].
-  const StatementTimeoutException(this.message, {this.code, this.timeout});
+  const StatementTimeoutException(
+    this.message, {
+    this.code,
+    this.timeout,
+    this.isUnanswered = false,
+  });
 
   /// What the server (or the client) said.
   final String message;
@@ -3611,6 +3732,10 @@ final class StatementTimeoutException implements Exception {
 
   /// The configured `DB_QUERY_TIMEOUT`.
   final Duration? timeout;
+
+  /// Whether the server never said that it stopped the statement: it may still
+  /// run, and a write outside a transaction may be saved.
+  final bool isUnanswered;
 
   @override
   String toString() =>

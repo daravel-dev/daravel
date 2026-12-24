@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:daravel_mysql/src/wire/exception.dart';
 import 'package:test/test.dart';
 
 import '../../daravel/test/support/far_away.dart';
@@ -31,6 +32,13 @@ void main() {
         onWarning: warnings.add,
         metrics: MetricsRegistry(),
       );
+
+  // It only read, so the driver says that nothing of it is saved.
+  final lostWithOthers = isA<DatabaseUnreachableException>().having(
+    (error) => error.previous,
+    'previous',
+    isA<BatchLostException>(),
+  );
 
   Future<Object?> read(int value) async =>
       (await driver.select(sql, [value])).single['n'];
@@ -226,7 +234,7 @@ void main() {
     };
     final got = await Future.wait(answers);
     expect(got.first, 0);
-    expect(got.sublist(1, 5), everyElement(isA<MySQLClientException>()));
+    expect(got.sublist(1, 5), everyElement(lostWithOthers));
     expect(got.sublist(5), [5, 6]);
     // 2 was not sent again.
     expect(server.asked.where((value) => value == 2), hasLength(1));
@@ -249,7 +257,7 @@ void main() {
     held.complete();
     final got = await Future.wait(answers);
     expect(got.first, 0);
-    expect(got.sublist(1, 5), everyElement(isA<MySQLClientException>()));
+    expect(got.sublist(1, 5), everyElement(lostWithOthers));
     expect(got.last, 5);
   });
 

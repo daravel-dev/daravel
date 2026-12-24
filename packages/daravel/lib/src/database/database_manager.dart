@@ -18,7 +18,9 @@ import 'postgres_driver.dart';
 import 'query/query_ast.dart';
 import 'query/query_builder.dart';
 import 'query/query_grammar.dart';
+import 'query/sql_effect.dart';
 import 'query_executor.dart';
+import 'saved_apart.dart';
 import 'savepoint_executor.dart';
 import 'sql_bindings.dart';
 import 'sqlite_driver.dart';
@@ -222,7 +224,14 @@ final class DatabaseManager {
         () => Future<DatabaseDriver>.microtask(() async {
           try {
             final driver = _createDriver(connectionName);
-            await driver.connect();
+            try {
+              await driver.connect();
+            } catch (error, stack) {
+              Error.throwWithStackTrace(
+                _explained(driver, connectionName, error),
+                stack,
+              );
+            }
             if (closes != _closes) {
               // closeAll came meanwhile and did not know of it: nothing
               // would close it any more. Listed until it is closed.
@@ -525,7 +534,12 @@ final class DatabaseManager {
     return connection(name).then((executor) {
       // Given up while the connection opened.
       _ensureNotGivenUp('a query on another connection');
-      return _guarded(_observed(executor, connectionName), connectionName);
+      return _guarded(
+        _observed(executor, connectionName),
+        connectionName,
+        null,
+        Zone.current[_scopeKey] != null,
+      );
     });
   }
 
@@ -537,31 +551,131 @@ final class DatabaseManager {
     final connectionName = name ?? config.defaultConnection;
     // Looked for once: most queries are outside every transaction.
     final scope = Zone.current[_scopeKey] as _TransactionScope?;
-    var executor = scope?.levelOn(this, connectionName)?.executor;
+    final level = scope?.levelOn(this, connectionName);
+    var executor = level?.executor;
     if (executor == null) {
       scope?.ensureNotGivenUp('a query on another connection');
       executor = _connections[connectionName];
     }
     return executor == null
         ? null
-        : _guarded(_observed(executor, connectionName), connectionName);
+        : _guarded(
+            _observed(executor, connectionName),
+            connectionName,
+            level,
+            // Saved at once, whatever becomes of the transaction around.
+            scope != null && level == null,
+          );
   }
 
-  /// [executor] turning driver errors into [QueryException]s.
+  /// [error] of [driver] on the way to a connection, before anything was sent
+  /// on it, or of a transaction that is rolled back for certain: a
+  /// [DatabaseUnreachableException] when the server is gone.
+  static Object _explained(DatabaseDriver driver, String name, Object error) =>
+      error is! QueryException &&
+          error is! UnknownCommitException &&
+          driver is UnreachableErrors &&
+          (driver as UnreachableErrors).isUnreachable(error)
+      ? DatabaseUnreachableException(name, error)
+      : error;
+
+  /// [executor] turning driver errors into [QueryException]s; [level] is the
+  /// one of the transaction it runs in, if any, and [isApart] says that it runs
+  /// in none, within one on another connection.
   QueryExceptionExecutor _guarded(
     QueryExecutor executor,
-    String connectionName,
-  ) => executor is QueryExceptionExecutor
+    String connectionName, [
+    _TransactionScope? level,
+    bool isApart = false,
+  ]) => executor is QueryExceptionExecutor
       ? executor
       : QueryExceptionExecutor.of(
           this,
           executor,
           connectionName,
-          switch (_connections[connectionName]) {
-            final QueryErrors errors => errors,
-            _ => null,
-          },
+          _connections[connectionName],
+          isInTransaction: level == null ? null : () => level.isAllOpen,
+          onUnknown: _noteUnknown,
+          onDone: isApart
+              ? _noteApart
+              : level != null && level.traffic.around != null
+              ? level.traffic.noteWrite
+              : null,
         );
+
+  /// The tables of the `database` cache stores: what is written there is done
+  /// again without harm, and says nothing about the work it belongs to.
+  static final Set<String> _repeatable = {};
+
+  /// Counts what is written to [tables], those of a cache, as no work that must
+  /// not be done twice.
+  @internal
+  static void mayRepeatWritesTo(Set<String> tables) =>
+      _repeatable.addAll(tables);
+
+  /// The one table a statement writes to, of the few shapes that a cache store
+  /// has: no script, no join, and no rows of a query.
+  static final RegExp _target = RegExp(
+    r'^\s*(?:'
+    r'(?:insert(?:\s+or)?(?:\s+ignore)?|replace)\s+into\s+([^\s(;,]+)\s*'
+    r'\([^()]*\)\s*values\b'
+    r'|update\s+([^\s(;,]+)\s+set\b'
+    r'|delete\s+from\s+([^\s(;,]+)(?:\s+where\b|\s*$)'
+    r')[^;]*$',
+    caseSensitive: false,
+  );
+  static final RegExp _quotes = RegExp('["`]');
+
+  static bool _isRepeatable(String sql) {
+    if (_repeatable.isEmpty) {
+      return false;
+    }
+    final match = _target.firstMatch(sql);
+    final table = match?[1] ?? match?[2] ?? match?[3];
+    return _repeatable.contains(table?.replaceAll(_quotes, ''));
+  }
+
+  /// Notes that [sql] may have run without an answer.
+  static void _noteUnknown(String sql) {
+    if (!_isRepeatable(sql)) {
+      _noteUnknownOutcome();
+    }
+  }
+
+  static void _noteUnknownOutcome() {
+    _noteAround(
+      Zone.current[_scopeKey] as _TransactionScope?,
+      (apart) => apart.isUnknown = true,
+    );
+  }
+
+  /// Notes that [sql] ran on a connection without a transaction, within one on
+  /// another.
+  static void _noteApart(String sql, SqlDialect dialect) {
+    final level = Zone.current[_scopeKey] as _TransactionScope?;
+    // What the innermost ones know, those around them know too.
+    final isKnown =
+        (level?.traffic.apart.isSaved ?? false) &&
+        (SavedApart.of(Scope.current)?.isSaved ?? false);
+    if (!isKnown && _writes(sql, dialect)) {
+      _noteAround(level, (apart) => apart.isSaved = true);
+    }
+  }
+
+  static bool _writes(String sql, SqlDialect dialect) =>
+      SqlEffect.saves(sql, dialect) && !_isRepeatable(sql);
+
+  /// Notes with [note] in the transactions from [level] out, and in the
+  /// request or job.
+  static void _noteAround(
+    _TransactionScope? level,
+    void Function(SavedApart apart) note,
+  ) {
+    for (var one = level; one != null; one = one.around) {
+      note(one.traffic.apart);
+    }
+    SavedApart.everywhere(note);
+  }
 
   QueryExecutor _observed(QueryExecutor executor, String connectionName) {
     if (executor is ListeningQueryExecutor) {
@@ -945,7 +1059,9 @@ final class DatabaseManager {
       final watch = Stopwatch();
       final watched = _transactionListeners.isNotEmpty;
       var begun = false;
+      var reached = false;
       Future<T> begin() => driver.transaction<T>((tx) {
+        reached = true;
         if (watched) {
           begun = true;
           _notifyTransaction(
@@ -988,21 +1104,48 @@ final class DatabaseManager {
         } finally {
           mark?.leave();
         }
-      } catch (error) {
+      } catch (error, stack) {
         // Rolled back: what the body did for this attempt is undone (a
         // unique lock taken at dispatch), before any retry runs the body
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
         final isOwn = !_isOfAnother(connectionName, error);
+        final hasEnded = switch (attemptScope?.connection) {
+          final OpenTransaction open => open.hasEnded,
+          _ => false,
+        };
         final again =
-            attempt < attempts && isOwn && _isRetryable(driver, error);
+            attempt < attempts &&
+            isOwn &&
+            _isRetryable(driver, error) &&
+            // Its work is there already, or may be: also when its body caught
+            // the error that said so.
+            !hasEnded &&
+            !(attemptScope?.traffic.apart.isUnknown ?? false) &&
+            !isAfterCommit(error);
+        if (!(attemptScope?.isAllOpen ?? true)) {
+          // The statement whose error this is did not know: it was on another
+          // connection than what is saved, or failed before that ended.
+          _noteLater(error);
+        }
+        if (hasEnded || isUnknownCommit(error)) {
+          // A transaction around this one does not take it back either.
+          _noteAround(
+            around,
+            (apart) => hasEnded ? apart.isSaved = true : apart.isUnknown = true,
+          );
+        }
         if (attemptScope == null) {
           _noteConnection(error, connectionName);
         }
         if (attemptScope case final scope?) {
           _noteEnd(scope, error);
           scope
-            ..isUnknown = scope._hasReturned && isOwn && isUnknownCommit(error)
+            ..isUnknown =
+                scope._hasReturned &&
+                isOwn &&
+                isUnknownCommit(error) &&
+                !_isOfAnother(connectionName, _endedBy(error))
             ..rolledBack();
           await scope.finish();
           if (again) {
@@ -1016,7 +1159,20 @@ final class DatabaseManager {
           );
         }
         if (!again) {
-          rethrow;
+          if (reached &&
+              !(error is Exception &&
+                  _endErrors[error] == connectionName &&
+                  _isLeftOpen(attemptScope))) {
+            // Of the body, which may have had it from a transaction on another
+            // connection, or of a transaction that may be saved: no outage
+            // that a caller tries again after.
+            rethrow;
+          }
+          final told = _explained(driver, connectionName, error);
+          if (reached) {
+            _endErrors[told] = connectionName;
+          }
+          Error.throwWithStackTrace(told, stack);
         }
         _logger?.warning(
           'Transaction attempt $attempt failed with a retryable error; retrying.',
@@ -1030,6 +1186,9 @@ final class DatabaseManager {
         continue;
       }
       final scope = attemptScope!;
+      if (scope.traffic.hasWritten) {
+        _noteAround(around, (apart) => apart.isSaved = true);
+      }
       scope.committed();
       await scope.finish();
       // Committed. The listeners and callbacks run outside the retry
@@ -1042,6 +1201,9 @@ final class DatabaseManager {
             DbTransactionCommitted(connectionName, 1, watch.elapsed),
           );
         }
+      } on Object catch (error) {
+        _noteLater(error);
+        rethrow;
       } finally {
         final mark = scope.commits.isEmpty
             ? null
@@ -1062,6 +1224,26 @@ final class DatabaseManager {
     // Of the root: a zone of a test may hold its timers back.
     Zone.root.createTimer(Duration.zero, next.complete);
     return next.future;
+  }
+
+  /// The errors of [isAfterCommit].
+  static final Expando<bool> _laterErrors = Expando<bool>();
+
+  /// Whether [error] is of work that ran after a commit, or of a transaction
+  /// in which something was saved on another connection: to run it again would
+  /// write that twice.
+  @internal
+  static bool isAfterCommit(Object error) => causesOf(error).any(
+    (one) => (one is Exception || one is Error) && (_laterErrors[one] ?? false),
+  );
+
+  /// An [Error] too: a transaction whose body went on after it was lost ends
+  /// with one ([LostTransaction]).
+  static void _noteLater(Object error) {
+    SavedApart.everywhere((apart) => apart.isLate = true);
+    if (error is Exception || error is Error) {
+      _laterErrors[error] = true;
+    }
   }
 
   /// The errors transactions ended with once their body was through, with the
@@ -1093,6 +1275,12 @@ final class DatabaseManager {
   @internal
   bool isEndOfTransaction(Object error) =>
       error is Exception && _endErrors[error] != null;
+
+  /// Whether the driver of [scope] knows that nothing of it is saved unless its
+  /// `COMMIT` was sent: an [UnknownCommitException] says that, which is no
+  /// outage to any driver.
+  static bool _isLeftOpen(_TransactionScope? scope) =>
+      scope != null && scope.connection is OpenTransaction && scope.isAllOpen;
 
   /// Waits for the savepoints of a failed attempt whose rollback, callbacks
   /// included, has not ended: a body can end before them when it does not wait
@@ -1548,7 +1736,7 @@ final class DatabaseManager {
       inside?.ensureGoesOn('SAVEPOINT');
       CancellationToken.current?.throwIfCancelled();
       final tx = parent.connection;
-      final guarded = _guarded(tx, parent.connectionName);
+      final guarded = _guarded(tx, parent.connectionName, parent);
       final scope =
           _TransactionScope(tx, this, parent.connectionName, around, parent)
             ..calledIn = caller
@@ -1635,7 +1823,15 @@ final class DatabaseManager {
                 'The transaction can no longer be used: rolling back '
                 'savepoint $name failed ($rollbackError) after: $error',
                 parent.connectionName,
-                rollbackError,
+                // That something may be saved, here or on another connection,
+                // outweighs that all of this is gone.
+                isUnknownCommit(error)
+                    ? _endedBy(error)
+                    : guarded.explain(
+                        'ROLLBACK TO SAVEPOINT $name',
+                        const [],
+                        rollbackError,
+                      ),
               ),
             );
           }
@@ -1770,7 +1966,12 @@ final class DatabaseManager {
       // Settle the error in that zone too, then raise it in the
       // awaiter's zone (which may have its own runZonedGuarded).
       final result = scope.endedIn!.run(() => SharedResult<void>(run));
-      await result.value;
+      try {
+        await result.value;
+      } on Object catch (error) {
+        _noteLater(error);
+        rethrow;
+      }
     } else if (scope.outcome != _Outcome.rolledBack) {
       _tasks[run] = what;
       scope.commits.add(run);
@@ -1923,10 +2124,15 @@ final class DatabaseManager {
   @internal
   static bool get isRollbackUnknown => Zone.current[_unknownKey] == true;
 
-  /// Whether [error] is an [UnknownCommitException], or was caused by one.
+  /// Whether nobody knows if what [error] ended is saved: it is an
+  /// [UnknownCommitException] or an [UnknownWriteException], or was caused by
+  /// one.
   @internal
   static bool isUnknownCommit(Object? error) =>
-      error != null && _causeOf(error) is UnknownCommitException;
+      error != null &&
+      causesOf(error).any(
+        (one) => one is UnknownWriteException || one is UnknownCommitException,
+      );
 
   /// Also in cancelled work, whose transaction rolls back because of that.
   Future<void> _runRollbackCallbacks(
@@ -1977,6 +2183,7 @@ final class DatabaseManager {
     }
     callbacks.clear();
     if (first case (final error, final stackTrace)) {
+      _noteLater(error);
       Error.throwWithStackTrace(error, stackTrace);
     }
   }
@@ -2053,6 +2260,11 @@ final class DatabaseManager {
   /// class 22: PostgreSQL's, or a driver's [DataExceptionErrors]). Route
   /// model binding answers `404` for it.
   Future<bool> isDataException(Object error, {String? connection}) async {
+    if (error is DatabaseUnreachableException ||
+        error is UnknownWriteException) {
+      // It read no value, and asking its driver may be one more try to connect.
+      return false;
+    }
     final cause = error is QueryException ? error.previous : error;
     return PostgresDriver.isDataException(cause) ||
         switch (await this.connection(connection)) {
@@ -2068,6 +2280,10 @@ final class DatabaseManager {
   /// error the query's own expressions raise on a row is none.
   /// `cursorPaginate()` reads a cursor refused this way as no cursor.
   Future<bool> isRefusedValue(Object error, {String? connection}) async {
+    if (error is DatabaseUnreachableException ||
+        error is UnknownWriteException) {
+      return false; // As above.
+    }
     final cause = error is QueryException ? error.previous : error;
     return PostgresDriver.isRefusedValue(cause) ||
         switch (await this.connection(connection)) {
@@ -2152,16 +2368,21 @@ final class DatabaseManager {
   /// What the driver threw. A package may wrap the statement failure with more
   /// context.
   static Object _causeOf(Object error) {
-    final failure = error is TransactionFailure ? error.cause : error;
-    final ended = failure is _TransactionGone ? failure.cause : failure;
+    final ended = _endedBy(error);
     return ended is QueryException ? ended.previous : ended;
   }
 
+  /// The error of the query, or of the driver, that [error] is around.
+  static Object _endedBy(Object error) {
+    final failure = error is TransactionFailure ? error.cause : error;
+    return failure is _TransactionGone ? failure.cause : failure;
+  }
+
   static bool _isRetryable(DatabaseDriver driver, Object error) {
-    final cause = _causeOf(error);
-    if (cause is UnknownCommitException) {
+    if (isUnknownCommit(error)) {
       return false; // Its work may be there already.
     }
+    final cause = _causeOf(error);
     return driver.dialect == SqlDialect.postgres &&
             PostgresDriver.isRetryable(cause) ||
         switch (driver) {
@@ -2339,6 +2560,7 @@ final class _TransactionGone extends StateError implements LostTransaction {
   _TransactionGone(super.message, this.connectionName, this.cause);
 
   final String connectionName;
+  @override
   final Object cause;
 }
 
@@ -2643,7 +2865,16 @@ final class _TransactionScope implements GivenUpLevel {
   }
 
   /// The queries of the whole transaction.
-  late final _Traffic traffic = _parent?.traffic ?? _Traffic();
+  late final _Traffic traffic = _parent?.traffic ?? _Traffic(around);
+
+  /// Whether nothing of it is saved before its own `COMMIT`, as far as its
+  /// driver knows, and nothing within it on another connection either.
+  bool get isAllOpen =>
+      !traffic.apart.outlastsRollback &&
+      switch (connection) {
+        final OpenTransaction open => open.isStillOpen,
+        _ => true,
+      };
 
   /// Whether a callback of a savepoint started this one, and the function
   /// that then ends its body with an error ([DatabaseManager._bounded]).
@@ -3101,7 +3332,7 @@ final class _TransactionScope implements GivenUpLevel {
       if (!_isInHeldWork) {
         await _noteLost(
           () => owner
-              ._guarded(connection, connectionName)
+              ._guarded(connection, connectionName, this)
               .explain(sql, bindings, error),
           stack,
         );
@@ -3279,6 +3510,20 @@ final class _TransactionScope implements GivenUpLevel {
 /// The queries of a transaction and its savepoints, and what counts as one
 /// ([DatabaseManager.asActivity]): how long none has run.
 final class _Traffic {
+  _Traffic(this.around);
+
+  /// The level on another connection the transaction runs in, if any.
+  final _TransactionScope? around;
+
+  /// What a rollback of the transaction does not take back.
+  final SavedApart apart = SavedApart();
+
+  /// Whether it has written, when that is asked for ([around]).
+  bool hasWritten = false;
+
+  void noteWrite(String sql, SqlDialect dialect) =>
+      hasWritten = hasWritten || DatabaseManager._writes(sql, dialect);
+
   /// The savepoints that roll back, until their callbacks have run.
   final Set<Completer<void>> rollbacks = {};
 

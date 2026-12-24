@@ -44,6 +44,33 @@ void main() {
     }
   });
 
+  test('whatever a body throws comes out as it is', () async {
+    for (final thrown in <Object>[
+      'sold out',
+      7,
+      true,
+      (code: 1),
+      StateError('broken'),
+    ]) {
+      await expectLater(
+        db.transaction<void>(() async => throw thrown),
+        throwsA(same(thrown)),
+      );
+      await expectLater(
+        db.transaction<void>(() async {
+          await db.table('items').insert({'name': 'kept'});
+          await db.afterCommit(() => throw thrown);
+        }),
+        throwsA(same(thrown)),
+      );
+      await expectLater(
+        db.transaction(() => db.transaction<void>(() async => throw thrown)),
+        throwsA(same(thrown)),
+      );
+    }
+    expect(await db.table('items').count(), 5);
+  });
+
   test('another connection inside a transaction is not part of it', () async {
     await expectLater(
       db.transaction(() async {

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
 import 'container.dart';
 
 /// Base class for every exception raised by the framework itself.
@@ -84,7 +86,11 @@ final class ScopeRequiredException extends DaravelException {
                    '[$singleton] with scoped(), or let it keep the container '
                    'and ask for [$key] when it uses it. '
                    'singleton(..., keepsScoped: true) allows it.',
-       );
+       ) {
+    if (singleton != null) {
+      askedAt = StackTrace.current;
+    }
+  }
 
   /// The binding asked for.
   final BindingKey key;
@@ -95,6 +101,10 @@ final class ScopeRequiredException extends DaravelException {
   /// What was being built, in order, from [singleton] to [key]; empty
   /// without a [singleton].
   final List<BindingKey> path;
+
+  /// Where [key] was asked for, with a [singleton]: `dartisan doctor` says it.
+  @internal
+  StackTrace? askedAt;
 }
 
 /// Thrown when two factories depend on each other, directly or indirectly.

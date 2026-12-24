@@ -617,6 +617,27 @@ List<String> upgradeNotes(
     }
   }
   final testsPath = p.join(root, 'test');
+  if (reaches(to, 33) && (from == null || !reaches(from, 33))) {
+    final singletons = <String>[];
+    for (final file in _dartFiles(root)) {
+      try {
+        if (!p.isWithin(testsPath, file.path) &&
+            _singleton.hasMatch(file.readAsStringSync())) {
+          singletons.add(p.relative(file.path, from: root));
+        }
+      } on Exception {
+        continue;
+      }
+    }
+    if (singletons.isNotEmpty) {
+      notes.add(
+        '${(singletons..sort()).join(', ')}: registers singletons. One that '
+        'takes what belongs to a request (a scoped service, the user, '
+        'Request.current) is an error from 1.33 on: `dartisan doctor` names '
+        'each, with its line.',
+      );
+    }
+  }
   if (from != null &&
       from != to &&
       FileSystemEntity.isDirectorySync(testsPath) &&
@@ -641,6 +662,9 @@ List<String> upgradeNotes(
   }
   return notes;
 }
+
+/// A singleton that the project registers.
+final RegExp _singleton = RegExp(r'\.singleton\s*[<(]');
 
 /// What 1.31 removed, as a Dart file names it, and what to do about it.
 /// Only names no application is likely to have of its own; the analyzer

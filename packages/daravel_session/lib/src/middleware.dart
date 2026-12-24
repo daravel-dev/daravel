@@ -164,6 +164,13 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
         'without renewing its session, which could not be saved',
         error,
       );
+    } on QueryException {
+      // The route has run, and what it wrote is saved: a 503 would have the
+      // client send the request again.
+      if (!const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
+        request.attributes[ExceptionHandler.hasRunAttribute] = true;
+      }
+      rethrow;
     }
     // The session ended while this request ran: its cookies are of no use,
     // and would put out those of the request that ended it. The CSRF

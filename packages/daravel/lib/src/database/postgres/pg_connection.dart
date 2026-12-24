@@ -11,6 +11,7 @@ import '../../foundation/cancellation.dart';
 import '../column_rows.dart';
 import '../postgres_driver.dart' show PostgresDriver;
 import '../postgres_infinity.dart';
+import '../query/transaction_effect.dart';
 import '../result_buffer.dart';
 import '../row_buffer.dart';
 import '../transaction_level.dart';
@@ -128,6 +129,13 @@ abstract final class _Call<T> {
   /// Whether the server is asked to cancel it past [deadline]; else the
   /// connection ends.
   bool get cancellable => _is(_able);
+
+  /// Whether it is one of the body of a transaction, or goes in front of one,
+  /// and not the COMMIT or ROLLBACK of the connection itself.
+  bool get isOfBody => transaction != null && cancellable;
+
+  TransactionEffect get effect =>
+      simple ? statement.effectAsScript : statement.effect;
 
   // Completes as the last thing done with a reply, so nothing it wakes can
   // come between two messages of one.
@@ -462,6 +470,25 @@ final class PgWireConnection implements PgConnection {
   @override
   bool get isIdle => _status == _idle;
 
+  /// Whether the server has said that the last transaction is open.
+  bool _hasBegun = false;
+
+  @override
+  bool get mayHaveSaved => _hasEndedTransaction || _isInDoubt;
+
+  @override
+  bool get hasEndedTransaction =>
+      _hasEndedTransaction || _isInDoubt && _isOfCommit;
+
+  /// Whether a statement of its body has ended the transaction, also when
+  /// another one is open by now.
+  bool _hasEndedTransaction = false;
+
+  /// Whether a statement that may commit was sent, and the server has not said
+  /// yet what became of it; and whether its text says that it commits.
+  bool _isInDoubt = false;
+  bool _isOfCommit = false;
+
   // --- Opening ------------------------------------------------------------
 
   /// Connects, logs in and prepares the session, within the connect timeout,
@@ -479,10 +506,7 @@ final class PgWireConnection implements PgConnection {
                 'Connection timed out, host: ${_settings.endpoint.host}, '
                 'port: ${_settings.endpoint.port}',
               )
-            : TimeoutException(
-                'Failed to acquire connection.',
-                _settings.connectTimeout,
-              ),
+            : TimeoutException(pgConnectTimeout, _settings.connectTimeout),
       ),
     );
     final loggedIn = _loggingIn = Completer<void>();
@@ -800,6 +824,17 @@ final class PgWireConnection implements PgConnection {
       case 0x45: // E, ErrorResponse
         final error = PgServerError.read(_bytes, start, end);
         if (call == null || endsConnection(error)) {
+          if (call != null &&
+              call.transaction == null &&
+              call.tag.isNotEmpty &&
+              !call.statement.isRead) {
+            // It was done when the server went, and may have been saved: that
+            // word of the server is none about this statement.
+            call.error ??= pg.PgException(
+              'The underlying socket to Postgres has been closed unexpectedly '
+              'behind a statement that was done: $error',
+            );
+          }
           _shut(error);
           return;
         }
@@ -1027,6 +1062,11 @@ final class PgWireConnection implements PgConnection {
     call
       ..affected += affected
       ..tag = tag;
+    if (call.isOfBody && (tag == 'COMMIT' || tag == 'PREPARE TRANSACTION')) {
+      // `COMMIT AND CHAIN`, or a script that begins another one, is told by no
+      // state between two statements.
+      _hasEndedTransaction = true;
+    }
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
       _leftOver.clear();
@@ -1047,6 +1087,15 @@ final class PgWireConnection implements PgConnection {
       throw FormatException('It is ready in a state $status.');
     }
     _status = status;
+    if (call.isOfBody) {
+      if (status != _idle) {
+        _hasBegun = true;
+        // Every COMMIT in between has told its tag.
+        _isInDoubt = false;
+      } else if (_hasBegun || call.error == null) {
+        _hasEndedTransaction = true;
+      }
+    }
     call.answered = true;
     _session.readyForQuery(inTransaction: status != _idle);
     if (status == _inTransaction) {
@@ -1449,10 +1498,19 @@ final class PgWireConnection implements PgConnection {
     if (_settings.sharedReads > 1) {
       call.begun = now ?? pgNow();
     }
+    final wasInDoubt = _isInDoubt;
+    final wasOfCommit = _isOfCommit;
+    // Now, for its answer may be lost.
+    if (call.isOfBody && call.effect.maySave) {
+      _isOfCommit = _isInDoubt && _isOfCommit || call.effect.commits;
+      _isInDoubt = true;
+    }
     try {
       _send(call);
     } catch (error) {
       // A value that cannot be sent: nothing was.
+      _isInDoubt = wasInDoubt;
+      _isOfCommit = wasOfCommit;
       _active = null;
       call.error = error;
       _unsentOf(call);
@@ -1724,11 +1782,9 @@ final class PgWireConnection implements PgConnection {
       // The server did not answer the cancel either, or must not be asked.
       // A COMMIT that was refused stays refused.
       if (call.cancellable || call.error == null && !call.hasCommitted) {
-        call.error = TimeoutException(
-          'Query timed out and could not be canceled.',
-        );
+        call.error = TimeoutException(pgNotCancelled);
       }
-      _shut(pg.PgException('Query timed out and could not be canceled.'));
+      _shut(pg.PgException(pgNotCancelled));
       return never;
     }
     if (!call.cancelled) {
@@ -2370,6 +2426,9 @@ final class PgWireConnection implements PgConnection {
       );
     }
     final transaction = _transaction = _WireTransaction(this);
+    _hasBegun = false;
+    _hasEndedTransaction = false;
+    _isInDoubt = false;
     // The end of a transaction is not cancelled halfway: past this the
     // connection is closed.
     final limit = _settings.queryTimeout + _settings.connectTimeout;

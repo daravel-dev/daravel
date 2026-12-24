@@ -1,0 +1,516 @@
+@Tags(['integration', 'resilience'])
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'support/store_server.dart';
+
+/// What is saved, or may be, although a transaction around it rolls back: it
+/// is not written again by `attempts:`, by a client told `503`, or by a repeat
+/// of an idempotent request.
+void main() {
+  final url = Platform.environment['DARAVEL_TEST_PG'];
+  if (url == null || url.isEmpty) {
+    test('unknown outcomes (DARAVEL_TEST_PG not set)', () {}, skip: true);
+    return;
+  }
+  for (final client in ['daravel', 'package']) {
+    group(
+      'PostgreSQL, client $client',
+      () => unknownOutcomeTests(
+        StoreServer.postgres(url, 'outcome_$client'),
+        env: {'DB_PGSQL_CLIENT': client},
+      ),
+    );
+  }
+}
+
+/// An error of the application that says nothing of what caused it.
+final class Busy implements Exception {
+  Busy();
+}
+
+/// The suite, for each server. `daravel_mysql/test/database_stores_test.dart`
+/// runs it on MySQL and MariaDB.
+void unknownOutcomeTests(
+  StoreServer server, {
+  Map<String, String> env = const {},
+}) {
+  server.prepare();
+  final isPostgres = server.connection == 'pgsql';
+  late int runs;
+  late ServerProxy proxy;
+  late ServerProxy otherProxy;
+  late Future<void> Function() body;
+
+  /// What the client is told when [body] throws no error.
+  late int status;
+  late Future<Response> Function(Future<Response> Function() route) around;
+
+  /// [options] are those of the other connection.
+  Future<Application> boot({Map<String, String> options = const {}}) async {
+    runs = 0;
+    status = 200;
+    around = (route) => route();
+    proxy = await server.proxy();
+    otherProxy = await server.proxy();
+    return server.boot(
+      proxy: proxy,
+      env: {...env, 'DB_POOL_SIZE': '2'},
+      build: (builder) => builder
+          .withDatabaseConnection('other', (_) {
+            final at = ConnectionConfig.fromUrl(
+              '${Uri.parse(server.address).replace(host: '127.0.0.1', port: otherProxy.port)}',
+            );
+            return ConnectionConfig(
+              driver: at.driver,
+              host: at.host,
+              port: at.port,
+              database: at.database,
+              username: at.username,
+              password: at.password,
+              options: {...at.options, ...options},
+            );
+          })
+          .withExceptions((handler) => handler.unavailable<Busy>())
+          .withRouting(
+            apiPrefix: '',
+            api: (router) => router
+                .post('/run', (_) {
+                  runs++;
+                  return body().then(
+                    (_) => Response.json(const {}, status: status),
+                  );
+                })
+                .middleware([
+                  FunctionalMiddleware(
+                    (request, next) => around(() => next(request)),
+                  ),
+                ])
+                .idempotent(),
+          ),
+    );
+  }
+
+  Future<Response> send(Application app, {String key = 'key-1'}) => app.handle(
+    Request.fake(
+      method: 'POST',
+      path: '/run',
+      json: const {'a': 1},
+      headers: {'accept': 'application/json', 'idempotency-key': key},
+    ),
+  );
+
+  Future<void> insert(String item, [String? connection]) async {
+    await DB.table('orders', connection: connection).insert({'item': item});
+  }
+
+  /// An insert on the other connection whose answer never comes.
+  Future<void> lostInsert() {
+    otherProxy.cutAfter = 'charge';
+    return insert('charge', 'other');
+  }
+
+  Future<int> count(String item) async {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final admin = await server.boot();
+    return admin.run(() => DB.table('orders').where('item', item).count());
+  }
+
+  /// Fails as a deadlock does, which `attempts:` tries again after.
+  Future<void> deadlock() => DB.unprepared(
+    isPostgres
+        ? r"DO $$ BEGIN RAISE EXCEPTION 'x' USING ERRCODE = '40001'; END $$"
+        : "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213",
+  );
+
+  test('a deadlock is tried again', () async {
+    final app = await boot();
+    await app.run(
+      () => DB.transaction(() async {
+        await insert('desk');
+        if (++runs == 1) {
+          await deadlock();
+        }
+      }, attempts: 3),
+    );
+    expect(runs, 2);
+    expect(await count('desk'), 1);
+  });
+
+  test('not when a write in it may have happened, also one whose error the '
+      'body caught', () async {
+    final app = await boot();
+    await app.run(() async {
+      await expectLater(
+        DB.transaction(() async {
+          runs++;
+          try {
+            await lostInsert();
+          } on QueryException {
+            // The body goes on.
+          }
+          await deadlock();
+        }, attempts: 3),
+        throwsA(isA<QueryException>()),
+      );
+    });
+    expect(runs, 1);
+    expect(await count('charge'), 1);
+  });
+
+  test('nor when a COMMIT in it may have', () async {
+    final app = await boot();
+    await app.run(() async {
+      await expectLater(
+        DB.transaction(() async {
+          runs++;
+          try {
+            await DB.transaction(() async {
+              await insert('charge', 'other');
+              otherProxy.cutAfter = 'commit';
+            }, connection: 'other');
+          } on Exception {
+            // The body goes on.
+          }
+          await deadlock();
+        }, attempts: 3),
+        throwsA(isA<QueryException>()),
+      );
+    });
+    expect(runs, 1);
+    expect(await count('charge'), 1);
+  });
+
+  test('nor when the body has committed itself and begun another', () async {
+    final app = await boot();
+    await app.run(() async {
+      await expectLater(
+        DB.transaction(() async {
+          runs++;
+          await insert('charge');
+          await DB.unprepared('COMMIT AND CHAIN');
+          await deadlock();
+        }, attempts: 3),
+        throwsA(isA<QueryException>()),
+      );
+    });
+    expect(runs, 1);
+    expect(await count('charge'), 1);
+  });
+
+  test('nor when the error is of work after a commit in it', () async {
+    final app = await boot();
+    await app.run(() async {
+      await expectLater(
+        DB.transaction(() async {
+          runs++;
+          await insert('desk');
+          await DB.transaction(() async {
+            await insert('charge', 'other');
+            await DB.afterCommit(deadlock);
+          }, connection: 'other');
+        }, attempts: 3),
+        throwsA(isA<QueryException>()),
+      );
+    });
+    expect(runs, 1);
+    expect(await count('charge'), 1);
+  });
+
+  test('a loss with something saved on another connection is no 503', () async {
+    final app = await boot();
+    for (final (key, save) in [
+      ('one', () => insert('charge', 'other')),
+      (
+        'two',
+        () => DB.transaction(
+          () => insert('charge', 'other'),
+          connection: 'other',
+        ),
+      ),
+      (
+        'three', // A script that fails behind it.
+        () => expectLater(
+          DB.manager.unprepared(
+            "INSERT INTO orders (item) VALUES ('charge'); COMMIT; "
+                'INSERT INTO missing (item) VALUES (1)',
+            'other',
+          ),
+          throwsA(isA<QueryException>()),
+        ),
+      ),
+    ]) {
+      body = () => DB.transaction(() async {
+        await insert('desk');
+        await save();
+        proxy.cutAfter = 'stool';
+        await insert('stool');
+      });
+      final answer = await send(app, key: key);
+      expect(answer.status, 500, reason: key);
+      expect(answer.headers['retry-after'], isNull);
+      expect(proxy.cutAfter, isNull);
+    }
+    expect(await count('desk'), 0);
+    expect(await count('charge'), 3);
+  });
+
+  test('a loss with something kept in the cache there is one, or with nothing '
+      'written there', () async {
+    final app = await boot();
+    for (final (key, work) in <(String, Future<void> Function())>[
+      (
+        'cache',
+        () async {
+          final store = DatabaseStore(DB.manager, connection: 'other');
+          await store.put('a', 'b');
+          await store.add('c', 'd', ttl: const Duration(minutes: 1));
+          await store.increment('e');
+          await store.increment('e');
+          await store.forget('a');
+        },
+      ),
+      (
+        'reads',
+        () => DB.transaction(() async {
+          await DB.table('orders', connection: 'other').count();
+          await DB.transaction(
+            () => DB.table('orders', connection: 'other').get(),
+            connection: 'other',
+          );
+        }, connection: 'other'),
+      ),
+      (
+        'session',
+        () => DB.manager.unprepared(
+          isPostgres ? "SET lock_timeout = '9s'" : 'SET lock_wait_timeout = 9',
+          'other',
+        ),
+      ),
+    ]) {
+      body = () => DB.transaction(() async {
+        await work();
+        proxy.cutAfter = 'stool';
+        await insert('stool');
+      });
+      expect((await send(app, key: key)).status, 503, reason: key);
+    }
+  });
+
+  test('but not with a script there that begins with the cache', () async {
+    final app = await boot();
+    body = () => DB.transaction(() async {
+      await DB.manager.unprepared(
+        "DELETE FROM cache WHERE 1 = 0; INSERT INTO orders (item) VALUES ('charge')",
+        'other',
+      );
+      proxy.cutAfter = 'stool';
+      await insert('stool');
+    });
+    expect((await send(app)).status, 500);
+    expect(await count('charge'), 1);
+  });
+
+  test(
+    'a write that was given up without an answer may have happened',
+    () async {
+      final app = await boot(
+        options: {'query_timeout': '1', 'connect_timeout': '1'},
+      );
+      Future<void> lateInsert() async {
+        otherProxy.silentAfter = 'charge';
+        await expectLater(
+          insert('charge', 'other'),
+          throwsA(isA<QueryException>()),
+        );
+        otherProxy.silent = false;
+      }
+
+      body = () => DB.transaction(() async {
+        await lateInsert();
+        proxy.cutAfter = 'stool';
+        await insert('stool');
+      });
+      expect((await send(app)).status, 500);
+      body = () async {
+        await lateInsert();
+        status = 422;
+      };
+      runs = 0;
+      expect((await send(app, key: 'refused')).status, 422);
+      expect((await send(app, key: 'refused')).status, 422);
+      expect(runs, 1);
+      expect(await count('charge'), 2);
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
+  test('an error of the application around a write that may have happened is '
+      'no 503, whether it tells its cause or not', () async {
+    final app = await boot();
+    for (final (key, wrapped) in [
+      ('opaque', (Object _) => Busy()),
+      (
+        'deep',
+        (Object error) {
+          var around = error;
+          for (var i = 0; i < 6; i++) {
+            around = ServiceUnavailableHttpException('Busy', around);
+          }
+          return around;
+        },
+      ),
+      ('plain', (Object _) => const ServiceUnavailableHttpException()),
+    ]) {
+      body = () async {
+        try {
+          await lostInsert();
+        } on QueryException catch (error) {
+          throw wrapped(error);
+        }
+      };
+      final answer = await send(app, key: key);
+      expect(answer.status, 500, reason: key);
+      expect(answer.headers['retry-after'], isNull, reason: key);
+    }
+    body = () async => throw Busy();
+    final answer = await send(app, key: 'nothing-lost');
+    expect(answer.status, 503);
+    expect(answer.headers['retry-after'], isNotNull);
+  });
+
+  test('nor is one around an error of work after a commit', () async {
+    final app = await boot();
+    for (final (key, wrapped) in [
+      ('opaque', (Object _) => Busy()),
+      (
+        'around',
+        (Object error) => ServiceUnavailableHttpException('Busy', error),
+      ),
+    ]) {
+      body = () async {
+        try {
+          await DB.transaction(() async {
+            await insert('charge');
+            await DB.afterCommit(() => throw Busy());
+          });
+        } on Busy catch (error) {
+          throw wrapped(error);
+        }
+      };
+      final answer = await send(app, key: key);
+      expect(answer.status, 500, reason: key);
+      expect(answer.headers['retry-after'], isNull, reason: key);
+    }
+    body = () => DB.transaction(() async {
+      await insert('charge');
+      await DB.afterCommit(() => throw const ServiceUnavailableHttpException());
+    });
+    expect((await send(app, key: 'its-own')).status, 500);
+  });
+
+  test('a repeat does not run the handler again after a refusal that hides a '
+      'write that may have happened', () async {
+    final app = await boot();
+    body = () async {
+      try {
+        await lostInsert();
+      } on QueryException {
+        status = 422;
+      }
+    };
+    expect((await send(app)).status, 422);
+    expect((await send(app)).status, 422);
+    expect(runs, 1);
+    expect(await count('charge'), 1);
+  });
+
+  test('nor after a transaction around it rolled back, when something was '
+      'saved on another connection', () async {
+    final app = await boot();
+    for (final (key, save) in [
+      ('one', () => insert('charge', 'other')),
+      (
+        'two',
+        () => DB.transaction(
+          () => insert('charge', 'other'),
+          connection: 'other',
+        ),
+      ),
+    ]) {
+      runs = 0;
+      around = (route) => DB.transaction(() async {
+        await route();
+        throw const FormatException('of the middleware');
+      });
+      body = () async {
+        await insert('desk');
+        await save();
+      };
+      expect((await send(app, key: key)).status, 500);
+      around = (route) => route();
+      final repeat = await send(app, key: key);
+      expect(repeat.status, 409, reason: key);
+      expect(runs, 1);
+    }
+    expect(await count('desk'), 0);
+    expect(await count('charge'), 2);
+  });
+
+  test('a transaction around it that is tried again runs it again, also when '
+      'something was saved on another connection', () async {
+    final app = await boot();
+    body = () async {
+      await insert('desk');
+      await insert('charge', 'other');
+    };
+    around = (route) => DB.transaction(() async {
+      final answer = await route();
+      if (runs == 1) {
+        await deadlock();
+      }
+      return answer;
+    }, attempts: 3);
+    expect((await send(app)).status, 200);
+    expect((await send(app)).headers['idempotency-replayed'], 'true');
+    expect(runs, 2);
+    expect(await count('desk'), 1);
+
+    // The try after it does not come to the handler.
+    runs = 0;
+    around = (route) => DB.transaction(() async {
+      if (runs == 1) {
+        throw const FormatException('of the middleware');
+      }
+      await route();
+      await deadlock();
+      return Response.noContent();
+    }, attempts: 3);
+    expect((await send(app, key: 'lost')).status, 500);
+    around = (route) => route();
+    expect((await send(app, key: 'lost')).status, 409);
+    expect(runs, 1);
+  });
+
+  test('but it does when nothing was', () async {
+    final app = await boot();
+    around = (route) => DB.transaction(() async {
+      await route();
+      throw const FormatException('of the middleware');
+    });
+    body = () async {
+      await insert('desk');
+      await DB.select('SELECT 1');
+    };
+    expect((await send(app)).status, 500);
+    around = (route) => route();
+    expect((await send(app)).status, 200);
+    expect(runs, 2);
+    expect(await count('desk'), 1);
+  });
+}

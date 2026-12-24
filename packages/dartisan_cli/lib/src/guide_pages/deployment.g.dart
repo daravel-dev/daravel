@@ -437,6 +437,26 @@ endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
 replica there ([Several replicas](#several-replicas)).
 
+### What a lost isolate costs
+
+An isolate that ends without closing (an `OutOfMemoryError`, a stack overflow, a
+worker killed because its loop hung) takes the requests it was working on with
+it: no code is left that could answer them. What else is lost depends on the
+engine. Measured with two isolates and 2,000 requests a second for 30 seconds,
+one isolate killed on the way:
+
+| | `dart:io` | native, with `relic` |
+|---|---|---|
+| the server | replaces the isolate and serves on | ends with exit code 1 after 1.1 s |
+| requests without an answer | 23 of 60,000, on connections of that isolate | 1,690 on connections that were cut, and 4,277 refused until the process ran again 2 s later |
+
+On the [native engine](#native-http-engine-experimental) with `relic`, which it
+uses unless told otherwise, run at least two processes behind the proxy: with `APP_PROCESSES=2` the other one keeps the server
+up while the first starts again, and only the requests in the lost process are
+cut. On both engines, a proxy that tries a `GET` again on the other process hides
+most of what is left; a write needs [`.idempotent()`](routing.md#safe-retries)
+for that.
+
 ### Swapping to a new release
 
 With `APP_PROCESSES` above 1, `SIGHUP` to the supervisor swaps its
@@ -1185,7 +1205,9 @@ alone. Run it under something that starts it again
 after a failure: systemd's `Restart=on-failure` (or `always`, as in the units
 below), Docker's `--restart on-failure` or `unless-stopped` (`restart:` in
 Compose), Kubernetes' `restartPolicy: Always`, or `APP_PROCESSES`. Without
-one, the server stays down.
+one, the server stays down. Until it is back, every connection is refused:
+`APP_PROCESSES=2` keeps one process up meanwhile
+([What a lost isolate costs](#what-a-lost-isolate-costs)).
 
 | Variable | Default | |
 |---|---|---|
@@ -1508,7 +1530,8 @@ Without it, `X-Forwarded-*` headers are ignored.
 The proxy also keeps slow clients away from the application. Without one, on
 `dart:io`, a client that never finishes its request head holds its connection
 for 1 to 2 times `HTTP_IDLE_TIMEOUT` (60 seconds by default): lower it when
-nothing stands in front.
+nothing stands in front. One that reads a large answer slowly keeps all of it in
+memory ([Large answers and slow readers](responses.md#large-answers-and-slow-readers)).
 
 On the [native engine](#native-http-engine-experimental) the proxy is not
 optional: it has to frame request bodies again (nginx's default request
@@ -1830,9 +1853,10 @@ program on the port. While anything else listens there, the new `serve` fails
 at its bind (`Address already in use`), but only after the command above has
 moved `current` (point it back at the previous release to roll back). That
 holds for another Daravel server too: the isolates of one process share a
-port, two processes cannot, so a new server never starts beside the old one on
-the same port ([Deploying without a gap](#deploying-without-a-gap) shows what
-does work). Any other bind error,
+port, two processes cannot, so a new server does not start beside the old one
+on the same port, except with `HTTP_NATIVE_BACKEND=core` on Linux
+([Deploying without a gap](#deploying-without-a-gap) shows both ways that do
+work). Any other bind error,
 such as an `APP_HOST` this machine does not have or a port it may not bind,
 stays a warning and fails the gate.
 
@@ -1977,6 +2001,13 @@ sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
 HAProxy configuration a swap at 2,000 requests a second lost none of 60,000, on
 `dart:io` and on the native engine. The same with Caddy is under
 [Swapping to a new release](#swapping-to-a-new-release); it was not measured.
+
+With `HTTP_NATIVE_BACKEND=core` on Linux, a new process of the same user can
+listen on the port while the old one still serves: start it, wait until it
+listens, then send `SIGTERM` to the old one. In 12 such handovers under 1,900
+requests a second, none of about 205,000 requests was lost. A process of your
+own that listens by mistake is let in the same way, and the log warns of it. It
+was tried on Linux only.
 
 ## Backups
 

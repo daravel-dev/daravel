@@ -2236,7 +2236,9 @@ final class DatabaseStore
     this.connection,
     this.pruneLottery = (2, 100),
     Random? random,
-  }) : _random = random ?? Random();
+  }) : _random = random ?? Random() {
+    DatabaseManager.mayRepeatWritesTo({table, lockTable});
+  }
 
   /// The odds `(hits, outOf)` that a write prunes the expired rows of its
   /// table; `(0, 1)` never does.

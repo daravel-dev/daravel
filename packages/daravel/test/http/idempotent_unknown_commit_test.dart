@@ -45,7 +45,9 @@ void main() {
         )
         .withExceptions((exceptions) {
           if (render != null) {
-            exceptions.render<UnknownCommitException>((_, _) => render());
+            exceptions
+              ..render<UnknownCommitException>((_, _) => render())
+              ..render<UnknownWriteException>((_, _) => render());
           }
         })
         .withRouting(
@@ -130,6 +132,24 @@ void main() {
           await neverRunsAgain();
         });
 
+        test('a middleware that tries again by itself gets the 409', () async {
+          around = (route) async {
+            try {
+              return await DB.transaction(() async {
+                final response = await route();
+                db.loses = isThere;
+                return response;
+              });
+            } on UnknownCommitException {
+              return DB.transaction(route);
+            }
+          };
+          expect((await send()).status, 409);
+          expect(runs, 1);
+          expect(await orders(), isThere ? 1 : 0);
+          await neverRunsAgain();
+        });
+
         test("one of the handler alone: a repeat gets the handler's "
             'answer', () async {
           around = (route) => route();
@@ -167,6 +187,46 @@ void main() {
     expect(again.headers['idempotency-replayed'], 'true');
     expect(runs, 1);
   });
+
+  group(
+    'a write without a transaction that may have happened keeps the key,',
+    () {
+      Future<Object?> writeInDoubt() async {
+        runs++;
+        throw UnknownWriteException(
+          'orders',
+          'insert into orders (item) values (?)',
+          const ['tea'],
+          const SocketException('Connection reset'),
+        );
+      }
+
+      test('also when the application shows it as a 4xx', () async {
+        await boot(
+          render: () => Response.json({'message': 'Look first'}, status: 409),
+        );
+        around = (route) => route();
+        answer = writeInDoubt;
+        expect((await send()).status, 409);
+        final again = await send();
+        expect(await again.bodyText(), contains('Look first'));
+        expect(again.headers['idempotency-replayed'], 'true');
+        expect(runs, 1);
+      });
+
+      test('also when a transaction around it, on another connection, rolls '
+          'back', () async {
+        await boot();
+        answer = writeInDoubt;
+        around = (route) => DB.transaction(() async {
+          await route();
+          throw const HttpException(500, 'after the route');
+        });
+        expect((await send()).status, 500);
+        await neverRunsAgain();
+      });
+    },
+  );
 
   test('a rollback, and a COMMIT that the database refused, let a repeat '
       'run', () async {

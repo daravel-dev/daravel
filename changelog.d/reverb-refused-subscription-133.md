@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- A client that is refused a subscription now gets two frames, `pusher:error` and `pusher:subscription_error`. Upgrading can change what an application sees: an `.error()` listener that was silent is called.
+- A client that is refused a subscription now gets two frames, `pusher:error` and `pusher:subscription_error`. An `.error()` listener that was silent is called.

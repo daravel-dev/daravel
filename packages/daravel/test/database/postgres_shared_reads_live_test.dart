@@ -387,8 +387,16 @@ void main() {
             final row = (await driver.select(drawn, [id])).single;
             expect(row['id'], id);
             runs.add(row['run']);
-          } on pg.ServerException catch (error) {
-            expect(error.code, '57P01');
+          } on Exception catch (error) {
+            // Said by the driver when it shared its connection, which it did
+            // not always.
+            final cause = error is DatabaseUnreachableException
+                ? error.previous
+                : error;
+            expect(
+              cause,
+              isA<pg.ServerException>().having((e) => e.code, 'code', '57P01'),
+            );
             failed++;
           }
         }

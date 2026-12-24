@@ -45,6 +45,7 @@ ctor MySqlDriver.new(verifyServerCertificate:) optional bool = true
 ctor StatementTimeoutException.new const generative
 ctor StatementTimeoutException.new(0) required String
 ctor StatementTimeoutException.new(code:) optional int?
+ctor StatementTimeoutException.new(isUnanswered:) optional bool = false
 ctor StatementTimeoutException.new(timeout:) optional Duration?
 lib daravel_mysql.dart MySQLClientException
 lib daravel_mysql.dart MySQLException
@@ -79,6 +80,8 @@ member MySqlDriver.errorCode(0) required Object
 member MySqlDriver.execute method -> Future<int>
 member MySqlDriver.execute(0) required String
 member MySqlDriver.execute(1) optional List<Object?> = const []
+member MySqlDriver.hasEnded method -> bool
+member MySqlDriver.hasEnded(0) required Object
 member MySqlDriver.host field final String
 member MySqlDriver.idleTransactionTimeout field final Duration?
 member MySqlDriver.inFlight getter -> int
@@ -103,12 +106,16 @@ member MySqlDriver.isTimeoutCode static method -> bool
 member MySqlDriver.isTimeoutCode(0) required int
 member MySqlDriver.isUniqueConstraintError method -> bool
 member MySqlDriver.isUniqueConstraintError(0) required Object
+member MySqlDriver.isUnreachable method -> bool
+member MySqlDriver.isUnreachable(0) required Object
 member MySqlDriver.isolationLevel field final String?
 member MySqlDriver.lockWaitStatement static method -> String
 member MySqlDriver.lockWaitStatement(0) required Duration
 member MySqlDriver.lockWaitStatement(serverTimeouts:) optional bool = false
 member MySqlDriver.maxConnections field final int
 member MySqlDriver.maxPreparedStatementsQuery field static const String
+member MySqlDriver.mayStillRun method -> bool
+member MySqlDriver.mayStillRun(0) required Object
 member MySqlDriver.metrics field final MetricsRegistry?
 member MySqlDriver.modes field final List<String>?
 member MySqlDriver.name field final String
@@ -180,6 +187,7 @@ member MySqlDriver.transaction(0) required Future<T> Function(QueryExecutor)
 member MySqlDriver.unixSocket field final String?
 member MySqlDriver.unprepared method -> Future<void>
 member MySqlDriver.unprepared(0) required String
+member MySqlDriver.unreachableCodes field static const Set<int>
 member MySqlDriver.username field final String?
 member MySqlDriver.verifyServerCertificate field final bool
 member MySqlDriver.warnOfSessionOffset static method -> Future<void>
@@ -195,6 +203,7 @@ member MySqlDriver.warnOfStatementLimit(onWarning:) optional void Function(Strin
 member MySqlDriver.warnOfStatementLimit(poolSize:) required int
 member MySqlDriver.warnOfStatementLimit(timeout:) optional Duration = probeGrace
 member StatementTimeoutException.code field final int?
+member StatementTimeoutException.isUnanswered field final bool
 member StatementTimeoutException.message field final String
 member StatementTimeoutException.timeout field final Duration?
 member StatementTimeoutException.toString method -> String
@@ -204,6 +213,6 @@ type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, MissingTableErrors, PoolReportingDriver, PoolWaitTeller, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
+type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, MissingTableErrors, PoolReportingDriver, PoolWaitTeller, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor, UnreachableErrors
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum
