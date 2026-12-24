@@ -13,6 +13,9 @@ for pair in place:two-sockets unread:one-client ended:one-client pause:one-socke
   along:told tell-closed:told end-again:told-far words:words words:local deaf:words deaf:local \
   joined:one-client short-http:one-client short-pipe:one-socket short-pipe:local \
   census-ahead:one-client census-behind:one-client census-upgraded:limit \
+  census-refused:failures refused-behind:failures census-adopt:failures \
+  census-looks:forced census-said:forced census-waiting:forced census-full:forced \
+  census-interrupted:failures \
   behind:two-clients own-end:one-client; do
   name=${pair%:*}
   # What only a kqueue brings about.

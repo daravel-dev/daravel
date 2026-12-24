@@ -154,6 +154,13 @@ impl Batch {
         self.b.extend_from_slice(bytes);
         self.end(at);
     }
+    /// Whose records of this kind wait for Dart: the ids they begin with.
+    pub fn waiting(&self, kind: u32) -> impl Iterator<Item = u64> {
+        let from = std::iter::once(self.taken).chain(self.ends.iter().copied());
+        let is_it = move |at: &usize| self.b[*at..].starts_with(&kind.to_le_bytes());
+        let id = |at: usize| u64::from_le_bytes(std::array::from_fn(|i| self.b[at + 8 + i]));
+        from.take(self.ends.len()).filter(is_it).map(id)
+    }
     /// Takes back the records of these kinds.
     pub fn forget(&mut self, kinds: &[u32]) {
         let old = std::mem::take(self);

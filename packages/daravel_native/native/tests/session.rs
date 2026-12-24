@@ -186,7 +186,7 @@ impl Lab {
             self.turn();
         }
         use End::*;
-        let all = [Answered, Refused, Idle, NeverUsed, Gone, Upgraded, Unread, Handling, Unwritten];
+        let all = [Answered, Refused, Idle, NeverUsed, Gone, Upgraded, Unread, Handling, Unwritten, Waiting];
         let census = self.core.census();
         assert_eq!(census.len(), all.len() + 1);
         all.into_iter().map(|e| (e, census[e as usize])).filter(|e| e.1 > 0).collect()
@@ -305,6 +305,126 @@ fn a_request_behind_an_answer_that_was_not_said_to_be_the_last_is_unread() {
         assert_eq!(lab.core.census()[end as usize], before + 1, "{end:?}");
         lab = Lab::new();
     }
+}
+
+/// As the one before, with the request still in the system when the server ends:
+/// no turn comes that would read it.
+#[test]
+fn a_request_that_the_core_never_read_is_unread_behind_a_good_answer() {
+    for (close, asks, end) in [(0, true, End::Unread), (1, true, End::Answered), (0, false, End::Answered)] {
+        let mut lab = Lab::new();
+        let mut c = lab.client();
+        c.write_all(GET).unwrap();
+        let a = lab.until(1);
+        lab.say.extend(answer(a.id, 2 | 4 | close, 0, b""));
+        lab.say.extend(record(4, b""));
+        lab.turn();
+        if asks {
+            c.write_all(GET).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        lab.say.extend(numbered(2, a.id, 1, Some(b"a")));
+        assert_eq!(lab.ends(true), [(end, 1)], "{close} {asks}");
+        let got = lab.rest(&mut c);
+        assert!(got.contains("\r\n\r\n1\r\na\r\n0\r\n\r\n"), "{got}");
+        assert_eq!(got.contains("connection: close"), close == 1);
+    }
+}
+
+/// Dart has room for one of two requests that the core has read.
+#[test]
+fn a_request_that_waited_for_dart_until_the_end_is_unread() {
+    let mut lab = Lab::new();
+    let (mut first, mut second) = (lab.client(), lab.client());
+    lab.until_open(2);
+    for c in [&mut first, &mut second] {
+        c.write_all(GET).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    lab.room = 100;
+    lab.until(1);
+    assert!(lab.held > 100);
+    assert_eq!(lab.ends(true), [(End::Unread, 1), (End::Handling, 1)]);
+    // And with a stop that reads it, and the end at once.
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    lab.say.extend(record(4, b""));
+    assert_eq!(lab.ends(true), [(End::Unread, 1)]);
+}
+
+/// The bodies stop, and so does Dart: some of these requests end before it has
+/// heard of them.
+#[test]
+fn a_body_that_stops_before_dart_has_its_request_is_unread() {
+    let mut lab = Lab::with(|limits| limits.body = Duration::from_millis(100));
+    let mut crowd: Vec<_> = (0..20).map(|_| lab.client()).collect();
+    lab.until_open(20);
+    for c in &mut crowd {
+        c.write_all(b"POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 5000\r\n\r\n").unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    lab.room = 150;
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut got = lab.turn().len() as u64;
+    while lab.core.open_connections() > 0 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(300));
+        got += lab.turn().iter().filter(|s| s.kind == 1).count() as u64;
+    }
+    assert!((1..20).contains(&got), "{got}");
+    // One came in the turn that closed all.
+    assert_eq!(lab.ends(false), [(End::Unread, 21 - got), (End::Handling, got - 1)]);
+}
+
+/// The core stops behind it, and does not know yet that nothing follows.
+#[test]
+fn a_request_as_long_as_a_read_has_none_behind_it() {
+    for (behind, end) in [(&b""[..], End::Idle), (GET, End::Unread)] {
+        let mut lab = Lab::with(|limits| limits.head_bytes = 2 * SCRATCH);
+        let mut c = lab.client();
+        let mut long = b"GET / HTTP/1.1\r\nhost: ".to_vec();
+        long.resize(SCRATCH - 4, b'a');
+        long.extend(b"\r\n\r\n");
+        c.write_all(&[&long, behind].concat()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let a = lab.until(1);
+        assert!(lab.core.is_queued(a.id, false), "it is not the read that ends there");
+        lab.say.extend(answer(a.id, 0, 1, b"a"));
+        assert_eq!(lab.ends(true), [(end, 1)]);
+    }
+}
+
+/// The poll does not know the socket any more, as when the system takes no
+/// more into it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_upgrade_that_the_poll_refuses_is_none() {
+    use std::os::fd::{AsRawFd, BorrowedFd};
+    let mut lab = Lab::new();
+    let mut c = lab.client();
+    c.write_all(GET).unwrap();
+    let a = lab.until(1);
+    let from = c.local_addr().unwrap();
+    let is_it = |fd: &i32| {
+        // SAFETY: a number that is no socket, or none any more, is an error of
+        // the call that asks for its peer.
+        let fd = unsafe { BorrowedFd::borrow_raw(*fd) };
+        socket2::SockRef::from(&fd).peer_addr().is_ok_and(|peer| peer.as_socket() == Some(from))
+    };
+    let fd = (3..4096).find(is_it).expect("the other end is in this process");
+    // SAFETY: both are open, and taking one out reads no event.
+    let out = unsafe { libc::epoll_ctl(lab.core.poll.as_raw_fd(), libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+    assert_eq!(out, 0);
+    lab.say.extend(record(
+        13,
+        &[&a.id.to_le_bytes()[..], &7u64.to_le_bytes(), &2u32.to_le_bytes(), &[0; 4], b"hi", &[0; 6]].concat(),
+    ));
+    let said = lab.until(6);
+    assert!(said.id == 7 && said.number > 0, "{said:?}");
+    assert_eq!(lab.ends(false), [(End::Unwritten, 1)]);
+    assert_eq!(lab.rest(&mut c), "", "nobody told the client that it has a WebSocket");
 }
 
 #[test]

@@ -169,8 +169,7 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ("body", "http", "if *waiting < WINDOW && !c.expects {", "if false && *waiting < WINDOW && !c.expects {"),
     // The ends that are counted: one with a request behind an answer that did
     // not say it was the last, read before the stop and after it, and one that
-    // left HTTP. (That the core looks before it closes shows only at a forced
-    // end, which is for `tests/session.rs`.)
+    // left HTTP.
     (
         "census-ahead",
         "http",
@@ -178,7 +177,27 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
         "if false {",
     ),
     ("census-behind", "http", "if c.keep_alive && c.id == 0 {", "if false {"),
-    ("census-upgraded", "http", "        self.census[End::Upgraded as usize] += 1;\n", ""),
+    ("census-upgraded", "pipe", "        http.census[End::Upgraded as usize] += 1;\n", ""),
+    // Found by review, and then by the model once Dart could force an end, had
+    // less room than there was for it, and the system refused things. A client
+    // that the poll does not take, and those behind it at a stop.
+    ("census-refused", "http", "self.census[End::Waiting as usize] += 1;\n", "\n"),
+    ("refused-behind", "http", "if self.draining {\n                            // No tick", "if false {\n// No tick"),
+    // An upgrade that the poll does not take.
+    ("census-adopt", "pipe", "http.census[End::Unwritten as usize] += 1;", "http.census[End::Upgraded as usize] += 1;"),
+    // At a forced end: a request that nobody has read, also behind an answer
+    // that did not say it was the last; one that Dart never got; and none where
+    // the core stopped reading behind the only one.
+    ("census-looks", "http", "match self.looks() {", "match Err::<usize, io::Error>(ErrorKind::WouldBlock.into()) {"),
+    ("census-said", "http", "self.keep_alive && matches!(self.looks(), Ok(1..))", "false"),
+    ("census-waiting", "http", "for id in cx.batch.waiting(REQUEST).collect::<Vec<_>>() {", "for id in Vec::new() {"),
+    ("census-full", "http", "Rx::Head(b, _) | Rx::Busy(b) if b.is_empty()", "Rx::Head(b, _) if b.is_empty()"),
+    (
+        "census-interrupted",
+        "http",
+        "                Err(e) if e.kind() == ErrorKind::Interrupted => {}\n                is => return is,",
+        "                is => return is,",
+    ),
 ];
 
 fn main() {

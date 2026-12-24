@@ -56,6 +56,16 @@ pub struct World {
     pub got: BTreeMap<u32, usize>,
     /// When the core ended its side of each. It stays, too.
     pub shut: BTreeMap<u32, u64>,
+    /// The last answer that the core wrote to each, without its `x`: what the
+    /// client was told. It stays, too.
+    pub told: BTreeMap<u32, Vec<u8>>,
+    /// How many clients the system gave to the core.
+    pub accepted: u64,
+    /// The poll takes no socket the next time it is asked to, and whom that met.
+    pub fails: bool,
+    pub failed: Vec<u32>,
+    /// The next call that reads is interrupted.
+    pub interrupts: bool,
     /// Those with an event, in the order they got it.
     pub ready: VecDeque<u32>,
     pub now: u64,
@@ -67,6 +77,8 @@ pub fn with<T>(f: impl FnOnce(&mut World) -> T) -> T {
     WORLD.with(|w| f(&mut w.borrow_mut()))
 }
 
+/// `ENOSPC`: the user has as many watches as the system allows.
+pub const NO_ROOM: i32 = 28;
 /// What a peer's reads make room for.
 pub const ROOM: usize = 200;
 
@@ -189,11 +201,16 @@ pub mod mio {
 
     pub trait Source {
         fn token(&mut self, token: Option<usize>, watched: bool);
+        fn id(&self) -> u32;
     }
 
     pub struct Registry(());
     impl Registry {
         pub fn register(&self, s: &mut impl Source, token: Token, i: Interest) -> io::Result<()> {
+            if super::with(|w| std::mem::take(&mut w.fails)) {
+                super::with(|w| w.failed.push(s.id()));
+                return Err(io::Error::from_raw_os_error(super::NO_ROOM));
+            }
             s.token(Some(token.0), i.0 & 2 != 0);
             Ok(())
         }
@@ -316,6 +333,13 @@ pub mod mio {
         use std::io::{self, ErrorKind, IoSlice, Read, Write};
         use std::net::{Shutdown, SocketAddr};
 
+        fn interrupted() -> io::Result<()> {
+            match with(|w| std::mem::take(&mut w.interrupts)) {
+                true => Err(ErrorKind::Interrupted.into()),
+                false => Ok(()),
+            }
+        }
+
         pub struct TcpStream(pub u32);
 
         impl TcpStream {
@@ -344,6 +368,7 @@ pub mod mio {
                 }))
             }
             pub fn peek(&self, to: &mut [u8]) -> io::Result<usize> {
+                interrupted()?;
                 if self.on(|s| s.inbox.is_empty())
                     && let Some(e) = self.take_error()?
                 {
@@ -371,6 +396,7 @@ pub mod mio {
         impl Read for TcpStream {
             fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
                 assert!(!to.is_empty(), "a read into nothing");
+                interrupted()?;
                 if self.on(|s| s.inbox.is_empty())
                     && let Some(e) = self.take_error()?
                 {
@@ -394,7 +420,14 @@ pub mod mio {
             fn write(&mut self, b: &[u8]) -> io::Result<usize> {
                 let (n, id) = (self.takes(b)?, self.0);
                 let x = b[..n].iter().filter(|b| **b == b'x').count();
-                with(|w| *w.got.entry(id).or_default() += x);
+                with(|w| {
+                    *w.got.entry(id).or_default() += x;
+                    let told = w.told.entry(id).or_default();
+                    if b.starts_with(b"HTTP/") {
+                        told.clear();
+                    }
+                    told.extend(b[..n].iter().filter(|b| **b != b'x'));
+                });
                 Ok(n)
             }
             fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -442,6 +475,9 @@ pub mod mio {
                     }
                 });
             }
+            fn id(&self) -> u32 {
+                self.0
+            }
         }
 
         pub struct TcpListener(pub ());
@@ -449,7 +485,10 @@ pub mod mio {
         impl TcpListener {
             pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
                 match with(|w: &mut World| w.waiting.pop_front()) {
-                    Some(id) => Ok((TcpStream(id), ([127, 0, 0, 1], 1).into())),
+                    Some(id) => {
+                        with(|w| w.accepted += 1);
+                        Ok((TcpStream(id), ([127, 0, 0, 1], 1).into()))
+                    }
                     None => Err(ErrorKind::WouldBlock.into()),
                 }
             }
@@ -463,6 +502,9 @@ pub mod mio {
                     w.listener = token;
                     w.listener_ready = token.is_some() && !w.waiting.is_empty();
                 });
+            }
+            fn id(&self) -> u32 {
+                0
             }
         }
     }
