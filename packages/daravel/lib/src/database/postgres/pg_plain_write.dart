@@ -96,6 +96,7 @@ final class PgPlainWrite {
   static final RegExp _byColumn = RegExp(
     '^(?:UPDATE (?<updated>$_table) SET $_name = $_value'
     '(?:, $_name = $_value)*|DELETE FROM (?<deleted>$_table))'
-    ' WHERE (?<key>$_name) = \\\$[0-9]+$_returning',
+    // The models write the table in front of their key.
+    ' WHERE (?:$_table\\.)?(?<key>$_name) = \\\$[0-9]+$_returning',
   );
 }

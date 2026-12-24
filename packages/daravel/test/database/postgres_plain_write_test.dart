@@ -42,6 +42,12 @@ void main() {
           'id',
         ),
         (r'DELETE FROM "Chirps" WHERE "Key" = $1', '"Chirps"', 'Key'),
+        (
+          r'UPDATE "chirps" SET "text" = $1 WHERE "chirps"."id" = $2',
+          '"chirps"',
+          'id',
+        ),
+        (r'DELETE FROM "a"."b" WHERE "a"."b"."id" = $1', '"a"."b"', 'id'),
       ]) {
         final write = PgPlainWrite.of(sql)!;
         expect(write.keyCheck!.sql, contains("to_regclass('$table')"));

@@ -527,7 +527,7 @@ void main() {
       expect((await logged()).toSet(), {each});
     });
 
-    test('by the models and the query builder is one of these', () async {
+    DatabaseManager manager() {
       final uri = Uri.parse(url);
       final manager = DatabaseManager(
         DatabaseConfig(
@@ -546,17 +546,47 @@ void main() {
         ),
       );
       addTearDown(manager.closeAll);
-      final table = QueryBuilder(manager, 'kept_writes');
+      return manager;
+    }
+
+    test('by the query builder is one of these', () async {
+      final db = manager();
+      final query = QueryBuilder(db, table);
       for (var i = 1; i <= 6; i++) {
-        await table.clone().insert({'a': 'b$i'});
-        await table.clone().where('id', i).update({'a': 'c', 'changed': null});
-        await table.clone().where('id', i).delete();
+        await query.clone().insert({'a': 'b$i'});
+        await query.clone().where('id', i).update({'a': 'c', 'changed': null});
+        await query.clone().where('id', i).delete();
       }
       expect((await modes()).sublist(44), [
         ...List.filled(3, each),
         ...List.filled(3, usual),
       ]);
       expect((await logged()).sublist(8), List.filled(4, usual));
+    });
+
+    test('by a model is one of these', () async {
+      final db = manager();
+      for (var i = 1; i <= 6; i++) {
+        final made = await _Row.definition.query(db: db).create({'a': 'b$i'});
+        final row = (await _Row.definition.query(db: db).find(i))!;
+        row.setAttr('a', 'c');
+        await row.save();
+        await _Row.definition.query(db: db).whereKey(i).update({'a': 'd'});
+        await row.delete();
+        expect(made.key, 50 + i);
+      }
+      expect((await modes()).sublist(44), [
+        ...List.filled(3, each),
+        ...List.filled(3, usual),
+      ]);
+      // Two updates with one text, and a delete, six times: an update has its
+      // answer about the key after four runs of it.
+      expect(await logged(), [
+        ...List.filled(6, each),
+        ...[usual, usual, each],
+        ...[usual, usual, each],
+        ...List.filled(6, usual),
+      ]);
     });
   });
 
@@ -578,4 +608,16 @@ void main() {
       }
     });
   }
+}
+
+final class _Row extends Model {
+  static final ModelDefinition<_Row> definition = ModelDefinition<_Row>(
+    table: 'kept_writes',
+    factory: _Row.new,
+    guarded: [],
+    timestamps: false,
+  );
+
+  @override
+  ModelDefinition<_Row> get modelDefinition => definition;
 }
