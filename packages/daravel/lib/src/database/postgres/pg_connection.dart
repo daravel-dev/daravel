@@ -1906,19 +1906,20 @@ final class PgWireConnection implements PgConnection {
   Future<T> again<T>(int deadline, Future<T> Function() send) async {
     var hasWaited = false;
     while (true) {
+      final left = deadline - pgNow();
+      if (left <= 0) {
+        throw TimeoutException('Query timed out.');
+      }
       if (isBusy) {
         // Another one that was stopped may run already.
         final before = _reads == null ? (_active ?? _queue.last).over : quiet;
-        await before.timeout(
-          Duration(microseconds: max(0, deadline - pgNow())),
-          onTimeout: () => throw TimeoutException('Query timed out.'),
-        );
+        await before.timeout(Duration(microseconds: left), onTimeout: () {});
       } else if (_reads?.stopping case final stopping? when !hasWaited) {
         // The server says at once that it has passed the cancel on. If not,
         // the cancel may hit this one, and then it runs once more.
         hasWaited = true;
         await stopping.timeout(
-          const Duration(microseconds: PgReadHistory.longPatience),
+          Duration(microseconds: min(left, PgReadHistory.longPatience)),
           onTimeout: () {},
         );
       } else {
