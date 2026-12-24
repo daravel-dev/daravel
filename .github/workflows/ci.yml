@@ -227,7 +227,13 @@ jobs:
             if [ -z "$files" ]; then echo "== $1: no test file in shard $DARAVEL_CI_SHARD"; return 0; fi
             echo "== $1 (shard $DARAVEL_CI_SHARD of $DARAVEL_CI_SHARDS, $(echo "$files" | wc -l) files)"
             # shellcheck disable=SC2086 # one argument per file
-            (cd "$1" && dart test --reporter=expanded $files)
+            # (`shell: bash` sets pipefail.)
+            if (cd "$1" && dart test --reporter=expanded $files) | tee "$RUNNER_TEMP/test.log"; then return 0; fi
+            # The tests that failed and how, as a note on the run: anybody can
+            # read that, the log only who is signed in.
+            grep -A 8 '\[E\]' "$RUNNER_TEMP/test.log" | tr -d '\r' | cut -c1-240 | head -n 60 |
+              awk -v t="$1" 'BEGIN { printf "::error title=%s::", t } { gsub(/%/, "%25"); printf "%s%%0A", $0 } END { print "" }' || true
+            return 1
           }
           if [ "${{ env.DARAVEL_CI_SDK }}" != stable ] && [ "${{ github.event_name }}" = pull_request ]; then
             run_shard packages/daravel
