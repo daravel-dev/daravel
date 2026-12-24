@@ -87,7 +87,9 @@ final class SchemaBuilder {
       if (g is SqliteSchemaGrammar) {
         final version = await _sqlite();
         if (g.requiresRebuild(blueprint, version)) {
-          await SqliteTableRebuilder(_executor, grammar: g).rebuild(blueprint);
+          final rebuilder = SqliteTableRebuilder(_executor, grammar: g);
+          await rebuilder.rebuild(blueprint);
+          rebuilder.notices.forEach(stderr.writeln);
           return;
         }
       }

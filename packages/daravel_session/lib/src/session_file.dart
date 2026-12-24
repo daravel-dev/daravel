@@ -135,8 +135,12 @@ bool debugTreatAsWindows = false;
 
 /// Deletes [file]; whether this call did, and not one before it or another at
 /// the same moment. [turns] is the lock file they wait for each other with
-/// where the system does not tell.
-Future<bool> deleteOnce(File file, {required File turns}) async {
+/// where the system does not tell, or always [inTurn].
+Future<bool> deleteOnce(
+  File file, {
+  required File turns,
+  bool inTurn = false,
+}) async {
   Future<bool> delete() async {
     try {
       await whileBusy(() => debugDelete(file));
@@ -146,7 +150,7 @@ Future<bool> deleteOnce(File file, {required File turns}) async {
     }
   }
 
-  if (!debugDeletesInTurn) {
+  if (!inTurn && !debugDeletesInTurn) {
     return delete();
   }
   try {

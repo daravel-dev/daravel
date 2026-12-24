@@ -1245,7 +1245,12 @@ void main() {
     test('a job whose application shuts down under it stays reserved: the '
         'closed pools do not fail it (tries $tries)', () async {
       final folder = await Directory.systemTemp.createTemp('daravel_queue_');
-      addTearDown(() => folder.delete(recursive: true));
+      addTearDown(() async {
+        // Windows deletes no file that is open.
+        await app?.shutdown();
+        app = null;
+        await folder.delete(recursive: true);
+      });
       final env = {'DB_DATABASE': '${folder.path}/db.sqlite'};
       await boot('database', env: env);
       Querying.started = Completer<void>();

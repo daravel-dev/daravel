@@ -8,7 +8,7 @@ import 'support/test_databases.dart';
 
 // An update or a delete keeps to the rows the query describes: its limit,
 // its joins and its offset count, and what the statement cannot honour is
-// refused before anything is written. Until 1.31.1 only the wheres counted.
+// refused before anything is written. Until 1.31.0 only the wheres counted.
 
 final class LwUser extends Model {
   static final ModelDefinition<LwUser> definition = ModelDefinition<LwUser>(
@@ -598,6 +598,19 @@ void limitedWriteTests(DatabaseOpener open) {
         'the number of a selected column',
         () => posts().select(['name']).orderByRaw('id, 1 desc').limit(1),
       ),
+      for (final order in [
+        '1 /* the name */ desc',
+        '/* the name */1',
+        '-- the name\n 1',
+        '1--',
+        '(1) desc',
+        '( /* , */ 1 )',
+        if (db.dialectOf() == SqlDialect.sqlite) ...['+1', '0x1 desc'],
+      ])
+        (
+          'the number of a selected column',
+          () => posts().select(['name']).orderByRaw(order).limit(1),
+        ),
       (
         'an order by a selected alias',
         () => posts().selectRaw('count(*) as n').orderBy('n').limit(1),
@@ -1002,6 +1015,59 @@ void main() {
       ]);
       expect(await db.table('odd').orderBy('id').limit(1).delete(), 1);
       expect(await db.table('odd').pluck('id'), [2, 3]);
+    });
+
+    test('a table with a column of its own named _rowid_', () async {
+      await db.statement(
+        'CREATE TABLE odd2 (id INTEGER PRIMARY KEY, "_ROWID_" INTEGER, '
+        'rowid INTEGER)',
+      );
+      await db.statement('CREATE TABLE other (odd_id INTEGER)');
+      await db.table('other').insert({'odd_id': 3});
+      await db.table('odd2').insert([
+        for (var id = 1; id <= 4; id++) {'id': id, '_ROWID_': 7, 'rowid': 7},
+      ]);
+      expect(await db.table('odd2').where('id', 1).limit(1).delete(), 1);
+      expect(
+        await db.table('main.odd2 as o').orderByDesc('o.id').limit(1).delete(),
+        1,
+      );
+      expect(
+        await db
+            .table('odd2')
+            .join('other', 'other.odd_id', '=', 'odd2.id')
+            .update({'rowid': 8}),
+        1,
+      );
+      expect(await db.table('odd2').orderBy('id').get(), [
+        {'id': 2, '_ROWID_': 7, 'rowid': 7},
+        {'id': 3, '_ROWID_': 7, 'rowid': 8},
+      ]);
+    });
+
+    test('a table with columns of all three names refuses it', () async {
+      await db.statement(
+        'CREATE TABLE full (id INTEGER PRIMARY KEY, _rowid_, rowid, oid)',
+      );
+      await db.table('full').insert([
+        {'id': 1, '_rowid_': 7},
+        {'id': 2, '_rowid_': 7},
+      ]);
+      await expectLater(
+        db.table('full').orderBy('id').limit(1).delete(),
+        throwsA(
+          isA<UnsupportedError>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('columns named _rowid_, rowid and oid'),
+              contains('nothing was written'),
+            ),
+          ),
+        ),
+      );
+      expect(await db.table('full').count(), 2);
+      expect(await db.table('full').where('id', 1).delete(), 1);
     });
 
     test('a table WITHOUT ROWID refuses it, and nothing is written', () async {

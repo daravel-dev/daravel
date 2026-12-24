@@ -27,6 +27,8 @@ import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
 import '../../daravel/test/database/datetime_precision_test.dart'
     show datetimePrecisionTests;
+import '../../daravel/test/database/eager_mixed_keys_test.dart'
+    show eagerKeyKindTests;
 import '../../daravel/test/database/expression_defaults_test.dart'
     show expressionDefaultTests;
 import '../../daravel/test/database/json_column_values_test.dart'
@@ -105,6 +107,7 @@ void main() {
   group('lost updates (#851)', () => modelLostUpdateTests(open));
   group('timestamps without a cast', () => uncastTimestampTests(open));
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
+  group('eager loads by keys of two kinds', () => eagerKeyKindTests(open));
   group('writes keep to the query', () => limitedWriteTests(open));
   group('one of many', () => oneOfManyTests(open));
   group('a parent without a key', () => relationWithoutKeyTests(open));

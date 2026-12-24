@@ -419,7 +419,9 @@ void main() {
       expect(cancelled.isCompleted, isFalse);
       await source.close();
       expect(await readToEnd(chunks), 'event: update\ndata: </stream>\n\n');
-    });
+      // Windows tells of a write later than the one turn that the stream
+      // waits, so several events at once still end it there.
+    }, testOn: '!windows');
 
     test('a source that never lets the event loop turn is held at the limit '
         'while a client is behind', () async {

@@ -273,16 +273,16 @@ void main() {
         }, rules())).keys,
         ['items.a.b.role'],
       );
-      // `items.*` itself is a rule key, so the whole element is validated,
-      // under its key as sent.
+      // `items.*` has rules for its keys only, so the element comes with
+      // those, under its key as sent.
       final validator = Validator({
         'items': {
-          'a.b': {'role': 'member', 'extra': 'kept'},
+          'a.b': {'role': 'member', 'extra': 'left out'},
         },
       }, rules());
       expect((await validator.validate()).toMap(), {
         'items': {
-          'a.b': {'role': 'member', 'extra': 'kept'},
+          'a.b': {'role': 'member'},
         },
       });
     });

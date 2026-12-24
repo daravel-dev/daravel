@@ -218,11 +218,16 @@ void main() {
         request.headers.set('x-pulse', 'let-me-in');
         final response = await request.close();
         await utf8.decodeStream(response);
-        // Recorded, where the dashboard is not.
-        final other = await client.getUrl(
-          Uri.parse('http://127.0.0.1:$port/other'),
-        );
-        await utf8.decodeStream(await other.close());
+        // Recorded, where the dashboard is not. Not in every round: two
+        // isolates get the connections in turn, and with two of them a round
+        // the first is always for the same one (Windows, where the client did
+        // not use its connection again).
+        if (i.isEven) {
+          final other = await client.getUrl(
+            Uri.parse('http://127.0.0.1:$port/other'),
+          );
+          await utf8.decodeStream(await other.close());
+        }
         seen
             .putIfAbsent(response.headers.value('x-isolate') ?? '', () => {})
             .add(response.statusCode);

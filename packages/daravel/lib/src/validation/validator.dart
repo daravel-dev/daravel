@@ -8,8 +8,17 @@ import 'messages.dart';
 import 'object_rules.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
-import 'rules.dart' show BooleanRule, ExcludeRule, IntegerRule, NumericRule;
+import 'rules.dart'
+    show
+        ArrayRule,
+        BooleanRule,
+        ExcludeRule,
+        IntegerRule,
+        ListRule,
+        MapRule,
+        NumericRule;
 import 'validated_data.dart';
+import 'validated_shape.dart';
 import 'validation_exception.dart';
 
 /// Validates a map of input against rules (BLUEPRINT_V2 §7.4).
@@ -40,8 +49,8 @@ final class Validator {
   /// The parsed rules by key.
   final Map<String, List<Rule>> rules;
 
-  /// The attributes (and patterns) with a `boolean` rule after `when`,
-  /// `unless` and `forEach` are expanded, as Laravel's
+  /// The attributes with a `boolean` rule after `when`, `unless` and
+  /// `forEach` are expanded, as Laravel's
   /// `shouldConvertToBoolean` reads `$this->rules` once they are; filled
   /// by [run].
   Set<String> _booleans = const <String>{};
@@ -98,7 +107,13 @@ final class Validator {
     for (final entry in _failed.entries) entry.key: List.of(entry.value),
   };
 
+  bool _running = false;
+
   /// Runs validation and returns the errors (empty when valid).
+  ///
+  /// The answer is held by this validator ([errors], [failed],
+  /// [validated]), so a run begun while another is under way is a
+  /// [StateError]: make a validator for each.
   Future<Map<String, List<String>>> run() async {
     final waiting = _run();
     if (waiting is Future<void>) {
@@ -110,17 +125,33 @@ final class Validator {
   /// [run] without its answer: a future only when a rule gives one or there
   /// is a hook.
   FutureOr<void> _run() {
-    _errors = null;
-    _failed.clear();
-    _excluded.clear();
-    _nestedPatterns.clear();
-    _input = data;
-    _memo = {};
-    final plan = _planned();
-    final waiting = _next(plan);
-    return waiting is Future<void> || _after.isNotEmpty
-        ? _finish(plan, waiting)
-        : null;
+    if (_running) {
+      throw StateError(
+        'This validator is still running. Its errors and validated data are '
+        'those of one run: await it first, or make another Validator.',
+      );
+    }
+    _running = true;
+    var waits = false;
+    try {
+      _errors = null;
+      _failed.clear();
+      _excluded.clear();
+      _nestedPatterns.clear();
+      _parents.clear();
+      _unnamed.clear();
+      _input = data;
+      _memo = {};
+      final plan = _planned();
+      final waiting = _next(plan);
+      waits = waiting is Future<void> || _after.isNotEmpty;
+      return waits ? _finish(plan, waiting) : null;
+    } finally {
+      // Else [_finish] ends it, which it may have by now.
+      if (!waits) {
+        _running = false;
+      }
+    }
   }
 
   /// The attributes to validate, in order, each with its rules.
@@ -137,7 +168,7 @@ final class Validator {
     final plan = _Plan();
     // Laravel's filterConditionalRules: `when`/`unless` are decided once,
     // on the whole input, before any rule runs.
-    final resolved = !expanding
+    final resolved = _resolved = !expanding
         ? rules
         : {
             for (final MapEntry(:key, :value) in rules.entries)
@@ -146,8 +177,10 @@ final class Validator {
     // Laravel's explodeWildcardRules: every `forEach` is compiled before
     // any rule runs, so a dependent rule (`required_if:flag,true`) sees a
     // `boolean` rule whichever `when` or `forEach` gave it.
+    final patterns = <PathPattern>[];
     for (final MapEntry(:key, value: list) in resolved.entries) {
       final pattern = PathPattern.ofRule(key);
+      patterns.add(pattern);
       if (!expanding && !pattern.hasAsterisk) {
         plan.attributes.add(_Planned(pattern.own, pattern, list));
         continue;
@@ -156,13 +189,19 @@ final class Validator {
         _plan(path, pattern, list, plan.attributes);
       }
     }
+    if (_unnamed.isNotEmpty) {
+      _unnamed.removeAll([for (final planned in plan.attributes) planned.path]);
+    }
+    if (_nestedPatterns.isNotEmpty || _anyMeet(patterns)) {
+      plan.attributes = _merged(plan.attributes);
+    }
     _booleans = !expanding && !boolean
         ? const {}
         : {
-            for (final _Planned(:path, :pattern, :rules) in plan.attributes)
+            for (final _Planned(:path, :rules) in plan.attributes)
               // Laravel's shouldConvertToBoolean compares the whole rule string
               // with `boolean`, so a `boolean:strict` field is not one.
-              if (_hasBoolean(rules)) ...[path.dotted, pattern.written],
+              if (_hasBoolean(rules)) path.dotted,
           };
     return plan;
   }
@@ -173,11 +212,11 @@ final class Validator {
   FutureOr<void> _next(_Plan plan) {
     final attributes = plan.attributes;
     while (plan.next < attributes.length) {
-      final _Planned(:path, :pattern, :rules) = attributes[plan.next++];
-      if (_isExcluded(path)) {
+      final planned = attributes[plan.next++];
+      if (_isExcluded(planned.path)) {
         continue;
       }
-      final waiting = _validateAttribute(path, pattern, rules);
+      final waiting = _validateAttribute(planned);
       if (waiting is Future<void>) {
         return waiting;
       }
@@ -190,12 +229,16 @@ final class Validator {
 
   /// The rest of a run that has to wait, for [waiting] first.
   Future<void> _finish(_Plan plan, FutureOr<void> waiting) async {
-    while (waiting is Future<void>) {
-      await waiting;
-      waiting = _stops ? null : _next(plan);
-    }
-    for (final hook in _after) {
-      await hook(this);
+    try {
+      while (waiting is Future<void>) {
+        await waiting;
+        waiting = _stops ? null : _next(plan);
+      }
+      for (final hook in _after) {
+        await hook(this);
+      }
+    } finally {
+      _running = false;
     }
   }
 
@@ -232,38 +275,78 @@ final class Validator {
     return validated();
   }
 
-  /// The subset of [data] covered by rules, keeping nested structure: each
-  /// level has the shape it has in [data] (a map stays a map, its keys as
-  /// sent; a list stays a list), so a key the client sent never decides
-  /// the length of a list.
+  static bool _excludesUnvalidated = true;
+
+  /// Makes [validated] give an array whole when it has rules below it
+  /// (`'user': 'array', 'user.name': 'string'`), its other keys included.
+  /// For every validator of the isolate: call it in the `boot` of a provider
+  /// (Laravel's `Validator::includeUnvalidatedArrayKeys()`).
+  static void includeUnvalidatedArrayKeys() => _excludesUnvalidated = false;
+
+  /// The default: [validated] gives an array with rules below it with the
+  /// keys that have rules (Laravel's
+  /// `Validator::excludeUnvalidatedArrayKeys()`).
+  static void excludeUnvalidatedArrayKeys() => _excludesUnvalidated = true;
+
+  /// What the rules name of [data], keeping nested structure: each level has
+  /// the shape it has in [data] (a map stays a map, its keys as sent; a list
+  /// stays a list), so a key the client sent never decides the length of a
+  /// list.
+  ///
+  /// An attribute whose rule is `array`, `list` or `map` is given whole
+  /// where no rule is below it, else with the keys that have rules, as in
+  /// Laravel ([includeUnvalidatedArrayKeys] turns that off). `array:a,b`
+  /// names its keys, and a parent without one of these rules (`required`
+  /// alone) is named whole.
   ValidatedData validated() {
-    final result = <String, Object?>{};
-    for (final key in rules.keys) {
-      _addValidated(result, PathPattern.ofRule(key));
+    final resolved = _resolved ?? rules;
+    final input = _input;
+    if (_nestedPatterns.isEmpty &&
+        !resolved.keys.any((key) => key.contains('.') || key == '*')) {
+      // Each key names one attribute, whole.
+      final result = <String, Object?>{};
+      for (final key in resolved.keys) {
+        final value = input[key];
+        if (value != null || input.containsKey(key)) {
+          result[key] = value;
+        }
+      }
+      return ValidatedData(result);
+    }
+    final shape = ValidatedShape(
+      unnamed: _excludesUnvalidated ? _unnamed : const {},
+      parents: _excludesUnvalidated ? _parents : const {},
+      wholeParents: !_excludesUnvalidated,
+    );
+    for (final path in _excluded) {
+      shape.leaveOut(
+        path,
+        gap: path.length > 1 && path.parent.lookup(input).value is ListWithGaps,
+      );
+    }
+    for (final MapEntry(:key, value: list) in resolved.entries) {
+      shape.add(
+        PathPattern.ofRule(key),
+        parent: list.any(_namesChildren),
+        leavesOut: list.isNotEmpty && list.every(_onlyExcludes),
+      );
     }
     for (final pattern in _nestedPatterns) {
-      _addValidated(result, pattern);
+      shape.add(pattern);
     }
-    return ValidatedData(result);
+    return ValidatedData(shape.of(input));
   }
 
-  /// Puts what [pattern] matches in the input into [result].
-  void _addValidated(Map<String, Object?> result, PathPattern pattern) {
-    if (_excluded.isEmpty) {
-      try {
-        _picked(_input, pattern.segments, 0, result);
-        return;
-      } on UnsupportedError {
-        // An input that cannot be changed, which a rule on a whole level put
-        // into [result]: below, which meets the outermost such level first.
-      }
-    }
-    for (final path in _attributes(pattern)) {
-      if (!_isExcluded(path) && path.lookup(_input).found) {
-        _assign(result, _input, path);
-      }
-    }
-  }
+  static bool _onlyExcludes(Rule rule) =>
+      rule is ExcludeRule && rule.name == 'exclude';
+
+  /// Whether [rule] says of a map or list only that it is one, so rules
+  /// below it name what is given of it.
+  static bool _namesChildren(Rule rule) => switch (rule) {
+    ArrayRule(:final keys) => keys == null,
+    ListRule() || MapRule() => true,
+    _ => false,
+  };
 
   /// The attributes of the input that [pattern] matches, each as the path
   /// it was found at: a key that holds a dot or an asterisk is one key, as
@@ -284,6 +367,17 @@ final class Validator {
   /// (`items.2.meta`); [validated] includes them, as Laravel merges
   /// compiled rules into the validator's rules.
   final Set<PathPattern> _nestedPatterns = <PathPattern>{};
+
+  /// The rules of the last [run], `when` and `unless` decided.
+  Map<String, List<Rule>>? _resolved;
+
+  /// The attributes a `forEach` of the last [run] gave a rule that
+  /// [_namesChildren].
+  final Set<InputPath> _parents = <InputPath>{};
+
+  /// The attributes that got rules for their keys from a `forEachNested` of
+  /// the last [run], and none of their own.
+  final Set<InputPath> _unnamed = <InputPath>{};
 
   /// How deep `when`, `unless` and `forEach` may nest in one another. Laravel
   /// sets no limit; one here turns a `forEach` callback that returns itself
@@ -339,6 +433,9 @@ final class Validator {
       each = each || rule is ForEachRule;
     }
     if (!each) {
+      if (depth > 0 && list.any(_namesChildren)) {
+        _parents.add(path);
+      }
       plan.add(_Planned(path, pattern, list));
       return;
     }
@@ -366,7 +463,11 @@ final class Validator {
         );
       }
     }
-    _plan(path, pattern, own, plan, depth + 1);
+    if (own.isEmpty && nested.isNotEmpty) {
+      _unnamed.add(path);
+    } else {
+      _plan(path, pattern, own, plan, depth + 1);
+    }
     for (final MapEntry(:key, value: rules) in nested.entries) {
       final below = PathPattern.exact(path).append(key);
       _nestedPatterns.add(below);
@@ -374,6 +475,45 @@ final class Validator {
         _plan(concrete, pattern.append(key), rules, plan, depth + 1);
       }
     }
+  }
+
+  /// Whether two of the [patterns], no two the same, can name one attribute:
+  /// read from the keys alone, for the attributes may be many.
+  static bool _anyMeet(List<PathPattern> patterns) {
+    for (var i = 0; i < patterns.length; i++) {
+      if (!patterns[i].hasAsterisk) {
+        continue;
+      }
+      for (var j = 0; j < patterns.length; j++) {
+        if (j != i && patterns[i].meets(patterns[j])) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// [plan] with the rules that several keys give one attribute put
+  /// together, where the first of them stands (Laravel's
+  /// `mergeRulesForAttribute`).
+  static List<_Planned> _merged(List<_Planned> plan) {
+    final byPath = <InputPath, _Planned>{};
+    for (final next in plan) {
+      final first = byPath[next.path];
+      byPath[next.path] = first == null
+          ? next
+          : _Planned(
+              first.path,
+              first.pattern,
+              [...first.rules, ...next.rules],
+              [
+                ...first.patterns ??
+                    List.filled(first.rules.length, first.pattern),
+                for (final _ in next.rules) next.pattern,
+              ],
+            );
+    }
+    return byPath.length == plan.length ? plan : [...byPath.values];
   }
 
   bool _isExcluded(InputPath path) => path.isAtOrBelowAny(_excluded);
@@ -384,8 +524,8 @@ final class Validator {
   }
 
   /// Copies [source] along [path] from its segment [at] on, so nothing the
-  /// caller holds changes. An element of a list stays, or the indexes
-  /// after it would shift.
+  /// caller holds changes. An element of a list leaves a gap, or the
+  /// indexes after it would shift.
   static Object? _without(Object? source, InputPath path, int at) {
     final segment = path.segments[at];
     final last = at == path.length - 1;
@@ -398,10 +538,16 @@ final class Validator {
       }
       return copy;
     }
-    if (source is List<Object?> && !last) {
+    if (source is List<Object?>) {
       final index = segment.indexIn(source.length);
       if (index != null) {
-        return [...source]..[index] = _without(source[index], path, at + 1);
+        return last
+            ? ListWithGaps.at(source, index)
+            : ListWithGaps.replaced(
+                source,
+                index,
+                _without(source[index], path, at + 1),
+              );
       }
     }
     return source;
@@ -416,13 +562,10 @@ final class Validator {
     return false;
   }
 
-  /// Runs [ruleList] on the attribute at [path]: a future only when one of
-  /// the rules gives one.
-  FutureOr<void> _validateAttribute(
-    InputPath path,
-    PathPattern pattern,
-    List<Rule> ruleList,
-  ) {
+  /// Runs the rules of [planned] on its attribute: a future only when one
+  /// of them gives one.
+  FutureOr<void> _validateAttribute(_Planned planned) {
+    final _Planned(:path, rules: ruleList) = planned;
     final (found: present, :value) = path.lookup(_input);
     var nullable = false;
     var sometimes = false;
@@ -443,39 +586,46 @@ final class Validator {
     }
     // Nothing in it changes while the rules of one attribute run: the only
     // one that changes the input (`exclude`) ends them.
-    final context = ValidationContext.at(
-      path: path,
-      rulePattern: pattern,
-      value: value,
-      present: present,
-      data: _input,
-      container: container,
-      locale: locale,
-      numeric: numeric,
-      booleans: _booleans,
-      attributeNames: attributes,
-      memo: _memo,
-    );
-    return _runRules(
-      ruleList,
-      0,
+    final context = _context(
       path,
-      context,
-      nullable: nullable,
-      bail: bail,
+      planned.pattern,
+      value,
+      present: present,
+      numeric: numeric,
     );
+    return _runRules(planned, 0, context, nullable: nullable, bail: bail);
   }
 
-  /// Runs [ruleList] from the rule at [from] on.
-  FutureOr<void> _runRules(
-    List<Rule> ruleList,
-    int from,
+  ValidationContext _context(
     InputPath path,
+    PathPattern pattern,
+    Object? value, {
+    required bool present,
+    required bool numeric,
+  }) => ValidationContext.at(
+    path: path,
+    rulePattern: pattern,
+    value: value,
+    present: present,
+    data: _input,
+    container: container,
+    locale: locale,
+    numeric: numeric,
+    booleans: _booleans,
+    attributeNames: attributes,
+    memo: _memo,
+  );
+
+  /// Runs the rules of [planned] from the one at [from] on.
+  FutureOr<void> _runRules(
+    _Planned planned,
+    int from,
     ValidationContext context, {
     required bool nullable,
     required bool bail,
   }) {
-    final ValidationContext(:present, :value) = context;
+    final _Planned(:path, rules: ruleList, :patterns) = planned;
+    final ValidationContext(:present, :value, :numeric) = context;
     final isEmptyString = value is String && value.trim().isEmpty;
 
     for (var i = from; i < ruleList.length; i++) {
@@ -498,6 +648,16 @@ final class Validator {
           (_errors?[context.attribute]?.isNotEmpty ?? false)) {
         continue;
       }
+      if (patterns != null && !identical(patterns[i], context.rulePattern)) {
+        // A rule of another key that names this attribute too.
+        context = _context(
+          path,
+          patterns[i],
+          value,
+          present: present,
+          numeric: numeric,
+        );
+      }
       final failure = rule.passes(context);
       if (failure == null) {
         continue;
@@ -505,9 +665,8 @@ final class Validator {
       if (failure is Future<String?>) {
         return _runRest(
           failure,
-          ruleList,
+          planned,
           i,
-          path,
           context,
           nullable: nullable,
           bail: bail,
@@ -524,25 +683,18 @@ final class Validator {
   // not in the loop of [_runRules], where each rule would pay for it.
   Future<void> _runRest(
     Future<String?> failure,
-    List<Rule> ruleList,
+    _Planned planned,
     int at,
-    InputPath path,
     ValidationContext context, {
     required bool nullable,
     required bool bail,
   }) {
-    final rule = ruleList[at];
+    final _Planned(:path, :rules) = planned;
+    final rule = rules[at];
     return failure.then(
       (failure) => _ends(failure, rule, path, context, bail: bail)
           ? null
-          : _runRules(
-              ruleList,
-              at + 1,
-              path,
-              context,
-              nullable: nullable,
-              bail: bail,
-            ),
+          : _runRules(planned, at + 1, context, nullable: nullable, bail: bail),
     );
   }
 
@@ -592,156 +744,6 @@ final class Validator {
     );
   }
 
-  static const Object _nothing = _Nothing();
-
-  /// [_assign] for every path below [source] that the [segments] from [at]
-  /// on match (null is a wildcard), in one walk: what [target], which holds
-  /// what other rules gave this level, or null, becomes. [_nothing] when no
-  /// path is there.
-  static Object? _picked(
-    Object? source,
-    List<PathSegment?> segments,
-    int at,
-    Object? target,
-  ) {
-    if (at == segments.length) {
-      return source;
-    }
-    final segment = segments[at];
-    var level = target;
-    var found = false;
-    if (source is Map<Object?, Object?>) {
-      if (segment != null) {
-        return _pickedKey(source, segment.key, segments, at, target);
-      }
-      for (final key in source.keys) {
-        final text = key is String ? key : '$key';
-        final next = _pickedKey(source, text, segments, at, level);
-        if (!identical(next, _nothing)) {
-          level = next;
-          found = true;
-        }
-      }
-    } else if (source is List<Object?>) {
-      final only = segment?.indexIn(source.length);
-      if (segment != null && only == null) {
-        return _nothing;
-      }
-      final end = only == null ? source.length : only + 1;
-      for (var i = only ?? 0; i < end; i++) {
-        final into = level;
-        final below = _picked(
-          source[i],
-          segments,
-          at + 1,
-          into is List<Object?> && i < into.length ? into[i] : null,
-        );
-        if (identical(below, _nothing)) {
-          continue;
-        }
-        found = true;
-        final list = level ??= <Object?>[];
-        if (list is List<Object?>) {
-          while (list.length <= i) {
-            list.add(null);
-          }
-          list[i] = below;
-        }
-      }
-    }
-    return found ? level : _nothing;
-  }
-
-  /// [_picked] for the one [key] of [source].
-  static Object? _pickedKey(
-    Map<Object?, Object?> source,
-    String key,
-    List<PathSegment?> segments,
-    int at,
-    Object? target,
-  ) {
-    final value = source[key];
-    if (value == null && !source.containsKey(key)) {
-      return _nothing;
-    }
-    final below = at + 1 == segments.length
-        ? value
-        : _picked(
-            value,
-            segments,
-            at + 1,
-            // Only a map that takes the key is written to, and nothing below
-            // one that does not: that is the input itself.
-            target is Map<String, Object?> ? target[key] : null,
-          );
-    if (identical(below, _nothing)) {
-      return _nothing;
-    }
-    final level = target ?? <String, Object?>{};
-    if (level is Map<String, Object?>) {
-      level[key] = below;
-    }
-    return level;
-  }
-
-  /// Puts the value at [path] of [input] into [target], building each level
-  /// as it is in [input]: where [input] has a map, [target] gets a map with
-  /// the key as sent; where it has a list, a list, at an index that exists
-  /// in it (the gaps of what was not validated are `null`, as before).
-  /// Nothing here reads a map key as a number: a list is never longer than
-  /// the list it comes from.
-  static void _assign(
-    Map<String, Object?> target,
-    Map<String, Object?> input,
-    InputPath path,
-  ) {
-    Object current = target;
-    Object? source = input;
-    for (var i = 0; i < path.length; i++) {
-      final segment = path.segments[i].key;
-      final last = i == path.length - 1;
-      final Object? child;
-      final int? index;
-      switch (source) {
-        case final Map<Object?, Object?> map:
-          child = map[segment];
-          index = null;
-        case final List<Object?> list:
-          index = path.segments[i].indexIn(list.length);
-          if (index == null) {
-            return;
-          }
-          child = list[index];
-        default:
-          return;
-      }
-      Object? put(Object? existing) => last
-          ? child
-          : existing ??
-                (child is List<Object?> ? <Object?>[] : <String, Object?>{});
-      switch (current) {
-        case final Map<String, Object?> map when index == null:
-          final next = map[segment] = put(map[segment]);
-          if (last || next == null) {
-            return;
-          }
-          current = next;
-        case final List<Object?> list when index != null:
-          while (list.length <= index) {
-            list.add(null);
-          }
-          final next = list[index] = put(list[index]);
-          if (last || next == null) {
-            return;
-          }
-          current = next;
-        default:
-          return;
-      }
-      source = child;
-    }
-  }
-
   /// Expands a wildcard [pattern] against [data] into concrete attributes.
   /// Patterns without `*` are returned unchanged.
   ///
@@ -757,22 +759,20 @@ final class Validator {
 /// are expanded. A class, not a record: the runtime looks up the type of a
 /// record each time a list takes or gives one.
 final class _Planned {
-  _Planned(this.path, this.pattern, this.rules);
+  _Planned(this.path, this.pattern, this.rules, [this.patterns]);
 
   final InputPath path;
   final PathPattern pattern;
   final List<Rule> rules;
-}
 
-/// Of a class of its own, so that nothing in an input is identical to it, as
-/// a `const Object()` would be.
-final class _Nothing {
-  const _Nothing();
+  /// The key each of [rules] was written under where they come from several;
+  /// null when all are from [pattern].
+  final List<PathPattern>? patterns;
 }
 
 /// The attributes of one run and how far it is.
 final class _Plan {
-  final List<_Planned> attributes = [];
+  List<_Planned> attributes = [];
   int next = 0;
 }
 

@@ -396,6 +396,25 @@ final class _JsonPlans implements JsonWriterState {
       ..add(end);
   }
 
+  // The related models being written, from a depth on that only a loop
+  // reaches in an ordinary answer: one met again leads back to itself.
+  int _depth = 0;
+  final Set<Model> _deep = Set.identity();
+
+  /// [model], a relation, is being written. Throws for one that is on the
+  /// way already: `toJson` ends such a loop, and the writer turns to it.
+  void enter(Model model) {
+    if (++_depth > Model._jsonLoopDepth && !_deep.add(model)) {
+      throw StateError('The loaded relations of a model lead back to it');
+    }
+  }
+
+  void leave(Model model) {
+    if (_depth-- > Model._jsonLoopDepth) {
+      _deep.remove(model);
+    }
+  }
+
   bool writeAgain(Model model, JsonUtf8Writer out) {
     final place = model._jsonPlace;
     if (place >= _written.length || !identical(_written[place], model)) {
@@ -588,7 +607,10 @@ void _writeRelation(Object? value, JsonUtf8Writer out, _JsonPlans plans) {
       }
       final start = out.length;
       final cleared = plans._cleared;
-      if (!_writeModel(model, out)) {
+      plans.enter(model);
+      final written = _writeModel(model, out);
+      plans.leave(model);
+      if (!written) {
         final json = model.toJson();
         plans.clear();
         out.writeValue(json);

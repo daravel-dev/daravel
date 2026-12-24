@@ -125,6 +125,18 @@ message can name a field differently from the server's.
   `validated()` keeps it as sent. A custom message of the rule key
   (`items.*.role.in`) does not apply to a key that holds a dot, as in
   Laravel; one of the field (`items.a.b.role.in`) does.
+- When several keys reach one field (`items.*.qty` and `items.0.qty`), their
+  rules are the rules of that field together, as in Laravel: `numeric` under
+  one makes `max:5` under the other compare the number.
+- `validated()` gives what the rules name. An `array`, `list` or `map` with
+  rules below it comes with the keys that have rules
+  (`'user': 'array', 'user.name': 'string'` gives `user` with `name` alone);
+  with no rule below it, whole. When none of those keys was sent, the parent is
+  not there either. `array:name,email` names its keys, and a parent without one
+  of these rules (`required` alone) comes whole; an `array` with rules below it
+  is cut down to them also inside a parent that is given whole.
+  `Validator.includeUnvalidatedArrayKeys()` in the `boot` of a provider gives
+  such arrays whole.
 - `validated()` keeps each level as it was sent: a JSON object stays a map
   with its keys (also when they are numbers), a list stays a list. Under an
   `array` rule, `list()` reads a map keyed `"0"`, `"1"`, ... in order as a
@@ -151,7 +163,12 @@ message can name a field differently from the server's.
   `prohibits`.
 - **Leaving a field out:** `exclude`, `exclude_if`, `exclude_unless`,
   `exclude_with`, `exclude_without`. The field is left out of `validated()`, the
-  rules after it stop, and later rules see it as missing.
+  rules after it stop, and later rules see it as missing. So is an element of a
+  list (`items.*` with `exclude_if`): the others keep their index, with `null` in
+  its place. Fields are checked in the order you write them, so an exclude rule
+  belongs before the rules it should stop. Laravel checks the keys with a `*`
+  after all others: a rule for `items.*` written before `items` runs last there,
+  and first here.
 - **Arrays:** `array` accepts a JSON array or a JSON object, as Laravel's
   `array` accepts any PHP array; `array:name,email` allows only those keys (a
   list's keys are its indexes). `list` accepts only a JSON array and `map`

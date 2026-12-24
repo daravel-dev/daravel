@@ -166,7 +166,7 @@ final class JobPayload {
 
   /// The dispatch this payload belongs to; see [Job.debounceFor].
   ///
-  /// Written as `debounceDispatch`. The workers up to 1.31.0 read
+  /// Written as `debounceDispatch`. The workers up to 1.30 read
   /// `debounceOwner` and drop the job unless the cache names it as the newest
   /// by then, which it may not yet: without that field they run it.
   final String? debounceOwner;

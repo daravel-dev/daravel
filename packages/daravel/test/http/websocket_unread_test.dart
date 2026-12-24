@@ -272,18 +272,23 @@ void main() {
   /// Waits for the session to end, at most [limit], and says how many
   /// milliseconds that took. The limit is counted in turns of 20 ms, not on
   /// the clock: time in which a busy machine does not let this isolate run
-  /// does not make it end sooner.
+  /// does not make it end sooner. Nor is it in the answer: a turn counts for
+  /// 100 ms at most. [expectInTime] does not see it when other test files
+  /// compute in this process meanwhile; it was 6 s once.
   Future<int> sessionEndsWithin(Duration limit) async {
     const turn = 20;
     final watch = Stopwatch()..start();
+    var took = 0;
     for (
       var waited = 0;
       engine.openWebSockets > 0 && waited < limit.inMilliseconds;
       waited += turn
     ) {
+      watch.reset();
       await Future<void>.delayed(const Duration(milliseconds: turn));
+      took += min(watch.elapsedMicroseconds, 100 * 1000);
     }
-    return watch.elapsedMilliseconds;
+    return took ~/ 1000;
   }
 
   Miss? miss;

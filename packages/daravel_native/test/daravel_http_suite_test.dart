@@ -100,8 +100,7 @@ import '../../daravel/test/http/php_json_encoder_test.dart'
 import '../../daravel/test/http/php_json_test.dart' as http_php_json;
 import '../../daravel/test/http/proxy_guards_test.dart' as http_proxy_guards;
 import '../../daravel/test/http/rate_limiter_test.dart' as http_rate_limiter;
-import '../../daravel/test/http/refusal_order_test.dart'
-    as http_refusal_order;
+import '../../daravel/test/http/refusal_order_test.dart' as http_refusal_order;
 import '../../daravel/test/http/request_body_lifecycle_test.dart'
     as http_request_body_lifecycle;
 import '../../daravel/test/http/request_hostile_values_test.dart'

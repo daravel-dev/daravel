@@ -1528,40 +1528,67 @@ final class FileStore
   static final Map<String, Future<void>> _turns = <String, Future<void>>{};
 
   /// Runs [body] while no other call for the same [lock] file does, in this
-  /// isolate, another one or another process; an error when that takes longer
-  /// than [timeout]. Also for the session files of `daravel_session`.
+  /// isolate, another one or another process; an error when its turn has not
+  /// come [timeout] after the call. Also for the session files of
+  /// `daravel_session`.
   ///
   /// The calls of this isolate queue first, so one of them at a time has the
   /// file open. A [FileMutex], not the lock of a [RandomAccessFile]: except on
   /// Windows that one belongs to the process, and its isolates share it.
+  ///
+  /// Where the lock file cannot be opened (another user made it, a read-only
+  /// directory) or the file system knows no locks, [body] runs all the same,
+  /// apart from the calls of this isolate alone: a logout that several
+  /// requests take for theirs is better than one that never succeeds.
   @internal
   static Future<T> oneAtATime<T>(
     File lock,
     Future<T> Function() body, {
     Duration timeout = _lockTimeout,
   }) async {
+    final waited = Stopwatch()..start();
+    FileSystemException tooLong() => FileSystemException(
+      'The lock file was held for longer than $timeout',
+      lock.path,
+    );
     final previous = _turns[lock.path];
     final done = Completer<void>();
     final turn = _turns[lock.path] = done.future;
-    try {
-      await previous;
-      final mutex = await FileMutex.open(lock);
-      try {
-        if (!await mutex.lock(timeout)) {
-          throw FileSystemException(
-            'The lock file was held for longer than $timeout',
-            lock.path,
-          );
-        }
-        return await body();
-      } finally {
-        await mutex.close();
-      }
-    } finally {
+    void leave() {
       done.complete();
       if (identical(_turns[lock.path], turn)) {
         unawaited(_turns.remove(lock.path));
       }
+    }
+
+    if (previous != null) {
+      try {
+        await previous.timeout(timeout);
+      } on TimeoutException {
+        // The next one waits for the one before this one instead.
+        unawaited(previous.whenComplete(leave));
+        throw tooLong();
+      }
+    }
+    try {
+      FileMutex? mutex;
+      try {
+        var held = false;
+        try {
+          mutex = await FileMutex.open(lock);
+          held = !await mutex.lock(timeout - waited.elapsed);
+        } on FileSystemException {
+          // No lock to be had here, now or later: see above.
+        }
+        if (held) {
+          throw tooLong();
+        }
+        return await body();
+      } finally {
+        await mutex?.close();
+      }
+    } finally {
+      leave();
     }
   }
 
@@ -1578,6 +1605,9 @@ final class FileStore
   /// A file that a reader has open cannot be deleted for that moment. That is
   /// tried again; it is not "already gone", which would leave the entry. The
   /// whole call gives up after [_replaceTimeout].
+  ///
+  /// Where the lock file cannot be opened, the deletes of this isolate alone
+  /// go one after the other, as [oneAtATime] does elsewhere.
   Future<bool> _deleteInTurn(File file, String hash) async {
     final turns = File(p.join(directory, _mutexName, _forgetName));
     final byte = int.parse(hash.substring(0, 8), radix: 16);
@@ -1588,7 +1618,7 @@ final class FileStore
         handle = await turns.open(mode: FileMode.append);
       } on FileSystemException {
         if (attempt >= _attempts) {
-          rethrow;
+          return oneAtATime(turns, () => _delete(file));
         }
       }
     }
@@ -1772,7 +1802,9 @@ final class FileStore
 
   @override
   Future<bool> forget(String key) async {
-    if (!debugDeletesInTurn) {
+    // Windows takes its turn in [_deleteInTurn], also in a test that sets
+    // this: a second one with the same lock file would wait for the first.
+    if (!debugDeletesInTurn || Platform.isWindows) {
       return _forget(key);
     }
     final type = await FileSystemEntity.type(_path(key), followLinks: false);

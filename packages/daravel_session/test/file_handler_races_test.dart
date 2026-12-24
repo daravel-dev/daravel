@@ -70,7 +70,12 @@ void main() {
     await sweeper;
     expect(errors, isEmpty, reason: '${errors.take(3)}');
     expect(
-      [for (final entity in dir.listSync()) p.basename(entity.path)],
+      [
+        for (final entity in dir.listSync())
+          // Windows takes its deletes in turn through this one, and keeps it.
+          if (p.basename(entity.path) != '.daravel-remove.lock')
+            p.basename(entity.path),
+      ],
       ['.stop'],
       reason: 'every session is gone, and no temporary file is left',
     );

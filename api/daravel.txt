@@ -1541,6 +1541,9 @@ ctor MimetypesRule.new const generative
 ctor MimetypesRule.new(0) required List<String>
 ctor MinRule.new const generative
 ctor MinRule.new(0) required num
+ctor MissingAttributeException.new const generative
+ctor MissingAttributeException.new(0) required String
+ctor MissingAttributeException.new(1) required String
 ctor MissingRule.new const generative
 ctor MissingTableErrors.new generative
 ctor Model.new generative
@@ -3500,6 +3503,7 @@ lib daravel.dart Migrator
 lib daravel.dart MimesRule
 lib daravel.dart MimetypesRule
 lib daravel.dart MinRule
+lib daravel.dart MissingAttributeException
 lib daravel.dart MissingRule
 lib daravel.dart MissingTableErrors
 lib daravel.dart MissingValue
@@ -4095,6 +4099,7 @@ lib database.dart Migration
 lib database.dart MigrationLockException
 lib database.dart MigrationStatus
 lib database.dart Migrator
+lib database.dart MissingAttributeException
 lib database.dart MissingTableErrors
 lib database.dart Model
 lib database.dart ModelCollection
@@ -10283,6 +10288,9 @@ member MinRule.parameters getter -> Map<String, Object?>
 member MinRule.passes method -> String?
 member MinRule.passes(0) required ValidationContext
 member MinRule.schemaHint getter -> Map<String, Object?>
+member MissingAttributeException.attribute field final String
+member MissingAttributeException.table field final String
+member MissingAttributeException.toString method -> String
 member MissingRule.implicit getter -> bool
 member MissingRule.name getter -> String
 member MissingRule.passes method -> String?
@@ -15741,6 +15749,7 @@ member SqliteSchemaGrammar.skipsVectorIndex getter -> bool
 member SqliteSchemaGrammar.typeFor method -> String
 member SqliteSchemaGrammar.typeFor(0) required ColumnDefinition
 member SqliteTableRebuilder.grammar field final SqliteSchemaGrammar
+member SqliteTableRebuilder.notices field final List<String>
 member SqliteTableRebuilder.rebuild method -> Future<void>
 member SqliteTableRebuilder.rebuild(0) required Blueprint
 member SqliteVersion.atLeast method -> bool
@@ -16556,11 +16565,13 @@ member Validator.attributes field final Map<String, String>
 member Validator.container field final Container?
 member Validator.data field final Map<String, Object?>
 member Validator.errors getter -> Map<String, List<String>>
+member Validator.excludeUnvalidatedArrayKeys static method -> void
 member Validator.expandPattern static method -> List<String>
 member Validator.expandPattern(0) required Object?
 member Validator.expandPattern(1) required String
 member Validator.failed method -> Map<String, List<String>>
 member Validator.fails method -> Future<bool>
+member Validator.includeUnvalidatedArrayKeys static method -> void
 member Validator.locale field final String
 member Validator.maxRuleNesting field static const int
 member Validator.messages field final Map<String, String>
@@ -17821,6 +17832,7 @@ type Migrator final class
 type MimesRule final class extends Rule
 type MimetypesRule final class extends Rule
 type MinRule final class extends Rule
+type MissingAttributeException final class implements Exception
 type MissingRule final class extends Rule
 type MissingTableErrors abstract interface class
 type MissingValue final class
