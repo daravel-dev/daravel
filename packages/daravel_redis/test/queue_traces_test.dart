@@ -256,6 +256,61 @@ final Map<String, _Story> _stories = {
     ],
     queued: 1,
   ),
+  'lost-refusal': _Story(
+    'the same, and the refusal of the removal is lost: A asks again',
+    tries: (3, 3),
+    play: (s) async {
+      final removal = s.a.proxy.hold('delete');
+      s.a.proxy.loseReply('delete');
+      s.a.work(Ending.givesUp, tries: 3);
+      await removal.there;
+      s.b.work(Ending.wait, tries: 3);
+      await s.b.reserved;
+      removal.go();
+      await s.a.ended;
+      s.b.end(Ending.done);
+      await s.b.ended;
+    },
+    steps: [
+      'log A 1', 'pop B 2 ok', 'lostDelete A 1 0', 'delete A 1 0', //
+      'state A 1 lost', 'takeBack A 1 1', 'announce B 2 ok',
+    ],
+  ),
+  'lost-removal': _Story(
+    'A removes the job it failed, and the reply is lost',
+    tries: (1, 1),
+    play: (s) async {
+      s.a.proxy.loseReply('delete');
+      s.a.work(Ending.givesUp, tries: 1);
+      await s.a.ended;
+    },
+    steps: [
+      'lostDelete A 1 1', 'delete A 1 0', 'state A 1 gone', //
+      'announce A 1 failed',
+    ],
+    recorded: 1,
+  ),
+  'outage': _Story(
+    'neither removal of A reaches Redis: the failure is told, a retry finds '
+    'the job in the queue, and B fails it once more',
+    tries: (1, 1),
+    play: (s) async {
+      s.a.proxy
+        ..loseReply('delete', ran: false)
+        ..loseReply('delete', ran: false);
+      s.a.work(Ending.givesUp, tries: 1);
+      await s.a.ended;
+      await expectLater(s.retry(), throwsA(isA<JobStillQueuedException>()));
+      s.b.work(Ending.done, tries: 1);
+      await s.b.ended;
+    },
+    steps: [
+      'lostDelete A 1 -1', 'lostDelete A 1 -1', 'announce A 1 failed', //
+      'push -1', 'pop B 2 ok', 'replace B 2', 'delete B 2 1',
+      'announce B 2 failed',
+    ],
+    recorded: 1,
+  ),
 };
 
 /// The words of [step] without its reservation and rows, which differ from
@@ -424,6 +479,20 @@ void main() {
           ['pop', 'A', 1, 'ra', 'ok'],
           ['pop', 'B', 2, 'rb', 'ok'],
           ['delete', 'A', 1, 'ra', 1],
+        ],
+      ),
+      (
+        'a worker tells of a failure after a lost reply, and has not asked who '
+            'has the job',
+        6,
+        [
+          ['run', 3, 3, const <String>[]],
+          ['pop', 'A', 1, 'ra', 'ok'],
+          ['owns', 'A', 1, 'ra', 1],
+          ['log', 'A', 1, 'ra', '7'],
+          ['pop', 'B', 2, 'rb', 'ok'],
+          ['lostDelete', 'A', 1, 'ra', 0],
+          ['announce', 'A', 1, 'ra', 'failed'],
         ],
       ),
       (

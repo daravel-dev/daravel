@@ -7,7 +7,7 @@ cd -- "$(dirname -- "$0")"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-for cfg in Control Mixed; do
+for cfg in Control Mixed Lost; do
   ./check.sh $cfg >"$work/$cfg" 2>&1 || { cat "$work/$cfg"; exit 1; }
   grep -Fq 'Model checking completed. No error has been found.' "$work/$cfg"
   echo "$cfg passed: $(grep -E '^[0-9]+ states generated' "$work/$cfg")"
@@ -67,4 +67,10 @@ mutant Control 'own record' 'row = worker[i].n' FALSE Settled
 mutant Control 'own record' 'row = worker[i].n' 'row # 0' NoLoss
 mutant Mixed 'last try' '~Last(i)' TRUE NoOtherLoss
 mutant Control refused '"takeBack"' '"failed"' Settled
-mutant Control silent '"idle"' '"failed"' 'SingleFailure|NoFalseFailure'
+mutant Control silent '"idle"' '"failed"' \
+  'SingleFailure|NoFalseFailure|FailedIsOver'
+
+# A removal without a reply: the worker asks again before it tells, and a job
+# that is gone keeps its record.
+mutant Lost lost '"again"]]' '"failed"]]' FailedIsOver
+mutant Lost gone 'ELSE "failed"' 'ELSE "takeBack"' NoLoss

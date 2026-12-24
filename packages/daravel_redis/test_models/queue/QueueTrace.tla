@@ -28,6 +28,11 @@ ByWorker(i,e) ==
              /\ (q' = q \/ q' = dest)
     \/ /\ DeleteOwned(i)
        /\ e = Append(call("delete"), Bit(worker'[i].pc \in {"ok","failed"}))
+    \* No reply: 1 it removed the job, 0 it was refused, -1 it never ran.
+    \/ /\ LostDelete(i)
+       /\ \/ q' # q /\ e = Append(call("lostDelete"),1)
+          \/ q' = q /\ ~Same(i) /\ e = Append(call("lostDelete"),0)
+          \/ q' = q /\ e = Append(call("lostDelete"),-1)
     \/ /\ ReservationOf(i) /\ e = Append(call("state"), StateOf(i))
     \/ /\ Owns(i) /\ e = Append(call("owns"), Bit(~At(i,"idle")'))
     \/ /\ Log(i) /\ e = Append(call("log"), IF At(i,"remove")' THEN row' ELSE 0)

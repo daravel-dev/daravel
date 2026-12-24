@@ -1,8 +1,10 @@
 ------------------------------ MODULE Queue ------------------------------
 EXTENDS Integers
 
-CONSTANTS Workers, Old, MaxPops, MaxRetries, MaxTries
-ASSUME Old \subseteq Workers
+CONSTANTS Workers, Old, LostReplies, MaxPops, MaxRetries, MaxTries
+\* Which replies about a removal can be lost: that of the first one, and with
+\* "again" what the worker asks after that as well (Redis is gone for longer).
+ASSUME Old \subseteq Workers /\ LostReplies \subseteq {"removal","again"}
 VARIABLES q, pops, base, res, worker, tries, report, row, mark, tx, cmd, calls,
           success, events, alarm
 
@@ -24,7 +26,8 @@ attempts == IF q = "gone" THEN -1 ELSE pops - base
 \*
 \* mark is a ghost of that record: "pushed", a retry has pushed its job but is
 \* not committed; "kept", its writer lost the job on the last try;
-\* "orphan", its writer died before it removed the job.
+\* "orphan", its writer died before it removed the job; "doubt", its writer
+\* never learned what became of the job.
 Idle == [pc |-> "idle", n |-> 0, a |-> 0, r |-> 0, old |-> 0]
 Empty == [n |-> 0, a |-> 0, r |-> 0]
 Init ==
@@ -165,33 +168,61 @@ ForgetEarlier(i) ==
 \* JobProcessor._finish -> RedisQueue.deleteOwned (script _delete), for waiting
 \* jobs as well. Success is durable completion here, independent of later Dart
 \* events or a lost delete reply. 1.32 did not look whether the removal of a
-\* failed job was refused.
-DeleteOwned(i) ==
+\* failed job was refused. "again" is the second time, after a lost reply.
+Removing(i) == (At(i,"run") /\ Ran(i)) \/ At(i,"remove") \/ At(i,"again")
+Remove(i) ==
     LET e == Enqueue(i)
     IN
-    /\ (At(i,"run") /\ Ran(i)) \/ At(i,"remove")
+    /\ q' = "gone" /\ success' = (At(i,"run") /\ e = base)
+    /\ events' = events \cup {<<e,IF At(i,"run") THEN "done" ELSE "ended">>}
+    /\ IF {<<e,"done">>,<<e,"ended">>} \cap events # {}
+       THEN alarm' = Blame(i,"wonTwice")
+       ELSE Check(worker[i],Blame(i,"delete"))
+DeleteOwned(i) ==
+    /\ Removing(i)
     /\ IF Same(i) \* delete fence
-       THEN /\ q' = "gone" /\ success' = (At(i,"run") /\ e = base)
-            /\ events' = events \cup {<<e,IF At(i,"run") THEN "done" ELSE "ended">>}
-            /\ IF {<<e,"done">>,<<e,"ended">>} \cap events # {}
-               THEN alarm' = Blame(i,"wonTwice")
-               ELSE Check(worker[i],Blame(i,"delete"))
+       THEN /\ Remove(i)
             /\ Go(i,IF At(i,"run") THEN "ok" ELSE "failed")
        ELSE /\ UNCHANGED <<q,success,events>>
             /\ alarm' = IF At(i,"remove") THEN Blame(i,"") ELSE ""
             /\ Go(i,IF At(i,"run") THEN "state"
+                    ELSE IF At(i,"again") THEN "ask"
                     ELSE IF i \in Old THEN "failed"
                     ELSE "takeBack") \* refused fence
     /\ UNCHANGED <<pops, base, res, tries, report, table, retry>>
 
-\* RedisQueue.reservationOf (script _state) from JobProcessor._finish, for a job
-\* that succeeded: another worker's, or gone.
+\* The same, and no reply: the script ran, or never did. A refusal that is lost
+\* leaves what one that never ran does. The worker of a job that is done tells
+\* nobody (JobProcessor.process throws); that of a failed one asks once more.
+\* old = -1 is a ghost from here on: the removal was this worker's.
+LostDelete(i) ==
+    /\ Removing(i) /\ (IF At(i,"again") THEN "again" ELSE "removal") \in LostReplies
+    /\ \E ran \in {TRUE, FALSE} :
+         /\ IF ran THEN Same(i) /\ Remove(i)
+            ELSE UNCHANGED <<q,success,events>> /\ Quiet
+         /\ worker' = [worker EXCEPT ![i] =
+               IF At(i,"run") THEN Idle
+               ELSE [@ EXCEPT !.old = IF ran THEN -1 ELSE IF At(i,"again") THEN @ ELSE 0,
+                              !.pc = IF At(i,"again") \/ i \in Old THEN "failed"
+                                     ELSE "again"]] \* lost fence
+         /\ mark' = IF worker'[i].pc = "failed" /\ row = worker[i].n THEN "doubt" ELSE mark
+    /\ UNCHANGED <<pops, base, res, tries, report, row, retry>>
+
+\* RedisQueue.reservationOf (script _state) from JobProcessor._finish: another
+\* worker's, or gone. For a job that succeeded; and for a failed one after a
+\* lost reply, where "gone" can be the work of the removal that had no answer.
+Theirs(i) == attempts > worker[i].a \/ (attempts = worker[i].a /\ ~Mine(worker[i]))
 ReservationOf(i) ==
-    /\ At(i,"state")
-    /\ Go(i, IF attempts > worker[i].a \/ (attempts = worker[i].a /\ ~Mine(worker[i]))
-            
-             THEN "idle" ELSE "ok")
-    /\ Quiet /\ UNCHANGED <<redis, tries, report, table, retry, history>>
+    /\ At(i,"state") \/ At(i,"ask")
+    /\ Go(i, IF At(i,"state") THEN IF Theirs(i) THEN "idle" ELSE "ok"
+             ELSE IF Theirs(i) THEN "takeBack" ELSE "failed") \* gone fence
+    /\ mark' = IF worker'[i].pc = "failed" /\ row = worker[i].n THEN "doubt" ELSE mark
+    /\ alarm' = IF worker'[i].pc = "takeBack" /\ worker[i].old = -1 THEN "untold" ELSE ""
+    /\ UNCHANGED <<redis, tries, report, row, retry, history>>
+LostState(i) ==
+    /\ At(i,"ask") /\ "again" \in LostReplies /\ Go(i,"failed")
+    /\ mark' = IF row = worker[i].n THEN "doubt" ELSE mark
+    /\ Quiet /\ UNCHANGED <<redis, tries, report, row, retry, history>>
 
 \* FailureRecord.takeBack
 TakeBack(i) ==
@@ -215,7 +246,8 @@ Announce(i) ==
              THEN CASE has("ok") -> Blame(i,"twoOK")
                     [] has("ended") -> Blame(i,"lateOK")
                     [] OTHER -> ""
-             ELSE CASE has("failed") -> Blame(i,"twoFailures")
+             ELSE CASE q # "gone" /\ base = e -> Blame(i,"notOver")
+                    [] has("failed") -> Blame(i,"twoFailures")
                     [] has("done") -> Blame(i,"falseFailure")
                     [] has("ok") -> Blame(i,"afterOK")
                     [] OTHER -> ""
@@ -269,6 +301,7 @@ Command == RetryForget \/ RetryPush \/ Commit
 Next ==
     \/ Deadline \/ Reclaim \/ RetryFind \/ Command \/ EarlyAbort \/ LostPushReplyOrCrash
     \/ \E i \in Workers : PopReply(i) \/ LostPopReply(i) \/ Work(i) \/ Extend(i) \/ Crash(i)
+                         \/ LostDelete(i) \/ LostState(i)
 Spec == Init /\ [][Next]_vars
 
 NoLoss == q # "gone" \/ row # 0 \/ success
@@ -283,6 +316,10 @@ OwnerExtends == alarm # "extend"
 OwnReport == alarm # "reclaim"
 SingleFailure == alarm # "twoFailures"
 NoFalseFailure == alarm # "falseFailure"
+\* JobFailed is of a job that has left the queue; and the worker that removed a
+\* failed job tells it.
+FailedIsOver == alarm # "notOver"
+FailureIsTold == alarm # "untold"
 SingleSuccess == alarm # "twoOK"
 NoLateSuccess == alarm \notin {"lateOK","afterOK"}
 OwnerRecords == alarm # "staleLog"
@@ -292,7 +329,7 @@ Guarded == alarm \notin {"mismatch","overwrite"}
 Shape ==
     /\ q \in {"ready","delayed","due","held","expired","gone"}
     /\ base <= pops /\ pops <= MaxPops /\ calls <= MaxRetries /\ res <= pops
-    /\ row \in 0..pops /\ mark \in {"","pushed","kept","orphan"}
+    /\ row \in 0..pops /\ mark \in {"","pushed","kept","orphan","doubt"}
     /\ (row = 0 => mark = "") /\ (Locked => row = cmd /\ row # 0)
     /\ \A i \in Workers : worker[i].n <= pops /\ worker[i].a <= worker[i].n
 \* For a run with workers of 1.32: no step after one in which one of them does

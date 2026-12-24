@@ -69,7 +69,7 @@ final class TracingProxy {
   final Fault? _fault;
   final List<Socket> _sockets = [];
   final List<Hold> _holds = [];
-  final Set<String> _lost = {};
+  final List<(String, bool)> _lost = [];
   final Map<String, String> _sources = {};
   bool _stopped = false;
   Future<void> _underWay = Future.value();
@@ -92,8 +92,10 @@ final class TracingProxy {
     return hold;
   }
 
-  /// The connection ends when the next [script] has run, before its reply.
-  void loseReply(String script) => _lost.add(script);
+  /// The connection ends when the next [script] has run, before its reply; or,
+  /// when it never [ran], before it is sent. Said twice, that of the one after
+  /// it too.
+  void loseReply(String script, {bool ran = true}) => _lost.add((script, ran));
 
   /// Sends nothing on any more, once what is under way has been answered.
   Future<void> stop() {
@@ -209,7 +211,18 @@ final class TracingProxy {
     if (_stopped) {
       return Completer<bool>().future; // The process is dead or dies.
     }
-    final lost = _lost.remove(script);
+    final at = _lost.indexWhere((next) => next.$1 == script);
+    final lost = at >= 0;
+    if (lost && !_lost.removeAt(at).$2) {
+      await send([
+        'RPUSH', log, //
+        jsonEncode({
+          'who': who,
+          'step': ['unsent', script],
+        }),
+      ]);
+      return false;
+    }
     calls[call] = (script: script, args: command.sublist(3 + keys), lost: lost);
     final sent = send([
       'EVAL',
@@ -439,7 +452,13 @@ List<List<Object?>> projected(
         ),
         'delete' => (
           args[0],
-          ['delete', who, int.parse(args[1]), args[2], result],
+          [
+            lost ? 'lostDelete' : 'delete',
+            who,
+            int.parse(args[1]),
+            args[2],
+            result,
+          ],
         ),
         'state' => (
           args[0],
@@ -459,7 +478,7 @@ List<List<Object?>> projected(
           ],
         ),
       };
-      if (lost && script != 'pop' && script != 'push') {
+      if (lost && !const ['pop', 'push', 'delete'].contains(script)) {
         broken('the model has no lost reply of $script');
       }
       if (uuid == null) {
@@ -517,6 +536,8 @@ List<List<Object?>> projected(
       action, who, attempts, reservation, ...more, //
     ];
     switch (what) {
+      case 'unsent' when step[1] == 'delete':
+        trace.add(worker('lostDelete', [-1]));
       case 'crash':
         trace.add(worker('crash'));
       case 'announce':
@@ -633,6 +654,7 @@ String traceData(List<List<Object?>> trace) {
     'touch': (3, null, null),
     'release': (3, null, null),
     'delete': (3, null, null),
+    'lostDelete': (3, null, null),
     'state': (3, null, null),
     'owns': (3, null, null),
     'announce': (3, null, null),
