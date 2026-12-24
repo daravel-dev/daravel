@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -134,6 +135,59 @@ void main() {
     expect(await store.replace('k0', 'late'), isFalse);
     expect(await forgotten, isTrue);
     expect(await store.get('k0'), isNull);
+  });
+
+  group('a write that fails is told to every request it was for, and '
+      'gives the turn up', () {
+    for (final (name, call) in [
+      ('put', (FileStore store) => store.put('k0', 'late')),
+      ('replace', (FileStore store) => store.replace('k0', 'late')),
+    ]) {
+      test(name, () async {
+        final rename = FileStore.debugRenameFile;
+        addTearDown(() => FileStore.debugRenameFile = rename);
+        final writing = Completer<void>();
+        final both = Completer<void>();
+        FileStore.debugRenameFile = (file, path) async {
+          if (!writing.isCompleted) {
+            writing.complete();
+          }
+          await both.future;
+          throw const FileSystemException('no room');
+        };
+
+        final uncaught = <Object>[];
+        // Each in an error zone of its own, as every request is.
+        Future<Object?> request(Future<void> Function() body) {
+          final told = Completer<Object?>();
+          runZonedGuarded(
+            () => body().then(
+              (_) => told.complete(null),
+              onError: (Object error) => told.complete(error),
+            ),
+            (error, _) => uncaught.add(error),
+          );
+          return told.future.timeout(const Duration(seconds: 10));
+        }
+
+        final first = request(() => store.put('k0', 'new'));
+        await writing.future;
+        // It waits for the write of the first one.
+        final second = request(() => call(store));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        both.complete();
+        expect(await first, isA<FileSystemException>());
+        expect(await second, isA<FileSystemException>());
+
+        FileStore.debugRenameFile = rename;
+        expect(
+          await store.forget('k0').timeout(const Duration(seconds: 10)),
+          isTrue,
+        );
+        expect(await store.get('k0'), isNull);
+        expect(uncaught, isEmpty);
+      });
+    }
   });
 
   test('a replace of a missing key makes no file', () async {

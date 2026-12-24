@@ -1,6 +1,7 @@
 ### Fixed
 
 - `file` cache store and `file` session driver: `replace` and `forget` (`remove`) of one key come one after the other, in all isolates and processes of the machine, as in the other stores.
+- `file` cache store: a write that fails (a full disk) is an error for every request whose write of that key waited for it. Those requests got no answer from the store.
 
 ### Upgrade notes
 

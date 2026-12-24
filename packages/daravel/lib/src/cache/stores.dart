@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import '../foundation/clock.dart';
 import '../foundation/process_clock.dart';
+import '../foundation/shared_result.dart';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:meta/meta.dart';
@@ -1239,7 +1240,9 @@ final class FileStore
       // The newest payload completes the writes it replaced, a durable one
       // among them.
       ..nextDurable = state.nextDurable || durable;
-    return (state.next ??= Completer<void>()).future;
+    return (state.next ??= Completer<SharedResult<void>>()).future.then(
+      (write) => write.value,
+    );
   }
 
   Future<void> _startWrite(
@@ -1262,7 +1265,13 @@ final class FileStore
         _writing.remove(key);
         return;
       }
-      next.complete(_startWrite(key, nextPayload, state, durable: nextDurable));
+      // Not as a future that can fail: the callers are requests, each in an
+      // error zone of its own, where that error would never arrive.
+      next.complete(
+        SharedResult(
+          () => _startWrite(key, nextPayload, state, durable: nextDurable),
+        ),
+      );
     }).ignore();
     return write;
   }
@@ -2979,7 +2988,7 @@ final class _KeyWrites {
   bool nextDurable = false;
 
   /// Completes every caller whose write [nextPayload] replaced.
-  Completer<void>? next;
+  Completer<SharedResult<void>>? next;
 }
 
 /// One walk of [ProcessStore.isJsonShaped]: the collections it went
