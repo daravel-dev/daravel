@@ -202,7 +202,10 @@ void main() {
             if (ended[key] != value) key: '$value, ended ${ended[key]}',
         }, isEmpty);
         expect(engine.inFlight, 0);
-        expect(engine.writeFailures, greaterThan(10));
+        // One for each source that gives no whole answer (short, long, fails,
+        // fails-first, listened), to the client that waits for its end. How
+        // many more there are is the system's: how soon it tells of a reset.
+        expect(engine.writeFailures, greaterThanOrEqualTo(5));
         await engine.stop();
         await app.shutdown();
       },
