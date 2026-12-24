@@ -190,6 +190,9 @@ final class PgStatements {
   /// The way to the server and back.
   final PgRoundTrip roundTrip = PgRoundTrip();
 
+  /// How many reads may be cancelled for others.
+  final PgCancelBudget cancels = PgCancelBudget();
+
   final StatementCache<PgStatement> _known;
 
   /// The statement with the text [sql].

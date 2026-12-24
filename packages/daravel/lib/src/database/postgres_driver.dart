@@ -206,9 +206,9 @@ final class PostgresDriver
   /// (`DB_PGSQL_SHARED_READS`), when every connection of the pool is taken.
   /// Less than 2, the default, gives each query a connection to itself. Only
   /// [PostgresClient.daravel] shares. A read then waits for those before it on
-  /// its connection, 50 milliseconds at most behind a slow one while another
-  /// connection gets on: that one is cancelled, which undoes it, and runs once
-  /// more, alone. A connection that is lost without a word fails all of them.
+  /// its connection, 50 milliseconds at most behind a slow one while statements
+  /// on another end sooner: that one is cancelled, which undoes it, and runs
+  /// once more after them, alone. A connection that is lost without a word fails all of them.
   ///
   /// Shared is only what looks harmless: one plain `SELECT` outside a
   /// transaction, without a lock and with no call but of well-known functions
@@ -1778,12 +1778,12 @@ final class PostgresDriver
         }
         // Never sent, it tries as often as it takes, in the one time it has.
         final left = began == null ? null : _leftOf(began, now);
-        began ??= now;
-        if (!line.connection.isOpen && (left == null || left > Duration.zero)) {
+        final since = began ??= now;
+        final connection = line.connection;
+        if (!connection.takesReads && (left == null || left > Duration.zero)) {
           continue;
         }
         try {
-          final connection = line.connection;
           return await _limited(
             left == null
                 ? (timeout, work) => run(connection, values, timeout, work)
@@ -1791,9 +1791,15 @@ final class PostgresDriver
             queryTimeout,
           );
         } on PgNotRun catch (error) {
-          if (error.wasSent) {
-            lastWord = error.cause;
+          if (error.isStopped) {
+            // It had this connection, and has it for as long as it takes.
+            return await _onceMore(connection, run, values, since, error);
           }
+          rethrow;
+        }
+      } on PgNotRun catch (error) {
+        if (error.wasSent) {
+          lastWord = error.cause;
         }
       } on Exception catch (error, stack) {
         Error.throwWithStackTrace(error, _withCaller(stack));
@@ -1802,9 +1808,40 @@ final class PostgresDriver
         pool.leave(line);
       }
       if (lastWord != null) {
-        return _sendAgain(pool, run, values, began, lastWord);
+        return _sendAgain(pool, run, values, began!, lastWord);
       }
     }
+  }
+
+  /// [run], a read that was [stopped] for those behind it on [connection]: once
+  /// more, there, in what is left of the time it has had since [began].
+  Future<T> _onceMore<T>(
+    PgWireConnection connection,
+    _Query<T> run,
+    List<Object?> values,
+    int began,
+    PgNotRun stopped,
+  ) async {
+    // The same cancel can hit it once more, and then not again.
+    for (var runs = 2; runs <= 3; runs++) {
+      try {
+        return await connection.again(began + queryTimeout.inMicroseconds, () {
+          TransactionLevel.throwIfGivenUp();
+          final now = pgNow();
+          _sentAgain++;
+          return _limited(
+            _inTime(connection, run, values, now, _leftOf(began, now)),
+            queryTimeout,
+          );
+        });
+      } on PgNotRun catch (error) {
+        if (!error.isStopped) {
+          rethrow;
+        }
+        stopped = error;
+      }
+    }
+    throw stopped.cause;
   }
 
   /// [run], a read whose connection the server ended with [cause] before it
