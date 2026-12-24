@@ -133,29 +133,43 @@ void main() {
   });
 
   test('nothing of a timed-out command is left open', () async {
-    // Counted by name alone: another test file in this process may close one
-    // of its own before a look at it, which is an error then.
-    int descriptors() =>
-        io.Directory('/proc/self/fd').listSync(followLinks: false).length;
-    await Process.run(['true']);
-    final before = descriptors();
+    final dir = io.Directory.systemTemp.createTempSync('daravel_process');
+    addTearDown(() => deleteTempDirectory(dir));
+    final names = io.File('${dir.path}/pipes');
+    // Only the pipes of these commands, as each names its own: other test
+    // files open and close some in this process meanwhile.
+    List<String> open(Set<String> made) => [
+      for (final entry in io.Directory(
+        '/proc/self/fd',
+      ).listSync(followLinks: false).whereType<io.Link>())
+        if (_target(entry) case final target? when made.contains(target))
+          target,
+    ];
     final errors = await unhandled(() async {
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 3; i++) {
         await expectLater(
           Process.run(
-            sh(r"printf '\377'; exec sleep 30"),
+            sh(
+              r'p=$(readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2); '
+              r'echo "$p" >> '
+              "'${names.path}'; printf '\\377'; exec sleep 30",
+            ),
             input: 'x' * 1000000,
-            timeout: const Duration(milliseconds: 200),
+            // Time enough to name them on a busy machine.
+            timeout: const Duration(seconds: 2),
           ),
           throwsA(isA<ProcessTimedOutException>()),
         );
       }
     });
     expect(errors, isEmpty);
-    for (var i = 0; i < 50 && descriptors() > before; i++) {
+    final made = names.readAsLinesSync().toSet();
+    expect(made, hasLength(3 * 3));
+    expect(made, everyElement(startsWith('pipe:')));
+    for (var i = 0; i < 50 && open(made).isNotEmpty; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    expect(descriptors(), lessThanOrEqualTo(before));
+    expect(open(made), isEmpty);
   }, testOn: 'linux');
 
   test('a pool answers the error of a command that times out', () async {
@@ -175,4 +189,14 @@ void main() {
     });
     expect(errors, isEmpty);
   });
+}
+
+/// What [link] of `/proc/self/fd` stands for, or null when it was closed
+/// before this look at it.
+String? _target(io.Link link) {
+  try {
+    return link.targetSync();
+  } on io.FileSystemException {
+    return null;
+  }
 }
