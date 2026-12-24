@@ -13,6 +13,8 @@ const SMALL: &[(&str, &str, &str)] = &[
     ("batch", "pub const ROUNDS: usize = 4;", "pub const ROUNDS: usize = 2;"),
     ("batch", "pub const TURN: usize = 32 * SCRATCH;", "pub const TURN: usize = 2 * SCRATCH;"),
     ("batch", "pub const BACKLOG: usize = 8 * SCRATCH;", "pub const BACKLOG: usize = 4 * SCRATCH;"),
+    // Of the answers here, short ones go in one piece and long ones do not.
+    ("batch", "const JOINED: usize = 2048;", "const JOINED: usize = 160;"),
     ("http", "const MAX_AHEAD: usize = 64 * 1024;", "const MAX_AHEAD: usize = 64;"),
     ("http", "const WINDOW: usize = 256 * 1024;", "const WINDOW: usize = 64;"),
     ("http", "const ACCEPTS: usize = 256;", "const ACCEPTS: usize = 1;"),
@@ -130,6 +132,13 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ("taken", "http", "if moves || was_empty {", "if was_empty && (moves || true) {"),
     // The time to ask again, from the end of the answer.
     ("idle", "http", "        c.deadline = cx.now + idle;\n", "        let _ = idle;\n"),
+    // A socket that takes a part of what goes out in one piece.
+    (
+        "joined",
+        "batch",
+        "return self.send(sock, &[&joined[..n]]) || moves;",
+        "return sock.write(&joined[..n]).is_ok() || moves;",
+    ),
     // An end or an error that was there already when the read came back short:
     // no later event tells of it.
     (
