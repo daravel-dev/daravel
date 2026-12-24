@@ -280,6 +280,7 @@ void main() {
       final answerThrows = random.nextInt(4) == 0;
       final rescueThrows = random.nextInt(4) == 0;
       final hasFinish = random.nextBool();
+      final finishThrows = random.nextInt(4) == 0;
       final request = Request.fake(method: 'GET', path: '/');
       MiddlewareChain chain(_Coming core, _Coming answer) => MiddlewareChain(
         steps,
@@ -302,6 +303,9 @@ void main() {
         finish: hasFinish
             ? (request, response) {
                 trace.add('finish ${response.status}');
+                if (finishThrows) {
+                  throw StateError('finish');
+                }
                 return response.withHeader('x-finish', '1');
               }
             : null,
@@ -325,6 +329,22 @@ void main() {
       }
     }
   });
+
+  test('a finish that throws is a future that fails, never a throw', () async {
+    for (final core in _Coming.values) {
+      MiddlewareChain chain() => MiddlewareChain(
+        const [],
+        (request) => core<Object?>(() => 'body'),
+        answer: (result, request) => Response.text('$result'),
+        rescue: (error, stack, request) async => Response(status: 500),
+        finish: (request, response) => throw StateError('finish'),
+      );
+      final ran = chain().run(Request.fake());
+      await expectLater(ran, throwsStateError, reason: '$core');
+      final started = _Late().of(chain(), Request.fake());
+      await expectLater(started, throwsStateError, reason: '$core');
+    }
+  }, timeout: const Timeout(Duration(seconds: 10)));
 
   test('with nothing to wait for, the response comes at once', () {
     final trace = <String>[];

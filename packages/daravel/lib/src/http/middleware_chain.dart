@@ -187,14 +187,21 @@ final class MiddlewareChain {
     return _ended(request, _back(request, at, answer));
   }
 
-  /// [response], finished.
+  /// [response], finished. A finish that throws is a future that fails, as it
+  /// is after a response that was waited for: a [LateAnswer] hears of it.
   FutureOr<Response> _ended(Request request, FutureOr<Response> response) {
     final finish = _finish;
-    return finish == null
-        ? response
-        : response is Future<Response>
-        ? _finishLater(request, response, finish)
-        : finish(request, response);
+    if (finish == null) {
+      return response;
+    }
+    if (response is Future<Response>) {
+      return _finishLater(request, response, finish);
+    }
+    try {
+      return finish(request, response);
+    } catch (error, stackTrace) {
+      return Future<Response>.error(error, stackTrace);
+    }
   }
 
   Future<Response> _finishLater(
