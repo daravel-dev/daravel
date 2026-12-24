@@ -1,5 +1,5 @@
 <!-- source: releases.md -->
-<!-- sha256:e918a3736208 -->
+<!-- sha256:a7995fb81ce0 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -11,6 +11,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.33.0` | Daravel 1.33.0. Pemakaian CPU yang lebih kecil untuk setiap request dan untuk database, client PostgreSQL milik Daravel sendiri, singleton yang menolak menyimpan apa yang menjadi milik satu request, 503 dengan Retry-After selama database mati, transaksi yang di-rollback saat query yang tidak ditunggunya gagal, UnknownCommitException, DB_REQUIRE_AUTH, DB_SOCKET untuk MySQL dan MariaDB, pembacaan singkat yang berbagi koneksi, presence channel yang memberi tahu siapa yang pergi saat sebuah server mati, core native eksperimental milik Daravel sendiri untuk DARAVEL_ENGINE=native, dan banyak perbaikan |
 | `1.32.1` | Impor Excel yang barisnya hanya memakan sebanyak isi selnya sendiri, dengan batas untuk satu baris sheet atau CSV; beberapa server-sent event sekaligus sampai ke client yang penulisannya selesai terlambat, seperti di Windows; stop selama start yang lama berakhir dengan exit code 0; jawaban server S3 dibaca dalam waktu yang sebanding dengan panjangnya |
 | `1.32.0` | Daravel 1.32.0. Session yang berakhir saat password diganti dan logoutOtherDevices, pembayaran yang dicatat sebelum gateway ditanya, DB.afterCommit, operator jsonb PostgreSQL di SQL mentah, relasi latestOfMany yang memuat satu baris di setiap query, validated() yang memberi apa yang disebut rule, migrasi yang tidak ikut dijalankan oleh rilis kedua, server APP_PROCESSES yang berhenti saat tidak satu pun prosesnya kembali mendengarkan, pemakaian CPU yang lebih kecil untuk setiap query di MySQL dan MariaDB, dan banyak perbaikan |
 | `1.31.0` | Daravel 1.31.0. Update dan delete yang mematuhi limit, offset, dan join, policy dari make:policy yang menolak sampai aturannya ditulis, pengulangan request yang aman lewat Idempotency-Key, token dari Firebase, Google, dan penerbit lain, lock di sekitar migrate, HTTP_CANCEL_ON_TIMEOUT=enforce, circuit breaker untuk HTTP client, dartisan check dan api:breaking, ServiceProvider.shutdown, peringatan memori, alat uji gangguan, 503 saat Redis mati, mesin HTTP native eksperimental (daravel_native), dan rahasia yang disamarkan di lebih banyak bentuk URL |
