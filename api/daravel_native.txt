@@ -36,6 +36,7 @@ member CoreSocket.listen(0) required void Function(RawSocketEvent)?
 member CoreSocket.listen(cancelOnError:) optional bool?
 member CoreSocket.listen(onDone:) optional void Function()?
 member CoreSocket.listen(onError:) optional Function?
+member CoreSocket.offersUnixSockets field static final bool
 member CoreSocket.port field final int
 member CoreSocket.read method -> Uint8List?
 member CoreSocket.read(0) optional int?

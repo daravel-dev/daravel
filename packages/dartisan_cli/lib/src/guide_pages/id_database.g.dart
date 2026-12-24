@@ -418,6 +418,45 @@ Laravel sendiri:
 Seperti di Laravel, `DB_URL` berlaku untuk setiap koneksi bawaan, dan
 `DB_CONNECTION` memilih mana yang dipakai.
 
+### Database di mesin yang sama
+
+Server database yang berada satu mesin dengan aplikasi bisa dihubungi lewat
+Unix socket-nya, dan itu lebih ringan daripada TCP ke `127.0.0.1`: tidak ada
+paket yang dibuat lalu dibongkar lagi. Untuk satu `INSERT` pendek, yang hilang
+sekitar empat perlima dari pekerjaan sistem operasi untuk mengirimnya.
+Pekerjaan database dan Daravel sendiri tetap sama, jadi penghematan per request
+lebih kecil dari itu.
+
+```dotenv
+# PostgreSQL: direktori socket-nya, atau file di dalamnya
+DB_HOST=/var/run/postgresql
+
+# MySQL dan MariaDB: file-nya, seperti di Laravel. DB_HOST diabaikan.
+DB_SOCKET=/var/run/mysqld/mysqld.sock
+```
+
+`dartisan doctor` menyebutkan setting-nya kalau menemukan server seperti itu
+yang masih dihubungi lewat TCP. Sebelum menggantinya, perhatikan:
+
+- **Cara login-nya bisa berbeda.** PostgreSQL punya baris tersendiri untuk
+  socket di `pg_hba.conf` (`local`), dan sering kali isinya `peer`: role-nya
+  adalah user sistem yang menjalankan aplikasi, tanpa password. Bagi MySQL
+  koneksinya datang dari `localhost`, jadi yang dibutuhkan adalah akun
+  `'app'@'localhost'`, bukan `'app'@'127.0.0.1'`.
+- **User yang menjalankan aplikasi harus punya akses** ke file itu dan
+  direktorinya. Kalau koneksi gagal, pesan galatnya menyebutkan path-nya.
+- **Tanpa TLS.** Tidak ada data yang keluar dari mesin. Hapus `DB_SSLMODE`:
+  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal.
+- **`DB_URL`** yang memuat host mengalahkan `DB_HOST`. Kosongkan host-nya
+  (`postgres://app:secret@/shop`), atau pakai setting satu per satu. Untuk
+  MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`.
+- **Di container**, socket adalah file di dalam container database. Aplikasi
+  baru bisa memakainya lewat volume yang di-mount oleh keduanya.
+
+Di Linux, koneksi ini juga dibawa oleh
+[core milik Daravel sendiri](deployment.md#core-milik-daravel-sendiri); di
+sistem lain oleh `dart:io`.
+
 ### TLS ke server database
 
 `DB_SSLMODE` (atau `?sslmode=` di `DB_URL`) mengatur TLS untuk PostgreSQL

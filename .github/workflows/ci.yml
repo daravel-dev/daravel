@@ -515,6 +515,9 @@ jobs:
           POSTGRES_DB: daravel_test
         ports:
           - 5432:5432
+        # Its Unix socket (postgres_unix_socket_test.dart).
+        volumes:
+          - /tmp/daravel-pg:/var/run/postgresql
         options: >-
           --health-cmd "pg_isready -U daravel"
           --health-interval 5s
@@ -522,6 +525,7 @@ jobs:
           --health-retries 10
     env:
       DARAVEL_TEST_PG: postgres://daravel:secret@127.0.0.1:5432/daravel_test
+      DARAVEL_TEST_PG_SOCKET: /tmp/daravel-pg
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -780,6 +784,9 @@ jobs:
           MARIADB_PASSWORD: secret
         ports:
           - 3306:3306
+        # Its Unix socket (mysql_unix_socket_test.dart).
+        volumes:
+          - /tmp/daravel-mysql:/var/run/mysqld
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -psecret || mariadb-admin ping -h 127.0.0.1 -psecret"
           --health-interval 5s
@@ -787,6 +794,7 @@ jobs:
           --health-retries 20
     env:
       DARAVEL_TEST_MYSQL: mysql://daravel:secret@127.0.0.1:3306/daravel_test
+      DARAVEL_TEST_MYSQL_SOCKET: /tmp/daravel-mysql/mysqld.sock
       # Triggers need a user with SUPER while binary logging is on
       # (single_statement_test.dart).
       DARAVEL_TEST_MYSQL_ROOT: mysql://root:secret@127.0.0.1:3306/daravel_test

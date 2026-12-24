@@ -107,6 +107,18 @@ final class ConnectionConfig {
     );
   }
 
+  /// The Unix socket this connection goes to in place of a host and port, for
+  /// a server on the same machine: the `unix_socket` (`DB_SOCKET`) of MySQL
+  /// and MariaDB, or a path as [host] with PostgreSQL. Null over TCP.
+  String? get unixSocket => switch (_serverFamily(driver)) {
+    'mysql' => switch ('${options['unix_socket'] ?? ''}'.trim()) {
+      '' => null,
+      final path => path,
+    },
+    'pgsql' when host?.startsWith('/') ?? false => host,
+    _ => null,
+  };
+
   /// The settings family of a server [driver]: `pgsql`, or `mysql` for
   /// MySQL and MariaDB; null for SQLite and other drivers.
   static String? _serverFamily(String driver) => switch (driver) {
@@ -753,6 +765,8 @@ final class DatabaseConfig implements ConfigSection {
           password: env.maybeString('DB_PASSWORD'),
           options: <String, Object?>{
             'pool': env.integer('DB_POOL_SIZE', 10),
+            // The file of the server's Unix socket, in place of the host.
+            'unix_socket': env.maybeString('DB_SOCKET'),
             // Unset stays null: with a CA and no mode, the driver verifies
             // the server, as PDO MySQL does with MYSQL_ATTR_SSL_CA.
             'sslmode': env.maybeString('DB_SSLMODE'),

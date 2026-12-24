@@ -502,6 +502,84 @@ DoctorCheck? sharedReadsCheck(ConnectionConfig? connection, Env env) {
   );
 }
 
+/// A notice when the server of the default [connection] runs on this machine
+/// and is reached over TCP, with the setting that takes its Unix socket.
+/// `null` for any other: also for one in a container whose port is published
+/// here, a tunnel or a pooler, whose socket is not here. [select] asks the
+/// server; its socket is looked for, and never connected to: at that path may
+/// be another server.
+@internal
+Future<DoctorCheck?> unixSocketCheck(
+  ConnectionConfig? connection,
+  Future<List<Map<String, Object?>>> Function(String sql) select, {
+  String? hostname,
+  bool Function(String path)? isSocket,
+}) async {
+  final host = connection?.host;
+  if (connection == null ||
+      host == null ||
+      connection.unixSocket != null ||
+      Platform.isWindows ||
+      !(host.toLowerCase() == 'localhost' ||
+          (InternetAddress.tryParse(host)?.isLoopback ?? false))) {
+    return null;
+  }
+  final isThere =
+      isSocket ??
+      (path) =>
+          FileSystemEntity.typeSync(path) ==
+          FileSystemEntityType.unixDomainSock;
+  final isPostgres = DatabaseConfig.postgresDrivers.contains(connection.driver);
+  final Map<String, Object?> server;
+  try {
+    server = (await select(
+      isPostgres
+          ? "select host(inet_server_addr()) as host, "
+                "current_setting('port') as port"
+          : 'select @@hostname as host, @@port as port, @@socket as path',
+    )).single;
+  } catch (_) {
+    // A server that does not say: no advice.
+    return null;
+  }
+  final port = connection.port ?? (isPostgres ? 5432 : 3306);
+  if ('${server['port']}' != '$port') {
+    return null;
+  }
+  final String setting;
+  if (isPostgres) {
+    final address = InternetAddress.tryParse('${server['host']}');
+    // Where the packages of the systems put it, and PostgreSQL itself. Its
+    // own setting is for superusers to read.
+    final directory = const [
+      '/var/run/postgresql',
+      '/run/postgresql',
+      '/tmp',
+    ].where((path) => isThere('$path/.s.PGSQL.$port')).firstOrNull;
+    if (directory == null || address == null || !address.isLoopback) {
+      return null;
+    }
+    setting = 'DB_HOST=$directory';
+  } else {
+    final path = '${server['path'] ?? ''}';
+    if ('${server['host']}' != (hostname ?? Platform.localHostname) ||
+        !path.startsWith('/') ||
+        !isThere(path)) {
+      return null;
+    }
+    setting = 'DB_SOCKET=$path';
+  }
+  final hasTls = '${connection.options['sslmode'] ?? ''}'.trim().isNotEmpty;
+  return DoctorCheck(
+    CheckStatus.notice,
+    'The database is on this machine, and is reached over TCP',
+    '$setting connects over its Unix socket instead, which saves about four '
+        'fifths of what the system does for a short statement. '
+        '${hasTls ? 'It needs no TLS: take DB_SSLMODE out with it. ' : ''}'
+        '${isPostgres ? 'The `local` lines of pg_hba.conf say how it logs in there.' : "The account is then the one of 'localhost'."}',
+  );
+}
+
 /// The body limits a request of each type gets in [app] (served with
 /// [serve]), as `dartisan doctor` shows them: the global
 /// `BodyLimitsMiddleware`'s when the application uses one, otherwise the
@@ -1407,6 +1485,12 @@ final class DoctorCommand extends DaravelCommand {
     }
     if (sharedReadsCheck(connection, app.env) case final check?) {
       checks.add(check);
+    }
+    if (reachable) {
+      if (await unixSocketCheck(connection, DB.manager.select)
+          case final check?) {
+        checks.add(check);
+      }
     }
     if (serve != null && db.sharesSqliteFile(serve.isolates)) {
       checks.add(

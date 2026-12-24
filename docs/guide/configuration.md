@@ -131,6 +131,7 @@ frozen after boot.
 | `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `database`, `120`, `<app>_session` | Where sessions are kept (`database` needs the `sessions` table), encrypted cookies and CSRF, with `daravel_session` ([Sessions](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | The Laravel major (8 to 13) whose error and validation bodies the app answers with ([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql` or `mariadb` (a path in `DB_HOST` is a PostgreSQL Unix socket) |
+| `DB_SOCKET` | | File of the Unix socket of a MySQL or MariaDB server on this machine, as in Laravel; wins over `DB_HOST` ([Database](database.md#a-database-on-the-same-machine)) |
 | `DB_URL` | | One URL instead of the keys above, as in Laravel 12: `postgres://user:pass@host:5432/app?sslmode=require`. Its parts replace the matching `DB_*` values; those it leaves out stay ([Database](database.md#database-urls)) |
 | `MAIL_MAILER` | `log` (`array` in tests) | `smtp`, `log`, `array` or a registered transport ([Mail](mail.md)) |
 | `MAIL_SCHEME`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` | `smtp`, `127.0.0.1`, `2525` | SMTP server; `smtps` (or port 465) for TLS from the start |

@@ -6278,6 +6278,7 @@ member ClientSockets.openerFor(secure:) optional bool = false
 member ClientSockets.use static method -> void
 member ClientSockets.use(0) required Future<RawSocket> Function(Object, int, {Duration? timeout})?
 member ClientSockets.use(log:) optional void Function(String)?
+member ClientSockets.use(unixSockets:) optional bool = false
 member Clock.at static method <T> -> Future<T>
 member Clock.at(0) required DateTime
 member Clock.at(1) required Future<T> Function()
@@ -6543,6 +6544,7 @@ member ConnectionConfig.port field final int?
 member ConnectionConfig.redactUrl static method -> String
 member ConnectionConfig.redactUrl(0) required String
 member ConnectionConfig.toMap method -> Map<String, Object?>
+member ConnectionConfig.unixSocket getter -> String?
 member ConnectionConfig.username field final String?
 member ConnectionConfig.withUrl method -> ConnectionConfig
 member ConnectionConfig.withUrl(0) required String
