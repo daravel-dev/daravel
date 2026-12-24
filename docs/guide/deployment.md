@@ -1083,7 +1083,8 @@ drains in this order:
    with `Retry-After`. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
-   `SHUTDOWN_TIMEOUT`).
+   `SHUTDOWN_TIMEOUT`). What has arrived by then is still read and answered,
+   also on a machine that is late with it.
 3. Every response during the drain carries `Connection: close`, so a
    keep-alive client opens its next connection elsewhere instead of
    sending it on one about to close.

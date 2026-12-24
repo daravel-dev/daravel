@@ -867,6 +867,7 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
     this._refusal,
     this._refuses,
     this._closes,
+    this._onHeard,
     Duration? idleTimeout,
   }) : _peer = _peerOf(_inner),
        _unseenUs = idleTimeout == null ? null : idleTimeout.inMicroseconds ~/ 2;
@@ -892,6 +893,12 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// Whether a connection ends with the refusal, whose bytes say so: while the
   /// server stops.
   final bool Function()? _closes;
+
+  /// Called once, with the first bytes that come while the server stops
+  /// ([_closes]). Once for a connection, so that no client holds up a stop by
+  /// sending a little at a time.
+  final void Function()? _onHeard;
+  bool _isHeard = false;
 
   /// For how long `dart:io` may be shown nothing of a connection in use: it
   /// closes one that it takes for idle, and knows only of what it reads.
@@ -1109,6 +1116,10 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
       .transform(
         StreamTransformer<Uint8List, Uint8List>.fromHandlers(
           handleData: (bytes, sink) {
+            if (!_isHeard && (_closes?.call() ?? false)) {
+              _isHeard = true;
+              _onHeard?.call();
+            }
             if (_isRefusedForGood) {
               return; // Sent before the client read that it was the last.
             }

@@ -1163,7 +1163,7 @@ untuk Anda:
   dengan `keepalive`.
 
 ## Shutdown yang rapi dan deploy bergilir
-<!-- sha256:ef61737c414e -->
+<!-- sha256:ccc83fb90f09 -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -1180,7 +1180,8 @@ server menguras koneksinya dengan urutan berikut:
    waktu mendapat `503` dengan `Retry-After`. Koneksi yang baru saja diterima
    dan request-nya masih dalam perjalanan tetap dipertahankan dan
    dijawab, paling lama `ServeOptions.drainGrace` (bawaan 250 ms, dibatasi
-   `SHUTDOWN_TIMEOUT`).
+   `SHUTDOWN_TIMEOUT`). Request yang sudah tiba saat itu tetap dibaca dan
+   dijawab, juga di mesin yang sedang terlambat karena beban.
 3. Selama drain, setiap respons membawa `Connection: close`, sehingga
    klien keep-alive membuka koneksi berikutnya di tempat lain, bukan
    mengirimnya lewat koneksi yang akan ditutup.

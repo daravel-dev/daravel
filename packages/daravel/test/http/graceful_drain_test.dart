@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 // dart:io's HttpException is the one the client throws; the framework's
 // (an HTTP error response) would shadow it.
@@ -10,6 +11,7 @@ import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:test/test.dart';
 
 import 'support/engine.dart';
+import 'support/slow_to_close.dart';
 import 'support/websocket_counts.dart';
 
 /// Opens a connection, waits for [send], then sends one request and
@@ -175,6 +177,77 @@ Future<Future<List<String>> Function()> _askedWhileBusy(
     sleep(const Duration(milliseconds: 5));
   }
   return () => answers;
+}
+
+/// A connection whose request has arrived, and is read once it is [report]ed.
+final class _Arrived extends Stream<Uint8List> implements Socket {
+  final StreamController<Uint8List> _request = StreamController<Uint8List>();
+  final BytesBuilder _answer = BytesBuilder();
+  final Completer<void> _done = Completer<void>();
+
+  String get answer => latin1.decode(_answer.toBytes());
+
+  /// Whether the server listens to it.
+  bool get isHandedOn => _request.hasListener;
+
+  void report() {
+    if (!_done.isCompleted) {
+      _request.add(latin1.encode('GET /ping HTTP/1.1\r\nHost: x\r\n\r\n'));
+    }
+  }
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _request.stream.listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  void add(List<int> data) => _answer.add(data);
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) => stream.forEach(add);
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  Future<void> close() async => destroy();
+
+  @override
+  void destroy() {
+    if (!_done.isCompleted) {
+      _done.complete();
+    }
+  }
+
+  @override
+  Future<void> get done => _done.future;
+
+  @override
+  bool setOption(SocketOption option, bool enabled) => true;
+
+  @override
+  InternetAddress get address => InternetAddress.loopbackIPv4;
+
+  @override
+  InternetAddress get remoteAddress => InternetAddress.loopbackIPv4;
+
+  @override
+  int get port => 4242;
+
+  @override
+  int get remotePort => 4243;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 /// How far the event loop of this isolate gets behind, from now on.
@@ -382,6 +455,7 @@ void main() {
       int? maxInFlight,
       Duration? maxQueueDelay,
       Logger? logger,
+      bool shared = true,
     }) async {
       final app = drainApp();
       await app.boot();
@@ -397,6 +471,7 @@ void main() {
           drainDelay: drainDelay,
           maxInFlight: maxInFlight,
           maxQueueDelay: maxQueueDelay,
+          shared: shared,
         ),
         kernel: app.kernel,
         logger: logger ?? Logger(minimumLevel: LogLevel.critical),
@@ -602,6 +677,45 @@ void main() {
       }
       expect(told, {'HTTP/1.1 200 OK': waiting(200)}, reason: reason);
     });
+
+    test(
+      'a request that had arrived is answered though it is read after the '
+      'drain grace: a machine that is late reports a few at a time',
+      () async {
+        if (dartIoOnly('of how dart:io reports what arrived') case final why?) {
+          markTestSkipped(why);
+          return;
+        }
+        final listener = SlowToClose()..closed.complete();
+        final (_, engine) = await listener.boundBy(
+          () => serving(
+            drainGrace: const Duration(milliseconds: 2),
+            shared: false, // One listener.
+          ),
+        );
+        final clients = [for (var n = 0; n < 320; n++) _Arrived()];
+        clients.forEach(listener.connections.add);
+        // As the event handler of dart:io: 16 of those that wait at a time.
+        var reported = 0;
+        final reports = Timer.periodic(const Duration(milliseconds: 1), (
+          timer,
+        ) {
+          if (!clients.last.isHandedOn) {
+            return;
+          }
+          for (final client in clients.skip(reported).take(16)) {
+            client.report();
+          }
+          reported += 16;
+        });
+        addTearDown(reports.cancel);
+        await engine.stop();
+        final served = clients.where(
+          (one) => one.answer.startsWith('HTTP/1.1 200'),
+        );
+        expect(served, hasLength(clients.length));
+      },
+    );
 
     test('a refusal while it stops ends its connection: what the client sent '
         'behind it is not answered', () async {

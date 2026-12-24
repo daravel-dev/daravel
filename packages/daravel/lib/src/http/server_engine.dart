@@ -529,7 +529,8 @@ final class ServeOptions {
 
   /// How long a drain keeps the connections accepted just before it, while
   /// no new one is accepted, so their requests arrive and are answered
-  /// ([GracefulServerSocket]); bounded by [shutdownTimeout]. Zero closes the
+  /// ([GracefulServerSocket]); bounded by [shutdownTimeout]. A request that
+  /// has arrived when it is over is still read and answered. Zero closes the
   /// idle ones at once, as before.
   final Duration drainGrace;
 
@@ -2020,6 +2021,7 @@ final class ServerEngine {
         refusal: _refuseUnread,
         refuses: () => _overloadedAt(ServeClock.read()),
         closes: () => _stopping,
+        onHeard: () => _heard++,
         idleTimeout: options.idleTimeout,
       ),
     );
@@ -2492,6 +2494,7 @@ final class ServerEngine {
             });
             await waited.future;
             timer.cancel();
+            await _untilAllAreRead(drainWatch);
           }
           await _within(
             Future.any([socket.finish(), _force.future]),
@@ -2559,6 +2562,28 @@ final class ServerEngine {
       if (!_done.isCompleted) {
         _done.complete();
       }
+    }
+  }
+
+  /// On how many connections something came since the stop began.
+  int _heard = 0;
+
+  /// Waits, once [ServeOptions.drainGrace] is over, for the requests that had
+  /// arrived by then: to close their connection resets it.
+  ///
+  /// The clock does not tell. `dart:io` reports what has arrived a few
+  /// connections at a time, and on a machine that is late, or while requests
+  /// are being handled, the grace can end between two reports. But it looks
+  /// between the start of a timer and its end: where nobody was heard in a few
+  /// turns, nobody waited, as in [GracefulServerSocket.stopAccepting].
+  Future<void> _untilAllAreRead(Stopwatch drainWatch) async {
+    var quiet = 0;
+    while (quiet < 4 &&
+        !_forced &&
+        drainWatch.elapsed < options.shutdownTimeout) {
+      final before = _heard;
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+      quiet = _heard == before ? quiet + 1 : 0;
     }
   }
 
