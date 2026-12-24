@@ -102,7 +102,9 @@ void main() {
     'a turn of the event loop that takes long makes no client slow',
     () async {
       final slow = SlowClients();
-      final chunks = await open(const Duration(milliseconds: 20), slow: slow);
+      // The write under way outlasts the turn: the looks that were due
+      // meanwhile would find no less.
+      final chunks = await open(const Duration(milliseconds: 700), slow: slow);
       source
         ..add('a' * 60000)
         ..add('b' * 60000)

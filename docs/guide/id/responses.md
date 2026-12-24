@@ -416,7 +416,7 @@ terlalu besar untuk ditahan, atau yang perlu mulai dibaca klien sebelum
 query halaman terakhir berjalan; gunakan paginasi bila memungkinkan.
 
 ## Server-sent events dan WebSocket
-<!-- sha256:3564a4c45b3a -->
+<!-- sha256:420b1b6d57d4 -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -454,9 +454,12 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client dan tidak
   berkurang selama seperempat detik, stream diakhiri dengan `retry: 1000`
   alih-alih event penutupnya dan sumber dibatalkan, sehingga `EventSource`
-  tersambung ulang sedetik kemudian. Satu event yang lebih besar dari itu,
-  atau beberapa yang dikirim sekaligus, tetap sampai ke client yang
-  membaca. Lewat empat kali `maxBufferedBytes`, stream langsung diakhiri. Beri
+  tersambung ulang sedetik kemudian. Satu event yang lebih besar dari itu
+  tetap sampai ke client yang membaca, begitu juga beberapa yang dikirim
+  sekaligus; stream berlanjut kalau setiap penulisan selesai dalam
+  seperempat detik itu, jadi kirim data besar dalam beberapa event. Lewat
+  empat kali `maxBufferedBytes`, stream langsung diakhiri: perhitungkan
+  memori sebanyak itu untuk client yang tertinggal. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
 

@@ -428,9 +428,12 @@ written against either backend works with both. On top of that:
   and once more than `maxBufferedBytes` (1 MiB) wait for the client and do
   not become less for a quarter of a second, the stream ends with
   `retry: 1000` instead of its end event and the source is cancelled, so
-  `EventSource` reconnects a second later. One event larger than that, or
-  several sent at once, still reach a client that reads. Past four times
-  `maxBufferedBytes` the stream ends without waiting. Pass
+  `EventSource` reconnects a second later. One event larger than that still
+  reaches a client that reads, and so do several sent at once; the stream
+  goes on when each write ends within that quarter of a second, so send
+  large data in several events. Past four times `maxBufferedBytes` the
+  stream ends without waiting: count with that much memory for a client
+  that is behind. Pass
   `maxBufferedBytes: null` to pause the source while the client is behind
   instead, for a generator that honours pause.
 

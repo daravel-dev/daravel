@@ -150,7 +150,8 @@ final class Response {
   static const int defaultWebSocketControlFramesPerSecond = 5;
 
   /// How far a server-sent event stream may fall behind its client before
-  /// it ends with a `retry:` line ([Response.sse]): 1 MiB.
+  /// it ends with a `retry:` line ([Response.sse]): 1 MiB. For a moment, or
+  /// while it catches up, up to four times that may wait.
   static const int defaultSseMaxBufferedBytes = 1 << 20;
 
   /// JSON response (`application/json`). [data] may contain maps, lists,

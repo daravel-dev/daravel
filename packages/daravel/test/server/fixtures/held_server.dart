@@ -52,7 +52,11 @@ final class _KeptLog implements LogHandler {
   final List<String> _lines = [];
 
   @override
-  void handle(LogRecord record) => _lines.add(record.message);
+  void handle(LogRecord record) {
+    // As one that writes each line at once.
+    Config.get<String>('app.name');
+    _lines.add(record.message);
+  }
 
   @override
   Future<void> close() async {

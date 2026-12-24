@@ -446,9 +446,12 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client dan tidak
   berkurang selama seperempat detik, stream diakhiri dengan `retry: 1000`
   alih-alih event penutupnya dan sumber dibatalkan, sehingga `EventSource`
-  tersambung ulang sedetik kemudian. Satu event yang lebih besar dari itu,
-  atau beberapa yang dikirim sekaligus, tetap sampai ke client yang
-  membaca. Lewat empat kali `maxBufferedBytes`, stream langsung diakhiri. Beri
+  tersambung ulang sedetik kemudian. Satu event yang lebih besar dari itu
+  tetap sampai ke client yang membaca, begitu juga beberapa yang dikirim
+  sekaligus; stream berlanjut kalau setiap penulisan selesai dalam
+  seperempat detik itu, jadi kirim data besar dalam beberapa event. Lewat
+  empat kali `maxBufferedBytes`, stream langsung diakhiri: perhitungkan
+  memori sebanyak itu untuk client yang tertinggal. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
 

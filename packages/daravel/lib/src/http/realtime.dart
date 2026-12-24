@@ -746,7 +746,8 @@ final class SlowClients {
 /// It stays behind when what waits does not become less for a quarter of a
 /// second. Much for a moment (one event larger than the limit, or several
 /// at once) is no slow client: a write may end late, on a slow network and
-/// always on Windows, and until then the response takes nothing. Past four
+/// always on Windows, and until then the response takes nothing, so what
+/// waits becomes less by a whole event at a time. Past four
 /// times the limit the stream ends at once, which bounds the memory. A
 /// paused source would queue its events there instead, unbounded and
 /// unseen. With [maxBufferedBytes] null the source is paused while the
