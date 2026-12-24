@@ -123,43 +123,34 @@ void main() {
   }, testOn: 'linux');
 
   test('hands a burst on in portions, or all of it in a hurry', () async {
-    final socket = await GracefulServerSocket.bind(
-      '127.0.0.1',
-      0,
-      shared: true,
+    final slow = SlowToClose()..closed.complete();
+    final socket = await slow.boundBy(
+      () => GracefulServerSocket.bind('127.0.0.1', 0),
     );
     final taken = <Socket>[];
     socket.listen(taken.add);
 
     /// The most connections that were accepted and not handed on yet, of
-    /// 200 that waited in the kernel.
+    /// 200 that come at once.
     Future<int> mostHeld() async {
-      final ports = ReceivePort();
-      final clients = await Isolate.spawn(_connect, (
-        ports.sendPort,
-        socket.port,
-      ));
-      await ports.first;
-      _untilTheyWait(socket, 200);
       final all = taken.length + 200;
+      for (var n = 0; n < 200; n++) {
+        slow.connections.add(_Connection());
+      }
       var held = 0;
       while (taken.length < all) {
         await Future<void>.delayed(Duration.zero);
         held = max(held, socket.accepted - taken.length);
       }
-      clients.kill(priority: Isolate.immediate);
       return held;
     }
 
-    expect(await mostHeld(), greaterThan(0));
+    expect(await mostHeld(), 200 - GracefulServerSocket.portion);
     socket.isHurried = true;
     expect(await mostHeld(), 0);
     expect(socket.accepted, 400);
-    for (final end in taken) {
-      end.destroy();
-    }
     await socket.finish();
-  }, testOn: 'linux');
+  });
 
   test('what waits to be handed on when it stops is handed on', () async {
     final socket = await GracefulServerSocket.bind(
@@ -756,9 +747,18 @@ Future<void> _lateServer(SendPort ports) async {
   sleep(const Duration(seconds: 1));
 }
 
-Future<void> _connect((SendPort, int) to) => _open(to, 200);
-
-Future<void> _connectMany((SendPort, int) to) => _open(to, 1500);
+/// Tells that it begins, opens 1,500 connections, and keeps them.
+Future<void> _connectMany((SendPort, int) to) async {
+  final (ports, port) = to;
+  ports.send(null);
+  final sockets = await Future.wait([
+    for (var n = 0; n < 1500; n++) Socket.connect('127.0.0.1', port),
+  ]);
+  await Future<void>.delayed(const Duration(minutes: 1));
+  for (final socket in sockets) {
+    socket.destroy();
+  }
+}
 
 /// The same for 100 connections to each of several ports.
 Future<void> _connectEach((SendPort, List<int>) to) async {
@@ -791,19 +791,6 @@ final class _Connection extends Stream<Uint8List> implements Socket {
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-/// Tells that it begins, opens [count] connections, and keeps them.
-Future<void> _open((SendPort, int) to, int count) async {
-  final (ports, port) = to;
-  ports.send(null);
-  final sockets = await Future.wait([
-    for (var n = 0; n < count; n++) Socket.connect('127.0.0.1', port),
-  ]);
-  await Future<void>.delayed(const Duration(minutes: 1));
-  for (final socket in sockets) {
-    socket.destroy();
-  }
 }
 
 /// 1,500 connections wait in the kernel when it stops: how many it takes in.
