@@ -757,15 +757,21 @@ void main() {
       }
     });
     var looks = 0;
+    var ended = Duration.zero;
     final watch = Stopwatch()..start();
     await socket.stopAccepting(
       room: () => 60000,
-      queue: () => ++looks % 10 == 0 ? 0 : 3,
+      queue: () {
+        // The time of the last call only: to hand on those it took in takes a
+        // tick of the clock for every few of them on a Windows host.
+        ended = watch.elapsed;
+        return ++looks % 10 == 0 ? 0 : 3;
+      },
       isWindows: false,
     );
     storm.cancel();
     expect(looks, 10);
-    expect(watch.elapsedMilliseconds, lessThan(1500));
+    expect(ended.inMilliseconds, lessThan(1500));
     await socket.finish();
   });
 
