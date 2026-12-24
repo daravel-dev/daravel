@@ -65,6 +65,9 @@ void main() {
           return null;
         }
         return await utf8.decodeStream(response);
+      } on OSError {
+        // No IOException: macOS says so of a connection that was reset.
+        return null;
       } on IOException {
         return null;
       }
@@ -132,6 +135,9 @@ void main() {
         );
         final body = await utf8.decodeStream(response);
         return response.statusCode == 200 ? body : null;
+      } on OSError {
+        // No IOException: macOS says so of a connection that was reset.
+        return null;
       } on IOException {
         return null;
       } on TimeoutException {

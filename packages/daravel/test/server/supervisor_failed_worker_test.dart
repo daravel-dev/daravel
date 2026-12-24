@@ -171,6 +171,9 @@ Future<void> expectNothingListens(int port) async {
       port,
       timeout: const Duration(seconds: 5),
     );
+  } on OSError {
+    // No IOException: macOS says so of a connection that was reset.
+    return;
   } on SocketException {
     return;
   }

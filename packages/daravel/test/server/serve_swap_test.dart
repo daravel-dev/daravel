@@ -337,6 +337,10 @@ final class _Proxy {
       final HttpClientRequest forward;
       try {
         forward = await _client.get('127.0.0.1', upstream, request.uri.path);
+      } on OSError {
+        // No IOException: macOS says so of a connection that was reset.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        continue;
       } on SocketException {
         // Not connected (refused): the next server.
         await Future<void>.delayed(const Duration(milliseconds: 20));

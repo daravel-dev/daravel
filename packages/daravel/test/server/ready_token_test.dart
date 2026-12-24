@@ -87,6 +87,9 @@ void main() {
               return answer;
             }
             last = answer.body;
+          } on OSError catch (error) {
+            // No IOException: macOS says so of a connection that was reset.
+            last = '$error';
           } on IOException catch (error) {
             last = '$error';
           }

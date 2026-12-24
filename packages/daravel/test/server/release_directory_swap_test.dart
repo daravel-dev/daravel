@@ -78,6 +78,8 @@ void main() {
         if (now['pid'] != before) {
           return now;
         }
+      } on OSError {
+        // No IOException: macOS says so of a connection that was reset.
       } on IOException {
         // Not back yet.
       }

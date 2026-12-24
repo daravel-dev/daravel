@@ -357,6 +357,8 @@ void main() {
       await supervisor.start();
       try {
         await _get(port, '/provider-fatal?kind=$kind');
+      } on OSError {
+        // No IOException: macOS says so of a connection that was reset.
       } on IOException {
         // The worker can die before its answer is written.
       } on TimeoutException {

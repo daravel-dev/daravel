@@ -341,6 +341,9 @@ Future<void> _endWorker(int port, String name) async {
       final request = await client.get('127.0.0.1', port, '/die/$name');
       final response = await request.close();
       await response.drain<void>();
+    } on OSError {
+      // No IOException: macOS says so of a connection that was reset.
+      return;
     } on IOException {
       return; // The connection ended with the isolate.
     } finally {
