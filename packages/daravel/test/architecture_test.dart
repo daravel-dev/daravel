@@ -629,6 +629,8 @@ const Map<String, String> _knownFutureFields = {
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
   'database/database_manager.dart:rollbacks': 'completed with no error',
+  'database/postgres/pg_connection.dart:_blocked':
+      'never fails (it is _cancelling, and what comes after it)',
   'database/postgres/pg_connection.dart:_cancelling':
       'never fails (it closes the connection instead)',
   'database/postgres/pg_connection.dart:_closed': 'completed with no error',
