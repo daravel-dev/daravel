@@ -104,18 +104,24 @@ Future<void> otherIsolate(List<Object> args) async {
 /// connection of its own, and says what came back.
 Future<void> _ask(({SendPort to, int port, String path, int count}) ask) async {
   ask.to.send(null);
-  ask.to.send(
-    await Future.wait([
-      for (var n = 0; n < ask.count; n++)
-        requestWhen(ask.port, Future<void>.value(), path: ask.path),
-    ]),
-  );
+  // Whoever cannot connect says so too: an error would end the isolate, and
+  // the test would wait for its answers for ever.
+  Future<String> one() async {
+    try {
+      return await requestWhen(ask.port, Future<void>.value(), path: ask.path);
+    } on Object catch (error) {
+      return 'not connected: $error';
+    }
+  }
+
+  ask.to.send(await Future.wait([for (var n = 0; n < ask.count; n++) one()]));
 }
 
 /// How many connect before the server accepts any: no more than the queue of
-/// every system holds. Linux takes 4096 of them, Windows shortens the queue
-/// without a word and refuses who comes then: such a client tries again for
-/// two seconds, and may find the port closed.
+/// every system holds. Linux takes 4096 of them, macOS 128
+/// (`kern.ipc.somaxconn`), and Windows shortens the queue without a word and
+/// refuses who comes then: such a client tries again for two seconds, and may
+/// find the port closed.
 int waiting(int onLinux) => Platform.isLinux ? onLinux : 120;
 
 Application drainApp() =>
