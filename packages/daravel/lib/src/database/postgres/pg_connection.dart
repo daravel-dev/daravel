@@ -1572,6 +1572,9 @@ final class PgWireConnection implements PgConnection {
       }
     }
     _active = call;
+    if (!call.cancellable) {
+      transaction?.isEndSent = true;
+    }
     if (_settings.sharedReads > 1) {
       call.begun = now ?? pgNow();
     }
@@ -2662,6 +2665,9 @@ final class PgWireConnection implements PgConnection {
         if (error is PgServerError && !endsConnection(error)) {
           rethrow; // The server has refused it.
         }
+        if (!transaction.isEndSent) {
+          rethrow; // It waited for a cancel, and the connection ended first.
+        }
         throw unknownCommit(error);
       }
       if (transaction.failure case final failure?) {
@@ -2886,6 +2892,10 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   /// Whether it takes no more statements: its body is done, or a COMMIT or
   /// ROLLBACK is on its way.
   bool isOver = false;
+
+  /// Whether that COMMIT or ROLLBACK was given to the socket, and does not
+  /// wait for its turn any more.
+  bool isEndSent = false;
 
   @override
   Future<List<Map<String, Object?>>> select(
