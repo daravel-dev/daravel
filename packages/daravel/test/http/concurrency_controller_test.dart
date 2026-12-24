@@ -69,6 +69,36 @@ void main() {
     });
   });
 
+  test('a pool that gives connections again refuses nobody whose turn comes '
+      'soon, before the next reading as well', () {
+    final use = PoolUse(2);
+    for (var n = 0; n < 4; n++) {
+      use.join();
+    }
+    // None is given: longer than the limit and the patience.
+    var now = 0;
+    for (; now <= 250000; now += 5000) {
+      use.look(now, 30000);
+    }
+    expect(use.noneFreeForUs, isNotNull);
+    void give() {
+      use
+        ..leave()
+        ..moved();
+    }
+
+    give();
+    use.look(now, 30000);
+    expect(use.noneFreeForUs, isNotNull, reason: 'one of two, for three');
+    give();
+    expect(use.noneFreeForUs, isNull);
+    // A long line is not served soon because two were given.
+    for (var n = 0; n < 40; n++) {
+      use.join();
+    }
+    expect(use.noneFreeForUs, isNotNull);
+  });
+
   group('a busy pool with a queue', () {
     test('brings the limit to what uses its connections, and two', () {
       start(ConcurrencyController(min: 1));
@@ -190,6 +220,20 @@ void main() {
       expect(controller.decreases, 0);
     });
 
+    test('is none that is asked for 1000 a second or more, while its '
+        'connections come back quickly: the worker is starting handlers', () {
+      pool.asked += 100;
+      expect(read(running: 400, waiting: 390, perSecond: 400), 12);
+    });
+
+    test('is one of slow queries, whatever is asked of it', () {
+      pool.asked += 1000;
+      expect(read(running: 400, waiting: 390, perSecond: 0), open);
+      pool.asked += 1000;
+      pool.handedOut += 4;
+      expect(read(running: 400, waiting: 390, perSecond: 0), open);
+    });
+
     test('is one that hands out fewer than 1000 a second', () {
       // The last reading of a window decides between 50 and 49.
       read(running: 400, waiting: 390, perSecond: 1000, forMs: 45);
@@ -286,6 +330,18 @@ void main() {
           read(running: 70, waiting: 20, elsewhere: 50, forMs: 5);
         }
         expect(controller.limit, 22);
+      }
+    });
+
+    test('one whose driver says that it has no connections is asked and '
+        'gives none: that is no busy pool', () {
+      final none = PoolUse(0);
+      pools.add(none);
+      for (var n = 0; n < 100; n++) {
+        none
+          ..waiting = 50
+          ..asked += 100;
+        expect(read(running: 60, perSecond: 0, elsewhere: 50, forMs: 5), open);
       }
     });
 
@@ -438,11 +494,18 @@ void main() {
     expect(read(running: 400, waiting: 390, forMs: 5), 12);
   });
 
-  test('a pool is idle once no handler used it for a window', () {
-    expect(pool.isIdle, isFalse, reason: '40 were handed out');
-    read(perSecond: 0);
-    expect(pool.isIdle, isTrue);
-    pool.waiting = 1;
-    expect(pool.isIdle, isFalse);
+  test('a pool is idle once no handler at work has used it, and none has '
+      'asked it for two windows', () {
+    pool
+      ..users = 1
+      ..asked = 1;
+    expect(pool.isIdle(0), isFalse);
+    expect(pool.isIdle(5000000), isFalse, reason: 'its handler is at work');
+    pool.users = 0;
+    expect(pool.isIdle(5005000), isFalse);
+    expect(pool.isIdle(5099000), isFalse);
+    expect(pool.isIdle(5100000), isTrue);
+    pool.asked++;
+    expect(pool.isIdle(5105000), isFalse);
   });
 }

@@ -62,7 +62,8 @@ const Map<String, Set<String>> allowedDependencies = {
     'observability',
     'database',
   },
-  'cache': {'foundation', 'database', 'server'},
+  // A lock file that the file store cannot use is logged.
+  'cache': {'foundation', 'database', 'server', 'logging'},
   'events': {'foundation', 'queue'},
   'queue': {
     'foundation',
@@ -423,9 +424,9 @@ const Map<String, (int, String)> _knownDotReaders = {
         'date of `after` (`+1 day`)',
   ),
   'rules.dart: num.tryParse': (
-    5,
+    4,
     'values and rule parameters: the input of `numeric` and of the size '
-        'rules, a `dimensions` constraint, a parameter compared loosely',
+        'rules, a `dimensions` constraint',
   ),
   'rule_parser.dart: int.parse': (1, 'an integer parameter of the DSL'),
   'rule_parser.dart: num.parse': (1, 'a number parameter of the DSL'),
@@ -461,7 +462,11 @@ const Map<String, (int, String)> _knownLongLived = {
     1,
     'the relay loop\'s notifications; the loop starts detached',
   ),
-  'broadcasting/pusher_server.dart': (1, 'per WebSocket connection'),
+  'broadcasting/pusher_server.dart': (
+    2,
+    'per WebSocket connection: what its client sends, and the messages of '
+        'each channel it subscribes to',
+  ),
   'concurrency/kept_timer.dart': (
     1,
     'at the entry of an isolate, where no request runs',
@@ -472,16 +477,24 @@ const Map<String, (int, String)> _knownLongLived = {
         'migrator, in a command); cancelled when it is released',
   ),
   'database/database_manager.dart': (1, 'NotifyingDriver.listen, a call'),
+  'database/postgres/pg_connection.dart': (
+    2,
+    'the socket of a connection and that of a cancel; both open in the root '
+        'zone',
+  ),
+  'database/postgres/pg_transport.dart': (
+    1,
+    'the answer to an SSLRequest, for as long as the socket opens',
+  ),
   'database/postgres_driver.dart': (
     1,
     'LISTEN for its caller: the detached relay loop, or a worker loop',
   ),
   'foundation/application.dart': (
-    4,
+    3,
     'coordinator.listen() at boot; a streamed body read by '
         'Application.handle, in its request zone until the body ends; '
-        'the DatabaseManager query listener of serve(), removed when the '
-        'engine stops; the APP_DEBUG query log listener, a function added '
+        'the APP_DEBUG query log listener, a function added '
         'when the DatabaseManager is made (no stream, no zone kept)',
   ),
   'foundation/embedded_workers.dart': (4, 'embedded workers, at boot'),
@@ -510,8 +523,9 @@ const Map<String, (int, String)> _knownLongLived = {
   'http/graceful_server_socket.dart': (1, 'the server socket, at start'),
   'http/multipart.dart': (2, 'per request body'),
   'http/request_framing.dart': (
-    1,
-    'per connection: dart:io reads it through the framing check',
+    2,
+    'per connection: dart:io reads it through the framing check; per '
+        'response held in memory: its head, kept until its body comes',
   ),
   'http/realtime.dart': (
     2,
@@ -519,9 +533,9 @@ const Map<String, (int, String)> _knownLongLived = {
         'with the response',
   ),
   'http/request.dart': (
-    1,
-    'per request body read; one refused while reading is left to the '
-        'server, which answers and closes the connection',
+    2,
+    'per request body read, whole or as a stream; one refused while reading '
+        'is left to the server, which answers and closes the connection',
   ),
   'http/response.dart': (
     1,
@@ -531,6 +545,10 @@ const Map<String, (int, String)> _knownLongLived = {
   'http/server_engine.dart': (
     6,
     'the engine at start (lag sampler, sockets), and per connection',
+  ),
+  'http/transport_handshake.dart': (
+    1,
+    'the empty body of a WebSocket handshake, never listened to',
   ),
   'mail/smtp.dart': (1, 'per SMTP connection, closed after the send'),
   'observability/live_doctor.dart': (
@@ -584,7 +602,15 @@ const Map<String, String> _knownFutureFields = {
   'broadcasting/cluster.dart:_loop':
       'the relay loop, awaited only by close() at shutdown',
   'broadcasting/cluster.dart:_wake': 'wakes the relay loop; one owner',
+  'broadcasting/cluster.dart:_returning':
+      'each completed with no error, in the finally of _restore',
   'broadcasting/pusher_server.dart:_leaveFailed': 'completed with no error',
+  'broadcasting/pusher_server.dart:_ended':
+      'per connection, one zone; completed with no error',
+  'broadcasting/pusher_server.dart:_closing':
+      'per connection, one zone: awaited by the end of the same connection',
+  'broadcasting/pusher_server.dart:done':
+      'completed with no error, in the finally of its subscription',
   'broadcasting/pusher_server.dart:_serving':
       'each completed with no error, in the finally of its connection',
   'cache/cache.dart:_turn':
@@ -599,10 +625,28 @@ const Map<String, String> _knownFutureFields = {
   'concurrency/compute_pool.dart:completer': 'one worker spawn, one owner',
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_done': 'completed with no error',
+  'database/database_manager.dart:_quiet': 'completed with no error',
   'database/database_manager.dart:_waiting': 'completed with no error',
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
   'database/database_manager.dart:rollbacks': 'completed with no error',
+  'database/postgres/pg_connection.dart:_blocked':
+      'never fails (it is _cancelling, and what comes after it)',
+  'database/postgres/pg_connection.dart:_cancelling':
+      'never fails (it closes the connection instead)',
+  'database/postgres/pg_connection.dart:_closed': 'completed with no error',
+  'database/postgres/pg_connection.dart:_ended': 'completed with no error',
+  'database/postgres/pg_connection.dart:_loggingIn':
+      'awaited only by the connect() that made it',
+  'database/postgres/pg_connection.dart:_over': 'completed with no error',
+  'database/postgres/pg_connection.dart:done':
+      'awaited only by the caller of its statement; others have _over',
+  'database/postgres/pg_connection.dart:quiet': 'completed with no error',
+  'database/postgres/pg_connection.dart:settled': 'completed with no error',
+  'database/postgres/pg_connection.dart:stopping':
+      'never fails (a cancel for others keeps its error); awaited with a limit',
+  'database/postgres/pg_pool.dart:turn':
+      'awaited only by the one who waits for a connection',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',
@@ -612,6 +656,14 @@ const Map<String, String> _knownFutureFields = {
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
   'queue/queue_manager.dart:settled': 'completed with no error',
   'server/supervisor.dart:releasing': 'in one zone; it never fails',
+  'foundation/container.dart:made':
+      'heard once, in the zone that made it; who asks in another error zone '
+      'gets one of _given',
+  'foundation/container.dart:_ended':
+      'completed with no error; the failure is kept beside it',
+  'foundation/container.dart:_given':
+      'one for each error zone, given only there, and ignored: '
+      'pending_singleton_test',
   'foundation/embedded_workers.dart:_stopped':
       'the first stop, completing without an error for later callers',
   'foundation/embedded_workers.dart:_spawning':
@@ -635,9 +687,18 @@ const Map<String, String> _knownFutureFields = {
       'per connection, completed with no error',
   'http/graceful_server_socket.dart:_stopping':
       'the server socket, one owner (stop, HttpServer.close); never fails',
+  'http/graceful_server_socket.dart:_closing':
+      'the server socket, one owner (stop, HttpServer.close); never fails',
   'http/graceful_server_socket.dart:_finishing':
       'the server socket, one owner (stop, HttpServer.close); never fails',
+  'http/graceful_server_socket.dart:_isFinishing': 'completed with no error',
+  'http/graceful_server_socket.dart:_isFull':
+      'completed with no error; awaited by the stop of the socket only',
+  'http/handler_gate.dart:turn':
+      'one request in line for its handler; completed with no error',
   'http/kernel.dart:result': 'per request, one zone',
+  'http/server_transport.dart:written':
+      'has its value from the start, of the root zone',
   'http/middleware/maintenance_mode.dart:_reading':
       'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
@@ -648,6 +709,7 @@ const Map<String, String> _knownFutureFields = {
   'http/server_engine.dart:_closed': 'completed with no error',
   'http/server_engine.dart:_idle':
       'completed with no error; awaited by the drain of stop() only',
+  'http/server_engine.dart:_force': 'completed with no error',
   'http/server_engine.dart:_grace':
       'completed with no error; awaited by the drain of stop() only',
   'http/server_engine.dart:_arrival': 'completed with no error',
@@ -675,6 +737,7 @@ const Map<String, String> _knownFutureFields = {
   'server/process_supervisor.dart:_incomingFailed':
       'completed with a reason, never an error; one swap at a time',
   'server/supervisor.dart:_done': 'completed with no error',
+  'server/supervisor.dart:_finishing': 'the last worker has ended: completed with no error, waited for by stop()',
   'server/supervisor.dart:_cleanups':
       'session endings: catchError logs every error, never fails',
   'server/supervisor.dart:_terminations':

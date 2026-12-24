@@ -395,6 +395,20 @@ Streaming bounds memory, not CPU: the rows are still decoded and encoded
 to hold comfortably, or that a client should start reading before the last
 page query has run; paginate when it can.
 
+### Large answers and slow readers
+
+`Response.text`, `Response.html` and `Response.json` make the whole body first,
+and it stays in memory until its client has read the last byte. With a few
+kilobytes nobody notices. 200 clients that read an answer of 8 MB slowly held
+1.8 GB on `dart:io` and 668 MB on the native engine, and while the 200 bodies were
+made, other requests of the same isolates waited up to 2.9 seconds.
+
+Send what is large in pieces: `Response.stream` or `Response.streamJson` for what
+is made for the request, `Response.file` or a [disk](#files) for what is stored.
+They read on only as fast as the client does. A proxy that buffers answers
+(nginx does) takes the slow client off the application, as long as the answer
+fits its buffers.
+
 ## Server-sent events and WebSockets
 
 `Response.sse` is Laravel's `response()->eventStream()`: each item of the
@@ -817,13 +831,24 @@ As in Laravel, every error but 401 and 422 is written pretty-printed (four
 spaces, `/` unescaped: `Handler::prepareJsonResponse`), and 401 `Unauthenticated.`
 and 422 bodies are compact, so clients that compare bytes see the same body.
 
+A handler that answers with a status below 200 is a mistake: such a status
+ends no request, and the client would take the next answer on the connection
+for this one. Daravel sends a `500` and logs the status.
+
 Register custom renderers with `withExceptions((e) => e.render<MyError>((error,
 request) => Response.json({...}, status: 409)))`. A renderer may be
 `async`: it can write an audit row or read a translation before it answers.
 
+An error that is a `500` is logged with its stack trace. When the same one (type,
+text and place; numbers in the text count only as a status or a code) comes more
+than five times a second, the rest is counted: one line a second then says how
+many were left out (`suppressed`) and has the stack trace once a minute, so that
+a page that fails for everybody does not fill the disk. A reporter (`e.report`)
+hears of each.
+
 ### An error page of your own
 
-A renderer for `Object` sees every error, so it has to say what is a `503`:
+A renderer for `Object` sees every error, so it needs the status of each:
 
 <!-- include: packages/daravel_session/test/error_page_outage_test.dart#error-page -->
 ```dart
@@ -835,13 +860,9 @@ e.render<Object>((error, request) {
       error is AuthenticationException) {
     return null;
   }
-  final (int status, Map<String, String> headers) = switch (error) {
-    HttpException() => (error.status, error.headers),
-    // Busy or gone, not broken.
-    PoolExhaustedException() ||
-    CacheUnreachableException() => (503, {'retry-after': '2'}),
-    _ => (500, {}),
-  };
+  // 503 with Retry-After for what is busy or gone, but not when something
+  // is saved already.
+  final (:status, :headers) = e.statusOf(error, request);
   // The store of the sessions may be what is down.
   final session = request.sessionOrNull;
   final notice = session == null || session.isUnavailable
@@ -860,10 +881,15 @@ e.render<Object>((error, request) {
   down, a session kept there cannot be read, and reading it throws. A layout that
   shows a flash message reads it, so ask `isUnavailable` first
   ([When the store is gone](sessions.md#when-the-store-is-gone)).
-- **Pass `error.headers` on.** They hold the `Retry-After` of a session or a
-  denylist that is down, the `Allow` of a `405` and what `abort` was given. A full
-  database pool and a cache that is down are no `HttpException`: give them `503`
-  and a `Retry-After` of your own.
+- **Take the status and the headers from `e.statusOf`**: they are those of the
+  answer Daravel gives by itself. The headers hold the `Allow` of a `405`, what
+  `abort` was given, and the `Retry-After` of a full database pool or of a
+  database, a cache or a session store that is down.
+- **Do not answer `503` by the type of the error.** The same
+  `DatabaseUnreachableException` is a `500` without `Retry-After` when it comes
+  after something was saved, in `DB.afterCommit` for example: a client that sends
+  the request again would write it twice. The type does not say so; `statusOf`
+  does.
 
 When a renderer fails, or the page it renders, the client still gets the answer to
 the error it was for: its status and its headers, as JSON or, for a browser, as a

@@ -10,8 +10,12 @@ export 'src/database/database_config.dart';
 export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';
 export 'src/database/advisory_lock.dart';
-export 'src/database/query_executor.dart' hide PoolWaitMetrics;
+export 'src/database/query_executor.dart'
+    hide LostTransaction, PoolWaitMetrics, fullServerWarning;
 export 'src/database/schema/blueprint.dart';
+// For the migrations of the framework's packages.
+// ignore: invalid_export_of_internal_element
+export 'src/database/schema/connection_tables.dart';
 export 'src/database/schema/migration.dart';
 export 'src/database/schema/schema_builder.dart';
 export 'src/database/sqlite_driver.dart';

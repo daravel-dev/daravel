@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'cancellation.dart';
+import 'detached.dart';
 
 /// The result of one computation awaited by several callers that may run
 /// in different zones: requests, jobs, connections.
@@ -19,6 +20,10 @@ import 'cancellation.dart';
 /// not cancelled with the caller that started it
 /// ([CancellationToken.uncancellable]): the others still wait for it.
 ///
+/// It does run in the zone of that caller, with its scope, its transaction
+/// and its log context, and the caller may end first. Work that takes
+/// nothing from there starts with [SharedResult.detached].
+///
 /// ```dart
 /// final pending = _inFlight[key] ??= SharedResult(() => load(key));
 /// try {
@@ -30,6 +35,13 @@ import 'cancellation.dart';
 final class SharedResult<T> {
   /// Starts [compute] now, in the current zone.
   SharedResult(Future<T> Function() compute) : _settled = _settle(compute);
+
+  /// Starts [compute] now, outside the request, job or command of the
+  /// current zone (`runDetachedAsync`, under [name]): what belongs to all
+  /// who wait uses nothing of the one that came first, whose scope or
+  /// transaction may be over before the work is.
+  SharedResult.detached(Future<T> Function() compute, {required String name})
+    : this(() => runDetachedAsync(compute, name: name).value);
 
   final Future<_Outcome<T>> _settled;
 

@@ -91,11 +91,11 @@ atau Redis Cluster, yang hanya punya database 0. Dalam keadaan itu, kosongkan
 cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 
 ## Konfigurasi
-<!-- sha256:97dbe4cdc60c -->
+<!-- sha256:e30b7cc217c1 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
-| `REDIS_URL` | tidak ada | `redis://` atau `rediss://` (TLS), `user:password@host:port/database`; `redis+sentinel://` dan `redis+cluster://` mendaftar beberapa host ([di bawah](#sentinel-dan-cluster)). Menggantikan variabel di bawah |
+| `REDIS_URL` | tidak ada | `redis://` atau `rediss://` (TLS), `user:password@host:port/database`; `redis+sentinel://` dan `redis+cluster://` mendaftar beberapa host ([di bawah](#sentinel-dan-cluster)). Menggantikan `REDIS_HOST`, `REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS`, `REDIS_MODE`, `REDIS_NODES`, `REDIS_SENTINEL_SERVICE`, dan `REDIS_DB`, bukan variabel lain di bawah: cache tetap memakai `REDIS_CACHE_DB` (1), juga jika URL-nya menyebut database. Di Laravel database itu juga milik cache, jadi untuk berbagi cache isi `REDIS_CACHE_DB` dengan nomor yang sama |
 | `REDIS_HOST`, `REDIS_PORT` | `127.0.0.1`, `6379` | Server |
 | `REDIS_USERNAME`, `REDIS_PASSWORD` | tidak ada | User ACL (Redis 6+) dan password |
 | `REDIS_DB`, `REDIS_CACHE_DB` | `0`, `1` | Database koneksi `default` dan `cache`, seperti di Laravel |
@@ -258,7 +258,7 @@ maupun hilang di antaranya. Semua listener sebuah channel dalam satu isolate
 berbagi satu koneksi `XREAD BLOCK`.
 
 ## Facade `Redis`
-<!-- sha256:04f2cdb56eff -->
+<!-- sha256:c1a3a3bd24fb -->
 
 ```dart
 await Redis.set('greeting', 'halo', ttl: 5.minutes);
@@ -327,6 +327,58 @@ final entries = await Redis.command([
   '>',
 ]);
 ```
+
+Pipeline yang berisi perintah blocking berjalan utuh di koneksinya sendiri,
+sesuai urutannya. Begitu juga transaksi, yang dikirim sebagai satu pipeline:
+
+```dart
+final replies = await Redis.connection().pipeline([
+  ['MULTI'],
+  ['DECRBY', 'stock:7', 1],
+  ['RPUSH', 'orders', '7'],
+  ['EXEC'],
+]);
+final [stock, orders] = replies.last! as List;
+```
+
+Di setiap isolate, paling banyak delapan transaksi, atau pipeline dengan
+`SELECT`, berjalan bersamaan, sehingga lonjakan request tidak membuka satu
+koneksi untuk masing-masing. Yang berikutnya mengantre sesuai urutan datang.
+Waktu tunggunya termasuk dalam `REDIS_COMMAND_TIMEOUT`: bila terlewati,
+pipeline gagal dengan `RedisConnectionException` yang menyatakan bahwa tidak
+ada yang dikirim. Pipeline yang memblok tidak ikut antrean ini.
+
+Bila dikirim sendiri, `Redis.command(['MULTI'])` melempar
+`UnsupportedError`: semua pemanggil di satu isolate berbagi koneksinya,
+sehingga perintah dari request lain akan ikut berjalan di dalam transaksi.
+`EXEC`, `DISCARD`, `WATCH`, `UNWATCH`, dan `SELECT` ditolak dengan alasan
+yang sama. Untuk membaca di antara `WATCH` dan `MULTI`, buka koneksi sendiri
+lalu tutup setelah selesai; di cluster, semua transaksi memakai cara ini,
+dengan `dedicated(key: 'stock:7')`:
+
+```dart
+final own = await Redis.connection().dedicated();
+try {
+  await own.send(['WATCH', 'stock:7']);
+  final stock = int.parse(await own.send(['GET', 'stock:7']) as String? ?? '0');
+  if (stock > 0) {
+    await own.send(['MULTI']);
+    await own.send(['DECRBY', 'stock:7', 1]);
+    final done = await own.send(['EXEC']); // null: someone else changed it
+  }
+} finally {
+  await own.close();
+}
+```
+
+`SUBSCRIBE` dan sejenisnya (pakai `Redis.subscribe`), `MONITOR`, `SYNC`,
+`CLIENT REPLY`, `HELLO` dengan versi, `AUTH`, `RESET`, dan `QUIT` juga
+ditolak di dalam pipeline. Database dipilih dengan `REDIS_DB`,
+`REDIS_CACHE_DB`, atau di URL.
+
+Sebuah perintah mengirim argumennya sebagaimana adanya saat perintah itu
+diminta. Nilainya berupa teks, angka, atau byte (`List<int>`); selain itu,
+yang dikirim adalah hasil `toString()`-nya.
 
 ## Perintah
 <!-- sha256:08799172fb03 -->

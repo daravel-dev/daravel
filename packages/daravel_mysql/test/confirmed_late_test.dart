@@ -63,4 +63,69 @@ void main() {
       throwsA(isA<StatementTimeoutException>()),
     );
   });
+
+  test('a write that answers with rows after its time may be saved', () async {
+    // The rows of `RETURNING`: the server has not said that it stopped it.
+    answerWhenStopped();
+    await open();
+    await expectLater(
+      driver.select('INSERT INTO t VALUES (?) RETURNING n', [7]),
+      throwsA(
+        isA<StatementTimeoutException>()
+            .having((e) => e.isUnanswered, 'isUnanswered', isTrue)
+            .having(driver.mayStillRun, 'mayStillRun', isTrue),
+      ),
+    );
+  });
+
+  test('a write whose OK comes with the end of the connection', () async {
+    await open();
+    server.answer = (value, right) {
+      // The bytes go out, and then the connection is closed.
+      scheduleMicrotask(server.drop);
+      return MySqlReply.ok();
+    };
+    expect(await driver.execute('INSERT INTO t VALUES (?)', [7]), 0);
+  });
+
+  test('a COMMIT whose OK comes with the end of the connection', () async {
+    await open();
+    server.other = (_, text) {
+      if (text == 'COMMIT') {
+        scheduleMicrotask(server.drop);
+        return MySqlReply.ok();
+      }
+      return null;
+    };
+    var runs = 0;
+    await driver.transaction((tx) async {
+      runs++;
+      await tx.select('SELECT ? AS n', [1]);
+    });
+    expect(runs, 1);
+  });
+
+  test('a value that cannot be sent fails its own statement only', () async {
+    await open();
+    final got = await driver.transaction(
+      (tx) => Future.wait([
+        for (final value in [1, Object(), 2, _Throws(), 3])
+          tx
+              .select('SELECT ? AS n', [value])
+              .then<Object?>(
+                (rows) => rows.single['n'],
+                onError: (Object error) => 'refused',
+              ),
+      ]),
+    );
+    expect(got, [1, 'refused', 2, 'refused', 3]);
+    expect((await driver.select('SELECT ? AS n', [4])).single['n'], 4);
+  });
+}
+
+final class _Throws {
+  Object toJson() => throw StateError('no');
+
+  @override
+  String toString() => throw StateError('no');
 }

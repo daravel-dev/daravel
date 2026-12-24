@@ -1,6 +1,6 @@
 name: daravel_native
 description: An experimental native HTTP engine for Daravel (DARAVEL_ENGINE=native), for use behind a reverse proxy. dart:io stays the default.
-version: 1.32.1
+version: 1.33.0
 homepage: https://daravel.dev
 repository: https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native
 issue_tracker: https://github.com/daravel-dev/daravel/issues
@@ -19,8 +19,13 @@ environment:
 resolution: workspace
 
 dependencies:
-  daravel: ^1.32.1
+  # The build hook of the native core (experimental), which checks the SHA-256
+  # of what it fetches (crypto).
+  code_assets: '>=1.1.0 <3.0.0'
+  crypto: ^3.0.7
+  daravel: ^1.33.0
   ffi: ^2.1.0
+  hooks: ^2.0.0
   meta: ^1.16.0
   # Below 2.2: relic_native's prebuilt library holds code of others, and
   # THIRD_PARTY_NOTICES.md lists what is in 2.1.1; what a later version
@@ -30,6 +35,6 @@ dependencies:
   relic_native: '>=2.1.1 <2.2.0'
 
 dev_dependencies:
-  daravel_test: ^1.32.1
+  daravel_test: ^1.33.0
   path: ^1.9.0
   test: ^1.33.0

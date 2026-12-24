@@ -222,7 +222,9 @@ final class UrlDownloader {
   static String _failure(Object error) => switch (error) {
     HandshakeException() ||
     CertificateException() => 'the TLS handshake failed',
-    SocketException() => 'the connection failed',
+    // The second as `dart:io` tells of a connection that is reset the moment
+    // it is made.
+    SocketException() || OSError() => 'the connection failed',
     _ => 'the request failed',
   };
 

@@ -81,7 +81,15 @@ final class _PulseProvider extends ServiceProvider {
     container.instance<PulseRecorder>(recorder);
     if (database && !own) {
       final db = container.make<DatabaseManager>();
-      if (_onSqlite(db, config.storageConnection) &&
+      // ignore: invalid_use_of_internal_member (the framework's own)
+      final connection = ConnectionTables.connectionOf(
+        db,
+        container.make<ConfigRepository>(),
+        config.storageConnection,
+      );
+      // Not where another database stands in for the one of the setting.
+      if (connection == config.storageConnection &&
+          _onSqlite(db, connection) &&
           !config.storageAllowSqlite) {
         throw ConfigException(
           'PULSE_STORAGE_DRIVER=database needs a database server '
@@ -94,10 +102,7 @@ final class _PulseProvider extends ServiceProvider {
         );
       }
       container.instance<PulseStorage>(
-        DatabasePulseStorage(
-          container.make<DatabaseManager>(),
-          connection: config.storageConnection,
-        ),
+        DatabasePulseStorage(db, connection: connection),
       );
     }
     if (config.enabled) {
@@ -276,25 +281,21 @@ abstract final class Pulse {
           // Once until a write succeeds again, not every few seconds.
           if (!writer.failing) {
             writer.failing = true;
-            container.tryMake<Logger>()?.warning(_failure(error));
+            container.tryMake<Logger>()?.warning(_failure(error, container));
           }
         }
       }),
     );
   }
 
-  static final RegExp _missingTable = RegExp(
-    "no such table|doesn't exist|does not exist|undefined table",
-    caseSensitive: false,
-  );
-
-  static String _failure(Object error) {
-    final text = '$error';
-    return text.contains('daravel_pulse_') && _missingTable.hasMatch(text)
-        ? "Pulse's tables are missing: list CreatePulseTables in the "
-              'migrations and run them (dartisan migrate). $text'
-        : 'Pulse could not write to its storage: $text';
-  }
+  static String _failure(Object error, Container container) =>
+      container.tryMake<DatabaseManager>()
+          // ignore: invalid_use_of_internal_member (the framework's own)
+          ?.missingTable(error, CreatePulseTables.tables) ==
+          null
+      ? 'Pulse could not write to its storage: $error'
+      : "Pulse's tables are missing: list CreatePulseTables in the "
+            'migrations and run them (dartisan migrate). $error';
 
   /// Registers the page and its API under [path], each request authorized
   /// after [middleware] (see `withPulse`).
@@ -453,7 +454,7 @@ abstract final class Pulse {
         (error) {
           // The dashboard still answers, with this isolate alone.
           container.tryMake<Logger>()?.warning(
-            _failure(error).replaceFirst('write to', 'read'),
+            _failure(error, container).replaceFirst('write to', 'read'),
           );
           return [recorder.report()];
         },
@@ -575,10 +576,10 @@ abstract final class Pulse {
     (_) => {'count': null, 'recent': const <Object?>[]},
   );
 
-  /// The transaction this read would join. A connection name belongs to
+  /// The transactions this read could join. A connection name belongs to
   /// its manager, which can differ from the application's even when both
   /// connections have the same name.
-  static (DatabaseManager, String)? _transactionFor(
+  static (DatabaseManager, List<String>)? _transactionsFor(
     Container container,
     Object source,
   ) {
@@ -587,22 +588,19 @@ abstract final class Pulse {
           DatabaseQueue(:final db, :final connection) ||
           DatabaseFailedJobProvider(:final db, :final connection):
         return db.inTransactionOn(connection)
-            ? (db, connection ?? db.config.defaultConnection)
+            ? (db, [connection ?? db.config.defaultConnection])
             : null;
       case NonDatabaseQueueDriver() || MemoryFailedJobProvider():
         return null;
       default:
         // An application wrapper could use any configured connection.
-        // Only the innermost transaction is visible to its queries.
         final db = container.tryMake<DatabaseManager>();
-        if (db != null) {
-          for (final name in db.config.connections.keys) {
-            if (db.inTransactionOn(name)) {
-              return (db, name);
-            }
-          }
-        }
-        return null;
+        final open = [
+          if (db != null)
+            for (final name in db.config.connections.keys)
+              if (db.inTransactionOn(name)) name,
+        ];
+        return open.isEmpty ? null : (db!, open);
     }
   }
 
@@ -623,24 +621,34 @@ abstract final class Pulse {
     } on Object catch (error) {
       return fallback(error);
     }
-    final transaction = _transactionFor(container, source);
-    if (transaction == null) {
+    final transactions = _transactionsFor(container, source);
+    if (transactions == null) {
       try {
         return await read(source).timeout(_dashboardRead);
       } on Object catch (error) {
         return fallback(error);
       }
     }
-    final (db, name) = transaction;
+    final (db, names) = transactions;
     try {
-      return await db.transaction(() => read(source), connection: name);
+      // A savepoint on each.
+      var guarded = () => read(source);
+      for (final name in names) {
+        final inner = guarded;
+        guarded = () => db.transaction(inner, connection: name);
+      }
+      return await guarded();
     } on Object catch (error, stack) {
       // Includes a SAVEPOINT refused by an already aborted PostgreSQL
       // transaction and a lost savepoint after a MySQL deadlock. No probe
       // query reaches the application's listeners.
-      if (!db.transactionUsableOn(name)) {
+      final ended = [
+        for (final name in names)
+          if (!db.transactionUsableOn(name)) name,
+      ];
+      if (ended.isNotEmpty) {
         Error.throwWithStackTrace(
-          PulseTransactionEndedException([name], error),
+          PulseTransactionEndedException(ended, error),
           stack,
         );
       }
@@ -751,7 +759,9 @@ final class PulseMiddleware implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) async {
     final path = request.path;
-    if (path == except || path.startsWith('$except/')) {
+    // At `/` everything starts with it: only the dashboard's own polling.
+    if (path == except ||
+        (except == '/' ? path == '/api/stats' : path.startsWith('$except/'))) {
       return next(request);
     }
     final stopwatch = Stopwatch()..start();

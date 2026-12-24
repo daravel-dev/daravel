@@ -353,7 +353,7 @@ batasan yang diketahui.
   worker-nya lalu dibunuh oleh `retry_after`, sebelum timeout-nya.
 
 ### Worker yang dibunuh dan yang crash
-<!-- sha256:27328b22ac9f -->
+<!-- sha256:f62c52272800 -->
 
 | Yang terjadi | Worker | Job-nya |
 | :-- | :-- | :-- |
@@ -370,7 +370,10 @@ memeriksanya (`AttemptReclaimableQueueDriver`): job yang sudah lepas dari
 worker sesaat sebelum worker itu mati (di-release, atau gagal dengan sisa
 tries) dan sejak itu di-reserve worker lain tetap dipegang worker lain itu,
 dan master mencatat di log bahwa job itu bukan lagi reservation worker yang
-dibunuh. Queue driver buatan sendiri yang hanya mengimplementasikan
+dibunuh. Di Redis, worker juga melaporkan identitas reservation-nya
+(`ReservationReclaimableQueueDriver`), jadi hal yang sama berlaku untuk job
+yang sejak itu di-retry dan attempt-nya sudah sama banyak lagi. Queue driver
+buatan sendiri yang hanya mengimplementasikan
 `ReclaimableQueueDriver` di-reclaim berdasarkan id, seperti sebelumnya.
 Laravel Horizon tidak mengembalikan job: di sana job milik worker yang
 dibunuh menunggu `retry_after`. Job yang worker-nya mati selagi Horizon
@@ -397,7 +400,7 @@ dua heartbeat sebelum dianggap hilang, bila itu lebih lama dari empat
 heartbeat (7 detik dengan nilai default).
 
 ## Store
-<!-- sha256:eb51a0e26245 -->
+<!-- sha256:42ced1fd23ac -->
 
 `HORIZON_STORE` menentukan tempat Horizon menyimpan yang ditampilkan
 dashboard: job yang selesai (nama, queue, tag, waktu jalan, worker, baris
@@ -410,6 +413,18 @@ pending dibaca dari queue, payload dan exception job yang gagal dari
 | `process` (default) | Memori proses yang menjalankan Horizon, dipakai bersama oleh isolate-nya | Tidak ada. Dashboard harus disajikan oleh proses itu: `serve --embed-worker=horizon`, atau `horizon --dashboard` | Paling banyak 1.000 job per status; hilang saat proses berakhir |
 | `database` | Tabel `horizon_jobs`, `horizon_job_counts`, `horizon_job_tags`, `horizon_monitored_tags`, dan `horizon_snapshots`, pada `HORIZON_STORE_CONNECTION` | `CreateHorizonTables()` di `withMigrations` | Tanpa batas jumlah job |
 | `redis` | Key yang diawali `REDIS_PREFIX` dan hash tag `{daravel:horizon}`, pada `HORIZON_STORE_CONNECTION` | `daravel_redis` dan `withRedis()`; tanpa itu boot berhenti | Paling banyak `HORIZON_STORE_MAX_PER_STATUS` job per status; hitungannya disimpan terpisah dan tidak terpotong batas itu |
+
+`CreateHorizonTables` membuat tabelnya di `HORIZON_STORE_CONNECTION` bila
+`HORIZON_STORE` bernilai `database`, hanya yang belum ada. Tabel `migrations`
+tetap di koneksi default. Di koneksi lain, rollback hanya menghapus tabel yang
+kosong. Tabel yang berisi baris dibiarkan, dan log menyebut nama tabel,
+koneksinya, dan perintah untuk menghapusnya. Aplikasi yang menjalankan migrasi
+ini sebelum memilih koneksi tersebut punya tabelnya di koneksi default dan
+migrasinya sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: log
+lalu menyebut koneksi mana yang tidak punya tabel. Jalankan `delete from
+migrations where migration = '0001_01_01_000010_create_horizon_tables'` di
+koneksi default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
+menghapusnya.
 
 Setiap store menyimpan job yang selesai dan yang di-silence selama 60
 menit, job yang gagal dan job dari tag yang dipantau selama 7 hari, serta
@@ -507,7 +522,7 @@ yang sama, dan htmx memuatnya sebagai halaman utuh alih-alih menukarnya ke
 halaman itu.
 
 ### JSON API
-<!-- sha256:5697e33dc802 -->
+<!-- sha256:60a2922a8046 -->
 
 Route-nya memakai nama Laravel Horizon (`horizon.stats.index`, ...);
 `stream` dan `retry-all` adalah tambahan, begitu pula `horizon.view`,
@@ -524,7 +539,7 @@ route sebuah tab dashboard. Path berada di bawah
 | `GET /metrics/jobs`, `/metrics/jobs/{name}`, `/metrics/queues`, `/metrics/queues/{queue}` | Nama yang punya snapshot, dan snapshot milik satu nama |
 | `GET /jobs/pending`, `/jobs/completed`, `/jobs/silenced`, `/jobs/failed` | Daftar, dengan paging `limit` (50, paling banyak 500) dan `starting_at` |
 | `GET /jobs/{uuid}`, `GET /jobs/failed/{uuid}` | Satu job yang tercatat; job gagal beserta payload dan exception-nya |
-| `POST /jobs/retry/{uuid}` | Mem-push job gagal kembali ke queue-nya |
+| `POST /jobs/retry/{uuid}` | Mem-push job gagal kembali ke queue-nya. 409 selama job itu masih ada di sana (Redis): worker-nya belum menghapusnya |
 | `POST /jobs/retry-all` | Mem-push kembali paling banyak 1.000 job gagal, atau sebanyak yang sempat dalam 10 detik, per request. Jawabannya menyebut berapa yang `remaining`; panggil lagi dengan `after` dan `up_to` yang diberikannya. 409 selama ada yang lain berjalan |
 
 ## Perintah

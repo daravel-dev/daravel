@@ -33,16 +33,19 @@ ctor MySqlDriver.new(queryTimeout:) optional Duration? = const Duration(seconds:
 ctor MySqlDriver.new(secure:) optional bool = false
 ctor MySqlDriver.new(securityContext:) optional SecurityContext?
 ctor MySqlDriver.new(serverPublicKey:) optional String?
+ctor MySqlDriver.new(sharedReads:) optional int = 0
 ctor MySqlDriver.new(sslCa:) optional String?
 ctor MySqlDriver.new(statementCacheSize:) optional int = defaultStatementCacheSize
 ctor MySqlDriver.new(statementTimeoutMode:) optional StatementTimeoutMode = StatementTimeoutMode.server
 ctor MySqlDriver.new(strict:) optional bool?
 ctor MySqlDriver.new(timeZone:) optional String?
+ctor MySqlDriver.new(unixSocket:) optional String?
 ctor MySqlDriver.new(username:) optional String?
 ctor MySqlDriver.new(verifyServerCertificate:) optional bool = true
 ctor StatementTimeoutException.new const generative
 ctor StatementTimeoutException.new(0) required String
 ctor StatementTimeoutException.new(code:) optional int?
+ctor StatementTimeoutException.new(isUnanswered:) optional bool = false
 ctor StatementTimeoutException.new(timeout:) optional Duration?
 lib daravel_mysql.dart MySQLClientException
 lib daravel_mysql.dart MySQLException
@@ -77,6 +80,8 @@ member MySqlDriver.errorCode(0) required Object
 member MySqlDriver.execute method -> Future<int>
 member MySqlDriver.execute(0) required String
 member MySqlDriver.execute(1) optional List<Object?> = const []
+member MySqlDriver.hasEnded method -> bool
+member MySqlDriver.hasEnded(0) required Object
 member MySqlDriver.host field final String
 member MySqlDriver.idleTransactionTimeout field final Duration?
 member MySqlDriver.inFlight getter -> int
@@ -90,6 +95,9 @@ member MySqlDriver.isDataException(0) required Object
 member MySqlDriver.isMariaDb static method -> bool
 member MySqlDriver.isMariaDb(0) required String?
 member MySqlDriver.isMariaDb(1) required SqlDialect
+member MySqlDriver.isMissingTableError method -> bool
+member MySqlDriver.isMissingTableError(0) required Object
+member MySqlDriver.isMissingTableError(1) required String
 member MySqlDriver.isRefusedValue method -> bool
 member MySqlDriver.isRefusedValue(0) required Object
 member MySqlDriver.isRetryableError method -> bool
@@ -98,12 +106,16 @@ member MySqlDriver.isTimeoutCode static method -> bool
 member MySqlDriver.isTimeoutCode(0) required int
 member MySqlDriver.isUniqueConstraintError method -> bool
 member MySqlDriver.isUniqueConstraintError(0) required Object
+member MySqlDriver.isUnreachable method -> bool
+member MySqlDriver.isUnreachable(0) required Object
 member MySqlDriver.isolationLevel field final String?
 member MySqlDriver.lockWaitStatement static method -> String
 member MySqlDriver.lockWaitStatement(0) required Duration
 member MySqlDriver.lockWaitStatement(serverTimeouts:) optional bool = false
 member MySqlDriver.maxConnections field final int
 member MySqlDriver.maxPreparedStatementsQuery field static const String
+member MySqlDriver.mayStillRun method -> bool
+member MySqlDriver.mayStillRun(0) required Object
 member MySqlDriver.metrics field final MetricsRegistry?
 member MySqlDriver.modes field final List<String>?
 member MySqlDriver.name field final String
@@ -116,12 +128,16 @@ member MySqlDriver.poolUsage method -> PoolUsage?
 member MySqlDriver.port field final int
 member MySqlDriver.probeGrace field static const Duration
 member MySqlDriver.queryTimeout field final Duration?
+member MySqlDriver.queryWaited field var void Function(Duration)?
 member MySqlDriver.retrievesServerPublicKey getter -> bool
 member MySqlDriver.secure field final bool
 member MySqlDriver.securityContext field final SecurityContext?
 member MySqlDriver.select method -> Future<List<Map<String, Object?>>>
 member MySqlDriver.select(0) required String
 member MySqlDriver.select(1) optional List<Object?> = const []
+member MySqlDriver.selectColumns method -> Future<List<Map<String, Object?>>>
+member MySqlDriver.selectColumns(0) required String
+member MySqlDriver.selectColumns(1) required List<Object?>
 member MySqlDriver.serverPublicKey field final String?
 member MySqlDriver.serverSideTimeouts getter -> bool
 member MySqlDriver.sessionIds method -> List<String>
@@ -140,6 +156,7 @@ member MySqlDriver.sessionTimeoutStatement static method -> String
 member MySqlDriver.sessionTimeoutStatement(0) required Duration
 member MySqlDriver.sessionTimeoutStatement(dialect:) optional SqlDialect = SqlDialect.mysql
 member MySqlDriver.sessionTimeoutStatement(version:) required String?
+member MySqlDriver.sharedReads field final int
 member MySqlDriver.singleStatementCacheSize field static const int
 member MySqlDriver.singleStatementMaxLength field static const int
 member MySqlDriver.sqlModeFor static method -> String?
@@ -167,8 +184,10 @@ member MySqlDriver.timeZoneOption(0) required Object?
 member MySqlDriver.tlsContext method -> SecurityContext?
 member MySqlDriver.transaction method <T> -> Future<T>
 member MySqlDriver.transaction(0) required Future<T> Function(QueryExecutor)
+member MySqlDriver.unixSocket field final String?
 member MySqlDriver.unprepared method -> Future<void>
 member MySqlDriver.unprepared(0) required String
+member MySqlDriver.unreachableCodes field static const Set<int>
 member MySqlDriver.username field final String?
 member MySqlDriver.verifyServerCertificate field final bool
 member MySqlDriver.warnOfSessionOffset static method -> Future<void>
@@ -184,6 +203,7 @@ member MySqlDriver.warnOfStatementLimit(onWarning:) optional void Function(Strin
 member MySqlDriver.warnOfStatementLimit(poolSize:) required int
 member MySqlDriver.warnOfStatementLimit(timeout:) optional Duration = probeGrace
 member StatementTimeoutException.code field final int?
+member StatementTimeoutException.isUnanswered field final bool
 member StatementTimeoutException.message field final String
 member StatementTimeoutException.timeout field final Duration?
 member StatementTimeoutException.toString method -> String
@@ -193,6 +213,6 @@ type MySQLClientException class extends MySQLException
 type MySQLException abstract class implements Exception
 type MySQLProtocolException class extends MySQLClientException
 type MySQLServerException class extends MySQLException
-type MySqlDriver final class implements AdvisoryLockingDriver, DataExceptionErrors, PoolReportingDriver, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor
+type MySqlDriver final class implements AdvisoryLockingDriver, ColumnSelect, DataExceptionErrors, MissingTableErrors, PoolReportingDriver, PoolWaitTeller, QueryErrors, RefusedValueErrors, RetryableErrors, SessionTerminatingDriver, UnpreparedExecutor, UnreachableErrors
 type StatementTimeoutException final class implements Exception
 type StatementTimeoutMode enum

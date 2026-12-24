@@ -329,7 +329,18 @@ its own), separate queue workers and other servers.
 When the product is too large, lower `DB_POOL_SIZE` first: a worker rarely
 needs more connections than it has requests waiting on the database at
 once. If you run many instances, put a connection pooler such as PgBouncer
-between them and PostgreSQL.
+between them and PostgreSQL. A deploy that starts the new version before the
+old one stops counts twice.
+
+A server that has none left refuses the connection (`too many clients
+already`, `Too many connections`). A pool that has others goes on with these:
+queries wait for one of them, for `DB_CONNECT_TIMEOUT` at most, as in a full
+pool, the log says so once a minute, and the pool asks the server again after
+a second. A pool that has none answers `503` with `Retry-After`
+(`PoolExhaustedException`, whose message names the settings to change), and
+`/up/ready` fails, so a new version gets no traffic until the old one has let
+go of its connections. The application starts all the same, and needs no
+restart afterwards.
 
 SQLite is a file, not a server: it has no connection limit, and it is the
 wrong choice for production with several isolates (see
@@ -342,15 +353,16 @@ time out together. Two per-worker limits refuse the excess with `503` and
 a `Retry-After` of 1 to 3 seconds instead ([Load shedding](deployment.md#load-shedding)):
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` in production unless set, `0` or `off`
-  turns it off) refuses while the worker's event loop runs that late, or
+  turns it off) refuses while the worker's event loop runs that late,
   while its queries keep waiting that long for a pooled database
-  connection. It sees CPU-bound or SQLite work and a pool that
+  connection or get none at all, and when a line for a handler that keeps
+  growing would keep the request waiting that long. It sees CPU-bound or SQLite work and a pool that
   is too small for the load, without tuning; set it to the queueing delay
   you are willing to add to a response, and measure.
 - `HTTP_MAX_IN_FLIGHT` caps requests awaiting I/O at once; about 2–4×
   `DB_POOL_SIZE` for a worker doing database work.
 
-`HTTP_MAX_CONCURRENCY` refuses nothing: one worker runs the handlers of at
+`HTTP_MAX_CONCURRENCY` refuses nothing itself: one worker runs the handlers of at
 most that many requests at once and the others wait their turn, which
 keeps a worker with many connections fast. Unless you set it, each worker
 sets the number itself, and only while its handlers queue for the connections
@@ -367,8 +379,10 @@ A request whose handler has not answered within `HTTP_REQUEST_TIMEOUT` (30 s,
 or the route's own `timeout(...)`) gets a `503`. The answer frees its handler
 turn, but Dart cannot stop a running handler: its work runs on to its end,
 holds its database connection, and may still commit after the client was told
-it failed. `HTTP_CANCEL_ON_TIMEOUT=observe`, the default, changes nothing of
-that and makes it visible:
+it failed. Its scope does end with the answer: a scoped service that the work
+holds is disposed of, and asking for one after that throws a `StateError`.
+`HTTP_CANCEL_ON_TIMEOUT=observe`, the default, changes nothing of that and makes
+it visible:
 
 - At the timeout, a `warning` with the request's id and route says what the
   work waits on: `GET /reports/{id} timed out after 30.0s and its work still
@@ -393,6 +407,12 @@ query runs in it. A steady `query` or `transaction` points at the database
 (a missing index, a row lock), or at a pool that is too small; `http` at a
 client timeout longer than the request's. A stream or a WebSocket that stays
 open after its handler returned is not a request past its timeout.
+
+Read the body before the slow work. The server lets go of a body that nothing
+has read when it answers, so a handler that first asks for it after the timeout
+gets a `StateError` that says so, and so does a `terminate()` of a middleware.
+A body that was read before stays. The native engine reads one of up to
+`HTTP_NATIVE_INLINE_BODY` with the request, and that one stays too.
 
 `HTTP_CANCEL_ON_TIMEOUT=enforce` also cancels that work, so that it gives its
 connection back and does not write after the client was told it failed:
@@ -422,13 +442,11 @@ statement to its end. The query an MCP tool is in is not stopped: its
 transaction rolls back when that query ends.
 
 A handler that answers in time may leave work running that it does not wait
-for. What that work starts after the answer has no limit of the request, but a
-query or `Http` request it was already in keeps the time the request had. For a
-query that the handler starts just before it answers, that depends on the
-database: PostgreSQL gets it after the answer, and it runs to its end; on MySQL
-and MariaDB it can be on its way before the answer, and `enforce` then stops it
-at the request's timeout. Start such work in `request.defer`, a queued job, or
-`CancellationToken.uncancellable`.
+for. What that work starts after the answer has no limit of the request, but
+an `Http` request it was already in keeps the time the request had. A query it
+was already in runs on, up to the query timeout; with `DB_PGSQL_CLIENT=package`
+it keeps the time the request had. Start such work in `request.defer`, a queued
+job, or `CancellationToken.uncancellable`.
 
 The second warning then comes only for work that ran on for a second or more.
 The exception that ends a cancelled handler is not reported as an error, and
@@ -658,6 +676,7 @@ of every worker are merged.
 | `health_check_up{check,critical,worker}` | `0`: a check of `/up/ready` failed when it last ran. With `critical="false"` (Redis as a cache) the readiness stays `200`, so this is where it shows |
 | `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | a number that stays above zero, or a p99 wait that climbs: queries wait for one of the worker's `DB_POOL_SIZE` connections. Next to `db_pool_connections{state="in_use"}` near the pool's size, the pool is too small for the load or the database too slow; see [Database connections](#database-connections) before raising it |
 | `db_pool_connections{connection,state,worker}` | `in_use` against `DB_POOL_SIZE`; `idle` (MySQL and MariaDB only: PostgreSQL's pool does not say how many it holds open) that stays high on every worker: a pool larger than it needs to be |
+| `db_pool_reads_sent_again_total{connection}` | only where short reads share connections (the default with the native engine): these reads ran a second time. A jump means that PostgreSQL ended connections (a restart, a failover, `pg_terminate_backend`); a steady rate, that reads which are mostly short are slow now and then, or wait for locks, and were stopped for those behind them; see [Database](database.md#short-reads-that-share-a-connection) |
 | `cache_operations_total{store,result}` | the share of misses (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) climbing: keys expire too soon or are flushed, and the work behind them runs again |
 | `db_statement_cache_misses_total{connection}` | on MySQL and MariaDB, a steady rate: a hot path uses more statements than a connection keeps (`DB_STATEMENT_CACHE_SIZE`); see [Database](database.md#prepared-statements-on-mysql-and-mariadb) before raising it |
 | `log_lines_dropped_total` | any increase: stdout, stderr or the log file fell behind or failed (an undrained pipe, a full disk), so log lines were dropped rather than blocking a worker or filling its memory |
@@ -668,7 +687,7 @@ of every worker are merged.
 | `coordinator_call_timeouts_total{service}` | any steady rate |
 | `metrics_series_dropped_total{metric}` | anything above zero: a label of that metric takes unbounded values |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | above about 25 ms: messages wait that long in the coordinator's event loop (synchronous services such as rate limits and locks included, which `coordinator_in_flight` does not count), and rate limits, which wait 50 ms, start to be counted per isolate |
-| `coordinator_expired_total` | any steady rate: the coordinator dropped rate-limit attempts and lock acquisitions whose callers had already timed out, instead of counting or granting them for nobody |
+| `coordinator_expired_total` | any steady rate: the coordinator dropped rate-limit attempts, lock acquisitions and reads and writes of the `process` cache whose callers had already timed out, instead of doing them for nobody |
 | `coordinator_health{state}` | `lagging` or `saturated` for more than a moment: see [How much the coordinator carries](#how-much-the-coordinator-carries) |
 | `coordinator_deferred`, `coordinator_shed_total{service}` | calls the coordinator holds back now (cache and presence calls while it is saturated, broadcasts, metrics publishes and worker reports while it lags), and calls refused while it is saturated |
 
@@ -738,9 +757,9 @@ broadcasts, publishes and reports are refused
 (`coordinator_shed_total{service}`), and the workers, told of the state,
 fail them at once instead of sending them
 (`coordinator_short_circuit_total{service}`), so a long saturation shows
-there more than in `coordinator_shed_total`. A rate-limit attempt or lock
-acquisition that reaches it after its caller gave up is dropped
-(`coordinator_expired_total`). A rate-limit call the coordinator does not
+there more than in `coordinator_shed_total`. A rate-limit attempt, a lock
+acquisition, or a read or write of the `process` cache whose caller has given
+up is dropped (`coordinator_expired_total`). A rate-limit call the coordinator does not
 answer within 50 ms is counted in the isolate that asked, with a
 warning (`Rate limiter could not count an attempt`, at most one a
 second); a limit that fails closed refuses it. `dartisan coordinator:stats`
@@ -748,6 +767,13 @@ shows the queue lag, the expired and rejected calls and the round trips
 of each service for a running server, with advice; read
 `coordinator_health`, `coordinator_deferred` and `coordinator_shed_total`
 on `/metrics`.
+
+A cache call that the coordinator refuses, because its queue is full, or
+does not answer in time ends with an error that is a
+`CacheUnreachableException`: the request gets a `503` with `Retry-After`.
+`Cache.remember` and `Cache.flexible` compute the value instead, possibly
+beside another caller, and store it if the coordinator answers by then. A plain `Cache.get` is an error rather than a miss, so that a
+server with too much to do does not send every reader to the database.
 
 So when the coordinator lags or is saturated for more than a moment, or
 `coordinator_expired_total` and `coordinator_shed_total` grow steadily,
@@ -822,7 +848,10 @@ the path is refused or held back as the others are, so an overloaded
 server does not tell from outside whether the endpoint is on.
 
 The command reads `DOCTOR_LIVE_TOKEN` and `APP_PORT` from the same `.env`
-as the server. It asks every process of `APP_PROCESSES`, on its own port.
+as the server. It asks every process of `APP_PROCESSES`, on its own port,
+counted from `APP_PORT`. After a `SIGHUP` [swap](deployment.md#swapping-to-a-new-release)
+the processes are on the other ports (`APP_PORT + N` on, for every other swap):
+name each with `--url` then.
 `--url=http://127.0.0.1:8001` and `--token=...` override them, and `--json`
 prints the answers as they are, with the same exit code: 1 when a check
 fails. A token with a line break, another control character or a

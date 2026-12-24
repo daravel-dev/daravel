@@ -170,7 +170,8 @@ final class S3Disk
     try {
       await for (final chunk in stream) {
         buffer.add(chunk);
-        while (buffer.length >= partSize) {
+        // Not at one whole part: it may be all there is, which is one PUT.
+        while (buffer.length > partSize) {
           final bytes = buffer.takeBytes();
           buffer = BytesBuilder(copy: false)
             ..add(Uint8List.sublistView(bytes, partSize));
@@ -405,17 +406,28 @@ final class S3Disk
     required DateTime expiration,
     String? responseContentType,
     String? responseContentDisposition,
-  }) => client.signer
-      .presign(
-        method: 'GET',
-        uri: client.uri(_objectKey(path), {
-          'response-content-type': ?responseContentType,
-          'response-content-disposition': ?responseContentDisposition,
-        }),
-        now: Clock.now(),
-        expires: expiration.difference(Clock.now()),
-      )
-      .toString();
+  }) {
+    final now = Clock.now();
+    return client.signer
+        .presign(
+          method: 'GET',
+          uri: client.uri(_objectKey(path), {
+            'response-content-type': ?responseContentType,
+            'response-content-disposition': ?responseContentDisposition,
+          }),
+          now: now,
+          expires: _validFor(expiration, now),
+        )
+        .toString();
+  }
+
+  /// How long a signature made at [now] is valid for [expiration]: both to
+  /// the second, as S3 reads them. The time between `30.minutes.fromNow` and
+  /// the signing would otherwise make 1799 seconds of it.
+  static Duration _validFor(DateTime expiration, DateTime now) =>
+      Duration(seconds: _seconds(expiration) - _seconds(now));
+
+  static int _seconds(DateTime at) => at.millisecondsSinceEpoch ~/ 1000;
 
   /// A presigned `PUT` of [path] until [expiration], for a client to upload
   /// straight to the bucket. [contentType] and [contentLength] are signed,
@@ -432,11 +444,12 @@ final class S3Disk
       if (contentLength != null) 'content-length': '$contentLength',
       if (visibility == 'public') 'x-amz-acl': 'public-read',
     };
+    final now = Clock.now();
     final url = client.signer.presign(
       method: 'PUT',
       uri: client.uri(_objectKey(path)),
-      now: Clock.now(),
-      expires: expiration.difference(Clock.now()),
+      now: now,
+      expires: _validFor(expiration, now),
       headers: headers,
     );
     return S3PresignedRequest('PUT', url.toString(), headers);
@@ -468,9 +481,10 @@ final class S3Disk
     if (maxSize != null && (maxSize < minSize || minSize < 0)) {
       throw ArgumentError.value(maxSize, 'maxSize', 'Must be >= minSize >= 0.');
     }
+    final now = Clock.now();
     final fields = client.signer.presignPost(
-      now: Clock.now(),
-      expires: expiration.difference(Clock.now()),
+      now: now,
+      expires: _validFor(expiration, now),
       fields: {
         'key': _objectKey(path),
         'Content-Type': ?contentType,

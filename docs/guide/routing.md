@@ -358,6 +358,20 @@ one worker may briefly be unavailable to another, for at most 200 ms, even
 when that worker goes quiet), and the coordinator is no longer on every
 request: concurrent requests for one key on one worker share a single lease
 request.
+A lease ends with its window at the latest, and a change of the system's clock
+neither ends a window nor makes it longer. `limiter.clear` starts the count of
+a key again at once; for at most 200 ms the other workers may still spend what
+they had leased of it before (never more than one limit between them) or answer
+`429` from memory.
+
+The coordinator keeps the counts of about 100,000 keys. Every 6,250 keys past
+that, it drops the windows that are over. Only if more than 100,000 are left does
+it drop open ones too, down to that number: about those with the fewest hits
+first (it tells apart 1 hit, 2 to 3, 4 to 7 and so on), the least recently used of
+them before the others. So a flood of keys with one hit each does not drive out a
+login that has failed several times. A key whose count is dropped starts at zero,
+and the server logs a warning the first time that happens before the end of a
+window. `CACHE_LIMITER=database` or `redis` has no such bound.
 
 A fixed window lets up to twice the limit through around a reset.
 `Limit.perMinute(60).slidingWindow()` also weighs the previous window, and
@@ -453,7 +467,8 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key after the handler began and the answer was a 5xx (an exception, a `503` of its own, a cache or a pool that failed inside it, a request cancelled at its timeout) | that 5xx; the handler does not run again |
 | the same key after a 4xx (also a validation or authorization error rendered as a redirect), or after a 5xx from before the handler (maintenance, `throttle`, the declared validation) | runs again |
 | the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
-| the same key after a transaction that a middleware opened around the route rolled back | runs again |
+| the same key after a transaction that a middleware opened around the route rolled back | runs again; when something was saved on another connection, `409` as in the next line |
+| the same key after such a transaction, when [nobody knows whether it committed](database.md#when-nobody-knows-whether-it-committed) | `409` with `Idempotency-Replayed: true` and without `Retry-After`; the handler does not run |
 | the cache store cannot be reached, was too slow to keep the key locked, or lost the transaction around the route before the handler began | `503` with `Retry-After`; the handler does not run |
 | the same key, when what was kept of its answer is damaged | `409` with `Idempotency-Replayed: true` and without `Retry-After`; the handler does not run |
 
@@ -628,8 +643,22 @@ The answer is stored after the handler, not in the transaction of its
 database writes. If the process dies between the two, the key stays locked for
 `lockFor:` (30 seconds by default, at least 2) and then a repeat runs the
 handler again.
-Where that must never happen, keep the key in a column with a unique index as
-well. A slow handler extends its lock while it runs, for 30 times `lockFor:`
+
+The handler can run twice for one key when
+
+- the process is killed after the order was saved and before the answer was,
+- the lock is lost while the handler still runs: the store restarted empty,
+  dropped it, or could not be reached for longer than it lasts, or
+- the store is down after the handler for longer than the server goes on trying.
+
+It also runs again after a 4xx, whatever it had saved before that.
+
+**For money, that is not enough.** Write the key into a column with a unique
+index, in the same transaction as the payment: the second run then fails with a
+`UniqueConstraintViolationException` and takes its payment back. For a payment
+at a provider, send it the same key.
+
+A slow handler extends its lock while it runs, for 30 times `lockFor:`
 (15 minutes by default) or for the timeout of the request, whichever is
 longer. One that still runs then, because what it waits for never answers,
 loses its key, the log says so, and a repeat runs beside it: raise `lockFor:`
@@ -639,7 +668,9 @@ for a handler that needs longer.
 opened, the answer is stored once that transaction has committed, and the key
 stays locked until then. After a rollback, a failed commit or a request
 cancelled before the commit nothing is stored, and a repeat runs the handler
-again, with whatever it did outside the database. With the `database` store open
+again, with whatever it did outside the database. What it saved on another
+database connection is not rolled back, so then the key stays taken and a
+repeat gets a `409`; only the `attempts:` of that transaction run it again. With the `database` store open
 the transaction in the handler instead: the lock would be part of it, unseen by
 others until the commit. Repeats that meet there wait for each other, and MySQL
 or MariaDB may end one of the transactions (a deadlock, or error 1020 of MariaDB

@@ -53,7 +53,8 @@ final RegExp _idempotencyRecord = RegExp(r'idempotency:[0-9a-f]{64}$');
 /// [jwtDenylistMaxEntries] (`JWT_DENYLIST_MAX_ENTRIES`), so keys the
 /// application caches cannot evict them. Expired ids go first; if a live
 /// one must go, [onWarning] is told once (a revoked token would be
-/// accepted again).
+/// accepted again). So it is when more keys than [MemoryRateLimitStore.maxKeys]
+/// have an open window, and a count is dropped before that is over.
 Coordinator createStandardCoordinator({
   int processCacheMaxEntries = 10000,
   int jwtDenylistMaxEntries = 100000,
@@ -68,7 +69,18 @@ Coordinator createStandardCoordinator({
   var warned = false;
   var warnedOfAnswer = false;
   return coordinator
-    ..register(RateLimitService())
+    ..register(
+      RateLimitService(
+        MemoryRateLimitStore(
+          onLiveEviction: () => onWarning?.call(
+            'Rate limits: more than ${MemoryRateLimitStore.defaultMaxKeys} '
+            'keys had an open window, so the counts of those with the fewest '
+            'hits were dropped and start again. '
+            'CACHE_LIMITER=database or redis has no such bound.',
+          ),
+        ),
+      ),
+    )
     ..register(
       ProcessCacheService(
         MemoryStore(
@@ -116,7 +128,13 @@ Coordinator createStandardCoordinator({
 /// Sent by a worker once its server is bound.
 final class WorkerReady {
   /// Worker [index] listens on [port] and takes orders on [control].
-  const WorkerReady(this.index, this.port, this.control, {this.transport});
+  const WorkerReady(
+    this.index,
+    this.port,
+    this.control, {
+    this.transport,
+    this.closesWithIsolate = false,
+  });
 
   /// The worker's index.
   final int index;
@@ -130,6 +148,13 @@ final class WorkerReady {
   /// The HTTP engine other than `dart:io` it serves through
   /// ([ServerEngine.engineName]), or null.
   final String? transport;
+
+  /// Whether that [transport] ends with the worker's isolate
+  /// ([ServerTransportInfo.closesWithIsolate]).
+  final bool closesWithIsolate;
+
+  /// The [transport], if it outlives the worker.
+  String? get _shared => closesWithIsolate ? null : transport;
 }
 
 /// Sent by a worker that serves through a [ServerTransport] once that has
@@ -248,7 +273,8 @@ final class _Worker {
   _Worker(this.index);
 
   /// Between `Isolate.spawn` and its answer: no isolate yet, and stop()
-  /// waits for it.
+  /// waits for it. Also while the end of one that failed to start is waited
+  /// for.
   bool spawning = false;
 
   final int index;
@@ -257,8 +283,9 @@ final class _Worker {
   int? port;
   bool drained = false;
 
-  /// The [ServerTransport] it serves through, from its [WorkerReady] until
-  /// its [_TransportClosed]; null on `dart:io`.
+  /// The [ServerTransport] it serves through and shares with the others,
+  /// from its [WorkerReady] until its [_TransportClosed]; null on `dart:io`
+  /// and on one that ends with its isolate.
   String? transport;
 
   /// Whether it listens with `dart:io`. True until its [WorkerReady] tells:
@@ -399,6 +426,11 @@ final class Supervisor {
   /// opened before it is killed: a little more than the application gives
   /// itself ([Application.failedStartTimeout]).
   static const Duration _releaseAllowance = Duration(seconds: 12);
+
+  /// How long the end of a killed isolate is waited for. It ends at the next
+  /// step of its Dart code, so only one that stands in a native call takes
+  /// longer.
+  static const Duration _killAllowance = Duration(seconds: 2);
   late final ReceivePort _inbox;
   late final SendPort _coordinatorPort;
   bool _stopping = false;
@@ -595,13 +627,22 @@ final class Supervisor {
         );
       }
     });
-    // Killed before it was ready: of its end only the listener matters.
+    // Killed before it was ready: of its end only the listener matters, and
+    // that it has come.
     var givenUp = false;
+    // It may have bound the port, and has not closed it.
+    var unclosed = false;
+    final ended = Completer<void>();
     exitPort.listen((_) {
+      if (!ended.isCompleted) {
+        ended.complete();
+      }
       if (givenUp) {
         _ending.remove(exitPort);
         exitPort.close();
-        _onUnclosed(worker);
+        if (unclosed) {
+          _onUnclosed(worker);
+        }
         return;
       }
       if (!worker.drained) {
@@ -617,13 +658,12 @@ final class Supervisor {
       // Not ready: it timed out (still booting, or hung) or it reported
       // WorkerFailed. Either way the caller reports this failure (start()
       // throws, a respawn counts it), so its exit must not be counted
-      // again as a crash: the ports are closed first, and the isolate is
+      // again as a crash: it is marked given up first, and the isolate is
       // killed. Without the kill a worker that timed out went on, bound
       // the port once ready and served as a worker nobody tracked,
       // drained or counted, next to the one spawned in its place.
       _ready.remove(worker.index);
-      // It may have bound the port, and has not closed it.
-      var unclosed = error is TimeoutException;
+      unclosed = error is TimeoutException;
       if (worker.releasing case final releasing?) {
         await releasing.future.timeout(
           _releaseAllowance,
@@ -638,20 +678,27 @@ final class Supervisor {
         );
         worker.releasing = null;
       }
-      if (unclosed && !_stopping && _keepsEndedListeners) {
-        givenUp = true;
-        _ending.add(exitPort);
-      } else {
+      givenUp = true;
+      if (ended.isCompleted) {
+        // It ended by itself meanwhile: no other message will come.
         exitPort.close();
+      } else {
+        _ending.add(exitPort);
       }
       errorPort.close();
       worker.exitPort = null;
       worker.errorPort = null;
       worker.isolate = null;
+      worker.spawning = true;
       isolate.kill(priority: Isolate.immediate);
-      // Its exit is not reported (the ports are closed): what it opened
-      // while it booted is ended here.
+      // Its exit is not reported: what it opened while it booted is ended
+      // here.
       _endSessionsLater(worker, 'killed before it was ready');
+      // What it registered goes too, once it has ended: until then it may
+      // register more, and what it sent before is still on its way.
+      await ended.future.timeout(_killAllowance, onTimeout: () {});
+      worker.spawning = false;
+      _forget(worker);
       if (_stopping) {
         // Its exit is not reported: the stop must not wait for it.
         _checkAllStopped();
@@ -686,8 +733,8 @@ final class Supervisor {
         if (worker == null || ready == null) {
           // Nobody is waiting: a worker killed after its ready timeout
           // whose message was already in flight. Its ports are dead, but a
-          // transport goes on with it.
-          final transport = message.transport;
+          // transport that isolates share goes on with it.
+          final transport = message._shared;
           if (worker != null && transport != null && !_stopping) {
             _lostTransport(worker, transport);
           }
@@ -695,7 +742,7 @@ final class Supervisor {
         }
         worker.control = message.control;
         worker.port = message.port;
-        worker.transport = message.transport;
+        worker.transport = message._shared;
         worker.sharesListener = message.transport == null;
         if (_unready) {
           message.control.send('unready');
@@ -789,10 +836,7 @@ final class Supervisor {
     worker.port = null;
     worker.exited?.complete();
     worker.exited = null;
-    // Its presence members and broadcast ports would otherwise outlive it:
-    // ghosts in every presence channel, and a port per respawn that only
-    // ever grew.
-    coordinator.forgetWorker('daravel-worker-${worker.index}');
+    _forget(worker);
     // Died before ready without a WorkerFailed (an uncaught asynchronous
     // error, Isolate.exit): nothing else would complete its readiness
     // before the ready timeout, so its exit does (#442).
@@ -844,6 +888,12 @@ final class Supervisor {
     _respawns.add(timer);
   }
 
+  /// Has the coordinator forget [worker], whose isolate has ended. Its
+  /// presence members and broadcast ports would otherwise outlive it: ghosts
+  /// in every presence channel, and a port per respawn that only ever grew.
+  void _forget(_Worker worker) =>
+      coordinator.forgetWorker('daravel-worker-${worker.index}');
+
   /// Stops the server, with exit code 1 as after a crash loop, when
   /// [worker] is gone without [transport] having let go of it.
   ///
@@ -853,6 +903,8 @@ final class Supervisor {
   /// replacement notwithstanding. `dart:io` hands them to the isolates
   /// left (on Windows with some help, [_onUnclosed]). Only the end of the
   /// process clears it, so the process manager starts the server again.
+  /// Not for a transport that ends with its isolate
+  /// ([ServerTransportInfo.closesWithIsolate]): that worker is replaced.
   void _lostTransport(_Worker worker, String transport) {
     logger.error(
       'Worker ${worker.index} ended without closing the $transport engine, '
@@ -1021,6 +1073,10 @@ final class Supervisor {
   @visibleForTesting
   int debugGeneration(int index) => _workers[index].generation;
 
+  /// How many workers killed before they were ready have not ended yet.
+  @visibleForTesting
+  int get debugEnding => _ending.length;
+
   Future<RollingRestart> _roll(Duration readyTimeout) async {
     final watch = Stopwatch()..start();
     final outcomes = <WorkerRestartOutcome>[];
@@ -1158,17 +1214,29 @@ final class Supervisor {
     // deadline below.
     _checkAllStopped();
     final deadline = options.shutdownTimeout + const Duration(seconds: 2);
-    await done.timeout(
+    await _finishing.future.timeout(
       deadline,
       onTimeout: () {
         for (final worker in _workers) {
-          if (worker.isolate != null) {
+          if (worker.isolate case final isolate?) {
             logger.warning('Killing worker ${worker.index} after timeout.');
-            worker.isolate?.kill(priority: Isolate.immediate);
-            worker.isolate = null;
+            worker.killed = true;
+            isolate.kill(priority: Isolate.immediate);
             // An application that goes on after stop() (a test, a host
             // embedding the server) would otherwise keep its sessions.
             _endSessionsLater(worker, 'killed at the stop');
+          }
+        }
+      },
+    );
+    // The last exit finishes the stop ([_onWorkerExit]).
+    await _finishing.future.timeout(
+      _killAllowance,
+      onTimeout: () {
+        for (final worker in _workers) {
+          if (worker.isolate != null) {
+            worker.isolate = null;
+            _forget(worker);
           }
         }
         _finish();
@@ -1369,11 +1437,16 @@ final class Supervisor {
     }
   }
 
+  /// Completes when every worker has ended, before what is left to do for
+  /// [done].
+  final Completer<void> _finishing = Completer<void>();
+
   void _finish() {
     if (_finished) {
       return;
     }
     _finished = true;
+    _finishing.complete();
     _inbox.close();
     for (final port in _ending) {
       port.close();
@@ -1440,6 +1513,7 @@ final class Supervisor {
   }
 
   static Future<void> _runWorker(_WorkerSpawn spawn, ServeGuard guard) async {
+    ServerEngine.tellsChoice = spawn.index == 0 && spawn.generation == 1;
     final control = ReceivePort('daravel-worker-${spawn.index}');
     final channel = RemoteCoordinatorChannel(
       spawn.coordinator,
@@ -1540,6 +1614,7 @@ final class Supervisor {
               engine.port ?? spawn.options.port,
               control.sendPort,
               transport: transport,
+              closesWithIsolate: engine.transportClosesWithIsolate,
             ),
           );
           if (transport != null) {

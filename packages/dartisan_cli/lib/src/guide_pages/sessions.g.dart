@@ -122,7 +122,16 @@ project's `config/session.php`.
 With several isolates or servers use `database` or `redis` (or the `file`
 driver on one machine): the `array` driver is one isolate's memory.
 `CreateSessionsTable` creates Laravel's table and does nothing when it exists
-already.
+already. With the `database` driver it does so on `SESSION_CONNECTION`; the
+`migrations` table stays on the default connection. When that is another
+connection, a rollback drops the table only when it is empty. With rows it
+stays, and the log names it, the connection and the statement that drops it.
+An application that ran the migration before it chose the connection has the
+table on the default one and the migration recorded as run, so `migrate` has
+nothing to do: a request then fails, and the log says that the table is
+missing. Run `delete from migrations where migration =
+'2026_10_29_000000_create_sessions_table'` on the default connection, then
+`dartisan migrate`. The old table stays until you drop it.
 
 As in Laravel, 2 requests in 100 sweep expired sessions. The `database`
 driver's sweep is one `DELETE` in that request, inside its transaction (so
@@ -140,7 +149,9 @@ files.
 `withSession()`, in either order. It is Laravel's `redis` driver: a session is
 the key `REDIS_PREFIX` + `CACHE_PREFIX` + session id, holding the payload as
 PHP's `serialize()` writes a string, and it expires `SESSION_LIFETIME` minutes
-after the last request that saved it. Redis expires sessions, so no garbage
+after the last request that saved it. A request that leaves the session as it
+found it renews it with `PEXPIRE` and does not write it again; a Redis user
+without that command gets it written. Redis expires sessions, so no garbage
 collection runs. It uses the `default` Redis connection, as Laravel does when
 `SESSION_CONNECTION` is unset; `SESSION_CONNECTION=cache` picks the cache's
 (`REDIS_CACHE_DB`), and a name that is not a Redis connection stops the boot.
@@ -199,7 +210,7 @@ Two things work all the same:
 - A visitor with a valid remember cookie is known by it, until the session can
   be read again. Nothing is written, and the cookies stay as they are.
 - A login makes a new session with a new id, once the store takes it (else it
-  is a `503`). The old one is not touched and stays valid until its lifetime
+  is an error, for a `POST` a `500`). The old one is not touched and stays valid until its lifetime
   is over; what it held, a cart or the user of another guard, is not in the
   new one. A login form behind `csrf` still gets the `503`.
 
@@ -207,12 +218,15 @@ A logout gets the `503`, since the session cannot be ended.
 
 When the store is lost between the read and the save at the end of the
 request, the route has run. A request that changed its session (a login, a
-cart, a flashed message) then gets `503` without a cookie, since the change
-is lost and the route's answer says otherwise; what the route did elsewhere,
-in the database, stays done. So does a new visitor, whose session was never
-stored. A request that left its session as it was gets its answer, and a
-warning is logged. Behind a store that takes no writes (a Redis replica),
-this is what every request sees.
+cart, a flashed message) then gets an error without a cookie, since the
+change is lost and the route's answer says otherwise; what the route did
+elsewhere, in the database, stays done. So does a new visitor, whose session
+was never stored. The error is a `503` for a `GET`, `HEAD` or `OPTIONS`, and a
+`500` without `Retry-After` for any other method: a client that sent the
+order again would have it saved twice. That holds for a cache store of your
+own too, and the `database` driver gives the same statuses. A request that
+left its session as it was gets its answer, and a warning is logged. Behind a
+store that takes no writes (a Redis replica), this is what every request sees.
 
 Behind a load balancer, none of this is reached while `/up/ready` fails:
 with sessions in Redis, a server leaves the rotation when Redis is down
@@ -282,11 +296,19 @@ it is a row without a `user_id`.
 The id in the cookie counts only while the store knows it. For any other the
 visitor gets a session with a new id.
 
-Every driver of the framework does this in one step (`SET ... XX` in Redis, an
-`UPDATE` in the database), except the `file` driver and the `file` cache store:
-there a moment is left between the look and the write. A `SessionHandler` of
-your own does it by implementing `ReplacingSessionHandler`; for one that does
-not, the session is read again before it is written.
+Every driver of the framework does this in one step: `SET ... XX` in Redis, an
+`UPDATE` in the database, and turns in the `file` driver and the `file` cache
+store, where saving a session and ending it come one after the other in all
+isolates and processes of the machine. All sessions share one lock file for
+that (`.daravel-remove.lock` in the directory of the `file` driver), so run the
+processes as the same user; one that dies leaves no lock behind. Where a
+process cannot use that file, it logs a warning once and takes turns only
+within each isolate. A
+`SessionHandler` of your own must do it in one step too, by implementing
+`ReplacingSessionHandler`: for one that does not, the session is only read
+again before it is written. One that can extend the
+life of a session without its payload implements `RenewingSessionHandler`, and
+is asked for that when nothing in the session has changed.
 
 Log in, log out and call `regenerate(destroy: true)` outside `DB.transaction`.
 With the `database` driver, or the `cache` driver on a `database` store, a
@@ -299,7 +321,8 @@ session cookie.
 ### Read-only sessions for polling routes
 
 Every request writes its session back after the response, the last one to
-end winning. A route that polls (htmx, an SSE fallback, a countdown) can
+end winning (in Redis, every request that changed something in it; the
+previous URL and the ageing of flash data are changes). A route that polls (htmx, an SSE fallback, a countdown) can
 undo what a form did meanwhile: a poll that loaded the session before an
 item went into the cart saves the cart without it, and one that comes
 before the next page uses up the flash message. Give such a route a

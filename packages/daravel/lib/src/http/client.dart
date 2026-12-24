@@ -591,6 +591,15 @@ final class HttpClientFactory {
         mayHaveBeenSent: outgoing != null,
         method: request.method,
       );
+    } on io.OSError catch (error) {
+      // As `dart:io` tells of a connection that is reset the moment it is
+      // made: it is no IOException.
+      outgoing?.abort();
+      throw ConnectionException(
+        'Could not reach ${_shown(request.url)}: ${error.message}',
+        mayHaveBeenSent: outgoing != null,
+        method: request.method,
+      );
     } on io.HttpException catch (error) {
       outgoing?.abort();
       throw ConnectionException(

@@ -96,7 +96,7 @@ final class RedisStore
     final now = Clock.now().toUtc().millisecondsSinceEpoch ~/ 1000;
     var lists = 0;
     await for (final key in client.scan(
-      match: '${_escape('$prefix$flushPrefix')}tag:*:entries',
+      match: '${_escape('$prefix${shapePrefix(flushPrefix)}')}tag:*:entries',
     )) {
       await client.command(['ZREMRANGEBYSCORE', key, 0, now]);
       lists++;
@@ -126,10 +126,27 @@ final class RedisStore
     try {
       return PhpSerializer.looksSerialized(raw)
           ? PhpSerializer.decode(raw)
-          : jsonDecode(raw);
+          : _count(raw) ?? jsonDecode(raw);
     } on FormatException {
       return raw;
     }
+  }
+
+  /// [raw] when it is a number as a counter is: digits, without a sign.
+  static int? _count(String raw) {
+    final length = raw.length;
+    if (length == 0 || length > 15) {
+      return null;
+    }
+    var number = 0;
+    for (var i = 0; i < length; i++) {
+      final digit = raw.codeUnitAt(i) - 0x30;
+      if (digit < 0 || digit > 9 || (i == 0 && digit == 0 && length > 1)) {
+        return null;
+      }
+      number = number * 10 + digit;
+    }
+    return number;
   }
 
   @override
@@ -142,8 +159,10 @@ final class RedisStore
   }
 
   @override
-  Future<Object?> getStrict(String key) async =>
-      decode(await client.get(_key(key)));
+  Future<Object?> getStrict(String key) =>
+      client.commandAs(['GET', _key(key)], _value);
+
+  static Object? _value(Object? reply) => decode(reply as String?);
 
   @override
   Future<Map<String, Object?>> many(List<String> keys) async {
@@ -186,18 +205,22 @@ final class RedisStore
       client.set(_key(key), encode(value), ttl: ttl, onlyIfPresent: true);
 
   @override
-  Future<int> increment(String key, [int by = 1]) async =>
-      (await client.command(['INCRBY', _key(key), by]))! as int;
+  Future<int> increment(String key, [int by = 1]) =>
+      client.commandAs(['INCRBY', _key(key), by], _number);
 
   @override
-  Future<int> decrement(String key, [int by = 1]) async =>
-      (await client.command(['DECRBY', _key(key), by]))! as int;
+  Future<int> decrement(String key, [int by = 1]) =>
+      client.commandAs(['DECRBY', _key(key), by], _number);
+
+  static int _number(Object? reply) => reply! as int;
+  static bool _isOne(Object? reply) => reply == 1;
 
   @override
   Future<void> forever(String key, Object? value) => put(key, value);
 
   @override
-  Future<bool> forget(String key) async => await client.del([_key(key)]) > 0;
+  Future<bool> forget(String key) =>
+      client.commandAs(['DEL', _key(key)], _isOne);
 
   /// Deletes this cache's keys only (`SCAN` and `UNLINK` in batches, on
   /// every master of a cluster), never the whole database as Laravel's
@@ -338,13 +361,11 @@ return deleted''');
       text.replaceAllMapped(RegExp(r'[*?\[\]\\]'), (m) => '\\${m[0]}');
 
   @override
-  Future<bool> touch(String key, Duration ttl) async =>
-      await client.command([
-        'PEXPIRE',
-        _key(key),
-        max(1, ttl.inMilliseconds),
-      ]) ==
-      1;
+  Future<bool> touch(String key, Duration ttl) => client.commandAs([
+    'PEXPIRE',
+    _key(key),
+    max(1, ttl.inMilliseconds),
+  ], _isOne);
 
   // -------------------------------------------------------------------
   // Locks (Laravel's RedisLock).

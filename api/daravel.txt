@@ -349,6 +349,7 @@ ctor CanRule.new(0) required String
 ctor CanRule.new(1) optional List<Object?> = const []
 ctor CancellationToken.new generative
 ctor Cast.new const generative
+ctor CellKind.new generative
 ctor ChannelDescription.new const generative
 ctor ChannelDescription.new(events:) required List<BroadcastEventSchema>
 ctor ChannelDescription.new(parameters:) required List<String>
@@ -388,6 +389,7 @@ ctor ClientResponse.new(1) required String
 ctor ClientResponse.new(bodyBytes:) optional Uint8List?
 ctor ClientResponse.new(bytesWritten:) optional int?
 ctor ClientResponse.new(headers:) optional Headers?
+ctor ClientSockets.new generative
 ctor Clock.new generative
 ctor ClosureGuard.new generative
 ctor ClosureGuard.new(name:) required String
@@ -415,6 +417,16 @@ ctor ColumnInfo.new(name:) required String
 ctor ColumnInfo.new(nullable:) required bool
 ctor ColumnInfo.new(primary:) optional bool = false
 ctor ColumnInfo.new(type:) required String
+ctor ColumnRows.new generative
+ctor ColumnRows.new(0) required List<String>
+ctor ColumnRows.new(1) required List<List<Object?>>
+ctor ColumnRows.of generative
+ctor ColumnRows.of(0) required ColumnTable
+ctor ColumnRows.of(1) required List<List<Object?>>
+ctor ColumnSelect.new generative
+ctor ColumnTable.new generative
+ctor ColumnTable.new(0) required List<String>
+ctor ColumnTable.new(1) optional Uint8List?
 ctor ColumnWhere.new const generative
 ctor ColumnWhere.new(0) required String
 ctor ColumnWhere.new(1) required String
@@ -654,6 +666,11 @@ ctor DatabaseStore.new(lockTable:) optional String = 'cache_locks'
 ctor DatabaseStore.new(pruneLottery:) optional (int, int) = (2, 100)
 ctor DatabaseStore.new(random:) optional Random?
 ctor DatabaseStore.new(table:) optional String = 'cache'
+ctor DatabaseUnreachableException.new generative
+ctor DatabaseUnreachableException.new(0) required String
+ctor DatabaseUnreachableException.new(1) required Object
+ctor DatabaseUnreachableException.new(bindings:) optional List<Object?> = const <Object?>[]
+ctor DatabaseUnreachableException.new(sql:) optional String = ''
 ctor DateCast.new const generative
 ctor DateCompareRule.new const generative
 ctor DateCompareRule.new(0) required String
@@ -1138,6 +1155,9 @@ ctor JobPushFailedAfterCommit.new(jobName:) required String
 ctor JobPushFailedAfterCommit.new(queue:) required String
 ctor JobRegistry.new generative
 ctor JobRegistry.new(0) optional Iterable<JobDefinition> = const []
+ctor JobStillQueuedException.new generative
+ctor JobStillQueuedException.new(0) required String
+ctor JobStillQueuedException.new(1) required String
 ctor JoinBuilder.new generative
 ctor JoinBuilder.new(0) required JoinClause
 ctor JoinClause.new generative
@@ -1162,6 +1182,7 @@ ctor JsonApiRequest.of(0) required Request?
 ctor JsonApiResource.new generative
 ctor JsonApiResource.new(0) required T
 ctor JsonCast.new const generative
+ctor JsonCells.new generative
 ctor JsonHandler.new generative
 ctor JsonHandler.new(0) optional StringSink?
 ctor JsonResource.new generative
@@ -1458,7 +1479,8 @@ ctor MemoryQueue.new generative
 ctor MemoryQueue.new(clock:) optional DateTime Function()?
 ctor MemoryRateLimitStore.new generative
 ctor MemoryRateLimitStore.new(clock:) optional DateTime Function()?
-ctor MemoryRateLimitStore.new(maxKeys:) optional int = 100000
+ctor MemoryRateLimitStore.new(maxKeys:) optional int = defaultMaxKeys
+ctor MemoryRateLimitStore.new(onLiveEviction:) optional void Function()?
 ctor MemoryStore.new generative
 ctor MemoryStore.new(clock:) optional DateTime Function()?
 ctor MemoryStore.new(maxEntries:) optional int = 10000
@@ -1523,6 +1545,7 @@ ctor MissingAttributeException.new const generative
 ctor MissingAttributeException.new(0) required String
 ctor MissingAttributeException.new(1) required String
 ctor MissingRule.new const generative
+ctor MissingTableErrors.new generative
 ctor Model.new generative
 ctor ModelCollection.new generative
 ctor ModelCollection.new(0) optional List<T>?
@@ -1684,6 +1707,7 @@ ctor NumberSchema.new generative
 ctor NumericRule.new const generative
 ctor ObjectSchema.new generative
 ctor ObjectSchema.new(0) required Map<String, SchemaType>
+ctor OpenTransaction.new generative
 ctor OperationCancelledException.new generative
 ctor OperationCancelledException.new(0) required Object?
 ctor OrderClause.new const generative
@@ -1723,6 +1747,11 @@ ctor PersonalAccessToken.new(name:) required String
 ctor PersonalAccessToken.new(tokenHash:) required String
 ctor PersonalAccessToken.new(tokenableId:) required Object
 ctor PersonalAccessToken.new(tokenableType:) required String
+ctor PgAlarm.new generative
+ctor PgAlarm.new(0) required int Function(int)
+ctor PgCancelBudget.new generative
+ctor PgReadHistory.new generative
+ctor PgRoundTrip.new generative
 ctor PhpJsonEncoder.new const generative
 ctor PhpJsonEncoder.new(emptyMapsAsArrays:) optional bool = true
 ctor PhpJsonEncoder.new(escapeSlashes:) optional bool = true
@@ -1736,18 +1765,26 @@ ctor PoolExhaustedException.new(0) required String
 ctor PoolExhaustedException.new(1) required Duration
 ctor PoolExhaustedException.new(bindings:) optional List<Object?> = const <Object?>[]
 ctor PoolExhaustedException.new(sql:) optional String = ''
+ctor PoolExhaustedException.refused generative
+ctor PoolExhaustedException.refused(0) required String
+ctor PoolExhaustedException.refused(1) required Object
+ctor PoolExhaustedException.refused(bindings:) optional List<Object?> = const <Object?>[]
+ctor PoolExhaustedException.refused(sql:) optional String = ''
 ctor PoolReportingDriver.new generative
 ctor PoolUsage.new const generative
 ctor PoolUsage.new(idle:) optional int?
 ctor PoolUsage.new(inUse:) required int
+ctor PoolUsage.new(readsSentAgain:) optional int?
 ctor PoolUsage.new(waiting:) required int
 ctor PoolWaitProbe.new generative
+ctor PoolWaitTeller.new generative
 ctor PostgresDriver.fromConfig factory
 ctor PostgresDriver.fromConfig(0) required String
 ctor PostgresDriver.fromConfig(1) required ConnectionConfig
 ctor PostgresDriver.fromConfig(onWarning:) optional void Function(String)?
 ctor PostgresDriver.new generative
 ctor PostgresDriver.new(applicationName:) optional String = 'daravel'
+ctor PostgresDriver.new(client:) optional PostgresClient?
 ctor PostgresDriver.new(connectTimeout:) optional Duration = const Duration(seconds: 10)
 ctor PostgresDriver.new(database:) required String
 ctor PostgresDriver.new(host:) required String
@@ -1757,9 +1794,12 @@ ctor PostgresDriver.new(name:) optional String = 'pgsql'
 ctor PostgresDriver.new(password:) optional String?
 ctor PostgresDriver.new(port:) optional int = 5432
 ctor PostgresDriver.new(queryTimeout:) optional Duration = const Duration(seconds: 30)
+ctor PostgresDriver.new(requireAuth:) optional Set<String>?
 ctor PostgresDriver.new(searchPath:) optional List<String> = const <String>[]
 ctor PostgresDriver.new(securityContext:) optional SecurityContext?
+ctor PostgresDriver.new(sharedReads:) optional int = 0
 ctor PostgresDriver.new(sslMode:) optional PostgresSslMode = .disable
+ctor PostgresDriver.new(statementCacheSize:) optional int = defaultStatementCacheSize
 ctor PostgresDriver.new(username:) optional String?
 ctor PostgresQueryGrammar.new const generative
 ctor PostgresSchemaGrammar.new const generative
@@ -1870,6 +1910,8 @@ ctor QueryExceptionExecutor.new generative
 ctor QueryExceptionExecutor.new(0) required QueryExecutor
 ctor QueryExceptionExecutor.new(1) required String
 ctor QueryExceptionExecutor.new(2) required QueryErrors?
+ctor QueryExceptionExecutor.new(isInTransaction:) optional bool Function()?
+ctor QueryExceptionExecutor.new(unreachable:) optional UnreachableErrors?
 ctor QueryExecuted.new const generative
 ctor QueryExecuted.new(bindings:) required List<Object?>
 ctor QueryExecuted.new(connectionName:) required String
@@ -1915,6 +1957,7 @@ ctor QueuedJob.new(id:) required Object
 ctor QueuedJob.new(payload:) required JobPayload
 ctor QueuedJob.new(queue:) required String
 ctor QueuedJob.new(raw:) required String
+ctor QueuedJob.new(reservation:) optional String?
 ctor QueuedJob.new(reservedUntil:) optional DateTime?
 ctor QueuedJobView.fromStored factory
 ctor QueuedJobView.fromStored(attempts:) required int
@@ -2005,6 +2048,7 @@ ctor RemoteCoordinatorChannel.new(bulkBuffer:) optional int = defaultBulkBuffer
 ctor RemoteCoordinatorChannel.new(bulkWindow:) optional int = defaultBulkWindow
 ctor RemoteCoordinatorChannel.new(worker:) optional String?
 ctor ReplacingCacheStore.new generative
+ctor ReplacingFailedJobProvider.new generative
 ctor ReplicaLayout.new generative
 ctor ReplicaRestore.new const generative
 ctor ReplicaRestore.new(frames:) required int
@@ -2064,6 +2108,8 @@ ctor RequiredWithoutAllRule.new const generative
 ctor RequiredWithoutAllRule.new(0) required List<String>
 ctor RequiredWithoutRule.new const generative
 ctor RequiredWithoutRule.new(0) required List<String>
+ctor ReservationQueueDriver.new generative
+ctor ReservationReclaimableQueueDriver.new generative
 ctor ReservingQueueDriver.new generative
 ctor ResourceCollection.new generative
 ctor ResourceCollection.new(0) required Object
@@ -2175,6 +2221,13 @@ ctor ResponseSequence.new(0) required List<ClientResponse>
 ctor ResponseTooLargeException.new generative
 ctor ResponseTooLargeException.new(0) required Uri
 ctor ResponseTooLargeException.new(1) required int
+ctor ResultBuffer.new generative
+ctor ResultBuffer.new(0) required ColumnTable
+ctor ResultBuffer.new(1) required int
+ctor ResultBuffer.new(2) required Uint8List
+ctor ResultBuffer.new(3) required Int32List
+ctor ResultBuffer.new(boxed:) optional List<Object?> = const <Object?>[]
+ctor ResultBuffer.new(plain:) optional bool = false
 ctor RetryAllResult.new const generative
 ctor RetryAllResult.new(after:) required int
 ctor RetryAllResult.new(remaining:) required int
@@ -2255,6 +2308,9 @@ ctor RouteResponse.new(shape:) optional ResponseShape = ResponseShape.item
 ctor RouteResponse.new(status:) optional int?
 ctor Router.new generative
 ctor RoutesNotifications.new generative
+ctor RowBuffer.new generative
+ctor RowBuffer.new(0) required RowBufferSize
+ctor RowBufferSize.new generative
 ctor RsaJwtKey.fromJwk factory
 ctor RsaJwtKey.fromJwk(0) required Map<String, Object?>
 ctor RsaJwtKey.new generative
@@ -2311,6 +2367,8 @@ ctor ScopeDisposeException.new(0) required String
 ctor ScopeDisposeException.new(1) required List<Object>
 ctor ScopeRequiredException.new generative
 ctor ScopeRequiredException.new(0) required BindingKey
+ctor ScopeRequiredException.new(path:) optional List<BindingKey> = const <BindingKey>[]
+ctor ScopeRequiredException.new(singleton:) optional BindingKey?
 ctor SecurityHeadersMiddleware.new const generative
 ctor SecurityHeadersMiddleware.new(contentSecurityPolicy:) optional Csp?
 ctor SecurityHeadersMiddleware.new(frameOptions:) optional String = 'DENY'
@@ -2403,6 +2461,8 @@ ctor ServerTransportExchange.new generative
 ctor ServerTransportInfo.new const generative
 ctor ServerTransportInfo.new(backend:) required String
 ctor ServerTransportInfo.new(backendVersion:) required String
+ctor ServerTransportInfo.new(closesWithIsolate:) optional bool = false
+ctor ServerTransportInfo.new(note:) optional String?
 ctor ServerTransportInfo.new(package:) required String
 ctor ServerTransportInfo.new(platform:) required String
 ctor ServerTransportInfo.new(version:) required String
@@ -2417,6 +2477,7 @@ ctor ServerTransportResponse.new(status:) required int
 ctor ServerTransportResponse.new(stream:) optional Stream<List<int>>?
 ctor ServerTransportUnavailable.new const generative
 ctor ServerTransportUnavailable.new(0) required String
+ctor ServerTransportUpgradable.new generative
 ctor ServiceProvider.new const generative
 ctor ServiceUnavailableHttpException.new const generative
 ctor ServiceUnavailableHttpException.new(0) optional String = 'Service Unavailable'
@@ -2455,6 +2516,9 @@ ctor ShadowParityRunner.new(normalizeKeys:) optional Set<String> Function(Reques
 ctor ShadowParityRunner.new(onDrift:) optional void Function(ShadowParityDrift)?
 ctor ShadowParityRunner.new(random:) optional Random?
 ctor ShadowParityRunner.new(sampleRate:) required double
+ctor SharedResult.detached generative
+ctor SharedResult.detached(0) required Future<T> Function()
+ctor SharedResult.detached(name:) required String
 ctor SharedResult.new generative
 ctor SharedResult.new(0) required Future<T> Function()
 ctor ShouldBroadcast.new generative
@@ -2535,6 +2599,8 @@ ctor SseStateChannel.new(throttle:) optional Map<String, Duration> = const <Stri
 ctor StartsWithRule.new const generative
 ctor StartsWithRule.new(0) required List<String>
 ctor StatefulGuard.new generative
+ctor StatementCache.new generative
+ctor StatementCache.new(size:) optional int = 256
 ctor StaticAssets.new generative
 ctor StaticAssets.new(0) optional List<StaticFiles>?
 ctor StaticFiles.new generative
@@ -2660,6 +2726,7 @@ ctor TransactionEvent.new const generative
 ctor TransactionEvent.new(0) required String
 ctor TransactionEvent.new(1) required int
 ctor TransactionFailure.new generative
+ctor TransactionLevel.new generative
 ctor TransactionRolledBack.new const generative
 ctor TransactionRolledBack.new(0) required String
 ctor TransactionRolledBack.new(depth:) optional int = 1
@@ -2700,9 +2767,16 @@ ctor UniqueRule.new(constraints:) optional List<Object? Function(QueryBuilder)> 
 ctor UniqueRule.new(idColumn:) optional String = 'id'
 ctor UniqueRule.new(ignore:) optional Object?
 ctor UniqueRule.new(ignoreFrom:) optional String?
+ctor UnknownCommitException.new generative
 ctor UnknownJobException.new generative
 ctor UnknownJobException.new(0) required String
+ctor UnknownWriteException.new generative
+ctor UnknownWriteException.new(0) required String
+ctor UnknownWriteException.new(1) required String
+ctor UnknownWriteException.new(2) required List<Object?>
+ctor UnknownWriteException.new(3) required Object
 ctor UnpreparedExecutor.new generative
+ctor UnreachableErrors.new generative
 ctor UploadedFile.fromBytes factory
 ctor UploadedFile.fromBytes(0) required List<int>
 ctor UploadedFile.fromBytes(mimeType:) optional String?
@@ -2823,6 +2897,7 @@ ctor WorkerReady.new const generative
 ctor WorkerReady.new(0) required int
 ctor WorkerReady.new(1) required int
 ctor WorkerReady.new(2) required SendPort
+ctor WorkerReady.new(closesWithIsolate:) optional bool = false
 ctor WorkerReady.new(transport:) optional String?
 ctor WorkerReportService.new generative
 ctor WorkerReports.new generative
@@ -3042,6 +3117,7 @@ lib daravel.dart ClientDisconnectedException
 lib daravel.dart ClientPart
 lib daravel.dart ClientRequest
 lib daravel.dart ClientResponse
+lib daravel.dart ClientSockets
 lib daravel.dart Clock
 lib daravel.dart ClosureGuard
 lib daravel.dart ClosureRule
@@ -3147,6 +3223,7 @@ lib daravel.dart DatabaseNotification
 lib daravel.dart DatabaseObstacle
 lib daravel.dart DatabaseQueue
 lib daravel.dart DatabaseStore
+lib daravel.dart DatabaseUnreachableException
 lib daravel.dart DateCast
 lib daravel.dart DateCompareRule
 lib daravel.dart DateFormatRule
@@ -3311,6 +3388,7 @@ lib daravel.dart JobProcessing
 lib daravel.dart JobProcessor
 lib daravel.dart JobPushFailedAfterCommit
 lib daravel.dart JobRegistry
+lib daravel.dart JobStillQueuedException
 lib daravel.dart JoinBuilder
 lib daravel.dart JoinClause
 lib daravel.dart JoinCondition
@@ -3320,6 +3398,9 @@ lib daravel.dart JsonApiRelationship
 lib daravel.dart JsonApiRequest
 lib daravel.dart JsonApiResource
 lib daravel.dart JsonCast
+lib daravel.dart JsonCell
+lib daravel.dart JsonCellForm
+lib daravel.dart JsonCells
 lib daravel.dart JsonHandler
 lib daravel.dart JsonResource
 lib daravel.dart JsonRule
@@ -3428,6 +3509,7 @@ lib daravel.dart MimetypesRule
 lib daravel.dart MinRule
 lib daravel.dart MissingAttributeException
 lib daravel.dart MissingRule
+lib daravel.dart MissingTableErrors
 lib daravel.dart MissingValue
 lib daravel.dart Model
 lib daravel.dart ModelCollection
@@ -3498,6 +3580,8 @@ lib daravel.dart PoolExhaustedException
 lib daravel.dart PoolReportingDriver
 lib daravel.dart PoolUsage
 lib daravel.dart PoolWaitProbe
+lib daravel.dart PoolWaitTeller
+lib daravel.dart PostgresClient
 lib daravel.dart PostgresDriver
 lib daravel.dart PostgresQueryGrammar
 lib daravel.dart PostgresSchemaGrammar
@@ -3555,6 +3639,7 @@ lib daravel.dart RateLimitedJob
 lib daravel.dart RateLimiter
 lib daravel.dart Raw
 lib daravel.dart RawExpression
+lib daravel.dart RawSocketOpener
 lib daravel.dart RawWhere
 lib daravel.dart ReadThroughDisk
 lib daravel.dart RecentErrors
@@ -3570,6 +3655,7 @@ lib daravel.dart RelationFactory
 lib daravel.dart RelationToken
 lib daravel.dart RemoteCoordinatorChannel
 lib daravel.dart ReplacingCacheStore
+lib daravel.dart ReplacingFailedJobProvider
 lib daravel.dart ReplicaLayout
 lib daravel.dart ReplicaRestore
 lib daravel.dart ReplicationException
@@ -3589,6 +3675,9 @@ lib daravel.dart RequiredWithAllRule
 lib daravel.dart RequiredWithRule
 lib daravel.dart RequiredWithoutAllRule
 lib daravel.dart RequiredWithoutRule
+lib daravel.dart ReservationQueueDriver
+lib daravel.dart ReservationReclaimableQueueDriver
+lib daravel.dart ReservationState
 lib daravel.dart ReservingQueueDriver
 lib daravel.dart ResourceCollection
 lib daravel.dart ResourceController
@@ -3660,6 +3749,7 @@ lib daravel.dart ServerTransportInfo
 lib daravel.dart ServerTransportListener
 lib daravel.dart ServerTransportResponse
 lib daravel.dart ServerTransportUnavailable
+lib daravel.dart ServerTransportUpgradable
 lib daravel.dart ServiceProvider
 lib daravel.dart ServiceUnavailableHttpException
 lib daravel.dart SessionReassignedException
@@ -3762,8 +3852,11 @@ lib daravel.dart UnionClause
 lib daravel.dart UnionSchema
 lib daravel.dart UniqueConstraintViolationException
 lib daravel.dart UniqueRule
+lib daravel.dart UnknownCommitException
 lib daravel.dart UnknownJobException
+lib daravel.dart UnknownWriteException
 lib daravel.dart UnpreparedExecutor
+lib daravel.dart UnreachableErrors
 lib daravel.dart UploadedFile
 lib daravel.dart UploadedFileFactory
 lib daravel.dart UppercaseRule
@@ -3966,6 +4059,7 @@ lib database.dart DatabaseDriver
 lib database.dart DatabaseDriverFactory
 lib database.dart DatabaseManager
 lib database.dart DatabaseObstacle
+lib database.dart DatabaseUnreachableException
 lib database.dart DateCast
 lib database.dart DatePartWhere
 lib database.dart DateTimeCast
@@ -4010,6 +4104,7 @@ lib database.dart MigrationLockException
 lib database.dart MigrationStatus
 lib database.dart Migrator
 lib database.dart MissingAttributeException
+lib database.dart MissingTableErrors
 lib database.dart Model
 lib database.dart ModelCollection
 lib database.dart ModelColumn
@@ -4045,6 +4140,8 @@ lib database.dart PoolExhaustedException
 lib database.dart PoolReportingDriver
 lib database.dart PoolUsage
 lib database.dart PoolWaitProbe
+lib database.dart PoolWaitTeller
+lib database.dart PostgresClient
 lib database.dart PostgresDriver
 lib database.dart PostgresQueryGrammar
 lib database.dart PostgresSchemaGrammar
@@ -4095,7 +4192,10 @@ lib database.dart TransactionFailure
 lib database.dart TransactionTimeoutException
 lib database.dart UnionClause
 lib database.dart UniqueConstraintViolationException
+lib database.dart UnknownCommitException
+lib database.dart UnknownWriteException
 lib database.dart UnpreparedExecutor
+lib database.dart UnreachableErrors
 lib database.dart VectorCast
 lib database.dart WhereClause
 lib database.dart ZonedDateCast
@@ -4112,6 +4212,24 @@ lib database.dart phpJsonEncode
 lib database.dart relationTokenMembers
 lib database.dart rfc3986Query
 lib database.dart urlWindow
+lib database_driver.dart CellKind
+lib database_driver.dart ColumnRows
+lib database_driver.dart ColumnSelect
+lib database_driver.dart ColumnTable
+lib database_driver.dart OpenTransaction
+lib database_driver.dart PgAlarm
+lib database_driver.dart PgCancelBudget
+lib database_driver.dart PgReadHistory
+lib database_driver.dart PgRoundTrip
+lib database_driver.dart ResultBuffer
+lib database_driver.dart RowBuffer
+lib database_driver.dart RowBufferSize
+lib database_driver.dart StatementCache
+lib database_driver.dart TransactionEffect
+lib database_driver.dart TransactionLevel
+lib database_driver.dart fullServerWarning
+lib database_driver.dart never
+lib database_driver.dart pgNow
 lib foundation.dart App
 lib foundation.dart AppConfig
 lib foundation.dart Application
@@ -4123,6 +4241,7 @@ lib foundation.dart CacheRateLimitStore
 lib foundation.dart CancellationListener
 lib foundation.dart CancellationToken
 lib foundation.dart CircularDependencyException
+lib foundation.dart ClientSockets
 lib foundation.dart Clock
 lib foundation.dart Config
 lib foundation.dart ConfigCheck
@@ -4173,6 +4292,7 @@ lib foundation.dart MemoryHandler
 lib foundation.dart OperationCancelledException
 lib foundation.dart PhpJsonEncoder
 lib foundation.dart PhpObject
+lib foundation.dart RawSocketOpener
 lib foundation.dart Schema
 lib foundation.dart Scope
 lib foundation.dart ScopeDisposeException
@@ -4316,6 +4436,9 @@ lib http.dart JsonApiCollection
 lib http.dart JsonApiRelationship
 lib http.dart JsonApiRequest
 lib http.dart JsonApiResource
+lib http.dart JsonCell
+lib http.dart JsonCellForm
+lib http.dart JsonCells
 lib http.dart JsonResource
 lib http.dart JsonSerializable
 lib http.dart JsonStructuralDiffer
@@ -4393,6 +4516,7 @@ lib http.dart ServerTransportInfo
 lib http.dart ServerTransportListener
 lib http.dart ServerTransportResponse
 lib http.dart ServerTransportUnavailable
+lib http.dart ServerTransportUpgradable
 lib http.dart ServiceUnavailableHttpException
 lib http.dart SessionStore
 lib http.dart SetLocaleMiddleware
@@ -4761,6 +4885,7 @@ member Application.boot method -> Future<void>
 member Application.bootForInspection method -> Future<void>
 member Application.booted getter -> bool
 member Application.broadcastChannels getter -> ChannelRegistry
+member Application.buildSingletons method -> Future<Map<BindingKey, Object>>
 member Application.config field late final ConfigRepository
 member Application.configChecks getter -> List<Iterable<ConfigIssue> Function(Env, ConfigRepository)>
 member Application.configure static method -> ApplicationBuilder
@@ -6053,6 +6178,33 @@ member Cast.set abstract method -> Object?
 member Cast.set(0) required Object?
 member Cast.string field static const Cast
 member Cast.vector field static const Cast
+member CellKind.boolean field static const int
+member CellKind.boxed field static const int
+member CellKind.bytes field static const int
+member CellKind.digits field static const int
+member CellKind.flag field static const int
+member CellKind.flagDigits field static const int
+member CellKind.float32Be field static const int
+member CellKind.float32Le field static const int
+member CellKind.float64Be field static const int
+member CellKind.float64Le field static const int
+member CellKind.int16Be field static const int
+member CellKind.int16Le field static const int
+member CellKind.int32Be field static const int
+member CellKind.int32Le field static const int
+member CellKind.int64Be field static const int
+member CellKind.int64Le field static const int
+member CellKind.int8 field static const int
+member CellKind.mysqlDate field static const int
+member CellKind.mysqlDateTime field static const int
+member CellKind.pgDate field static const int
+member CellKind.pgTimestamp field static const int
+member CellKind.pgTimestampTz field static const int
+member CellKind.text field static const int
+member CellKind.uint16Le field static const int
+member CellKind.uint32Le field static const int
+member CellKind.uint64Le field static const int
+member CellKind.uint8 field static const int
 member ChannelDescription.channel getter -> String
 member ChannelDescription.events field final List<BroadcastEventSchema>
 member ChannelDescription.parameters field final List<String>
@@ -6143,6 +6295,20 @@ member ClientResponse.successful getter -> bool
 member ClientResponse.throwIfClientError method -> ClientResponse
 member ClientResponse.throwIfFailed method -> ClientResponse
 member ClientResponse.throwIfServerError method -> ClientResponse
+member ClientSockets.connect static method -> Future<RawSocket>
+member ClientSockets.connect(0) required Object
+member ClientSockets.connect(1) required int
+member ClientSockets.connect(client:) required String
+member ClientSockets.connect(secure:) optional bool = false
+member ClientSockets.connect(timeout:) optional Duration?
+member ClientSockets.openerFor static method -> Future<RawSocket> Function(Object, int, {Duration? timeout})?
+member ClientSockets.openerFor(0) required Object
+member ClientSockets.openerFor(client:) required String
+member ClientSockets.openerFor(secure:) optional bool = false
+member ClientSockets.use static method -> void
+member ClientSockets.use(0) required Future<RawSocket> Function(Object, int, {Duration? timeout})?
+member ClientSockets.use(log:) optional void Function(String)?
+member ClientSockets.use(unixSockets:) optional bool = false
 member Clock.at static method <T> -> Future<T>
 member Clock.at(0) required DateTime
 member Clock.at(1) required Future<T> Function()
@@ -6231,6 +6397,28 @@ member ColumnInfo.primary field final bool
 member ColumnInfo.toString method -> String
 member ColumnInfo.type field final String
 member ColumnPredicate.clause field final WhereClause
+member ColumnRows.[] operator -> Map<String, Object?>
+member ColumnRows.[](0) required int
+member ColumnRows.[]= operator -> void
+member ColumnRows.[]=(0) required int
+member ColumnRows.[]=(1) required Map<String, Object?>
+member ColumnRows.columns field final ColumnTable
+member ColumnRows.length getter -> int
+member ColumnRows.length= setter int
+member ColumnRows.names getter -> List<String>
+member ColumnRows.rows field final List<List<Object?>>
+member ColumnSelect.run static method -> Future<List<Map<String, Object?>>>
+member ColumnSelect.run(0) required QueryExecutor
+member ColumnSelect.run(1) required String
+member ColumnSelect.run(2) required List<Object?>
+member ColumnSelect.selectColumns abstract method -> Future<List<Map<String, Object?>>>
+member ColumnSelect.selectColumns(0) required String
+member ColumnSelect.selectColumns(1) required List<Object?>
+member ColumnTable.hasPivot field late final bool
+member ColumnTable.indexOf method -> int?
+member ColumnTable.indexOf(0) required Object?
+member ColumnTable.kinds field final Uint8List?
+member ColumnTable.names field final List<String>
 member ColumnType.bigInteger value
 member ColumnType.binary value
 member ColumnType.boolean value
@@ -6386,6 +6574,7 @@ member ConnectionConfig.port field final int?
 member ConnectionConfig.redactUrl static method -> String
 member ConnectionConfig.redactUrl(0) required String
 member ConnectionConfig.toMap method -> Map<String, Object?>
+member ConnectionConfig.unixSocket getter -> String?
 member ConnectionConfig.username field final String?
 member ConnectionConfig.withUrl method -> ConnectionConfig
 member ConnectionConfig.withUrl(0) required String
@@ -6451,6 +6640,7 @@ member Container.setRoot static method -> void
 member Container.setRoot(0) required Container?
 member Container.singleton method <T extends Object> -> void
 member Container.singleton(0) required T Function(Container)
+member Container.singleton(keepsScoped:) optional bool = false
 member Container.singleton(name:) optional String?
 member Container.tag method <T extends Object> -> void
 member Container.tag(0) required String
@@ -6605,6 +6795,7 @@ member CreateBroadcastingTables.down(0) required SchemaBuilder
 member CreateBroadcastingTables.name getter -> String
 member CreateBroadcastingTables.up method -> Future<void>
 member CreateBroadcastingTables.up(0) required SchemaBuilder
+member CreateBroadcastingTables.withinTransaction getter -> bool
 member CreateCacheTable.down method -> Future<void>
 member CreateCacheTable.down(0) required SchemaBuilder
 member CreateCacheTable.name getter -> String
@@ -7030,8 +7221,15 @@ member DatabaseConfig.check(0) required Env
 member DatabaseConfig.check(1) required ConfigRepository
 member DatabaseConfig.connections field final Map<String, ConnectionConfig>
 member DatabaseConfig.defaultConnection field final String
+member DatabaseConfig.defaultSharedReads static method -> int
+member DatabaseConfig.defaultSharedReads(0) required Env?
+member DatabaseConfig.defaultSharedReads(setting:) required String
 member DatabaseConfig.key getter -> String
 member DatabaseConfig.logConnections field final bool
+member DatabaseConfig.mysqlSharedReadsOption static method -> int
+member DatabaseConfig.mysqlSharedReadsOption(0) required Object?
+member DatabaseConfig.mysqlSharedReadsOption(connection:) required String
+member DatabaseConfig.mysqlSharedReadsOption(orElse:) optional int = 0
 member DatabaseConfig.poolSizeOption static method -> int?
 member DatabaseConfig.poolSizeOption(0) required Object?
 member DatabaseConfig.poolSizeOption(connection:) required String
@@ -7089,6 +7287,12 @@ member DatabaseFailedJobProvider.page(upTo:) required int
 member DatabaseFailedJobProvider.prune method -> Future<int>
 member DatabaseFailedJobProvider.prune(0) required Duration
 member DatabaseFailedJobProvider.pruneChunkSize field final int
+member DatabaseFailedJobProvider.replace method -> Future<Object>
+member DatabaseFailedJobProvider.replace(0) required Object
+member DatabaseFailedJobProvider.replace(connection:) required String
+member DatabaseFailedJobProvider.replace(exception:) required String
+member DatabaseFailedJobProvider.replace(payload:) required String
+member DatabaseFailedJobProvider.replace(queue:) required String
 member DatabaseFailedJobProvider.table field final String
 member DatabaseFeatureStore.connection field final String?
 member DatabaseFeatureStore.db field final DatabaseManager
@@ -7281,6 +7485,8 @@ member DatabaseQueue.reclaimReservation(attempts:) required int
 member DatabaseQueue.release method -> Future<void>
 member DatabaseQueue.release(0) required QueuedJob
 member DatabaseQueue.release(1) required Duration
+member DatabaseQueue.reservationOf method -> Future<ReservationState>
+member DatabaseQueue.reservationOf(0) required QueuedJob
 member DatabaseQueue.retryAfter field final Duration
 member DatabaseQueue.scope getter -> StateScope
 member DatabaseQueue.size method -> Future<int>
@@ -7357,6 +7563,7 @@ member DatabaseStore.table field final String
 member DatabaseStore.touch method -> Future<bool>
 member DatabaseStore.touch(0) required String
 member DatabaseStore.touch(1) required Duration
+member DatabaseUnreachableException.message getter -> String
 member DateCast.get method -> Object?
 member DateCast.get(0) required Object?
 member DateCast.set method -> Object?
@@ -7791,6 +7998,7 @@ member ExceptionHandler.handle method -> Future<Response>
 member ExceptionHandler.handle(0) required Object
 member ExceptionHandler.handle(1) required StackTrace
 member ExceptionHandler.handle(2) required Request
+member ExceptionHandler.hasRunAttribute field static const String
 member ExceptionHandler.logger= setter Logger
 member ExceptionHandler.render method <T extends Object> -> void
 member ExceptionHandler.render(0) required FutureOr<Response?> Function(T, Request)
@@ -7800,6 +8008,9 @@ member ExceptionHandler.rethrowAttribute field static const String
 member ExceptionHandler.solution method <T extends Object> -> void
 member ExceptionHandler.solution(0) required List<Solution> Function(T, Request)
 member ExceptionHandler.sourceLocator field var SourceLocator
+member ExceptionHandler.statusOf method -> ({Map<String, String> headers, int status})
+member ExceptionHandler.statusOf(0) required Object
+member ExceptionHandler.statusOf(1) required Request
 member ExceptionHandler.unavailable method <T extends Object> -> void
 member ExcludeRule.implicit getter -> bool
 member ExcludeRule.name field final String
@@ -8827,6 +9038,8 @@ member JobRegistry.register method -> void
 member JobRegistry.register(0) required JobDefinition
 member JobRegistry.registerAll method -> void
 member JobRegistry.registerAll(0) required Iterable<JobDefinition>
+member JobStillQueuedException.queue field final String
+member JobStillQueuedException.uuid field final String
 member JoinBuilder.on method -> JoinBuilder
 member JoinBuilder.on(0) required Object
 member JoinBuilder.on(1) required String
@@ -8919,6 +9132,25 @@ member JsonCast.get method -> Object?
 member JsonCast.get(0) required Object?
 member JsonCast.set method -> Object?
 member JsonCast.set(0) required Object?
+member JsonCellForm.date value
+member JsonCellForm.dateTime value
+member JsonCellForm.hidden value
+member JsonCellForm.integer value
+member JsonCellForm.other value
+member JsonCellForm.plain value
+member JsonCellForm.string value
+member JsonCells.columnUnit field static const int
+member JsonCells.current field static var JsonCells?
+member JsonCells.plan abstract method -> Uint8List
+member JsonCells.plan(0) required List<({int cellKind, JsonCellForm form, Uint8List key})>
+member JsonCells.write abstract method -> int
+member JsonCells.write(0) required Uint8List
+member JsonCells.write(1) required Uint8List
+member JsonCells.write(2) required Int32List
+member JsonCells.write(3) required int
+member JsonCells.write(4) required int
+member JsonCells.write(5) required Uint8List
+member JsonCells.write(6) required int
 member JsonHandler.close method -> Future<void>
 member JsonHandler.handle method -> void
 member JsonHandler.handle(0) required LogRecord
@@ -9304,7 +9536,7 @@ member Log.warning(0) required String
 member Log.warning(1) optional Map<String, Object?>?
 member Log.withContext static method -> void
 member Log.withContext(0) required Map<String, Object?>
-member LogContext.values field final Map<String, Object?>
+member LogContext.values getter -> Map<String, Object?>
 member LogHandler.close abstract method -> Future<void>
 member LogHandler.handle abstract method -> void
 member LogHandler.handle(0) required LogRecord
@@ -9722,6 +9954,12 @@ member MemoryFailedJobProvider.page(queue:) optional String?
 member MemoryFailedJobProvider.page(upTo:) required int
 member MemoryFailedJobProvider.prune method -> Future<int>
 member MemoryFailedJobProvider.prune(0) required Duration
+member MemoryFailedJobProvider.replace method -> Future<Object>
+member MemoryFailedJobProvider.replace(0) required Object
+member MemoryFailedJobProvider.replace(connection:) required String
+member MemoryFailedJobProvider.replace(exception:) required String
+member MemoryFailedJobProvider.replace(payload:) required String
+member MemoryFailedJobProvider.replace(queue:) required String
 member MemoryHandler.assertLogged method -> void
 member MemoryHandler.assertLogged(0) required LogLevel
 member MemoryHandler.assertLogged(1) optional Pattern?
@@ -9812,6 +10050,7 @@ member MemoryRateLimitStore.availableInSync(1) required int
 member MemoryRateLimitStore.availableInSync(2) required Duration
 member MemoryRateLimitStore.clear method -> Future<void>
 member MemoryRateLimitStore.clear(0) required String
+member MemoryRateLimitStore.defaultMaxKeys field static const int
 member MemoryRateLimitStore.flush method -> Future<void>
 member MemoryRateLimitStore.maxKeys field final int
 member MemoryRateLimitStore.releaseSync method -> int
@@ -10070,6 +10309,9 @@ member MissingRule.implicit getter -> bool
 member MissingRule.name getter -> String
 member MissingRule.passes method -> String?
 member MissingRule.passes(0) required ValidationContext
+member MissingTableErrors.isMissingTableError abstract method -> bool
+member MissingTableErrors.isMissingTableError(0) required Object
+member MissingTableErrors.isMissingTableError(1) required String
 member Model.[] operator -> Object?
 member Model.[](0) required String
 member Model.[]= operator -> void
@@ -11175,6 +11417,8 @@ member NumericRule.passes(0) required ValidationContext
 member NumericRule.schemaHint getter -> Map<String, Object?>
 member ObjectSchema.properties field final Map<String, SchemaType>
 member ObjectSchema.withoutAdditionalProperties method -> ObjectSchema
+member OpenTransaction.hasEnded abstract getter -> bool
+member OpenTransaction.isStillOpen abstract getter -> bool
 member OperationCancelledException.reason field final Object?
 member OrderClause.column field final Object
 member OrderClause.direction field final String
@@ -11340,6 +11584,31 @@ member PersonalAccessToken.toJson method -> Map<String, Object?>
 member PersonalAccessToken.tokenHash field final String
 member PersonalAccessToken.tokenableId field final Object
 member PersonalAccessToken.tokenableType field final String
+member PgAlarm.by method -> void
+member PgAlarm.by(0) required int
+member PgAlarm.stop method -> void
+member PgCancelBudget.ended method -> void
+member PgCancelBudget.isSpent getter -> bool
+member PgCancelBudget.most field static const int
+member PgCancelBudget.share field static const int
+member PgCancelBudget.spend method -> void
+member PgReadHistory.doubtfulTime field static const int
+member PgReadHistory.isShort field var bool
+member PgReadHistory.longPatience field static const int
+member PgReadHistory.maxSize field static const int
+member PgReadHistory.maxTime field static const int
+member PgReadHistory.patience getter -> int
+member PgReadHistory.ran method -> void
+member PgReadHistory.ran(0) required int
+member PgReadHistory.ran(1) required int
+member PgReadHistory.ran(2) required int
+member PgReadHistory.ran(3) required int
+member PgReadHistory.restTime field static const int
+member PgReadHistory.wasLong method -> void
+member PgReadHistory.wasLong(0) required int
+member PgRoundTrip.time getter -> int
+member PgRoundTrip.without method -> int
+member PgRoundTrip.without(0) required int
 member PhpJsonEncoder.convert method -> String
 member PhpJsonEncoder.convert(0) required Object?
 member PhpJsonEncoder.emptyMapsAsArrays field final bool
@@ -11384,6 +11653,7 @@ member PoolExhaustedException.waited field final Duration
 member PoolReportingDriver.poolUsage abstract method -> PoolUsage?
 member PoolUsage.idle field final int?
 member PoolUsage.inUse field final int
+member PoolUsage.readsSentAgain field final int?
 member PoolUsage.waiting field final int
 member PoolWaitProbe.current static getter -> PoolWaitProbe?
 member PoolWaitProbe.measured getter -> bool
@@ -11391,6 +11661,9 @@ member PoolWaitProbe.run method <T> -> Future<T>
 member PoolWaitProbe.run(0) required Future<T> Function()
 member PoolWaitProbe.waited getter -> Duration
 member PoolWaitProbe.waited= setter Duration
+member PoolWaitTeller.queryWaited field var void Function(Duration)?
+member PostgresClient.daravel value
+member PostgresClient.package value
 member PostgresDriver.advisoryKey static method -> int
 member PostgresDriver.advisoryKey(0) required String
 member PostgresDriver.advisoryKey(1) required String
@@ -11399,17 +11672,23 @@ member PostgresDriver.advisoryLock(0) required String
 member PostgresDriver.advisoryLock(onWait:) optional void Function()?
 member PostgresDriver.advisoryLock(wait:) required Duration
 member PostgresDriver.applicationName field final String
+member PostgresDriver.client field final PostgresClient
+member PostgresDriver.clientOf static method -> PostgresClient
+member PostgresDriver.clientOf(0) required Object?
 member PostgresDriver.close method -> Future<void>
 member PostgresDriver.closeTimeout field static const Duration
 member PostgresDriver.connect method -> Future<void>
 member PostgresDriver.connectTimeout field final Duration
 member PostgresDriver.database field final String
+member PostgresDriver.defaultStatementCacheSize field static const int
 member PostgresDriver.dialect getter -> SqlDialect
 member PostgresDriver.errorCode static method -> String?
 member PostgresDriver.errorCode(0) required Object
 member PostgresDriver.execute method -> Future<int>
 member PostgresDriver.execute(0) required String
 member PostgresDriver.execute(1) optional List<Object?> = const []
+member PostgresDriver.hasEnded method -> bool
+member PostgresDriver.hasEnded(0) required Object
 member PostgresDriver.host field final String
 member PostgresDriver.idleTransactionStatement static method -> String
 member PostgresDriver.idleTransactionStatement(0) required Duration
@@ -11422,15 +11701,22 @@ member PostgresDriver.insertGetId(1) optional List<Object?> = const []
 member PostgresDriver.isConnected getter -> bool
 member PostgresDriver.isDataException static method -> bool
 member PostgresDriver.isDataException(0) required Object
+member PostgresDriver.isMissingTableError method -> bool
+member PostgresDriver.isMissingTableError(0) required Object
+member PostgresDriver.isMissingTableError(1) required String
 member PostgresDriver.isRefusedValue static method -> bool
 member PostgresDriver.isRefusedValue(0) required Object
 member PostgresDriver.isRetryable static method -> bool
 member PostgresDriver.isRetryable(0) required Object
 member PostgresDriver.isUniqueConstraintError method -> bool
 member PostgresDriver.isUniqueConstraintError(0) required Object
+member PostgresDriver.isUnreachable method -> bool
+member PostgresDriver.isUnreachable(0) required Object
 member PostgresDriver.listen method -> Stream<String>
 member PostgresDriver.listen(0) required String
 member PostgresDriver.maxConnections field final int
+member PostgresDriver.mayStillRun method -> bool
+member PostgresDriver.mayStillRun(0) required Object
 member PostgresDriver.name field final String
 member PostgresDriver.noTimeout field static const Duration
 member PostgresDriver.parseSearchPath static method -> List<String>
@@ -11439,7 +11725,11 @@ member PostgresDriver.password field final String?
 member PostgresDriver.poolUsage method -> PoolUsage?
 member PostgresDriver.port field final int
 member PostgresDriver.queryTimeout field final Duration
+member PostgresDriver.queryWaited field var void Function(Duration)?
 member PostgresDriver.refusedValueCodes field static const Set<String>
+member PostgresDriver.requireAuth field final Set<String>?
+member PostgresDriver.requireAuthOption static method -> Set<String>?
+member PostgresDriver.requireAuthOption(0) required Object?
 member PostgresDriver.retryableCodes field static const Set<String>
 member PostgresDriver.searchPath field final List<String>
 member PostgresDriver.searchPathStatement static method -> String
@@ -11453,11 +11743,18 @@ member PostgresDriver.select method -> Future<List<Map<String, Object?>>>
 member PostgresDriver.select(0) required String
 member PostgresDriver.select(1) optional List<Object?> = const []
 member PostgresDriver.sessionIds method -> List<String>
+member PostgresDriver.sharedReads field final int
+member PostgresDriver.sharedReadsOption static method -> int
+member PostgresDriver.sharedReadsOption(0) required Object?
+member PostgresDriver.sharedReadsOption(orElse:) optional int = 0
 member PostgresDriver.sslMode field final PostgresSslMode
 member PostgresDriver.sslModeFor static method -> ({PostgresSslMode mode, String? warning})
 member PostgresDriver.sslModeFor(0) required ConnectionConfig
 member PostgresDriver.sslModeOf static method -> ({PostgresSslMode mode, String? warning})
 member PostgresDriver.sslModeOf(0) required Object?
+member PostgresDriver.statementCacheSize field final int
+member PostgresDriver.statementCacheSizeOption static method -> int
+member PostgresDriver.statementCacheSizeOption(0) required Object?
 member PostgresDriver.terminateSession method -> Future<bool>
 member PostgresDriver.terminateSession(0) required String
 member PostgresDriver.terminateSession(proceed:) optional bool Function()?
@@ -11469,6 +11766,7 @@ member PostgresDriver.transaction(0) required Future<T> Function(QueryExecutor)
 member PostgresDriver.unixSocketPath getter -> String?
 member PostgresDriver.unprepared method -> Future<void>
 member PostgresDriver.unprepared(0) required String
+member PostgresDriver.unreachableCodes field static const Set<String>
 member PostgresDriver.username field final String?
 member PostgresQueryGrammar.compileInsert method -> CompiledQuery
 member PostgresQueryGrammar.compileInsert(0) required String
@@ -11859,6 +12157,7 @@ member PusherServer.connect method -> Future<void>
 member PusherServer.connect(0) required WebSocket
 member PusherServer.connect(1) required Request
 member PusherServer.connect(2) required String
+member PusherServer.connect(lookup:) optional FutureOr<BroadcastApp?> Function()?
 member PusherServer.events method -> Future<Response>
 member PusherServer.events(0) required Request
 member PusherServer.events(1) required String
@@ -11937,6 +12236,7 @@ member QueryBuilder.chunk(1) required FutureOr<Object?> Function(List<Map<String
 member QueryBuilder.chunkById method -> Future<void>
 member QueryBuilder.chunkById(0) required int
 member QueryBuilder.chunkById(1) required FutureOr<Object?> Function(List<Map<String, Object?>>)
+member QueryBuilder.chunkById(alias:) optional String?
 member QueryBuilder.chunkById(column:) optional String = 'id'
 member QueryBuilder.clone method -> QueryBuilder
 member QueryBuilder.count method -> Future<int>
@@ -12372,7 +12672,7 @@ member QueryException.sql field final String
 member QueryException.toString method -> String
 member QueryExceptionExecutor.connectionName field final String
 member QueryExceptionExecutor.dialect getter -> SqlDialect
-member QueryExceptionExecutor.errors field final QueryErrors?
+member QueryExceptionExecutor.errors getter -> QueryErrors?
 member QueryExceptionExecutor.execute method -> Future<int>
 member QueryExceptionExecutor.execute(0) required String
 member QueryExceptionExecutor.execute(1) optional List<Object?> = const <Object?>[]
@@ -12385,6 +12685,7 @@ member QueryExceptionExecutor.select(0) required String
 member QueryExceptionExecutor.select(1) optional List<Object?> = const <Object?>[]
 member QueryExceptionExecutor.unprepared method -> Future<void>
 member QueryExceptionExecutor.unprepared(0) required String
+member QueryExceptionExecutor.unreachable getter -> UnreachableErrors?
 member QueryExecuted.bindings field final List<Object?>
 member QueryExecuted.connectionName field final String
 member QueryExecuted.poolWait field final Duration
@@ -12639,6 +12940,7 @@ member QueuedJob.id field final Object
 member QueuedJob.payload field final JobPayload
 member QueuedJob.queue field final String
 member QueuedJob.raw field final String
+member QueuedJob.reservation field final String?
 member QueuedJob.reservedUntil field final DateTime?
 member QueuedJobView.attempts field final int
 member QueuedJobView.availableAt field final DateTime
@@ -12969,6 +13271,12 @@ member ReplacingCacheStore.replace abstract method -> Future<bool>
 member ReplacingCacheStore.replace(0) required String
 member ReplacingCacheStore.replace(1) required Object?
 member ReplacingCacheStore.replace(ttl:) optional Duration?
+member ReplacingFailedJobProvider.replace abstract method -> Future<Object>
+member ReplacingFailedJobProvider.replace(0) required Object
+member ReplacingFailedJobProvider.replace(connection:) required String
+member ReplacingFailedJobProvider.replace(exception:) required String
+member ReplacingFailedJobProvider.replace(payload:) required String
+member ReplacingFailedJobProvider.replace(queue:) required String
 member ReplicaLayout.generation static method -> String
 member ReplicaLayout.generation(0) required String
 member ReplicaLayout.generation(1) required String
@@ -13142,7 +13450,7 @@ member Request.takeDeferred method -> List<FutureOr<void> Function()>
 member Request.toString method -> String
 member Request.traceContext field late final TraceContext?
 member Request.uploadedFiles method -> Future<List<UploadedFile>>
-member Request.uri field final Uri
+member Request.uri getter -> Uri
 member Request.url getter -> String
 member Request.validate method -> Future<ValidatedData>
 member Request.validate(0) required Map<String, Object>
@@ -13255,6 +13563,17 @@ member RequiredWithoutRule.parametersFor method -> Map<String, Object?>
 member RequiredWithoutRule.parametersFor(0) required ValidationContext
 member RequiredWithoutRule.passes method -> String?
 member RequiredWithoutRule.passes(0) required ValidationContext
+member ReservationQueueDriver.reservationOf abstract method -> Future<ReservationState>
+member ReservationQueueDriver.reservationOf(0) required QueuedJob
+member ReservationReclaimableQueueDriver.reclaimReservation abstract method -> Future<bool>
+member ReservationReclaimableQueueDriver.reclaimReservation(0) required String
+member ReservationReclaimableQueueDriver.reclaimReservation(1) required Object
+member ReservationReclaimableQueueDriver.reclaimReservation(attempts:) required int
+member ReservationReclaimableQueueDriver.reclaimReservation(reservation:) optional String?
+member ReservationState.ended value
+member ReservationState.gone value
+member ReservationState.held value
+member ReservationState.lost value
 member ReservingQueueDriver.retryAfter abstract getter -> Duration
 member ReservingQueueDriver.touch abstract method -> Future<void>
 member ReservingQueueDriver.touch(0) required QueuedJob
@@ -13373,6 +13692,47 @@ member ResponseShape.raw value
 member ResponseShape.simplePaginated value
 member ResponseTooLargeException.maxBytes field final int
 member ResponseTooLargeException.url field final Uri
+member ResultBuffer.[] operator -> Map<String, Object?>
+member ResultBuffer.[](0) required int
+member ResultBuffer.[]= operator -> void
+member ResultBuffer.[]=(0) required int
+member ResultBuffer.[]=(1) required Map<String, Object?>
+member ResultBuffer.asciiRoom field static const int
+member ResultBuffer.boxed field final List<Object?>
+member ResultBuffer.bytes field final Uint8List
+member ResultBuffer.cells field final Int32List
+member ResultBuffer.columns field final ColumnTable
+member ResultBuffer.endOf method -> int
+member ResultBuffer.endOf(0) required int
+member ResultBuffer.endOf(1) required int
+member ResultBuffer.isNull method -> bool
+member ResultBuffer.isNull(0) required int
+member ResultBuffer.isNull(1) required int
+member ResultBuffer.isPlainNumber method -> bool
+member ResultBuffer.isPlainNumber(0) required int
+member ResultBuffer.kindOf method -> int
+member ResultBuffer.kindOf(0) required int
+member ResultBuffer.length field final int
+member ResultBuffer.length= setter int
+member ResultBuffer.mostBytes field static const int
+member ResultBuffer.plain field final bool
+member ResultBuffer.putAscii method -> int
+member ResultBuffer.putAscii(0) required int
+member ResultBuffer.putAscii(1) required int
+member ResultBuffer.putAscii(2) required Uint8List
+member ResultBuffer.putAscii(3) required int
+member ResultBuffer.putDateTime static method -> int
+member ResultBuffer.putDateTime(0) required int
+member ResultBuffer.putDateTime(1) required Uint8List
+member ResultBuffer.putDateTime(2) required int
+member ResultBuffer.startOf method -> int
+member ResultBuffer.startOf(0) required int
+member ResultBuffer.startOf(1) required int
+member ResultBuffer.value method -> Object?
+member ResultBuffer.value(0) required int
+member ResultBuffer.value(1) required int
+member ResultBuffer.values method -> List<Object?>
+member ResultBuffer.values(0) required int
 member RetryAllResult.after field final int
 member RetryAllResult.remaining field final int
 member RetryAllResult.retried field final List<String>
@@ -13728,6 +14088,22 @@ member Router.ws(slowClientCode:) optional int = 1008
 member RoutesNotifications.routeNotificationFor abstract method -> Object?
 member RoutesNotifications.routeNotificationFor(0) required String
 member RoutesNotifications.routeNotificationFor(1) required Notification
+member RowBuffer.boxed field final List<Object?>
+member RowBuffer.bytes field var Uint8List
+member RowBuffer.cells field var Int32List
+member RowBuffer.length field var int
+member RowBuffer.lists method -> List<List<Object?>>
+member RowBuffer.lists(0) required ColumnTable
+member RowBuffer.result method -> ResultBuffer
+member RowBuffer.result(0) required ColumnTable
+member RowBuffer.roomFor method -> Int32List
+member RowBuffer.roomFor(0) required int
+member RowBuffer.roomFor(1) required int
+member RowBuffer.size field var int
+member RowBuffer.takes method -> bool
+member RowBuffer.takes(0) required int
+member RowBufferSize.bytes field var int
+member RowBufferSize.cells field var int
 member RsaJwtKey.algorithm getter -> JwtAlgorithm
 member RsaJwtKey.exponent field final BigInt
 member RsaJwtKey.length getter -> int
@@ -14923,6 +15299,8 @@ member Scope.put(name:) optional String?
 member ScopeDisposeException.errors field final List<Object>
 member ScopeDisposeException.scopeName field final String
 member ScopeRequiredException.key field final BindingKey
+member ScopeRequiredException.path field final List<BindingKey>
+member ScopeRequiredException.singleton field final BindingKey?
 member ScopedFeatures.activate method -> Future<void>
 member ScopedFeatures.activate(0) required String
 member ScopedFeatures.activate(1) optional Object? = true
@@ -15006,6 +15384,7 @@ member ServeOptions.host field final String
 member ServeOptions.idleTimeout field final Duration
 member ServeOptions.ioEngine field static const String
 member ServeOptions.isolates field final int
+member ServeOptions.listenBacklog field static const int
 member ServeOptions.maxBodyBytes field final int?
 member ServeOptions.maxConcurrency field final int?
 member ServeOptions.maxHeaderBytes field final int?
@@ -15093,8 +15472,11 @@ member ServerTransportExchange.remoteAddress abstract getter -> String
 member ServerTransportExchange.respond abstract method -> Future<void>
 member ServerTransportExchange.respond(0) required ServerTransportResponse
 member ServerTransportExchange.target abstract getter -> Uri
+member ServerTransportExchange.written field static final Future<void>
 member ServerTransportInfo.backend field final String
 member ServerTransportInfo.backendVersion field final String
+member ServerTransportInfo.closesWithIsolate field final bool
+member ServerTransportInfo.note field final String?
 member ServerTransportInfo.package field final String
 member ServerTransportInfo.platform field final String
 member ServerTransportInfo.version field final String
@@ -15111,6 +15493,8 @@ member ServerTransportResponse.status field final int
 member ServerTransportResponse.stream field final Stream<List<int>>?
 member ServerTransportUnavailable.reason field final String
 member ServerTransportUnavailable.toString method -> String
+member ServerTransportUpgradable.detach abstract method -> Socket
+member ServerTransportUpgradable.detach(0) required List<int>
 member ServiceProvider.boot method -> FutureOr<void>
 member ServiceProvider.boot(0) required Container
 member ServiceProvider.register method -> FutureOr<void>
@@ -15309,6 +15693,9 @@ member SqliteDriver.insertGetId method -> Future<Object?>
 member SqliteDriver.insertGetId(0) required String
 member SqliteDriver.insertGetId(1) optional List<Object?> = const <Object?>[]
 member SqliteDriver.isConnected getter -> bool
+member SqliteDriver.isMissingTableError method -> bool
+member SqliteDriver.isMissingTableError(0) required Object
+member SqliteDriver.isMissingTableError(1) required String
 member SqliteDriver.isRetryableError method -> bool
 member SqliteDriver.isRetryableError(0) required Object
 member SqliteDriver.isUniqueConstraintError method -> bool
@@ -15425,6 +15812,13 @@ member StatefulGuard.login abstract method -> Future<void>
 member StatefulGuard.login(0) required T
 member StatefulGuard.login(remember:) optional bool = false
 member StatefulGuard.logout abstract method -> Future<void>
+member StatementCache.[] operator -> T?
+member StatementCache.[](0) required String
+member StatementCache.[]= operator -> void
+member StatementCache.[]=(0) required String
+member StatementCache.[]=(1) required T
+member StatementCache.longestSql field static const int
+member StatementCache.size field final int
 member StaticAssets.directories field final List<StaticFiles>
 member StaticAssets.url method -> String
 member StaticAssets.url(0) required String
@@ -15884,9 +16278,24 @@ member TransactionBeginning.poolWait field final Duration
 member TransactionCommitted.connection field final String
 member TransactionCommitted.depth field final int
 member TransactionCommitted.elapsed field final Duration
+member TransactionEffect.commits getter -> bool
+member TransactionEffect.mayCommit value
+member TransactionEffect.mayReplace value
+member TransactionEffect.maySave getter -> bool
+member TransactionEffect.none value
+member TransactionEffect.rollsBack value
+member TransactionEffect.unknown value
 member TransactionEvent.connectionName field final String
 member TransactionEvent.depth field final int
 member TransactionFailure.cause abstract getter -> Object
+member TransactionLevel.current static getter -> TransactionLevel?
+member TransactionLevel.failed abstract method -> void
+member TransactionLevel.failed(0) required Object
+member TransactionLevel.failed(1) required StackTrace
+member TransactionLevel.hasFailed abstract getter -> bool
+member TransactionLevel.isLeftBehind abstract getter -> bool
+member TransactionLevel.throwIfGivenUp static method -> void
+member TransactionLevel.zoneKey field static const Symbol
 member TransactionRolledBack.connection field final String
 member TransactionRolledBack.depth field final int
 member TransactionRolledBack.elapsed field final Duration
@@ -15982,11 +16391,22 @@ member UniqueRule.skippedKey(0) required Object?
 member UniqueRule.table field final String
 member UniqueRule.where method -> UniqueRule
 member UniqueRule.where(0) required Object? Function(QueryBuilder)
+member UnknownCommitException.cause abstract getter -> Object
+member UnknownWriteException.message getter -> String
 member UnpreparedExecutor.run static method -> Future<void>
 member UnpreparedExecutor.run(0) required QueryExecutor
 member UnpreparedExecutor.run(1) required String
 member UnpreparedExecutor.unprepared abstract method -> Future<void>
 member UnpreparedExecutor.unprepared(0) required String
+member UnreachableErrors.hasEnded abstract method -> bool
+member UnreachableErrors.hasEnded(0) required Object
+member UnreachableErrors.isUnreachable abstract method -> bool
+member UnreachableErrors.isUnreachable(0) required Object
+member UnreachableErrors.mayStillRun abstract method -> bool
+member UnreachableErrors.mayStillRun(0) required Object
+member UnreachableErrors.ofSocket static method -> bool
+member UnreachableErrors.ofSocket(0) required Object
+member UnreachableErrors.ofSocket(wasReached:) required bool
 member UploadedFile.bytes method -> Future<Uint8List>
 member UploadedFile.clientExtension getter -> String
 member UploadedFile.clientMimeType field final String
@@ -16121,7 +16541,7 @@ member ValidatedData.string method -> String
 member ValidatedData.string(0) required String
 member ValidatedData.toJson method -> Map<String, Object?>
 member ValidatedData.toMap method -> Map<String, Object?>
-member ValidationContext.attribute field final String
+member ValidationContext.attribute getter -> String
 member ValidationContext.attributeNames field final Map<String, String>
 member ValidationContext.booleans field final Set<String>
 member ValidationContext.container field final Container?
@@ -16265,6 +16685,7 @@ member WorkerOptions.sleep field final Duration
 member WorkerOptions.stopWhenEmpty field final bool
 member WorkerOptions.timeout field final Duration?
 member WorkerOptions.tries field final int?
+member WorkerReady.closesWithIsolate field final bool
 member WorkerReady.control field final SendPort
 member WorkerReady.index field final int
 member WorkerReady.port field final int
@@ -16505,6 +16926,11 @@ top formatPhpDate(0) required DateTime
 top formatPhpDate(1) required String
 top fragment function -> Fragment
 top fragment(0) required List<Object?>
+top fullServerWarning function -> String
+top fullServerWarning(0) required String
+top fullServerWarning(1) required Object
+top fullServerWarning(connections:) required int
+top fullServerWarning(wanted:) required int
 top guestRedirectFor function -> String?
 top guestRedirectFor(0) required Request
 top guestRedirectFor(redirectTo:) optional String?
@@ -16649,6 +17075,7 @@ top nav(0) required List<Object?>
 top nav(attributes:) optional Map<String, Object?> = const {}
 top nav(classes:) optional String?
 top nav(id:) optional String?
+top never const int
 top normalizeDiskPath function -> String
 top normalizeDiskPath(0) required String
 top normalizeFilePath function -> String
@@ -16680,6 +17107,7 @@ top parseQueryString function -> Map<String, Object?>
 top parseQueryString(0) required String
 top parseQueryString(maxDepth:) optional int = 32
 top parseQueryString(maxInputVars:) optional int?
+top pgNow function -> int
 top phpDateMatchesFormat function -> bool
 top phpDateMatchesFormat(0) required String
 top phpDateMatchesFormat(1) required String
@@ -16949,7 +17377,7 @@ type AuthScope abstract final class
 type AuthState final class
 type Authenticatable abstract interface class
 type AuthenticatableModel base mixin on Model implements Authenticatable
-type AuthenticateMiddleware final class implements RunsBeforeBindings
+type AuthenticateMiddleware final class implements Middleware, RunsBeforeBindings
 type AuthenticationException final class extends HttpException
 type AuthorizationException final class extends HttpException
 type AuthorizationGate final class
@@ -17021,6 +17449,7 @@ type CancelOnTimeout enum
 type CancellationListener final class
 type CancellationToken final class
 type Cast sealed class
+type CellKind abstract final class
 type ChannelAuthorizer typedef FutureOr<Object?> Function(Authenticatable, Map<String, String>)
 type ChannelDescription final class
 type ChannelMembershipService final class with PrioritizedService implements CoordinatorService, WorkerAwareService
@@ -17033,6 +17462,7 @@ type ClientDisconnectedException final class extends HttpException
 type ClientPart final class
 type ClientRequest final class
 type ClientResponse final class
+type ClientSockets abstract final class [experimental]
 type Clock abstract final class
 type ClosureGuard <T extends Authenticatable> final class extends RequestGuard<T>
 type ClosureRule final class extends Rule
@@ -17041,6 +17471,9 @@ type ColumnGeneration final class
 type ColumnGenerationType enum
 type ColumnInfo final class
 type ColumnPredicate <M extends Model> extension type (WhereClause) implements Object
+type ColumnRows final class extends ListBase<Map<String, Object?>>
+type ColumnSelect abstract interface class implements QueryExecutor
+type ColumnTable final class
 type ColumnType enum
 type ColumnWhere final class extends WhereClause
 type CommandAction final class extends ScheduledAction
@@ -17078,13 +17511,13 @@ type CoordinatorException final class extends DaravelException
 type CoordinatorHealth final class implements CoordinatorMessage
 type CoordinatorHello final class
 type CoordinatorMessage abstract interface class
-type CoordinatorOverloaded final class extends CoordinatorException
+type CoordinatorOverloaded final class extends CoordinatorException implements CacheUnreachableException
 type CoordinatorPriority enum
 type CoordinatorReply final class
 type CoordinatorRequest final class
 type CoordinatorService abstract interface class
 type CoordinatorState enum
-type CoordinatorTimeoutException final class extends CoordinatorException
+type CoordinatorTimeoutException final class extends CoordinatorException implements CacheUnreachableException
 type CorruptPayloadException final class extends DaravelException
 type CorsConfig final class
 type CorsMiddleware final class implements Middleware
@@ -17130,14 +17563,15 @@ type DatabaseConfig final class implements ConfigSection
 type DatabaseDateTime final class extends DateTime
 type DatabaseDriver abstract interface class implements QueryExecutor
 type DatabaseDriverFactory typedef DatabaseDriver Function(String, ConnectionConfig)
-type DatabaseFailedJobProvider final class implements FailedJobPages, FailedJobProvider
+type DatabaseFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type DatabaseFeatureStore final class implements FeatureStore
 type DatabaseHealthCheck final class implements HealthCheck
 type DatabaseManager final class
 type DatabaseNotification final class
 type DatabaseObstacle typedef Future<void> Function(String, {required bool holdsConnection})
-type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, OwnershipQueueDriver, WakeableQueueDriver
+type DatabaseQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, ExtendingQueueDriver, ReservationQueueDriver, WakeableQueueDriver
 type DatabaseStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, PrunableCacheStore, ReplacingCacheStore, TouchableCacheStore, WindowCounterStore
+type DatabaseUnreachableException final class extends QueryException
 type DateCast final class extends Cast
 type DateCompareRule final class extends Rule
 type DateFormatRule final class extends Rule
@@ -17307,6 +17741,7 @@ type JobProcessing final class
 type JobProcessor final class
 type JobPushFailedAfterCommit final class
 type JobRegistry final class
+type JobStillQueuedException final class extends DaravelException
 type JoinBuilder final class
 type JoinClause final class
 type JoinCondition final class
@@ -17316,6 +17751,9 @@ type JsonApiRelationship <R extends Model> final class
 type JsonApiRequest final class
 type JsonApiResource <T> abstract class extends JsonResource<T> implements PreparedResponsable
 type JsonCast final class extends Cast
+type JsonCell typedef ({int cellKind, JsonCellForm form, Uint8List key}) [experimental]
+type JsonCellForm enum [experimental]
+type JsonCells abstract interface class [experimental]
 type JsonHandler final class implements LogHandler
 type JsonResource <T> abstract class implements JsonSerializable, Responsable
 type JsonRule final class extends Rule
@@ -17345,7 +17783,7 @@ type Limit final class
 type LimitResolver typedef FutureOr<Object?> Function(Request)
 type ListAppProvider final class implements BroadcastAppProvider
 type ListRule final class extends Rule
-type ListeningQueryExecutor final class implements QueryExecutor, UnpreparedExecutor
+type ListeningQueryExecutor final class implements ColumnSelect, UnpreparedExecutor
 type LiveDoctor final class
 type LiveDoctorAccess enum
 type LiveDoctorConfig final class implements ConfigSection
@@ -17392,7 +17830,7 @@ type MaxAttemptsExceededException final class extends DaravelException
 type MaxBytesRule final class extends Rule
 type MaxRule final class extends Rule
 type MemoryDisk final class implements TemporaryUploadDisk, TemporaryUrlDisk
-type MemoryFailedJobProvider final class implements FailedJobPages, FailedJobProvider
+type MemoryFailedJobProvider final class implements FailedJobPages, ReplacingFailedJobProvider
 type MemoryHandler final class implements LogHandler
 type MemoryJwtDenylist final class implements JwtDenylist
 type MemoryQueue final class implements AttemptReclaimableQueueDriver, BrowsableQueueDriver, NonDatabaseQueueDriver, WakeableQueueDriver
@@ -17424,6 +17862,7 @@ type MimetypesRule final class extends Rule
 type MinRule final class extends Rule
 type MissingAttributeException final class implements Exception
 type MissingRule final class extends Rule
+type MissingTableErrors abstract interface class
 type MissingValue final class
 type Model abstract base class implements JsonSerializable, Responsable
 type ModelCollection <T extends Model> final class extends DelegatingList<T> implements JsonSerializable, Responsable
@@ -17475,6 +17914,7 @@ type Number abstract final class
 type NumberSchema final class extends SchemaType
 type NumericRule final class extends Rule
 type ObjectSchema final class extends SchemaType
+type OpenTransaction abstract interface class
 type OperationCancelledException final class extends DaravelException
 type OrderClause final class
 type OwnershipQueueDriver abstract interface class implements QueueDriver
@@ -17487,6 +17927,10 @@ type PendingDispatch final class implements Future<Object?>
 type PendingMail final class
 type PendingRequest final class
 type PersonalAccessToken final class
+type PgAlarm final class
+type PgCancelBudget final class
+type PgReadHistory final class
+type PgRoundTrip final class
 type PhpJsonEncoder final class
 type PhpObject final class
 type Policy <T extends Object> abstract class
@@ -17494,7 +17938,9 @@ type PoolExhaustedException final class extends QueryException
 type PoolReportingDriver abstract interface class implements DatabaseDriver
 type PoolUsage final class
 type PoolWaitProbe final class
-type PostgresDriver final class implements AdvisoryLockingDriver, NotifyingDriver, PoolReportingDriver, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor
+type PoolWaitTeller abstract interface class
+type PostgresClient enum
+type PostgresDriver final class implements AdvisoryLockingDriver, ColumnSelect, MissingTableErrors, NotifyingDriver, PoolReportingDriver, PoolWaitTeller, QueryErrors, SessionTerminatingDriver, UnpreparedExecutor, UnreachableErrors
 type PostgresQueryGrammar final class extends QueryGrammar
 type PostgresSchemaGrammar final class extends SchemaGrammar
 type PostgresSslMode enum
@@ -17529,7 +17975,7 @@ type QueryBuilder final class
 type QueryConstraint typedef Object? Function(QueryBuilder)
 type QueryErrors abstract interface class
 type QueryException class implements Exception
-type QueryExceptionExecutor final class implements QueryExecutor, UnpreparedExecutor
+type QueryExceptionExecutor final class implements ColumnSelect, UnpreparedExecutor
 type QueryExecuted final class
 type QueryExecutor abstract interface class
 type QueryGrammar abstract class
@@ -17558,6 +18004,7 @@ type RateLimiter final class
 type Raw typedef RawExpression
 type RawExpression final class
 type RawHtml final class extends HtmlNode
+type RawSocketOpener typedef Future<RawSocket> Function(Object, int, {Duration? timeout}) [experimental]
 type RawTextNode final class extends HtmlNode
 type RawWhere final class extends WhereClause
 type ReadThroughDisk final class implements WriteOptionsDisk
@@ -17574,6 +18021,7 @@ type RelationFactory typedef Relation<Model> Function()
 type RelationToken <P extends Model, C extends Model> extension type (String) implements Object
 type RemoteCoordinatorChannel final class implements TypedCoordinatorChannel
 type ReplacingCacheStore abstract interface class implements CacheStore
+type ReplacingFailedJobProvider abstract interface class implements FailedJobProvider
 type ReplicaLayout abstract final class
 type ReplicaRestore final class
 type ReplicationException final class extends DaravelException
@@ -17593,6 +18041,9 @@ type RequiredWithAllRule final class extends Rule
 type RequiredWithRule final class extends Rule
 type RequiredWithoutAllRule final class extends Rule
 type RequiredWithoutRule final class extends Rule
+type ReservationQueueDriver abstract interface class implements OwnershipQueueDriver
+type ReservationReclaimableQueueDriver abstract interface class implements AttemptReclaimableQueueDriver
+type ReservationState enum
 type ReservingQueueDriver abstract interface class implements QueueDriver
 type ResourceCollection <T> final class implements JsonSerializable, Responsable
 type ResourceController abstract interface class
@@ -17603,6 +18054,7 @@ type ResponseBody sealed class
 type ResponseSequence final class
 type ResponseShape enum
 type ResponseTooLargeException final class extends DaravelException
+type ResultBuffer final class extends ListBase<Map<String, Object?>>
 type RetryAllResult final class
 type RetryAllRunningException final class extends DaravelException
 type RetryableErrors abstract interface class
@@ -17623,6 +18075,8 @@ type RouteRejection enum
 type RouteResponse final class
 type Router final class
 type RoutesNotifications abstract interface class
+type RowBuffer final class
+type RowBufferSize final class
 type RsaJwtKey final class extends JwtKey
 type Rule abstract class
 type RuleBuilder final class
@@ -17664,6 +18118,7 @@ type ServerTransportInfo final class [experimental]
 type ServerTransportListener abstract interface class [experimental]
 type ServerTransportResponse final class [experimental]
 type ServerTransportUnavailable final class implements Exception [experimental]
+type ServerTransportUpgradable abstract interface class implements ServerTransportExchange [experimental]
 type ServiceProvider abstract class
 type ServiceUnavailableHttpException final class extends HttpException
 type SessionReassignedException final class implements Exception
@@ -17696,7 +18151,7 @@ type SqlDialect enum
 type SqlFragment extension type (String) implements String
 type SqlIdentifier extension type (String) implements String
 type SqlTextException sealed class implements Exception
-type SqliteDriver final class implements AdvisoryLockingDriver, DatabaseDriver, QueryErrors, QueryExecutor, RetryableErrors, UnpreparedExecutor
+type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, MissingTableErrors, QueryErrors, RetryableErrors, UnpreparedExecutor
 type SqliteQueryGrammar final class extends QueryGrammar
 type SqliteReplicator final class
 type SqliteSchemaGrammar final class extends SchemaGrammar
@@ -17707,6 +18162,7 @@ type SseStateChannel final class
 type StartsWithRule final class extends Rule
 type StateScope enum
 type StatefulGuard <T extends Authenticatable> abstract interface class implements Guard<T>
+type StatementCache <T extends Object> final class
 type StaticAssets final class
 type StaticFile final class
 type StaticFiles final class
@@ -17750,8 +18206,10 @@ type TouchableCacheStore abstract interface class implements CacheStore
 type TraceContext final class
 type TransactionBeginning final class
 type TransactionCommitted final class
+type TransactionEffect enum
 type TransactionEvent sealed class
 type TransactionFailure abstract interface class implements Exception
+type TransactionLevel abstract interface class
 type TransactionRolledBack final class
 type TransactionTimeoutException final class extends TimeoutException
 type TranslationLines abstract interface class
@@ -17767,8 +18225,11 @@ type UnionClause final class
 type UnionSchema final class extends SchemaType
 type UniqueConstraintViolationException final class extends QueryException
 type UniqueRule final class extends Rule
+type UnknownCommitException abstract interface class implements Exception
 type UnknownJobException final class extends DaravelException
+type UnknownWriteException final class extends QueryException
 type UnpreparedExecutor abstract interface class
+type UnreachableErrors abstract interface class
 type UploadedFile final class
 type UploadedFileFactory final class
 type UppercaseRule final class extends Rule

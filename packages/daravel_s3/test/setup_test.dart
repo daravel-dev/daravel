@@ -109,6 +109,30 @@ void main() {
     );
   });
 
+  test('nor does one of another name', () async {
+    Application configured(String disk) => Application.configure(basePath: '.')
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'FILESYSTEM_DISK': disk,
+        })
+        .withS3(disk: 'media')
+        .create();
+    await expectLater(
+      configured('media').boot(),
+      throwsA(
+        isA<ConfigException>().having(
+          (e) => e.message,
+          'message',
+          contains('FILESYSTEM_DISK is media but AWS_BUCKET is empty'),
+        ),
+      ),
+    );
+    final app = configured('local');
+    await app.boot();
+    await app.shutdown();
+  });
+
   test('temporary URLs work on Storage.fake disks for tests', () async {
     final app = await boot(env());
     await app.run(() async {

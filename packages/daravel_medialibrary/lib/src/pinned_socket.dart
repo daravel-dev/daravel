@@ -218,8 +218,15 @@ final class PinnedSecureSocket extends Stream<Uint8List>
   }
 
   @override
-  bool setOption(SocketOption option, bool enabled) =>
-      _raw.setOption(option, enabled);
+  bool setOption(SocketOption option, bool enabled) {
+    try {
+      return _raw.setOption(option, enabled);
+    } on OSError {
+      // macOS says so of a connection that was reset, and HttpClient sets an
+      // option on each: it hears of the reset when it reads.
+      return false;
+    }
+  }
 
   @override
   Uint8List getRawOption(RawSocketOption option) => _raw.getRawOption(option);

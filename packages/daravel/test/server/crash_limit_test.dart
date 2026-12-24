@@ -581,6 +581,9 @@ final class _Isolates implements _Crashing {
         const Duration(seconds: 2),
       );
       return await utf8.decodeStream(response);
+    } on OSError {
+      // No IOException: macOS says so of a connection that was reset.
+      return null;
     } on IOException {
       return null;
     } on TimeoutException {

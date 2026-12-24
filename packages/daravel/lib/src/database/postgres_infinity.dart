@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:postgres/postgres.dart' as pg;
 
+import '../foundation/clock.dart';
+
 const int _date = 1082, _timestamp = 1114, _timestamptz = 1184;
 
 /// The types of a driver connection: those of `package:postgres`, with dates
@@ -95,6 +97,23 @@ String _textOf(int value, int length, int oid) {
     text.write(' BC');
   }
   return text.toString();
+}
+
+/// A date of any year as a row has it: [value] is that of a `date`
+/// ([isDate], in days) or of a timestamp (in microseconds, [zoned] with a time
+/// zone), counted from 2000-01-01. A [DatabaseDateTime], or its text when no
+/// [DateTime] can hold it.
+Object farDate(int value, {required bool isDate, required bool zoned}) {
+  final length = isDate ? 4 : 8;
+  final oid = isDate
+      ? _date
+      : zoned
+      ? _timestamptz
+      : _timestamp;
+  final text = _textOf(value, length, oid);
+  return _fits(value, length)
+      ? DatabaseDateTime(_dateTime(value, length), text)
+      : text;
 }
 
 /// Whether [text] is a date of [postgresTypes] that no [DateTime] can hold:

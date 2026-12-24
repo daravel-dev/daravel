@@ -10,8 +10,9 @@
 </p>
 
 <p align="center">
-  <strong>A batteries-included web framework for Dart: your app compiles to a native bundle you copy to the server.</strong><br>
-  A Laravel-inspired, AOT-native backend framework for Dart.
+  <strong>Write like Laravel. Build with Dart. Accelerated by Rust.</strong><br>
+  A batteries-included web framework for Dart: your app compiles to a native bundle you copy to the server.<br>
+  The Rust part is an optional native HTTP core, <a href="docs/guide/deployment.md#daravels-own-core">experimental and one setting away</a>.
 </p>
 
 <p align="center">
@@ -50,13 +51,14 @@ It starts in about 14 ms, hot-reloads while you develop, runs side by side with 
 Laravel database, and scales across every CPU core on a single server before you add Redis,
 switching to `daravel_redis` when you scale horizontally across nodes.
 
-> This README describes `main`. 1.32.0 brought sessions that end with a changed password, "log out
-> other devices", payments that are recorded before the gateway is asked, `DB.afterCommit`, the
-> `jsonb` operators of PostgreSQL in raw SQL, less CPU for each query on MySQL and MariaDB, and
-> many repairs, listed in the [roadmap](#roadmap). To upgrade from 1.31, name `^1.32.0` for
-> `daravel` and for every other Daravel package the application uses, and read
-> [Upgrading to 1.32](docs/guide/upgrading.md#upgrading-to-132) first: it begins with what can stop
-> the start of a server.
+> This README describes `main`. 1.33.0 brought less CPU for each request and each query, a PostgreSQL
+> client of Daravel's own, a `503` instead of a `500` while the database is gone, transactions that
+> roll back when a query they did not wait for fails, singletons that refuse to keep what belongs to
+> one request, and an experimental native core for `DARAVEL_ENGINE=native`, listed in the
+> [roadmap](#roadmap). To upgrade from 1.32, name `^1.33.0` for `daravel` and for every other Daravel
+> package the application uses, and read
+> [Upgrading to 1.33](docs/guide/upgrading.md#upgrading-to-133) first: `dartisan doctor` finds the
+> singletons that need a change.
 
 > [!TIP]
 > **Give your coding agent the Daravel docs.** The guide is an MCP server at
@@ -89,7 +91,7 @@ production, with no runtime to install.
 | **Next to Laravel** | Native | **Locked wire and database parity (Sanctum, `$2y$`, `Crypt`, queue tables)** | Re-implemented by hand |
 
 > **Status.** Daravel is stable since `1.0.0`; the current release is
-> `<!-- release -->1.32.1<!-- /release -->`, published on
+> `<!-- release -->1.33.0<!-- /release -->`, published on
 > [pub.dev](https://pub.dev/packages/daravel) by the verified publisher
 > `framework.daravel.dev`. Daravel stays on `1.x`: a patch release never breaks code, and a
 > breaking change to the Dart API comes only in a minor release, with an upgrade note and a
@@ -633,7 +635,7 @@ The monorepo is a Dart pub workspace:
 | [`packages/daravel_redis`](packages/daravel_redis) | Redis and Valkey for several servers: cache, locks, rate limits, queues, broadcasting |
 | [`packages/daravel_sqlite`](packages/daravel_sqlite) | SQLite driver package (`db:install sqlite`) |
 | [`packages/daravel_postgres`](packages/daravel_postgres) | PostgreSQL driver package (`db:install pgsql`) |
-| [`packages/daravel_native`](packages/daravel_native) | Experimental: a native HTTP engine (`DARAVEL_ENGINE=native`), for use behind a reverse proxy, without WebSockets; `dart:io` stays the default |
+| [`packages/daravel_native`](packages/daravel_native) | Experimental: a native HTTP engine (`DARAVEL_ENGINE=native`), for use behind a reverse proxy, without WebSockets where it runs on `relic_native`; `dart:io` stays the default |
 | [`apps/daravel_starter`](apps/daravel_starter) | Reference application and end-to-end tests |
 | [`apps/virtual_classroom`](apps/virtual_classroom) | Example application: scheduled lessons in LiveKit rooms, Google Calendar invitations, roles, query filters, activity log |
 | [`apps/websocket_demo`](apps/websocket_demo) | Example application: a chat with rooms over WebSockets and `Broadcast`, an echo socket, and an HTTP endpoint that pushes to the sockets |
@@ -741,12 +743,13 @@ created lib/app/http/resources/post_resource.dart
 | Stage | Scope | State |
 | :-- | :-- | :-- |
 | **0 & 1** | Core foundation, HTTP hardening, radix router, validation, SQLite/PostgreSQL/MySQL query builder & ORM, migrations/factories, Sanctum/JWT/Gate auth, multi-isolate supervisor & coordinator, events/queues/scheduler, OpenAPI 3.1, CLI generators, conformance & security suites → **1.0.0** | ✅ done |
-| **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.32.1<!-- /release -->** | ✅ done |
+| **1.x** | Localization, feature flags, SSE & WebSockets, `client:flutter`, `dartisan mcp:serve`, `adopt` & `route:diff`, SQLite WAL replication, Redis/Valkey, S3, sessions/CSRF, Scout (full-text search), Pulse, Log Viewer, Permissions, Activity Log, Media Library, Excel, Payments, LiveKit, Google, Teorion, Teobiefy; latest **<!-- release -->1.33.0<!-- /release -->** | ✅ done |
 | **1.28** | Released in `1.28.0`: typed columns, relations and requests (`Model.cols`, `Model.rels`, `createWith`, `FormRequest<T>` and `request:sync`, `Mw.*`, `Routes.*` and `names:sync`), SIMD vector rerank in Scout, `daravel_mcp` (`laravel/mcp` servers over Streamable HTTP & stdio), `daravel_horizon` (isolate queue supervisor & dashboard), `daravel_reverb` & `daravel_reverb_client` (standalone Pusher server & Dart/Flutter Echo client), `daravel_lints_plugin` (live IDE analyzer plugin) | ✅ done |
 | **1.29** | Released in `1.29.0`: load shedding on by default in production and `HTTP_MAX_CONCURRENCY`, graceful shutdown that waits for the requests in flight, the registered `api` middleware group on every API route and the `web` group on every web route unless a web route already runs one of its middleware, maintenance mode in a shared cache store, W3C Trace Context, direct uploads to S3 and temporary URLs in the media library, the MySQL and MariaDB client vendored into `daravel_mysql`, Zstandard in `daravel_teobiefy`, EdDSA through the system's `libcrypto` on Linux, and JSON written straight to UTF-8 bytes (`paginateJson`, `streamJson`) | ✅ done |
 | **1.30** | Released in `1.30.0`: one HTTP isolate for each processor by default (at most 8; one with SQLite) and a cache they share, `SIGHUP` to swap a server of several processes to a new release, guests of an `auth` route sent to the login page, an error page with the source under `APP_DEBUG`, a limit in an eager load per parent, ES256 for JWTs, `TRUSTED_PROXIES`, schedules every few seconds, file uploads and streamed downloads in the HTTP client, `dartisan route:explain`, `schema:diff` and `doctor --live`, roles per team in `daravel_permission`, `.xls` workbooks and cell styles in `daravel_excel`, and Pulse data of every server in one database | ✅ done |
 | **1.31** | Released in `1.31.0`: `idempotent()` routes that answer a repeated `Idempotency-Key` without running twice, `JwksVerifier` for tokens of Firebase, Google and other issuers, a lock around `migrate`, `HTTP_CANCEL_ON_TIMEOUT=enforce`, `Http.breaker`, `dartisan check` and `api:breaking`, `ServiceProvider.shutdown()`, warnings near the memory limit, `Storm` and `TestRedis` in `daravel_test`, updates and deletes that respect limit, offset and joins, new policies that refuse until a rule is written, and `daravel_native`, an experimental native HTTP engine | ✅ done |
 | **1.32** | Released in `1.32.0`: `withSession(authenticateSessions: true)` and `guard.logoutOtherDevices(password)`, payments recorded before the gateway is asked and `dartisan payment:check --starting`, `DB.afterCommit`, `??` for the `jsonb` operators of PostgreSQL in raw SQL, `latestOfMany` relations that hold one row in every query, `validated()` that gives what the rules name, migrations that a second release does not run as well, a server of `APP_PROCESSES` that ends when none of its processes comes to listen, and less CPU for each query on MySQL and MariaDB | ✅ done |
+| **1.33** | Released in `1.33.0`: less CPU for each request and for the database, a PostgreSQL client of Daravel's own (`DB_PGSQL_CLIENT`, `DB_REQUIRE_AUTH`), short reads that share a connection (`DB_PGSQL_SHARED_READS`, `DB_MYSQL_SHARED_READS`), `DB_SOCKET` for MySQL and MariaDB, singletons that take nothing of one request (`ScopeRequiredException`, found by `dartisan doctor`), `503` with `Retry-After` while the database is gone, `UnknownCommitException`, transactions across two connections, presence channels that survive the loss of a server, and an experimental native core of Daravel's own in `daravel_native` | ✅ done |
 | **DX & Tooling** | Zero-boilerplate `part` codegen (`*.daravel.dart`) for ultra-clean model/request files, primary constructors in stubs, `fix_data.yaml` auto-migrations, and sub-second cached `dartisan` & MCP launcher | planned |
 | **Runtime & Ecosystem** | Streaming outbound `Http` client v2 (streams, multipart & end-to-end `CancellationToken` for AI/LLM proxies), `daravel_otel` (OpenTelemetry `traceparent`), `daravel_socialite`, `daravel_telescope`, and pure micro-kernel driver split (a later `1.x` minor) | planned |
 

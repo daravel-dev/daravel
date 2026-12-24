@@ -118,7 +118,7 @@ Exception lain dicatat ke log beserta stack trace-nya, dan model membaca
 `An internal error occurred.` (pesannya juga ikut jika `APP_DEBUG=true`).
 
 ### Progres, log, dan pembatalan
-<!-- sha256:c3b1a8d7ed50 -->
+<!-- sha256:fadd8ddc9e46 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-progress -->
 ```dart
@@ -157,8 +157,9 @@ yang sebelumnya. `context.log` mengirim `notifications/message` pada atau
 di atas level yang dipilih client dengan `logging/setLevel` (`info` sampai
 client memilih). Lewat HTTP, notifikasi pertama mengubah respons menjadi
 stream server-sent event: notifikasi dikirim begitu muncul, lalu hasilnya.
-Client yang tidak menerima `text/event-stream` mendapat JSON tanpa
-notifikasi.
+Client harus menerima `application/json` dan `text/event-stream`, seperti
+yang diminta spesifikasinya; kalau tidak, jawabannya 406. Endpoint dengan
+`streaming: false` hanya menjawab dalam JSON, tanpa notifikasi.
 
 `notifications/cancelled` membatalkan `context.cancellation`, yaitu
 `CancellationToken` Daravel: `isCancelled` menjadi true,
@@ -350,7 +351,7 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
 ```
 
 ## Keamanan
-<!-- sha256:4ff3ef9e6927 -->
+<!-- sha256:7d3351e99efb -->
 
 - **Origin.** Request browser yang `Origin`-nya bukan origin `APP_URL`,
   tidak ada di `MCP_ALLOWED_ORIGINS` (`*` untuk semua), dan bukan
@@ -359,8 +360,10 @@ stderr. `--user=<id>` mengautentikasi setiap pesan sebagai user tersebut.
   `Origin` (client desktop, server lain) diterima.
 - **Batas.** Body di atas `MCP_MAX_BODY` (4 MiB) menjadi 413, JSON yang
   lebih dalam dari `MCP_MAX_JSON_DEPTH` (64) menjadi 400 sebelum di-decode,
-  URI yang lebih panjang dari 4 096 karakter menjadi `-32602`, dan baris
-  stdio di atas batas body menjadi parse error tanpa disimpan utuh.
+  URI yang lebih panjang dari 4 096 karakter menjadi `-32602`.
+  `dartisan mcp:app` memakai pengaturan yang sama: baris di atas batas body
+  menjadi parse error tanpa disimpan utuh, sedangkan JSON yang lebih dalam
+  atau batch yang lebih besar menjadi `-32600`.
 - **Session** terikat ke user-nya, id-nya tidak pernah disimpan sebagai
   key cache (yang disimpan adalah SHA-256-nya), dan client stateless tidak
   bisa membatalkan request client lain.

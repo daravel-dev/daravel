@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'container.dart';
 
 /// The application's keyed translation lines, for the modules below
@@ -26,6 +28,19 @@ final _ApplicationLocale _application = _ApplicationLocale();
 
 final class _ApplicationLocale {
   String value = 'en';
+
+  /// Whether a scope of this isolate ever chose a locale of its own.
+  bool isChosenInScope = false;
+}
+
+/// Refuses where [currentLocale] would, for who has no use for the locale
+/// yet: the factory of a singleton may not see the one its scope chose. Where
+/// no scope ever chose one there is nothing to refuse.
+@internal
+void checkCurrentLocale() {
+  if (_application.isChosenInScope) {
+    currentLocale();
+  }
 }
 
 Scope? _scope() {
@@ -39,8 +54,14 @@ Scope? _scope() {
 /// The locale of the current request, job or command: the one set with
 /// [setCurrentLocale] in this scope, else the application's (`APP_LOCALE`).
 /// Translations and validation messages follow it.
-String currentLocale() =>
-    _scope()?.get<_ActiveLocale>()?.value ?? _application.value;
+String currentLocale() {
+  final scope = _scope();
+  if (scope?.record<_ActiveLocale>() == null) {
+    return _application.value;
+  }
+  // One this scope chose: `get`, which refuses it to a singleton.
+  return scope!.get<_ActiveLocale>()!.value;
+}
 
 /// Sets the locale of the current scope (Laravel's `App::setLocale`), so
 /// concurrent requests never see each other's; outside any scope, the
@@ -48,8 +69,10 @@ String currentLocale() =>
 void setCurrentLocale(String locale) {
   final scope = _scope();
   if (scope != null) {
+    _application.isChosenInScope = true;
     scope.put<_ActiveLocale>(_ActiveLocale(locale));
   } else {
+    Scope.ensureNotLeftBySingleton('setCurrentLocale');
     _application.value = locale;
   }
 }

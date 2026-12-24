@@ -394,8 +394,8 @@ void main() {
 
     await poolWaits(const Duration(milliseconds: 1100));
     final stopped = engine.stop();
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(engine.queueDelay, lessThan(const Duration(seconds: 5)));
+    // Nobody waits for the database any more; the line is still there.
+    await waitFor(() => engine.queueDelay < const Duration(seconds: 5));
     expect(engine.queueDelay, greaterThan(const Duration(milliseconds: 150)));
     final second = await spared('/fast');
     expect(second.statusCode, 503);
@@ -597,7 +597,7 @@ void main() {
   });
 
   test('an open WebSocket holds a socket, not a handler', () async {
-    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+    if (dartIoOnly('relic_native does not serve WebSockets') case final why?) {
       markTestSkipped(why);
       return;
     }
@@ -701,6 +701,47 @@ void main() {
     final again = await get('/fast');
     expect(again.statusCode, 200);
     await again.drain<void>();
+  });
+
+  test('a WebSocket handshake that has waited too long when the server stops '
+      'is refused as any other request: its route does not run without a '
+      'turn', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        maxConcurrency: 1,
+        maxQueueDelay: Duration(seconds: 1),
+      ),
+    );
+    final held = get('/hold/a');
+    await waitFor(() => started.length == 1);
+    final asked = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${engine.port}/hold/ws'),
+    );
+    asked.headers
+      ..set('connection', 'Upgrade')
+      ..set('upgrade', 'websocket')
+      ..set('sec-websocket-key', 'dGhlIHNhbXBsZSBub25jZQ==')
+      ..set('sec-websocket-version', '13');
+    final handshake = asked.close();
+    await waitFor(() => engine.waitingRequests == 1);
+    // Refusals that leave the line no room.
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    for (var n = 0; n < 3; n++) {
+      final refused = await get('/fast');
+      expect(refused.statusCode, 503);
+      await refused.drain<void>();
+    }
+    final stopping = engine.stop();
+    final answer = await handshake;
+    expect(answer.statusCode, 503);
+    await answer.drain<void>();
+    expect(started, ['a']);
+    release('a');
+    await (await held).drain<void>();
+    await stopping;
   });
 
   test('without a limit every handler starts at once', () async {

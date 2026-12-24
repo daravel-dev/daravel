@@ -18,6 +18,7 @@ ctor FileSessionHandler.new(gcBatch:) optional int = 2000
 ctor FileSessionHandler.new(gcBudget:) optional Duration = const Duration(milliseconds: 250)
 ctor FileSessionHandler.new(lifetime:) required Duration
 ctor ReadOnlySessionMiddleware.new const generative
+ctor RenewingSessionHandler.new generative
 ctor ReplacingSessionHandler.new generative
 ctor Session.new generative
 ctor Session.new(encrypter:) optional Encrypter?
@@ -72,6 +73,7 @@ lib daravel_session.dart DatabaseSessionHandler
 lib daravel_session.dart EncryptCookiesMiddleware
 lib daravel_session.dart FileSessionHandler
 lib daravel_session.dart ReadOnlySessionMiddleware
+lib daravel_session.dart RenewingSessionHandler
 lib daravel_session.dart ReplacingSessionHandler
 lib daravel_session.dart RequestSession
 lib daravel_session.dart Session
@@ -100,6 +102,8 @@ member ArraySessionHandler.read method -> Future<String?>
 member ArraySessionHandler.read(0) required String
 member ArraySessionHandler.remove method -> Future<bool>
 member ArraySessionHandler.remove(0) required String
+member ArraySessionHandler.renew method -> Future<bool>
+member ArraySessionHandler.renew(0) required String
 member ArraySessionHandler.replace method -> Future<bool>
 member ArraySessionHandler.replace(0) required String
 member ArraySessionHandler.replace(1) required String
@@ -121,6 +125,8 @@ member CacheSessionHandler.read method -> Future<String?>
 member CacheSessionHandler.read(0) required String
 member CacheSessionHandler.remove method -> Future<bool>
 member CacheSessionHandler.remove(0) required String
+member CacheSessionHandler.renew method -> Future<bool?>
+member CacheSessionHandler.renew(0) required String
 member CacheSessionHandler.replace method -> Future<bool>
 member CacheSessionHandler.replace(0) required String
 member CacheSessionHandler.replace(1) required String
@@ -138,11 +144,7 @@ member CookieValuePrefix.validate static method -> String?
 member CookieValuePrefix.validate(0) required String
 member CookieValuePrefix.validate(1) required String
 member CookieValuePrefix.validate(2) required Iterable<List<int>>
-member CreateSessionsTable.down method -> Future<void>
-member CreateSessionsTable.down(0) required SchemaBuilder
 member CreateSessionsTable.name getter -> String
-member CreateSessionsTable.up method -> Future<void>
-member CreateSessionsTable.up(0) required SchemaBuilder
 member DatabaseSessionHandler.connection field final String?
 member DatabaseSessionHandler.destroy method -> Future<void>
 member DatabaseSessionHandler.destroy(0) required String
@@ -187,6 +189,8 @@ member FileSessionHandler.write method -> Future<void>
 member FileSessionHandler.write(0) required String
 member FileSessionHandler.write(1) required String
 member FileSessionHandler.write(request:) optional Request?
+member RenewingSessionHandler.renew abstract method -> Future<bool?>
+member RenewingSessionHandler.renew(0) required String
 member ReplacingSessionHandler.remove abstract method -> Future<bool>
 member ReplacingSessionHandler.remove(0) required String
 member ReplacingSessionHandler.replace abstract method -> Future<bool>
@@ -376,15 +380,16 @@ top redirectInvalidRequest(1) required Request
 top rememberIntendedUrl function -> Future<Response?>
 top rememberIntendedUrl(0) required AuthenticationException
 top rememberIntendedUrl(1) required Request
-type ArraySessionHandler final class implements ReplacingSessionHandler
+type ArraySessionHandler final class implements RenewingSessionHandler
 type AuthenticateSessionMiddleware final class implements RunsBeforeBindings
-type CacheSessionHandler final class implements ReplacingSessionHandler
+type CacheSessionHandler final class implements RenewingSessionHandler
 type CookieValuePrefix abstract final class
-type CreateSessionsTable final class extends Migration
+type CreateSessionsTable final class extends Migration with ConnectionTables
 type DatabaseSessionHandler final class implements ReplacingSessionHandler
 type EncryptCookiesMiddleware final class implements RunsBeforeBindings
 type FileSessionHandler final class implements ReplacingSessionHandler, SweepsInRounds
 type ReadOnlySessionMiddleware final class extends StartSessionMiddleware
+type RenewingSessionHandler abstract interface class implements ReplacingSessionHandler
 type ReplacingSessionHandler abstract interface class implements SessionHandler
 type RequestSession extension on Request
 type Session final class implements SessionStore

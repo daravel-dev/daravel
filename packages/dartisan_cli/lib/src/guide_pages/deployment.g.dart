@@ -437,6 +437,26 @@ endpoints: four processes of two isolates on an eight-core machine.
 Container platforms do the same with replicas; use one process per
 replica there ([Several replicas](#several-replicas)).
 
+### What a lost isolate costs
+
+An isolate that ends without closing (an `OutOfMemoryError`, a stack overflow, a
+worker killed because its loop hung) takes the requests it was working on with
+it: no code is left that could answer them. What else is lost depends on the
+engine. Measured with two isolates and 2,000 requests a second for 30 seconds,
+one isolate killed on the way:
+
+| | `dart:io` | native, with `relic` |
+|---|---|---|
+| the server | replaces the isolate and serves on | ends with exit code 1 after 1.1 s |
+| requests without an answer | 23 of 60,000, on connections of that isolate | 1,690 on connections that were cut, and 4,277 refused until the process ran again 2 s later |
+
+On the [native engine](#native-http-engine-experimental) with `relic`, which it
+uses unless told otherwise, run at least two processes behind the proxy: with `APP_PROCESSES=2` the other one keeps the server
+up while the first starts again, and only the requests in the lost process are
+cut. On both engines, a proxy that tries a `GET` again on the other process hides
+most of what is left; a write needs [`.idempotent()`](routing.md#safe-retries)
+for that.
+
 ### Swapping to a new release
 
 With `APP_PROCESSES` above 1, `SIGHUP` to the supervisor swaps its
@@ -681,15 +701,17 @@ once, or lets the worker choose: that is why the default is `auto` and not a
 number. Measure with your own load before you fix one.
 
 A request that waits for its turn counts as in flight, so
-`HTTP_MAX_IN_FLIGHT` bounds how many may wait, and the time the first in
-line has waited counts as queue delay, so `HTTP_MAX_QUEUE_DELAY` (500 ms in
-production) refuses new requests once the line moves that slowly; the
-warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
-stay there: only `HTTP_MAX_IN_FLIGHT` bounds its length, and that limit is
-off unless set: without it nothing does but the open connections, and
-outside production the delay limit is off as well. `HTTP_REQUEST_TIMEOUT`
+`HTTP_MAX_IN_FLIGHT` bounds how many may wait, and `HTTP_MAX_QUEUE_DELAY`
+(500 ms in production) for how long: a new request is refused when [the line
+it finds](#the-line-a-request-finds) would keep it waiting longer than that;
+the warning then names `HTTP_MAX_CONCURRENCY`. The requests already in line
+stay there, except in a storm once they have waited half as long again.
+Outside production the delay limit is off, and `HTTP_MAX_IN_FLIGHT` is off
+unless set: then nothing bounds the line but the open connections. `HTTP_REQUEST_TIMEOUT`
 starts when the handler does, and a request waits for as long as the
-handlers before it take, also while the server drains. A handler the timeout cuts off gives its turn back while
+handlers before it take. With a number that also holds while the server
+drains; with `auto` the whole line starts then, for nothing is behind it,
+unless the server stops in a storm. A handler the timeout cuts off gives its turn back while
 what it was doing goes on, so behind a service that does not answer more
 than N can be at work. A client that gives up while its request waits is
 not noticed: the handler still runs when its turn comes, as it would have
@@ -711,7 +733,8 @@ connections of a busy database pool. The worker looks every 5 ms at how many
 handlers wait for a connection, and decides every 50 ms.
 
 - **The limit comes down** when a pool is busy (it hands out at least 1 000
-  connections a second, and stays busy until that falls below 500) and more
+  connections a second, or is asked for as many while each comes back within
+  100 ms, and stays busy until that falls below 500) and more
   than two handlers waited for it at every look. The handlers that wait then
   only hold what they loaded. In one step the limit becomes the number of
   handlers that did not wait for that pool, or its size when that is more,
@@ -725,11 +748,14 @@ handlers wait for a connection, and decides every 50 ms.
   was given a connection 100 times (for a query, or for a whole
   transaction), as an export is, would keep its turn for long. It gives it up to the next in line, and what it waits for from then
   on no longer brings the limit down.
-- **The time in line alone refuses nobody.** With a number, it counts as
-  queue delay. Under a limit the worker chose itself, what counts is how
-  long a query would wait for a connection if everybody in line had been let
-  in, so [load shedding](#load-shedding) starts about where it does without
-  a limit: a request with many queries waits longer in line than any of them
+- **The time in line alone refuses nobody, as long as nobody comes on top.**
+  With a number, it counts as queue delay. Under a limit the worker chose
+  itself, a line that gets longer than it was is more than the worker can do,
+  and [refuses](#the-line-a-request-finds). Of one that does not, what counts
+  is how long a query would wait for a connection if everybody in line had
+  been let in, so [load shedding](#load-shedding) starts about where it does
+  without a limit: a request with many queries waits longer in line than any
+  of them
   would. The worker counts everybody in line as if they wanted a connection:
   where many of them run no query, it can refuse requests that would be
   answered without a limit. At an upper bound of your own the time in line
@@ -819,7 +845,8 @@ What to know about it:
   handler gives up its turn before it is done, so many of them are at work at once,
   as without a limit.
 - **More requests than the worker can answer, for long, still end in
-  refusals or timeouts**, later than with a number. With 3 500 Chirper reads
+  refusals or timeouts**. These numbers are from before a line that gets
+  longer refused anybody, which it now does with `auto` as with a number. With 3 500 Chirper reads
   a second arriving it answered 1 682 and 1 714 a second in 1.6 seconds (the
   median), 1 093 and 1 097 in 1.8 to 1.9 without a limit, and 1 707 and
   1 712 in 0.5 with 16. With 400 a second of the page of 60 queries, 155 to
@@ -847,10 +874,12 @@ Without a limit, an overloaded worker accepts every connection `dart:io`
 hands it and answers them later and later, until every client times out at
 once. Two per-worker limits refuse a request at once instead, with
 `503 Service Unavailable`, `Retry-After` and a JSON body, before routing,
-middleware or a request scope run. `Retry-After` is 1, 2 or 3 seconds in
+middleware or a request scope run (with one exception, a [pool that hands
+out nothing](#a-pool-that-hands-out-nothing)). `Retry-After` is 1, 2 or 3 seconds in
 turn, so the clients refused in one second do not all return in the same
-later one. A body-less request keeps its keep-alive
-connection; one whose body was not read has it closed. The health
+later one. A request without a body keeps its keep-alive connection, and on
+`dart:io` so does one whose whole body came with its head; one whose body is
+still on its way has it closed. The health
 probes (`/up`, `/up/ready`) are never refused, so a worker under load is not
 restarted for being busy, and neither is `/metrics` when it is served
 (`METRICS_ENABLED`), so the refusals can be scraped while they happen.
@@ -903,14 +932,16 @@ want.
   to it, however long the queue in front of the worker grows.
 - `HTTP_MAX_QUEUE_DELAY=500ms` (`serve --max-queue-delay=500ms`) refuses
   requests while the worker's event loop runs more than that late. A timer
-  ticks every 5 ms and measures its own delay, smoothed over a few ticks;
+  ticks every 5 ms and measures its own delay, smoothed over a few ticks on
+  its way up;
   that delay is how long a request waits in the event queue once `dart:io`
   has accepted its connection, whatever the handler does. Time in the
   kernel's accept backlog is not seen: `dart:io` accepts the connections of
   a burst a few at a time, one batch per loop turn, so a burst of new
   connections can wait longer than the limit without any being refused, as
   in the bursts above (the burst of 200 took about 1.3 s to clear, and the
-  default refused none). This is the limit that sees CPU-bound or SQLite
+  default refused none). What that leaves to your proxy is
+  [below](#what-stays-for-the-proxy). This is the limit that sees CPU-bound or SQLite
   work, which the in-flight limit cannot. It also refuses while queries wait
   that long for a pooled database connection (PostgreSQL, MySQL, MariaDB),
   or would if nobody were kept in line by
@@ -919,7 +950,7 @@ want.
   while it waits for one of `DB_POOL_SIZE` connections, and its event loop
   does not fall behind, so that queue is measured where it forms. As CoDel
   does, the waits are read over 100 ms intervals (what `auto` adds is no
-  measured wait and has rules of its own: two windows of 50 ms or more). The pool has a standing
+  measured wait and has [rules of its own](#the-line-a-request-finds)). The pool has a standing
   queue when even the shortest wait was over the limit in two intervals in a
   row, each with at least two waits. One query that got its connection
   sooner means there is no such queue. So does one slow checkout alone, such
@@ -927,7 +958,8 @@ want.
   Only waits a pooled driver measured count; SQLite has no pool and reports
   none. Below about 20 checkouts a second per worker the pool-wait signal is
   not used (an interval needs at least two waits); set `HTTP_MAX_IN_FLIGHT`
-  to bound that case. Measure its effect under your own load (`bench/`
+  to bound that case; a pool that hands out [nothing at
+  all](#a-pool-that-hands-out-nothing) is seen without it. Measure its effect under your own load (`bench/`
   scenario 12). Under a supervisor each worker measures its own loop and
   pools, and with `APP_PROCESSES` each process reads the same setting for
   its own workers: the limit is per worker, never added up.
@@ -961,6 +993,83 @@ warning at most once a second, naming the limit that was hit; a steady
 stream of them means the server needs more isolates or instances, not a
 higher limit.
 
+### The line a request finds
+
+Behind a [handler limit](#handler-concurrency) requests wait in line, and in
+a storm that line is where the time goes. Whether a new request is refused
+depends on the line it finds itself: how many are before it, times what a
+turn took lately. If that makes more than `HTTP_MAX_QUEUE_DELAY`, it is
+refused; the next one, after a few turns were given back, is let in. So who
+is let in waits about as long as the limit says, and the worker stays busy.
+
+What a turn takes is read only while all of them are taken, and once one is
+free it is forgotten. So a request that finds a handler free, or nobody
+before it, is never refused for a storm or a slow second before. When no turn
+has come back for longer than one takes, the time the first in line has
+waited counts as well.
+
+A long line alone is no storm. A burst is answered one after the other, and a
+fixed number of clients that each wait for their answer make the line no
+longer than they are many. So a line may become as long again as it was when
+the first turn came back: with a number, for as long as a request in it waits
+no more than one and a half times the limit; with `auto`, however long that
+takes. In a storm others come on top, and find the line longer than that: they
+are refused, and each of them takes one place off that allowance, until the
+line is no longer than the limit says. Once nothing is left of it, a request
+that has waited one and a half times `HTTP_MAX_QUEUE_DELAY` for its turn gets
+the `503` as well. Its handler has not run. Before, whoever is in line stays
+there, and all of this ends with the line, once nobody is in it.
+
+### A pool that hands out nothing
+
+A database that is frozen, or so slow that every connection of the pool is
+held, gives no wait to measure: nobody gets a connection. So the line for
+the pool counts as well. When it has stood 200 ms longer than
+`HTTP_MAX_QUEUE_DELAY`, at least as many wait as the pool has connections,
+and one more would wait that long too, by the connections given since, a
+request is refused as it asks for its first connection, with the same `503`
+and `Retry-After`: a page that needs no
+database is still served, and so are the health checks. The refusal comes
+from the handler (`PoolExhaustedException`, as after
+`DB_CONNECT_TIMEOUT`, only sooner), so it is an error in
+`http_requests_total` and not one in `http_requests_shed_total`. The requests
+that already waited when it began still wait for `DB_CONNECT_TIMEOUT` (10 s).
+It ends when connections come back fast enough for the line there is, and
+at once when nobody waits any more.
+
+One user's slow report is not that, while its request is at work. A request is
+refused only if the connections are held by different requests: when a single request was given more than half of the
+last ones, as an export or a page that runs its queries at the same time is,
+the others wait for it and are not refused. A pool of one connection
+(`DB_POOL_SIZE=1`) cannot tell the two apart, and refuses nobody for it.
+
+### What stays for the proxy
+
+The server accepts up to 4096 connections ahead of what it reads (the
+`backlog` of its port; Linux caps it at `net.core.somaxconn`, 4096 since
+Linux 5.4 and 128 before: raise it there; macOS at `kern.ipc.somaxconn`, 128;
+Windows shortens it without saying to what, and refuses who comes when it is
+full). That is enough for refusals to
+reach everybody in a storm at five times what two cores can do. What it
+cannot do for you:
+
+- **A refusal is cheap, not free.** At five times the load a server spends a
+  fifth to a half of its processor on saying no, more on `dart:io` than on
+  the native engine. Limit the rate of each client in the proxy (`limit_req`
+  in nginx, a rate limit module in Caddy): what it refuses costs the
+  application nothing.
+- **Connections.** Nothing limits how many are open (the native engine can,
+  with `HTTP_NATIVE_MAX_CONNECTIONS`), and each holds memory and an open
+  file. Limit them in the proxy (`limit_conn` in nginx), and
+  let it keep its own connections to the server alive (`keepalive`): then a
+  storm of new connections ends at the proxy.
+- **New connections to handlers that only compute.** A worker that does
+  nothing but work of its own (SQLite, templates, images) takes new
+  connections in portions, between its requests. The rest waits in the
+  kernel, where the server does not see it and refuses nobody. Requests on
+  connections that are open already are seen, which is what a proxy with
+  `keepalive` sends.
+
 ## Graceful shutdown and rolling deploys
 
 On `SIGTERM` (or `Application.restart`, `reverb:restart`) the server
@@ -968,10 +1077,18 @@ drains in this order:
 
 1. `/up` and `/up/ready` answer `503`, so the load balancer or the
    platform stops sending new traffic here.
-2. It stops accepting new connections. The connections accepted just
+2. It takes in the connections that already wait in the kernel, for two
+   seconds at most (half of `SHUTDOWN_TIMEOUT` if that is less), and stops
+   accepting. A worker takes in up to 8,192, and no more than there are
+   files for: a quarter of the limit (`ulimit -n`) stays free for the
+   application. Whoever is left is reset. In a storm that can be thousands
+   of requests: they are judged as before the stop (`HTTP_MAX_QUEUE_DELAY`,
+   `HTTP_MAX_IN_FLIGHT`), and those there is no time for get their `503`
+   with `Retry-After`. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
-   `SHUTDOWN_TIMEOUT`).
+   `SHUTDOWN_TIMEOUT`). What has arrived by then is still read and answered,
+   also on a machine that is late with it.
 3. Every response during the drain carries `Connection: close`, so a
    keep-alive client opens its next connection elsewhere instead of
    sending it on one about to close.
@@ -993,8 +1110,8 @@ and the process ends with exit code 0. A boot that hangs is given
 `SHUTDOWN_TIMEOUT` as well; then the process exits, with a warning. A
 second signal ends it at once.
 
-A connection that is still in the kernel's accept queue when step 2
-begins is refused: point the load balancer's health check at `/up/ready`
+A connection made in the moment in which the listening socket closes is
+reset, and a later one is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal
 (Kubernetes: a short `preStop` sleep; systemd and Caddy: Caddy's active
 health check). The server speaks plain HTTP; TLS is ended in front of it.
@@ -1008,6 +1125,10 @@ parses HTTP/1.1 and writes the responses in native code instead of `dart:io`
 body and header limits and the access log stay Daravel's. `dart:io` stays the
 default, and the engine may change in a minor release while it is
 experimental.
+
+One setting is enough: `DARAVEL_ENGINE=native`. From 1.33 the native library
+is [Daravel's own core](#daravels-own-core) where a build has it, and
+`relic_native` elsewhere.
 
 **Run it only behind a reverse proxy that frames request bodies again** (nginx
 with `proxy_request_buffering on`, its default; Caddy; HAProxy), never with
@@ -1038,16 +1159,21 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
 ```
 
 `DARAVEL_ENGINE` takes `io` (or nothing) for `dart:io` and `native` for this
-engine. Any other value, and `native` in an application without
+engine. With `native`, short reads also share a database connection when the
+pool is taken ([Database](database.md#short-reads-that-share-a-connection)).
+Any other value, and `native` in an application without
 `withNativeEngine()`, stops the start with an error that names the valid ones.
 The server's first line says which one serves: `Daravel server listening on
-http://0.0.0.0:8000 (native engine, experimental)`. Build with `dart build
+http://0.0.0.0:8000 (native engine, experimental)`. As long as
+`HTTP_NATIVE_BACKEND` is not set, the next line says which library the engine
+took, and why. Build with `dart build
 cli` (`dartisan build`) or run with `dart run`; `dart compile exe` refuses
-packages with build hooks, and this one has one. The server serves with
-`dart:io`, after one warning that says why, when:
+packages with build hooks, and this one has one. Where `relic_native` is the
+library, the server serves with `dart:io`, after one warning that says why,
+when:
 
-- the platform has no library: there is one for Linux (glibc 2.28 or newer),
-  macOS and Windows, each on x64 and arm64. Alpine (musl) and an older glibc
+- the platform has no library: there is one for Linux (glibc 2.28 or newer; on
+  arm64 Dart itself needs 2.34), macOS and Windows, each on x64 and arm64. Alpine (musl) and an older glibc
   are refused before the library is loaded; on another target (32-bit, another
   operating system) the library does not load, which is caught;
 - the CPU lacks what the library is compiled for: on Linux, checked from
@@ -1078,33 +1204,38 @@ A fall back is a note: it does not fail `doctor --production`. Run it on the
 machine that serves, in the build bundle: the machine that builds can have
 another C library or CPU.
 
-`APP_ISOLATES` isolates (up to 1024) share one native server on the port. That
-server is not told when an isolate ends without closing (an
+With `relic`, `APP_ISOLATES` isolates (up to 1024) share one native server on
+the port. That server is not told when an isolate ends without closing (an
 `OutOfMemoryError`, a stack overflow, a worker killed because its loop hung):
 it goes on handing the lost worker its share of the new connections, which
-nobody answers. So a server that loses a worker on this engine says so at
-`error`, drains the others and ends with exit code 1, where on `dart:io` the
-supervisor replaces the worker. Run it under something that starts it again
+nobody answers. So a server that loses a worker on `relic` says so at `error`,
+drains the others and ends with exit code 1, where on `dart:io` and on
+[Daravel's own core](#daravels-own-core) the supervisor replaces the worker
+alone. Run it under something that starts it again
 after a failure: systemd's `Restart=on-failure` (or `always`, as in the units
 below), Docker's `--restart on-failure` or `unless-stopped` (`restart:` in
 Compose), Kubernetes' `restartPolicy: Always`, or `APP_PROCESSES`. Without
-one, the server stays down.
+one, the server stays down. Until it is back, every connection is refused:
+`APP_PROCESSES=2` keeps one process up meanwhile
+([What a lost isolate costs](#what-a-lost-isolate-costs)).
 
 | Variable | Default | |
 |---|---|---|
-| `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
-| `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. |
-| `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once; `0` sets no cap. |
+| `HTTP_NATIVE_BACKEND` | not set | The native library: `core` is [Daravel's own](#daravels-own-core), `relic` is `relic_native`. Not set, it is `core` where the build has its library, and `relic` elsewhere. |
+| `HTTP_NATIVE_CHUNKED_BODIES` | `false` | For `relic` only. Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
+| `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. `core` reads ahead only what arrives with the head, and streams the rest of a body. |
+| `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once: with `relic` in the whole process, with `core` in each isolate of `APP_ISOLATES`. `0` sets no cap. |
+| `HTTP_NATIVE_SEND_TIMEOUT` | `60` | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. |
 
-Not served on this engine yet:
+Not served with `relic`:
 
-- WebSockets: a WebSocket handshake is answered `501`, with one warning.
+- WebSockets (the core serves them): a WebSocket handshake is answered `501`, with one warning.
   Serve WebSocket routes (`router.ws`) with `DARAVEL_ENGINE=io`.
   `dartisan reverb:start` serves with `dart:io` whatever `DARAVEL_ENGINE`
   says.
 - `ServerEngine.acceptedConnections` stays 0.
 
-The native library writes lines of its own to stderr, as plain text and not
+The library of `relic` writes lines of its own to stderr, as plain text and not
 through Daravel's log: `warning(zio): unexpected error: .PIPE (32) - please
 file a bug report: ...` for some of the clients that break off their
 connection. They are no fault of the application, and no setting turns them
@@ -1123,7 +1254,7 @@ it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
 
 ### What it saves
 
-The CPU time of the server process per request, for the same AOT build on
+Measured with `relic`. The CPU time of the server process per request, for the same AOT build on
 both engines. The page is the timeline of a sample application (Eloquent
 with relations, JSON); the last row is a route that only returns a short
 JSON body. The `dart:io` column is the median, the others are the median
@@ -1148,6 +1279,7 @@ not measured.
 
 ### What differs from dart:io
 
+This is the list for `relic`; that of the core is [below](#daravels-own-core).
 The same application gives the same responses on both engines, and what
 Daravel does around a request holds on both: cancelling its work at the
 timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), idempotent routes, the memory
@@ -1280,11 +1412,106 @@ and probes of both engines found them:
   that resets its connection can leave a line such as `warning(zio):
   unexpected error: .PIPE (32)`, which asks for nothing.
 
+### Daravel's own core
+
+The core is a native library that Daravel writes itself. It reads and writes
+HTTP/1.1 and carries the plain TCP connections of the MySQL, MariaDB,
+PostgreSQL and Redis clients on the same event loop, on Linux also those to a
+database over its [Unix socket](database.md#a-database-on-the-same-machine).
+Connections with TLS stay with `dart:io`. WebSockets work on it.
+
+It is experimental, like the engine: little used so far, and what it answers
+may change in a minor release. `HTTP_NATIVE_BACKEND=relic` and a restart go
+back to `relic_native`, `DARAVEL_ENGINE=io` to `dart:io`, both without a new
+build.
+
+`dart build cli` and `dart run` fetch the released library of the platform
+once, from Daravel's releases on GitHub, through the proxy that `HTTPS_PROXY`
+names if there is one, and keep it for the builds after it. A file with
+another SHA-256 than the one in the package stops the build. A fetch that
+fails is a warning: the build goes on without the library, the server runs on
+`relic_native`, and the next build tries again. Where every fetch waits for a
+network that does not answer (5 seconds for the connection), `core: false`
+ends that. The libraries are for Linux with glibc 2.28 or newer and for macOS,
+on x64 and arm64; elsewhere, on Windows for example, `relic_native` serves.
+
+The `pubspec.yaml` of the application (in a pub workspace, that of its root:
+`dart` reads the setting nowhere else) can say otherwise:
+
+```yaml
+# pubspec.yaml
+hooks:
+  user_defines:
+    daravel_native:
+      core: true
+```
+
+| | |
+|---|---|
+| not set | Fetches the library; a build that cannot goes on without it. |
+| `core: true` | The same, but a fetch that fails stops the build: for a CI that must not ship a server without the core. |
+| `core: false` | Fetches nothing. The build has no library of the core. |
+| `core_lib: path/to/libdaravel_native.so` | Takes a library you built yourself from `packages/daravel_native/native`, and checks nothing. |
+
+A server without the library runs on `relic_native`, and says at its start why.
+With `HTTP_NATIVE_BACKEND=core` it warns once and serves with `dart:io`
+instead. `dartisan doctor` says the same before.
+
+The core is closer to `dart:io` than `relic` is: `Expect`, request bodies,
+unusual methods and the `HTTP_MAX_*` limits behave as there, and like `dart:io` it refuses a trailer after a chunked body and an
+empty line before a request. `HTTP_NATIVE_CHUNKED_BODIES` does not apply to
+it: it takes a chunked body as `dart:io` does. A worker isolate that is lost
+is replaced as there: its connections close, and the others serve on, on the
+same port. `HTTP_NATIVE_MAX_CONNECTIONS` counts WebSockets too, and each
+isolate for itself. What it does otherwise, on purpose:
+
+- **It refuses more requests.** `400`, and the connection closes, where
+  `dart:io` serves the request: no `Host` field on HTTP/1.1; a field continued
+  on the next line; a line of the head, or of the chunks of a body, that ends
+  with LF alone; a control character in a chunk's extension, or a chunk size
+  line over 1 KB; a target that is a whole URL (`GET http://a/ HTTP/1.1`) of
+  another host or port than `Host` names, with a user in it, or of another
+  scheme than `http` and `https`; a list in `Transfer-Encoding` with an empty
+  element; chunks on HTTP/1.0. Two readers of such a request can disagree on
+  what it says, which is how a request is smuggled past a proxy. A health check
+  that speaks HTTP/1.1 has to send `Host`.
+- **What it refuses itself does not reach the application**: such a `400`, the
+  `408` for a head that does not arrive within `HTTP_REQUEST_TIMEOUT`, and the
+  `431` for a head far over the limits have no log line and are not counted.
+- **A client that sends nothing of a request body** for `HTTP_REQUEST_TIMEOUT`
+  gets a `408`, also when the route has a longer timeout or none. After that,
+  or after a chunk that makes no sense, a handler has once more as long to
+  answer before the connection closes.
+- **A client that takes nothing of its answer** for `HTTP_NATIVE_SEND_TIMEOUT`
+  (60 seconds) is disconnected; one that reads slowly is not. `dart:io` waits
+  for ever, with the answer in memory.
+- **After a `413` the connection closes**, always.
+- **`Connection: upgrade` changes nothing about the body.** A request that asks
+  for an upgrade the route does not make is read like any other, and the
+  connection goes on; `dart:io` gives the route no body, answers and closes.
+- **The connection goes on** after a request of HTTP/1.0 with `Connection:
+  keep-alive`, and after a chunked body that came with its head and that the
+  route did not read. `dart:io` closes it.
+- **The limit on the head** (`HTTP_MAX_HEADER_BYTES`) counts a target that is a
+  whole URL without its scheme and host.
+- **A response held in memory counts as sent** once the core has it, so a
+  client that leaves before it read the answer is not a failed write.
+- **A burst that is read in one go is admitted together**, so
+  `HTTP_MAX_QUEUE_DELAY` refuses only what comes after it.
+- **Two servers of one user can listen on one port** (Linux), and then share
+  its requests: that is for a handover to a new process. One started beside
+  another by mistake does not fail with `Address already in use`; it logs a
+  `warning` with the port.
+- **If the core itself fails**, its isolate loses the connections it had, logs
+  that, and serves on; at the fourth time within a minute the process ends
+  with exit code 70. Run it under something that starts it again (above).
+
 ### What is inside
 
-`daravel_native` holds no native code of Daravel's own. The library is that of
+The library of `relic` is that of
 [`relic_native`](https://pub.dev/packages/relic_native), part of Serverpod's
-Relic, whose version `dartisan doctor` prints. The package,
+Relic, whose version `dartisan doctor` prints; that of `core` is Daravel's own,
+written in Rust. The package,
 `withNativeEngine()` and the settings are named after their role, so they stay
 as they are should another library take its place; what differs from `dart:io`
 (above) may change then, which the changelog says.
@@ -1317,6 +1544,12 @@ TRUSTED_HEADERS=for,proto
 ```
 
 Without it, `X-Forwarded-*` headers are ignored.
+
+The proxy also keeps slow clients away from the application. Without one, on
+`dart:io`, a client that never finishes its request head holds its connection
+for 1 to 2 times `HTTP_IDLE_TIMEOUT` (60 seconds by default): lower it when
+nothing stands in front. One that reads a large answer slowly keeps all of it in
+memory ([Large answers and slow readers](responses.md#large-answers-and-slow-readers)).
 
 On the [native engine](#native-http-engine-experimental) the proxy is not
 optional: it has to frame request bodies again (nginx's default request
@@ -1614,6 +1847,11 @@ The application reads `.env` from its working directory, so each release
 links the shared `.env` and `storage/`. Rolling back means pointing
 `current` at the previous release and restarting.
 
+When the database runs on this server too, connect to it over its
+[Unix socket](database.md#a-database-on-the-same-machine): that takes less of
+the processor than TCP. With `PrivateTmp=true`, as in the unit below, a socket in
+`/tmp` is not seen.
+
 `doctor` checks the directory it runs in, which is why the command above
 changes to the release first: there it reports `Build bundle at ...` and
 checks the release's `.env`, that `storage/` is writable, the database and
@@ -1633,9 +1871,10 @@ program on the port. While anything else listens there, the new `serve` fails
 at its bind (`Address already in use`), but only after the command above has
 moved `current` (point it back at the previous release to roll back). That
 holds for another Daravel server too: the isolates of one process share a
-port, two processes cannot, so a new server never starts beside the old one on
-the same port ([Deploying without a gap](#deploying-without-a-gap) shows what
-does work). Any other bind error,
+port, two processes cannot, so a new server does not start beside the old one
+on the same port, except with `HTTP_NATIVE_BACKEND=core` on Linux
+([Deploying without a gap](#deploying-without-a-gap) shows both ways that do
+work). Any other bind error,
 such as an `APP_HOST` this machine does not have or a port it may not bind,
 stays a warning and fails the gate.
 
@@ -1780,6 +2019,13 @@ sudo systemctl reload api && sudo systemctl restart api-queue api-schedule
 HAProxy configuration a swap at 2,000 requests a second lost none of 60,000, on
 `dart:io` and on the native engine. The same with Caddy is under
 [Swapping to a new release](#swapping-to-a-new-release); it was not measured.
+
+With `HTTP_NATIVE_BACKEND=core` on Linux, a new process of the same user can
+listen on the port while the old one still serves: start it, wait until it
+listens, then send `SIGTERM` to the old one. In 12 such handovers under 1,900
+requests a second, none of about 205,000 requests was lost. A process of your
+own that listens by mistake is let in the same way, and the log warns of it. It
+was tried on Linux only.
 
 ## Backups
 

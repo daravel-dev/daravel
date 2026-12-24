@@ -59,13 +59,14 @@ void main() {
     ),
   );
 
-  /// [send], again while [again] holds for the answer, for 20 s at most.
-  Future<Response> sendWhile(bool Function(Response answer) again) async {
+  /// The answer to a repeat once the first try has ended, whenever that is.
+  Future<Response> sendOnceEnded(String path) async {
     final watch = Stopwatch()..start();
     while (true) {
-      final answer = await send('/orders');
-      if (!again(answer) || watch.elapsed.inSeconds >= 20) {
-        return answer;
+      final response = await send(path);
+      if (response.status != 409 ||
+          watch.elapsed > const Duration(seconds: 15)) {
+        return response;
       }
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
@@ -186,14 +187,14 @@ void main() {
     for (final store in ['process', 'database']) {
       test('its request was cancelled at the timeout, with the $store '
           'store', () async {
-        final end = Completer<void>();
+        final goesOn = Completer<void>();
         // The limit holds for the repeats too: a machine under load needs
         // more than an instant to find the key taken.
         await boot(
           (r) => r
               .post('/orders', (_) async {
                 await commit();
-                await end.future;
+                await goesOn.future;
                 return Response.created(await DB.table('orders').first());
               })
               .timeout(const Duration(seconds: 2))
@@ -205,8 +206,8 @@ void main() {
         final running = await send('/orders');
         expect(running.status, 409);
         expect(running.headers['retry-after'], '1');
-        end.complete();
-        final again = await sendWhile((answer) => answer.status == 409);
+        goesOn.complete();
+        final again = await sendOnceEnded('/orders');
         expect(again.status, 503);
         expect(again.headers['idempotency-replayed'], 'true');
         expect(await json(again), await json(first));
@@ -245,7 +246,7 @@ void main() {
 
     test('the same, cancelled at the timeout', () async {
       var slow = true;
-      final end = Completer<void>();
+      final goesOn = Completer<void>();
       await boot(
         (r) => r
             .post('/orders', (_) async {
@@ -255,7 +256,7 @@ void main() {
             .validates(
               _Form(() async {
                 if (slow) {
-                  await end.future;
+                  await goesOn.future;
                   await DB.select('select 1');
                 }
               }),
@@ -265,9 +266,10 @@ void main() {
         env: const {'HTTP_CANCEL_ON_TIMEOUT': 'enforce'},
       );
       expect((await send('/orders')).status, 503);
+      expect(runs, 0);
       slow = false;
-      end.complete();
-      final second = await sendWhile((answer) => answer.status == 409);
+      goesOn.complete();
+      final second = await sendOnceEnded('/orders');
       expect(second.status, 201);
       expect(second.headers.has('idempotency-replayed'), isFalse);
       expect(runs, 1);
@@ -296,8 +298,7 @@ void main() {
     await back();
     final soon = await send('/orders');
     expect(soon.status, anyOf(409, 201));
-    await Future<void>.delayed(const Duration(milliseconds: 1500));
-    final again = await send('/orders');
+    final again = await sendOnceEnded('/orders');
     expect(again.status, 201);
     expect(again.headers['idempotency-replayed'], 'true');
     expect(await json(again), {'order': 1});

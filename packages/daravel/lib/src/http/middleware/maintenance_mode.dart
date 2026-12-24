@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:meta/meta.dart';
 
 import '../../foundation/clock.dart';
 import '../../foundation/container.dart';
@@ -13,8 +15,10 @@ import '../headers.dart';
 import '../http_exceptions.dart';
 import '../maintenance_answers.dart';
 import '../middleware.dart';
+import '../middleware_chain.dart';
 import '../request.dart';
 import '../response.dart';
+import '../serve_clock.dart';
 
 /// Answers 503 while the application is in maintenance mode, like Laravel's
 /// `PreventRequestsDuringMaintenance`.
@@ -41,7 +45,7 @@ import '../response.dart';
 /// middleware reads the store on every request and lets the error fail
 /// that request. The `down` file is read in place, as before: it is always
 /// known, and an error reading it fails the request.
-final class PreventRequestsDuringMaintenance implements Middleware {
+final class PreventRequestsDuringMaintenance implements MiddlewareStep {
   /// Answers 503 while the `down` file [mode] exists.
   PreventRequestsDuringMaintenance(
     MaintenanceMode mode, {
@@ -85,7 +89,8 @@ final class PreventRequestsDuringMaintenance implements Middleware {
   /// The bypass cookie's name.
   static const String cookieName = 'daravel_maintenance';
 
-  final Stopwatch _sinceCheck = Stopwatch();
+  /// By [ServeClock]; null before the first.
+  int? _checkedAt;
   Map<String, Object?>? _state;
   Future<void>? _reading;
   bool _known = false;
@@ -95,12 +100,12 @@ final class PreventRequestsDuringMaintenance implements Middleware {
   /// The state answered with before any read succeeded: down, defaults.
   static const Map<String, Object?> _unknown = <String, Object?>{};
 
-  bool get _due =>
-      !_sinceCheck.isRunning || _sinceCheck.elapsed >= checkInterval;
+  bool get _due => switch (_checkedAt) {
+    null => true,
+    final at => ServeClock.read() - at >= checkInterval.inMicroseconds,
+  };
 
-  void _checked() => _sinceCheck
-    ..reset()
-    ..start();
+  void _checked() => _checkedAt = ServeClock.read();
 
   /// Reads [driver] once and keeps what it read. It never fails: a driver
   /// that fails keeps the state read last, and a logger that fails is
@@ -155,14 +160,23 @@ final class PreventRequestsDuringMaintenance implements Middleware {
   }
 
   @override
-  Future<Response> handle(Request request, Next next) {
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @internal
+  @override
+  Response after(Request request, Response response) => response;
+
+  @internal
+  @override
+  FutureOr<Response?> before(Request request) {
     final file = _file;
     if (file != null) {
       if (_due) {
         _state = file.read();
         _checked();
       }
-      return _answer(_state, request, next);
+      return _answer(_state, request);
     }
     if (_due) {
       // One read shared by every request: detached, so it runs with the
@@ -177,33 +191,30 @@ final class PreventRequestsDuringMaintenance implements Middleware {
     }
     final reading = _reading;
     if (!_attempted && reading != null) {
-      return reading.then((_) => _answer(_current, request, next));
+      return reading.then((_) => _answer(_current, request));
     }
-    return _answer(_current, request, next);
+    return _answer(_current, request);
   }
 
   Map<String, Object?>? get _current => _known ? _state : _unknown;
 
-  Future<Response> _answer(
-    Map<String, Object?>? state,
-    Request request,
-    Next next,
-  ) {
+  /// The answer while the application is down as [state] says; null when
+  /// [request] may go on. The 503 is thrown.
+  Response? _answer(Map<String, Object?>? state, Request request) {
     if (state == null || _except.contains(request.path)) {
-      return next(request);
+      return null;
     }
     if (_excepted(state['except'], request.path)) {
-      return next(request);
+      return null;
     }
     final secret = state['secret'];
     if (secret is String && secret.isNotEmpty) {
       if (request.path == '/$secret') {
-        return Future.value(
-          Response.redirect('/').withHeader('set-cookie', bypassCookie(secret)),
-        );
+        return Response.redirect('/')
+            .withHeader('set-cookie', bypassCookie(secret));
       }
       if (hasValidBypassCookie(request, secret)) {
-        return next(request);
+        return null;
       }
     }
     final retry = retryAfter(state['retry']);
@@ -214,11 +225,9 @@ final class PreventRequestsDuringMaintenance implements Middleware {
       headers: <String, String>{'retry-after': ?retry, 'refresh': ?refresh},
     );
     // Down because the state cannot be read is a failure, not an answer.
-    return Future.error(
-      !_known && identical(state, _unknown)
-          ? answer
-          : maintenanceAnswer(answer),
-    );
+    throw !_known && identical(state, _unknown)
+        ? answer
+        : maintenanceAnswer(answer);
   }
 
   /// Whether [path] is in the payload's [except], as Laravel's maintenance

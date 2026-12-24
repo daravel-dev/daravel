@@ -94,6 +94,9 @@ void main() {
           return null;
         }
         return await response.transform(const SystemEncoding().decoder).join();
+      } on OSError {
+        // No IOException: macOS says so of a connection that was reset.
+        return null;
       } on IOException {
         return null;
       }

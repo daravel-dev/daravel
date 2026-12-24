@@ -6,6 +6,10 @@
 // in packages/daravel_mysql/lib/src/wire/VENDORED.md.
 // @dart=3.6
 
+import 'dart:io';
+
+import 'package:daravel/daravel.dart' show UnknownCommitException;
+
 /// Base class for all exceptions in this library
 abstract class MySQLException implements Exception {
   final String message;
@@ -50,11 +54,32 @@ class MySQLClientException extends MySQLException {
 
 /// Daravel: a command that ran past the time limit given to it.
 class MySQLTimeoutException extends MySQLClientException {
-  const MySQLTimeoutException(super.message);
+  const MySQLTimeoutException(super.message, {this.isUnanswered = false});
+
+  /// Whether the server did not answer the KILL either, or was not asked: the
+  /// statement may still run.
+  final bool isUnanswered;
 
   // As before it had a class of its own.
   @override
   String get _prefix => 'MySQLClientException';
+}
+
+/// Daravel: what a new connection was asked first has ended it, and will not be
+/// asked again. The pool opens another for whoever waits for it.
+class OpenAnotherException extends MySQLClientException {
+  const OpenAnotherException() : super('Connection closed');
+}
+
+/// Daravel: reads that went out together were not all answered, or not as
+/// they must be, and the connection is closed. Whether the server ran them is
+/// not known; none of them has got a result.
+class BatchLostException extends MySQLClientException {
+  /// What happened to the connection.
+  final Object cause;
+
+  BatchLostException(this.cause)
+      : super('Reads that shared a connection were lost with it: $cause');
 }
 
 /// Class for mysql protocol specific exceptions
@@ -65,4 +90,42 @@ class MySQLProtocolException extends MySQLClientException {
 
   @override
   String get _prefix => 'MySQLProtocolException';
+}
+
+/// Daravel: [cause], which ended the connection while `COMMIT` was on its way,
+/// as an [UnknownCommitException] that is still of its class.
+Exception unknownCommit(Object cause) => switch (cause) {
+      SocketException() => _CommitReset(cause),
+      MySQLProtocolException() => _CommitUnreadable(cause),
+      _ => _CommitLost(cause),
+    };
+
+String _unknown(Object cause) =>
+    'The connection was lost during COMMIT, so whether the transaction is '
+    'committed is unknown: '
+    '${cause is MySQLException ? cause.message : cause}';
+
+class _CommitLost extends MySQLClientException
+    implements UnknownCommitException {
+  _CommitLost(this.cause) : super(_unknown(cause));
+
+  @override
+  final Object cause;
+}
+
+class _CommitUnreadable extends MySQLProtocolException
+    implements UnknownCommitException {
+  _CommitUnreadable(this.cause) : super(_unknown(cause));
+
+  @override
+  final Object cause;
+}
+
+class _CommitReset extends SocketException implements UnknownCommitException {
+  _CommitReset(SocketException this.cause)
+      : super(_unknown(cause),
+            osError: cause.osError, address: cause.address, port: cause.port);
+
+  @override
+  final Object cause;
 }

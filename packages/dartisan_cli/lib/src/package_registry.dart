@@ -475,9 +475,10 @@ const List<PackageManifest> officialPackages = [
     description: 'Experimental native HTTP engine, for use behind a proxy',
     aliases: ['native', 'engine'],
     registration: ['.withNativeEngine()'],
-    env: ['DARAVEL_ENGINE=native', 'HTTP_NATIVE_CHUNKED_BODIES=false'],
+    env: ['DARAVEL_ENGINE=native'],
     next: [
       'DARAVEL_ENGINE=native in .env selects it; io, or nothing, is dart:io.',
+      'The first lines of the server say which native library it took.',
       'Build with `dart build cli`: `dart compile exe` cannot run build hooks.',
     ],
   ),

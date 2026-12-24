@@ -133,6 +133,26 @@ void main() {
     );
   });
 
+  test('an answer of the server has the same text, also with a model on the '
+      'way that writes its own JSON', () {
+    final parent = node(1)..append(['upper']);
+    final child = other(2)..setRelation('owner', parent);
+    parent.setRelation('children', many([child]));
+    final own = _Own()
+      ..hydrateFrom({'id': 3})
+      ..setRelation('owner', parent);
+    final self = node(4);
+    self.setRelation('own', _Own()..setRelation('owner', self));
+    for (final value in <Object>[parent, child, own, self]) {
+      final body = Response.json({'data': value}).body as BytesBody;
+      expect(utf8.decode(body.bytes), jsonEncode({'data': value}));
+    }
+    expect(
+      jsonEncode(self),
+      '{"id":4,"name":"n4","own":{"own":true,"owner":{"id":4,"name":"n4"}}}',
+    );
+  });
+
   test('appends that lead to each other are an error (Laravel runs out of '
       'stack), and the next model is written as ever', () {
     final a = node(1);
@@ -186,6 +206,18 @@ void main() {
       'self': {'id': 500, 'name': 'n500'},
     });
   });
+}
+
+final class _Own extends Model {
+  static final ModelDefinition<_Own> d = ModelDefinition<_Own>(
+    table: 'others',
+    factory: _Own.new,
+    guarded: const [],
+  );
+  @override
+  ModelDefinition<_Own> get modelDefinition => d;
+  @override
+  Map<String, Object?> toJson() => {'own': true, ...super.toJson()};
 }
 
 final class _Bad implements JsonSerializable {

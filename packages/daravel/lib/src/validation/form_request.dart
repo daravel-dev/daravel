@@ -4,6 +4,7 @@ import '../foundation/container.dart';
 import '../foundation/locale.dart';
 import '../http/http_exceptions.dart';
 import '../http/request.dart';
+import 'rule_plan.dart';
 import 'validated_data.dart';
 import 'validator.dart';
 
@@ -88,15 +89,27 @@ abstract class FormRequest<D extends ValidatedData> {
       throw ForbiddenHttpException(form.forbiddenMessage);
     }
     final input = await form.prepare(request, await request.all());
+    final rules = form.rules(request);
+    final messages = form.messages();
+    final attributes = form.attributes();
+    final locale = request.attributes['locale'] as String? ?? currentLocale();
+    final data = RulePlan.of(rules)?.validated(input);
+    if (data != null) {
+      return form.passed(request, data);
+    }
     final validator = Validator(
       input,
-      form.rules(request),
-      messages: form.messages(),
-      attributes: form.attributes(),
+      rules,
+      messages: messages,
+      attributes: attributes,
       container: _containerOrNull(),
-      locale: request.attributes['locale'] as String? ?? currentLocale(),
+      locale: locale,
     );
-    return form.passed(request, await validator.validate());
+    final answer = validator.validateNow();
+    return form.passed(
+      request,
+      answer is Future<ValidatedData> ? await answer : answer,
+    );
   }
 
   static Container? _containerOrNull() {

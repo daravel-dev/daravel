@@ -13,6 +13,7 @@ import '../database/schema/schema_builder.dart';
 import '../foundation/config.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/env.dart';
+import '../foundation/container.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/lock_extensions.dart';
 import '../foundation/shared_result.dart';
@@ -140,8 +141,9 @@ final class DamagedCacheEntryException implements Exception {
 /// What a store throws, from [StrictReadCacheStore.getStrict], a write or a
 /// lock, when it cannot be reached or says that it cannot serve now
 /// (daravel_redis's `RedisConnectionException` and
-/// `RedisUnavailableException`), as opposed to one that refused what it was
-/// asked. [CacheRepository.remember] and [CacheRepository.flexible] then
+/// `RedisUnavailableException`, the [CoordinatorOverloaded] and
+/// [CoordinatorTimeoutException] of the `process` store), as opposed to one
+/// that refused what it was asked. [CacheRepository.remember] and [CacheRepository.flexible] then
 /// compute without the store; a store of your own gets the same by throwing
 /// an exception that implements this.
 abstract interface class CacheUnreachableException implements Exception {}
@@ -443,10 +445,9 @@ final class CacheConfig implements ConfigSection {
   factory CacheConfig.fromEnv(Env env) {
     final appName = env.string('APP_NAME', 'daravel');
     return CacheConfig(
-      defaultStore: switch (env.string('CACHE_STORE', 'process')) {
-        CacheManager.arrayStore => 'memory',
-        final store => store,
-      },
+      // `array` as it is: [CacheManager.store] knows whether a store of that
+      // name is registered.
+      defaultStore: env.string('CACHE_STORE', 'process'),
       prefix: env.string(
         'CACHE_PREFIX',
         '${appName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}_cache_',
@@ -815,7 +816,7 @@ final class CacheRepository {
 
   /// A read of the repository's own (a re-check under a lock), not counted.
   Future<T?> _recheck<T>(String key) async {
-    final value = await store.get(_key(key));
+    final (:value, down: _) = await _probe(key);
     return value is T ? value : null;
   }
 
@@ -835,7 +836,11 @@ final class CacheRepository {
         value = await store.get(full); // What the store makes of it.
       }
     } else {
-      value = await store.get(full);
+      try {
+        value = await store.get(full);
+      } on CacheUnreachableException {
+        down = true;
+      }
     }
     return (value: value, down: down);
   }
@@ -1209,12 +1214,28 @@ final class CacheRepository {
     final (store, namespace) = _taggedOn ?? (this.store, prefix);
     final full = '$namespace$key';
     final inFlight = misses[store] ??= <String, _Miss>{};
-    final shared = inFlight[full];
-    if (shared != null && shared.isOpen) {
-      final value = await shared.join();
+    while (true) {
+      final shared = inFlight[full];
+      if (shared == null || !shared.isOpen) {
+        break;
+      }
+      final Object? value;
+      try {
+        value = await shared.join();
+      } on Object {
+        // The caller that computed has ended meanwhile, and what it computes
+        // may need its scope: that says nothing about the value. One of
+        // those that waited computes it now, for the others too, unless it
+        // has ended as well.
+        if (shared.outlivedItsScope && !(Scope.current?.disposed ?? false)) {
+          continue;
+        }
+        rethrow;
+      }
       if (value is T) {
         return value;
       }
+      break;
     }
     late final _Miss mine;
     mine = _Miss(
@@ -1262,8 +1283,9 @@ final class CacheRepository {
       try {
         acquired = await guard.acquire();
       } on CacheUnreachableException {
-        // Nobody can hold the lock. The values may be on another server
-        // than the locks, so what is computed is still offered to them.
+        // Nobody can get the lock (one who has it may be computing beside
+        // this caller). The values may be on another server than the locks,
+        // so what is computed is still offered to them.
         final value = await compute();
         await _keep(key, value, ttl);
         return value;
@@ -1597,6 +1619,7 @@ final class _Miss {
     required bool Function(Object? value) keepsObject,
     required void Function() onEnd,
   }) {
+    final scope = Scope.current;
     _result = SharedResult<Object?>(() async {
       try {
         final value = await compute();
@@ -1605,11 +1628,19 @@ final class _Miss {
           _untouched = await _copy(value);
         }
         return value;
+      } on Object {
+        // Now: a caller whose work failed ends too, before others look.
+        outlivedItsScope = scope?.disposed ?? false;
+        rethrow;
       } finally {
         onEnd();
       }
     });
   }
+
+  /// Whether it failed after the request, job or command of the caller that
+  /// computes had ended.
+  bool outlivedItsScope = false;
 
   /// For how long others may join.
   final Duration limit;

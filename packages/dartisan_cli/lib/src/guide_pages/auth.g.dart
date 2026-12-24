@@ -156,10 +156,14 @@ the cache store is `process` or one that each isolate keeps (`memory`, or one
 of your own whose scope is the isolate), the revoked ids get
 a store of their own on the coordinator, so every worker isolate refuses
 the token and keys the application caches cannot evict it. That store
-keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000): expired ones go first,
-and if a live one must go, the server logs a warning once. Size it from
-the token lifetime times the logouts per second, or use `database` or
-Redis. The id of a token without `exp`, which passes only where
+keeps `JWT_DENYLIST_MAX_ENTRIES` ids (100 000). When it is full it removes the
+expired ones, at most once per sixteenth of that number of new ids; when that
+makes no room, or was done a short while ago, the id goes that was revoked or last
+sent the longest ago. If that token has not expired, **it is accepted again**
+until it does, and the server logs a warning
+the first time. Size it from
+the token lifetime times the logouts per second, or use `CACHE_STORE=database`
+or `redis`, which have no such bound. The id of a token without `exp`, which passes only where
 `JWT_REQUIRED_CLAIMS` leaves `exp` out, is kept for good, so such ids add up. The
 `database` store keeps an id until 18 January 2038 at the latest, near the end
 of its `expiration` column. It takes ids of any length and any characters, also
@@ -454,6 +458,14 @@ apart. `algorithms` narrows the RS256, ES256 and EdDSA accepted by default;
 the presets take RS256 only. `validate:` is for any further claim: it may be
 asynchronous, and throws `JwtException` to refuse.
 
+An `aud` that is a list passes when your `audience` is in it (the presets
+refuse a list). Such a token is for others too, and `azp`, where the provider
+writes it, names the client it was issued to. `verify` does not check `azp`,
+because another client there can be right: when a mobile app signs in with
+Google, `aud` is the client id of your server and `azp` that of the app. If
+only some clients may call you, compare `azp` in `validate:` with the ids of
+all of them.
+
 **What kind of token.** An ID token tells an application who signed in, and
 its `aud` is the OAuth client. An access token opens an API, and its `aud` is
 that API. Do not accept one for the other: `verify` checks who signed a token
@@ -575,6 +587,14 @@ as PHP `serialize()` text, as Laravel's `Crypt::encrypt` does: a map or
 list encrypted here is an array in Laravel and the other way round (a PHP
 object arrives as `PhpObject`). Payloads made by Daravel 1.17 or earlier,
 which held JSON, still decrypt.
+
+On Linux, the system's `libcrypto` (OpenSSL 3, `libcrypto.so.3`) does the
+encrypting and the HMACs, those of `HS256` tokens too: the same payloads, and
+about 20 µs less for a request with an encrypted session cookie. Where the
+library is missing (`debian:bookworm-slim` has it only with `ca-certificates`
+or `libssl3` installed), on other systems, or with `DARAVEL_NATIVE_CRYPT=false`
+in the environment of the process (it is not read from `.env`), the Dart
+implementation does it.
 
 ## Authorization
 

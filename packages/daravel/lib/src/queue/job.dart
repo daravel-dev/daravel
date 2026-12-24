@@ -35,8 +35,8 @@ abstract class Job {
   /// [retryUntil]).
   int get tries => 1;
 
-  /// Handler timeout; afterwards [JobContext.cancelled] is set and the
-  /// attempt counts as failed.
+  /// How long an attempt may take, [middleware] included; afterwards
+  /// [JobContext.cancelled] is set and the attempt counts as failed.
   Duration get timeout => const Duration(minutes: 1);
 
   /// Delay before each retry (last entry repeats).
@@ -379,6 +379,11 @@ final class WithoutOverlapping implements JobMiddleware {
       }
       ctx.lockStoreFailed = true;
       rethrow;
+    }
+    if (acquired && ctx.abandoned) {
+      // The store answered past the job's timeout: the handler does not begin.
+      await _release(lock, job);
+      ctx.cancellation.throwIfCancelled();
     }
     if (!acquired) {
       if (dontRelease) {

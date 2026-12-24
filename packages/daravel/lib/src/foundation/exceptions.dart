@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
 import 'container.dart';
 
 /// Base class for every exception raised by the framework itself.
@@ -64,17 +66,45 @@ final class BindingResolutionException extends DaravelException {
   final String? scope;
 }
 
-/// Thrown when a `scoped` binding is resolved outside of an active [Scope].
+/// Thrown when a `scoped` binding is resolved outside of an active [Scope],
+/// or for a singleton, which outlives the scope.
 final class ScopeRequiredException extends DaravelException {
-  /// [key] is scoped and was asked for outside its scope.
-  ScopeRequiredException(this.key)
-    : super(
-        'Binding [$key] is scoped and can only be resolved inside '
-        'Container.runScoped (request, job, command or test scope).',
-      );
+  /// [key] is scoped and was asked for outside its scope, or, with
+  /// [singleton], while that one was being built, through [path].
+  ScopeRequiredException(
+    this.key, {
+    this.singleton,
+    this.path = const <BindingKey>[],
+  }) : super(
+         singleton == null
+             ? 'Binding [$key] is scoped and can only be resolved inside '
+                   'Container.runScoped (request, job, command or test scope).'
+             : 'The singleton [$singleton] asked for [$key] while it was '
+                   'being built (${path.join(' -> ')}). [$key] belongs to '
+                   'the request, job or command that runs now, and the '
+                   'singleton would give it to every later one. Register '
+                   '[$singleton] with scoped(), or let it keep the container '
+                   'and ask for [$key] when it uses it. '
+                   'singleton(..., keepsScoped: true) allows it.',
+       ) {
+    if (singleton != null) {
+      askedAt = StackTrace.current;
+    }
+  }
 
   /// The binding asked for.
   final BindingKey key;
+
+  /// The singleton that was being built, if one was.
+  final BindingKey? singleton;
+
+  /// What was being built, in order, from [singleton] to [key]; empty
+  /// without a [singleton].
+  final List<BindingKey> path;
+
+  /// Where [key] was asked for, with a [singleton]: `dartisan doctor` says it.
+  @internal
+  StackTrace? askedAt;
 }
 
 /// Thrown when two factories depend on each other, directly or indirectly.

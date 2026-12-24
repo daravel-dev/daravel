@@ -279,7 +279,7 @@ abstract final class HorizonDashboard {
     if (last != null && now.difference(last.at) < const Duration(seconds: 1)) {
       return last;
     }
-    final taking = _taking[key] ??= SharedResult(() async {
+    final taking = _taking[key] ??= SharedResult.detached(() async {
       try {
         final status = await _status();
         final loads = await _queueLoads(status);
@@ -292,7 +292,7 @@ abstract final class HorizonDashboard {
       } finally {
         _taking[key] = null;
       }
-    });
+    }, name: 'horizon snapshot');
     return taking.value;
   }
 
@@ -631,7 +631,12 @@ abstract final class HorizonDashboard {
 
   static Future<Object?> _retry(Request request) async {
     final uuid = request.param<String>('uuid');
-    final retried = await _queues.retryFailed(uuid);
+    final FailedJob? retried;
+    try {
+      retried = await _queues.retryFailed(uuid);
+    } on JobStillQueuedException catch (error) {
+      return laravelErrorResponse({'message': error.message}, status: 409);
+    }
     if (retried == null) {
       throw NotFoundHttpException();
     }

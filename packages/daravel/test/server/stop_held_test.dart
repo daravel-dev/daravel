@@ -73,14 +73,13 @@ void stopHeld(
         : modes.contains('processes')
         ? 'processes listening'
         : 'listening on';
-    while (!'$output'.contains(started)) {
+    // The line with the banner may come later: with several processes another
+    // one logs it, and a line can arrive in two parts.
+    while (!'$output'.contains(started) || !'$output'.contains(banner ?? '')) {
       if (ended || waited.elapsed > const Duration(seconds: 60)) {
         fail('it did not start:\n$output');
       }
       await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    if (banner != null) {
-      expect('$output', contains(banner));
     }
     final client = HttpClient();
     for (final path in requests) {

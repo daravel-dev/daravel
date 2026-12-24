@@ -34,7 +34,7 @@ enum RedisQueueEngine {
 /// | `<ns>:queue:{q}:delayed` | ids by the time they become ready (zset) |
 /// | `<ns>:queue:{q}:reserved` | ids being run, by when they expire (zset) |
 /// | `<ns>:queue:{q}:notify` | tokens that wake waiting workers (list) |
-/// | `<ns>:queue:{q}:job:<id>` | `payload`, `attempts`, `available_at` (hash) |
+/// | `<ns>:queue:{q}:job:<id>` | `payload`, `attempts`, `reservation`, `available_at` (hash) |
 ///
 /// [RedisQueueEngine.stream] keeps the same under `<ns>:stream:{q}`, a
 /// stream of job ids read by the consumer group `daravel`, without the
@@ -43,13 +43,21 @@ enum RedisQueueEngine {
 ///
 /// Delivery is at least once: a reserved job not deleted within
 /// [retryAfter] runs again, as with the database queue.
+///
+/// A worker has a job while the hash holds both its `attempts` and its
+/// `reservation`. A job has its uuid as its id, so one that `queue:retry`
+/// queues again is under the same key, and its attempts start anew: they
+/// alone took the reservation of a worker that had lost the job before for
+/// the one of a worker that has it now. The workers up to 1.32 know the
+/// attempts only: they raise them and leave `reservation` as it is, so both
+/// are compared.
 final class RedisQueue
     implements
         WakeableQueueDriver,
         ExtendingQueueDriver,
         BrowsableQueueDriver,
-        AttemptReclaimableQueueDriver,
-        OwnershipQueueDriver,
+        ReservationReclaimableQueueDriver,
+        ReservationQueueDriver,
         NonDatabaseQueueDriver {
   /// A queue in Redis, as Laravel's `redis` queue driver.
   RedisQueue(
@@ -104,18 +112,45 @@ final class RedisQueue
   String _notify(String queue) => '${_list(queue)}:notify';
   String _jobPrefix(String queue) => '${_list(queue)}:job:';
 
+  /// Queues a job, unless its id is in the queue already. Written over, its
+  /// `attempts` would start again under the worker that has it, and a second
+  /// worker would hold the same reservation. A hash whose id is nowhere (the
+  /// list was evicted) is written anew, without the reservation it had.
+  ///
+  /// 0 when it waits for its first attempt: a retry pushed it and died before
+  /// it deleted the record. -1 when it was attempted: whoever recorded its
+  /// failure may be about to remove it, so it does not count as queued.
+  ///
+  /// ARGV 5 is there on the stream engine only, as ARGV 4 of [_delete]: every
+  /// argument costs Redis more than comparing it does.
   static final RedisScript _push = RedisScript('''
-redis.call('HSET', KEYS[4], 'payload', ARGV[2], 'attempts', 0, 'available_at', ARGV[4])
+if redis.call('EXISTS', KEYS[4]) == 1 then
+  local queued = redis.call('ZSCORE', KEYS[2], ARGV[1])
+  if not queued and ARGV[5] then
+    local entry = redis.call('HGET', KEYS[4], 'entry')
+    queued = entry and #redis.call('XRANGE', KEYS[1], entry, entry) > 0
+  elseif not queued then
+    queued = redis.call('ZSCORE', KEYS[5], ARGV[1])
+    if not queued and redis.call('LREM', KEYS[1], 0, ARGV[1]) > 0 then
+      queued = redis.call('RPUSH', KEYS[1], ARGV[1])
+    end
+  end
+  if queued then
+    return redis.call('HGET', KEYS[4], 'attempts') == '0' and 0 or -1
+  end
+  redis.call('DEL', KEYS[4])
+end
+redis.call('HSET', KEYS[4], 'payload', ARGV[2], 'attempts', '0', 'available_at', ARGV[4])
 if tonumber(ARGV[4]) > tonumber(ARGV[3]) then
   redis.call('ZADD', KEYS[2], ARGV[4], ARGV[1])
 else
-  if ARGV[5] == 'stream' then
+  if ARGV[5] then
     redis.call('HSET', KEYS[4], 'entry', redis.call('XADD', KEYS[1], '*', 'id', ARGV[1]))
   else
     redis.call('RPUSH', KEYS[1], ARGV[1])
   end
-  redis.call('RPUSH', KEYS[3], 1)
-  redis.call('LTRIM', KEYS[3], -100, -1)
+  redis.call('RPUSH', KEYS[3], '1')
+  redis.call('LTRIM', KEYS[3], '-100', '-1')
 end
 return 1''');
 
@@ -127,31 +162,34 @@ return 1''');
   }) async {
     final id = payload.uuid;
     final now = _now;
-    await client.eval(
+    final pushed = await client.eval(
       _push,
       keys: [
         _list(queue),
         _delayed(queue),
         _notify(queue),
         '${_jobPrefix(queue)}$id',
+        _reserved(queue),
       ],
       args: [
         id,
         payload.encode(),
         now,
         now + (delay?.inMilliseconds ?? 0),
-        engine.name,
+        if (_stream) engine.name,
       ],
     );
+    if (pushed == -1) {
+      throw JobStillQueuedException(id, queue);
+    }
     return id;
   }
 
   /// Moves due delayed jobs and expired reservations to the list, then
   /// reserves the first job.
   static final RedisScript _pop = RedisScript('''
-local now = tonumber(ARGV[1])
 for _, set in ipairs({KEYS[2], KEYS[3]}) do
-  local due = redis.call('ZRANGEBYSCORE', set, '-inf', now, 'LIMIT', 0, 100)
+  local due = redis.call('ZRANGEBYSCORE', set, '-inf', ARGV[1], 'LIMIT', '0', '100')
   for _, id in ipairs(due) do
     redis.call('ZREM', set, id)
     redis.call('RPUSH', KEYS[1], id)
@@ -160,10 +198,12 @@ end
 local id = redis.call('LPOP', KEYS[1])
 while id do
   local job = ARGV[3] .. id
-  if redis.call('EXISTS', job) == 1 then
-    local attempts = redis.call('HINCRBY', job, 'attempts', 1)
-    redis.call('ZADD', KEYS[3], now + tonumber(ARGV[2]), id)
-    return {id, redis.call('HGET', job, 'payload'), attempts}
+  local stored = redis.call('HMGET', job, 'payload', 'attempts')
+  if stored[1] or redis.call('EXISTS', job) == 1 then
+    local attempts = tonumber(stored[2] or 0) + 1
+    redis.call('HSET', job, 'attempts', attempts, 'reservation', ARGV[4])
+    redis.call('ZADD', KEYS[3], ARGV[1] + ARGV[2], id)
+    return {id, stored[1], attempts}
   end
   id = redis.call('LPOP', KEYS[1])
 end
@@ -172,8 +212,8 @@ return false''');
   /// Moves due delayed jobs to the stream, then claims a job whose
   /// reservation expired or reads a new one, and records its entry.
   static final RedisScript _streamPop = RedisScript('''
-redis.pcall('XGROUP', 'CREATE', KEYS[1], ARGV[4], '0', 'MKSTREAM')
-local due = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', 0, 100)
+redis.pcall('XGROUP', 'CREATE', KEYS[1], '$_group', '0', 'MKSTREAM')
+local due = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', '0', '100')
 for _, id in ipairs(due) do
   redis.call('ZREM', KEYS[2], id)
   local added = redis.call('XADD', KEYS[1], '*', 'id', id)
@@ -183,11 +223,11 @@ for _, id in ipairs(due) do
 end
 for _ = 1, 100 do
   local entry
-  local claimed = redis.call('XAUTOCLAIM', KEYS[1], ARGV[4], ARGV[4], ARGV[2], '0-0', 'COUNT', 1)
+  local claimed = redis.call('XAUTOCLAIM', KEYS[1], '$_group', '$_group', ARGV[2], '0-0', 'COUNT', '1')
   if claimed[2][1] then
     entry = claimed[2][1]
   else
-    local read = redis.call('XREADGROUP', 'GROUP', ARGV[4], ARGV[4], 'COUNT', 1, 'STREAMS', KEYS[1], '>')
+    local read = redis.call('XREADGROUP', 'GROUP', '$_group', '$_group', 'COUNT', '1', 'STREAMS', KEYS[1], '>')
     if read then
       entry = read[1][2][1]
     end
@@ -196,29 +236,50 @@ for _ = 1, 100 do
     return false
   end
   local job = entry[2] and (ARGV[3] .. entry[2][2])
-  if job and redis.call('EXISTS', job) == 1 then
-    local attempts = redis.call('HINCRBY', job, 'attempts', 1)
-    redis.call('HSET', job, 'entry', entry[1])
-    return {entry[2][2], redis.call('HGET', job, 'payload'), attempts}
+  local stored = job and redis.call('HMGET', job, 'payload', 'attempts')
+  if stored and (stored[1] or redis.call('EXISTS', job) == 1) then
+    local attempts = tonumber(stored[2] or 0) + 1
+    redis.call('HSET', job, 'attempts', attempts, 'reservation', ARGV[4], 'entry', entry[1])
+    return {entry[2][2], stored[1], attempts}
   end
-  redis.call('XACK', KEYS[1], ARGV[4], entry[1])
+  redis.call('XACK', KEYS[1], '$_group', entry[1])
   redis.call('XDEL', KEYS[1], entry[1])
 end
 return false''');
 
+  /// What sets the reservations of this isolate apart from all others.
+  static final String _isolate = () {
+    final random = Random.secure();
+    return [
+      for (var i = 0; i < 2; i++) random.nextInt(1 << 32).toRadixString(36),
+    ].join();
+  }();
+  static int _reservations = 0;
+
   @override
   Future<QueuedJob?> pop(String queue) async {
     final now = _now;
+    final reservation = '$_isolate-${_reservations++}';
     final reply = _stream
         ? await client.eval(
             _streamPop,
             keys: [_list(queue), _delayed(queue)],
-            args: [now, retryAfter.inMilliseconds, _jobPrefix(queue), _group],
+            args: [
+              now,
+              retryAfter.inMilliseconds,
+              _jobPrefix(queue),
+              reservation,
+            ],
           )
         : await client.eval(
             _pop,
             keys: [_list(queue), _delayed(queue), _reserved(queue)],
-            args: [now, retryAfter.inMilliseconds, _jobPrefix(queue)],
+            args: [
+              now,
+              retryAfter.inMilliseconds,
+              _jobPrefix(queue),
+              reservation,
+            ],
           );
     if (reply is! List || reply.length < 3) {
       return null;
@@ -241,7 +302,7 @@ return false''');
         queue: queue,
         raw: raw,
         cause: error,
-        remove: () => _remove(queue, id, attempts),
+        remove: () => _remove(queue, id, attempts, reservation),
       );
     }
     // List engine: the reservation's score is s = now + R (R =
@@ -257,6 +318,7 @@ return false''');
       queue: queue,
       payload: payload,
       attempts: attempts,
+      reservation: reservation,
       raw: raw,
       reservedUntil: DateTime.fromMillisecondsSinceEpoch(
         now + retryAfter.inMilliseconds,
@@ -265,15 +327,24 @@ return false''');
     );
   }
 
+  /// The head of an `if` for a job that is not the worker's (any more): its
+  /// hash at [key] does not hold [attempts], or not [reservation]. An empty
+  /// one is that of a [QueuedJob] nobody reserved (`daravel_horizon` makes one
+  /// of a waiting job), or of a report without it: the attempts decide.
+  static String _mine(String key, String attempts, String reservation) =>
+      "local mine = redis.call('HMGET', $key, 'attempts', 'reservation')\n"
+      "if mine[1] ~= $attempts or $reservation ~= '' "
+      'and mine[2] ~= $reservation then';
+
   /// Puts a job back, only for the worker that still holds its
-  /// reservation: the job's `attempts` (which every reservation raises)
-  /// must be the worker's (ARGV 6), and the reservation must still be
+  /// reservation: the job's `attempts` and `reservation` must be the
+  /// worker's (ARGV 6 and 7, see [_mine]), and the reservation must still be
   /// there (a `:reserved` member, or a pending stream entry: `XACK` says
   /// 1, and the hash's `entry` field goes with it). Otherwise 0 and
   /// nothing changes: no hash made for a job another worker deleted, no
   /// second copy queued, no other worker's reservation taken away.
   static final RedisScript _release = RedisScript('''
-if redis.call('HGET', KEYS[5], 'attempts') ~= ARGV[6] then
+${_mine('KEYS[5]', 'ARGV[6]', 'ARGV[7]')}
   return 0
 end
 if ARGV[4] == 'stream' then
@@ -319,6 +390,7 @@ return 1''');
         engine.name,
         _group,
         '${job.attempts}',
+        job.reservation ?? '',
       ],
     );
     if (done != 1) {
@@ -350,15 +422,14 @@ return 1''');
     );
   }
 
-  /// Extends a reservation that is still the worker's own (the job's
-  /// `attempts` grow with every reservation): the reserved score, or the
+  /// Extends a reservation that is still the worker's own ([_mine]): the
+  /// reserved score, or the
   /// stream entry's idle time (`XCLAIM ... JUSTID`, which leaves the
-  /// delivery count alone). Returns 1 when the reservation moved, 0 when
-  /// it is no longer the worker's: a job taken back to the list (`ZADD XX
-  /// CH` counts no change for a member it did not find) or an entry no
-  /// longer pending.
+  /// delivery count alone). Returns 1 when the job is reserved until then, 0
+  /// when it is no longer the worker's: a job taken back to the list or an
+  /// entry no longer pending.
   static final RedisScript _touch = RedisScript('''
-if redis.call('HGET', KEYS[2], 'attempts') ~= ARGV[3] then
+${_mine('KEYS[2]', 'ARGV[3]', 'ARGV[6]')}
   return 0
 end
 if ARGV[4] == 'stream' then
@@ -368,7 +439,11 @@ if ARGV[4] == 'stream' then
   end
   return #redis.call('XCLAIM', KEYS[1], ARGV[5], ARGV[5], 0, entry, 'JUSTID')
 end
-return redis.call('ZADD', KEYS[3], 'XX', 'CH', ARGV[1], ARGV[2])''');
+if not redis.call('ZSCORE', KEYS[3], ARGV[2]) then
+  return 0
+end
+redis.call('ZADD', KEYS[3], ARGV[1], ARGV[2])
+return 1''');
 
   @override
   Future<void> touch(QueuedJob job) => extend(job);
@@ -386,15 +461,22 @@ return redis.call('ZADD', KEYS[3], 'XX', 'CH', ARGV[1], ARGV[2])''');
         '${_jobPrefix(job.queue)}${job.id}',
         _reserved(job.queue),
       ],
-      args: [until, job.id, '${job.attempts}', engine.name, _group],
+      args: [
+        until,
+        job.id,
+        '${job.attempts}',
+        engine.name,
+        _group,
+        job.reservation ?? '',
+      ],
     );
     return done == 1
         ? DateTime.fromMillisecondsSinceEpoch(until, isUtc: true)
         : null;
   }
 
-  /// Deletes a job, only for the worker that still holds it (its
-  /// `attempts`, ARGV 2), in one step: wherever its id is, and the hash.
+  /// Deletes a job, only for the worker that still holds it ([_mine], ARGV 2
+  /// and 3), in one step: wherever its id is, and the hash.
   /// 0 when another worker holds it now.
   ///
   /// A reserved job (the common case) leaves the reserved set (list) or its
@@ -405,11 +487,11 @@ return redis.call('ZADD', KEYS[3], 'XX', 'CH', ARGV[1], ARGV[2])''');
   /// job's id stayed in the list or stream, counted by `size` until a pop
   /// skipped it.
   static final RedisScript _delete = RedisScript('''
-if redis.call('HGET', KEYS[2], 'attempts') ~= ARGV[2] then
+${_mine('KEYS[2]', 'ARGV[2]', 'ARGV[3]')}
   return 0
 end
 if redis.call('ZREM', KEYS[4], ARGV[1]) == 0 then
-  if ARGV[3] == 'stream' then
+  if ARGV[4] then
     local entry = redis.call('HGET', KEYS[2], 'entry')
     if entry then
       redis.call('XACK', KEYS[1], ARGV[4], entry)
@@ -429,26 +511,80 @@ return 1''');
 
   @override
   Future<bool> deleteOwned(QueuedJob job) async {
-    final removed = await _remove(job.queue, '${job.id}', job.attempts);
+    final removed = await _remove(
+      job.queue,
+      '${job.id}',
+      job.attempts,
+      job.reservation,
+    );
     if (!removed) {
       _notOwner(job, 'delete');
     }
     return removed;
   }
 
-  /// Whether the job's hash still holds [job]'s `attempts`: every
-  /// reservation raises them.
+  /// Whether the job's hash still holds [job]'s `attempts` and its
+  /// `reservation`.
   @override
-  Future<bool> owns(QueuedJob job) async =>
-      await client.command([
-        'HGET',
-        '${_jobPrefix(job.queue)}${job.id}',
-        'attempts',
-      ]) ==
-      '${job.attempts}';
+  Future<bool> owns(QueuedJob job) async {
+    final held = await client.command([
+      'HMGET',
+      '${_jobPrefix(job.queue)}${job.id}',
+      'attempts',
+      'reservation',
+    ]);
+    return held is List &&
+        held[0] == '${job.attempts}' &&
+        (job.reservation == null || held[1] == job.reservation);
+  }
 
-  /// Removes job [id] reserved with [attempts]; whether it was.
-  Future<bool> _remove(String queue, String id, int attempts) async =>
+  static final RedisScript _state = RedisScript('''
+local job = redis.call('HMGET', KEYS[2], 'attempts', 'reservation')
+local attempts = tonumber(job[1] or -1)
+if attempts < tonumber(ARGV[2]) then
+  return 'gone'
+elseif attempts > tonumber(ARGV[2]) or ARGV[5] ~= '' and job[2] ~= ARGV[5] then
+  return 'lost'
+end
+local held
+if ARGV[3] == 'stream' then
+  local entry = redis.call('HGET', KEYS[2], 'entry')
+  -- An error, which has no length, when the stream itself is gone.
+  held = entry and #redis.pcall('XPENDING', KEYS[1], ARGV[4], entry, entry, 1) > 0
+else
+  held = redis.call('ZSCORE', KEYS[3], ARGV[1])
+end
+return held and 'held' or 'ended'
+''');
+
+  @override
+  Future<ReservationState> reservationOf(QueuedJob job) async {
+    final state = await client.eval(
+      _state,
+      keys: [
+        _list(job.queue),
+        '${_jobPrefix(job.queue)}${job.id}',
+        _reserved(job.queue),
+      ],
+      args: [
+        job.id,
+        '${job.attempts}',
+        engine.name,
+        _group,
+        job.reservation ?? '',
+      ],
+    );
+    return ReservationState.values.byName(state! as String);
+  }
+
+  /// Removes job [id] reserved with [attempts] as [reservation]; whether it
+  /// was.
+  Future<bool> _remove(
+    String queue,
+    String id,
+    int attempts,
+    String? reservation,
+  ) async =>
       await client.eval(
         _delete,
         keys: [
@@ -457,7 +593,7 @@ return 1''');
           _reserved(queue),
           _delayed(queue),
         ],
-        args: [id, '$attempts', engine.name, _group],
+        args: [id, '$attempts', reservation ?? '', if (_stream) _group],
       ) ==
       1;
 
@@ -673,11 +809,14 @@ return out''');
   /// acknowledged and the id added again (as [release] does, without
   /// `XCLAIM`). `attempts` and `available_at` are left alone; waiting
   /// workers are woken. With ARGV 4 (not empty), only while the job's
-  /// `attempts` are those: a job another worker reserved since is left to
-  /// that worker ([reclaimReservation]).
+  /// `attempts` are those and its `reservation` is ARGV 5 ([_mine]): a job
+  /// another worker reserved since is left to that worker
+  /// ([reclaimReservation]).
   static final RedisScript _reclaim = RedisScript('''
-if ARGV[4] ~= '' and redis.call('HGET', KEYS[4], 'attempts') ~= ARGV[4] then
-  return 0
+if ARGV[4] ~= '' then
+  ${_mine('KEYS[4]', 'ARGV[4]', 'ARGV[5]')}
+    return 0
+  end
 end
 if ARGV[2] == 'stream' then
   local entry = redis.call('HGET', KEYS[4], 'entry')
@@ -704,19 +843,25 @@ return 1''');
 
   @override
   Future<bool> reclaim(String queue, Object jobId) =>
-      _reclaimJob(queue, jobId, '');
+      _reclaimJob(queue, jobId, '', null);
 
-  /// [reclaim], only while the job's hash holds [attempts]: every
-  /// reservation raises them, so a job another worker reserved since is
-  /// left to it. The check and the hand-back are one script.
+  /// [reclaim], only while the job's hash holds [attempts] and, when it is
+  /// given, [reservation]: a job another worker reserved since is left to it.
+  /// The check and the hand-back are one script.
   @override
   Future<bool> reclaimReservation(
     String queue,
     Object jobId, {
     required int attempts,
-  }) => _reclaimJob(queue, jobId, '$attempts');
+    String? reservation,
+  }) => _reclaimJob(queue, jobId, '$attempts', reservation);
 
-  Future<bool> _reclaimJob(String queue, Object jobId, String attempts) async =>
+  Future<bool> _reclaimJob(
+    String queue,
+    Object jobId,
+    String attempts,
+    String? reservation,
+  ) async =>
       await client.eval(
         _reclaim,
         keys: [
@@ -725,7 +870,7 @@ return 1''');
           _notify(queue),
           '${_jobPrefix(queue)}$jobId',
         ],
-        args: ['$jobId', engine.name, _group, attempts],
+        args: ['$jobId', engine.name, _group, attempts, reservation ?? ''],
       ) ==
       1;
 

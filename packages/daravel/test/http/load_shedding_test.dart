@@ -348,7 +348,7 @@ void main() {
   }
 
   test('an open WebSocket holds a socket, not a slot', () async {
-    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+    if (dartIoOnly('relic_native does not serve WebSockets') case final why?) {
       markTestSkipped(why);
       return;
     }
@@ -460,7 +460,7 @@ void main() {
 
     test('sheds when the event loop falls behind, recovers after', () async {
       if (dartIoOnly(
-            'relic_native hands over the requests it read in one go together, so a burst is admitted before the first of them has run',
+            'the native engine hands over the requests it read in one go together, so a burst is admitted before the first of them has run',
           )
           case final why?) {
         markTestSkipped(why);
@@ -693,6 +693,33 @@ void main() {
       await lagged.stop();
       expect(lagged.lagTimerActive, isFalse);
       expect(lagged.queueDelay, Duration.zero);
+    });
+
+    test('queueDelay falls as soon as the loop has caught up, also when its '
+        'turns are long', () async {
+      final response = await getLagged('/fast');
+      expect(response.statusCode, 200);
+      await response.drain<void>();
+      void block(int ms) {
+        final blocked = Stopwatch()..start();
+        while (blocked.elapsedMilliseconds < ms) {}
+      }
+
+      Future<void> turn(int ms) async {
+        block(ms);
+        // Long enough for the tick that fell due to be told, and to run.
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+
+      block(2400);
+      // Before the loop goes on: of the ticks that fell due one is late, and
+      // one after it may be on time already.
+      expect(lagged.queueDelay, greaterThan(const Duration(milliseconds: 500)));
+      // An average would have 250 ms left.
+      for (var n = 0; n < 3; n++) {
+        await turn(40);
+      }
+      expect(lagged.queueDelay, lessThan(const Duration(milliseconds: 150)));
     });
 
     test('an engine without maxQueueDelay never starts the timer', () async {
@@ -1324,7 +1351,9 @@ void main() {
     }
 
     test('sheds with 503 and Retry-After once the loop is behind', () async {
-      if (dartIoOnly('relic_native does not report the connections it accepted')
+      if (dartIoOnly(
+            'the native engine does not report the connections it accepted',
+          )
           case final why?) {
         markTestSkipped(why);
         return;
@@ -1402,15 +1431,9 @@ void main() {
         expect(head.first, startsWith('HTTP/1.1 503 '), reason: text);
         expect(headers['retry-after'], anyOf('1', '2', '3'));
         expect(headers['content-type'], startsWith('application/json'));
-        expect(headers['transfer-encoding'], 'chunked');
-        // One chunk: its size in hex, then the bytes, then the last chunk.
         final body = text.substring(split + 4);
-        final size = body.indexOf('\r\n');
-        final length = int.parse(body.substring(0, size), radix: 16);
-        expect(body.substring(size + 2 + length), '\r\n0\r\n\r\n');
-        expect(jsonDecode(body.substring(size + 2, size + 2 + length)), {
-          'message': 'Service Unavailable',
-        });
+        expect(headers['content-length'], '${body.length}');
+        expect(jsonDecode(body), {'message': 'Service Unavailable'});
       }
       expect(defaulted.shedRequests, 3);
 

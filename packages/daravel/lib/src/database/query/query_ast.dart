@@ -428,6 +428,27 @@ final class QueryAst {
   @internal
   String get tableName => tableAlias ?? table.split(_asAlias).last.trim();
 
+  /// [table] (`items as i`) without its alias.
+  @internal
+  static String withoutAlias(String table) =>
+      table.split(_asAlias).first.trim();
+
+  /// [column] without the name of this query's own table before it, or the
+  /// alias of that: what an insert returns has no other, and not every
+  /// database knows the alias there.
+  @internal
+  String ownColumn(String column) {
+    final dot = column.lastIndexOf('.');
+    if (dot < 0) {
+      return column;
+    }
+    final of = column.substring(0, dot);
+    final plain = withoutAlias(table);
+    return of == tableName || of == plain || of == plain.split('.').last
+        ? column.substring(dot + 1)
+        : column;
+  }
+
   /// A subquery used as the table (`fromSub`), when there is one.
   QueryAst? fromSubQuery;
 
@@ -477,6 +498,32 @@ final class QueryAst {
 
   /// The aggregate the query computes, when it is an aggregate query.
   AggregateClause? aggregate;
+
+  /// The condition of this query when that is all that was asked of it: rows
+  /// of [table] `WHERE` one comparison, and nothing else. A field added to
+  /// this class belongs in here.
+  @internal
+  BasicWhere? get onlyWhere =>
+      wheres.length == 1 &&
+          tableAlias == null &&
+          fromSubQuery == null &&
+          columns.isEmpty &&
+          !distinct &&
+          joins.isEmpty &&
+          groups.isEmpty &&
+          havings.isEmpty &&
+          orders.isEmpty &&
+          limit == null &&
+          offset == null &&
+          groupLimit == null &&
+          lock == LockMode.none &&
+          unions.isEmpty &&
+          aggregate == null
+      ? switch (wheres.first) {
+          final BasicWhere where => where,
+          _ => null,
+        }
+      : null;
 
   /// A copy whose lists can change without touching this one.
   QueryAst clone() {

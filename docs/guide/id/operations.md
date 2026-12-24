@@ -319,7 +319,7 @@ embedded worker), dan `onStopping` dipanggil sekali saat stop dimulai
 (sinyal, crash loop, start yang gagal, atau pemanggil).
 
 ## Koneksi database
-<!-- sha256:8c17863089b6 -->
+<!-- sha256:0fd927955ec5 -->
 
 Setiap isolate membuka pool sendiri berisi `DB_POOL_SIZE` koneksi (default
 10, atau `pool=` di `DB_URL`), sehingga sebuah deployment membuka sampai:
@@ -354,14 +354,26 @@ Jika hasil perkaliannya terlalu besar, turunkan `DB_POOL_SIZE` lebih dulu:
 sebuah worker jarang butuh koneksi lebih banyak daripada jumlah request yang
 sedang menunggu database pada saat yang sama. Jika Anda menjalankan banyak
 instance, pasang connection pooler seperti PgBouncer di antara instance dan
-PostgreSQL.
+PostgreSQL. Deploy yang menjalankan versi baru sebelum versi lama berhenti
+dihitung dua kali.
+
+Server yang koneksinya sudah habis menolak koneksi baru (`too many clients
+already`, `Too many connections`). Pool yang masih punya koneksi lain tetap
+jalan dengan koneksi itu: query menunggu gilirannya, paling lama
+`DB_CONNECT_TIMEOUT`, sama seperti saat pool penuh; log mencatatnya sekali
+per menit, dan pool mencoba lagi ke server setelah satu detik. Pool yang tidak
+punya koneksi sama sekali menjawab `503` dengan `Retry-After`
+(`PoolExhaustedException`, yang pesannya menyebut pengaturan mana yang perlu
+diubah), dan `/up/ready` gagal, jadi versi baru belum menerima traffic sampai
+versi lama melepas koneksinya. Aplikasi tetap bisa start, dan setelahnya tidak
+perlu di-restart.
 
 SQLite adalah file, bukan server: SQLite tidak punya batas koneksi, dan bukan
 pilihan yang tepat untuk production dengan beberapa isolate (lihat
 [Database](database.md#sqlite-atau-postgresql)).
 
 ## Load shedding
-<!-- sha256:e358bcfbd456 -->
+<!-- sha256:0463b09fc218 -->
 
 Tanpa batas, worker yang kelebihan beban mengantrekan setiap request sampai
 semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
@@ -370,8 +382,9 @@ semuanya timeout bersamaan. Dua batas per worker menolak kelebihannya dengan
 
 - `HTTP_MAX_QUEUE_DELAY` (`500ms` di production bila tidak di-set, `0`
   atau `off` mematikannya) menolak selama event loop worker terlambat
-  sebanyak itu, atau selama query-nya terus menunggu selama itu untuk
-  koneksi database dari pool. Ia melihat pekerjaan yang
+  sebanyak itu, selama query-nya terus menunggu selama itu untuk koneksi
+  database dari pool atau tidak mendapatkannya sama sekali, dan bila antrean
+  handler yang terus memanjang akan membuat request menunggu selama itu. Ia melihat pekerjaan yang
   berat di CPU atau SQLite dan pool yang terlalu kecil untuk bebannya,
   tanpa penyesuaian; set ke penundaan antrean yang bersedia Anda tambahkan
   ke sebuah respons, lalu ukur.
@@ -390,13 +403,15 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:ea11197af714 -->
+<!-- sha256:f9b30e7bacf6 -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
 handler-nya, tetapi Dart tidak bisa menghentikan handler yang sedang berjalan:
 pekerjaannya terus berjalan sampai selesai, memegang koneksi database-nya, dan
 masih bisa melakukan commit setelah klien diberi tahu bahwa request-nya gagal.
+Namun scope-nya berakhir bersama jawaban itu: service scoped yang sedang dipakai
+pekerjaan tersebut dibuang, dan memintanya lagi setelah itu melempar `StateError`.
 `HTTP_CANCEL_ON_TIMEOUT=observe`, nilai default, tidak mengubah hal itu, tetapi
 membuatnya terlihat:
 
@@ -424,6 +439,13 @@ atau `transaction` yang terus muncul mengarah ke database (indeks yang kurang,
 row lock) atau ke pool yang terlalu kecil; `http` mengarah ke timeout klien yang
 lebih panjang daripada timeout request. Stream atau WebSocket yang tetap terbuka
 setelah handler-nya selesai bukan request yang melewati timeout.
+
+Baca body sebelum pekerjaan yang lambat. Body yang belum dibaca siapa pun dilepas
+server saat menjawab, sehingga handler yang baru memintanya setelah timeout
+mendapat `StateError` yang menjelaskannya, begitu juga `terminate()` milik
+middleware. Body yang sudah dibaca sebelumnya tetap ada. Engine native membaca
+body sampai `HTTP_NATIVE_INLINE_BODY` bersama request-nya, dan body itu juga
+tetap ada.
 
 `HTTP_CANCEL_ON_TIMEOUT=enforce` juga membatalkan pekerjaan itu, sehingga
 koneksinya dikembalikan dan ia tidak menulis lagi setelah klien diberi tahu
@@ -456,12 +478,10 @@ query itu selesai.
 
 Handler yang menjawab tepat waktu bisa meninggalkan pekerjaan yang tidak
 ditunggunya. Yang dimulai pekerjaan itu setelah jawaban tidak lagi dibatasi
-waktu request, tetapi query atau request `Http` yang sudah berjalan tetap
-memakai sisa waktu request-nya. Untuk query yang dimulai handler tepat sebelum
-menjawab, hal itu bergantung pada database: PostgreSQL menerimanya sesudah
-jawaban, dan query itu berjalan sampai selesai; di MySQL dan MariaDB query itu bisa
-sudah terkirim sebelum jawaban, dan `enforce` lalu menghentikannya pada timeout
-request. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
+waktu request, tetapi request `Http` yang sudah berjalan tetap memakai sisa
+waktu request-nya. Query yang sudah berjalan tetap berjalan, paling lama sampai
+query timeout; dengan `DB_PGSQL_CLIENT=package`, query itu memakai sisa waktu
+request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
 `CancellationToken.uncancellable`.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
@@ -685,7 +705,7 @@ Sampai saat itu, teruskan `request.traceContext` secara manual di tempat
 yang membutuhkannya.
 
 ## Yang dipantau
-<!-- sha256:72680d9f1955 -->
+<!-- sha256:d286139123df -->
 
 Aktifkan `/metrics` (`METRICS_ENABLED=true`, dengan `METRICS_TOKEN` di
 production) dan scrape dengan Prometheus. Di bawah supervisor, angka dari
@@ -708,6 +728,7 @@ setiap worker digabungkan.
 | `health_check_up{check,critical,worker}` | `0`: sebuah pengecekan `/up/ready` gagal saat terakhir dijalankan. Dengan `critical="false"` (Redis sebagai cache) readiness tetap `200`, jadi di sinilah kegagalannya terlihat |
 | `db_pool_waiting{connection,worker}`, `db_pool_wait_seconds{connection}` | angka yang terus di atas nol, atau p99 tunggu yang naik: query menunggu salah satu dari `DB_POOL_SIZE` koneksi worker. Bersama `db_pool_connections{state="in_use"}` yang mendekati ukuran pool, pool terlalu kecil untuk bebannya atau database terlalu lambat; baca [Koneksi database](#koneksi-database) sebelum menaikkannya |
 | `db_pool_connections{connection,state,worker}` | `in_use` dibandingkan `DB_POOL_SIZE`; `idle` (hanya MySQL dan MariaDB: pool PostgreSQL tidak memberi tahu berapa koneksi yang dibukanya) yang tetap tinggi di setiap worker: pool lebih besar dari yang dibutuhkan |
+| `db_pool_reads_sent_again_total{connection}` | hanya bila query baca pendek berbagi koneksi (default-nya begitu dengan engine native): query baca ini dijalankan dua kali. Lonjakan berarti PostgreSQL mengakhiri koneksi (restart, failover, `pg_terminate_backend`); angka yang terus bertambah berarti query baca yang biasanya pendek kadang lambat atau menunggu lock, lalu dihentikan demi yang antre di belakangnya; baca [Database](database.md#query-baca-pendek-yang-berbagi-koneksi) |
 | `cache_operations_total{store,result}` | porsi miss (`rate(...{result="miss"}[5m]) / rate(...{result=~"hit\|miss"}[5m])`) yang naik: key kedaluwarsa terlalu cepat atau di-flush, dan pekerjaan di baliknya berjalan lagi |
 | `db_statement_cache_misses_total{connection}` | di MySQL dan MariaDB, laju yang terus-menerus: hot path memakai lebih banyak statement daripada yang disimpan koneksi (`DB_STATEMENT_CACHE_SIZE`); baca [Database](database.md#prepared-statement-di-mysql-dan-mariadb) sebelum menaikkannya |
 | `log_lines_dropped_total` | kenaikan apa pun: stdout, stderr, atau file log tertinggal atau gagal (pipe yang tidak dibaca, disk penuh), sehingga baris log dibuang alih-alih memblokir worker atau memenuhi memorinya |
@@ -718,7 +739,7 @@ setiap worker digabungkan.
 | `coordinator_call_timeouts_total{service}` | laju yang terus-menerus |
 | `metrics_series_dropped_total{metric}` | nilai apa pun di atas nol: sebuah label dari metrik itu menerima nilai yang tidak terbatas |
 | `coordinator_queue_lag_seconds`, `coordinator_queue_lag_peak_seconds` | di atas sekitar 25 ms: pesan menunggu selama itu di event loop coordinator (termasuk service sinkron seperti rate limit dan lock, yang tidak dihitung `coordinator_in_flight`), dan rate limit, yang menunggu 50 ms, mulai dihitung per isolate |
-| `coordinator_expired_total` | laju yang terus-menerus: coordinator membuang percobaan rate limit dan pengambilan lock yang pemanggilnya sudah timeout, alih-alih menghitung atau memberikannya padahal tidak ada lagi yang menunggu |
+| `coordinator_expired_total` | laju yang terus-menerus: coordinator membuang percobaan rate limit, pengambilan lock, serta baca dan tulis cache `process` yang pemanggilnya sudah timeout, alih-alih mengerjakannya padahal tidak ada lagi yang menunggu |
 | `coordinator_health{state}` | `lagging` atau `saturated` lebih dari sesaat: lihat [Seberapa banyak yang dipikul coordinator](#seberapa-banyak-yang-dipikul-coordinator) |
 | `coordinator_deferred`, `coordinator_shed_total{service}` | panggilan yang sedang ditahan coordinator (panggilan cache dan presence selama ia jenuh; broadcast, publish metrik, dan laporan worker selama ia tertinggal), dan panggilan yang ditolak selama ia jenuh |
 
@@ -760,7 +781,7 @@ paling baik dipantau dari sisi database (`pg_stat_activity` di
 PostgreSQL), dibandingkan dengan rumus di atas.
 
 ### Seberapa banyak yang dipikul coordinator
-<!-- sha256:dbb34837961d -->
+<!-- sha256:d2853b592253 -->
 
 Satu proses punya satu coordinator, di event loop supervisor, dan
 coordinator itu menjawab setiap isolate proses tersebut satu pesan demi
@@ -796,8 +817,8 @@ broadcast, publish, dan laporan itu ditolak
 keadaannya, langsung menggagalkannya alih-alih mengirimnya
 (`coordinator_short_circuit_total{service}`), sehingga kejenuhan yang lama
 lebih terlihat di sana daripada di `coordinator_shed_total`. Percobaan
-rate limit atau pengambilan lock yang sampai setelah pemanggilnya menyerah
-dibuang (`coordinator_expired_total`). Panggilan rate limit yang tidak
+rate limit, pengambilan lock, serta baca atau tulis cache `process` yang
+pemanggilnya sudah menyerah dibuang (`coordinator_expired_total`). Panggilan rate limit yang tidak
 dijawab coordinator dalam 50 ms dihitung di isolate yang memintanya,
 dengan warning (`Rate limiter could not count an attempt`, paling banyak
 satu per detik); limit yang fail closed menolaknya. `dartisan
@@ -805,6 +826,14 @@ coordinator:stats` menampilkan lag antrean, panggilan yang kedaluwarsa dan
 ditolak, serta round trip setiap service untuk server yang sedang
 berjalan, beserta sarannya; baca `coordinator_health`,
 `coordinator_deferred`, dan `coordinator_shed_total` di `/metrics`.
+
+Panggilan cache yang ditolak coordinator karena antreannya penuh, atau
+yang tidak dijawabnya tepat waktu, berakhir dengan error berjenis
+`CacheUnreachableException`: request mendapat `503` dengan `Retry-After`.
+`Cache.remember` dan `Cache.flexible` menghitung nilainya sendiri, mungkin
+bersamaan dengan pemanggil lain, dan menyimpannya kalau saat itu coordinator
+sudah menjawab lagi. `Cache.get` biasa menghasilkan error, bukan miss, supaya
+server yang sudah kewalahan tidak mengirim setiap pembaca ke database.
 
 Jadi, saat coordinator tertinggal atau jenuh lebih dari sesaat, atau
 `coordinator_expired_total` dan `coordinator_shed_total` terus naik,
@@ -815,7 +844,7 @@ masing-masing punya coordinator, tetapi tetap membutuhkan store itu,
 begitu pula [beberapa replika](deployment.md#beberapa-replika).
 
 ### Bertanya ke server yang berjalan: `doctor --live`
-<!-- sha256:f5bb45a66157 -->
+<!-- sha256:cd6dc31af5e3 -->
 
 `dartisan doctor --live` meminta server yang berjalan di mesin ini
 mendiagnosis dirinya sendiri, lalu mencetak temuannya beserta apa yang
@@ -885,7 +914,10 @@ apakah endpoint ini menyala.
 
 Command ini membaca `DOCTOR_LIVE_TOKEN` dan `APP_PORT` dari `.env` yang
 sama dengan server. Command ini bertanya ke setiap proses `APP_PROCESSES`,
-di port masing-masing. `--url=http://127.0.0.1:8001` dan `--token=...`
+di port masing-masing, dihitung dari `APP_PORT`. Setelah pergantian lewat
+`SIGHUP`, proses-prosesnya berada di port yang lain (mulai `APP_PORT + N`,
+setiap pergantian kedua kembali ke semula): sebutkan masing-masing dengan
+`--url`. `--url=http://127.0.0.1:8001` dan `--token=...`
 menggantikannya, dan `--json` mencetak jawabannya apa adanya, dengan kode
 keluar yang sama: 1 bila ada pengecekan yang gagal. Token yang berisi
 baris baru, karakter kontrol lain, atau karakter non-ASCII ditolak

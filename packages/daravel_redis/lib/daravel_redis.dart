@@ -11,7 +11,7 @@ export 'src/broadcasting.dart';
 export 'src/client.dart';
 export 'src/config.dart';
 export 'src/limiters.dart';
-export 'src/connection.dart';
+export 'src/connection.dart' hide RedisCommand, RedisRefused;
 export 'src/events.dart';
 export 'src/horizon_store.dart';
 export 'src/queue.dart';

@@ -11,14 +11,18 @@ export 'src/database/database_config.dart';
 export 'src/database/database_manager.dart';
 export 'src/database/legacy_key.dart';
 export 'src/database/advisory_lock.dart';
-export 'src/database/query_executor.dart' hide PoolWaitMetrics;
+export 'src/database/query_executor.dart'
+    hide LostTransaction, PoolWaitMetrics, fullServerWarning;
 export 'src/database/schema/blueprint.dart';
+// For the migrations of the framework's packages.
+// ignore: invalid_export_of_internal_element
+export 'src/database/schema/connection_tables.dart';
 export 'src/database/schema/migration.dart';
 export 'src/database/schema/schema_builder.dart';
 export 'src/database/sqlite_driver.dart';
 export 'src/features/feature.dart';
 export 'src/foundation/drain.dart';
-export 'src/foundation/locale.dart';
+export 'src/foundation/locale.dart' hide checkCurrentLocale;
 export 'src/foundation/loggable.dart';
 export 'src/foundation/application.dart';
 export 'src/foundation/cancellation.dart';
@@ -100,6 +104,8 @@ export 'src/support/mail_facade.dart';
 export 'src/support/facades.dart';
 export 'src/support/brand.dart';
 export 'src/support/dashboard_gate.dart';
+export 'src/foundation/client_sockets.dart';
+export 'src/http/json_cells.dart';
 export 'src/support/collection.dart';
 export 'src/support/helpers.dart';
 export 'src/support/idempotent_middleware.dart';
@@ -130,7 +136,7 @@ export 'src/validation/dns.dart' show DnsResolver, SystemDnsResolver;
 export 'src/validation/messages.dart';
 export 'src/validation/object_rules.dart';
 export 'src/validation/php_date_format.dart';
-export 'src/validation/rule.dart';
+export 'src/validation/rule.dart' hide isBlank;
 export 'src/validation/schema.dart';
 export 'src/validation/rule_parser.dart';
 export 'src/validation/rule_builder.dart';
@@ -195,6 +201,9 @@ export 'src/server/worker_reports.dart';
 export 'src/support/cache_facade.dart' hide EventDispatcherCacheSink;
 export 'src/events/events.dart';
 export 'src/queue/drivers.dart';
+// `daravel_horizon` records a quarantined job as a worker does.
+// ignore: invalid_export_of_internal_element
+export 'src/queue/failure_record.dart';
 export 'src/queue/job.dart';
 export 'src/queue/queue_manager.dart';
 export 'src/schedule/cron.dart';

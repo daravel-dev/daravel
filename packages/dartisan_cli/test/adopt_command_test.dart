@@ -92,6 +92,20 @@ void main() {
     },
   );
 
+  test('DB_SOCKET is taken over, and one of this project does not win over the '
+      'host of Laravel', () async {
+    final env = File(p.join(daravel.path, '.env'));
+    Future<String?> socket(String settings) async {
+      writeLaravel('APP_KEY=$key\nDB_CONNECTION=mysql\n$settings');
+      expect(await runner.run(['adopt', laravel.path, '--skip-database']), 0);
+      return Env.parse(env.readAsStringSync())['DB_SOCKET'];
+    }
+
+    expect(await socket('DB_HOST=db\n'), isNull);
+    expect(await socket('DB_SOCKET=/run/mysqld.sock\n'), '/run/mysqld.sock');
+    expect(await socket('DB_HOST=db\nDB_SOCKET=\n'), '');
+  });
+
   test('refuses an APP_KEY that is one byte repeated', () async {
     for (final byte in [0, 7]) {
       final same = 'base64:${base64.encode(List<int>.filled(32, byte))}';

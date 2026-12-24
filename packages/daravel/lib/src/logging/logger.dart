@@ -157,6 +157,16 @@ final class _RedactBudget {
   bool take() => _left-- > 0;
 }
 
+/// A line of a [LogLineQueue], and the target it was added with. Not a
+/// record: a queue checks the type of what is added, and with a record that
+/// goes to the runtime each time, for thousands of instructions.
+final class _Line {
+  _Line(this.bytes, this.target);
+
+  final Uint8List bytes;
+  final Object? target;
+}
+
 /// Log lines waiting for one asynchronous writer, bounded in bytes.
 ///
 /// [add] never blocks and never throws: once [maxPendingBytes] are waiting,
@@ -194,8 +204,7 @@ final class LogLineQueue {
   /// Names the output in the notice written when lines start to drop.
   final String label;
 
-  final ListQueue<(Uint8List, Object?)> _lines =
-      ListQueue<(Uint8List, Object?)>();
+  final ListQueue<_Line> _lines = ListQueue<_Line>();
   int _pendingBytes = 0;
   int _dropped = 0;
   bool _behind = false;
@@ -225,7 +234,7 @@ final class LogLineQueue {
       }
       return;
     }
-    _lines.add((bytes, target));
+    _lines.add(_Line(bytes, target));
     _pendingBytes += bytes.length;
     if (!_running) {
       _running = true;
@@ -242,13 +251,13 @@ final class LogLineQueue {
   Future<void> _drain() async {
     try {
       while (_lines.isNotEmpty) {
-        final target = _lines.first.$2;
+        final target = _lines.first.target;
         final batch = BytesBuilder(copy: false);
         var count = 0;
         while (_lines.isNotEmpty &&
-            _lines.first.$2 == target &&
+            _lines.first.target == target &&
             batch.length < _batchBytes) {
-          batch.add(_lines.removeFirst().$1);
+          batch.add(_lines.removeFirst().bytes);
           count++;
         }
         final bytes = batch.takeBytes();
@@ -762,10 +771,20 @@ final class MemoryHandler implements LogHandler {
 final class LogContext {
   /// A context of [values].
   LogContext([Map<String, Object?>? values])
-    : values = <String, Object?>{...?values};
+    : _values = <String, Object?>{...?values},
+      _make = null;
+
+  /// The entries [make] gives, called once and only when somebody asks for
+  /// them, which for most requests is nobody. It has to give what they were
+  /// when this was made.
+  @internal
+  LogContext.lazy(Map<String, Object?> Function() this._make);
+
+  final Map<String, Object?> Function()? _make;
+  Map<String, Object?>? _values;
 
   /// The context entries.
-  final Map<String, Object?> values;
+  Map<String, Object?> get values => _values ??= _make!();
 }
 
 /// `LOG_*` configuration (`config/logging.php`).
@@ -962,18 +981,19 @@ final class Logger {
   void withContext(Map<String, Object?> context) {
     final scope = _scope();
     if (scope == null) {
+      Scope.ensureNotLeftBySingleton('Log.withContext');
       shareContext(context);
       return;
     }
-    (scope.get<LogContext>() ??
-            (scope..put<LogContext>(LogContext())).get<LogContext>()!)
+    (scope.record<LogContext>() ??
+            (scope..putRecord<LogContext>(LogContext())).record<LogContext>()!)
         .values
         .addAll(context);
   }
 
   /// Context of the current scope (empty outside a scope).
   Map<String, Object?> get scopeContext =>
-      _scope()?.get<LogContext>()?.values ?? const <String, Object?>{};
+      _scope()?.record<LogContext>()?.values ?? const <String, Object?>{};
 
   /// Logs [message] at debug level.
   void debug(String message, [Map<String, Object?>? context]) =>
@@ -1019,6 +1039,13 @@ final class Logger {
     context: context,
   );
 
+  /// Whether a record of [level] goes to a handler now. For a caller whose
+  /// message costs something to put together: asked each time, since
+  /// handlers come and go while the application runs.
+  @internal
+  bool writes(LogLevel level) =>
+      level.index >= minimumLevel.index && _handlers.isNotEmpty;
+
   /// Writes one record to every handler.
   void log(
     LogLevel level,
@@ -1027,7 +1054,7 @@ final class Logger {
     StackTrace? stackTrace,
     Map<String, Object?>? context,
   }) {
-    if (level.index < minimumLevel.index || _handlers.isEmpty) {
+    if (!writes(level)) {
       return;
     }
     final merged = <String, Object?>{

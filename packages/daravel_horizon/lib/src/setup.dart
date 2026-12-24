@@ -259,6 +259,7 @@ Future<int> runHorizon(
       sqliteBusyTimeout: busy,
     ),
     driver: queues.connection,
+    defaultConnection: queues.config.defaultConnection,
     logger: app.logger,
     coordinator: control.coordinator,
     store: app.container.make<CoordinatorChannel>(),

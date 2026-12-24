@@ -98,9 +98,11 @@ final class _SmtpSession {
     }
   }
 
-  /// The errors a socket or a TLS handshake fails with.
+  /// The errors a socket or a TLS handshake fails with. `dart:io` has a bare
+  /// [OSError] for a connection that is reset the moment it is made.
   static bool _isConnectionError(Object error) =>
       error is SocketException ||
+      error is OSError ||
       error is TlsException ||
       error is TimeoutException;
 

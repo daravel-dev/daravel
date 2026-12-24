@@ -88,7 +88,8 @@ final class Case {
   /// `Transfer-Encoding`.
   final int? declares;
 
-  /// A status that ends with its headers (1xx, 204, 304): no body, and
+  /// A status that ends with its headers (204, 304; for one
+  /// below 200 see interim_status_socket_test.dart): no body, and
   /// neither `Content-Length` nor `Transfer-Encoding`.
   final bool bare;
 
@@ -136,13 +137,6 @@ const List<Case> cases = <Case>[
     'a 204 that holds a stream and a length',
     'GET /no-body-status-with-length?status=204',
     status: 204,
-    length: 0,
-    bare: true,
-  ),
-  Case(
-    'a 103 that holds a stream and a length',
-    'GET /no-body-status-with-length?status=103',
-    status: 103,
     length: 0,
     bare: true,
   ),
@@ -448,7 +442,7 @@ const Map<String, String> onlyDartIo = {
   'a short stream answering a request whose body nothing read': 'relic_native reads a body up to 1 MiB before the request reaches the route',
   'HEAD of bytes, to a request that owes a body': 'relic_native reads a body up to 1 MiB before the request reaches the route',
   'bytes to a client that resets the connection':
-      'relic_native takes a response held in memory whole: its request is '
+      'the native engine takes a response held in memory whole: its request is '
       'over before its client has read it',
 };
 
@@ -627,7 +621,7 @@ void handshakes(Target Function() target) {
   ];
 
   test('a handshake that cannot be upgraded is answered 400', () async {
-    if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+    if (dartIoOnly('relic_native does not serve WebSockets') case final why?) {
       markTestSkipped(why);
       return;
     }

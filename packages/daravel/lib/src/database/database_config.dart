@@ -1,5 +1,5 @@
 import 'dart:convert' show utf8;
-import 'dart:io' show File, FileSystemException;
+import 'dart:io' show File, FileSystemException, Platform;
 
 import 'package:path/path.dart' as p;
 
@@ -107,6 +107,18 @@ final class ConnectionConfig {
     );
   }
 
+  /// The Unix socket this connection goes to in place of a host and port, for
+  /// a server on the same machine: the `unix_socket` (`DB_SOCKET`) of MySQL
+  /// and MariaDB, or a path as [host] with PostgreSQL. Null over TCP.
+  String? get unixSocket => switch (_serverFamily(driver)) {
+    'mysql' => switch ('${options['unix_socket'] ?? ''}'.trim()) {
+      '' => null,
+      final path => path,
+    },
+    'pgsql' when host?.startsWith('/') ?? false => host,
+    _ => null,
+  };
+
   /// The settings family of a server [driver]: `pgsql`, or `mysql` for
   /// MySQL and MariaDB; null for SQLite and other drivers.
   static String? _serverFamily(String driver) => switch (driver) {
@@ -121,6 +133,7 @@ final class ConnectionConfig {
   static const Set<String> _securityOptions = {
     'sslmode',
     'sslrootcert',
+    'require_auth',
     'sslcert',
     'sslkey',
     'server_public_key',
@@ -285,6 +298,11 @@ final class ConnectionConfig {
           null => null,
           final path => _urlSecurityOption('sslrootcert', path),
         },
+        'statement_cache_size': ?switch (query['statement_cache_size']) {
+          null => null,
+          final text => int.tryParse(text) ?? text,
+        },
+        'shared_reads': ?query['shared_reads'],
         if (driver == 'pgsql') ...{
           'sslcert': ?switch (query['sslcert']) {
             null => null,
@@ -294,15 +312,16 @@ final class ConnectionConfig {
             null => null,
             final path => _urlSecurityOption('sslkey', path),
           },
+          'require_auth': ?switch (query['require_auth']) {
+            null => null,
+            final names => _urlSecurityOption('require_auth', names),
+          },
         },
         if (driver != 'pgsql') ...{
+          'unix_socket': ?query['unix_socket'],
           'charset': query['charset'] ?? 'utf8mb4',
           'collation': query['collation'] ?? 'utf8mb4_unicode_ci',
           'timezone': query['timezone'],
-          'statement_cache_size': ?switch (query['statement_cache_size']) {
-            null => null,
-            final text => int.tryParse(text) ?? text,
-          },
           'init_commands': ?query['init_commands'],
           'server_public_key': ?switch (query['server_public_key']) {
             null => null,
@@ -354,9 +373,9 @@ final class ConnectionConfig {
 /// Database configuration section.
 final class DatabaseConfig implements ConfigSection {
   /// Boot check: `DB_CONNECTION` must name a configured connection, a
-  /// PostgreSQL default connection a known `DB_SSLMODE`, and a MySQL or
-  /// MariaDB one a valid `DB_STATEMENT_CACHE_SIZE`
-  /// ([statementCacheSizeOption]).
+  /// PostgreSQL default connection a known `DB_SSLMODE` and a
+  /// `DB_PGSQL_SHARED_READS` that does something, and a MySQL or MariaDB one a
+  /// valid `DB_STATEMENT_CACHE_SIZE` ([statementCacheSizeOption]).
   static Iterable<ConfigIssue> check(Env env, ConfigRepository config) {
     if (!config.hasSection<DatabaseConfig>()) {
       return const [];
@@ -390,6 +409,27 @@ final class DatabaseConfig implements ConfigSection {
     if (connection.driver == 'pgsql') {
       try {
         PostgresDriver.sslModeFor(connection);
+        final sharedReads = PostgresDriver.sharedReadsOption(
+          connection.options['shared_reads'],
+        );
+        final idle = switch (sharedReads) {
+          0 => null,
+          1 => 'one read on a connection is what 0 gives',
+          _
+              when PostgresDriver.clientOf(connection.options['client']) ==
+                  PostgresClient.package =>
+            'DB_PGSQL_CLIENT=package does not share connections',
+          _ => null,
+        };
+        if (idle != null) {
+          return [
+            ConfigIssue(
+              ConfigIssueLevel.warning,
+              'DB_PGSQL_SHARED_READS=$sharedReads does nothing: $idle. Use 8 '
+              'for many short reads at once, or 0.',
+            ),
+          ];
+        }
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
@@ -400,6 +440,10 @@ final class DatabaseConfig implements ConfigSection {
           connection.options['statement_cache_size'],
           connection: db.defaultConnection,
         );
+        final sharedReads = mysqlSharedReadsOption(
+          connection.options['shared_reads'],
+          connection: db.defaultConnection,
+        );
         serverPublicKeyOption(
           connection.options['server_public_key'],
           connection: db.defaultConnection,
@@ -408,6 +452,15 @@ final class DatabaseConfig implements ConfigSection {
           connection.options['public_key_retrieval'],
           connection: db.defaultConnection,
         );
+        if (sharedReads == 1) {
+          return const [
+            ConfigIssue(
+              ConfigIssueLevel.warning,
+              'DB_MYSQL_SHARED_READS=1 does nothing: one read on a connection '
+              'is what 0 gives. Use 8 for many short reads at once, or 0.',
+            ),
+          ];
+        }
       } on ConfigException catch (error) {
         return [ConfigIssue(ConfigIssueLevel.error, error.message)];
       }
@@ -479,6 +532,52 @@ final class DatabaseConfig implements ConfigSection {
       );
     }
     return size;
+  }
+
+  /// How many short reads may use one connection at once when its options do
+  /// not say, as those of a connection an application makes itself. 0, none,
+  /// with `dart:io`; with `DARAVEL_ENGINE=native` what [setting] says
+  /// (`DB_PGSQL_SHARED_READS` or `DB_MYSQL_SHARED_READS`), and 8 without it.
+  /// Both are read from [env], or else from the environment of the process. The
+  /// engine that is set decides, in every process that has it: also in a
+  /// worker, and where the native engine cannot run and `dart:io` serves in its
+  /// place.
+  static int defaultSharedReads(Env? env, {required String setting}) {
+    String? read(String name) =>
+        env?.maybeString(name) ?? Platform.environment[name];
+    if (read('DARAVEL_ENGINE')?.trim() != 'native') {
+      return 0;
+    }
+    final text = read(setting)?.trim() ?? '';
+    final reads = text.isEmpty ? 8 : int.tryParse(text);
+    if (reads == null || reads < 0) {
+      throw ConfigException(
+        '$setting must be a whole number, or 0 to give each query a '
+        'connection to itself, got "$text".',
+      );
+    }
+    return reads;
+  }
+
+  /// The `shared_reads` option of a MySQL or MariaDB connection
+  /// (`DB_MYSQL_SHARED_READS`): how many short reads may use one connection at
+  /// once, a whole number, given as a number or its text; [orElse] when it is
+  /// not set. Anything else is a [ConfigException] naming [connection].
+  static int mysqlSharedReadsOption(
+    Object? value, {
+    required String connection,
+    int orElse = 0,
+  }) {
+    final text = '${value ?? ''}'.trim();
+    final reads = text.isEmpty ? orElse : int.tryParse(text);
+    if (reads == null || reads < 0) {
+      throw ConfigException(
+        'DB_MYSQL_SHARED_READS (shared_reads of connection [$connection]) '
+        'must be a whole number, or 0 to give each query a connection to '
+        'itself, got "$value".',
+      );
+    }
+    return reads;
   }
 
   /// The `server_public_key` option of a MySQL connection
@@ -642,6 +741,14 @@ final class DatabaseConfig implements ConfigSection {
           'idle_transaction_timeout': env.maybeString(
             'DB_IDLE_TRANSACTION_TIMEOUT',
           ),
+          // How many short reads may use one connection at once.
+          'shared_reads': env.maybeString('DB_PGSQL_SHARED_READS'),
+          // `package` for the client of package:postgres.
+          'client': env.maybeString('DB_PGSQL_CLIENT'),
+          // How the server may ask for the password, as libpq's
+          // `require_auth`.
+          'require_auth': env.maybeString('DB_REQUIRE_AUTH'),
+          'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
           // Laravel's 'search_path' (8 calls it 'schema').
           'search_path':
               env.maybeString('DB_SEARCH_PATH') ?? env.maybeString('DB_SCHEMA'),
@@ -659,6 +766,8 @@ final class DatabaseConfig implements ConfigSection {
           password: env.maybeString('DB_PASSWORD'),
           options: <String, Object?>{
             'pool': env.integer('DB_POOL_SIZE', 10),
+            // The file of the server's Unix socket, in place of the host.
+            'unix_socket': env.maybeString('DB_SOCKET'),
             // Unset stays null: with a CA and no mode, the driver verifies
             // the server, as PDO MySQL does with MYSQL_ATTR_SSL_CA.
             'sslmode': env.maybeString('DB_SSLMODE'),
@@ -684,6 +793,8 @@ final class DatabaseConfig implements ConfigSection {
             // Prepared statements each pooled connection keeps; the
             // driver's default (32) applies when unset.
             'statement_cache_size': env.maybeString('DB_STATEMENT_CACHE_SIZE'),
+            // How many short reads may use one connection at once.
+            'shared_reads': env.maybeString('DB_MYSQL_SHARED_READS'),
             // Laravel's PDO::MYSQL_ATTR_INIT_COMMAND: statements, separated
             // by `;`, run on every new connection.
             'init_commands': env.maybeString('DB_INIT_COMMANDS'),

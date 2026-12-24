@@ -86,7 +86,7 @@ route itu, yang menjawab `419`. Bebaskan route itu dengan
 itu, atau `webMiddleware:`.
 
 ## Pengaturan
-<!-- sha256:0120aaa194ca -->
+<!-- sha256:eee4b5bc4138 -->
 
 | Variabel | Default | Fungsi |
 | :-- | :-- | :-- |
@@ -127,7 +127,17 @@ sehingga aplikasi yang di-upgrade ke 13 bisa saja masih memakai `php`.
 Dengan beberapa isolate atau server, pakai `database` atau `redis` (atau
 driver `file` di satu mesin): driver `array` hanya memori satu isolate.
 `CreateSessionsTable` membuat tabel Laravel dan tidak berbuat apa-apa bila
-tabelnya sudah ada.
+tabelnya sudah ada. Dengan driver `database`, tabelnya dibuat di
+`SESSION_CONNECTION`; tabel `migrations` tetap di koneksi default. Bila itu
+koneksi lain, rollback menghapus tabelnya hanya bila kosong. Bila berisi
+baris, tabelnya dibiarkan, dan log menyebut nama tabel, koneksinya, dan
+perintah untuk menghapusnya. Aplikasi yang menjalankan migrasi ini sebelum
+memilih koneksi tersebut punya tabelnya di koneksi default dan migrasinya
+sudah tercatat, sehingga `migrate` tidak mengerjakan apa pun: request lalu
+gagal, dan log menyebut bahwa tabelnya tidak ada. Jalankan `delete from
+migrations where migration = '2026_10_29_000000_create_sessions_table'` di
+koneksi default, lalu `dartisan migrate`. Tabel lama tetap ada sampai Anda
+menghapusnya.
 
 Seperti di Laravel, 2 dari 100 request membersihkan sesi yang kedaluwarsa.
 Pembersihan driver `database` adalah satu `DELETE` di request itu, di dalam
@@ -141,15 +151,17 @@ membandingkan waktu modifikasi berkas dengan `Clock.now()`, jadi `travel()`
 di uji membuat berkas menua.
 
 ### Driver redis dan cache
-<!-- sha256:a02cfde71e08 -->
+<!-- sha256:4d1ebe07754e -->
 
 `SESSION_DRIVER=redis` membutuhkan `daravel_redis` dan `withRedis()` di
 samping `withSession()`, dengan urutan mana pun. Driver ini sama dengan driver
 `redis` dari Laravel: sebuah session adalah key `REDIS_PREFIX` +
 `CACHE_PREFIX` + id session, berisi payload sebagaimana `serialize()` PHP
 menulis sebuah string, dan kedaluwarsa `SESSION_LIFETIME` menit setelah
-request terakhir yang menyimpannya. Redis yang menghapus session yang
-kedaluwarsa, jadi tidak ada garbage collection. Driver ini memakai koneksi
+request terakhir yang menyimpannya. Request yang membiarkan session seperti
+semula memperpanjangnya dengan `PEXPIRE` dan tidak menulisnya lagi; untuk
+pengguna Redis tanpa perintah itu, session tetap ditulis. Redis yang menghapus
+session yang kedaluwarsa, jadi tidak ada garbage collection. Driver ini memakai koneksi
 Redis `default`, seperti Laravel bila `SESSION_CONNECTION` tidak di-set;
 `SESSION_CONNECTION=cache` memilih koneksi cache (`REDIS_CACHE_DB`), dan nama
 yang bukan koneksi Redis menghentikan boot.
@@ -184,7 +196,7 @@ handler yang sama (`CacheBasedSessionHandler`) melalui driver `apc`,
 `memcached`, `dynamodb`, dan `redis`.
 
 #### Saat penyimpanannya mati
-<!-- sha256:187f142d418d -->
+<!-- sha256:8a1f344ef692 -->
 
 Selama penyimpanan driver `redis` atau `cache` tidak bisa dibaca, isi sebuah
 session tidak diketahui, dan session itu tidak dianggap kosong. Request yang
@@ -214,22 +226,25 @@ Dua hal tetap berjalan:
   session bisa dibaca lagi. Tidak ada yang ditulis, dan cookie-nya tetap
   seperti semula.
 - Login membuat session baru dengan id baru, begitu penyimpanan menerimanya
-  (bila tidak, jawabannya `503`). Session yang lama tidak disentuh dan tetap
-  berlaku sampai masa berlakunya habis; isinya, seperti keranjang atau user
-  milik guard lain, tidak ikut ke session baru. Form login di belakang `csrf`
-  tetap dijawab `503`.
+  (bila tidak, jawabannya error, untuk `POST` sebuah `500`). Session yang lama
+  tidak disentuh dan tetap berlaku sampai masa berlakunya habis; isinya, seperti
+  keranjang atau user milik guard lain, tidak ikut ke session baru. Form login di
+  belakang `csrf` tetap dijawab `503`.
 
 Logout dijawab `503`, karena session-nya tidak bisa diakhiri.
 
 Bila penyimpanannya hilang di antara pembacaan dan penyimpanan session di
 akhir request, route-nya sudah berjalan. Request yang mengubah session-nya
-(login, keranjang, pesan flash) lalu dijawab `503` tanpa cookie, karena
+(login, keranjang, pesan flash) lalu dijawab dengan error tanpa cookie, karena
 perubahannya hilang sedangkan jawaban route mengatakan sebaliknya; apa yang
-dikerjakan route di tempat lain, di database, tetap tersimpan. Pengunjung
-baru, yang session-nya belum pernah tersimpan, juga dijawab `503`. Request
-yang tidak mengubah session-nya mendapat jawabannya, dan sebuah peringatan
-dicatat di log. Pada penyimpanan yang tidak menerima penulisan (replica
-Redis), inilah yang dialami setiap request.
+dikerjakan route di tempat lain, di database, tetap tersimpan. Begitu juga
+pengunjung baru, yang session-nya belum pernah tersimpan. Error itu `503` untuk
+`GET`, `HEAD`, atau `OPTIONS`, dan `500` tanpa `Retry-After` untuk method lain:
+klien yang mengirim ulang pesanannya akan membuatnya tersimpan dua kali. Ini
+berlaku juga untuk cache store buatan Anda sendiri, dan driver `database`
+memberi status yang sama. Request yang tidak mengubah session-nya mendapat
+jawabannya, dan sebuah peringatan dicatat di log. Pada penyimpanan yang tidak
+menerima penulisan (replica Redis), inilah yang dialami setiap request.
 
 Di belakang load balancer, semua ini tidak tercapai selama `/up/ready`
 gagal: dengan session di Redis, server keluar dari rotasi saat Redis mati
@@ -281,7 +296,7 @@ tingkat secara default (`unserialize_max_depth`): session yang ditulis
 aplikasi Laravel dengan 1025 sampai 4096 tingkat tidak dibaca di sini.
 
 ### Session yang berakhir selagi request berjalan
-<!-- sha256:98550174dc0f -->
+<!-- sha256:3d054302d640 -->
 
 Logout (`guard.logout()`, `session.invalidate()`) dan login mengakhiri session
 dengan id lamanya. Request yang lebih lambat dan sudah memuat session itu tidak
@@ -303,11 +318,18 @@ tanpa `user_id`.
 Id di cookie hanya berlaku selama store mengenalnya. Untuk id lain, pengunjung
 mendapat session dengan id baru.
 
-Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
-Redis, `UPDATE` di database), kecuali driver `file` dan cache store `file`:
-di sana tersisa jeda singkat antara pemeriksaan dan penulisan. `SessionHandler` buatan
-Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
-itu, session dibaca lagi sebelum ditulis.
+Semua driver milik framework melakukannya dalam satu langkah: `SET ... XX` di
+Redis, `UPDATE` di database, dan giliran di driver `file` serta cache store
+`file`, tempat penyimpanan dan pengakhiran sebuah session berjalan bergantian di
+semua isolate dan proses pada mesin itu. Untuk itu semua session berbagi satu
+berkas lock (`.daravel-remove.lock` di direktori driver `file`), jadi jalankan
+proses-prosesnya sebagai user yang sama; proses yang mati tidak meninggalkan
+lock. Proses yang tidak bisa memakai berkas itu mencatat satu peringatan di log
+dan hanya bergiliran di dalam masing-masing isolate. `SessionHandler` buatan Anda juga harus melakukannya dalam satu langkah,
+dengan mengimplementasikan `ReplacingSessionHandler`: tanpa itu, session hanya
+dibaca lagi sebelum ditulis. Handler yang bisa memperpanjang umur
+session tanpa payload-nya mengimplementasikan `RenewingSessionHandler`, dan
+itulah yang diminta darinya bila tidak ada yang berubah di dalam session.
 
 Lakukan login, logout, dan `regenerate(destroy: true)` di luar
 `DB.transaction`. Dengan driver `database`, atau driver `cache` di atas store
@@ -318,10 +340,11 @@ session setelah rollback, misalnya pesan flash, tidak disimpan, dan responsnya
 tidak memasang cookie session.
 
 ### Session read-only untuk route polling
-<!-- sha256:8317f47b7e8b -->
+<!-- sha256:bda7872aa749 -->
 
 Setiap request menulis kembali session-nya setelah respons, dan yang
-terakhir selesai yang menang. Route yang melakukan polling (htmx, fallback
+terakhir selesai yang menang (di Redis, setiap request yang mengubah sesuatu di
+dalamnya; URL sebelumnya dan penuaan data flash termasuk perubahan). Route yang melakukan polling (htmx, fallback
 SSE, hitung mundur) bisa membatalkan apa yang baru dilakukan sebuah form:
 poll yang memuat session sebelum suatu barang masuk ke keranjang menyimpan
 keranjang tanpa barang itu, dan poll yang datang sebelum halaman berikutnya

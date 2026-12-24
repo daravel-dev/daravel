@@ -417,7 +417,9 @@ request cannot be replayed (Reverb does not check the time).
 A channel whose name starts with `cache-` (or `private-cache-`,
 `presence-cache-`) keeps its last event for 30 minutes, as Pusher Channels
 does: a client that subscribes later gets it right after
-`subscription_succeeded`, or `pusher:cache_miss` when there is none.
+`subscription_succeeded`, or `pusher:cache_miss` when there is none. Events
+sent while it subscribes follow in their order; one sent at the very moment
+the last event is read may come twice, as the last event and by itself.
 
 ```dart
 await Broadcast.send(
@@ -469,26 +471,72 @@ API, `Broadcast.send` or a whisper) reaches clients connected to any of
 them. On PostgreSQL the servers wake each other with `NOTIFY`; on MySQL and
 MariaDB they read every `REVERB_SCALING_POLL` (`100ms`) while frames flow, and
 back off to once a second while none do, so idle worker isolates do not
-query ten times a second each. The applications of `REVERB_APPS`, of the
-`reverb_apps` table and of `withBroadcasting(apps:)` are shared between the
-servers in the same way ([Several applications](#several-applications)).
+query ten times a second each. An event sent inside a transaction
+(`afterCommit: false`) reaches the other servers when the transaction
+commits, up to a minute after events that were sent later. An event stays in
+the table for at least a minute after it could be read, so a server that reads
+nothing for longer than that (a stalled process, a database it cannot reach)
+misses events. The applications of `REVERB_APPS`, of the `reverb_apps` table
+and of `withBroadcasting(apps:)` are shared between the servers in the same way
+([Several applications](#several-applications)).
+
+`CreateBroadcastingTables` makes its tables on `REVERB_SCALING_CONNECTION`;
+the `migrations` table stays on the default connection. A rollback drops there
+only the tables that are empty. One with rows stays, and the log names it, the
+connection and the statement that drops it. An application that ran the
+migration before it chose the connection has the tables on the default one and
+the migration recorded as run, so `migrate` has nothing to do, and the log
+says that the tables are missing. Run `delete from migrations where migration
+= '0001_01_01_000003_create_broadcasting_tables'` on the default connection,
+then `dartisan migrate`. The old tables stay until you drop them.
+
+What one server sends to a channel, one event after the other, arrives in that
+order on every server. Between events of different servers there is no order,
+and Pusher Channels promises none either: a server hands its own events to its
+clients at once and reads those of the others a moment later, so two clients
+can get the same two events the other way round. This also holds for a user who
+leaves on one server and joins on another at the same moment. Where the order
+matters, send a number or the state itself with the event.
 
 Presence members are shared too, unlike Reverb, whose `here` lists only
 the members on the same server: `here`, `member_added` (once per user,
 whichever server the user's tabs are on) and the HTTP API's `channels`,
 `channel` and `users` answer for the whole cluster, and so does the last
 event of a cache channel. Each worker isolate of each server sends a
-heartbeat every ten seconds; the members of one silent for 30 seconds (it
-crashed) stop counting and are deleted a minute later, and a worker
-respawned under the same name deletes them as it starts. A connection that
-subscribes again to a channel it is on is still one member.
+heartbeat every ten seconds. The members of one silent for 30 seconds (it
+crashed) stop counting. Within two minutes another server deletes them, and
+the clients of every server get `member_removed` for each user who has no
+connection elsewhere; a worker respawned under the same name does the same as
+it starts. After an outage of the database or Redis no server takes another
+one for dead before it has sent heartbeats of its own for 30 seconds. A
+connection that subscribes again to a channel it is on is still one member.
+
+A server can be silent and live after all: its process stalled, or it could not
+reach the database. When another server has deleted its members, it notices with
+its next heartbeat, within ten seconds of being back, and writes down again
+those who are still connected. The clients of the other servers get
+`member_added` for them. They also get it, within ten more seconds, for a user
+they were told had left because the connection on the silent server did not
+count. The members come back in the same way after Redis lost its data; on a
+Redis Cluster not when only one node lost it, unless that node had the
+heartbeat.
+
+`member_added` and `member_removed` tell a client what changed, and one of them
+can be missing: a server that is killed after it wrote the member down, or
+deleted it, and before it told the others, tells nobody, and no other server
+knows that something was left to say. What a client can count on is the list it
+gets as it subscribes (`here`), and `users` of the HTTP API: both are read from
+the shared state. A client that shows a wrong list is right again once it
+subscribes again, as after every reconnect. Use the events to keep a list on
+the screen up to date, and ask the server where something depends on who is
+there.
 
 A server that stops takes its members with it: it waits for its connections
 to close (`REVERB_DRAIN_SPREAD`) before it closes Redis or the database, so
 the clients on the other servers get `member_removed` for each. One that is
 killed, or whose Redis or database is down as it stops, cannot: its members
-stop counting after the 30 seconds above, and a client already on the channel
-shows them until it subscribes again. The wait ends 10 seconds before
+are deleted by another server as above, and until then a client already on the
+channel shows them. The wait ends 10 seconds before
 `SHUTDOWN_TIMEOUT` does, or at half of it when that is later, which leaves
 Redis and the database the time to close: keep `REVERB_DRAIN_SPREAD` well
 below that.
@@ -529,6 +577,20 @@ One whose `data` nests more than 32 levels deep, or holds a number JSON
 cannot write (`1e999`), is refused with `pusher:error` `4200`; the
 connection stays open.
 
+A refused subscription (a limit above, a signature that is wrong) is told to
+its channel as well: after `pusher:error`, which names no channel, comes
+`pusher:subscription_error` with `type` (`LimitReached`, `AuthError` or
+`SubscriptionError`), `error` and `status`, the code. Echo hands it to
+`.error()`:
+
+```js
+Echo.join('room').error((e) => { /* e.type === 'LimitReached' */ });
+```
+
+Rate limiting is the exception: a message past it is refused unread, so a
+subscription among them gets `pusher:error` `4301` and nothing that names its
+channel.
+
 When a worker isolate crashes, the presence members whose every connection
 it held are announced to the remaining subscribers with
 `pusher_internal:member_removed` (Echo's `leaving`), as if they had left.
@@ -545,7 +607,10 @@ down) while a client subscribes or leaves, the client gets `pusher:error`
 and the connection is closed with `4100` (over capacity), so Echo
 reconnects after a backoff; a channel left behind by a failed `leave` is
 tried again and logged, and never keeps the connection's other channels
-subscribed. A relay that could not start (Redis down) is started again by
+subscribed. The same happens when the store does not answer (it waits for a
+lock, or hangs): after 30 seconds, or as soon as more than
+`REVERB_MAX_BUFFERED_BYTES` of the channel's events wait for the
+subscription. A client that goes away meanwhile is let go at once. A relay that could not start (Redis down) is started again by
 the next client.
 
 ## Several applications
@@ -595,7 +660,11 @@ and warns of secrets under 32 bytes.
 Each entry or row is read with the rules Reverb's settings imply. Numbers
 are whole numbers (`60`, or `60.0` as PHP writes a float), or their text
 (`"60"`); `max_message_size` and `activity_timeout` are at least 1;
-`max_connections` of 0 or less is no quota. `rate_limiting.enabled` is
+`max_connections` of 0 or less is no quota. An application's
+`max_message_size` may be above `REVERB_APP_MAX_MESSAGE_SIZE`. A message
+above its application's limit is answered with `pusher:error` `4200`; one
+above the setting as well closes the connection with `1009` (with
+`REVERB_APPS`, one above the largest limit of all). `rate_limiting.enabled` is
 `true` or `false`, or what the environment's booleans accept (`1`, `0`,
 `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`), and so is
 `terminate_on_limit`; when it is on, `max_attempts` and `decay_seconds` are
@@ -603,7 +672,10 @@ at least 1. `rate_limiting` itself is an object, or none (left out, `null`,
 `false`, `0`, an empty text or `[]`): `true` or another number breaks the
 rules rather than leave the application without a limit. `encryption_master_key` is
 base64; the config check warns of one in `REVERB_APPS` that is not 32
-bytes (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS` that
+bytes (`openssl rand -base64 32`). It is stored with the application only:
+Daravel's own broadcasts and `/broadcasting/auth` use
+`REVERB_ENCRYPTION_MASTER_KEY_BASE64`, and the application's backend
+encrypts with the key in its own configuration. Reading an entry of `REVERB_APPS` that
 breaks a rule stops the boot with a `ConfigException` naming it.
 
 A `reverb_apps` row that breaks a rule, or whose `allowed_origins` or

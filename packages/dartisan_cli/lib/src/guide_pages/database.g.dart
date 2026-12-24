@@ -400,6 +400,47 @@ Daravel's tests compare the result with Laravel's own:
 As in Laravel, `DB_URL` applies to every built-in connection, and
 `DB_CONNECTION` picks which one is used.
 
+### A database on the same machine
+
+A database server on the machine of the application is reached over its Unix
+socket with less work than over TCP at `127.0.0.1`: no packets are made and
+taken apart. What the database and Daravel do stays the same. Requests with one
+to three short statements took the application 5 to 10 % less CPU in our
+measurements, on PostgreSQL and on MySQL.
+
+```dotenv
+# PostgreSQL: the directory of the socket, or the file in it
+DB_HOST=/var/run/postgresql
+
+# MySQL and MariaDB: the file, as in Laravel. It wins over DB_HOST.
+DB_SOCKET=/var/run/mysqld/mysqld.sock
+```
+
+`dartisan doctor` names the setting when it finds such a server reached over
+TCP. What to know before you change it:
+
+- **The login may be another one.** PostgreSQL has lines of their own for the
+  socket in `pg_hba.conf` (`local`), often `peer`: the role is then the system
+  user that runs the application, without a password. For MySQL the connection
+  comes from `localhost`, so it needs the account `'app'@'localhost'` and not
+  `'app'@'127.0.0.1'`.
+- **The user of the application needs access** to the file and its directory. An
+  error of the connection names the path.
+- **No TLS.** Nothing leaves the machine. Take `DB_SSLMODE` out: PostgreSQL
+  has no TLS on a socket and the connection would fail. With
+  `DB_SOCKET`, MySQL and MariaDB encrypt, but no certificate is checked, not
+  with `verify-full` either.
+- **`DB_URL`** with a host wins over `DB_HOST`. Leave the host out of it
+  (`postgres://app:secret@/shop`), or use the settings of their own. For MySQL,
+  `?unix_socket=/path` does what `DB_SOCKET` does, and either wins over the host
+  of the URL: a `DB_SOCKET` that is left over in `.env` takes the connection
+  there.
+- **In containers** the socket is a file in the container of the database. The
+  application needs it through a volume that both mount.
+
+On Linux [Daravel's own core](deployment.md#daravels-own-core) carries these
+connections too; elsewhere `dart:io` does.
+
 ### TLS to the database server
 
 `DB_SSLMODE` (or `?sslmode=` in `DB_URL`) sets TLS for PostgreSQL and
@@ -558,7 +599,50 @@ final class LegacyOrder extends Model {
 Transactions are per connection, as in Laravel. Queries on another
 connection inside `DB.transaction(...)` do not join it, so they commit even
 when it rolls back. `DB.transaction(..., connection: 'legacy')` starts a
-transaction of its own on that connection.
+transaction of its own on that connection. Inside it, the default connection
+still knows its own transaction: queries on it are part of the outer one,
+`DB.transaction` on it is a savepoint there, and `DB.inTransaction` is true.
+
+```dart
+await DB.transaction(() async {
+  final order = await Order.create({'total': 100});
+  await DB.transaction(() async {
+    await DB.table('orders', connection: 'legacy').insert({'id': order.id});
+    // Part of the outer transaction, as a query on the default connection.
+    await order.update({'exported': true});
+  }, connection: 'legacy');
+});
+```
+
+Two databases do not commit together, so mind the order:
+
+- The inner transaction commits when its body ends. The outer one can still
+  roll back after that, with everything done on its connection.
+- `attempts:` retries a transaction, not a savepoint. When the inner
+  transaction is retried, its body runs again, and what the failed attempt
+  wrote on the outer connection stays. Write there after the inner one has
+  returned. A transaction is retried only for an error of its own connection:
+  a deadlock on the outer one goes on to the outer transaction, and for a
+  deadlock on the inner one the inner transaction needs `attempts:` itself.
+- A savepoint on the outer connection ends with the inner body that opened it.
+  When that body is given up (its `timeout:` passed, or it was cancelled),
+  fails, or returns without `await`ing the savepoint, the savepoint rolls back
+  and the outer transaction goes on without it. Whatever the body still asks of
+  the outer connection then throws: a `TransactionTimeoutException`, an
+  `OperationCancelledException` or a `StateError`. A body that was given up
+  gets that error from every connection, except in
+  `CancellationToken.uncancellable`: what runs there still reaches a connection
+  without a transaction, so a lock taken there is given back.
+- When the outer transaction ends first (its `timeout:` passed, or its body
+  did not `await` the inner one), the inner one goes on and commits or rolls
+  back by itself. Whatever names the outer connection there throws the same
+  errors, and so does a savepoint on it that the inner body is waiting for.
+- A query on the outer connection that the inner body called and did not
+  `await` is finished, and the outer transaction waits for it. If it fails,
+  the outer one rolls back, while the inner one may have committed.
+- Give branches that run at once (`Future.wait`) the same order of
+  connections. With SQLite or a pool of one, two that begin in opposite order
+  each wait for the connection the other holds.
 
 ### Comparing the migrations with a database
 
@@ -652,7 +736,17 @@ dart run bin/dartisan.dart schema:diff --tables=users --tables=orders
   through `DB`, pushes a job on the `database` queue or fires an event
   whose listener writes, writes into the scratch database, never into the
   database compared. A migration that names another connection
-  (`DB.connection('mysql')`) fails, and the command exits 2.
+  (`DB.connection('mysql')`) fails, and the command exits 2. The tables of
+  Horizon, the activity log, the sessions, broadcasting and Pulse, which are
+  made on the connection of their setting (`HORIZON_STORE_CONNECTION`), are made in
+  the scratch database too. When the default connection is compared and the
+  setting names another one, a table it lacks is no difference: a line names
+  the table and its connection, and what to run to compare it there
+  (`--connection=<that connection> --tables=<table>`). With any other
+  `--connection`, a URL above all, a table it lacks is always a difference,
+  also when the setting puts it elsewhere: the command cannot tell what that
+  database is for. The line says then where the setting puts it. A setting
+  that names the default connection is as none.
 - **Without `--scratch`**, the migrations run in a temporary database on
   the compared database's server: `<database>_schema_diff_<suffix>`,
   dropped at the end, also on Ctrl-C or `SIGTERM` (the command then
@@ -705,7 +799,9 @@ databases.
 
 - **Schema.** The target is migrated with the application's migrations
   first (`--no-migrate` when it already is). Each database gets its own
-  column types rather than a translation of the source's DDL. Tables that
+  column types rather than a translation of the source's DDL. The tables that
+  a setting puts on another connection (`ACTIVITY_LOGGER_DB_CONNECTION`) are
+  made on the target too, and nothing on that connection. Tables that
   no migration creates are listed and skipped, and the `migrations` ledger
   is never copied.
 - **Order and atomicity.** Tables are copied parents first, following the
@@ -824,6 +920,24 @@ Two safeguards:
   statements it keeps and prepares once more. A second refusal reaches the
   query as a `QueryException`.
 
+A prepared statement belongs to the database it was prepared in, so after
+`USE` (with `DB.unprepared`) each is prepared again. The connection goes back
+to the pool with the database that `USE` chose, and the next request that
+gets it reads there: choose the first one again before the work ends, or give
+each database a connection of its own in the configuration.
+
+The server also reads the text of a statement by the `sql_mode` it was prepared
+under (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). After a `SET` of `sql_mode` with
+`DB.unprepared` or `DB.statement`, each is prepared again.
+
+**On MySQL, restart the application, workers included, after a migration that
+makes a number or a date column a text or a `BIT`** (`DECIMAL` to `VARCHAR`). MySQL itself
+goes on with the type a parameter had when another process changes the column:
+`code <= ?` still compares numbers, without an error, until the connections are
+new. In the same way `? / price`, a parameter divided by a `DECIMAL`, is rounded
+to four decimals after any change of the table. A wider number or a `DATE` made
+a `DATETIME` needs no restart otherwise, and MariaDB does not have this.
+
 To see what prepares cost, read the server's counters twice under
 traffic, a minute apart:
 
@@ -843,6 +957,340 @@ with a `connection` label (`{connection="mysql"}`). A steady rate of
 misses while `Prepared_stmt_count` stays well below the limit says a
 larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
 both when you build the driver yourself.
+
+### Statements a transaction leaves behind on MySQL and MariaDB
+
+A transaction, nested or not, whose body returns with statements still
+running, for want of an `await`, is whole all the same, as on every database
+([Querying](#querying)): success has everything, failure has nothing. The
+statements run in their order before `COMMIT` or `RELEASE SAVEPOINT`. If one
+of them fails (a duplicate key, say, or a value that cannot be sent, such as a
+map with a `NaN` in it), the ones behind it are not sent, that level is rolled
+back, and it throws the error. When the body throws, the ones that still wait
+are not sent either. A statement that commits by itself (`ALTER TABLE`,
+`TRUNCATE`) does so here too: a rollback after it leaves what came before it.
+
+MySQL goes on after most errors, and so does the transaction as long as its
+body runs. An error that the body waited for and caught does not count, and
+one that comes while the body still waits for something else reaches only who
+waits for its statement: the rest is committed. So `await` each one.
+
+### The PostgreSQL client
+
+Queries and transactions reach PostgreSQL through a client that is part of
+Daravel. It sends a whole query in one write and reads the reply in one
+pass, which costs about half the CPU of `package:postgres`, the client of
+1.32 and before. Values, errors (`ServerException` and its subclasses) and
+the rules of the pool are the same. `package:postgres` still serves
+`LISTEN` and the migration lock.
+
+`DB_PGSQL_CLIENT=package` goes back to `package:postgres` for everything
+(`client` in a connection's options). Use it to compare when you find a
+difference, and please report it. It is not meant to stay: it lacks some of the
+time limits of Daravel's client. When a connection stops answering at the
+`BEGIN` of a transaction, it waits for that without end, and `DB_QUERY_TIMEOUT`
+does not help.
+
+A connection prepares a statement by name once it has run a few times, and
+the server then neither parses nor describes it again. Each connection
+keeps up to `DB_STATEMENT_CACHE_SIZE` of them (100 by default); past that
+many the least recently used one is closed. `0` keeps none: every query is
+then parsed as it comes, as before 1.33. You need not think of these cases:
+
+- **PgBouncer and other poolers.** The next query may reach another
+  server process, so nothing is kept there. Daravel finds out by itself: the
+  process that answers is not the one the connection was opened with.
+- **A migration that changes a table while the application runs.** The
+  first query that meets the change is prepared again and answered. Inside a
+  transaction that is impossible, so a `*` query (most ORM queries have
+  one) is not run by name there. When a column changes its *type*, a
+  transaction that reads it by name, or compares it with a value of the old
+  type, can still fail once in each isolate, with `0A000` or an error of
+  class `42`; the next one works. Those that run at the same moment can each
+  fail once. The values you write are stored as the
+  column is now ([below](#what-a-connection-keeps)).
+- **`DISCARD ALL`, `DEALLOCATE ALL`.** The connection prepares again.
+- **A temporary table, or any `CREATE`, `ALTER` or `DROP` of the application.** A
+  kept statement reads the table that its name stands for now, as a new one
+  would, also after a rollback.
+- **A date written as a word** in the SQL, such as `at >= 'today'` or `'now'`. The
+  server reads it when it prepares the statement, so such a statement is never
+  kept. (`now()` and `CURRENT_DATE` are read at each run.)
+- **Another `search_path`, role or time zone.** The schema of another tenant may
+  have other types. So the rest of a transaction runs nothing by name after
+  `SET LOCAL search_path`, `SET LOCAL ROLE`, `SET LOCAL TIME ZONE`, a
+  `set_config` of one of these, a `DO` block, a `CALL`, or a `SELECT` with a
+  function that Daravel does not know, such as `SELECT use_tenant('a')`. A
+  setting that has nothing to do with names (`SET LOCAL statement_timeout`,
+  `set_config('app.tenant_id', …)`) changes nothing. Not seen is a trigger, or
+  a function inside an `UPDATE` or behind a view, that changes the
+  `search_path`: set `DB_STATEMENT_CACHE_SIZE=0` when you have one.
+
+#### What a connection keeps
+
+PostgreSQL decides on the type of each parameter when it prepares a statement,
+and holds on to it. A text sent for an `integer` column that a migration has made
+a `varchar` since would lose its leading zero on the way. So a statement runs by
+name only with values that the type gives on as they came, also when the column
+has become wider since:
+
+| Column | By name with |
+|---|---|
+| `bigint`, `integer`, `smallint`, `numeric` | an `int` |
+| `text`, `varchar` | a `String`, an `int` |
+| `json` | a `String` |
+| `boolean` | a `bool` |
+| `timestamp`, `timestamptz` | a `DateTime`, or a text such as `2026-01-02 15:30:00` |
+| `date` | a text such as `2026-01-02` |
+| `uuid` | a text in small letters, with its dashes |
+
+Every other pair is parsed each time, as before 1.33: a text for a number (`'5'`,
+`'9.99'`), a `double`, a `DateTime` for a `date`, a text with an offset for a
+timestamp, `jsonb`, `char(n)`, `time`, `bytea`, an enum of PostgreSQL, an array.
+That costs the server time, not correctness. One value of such a kind is enough
+for the whole statement; `null` fits everywhere. So give an id as an `int`.
+
+A statement of your own that names one parameter twice is parsed each time too:
+in `CASE WHEN price > $1 THEN $1 / 2 END` the type of the column decides how the
+division is done. The query builder never writes one, and each `?` or `:name`
+of `DB.select` is a parameter of its own.
+
+Some changes made by another process while the application runs are left, and
+give no error. **Restart the application, workers included, after a migration
+that**
+
+- makes a column narrower or gives it another kind of type: `timestamp` to
+  `date`, `numeric` to `integer`, `json` to `jsonb` or `text`, `text` to
+  `jsonb`, `citext` or an array. Until
+  the connections are new, a kept statement compares and calculates with the
+  old type: `at < $1` on a column that is a `date` by now still sees the time of
+  day of the `DateTime`, so a `DELETE` can remove a day too many.
+- creates a table in a schema that comes earlier in the `search_path` than one
+  with a table of the same name. Until then the later one is read.
+
+With `DB_STATEMENT_CACHE_SIZE=0` during such a migration there is nothing to
+restart for.
+
+By itself PostgreSQL goes over to one plan for all values (a *generic plan*)
+once a kept statement has run five times, and with a value that is rare in
+its table such a plan can take a hundred times as long. So a connection that
+keeps statements sets `plan_cache_mode` to `force_custom_plan` for its
+session (PostgreSQL 12 and later): each run is planned for the values at
+hand, as without kept statements. A `plan_cache_mode` that you set for the
+role or the database stays.
+
+A driver transaction whose body returns with statements still running is
+whole: success has everything, failure has nothing. Those statements run in
+their order before `COMMIT`; if one of them fails, the ones behind it are not
+sent, all is rolled back and the transaction throws. One error is told only to
+who waits for its statement, so `await` each: that of a statement which fails
+before it is sent (a value PostgreSQL has no type for, a deadline that passes
+in the queue) while the body is still running. `DB_PGSQL_CLIENT=package` tells
+no such error to the transaction, and commits the rest. (`DB.transaction`
+refuses a query that comes too late, see [Querying](#querying).)
+
+`BEGIN` and `SAVEPOINT` go to the server with the first statement after
+them, and `RELEASE SAVEPOINT` with the next one, so they cost no round trip of
+their own. `DB.transaction` still takes its connection at the start: a server
+that cannot be reached is an error before the body runs. What you may notice:
+
+- `now()` and `CURRENT_TIMESTAMP` are the time of the first statement, not of
+  the call of `DB.transaction`.
+- A transaction without a statement sends nothing. Its events are fired and its
+  `afterCommit` callbacks run as always.
+- A transaction that waits before its first statement is not idle for the
+  server yet, so `idle_in_transaction_session_timeout` counts from there.
+- Should the server refuse one of the three, the statement it went with throws
+  that error. Nothing more of the transaction is sent, all of it is rolled back,
+  and the outermost `DB.transaction` throws even when a body caught the error.
+
+An isolation level (`SET TRANSACTION ISOLATION LEVEL …`), `SET LOCAL` and an
+advisory lock work as the first statement, as before.
+
+### Short reads that share a connection
+
+When every connection of the pool is taken, a query waits until one is free.
+With `DB_PGSQL_SHARED_READS=8` a short read does not wait for that: up to eight
+of them use one connection. Those that come while the server is at work go out
+together in one write, and each still gets its own answer or its own error.
+
+With the [native engine](deployment.md#native-http-engine-experimental)
+(`DARAVEL_ENGINE=native`) `8` is the default, in every process with that
+setting, queue workers too. A number of your own wins, and `0` gives each query
+a connection to itself. That also holds for a connection you make yourself with
+`ConnectionConfig.fromUrl`, unless its URL has a number of its own
+(`?shared_reads=0`). With `dart:io` it is off until you set a number.
+`dartisan doctor` says which it is for the default connection. It saves CPU and time only when many short
+reads come at once:
+
+| Your application | `DB_PGSQL_SHARED_READS=8` |
+|---|---|
+| More requests at once than the pool has connections (above some 16 in each isolate with a pool of 10), most of them short reads | gains. In our test with 64 requests at once, an isolate used 19 to 25 % less CPU, the median answer came 22 to 26 % sooner, and it served 24 to 32 % more requests; the slowest 1 % came no sooner, and for a page of 50 later (after 24 ms instead of 18). With 256 at once it was 13 to 20 % less CPU |
+| As many requests as connections, or a few more | stays the same: a free connection is always taken first |
+| Writes, transactions, long reports, large results | stay the same: they get a connection alone, as always |
+| `DB_PGSQL_CLIENT=package` | stays the same: nothing is shared |
+
+Only a query that looks harmless shares: a single plain `SELECT` outside a
+transaction, without `FOR UPDATE` or `FOR SHARE`, `WITH` or a comment, and with
+no call but of well-known functions of PostgreSQL such as `count` or `lower`. It
+must also have been short: a query runs alone the first time, and again for a
+second after it took long (over 100 ms, or twice over 10 ms) or gave more than
+64 KB. All others run as if the setting were off. What the query builder makes
+of a plain read is understood; SQL written by hand is often not, such as an alias
+without `AS`, `CAST(a AS int)` (write `a::int`) or `date '2026-01-01'`, and then
+it runs alone. Row-level security with
+`set_config` is safe: a connection with a changed setting is never shared.
+
+Daravel reads only the text of the query. It does not see a function behind a
+view, an operator, a cast or `row.function`, nor that `lower(id)` is one of your
+own when you have made a `lower(integer)` beside the one of PostgreSQL. Set
+`DB_PGSQL_SHARED_READS=0` when your queries reach a function of your own in one
+of these ways that writes, takes a lock or changes a setting (a `VOLATILE` one).
+The policies of row-level security are not in the text either: set it to `0` as
+well when one of them calls such a function, for a read that is run once more
+calls it once more.
+
+What it costs is that a connection in trouble has more than one read on it:
+
+| What happens, with 64 readers | Off | `8` |
+|---|---|---|
+| The server ends a connection (`pg_terminate_backend`, a restart, a failover that shuts down cleanly), 125 times | 82 reads failed | 15 reads failed |
+| One connection freezes or is cut without a goodbye (the network, a crash of the server, a pooler that closes it) | 1 read fails | up to 8 reads fail |
+
+In the first case PostgreSQL says goodbye, and that tells which reads it had
+not begun to execute (it may have planned them). Those run once more, on a
+connection of their own and within the time they had;
+`db_pool_reads_sent_again_total` counts them. In the second case
+nothing tells whether a read has run, and a `SELECT` can write without showing it
+(through a view that calls a function, say). So Daravel does not send it again,
+and you get the error. With the setting off, no read is ever sent again.
+
+Two more things to know:
+
+- A read that was short before can be slow this time, for another value or
+  behind a lock. After 50 ms, when statements on another connection end in less
+  than half the time it has taken, it is cancelled. Those sent behind it get
+  their answers, what was not sent goes elsewhere, and the slow one runs once
+  more: on the same connection, after them and alone, in the time it has left.
+  Several slow ones on one connection run one after the other. On a server that
+  is slow for everybody none is cancelled, and beyond a first 20 never more than
+  one in fifty. PostgreSQL undoes what a cancelled query did. The
+  slow read comes that much later, its log says
+  `canceling statement due to user request`, and
+  `db_pool_reads_sent_again_total` counts it.
+- A read that passes its deadline is cancelled on the server only when it is
+  alone. Otherwise its caller gets the error at the deadline, the answer is
+  dropped, and the server finishes the query.
+
+A transaction does not wait longer because of it: as soon as one waits, a
+connection takes no new reads (another one as well, when a read on the first
+hangs on a lock) until the transaction has had it.
+
+MySQL and MariaDB have a setting of their own, which works differently:
+[Short reads in one write on MySQL and MariaDB](#short-reads-in-one-write-on-mysql-and-mariadb).
+
+### Short reads in one write on MySQL and MariaDB
+
+With `DB_MYSQL_SHARED_READS=8`, short reads that wait for a connection go out
+together: the read that gets one takes up to seven others along, in one write.
+Their results are given out when all the answers are there. As on PostgreSQL,
+`8` is the default with `DARAVEL_ENGINE=native`, a number of your own wins, and
+with `dart:io` it is off. It helps only when more short reads come at once than
+the pool has connections. While a connection is free, nothing changes. In our test with 64
+requests at once, a pool of 10 and MySQL 8.4, an isolate used 27 to 31 % less
+CPU for one record with its author and served 37 to 48 % more requests, and 12
+to 15 % less for a page of 50 with 13 to 18 % more. The slowest 1 % came no
+sooner, and for the page up to 2 ms later.
+
+As on PostgreSQL, only a single plain `SELECT` outside a transaction shares,
+without `FOR UPDATE`, `WITH` or a comment, with no call but of well-known
+functions, and only when it was short before: here a query runs alone when the
+server needs more than half a millisecond for it. It must have bindings too,
+and its statement must already be prepared on that connection: an application
+with more distinct statements than `DB_STATEMENT_CACHE_SIZE` gains less. All
+others run as if the setting were off. Daravel does not see a function behind a
+view: set `DB_MYSQL_SHARED_READS=0` when your queries reach one of your own that
+writes, takes a lock or changes a setting.
+
+What it costs:
+
+- A connection that is lost fails every read on it, up to eight instead of
+  one, and Daravel sends none of them again: MySQL does not say what it had
+  begun. So does a restart or a failover of the server.
+- A migration that changes the columns of a table on a live server can fail
+  the reads that are on their way, once for each connection and up to eight
+  each time. The connection is closed, and the next read opens another.
+- A short read waits for the slowest one that was sent with it. After 50 ms,
+  when statements elsewhere end in less than half the time that one has taken,
+  Daravel stops it with `KILL QUERY`, which undoes it (not in a MyISAM table),
+  and it runs once more: on the same connection, after the others and alone.
+  As on PostgreSQL, that is for few reads, and not on a server that is slow for
+  everybody.
+  `db_pool_reads_sent_again_total` counts it.
+- A database server that has no CPU to spare can get slower with it. In one
+  test of an application on a server with two busy cores, beside five queries
+  of 2 ms at a time, the slowest 5 % of the short reads came after 13 to 15 ms
+  instead of 6, and 12 % fewer were served. In a later one, of the driver alone
+  under the same load, the slowest 5 % came at most 7 % later, and 13 to 60 %
+  more were served. Measure it with yours, and set `0` if it loses. With cores
+  to spare the slowest 5 % came no later than without the setting.
+- A read that passes its deadline is stopped on the server only when it is
+  alone. Otherwise its caller gets the error at the deadline, and the server
+  finishes the query.
+
+It needs MySQL or MariaDB itself at the other end:
+
+| Between Daravel and the database | `DB_MYSQL_SHARED_READS` |
+|---|---|
+| ProxySQL, MaxScale | refused: they do not answer several commands in one write in order |
+| Amazon Aurora | refused: not tried |
+| Amazon RDS Proxy | not tried; set `DB_MYSQL_SHARED_READS=0` |
+
+Daravel checks this on each new connection. If the first one does not pass and
+you have set a number, the connection fails with a `ConfigException` that names
+the reason. If a later one does not, after a failover for example, a warning is
+logged and each query has a connection to itself from then on; no query fails
+for the check. The default of
+the native engine gives way without an error or a warning; ProxySQL notes one
+`Unexpected packet from client` in its log for each pool that opens.
+
+### How PostgreSQL may ask for the password
+
+The server chooses how the client logs in, so whoever answers in its place
+chooses too. Daravel therefore sends the password in clear text only over
+TLS, to a loopback address (`localhost`, `127.0.0.1`, `::1`) or through a
+Unix socket. Elsewhere the connection ends with an error that names the two
+ways out: TLS, or `DB_REQUIRE_AUTH=password` for a network you trust.
+
+That keeps the password from somebody who listens on the network.
+`DB_SSLMODE=require` does not keep it from somebody who sits between you and
+the server and answers in its place: it encrypts without checking the
+certificate, so a false server can ask for the password in clear text and gets
+it. `DB_SSLMODE=verify-full` protects against that, and so does
+`DB_REQUIRE_AUTH=scram-sha-256` for the password alone.
+
+`DB_REQUIRE_AUTH` (or `?require_auth=` in `DB_URL`) names the logins you
+accept, separated by commas, as `require_auth` of libpq does:
+
+```ini
+DB_REQUIRE_AUTH=scram-sha-256
+```
+
+| Name | The server |
+|---|---|
+| `scram-sha-256` | proves that it knows the password too, and is not sent it. The default of PostgreSQL since 14 |
+| `md5` | gets a digest, proves nothing, and whoever reads the digest can try passwords against it fast. PostgreSQL itself advises against it |
+| `password` | gets the password itself |
+| `none` | asks for nothing (`trust`, or a client certificate) |
+
+Anything else ends the connection before the password is used. Unset, `md5`
+is still accepted, so name `scram-sha-256` wherever your server has it. None
+of this hides the queries and their rows; TLS does.
+
+The rules hold for every connection to PostgreSQL, those of `LISTEN` and
+the migration lock too. `DB_PGSQL_CLIENT=package` has none of them: it
+answers whatever it is asked, and does not start together with
+`DB_REQUIRE_AUTH`.
 
 ## Migrations
 
@@ -899,10 +1347,12 @@ script, a procedure or a trigger, give the migration
 `bool get withinTransaction => false`.
 
 Outside a migration, a body of `DB.transaction` that sends `COMMIT` or
-`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL and
-MariaDB. Its next statement fails and is not sent, unless it is
-`START TRANSACTION` or `BEGIN`. Return from the body to commit, and throw to
-roll back.
+`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL,
+MariaDB and PostgreSQL. Its next statement fails and is not sent, unless it is
+`START TRANSACTION` or `BEGIN` on MySQL and MariaDB. On PostgreSQL only the
+same script can begin another (`COMMIT; BEGIN`), and without one the
+`DB.transaction` fails too. Return from the body to commit, and throw to roll
+back.
 
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
@@ -1029,6 +1479,15 @@ or add it again in a new one after a change that has run. Editing a migration
 that production has run helps new databases only. When a list goes and none
 takes its place, or a second list of the column goes with the one that is
 replaced, `migrate` prints the constraint and the statement that puts it back. More in [Upgrading](upgrading.md#postgresql).
+
+A migration that runs while the application serves requests: on PostgreSQL a
+new or dropped column does not disturb the statements its connections keep
+([The PostgreSQL client](#the-postgresql-client)). A column that changes its
+type can fail one transaction in each isolate; no value is stored wrongly. When
+that must not happen,
+add a column of the new type, fill it, let the application use it, and drop
+the old one in a later deploy; or run with `DB_STATEMENT_CACHE_SIZE=0` during
+the change.
 
 ### Generated columns
 
@@ -1411,7 +1870,17 @@ Transactions follow the zone: nested calls become savepoints, and
 after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
 `Event.dispatchAfterCommit`) run only when the outer transaction commits, and
 at once outside a transaction. `DB.afterRollback(callback)` is the other way
-round: it undoes work outside the database when its level rolls back.
+round: it undoes work outside the database when its level rolls back. Both
+follow the transaction they are called in, on whatever connection it is
+(`DB.transaction(..., connection: 'legacy')`). In a transaction inside one on
+another connection, that is the inner one, as in Laravel. The work then runs
+inside the outer one: with the `database` queue on the outer connection, workers
+see the job once the outer transaction commits, and its rollback takes the job
+away again, although the inner one has committed. A unique job then gives its
+lock back. When the outer one is over by then, because its `timeout:` passed,
+the work runs outside it and the job is queued. When a savepoint of the outer
+one could not roll back (a deadlock on MySQL, a full disk on SQLite), that one
+can only roll back, but its body goes on: the work then runs once it has ended.
 
 `DB.transactionLevel()` says how many levels are open (Laravel's
 `DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
@@ -1445,6 +1914,13 @@ cannot, so three rules keep it safe:
   `await` every query inside `DB.transaction`; `dartisan lint`
   (`unawaited_in_db_transaction`) points out the ones that are not,
   including `unawaited(...)` and `.ignore()`.
+  Queries the body has started and not awaited when it returns still belong
+  to it, with the queries that follow directly from them: the transaction,
+  nested or not, waits for them and keeps all of them. If one of them fails
+  after the body has returned, that level rolls back and `DB.transaction`
+  throws the error of the query. An error the body awaited and caught does
+  not count, nor does one that comes while the body still runs. New queries
+  that still come after ten seconds are refused, and the level rolls back.
   A nested `DB.transaction` still open when the body around it returns
   rolls that body back too: `DB.transaction` throws a `StateError` naming
   the open savepoint, runs the rollback callbacks and sends no job, because
@@ -1651,7 +2127,8 @@ read when the order names one.
 Workers that claim rows with `where(...).limit(10).update(...)` at the same
 time take different rows. PostgreSQL needs two statements for a write with a
 limit, an offset or a join, in one transaction: the first locks the rows, the
-second writes them. Inside `DB.transaction` they run in a savepoint. The lock
+second writes them. Inside `DB.transaction` they run in a savepoint, and still
+count as one query when the body does not await them. The lock
 needs `SELECT` on the table and `UPDATE` on at least one of its columns, for a
 `delete` too: a role that may only delete gets a `QueryException` (`permission
 denied`). With row level security, a limited `delete` passes over the rows that
@@ -1870,6 +2347,12 @@ again when a key is taken; only `insert` does that, and a `next` of yours fails 
 deadlock. `insert` retries that on its own, but inside your transaction the whole
 transaction is lost, so give it `attempts:`.
 
+When the database makes the key, `insertGetId(row, idColumn: 'code')` returns it.
+On PostgreSQL and SQLite that is what the row holds in `idColumn`, a text key or a
+default included; on MySQL and MariaDB it is always the last `AUTO_INCREMENT`.
+A table without that column refuses the insert. SQLite tables whose
+`INTEGER PRIMARY KEY` has another name are the exception: they return that key.
+
 ## Vector columns
 
 On PostgreSQL with [pgvector](https://github.com/pgvector/pgvector) and on MariaDB
@@ -1999,7 +2482,11 @@ try {
 request created it first, returns that one; `firstOrCreate` and
 `updateOrCreate` go through it, as in Laravel 12. Inside a transaction the
 insert runs in a savepoint, so a refused insert does not abort the
-transaction (PostgreSQL would otherwise).
+transaction (PostgreSQL would otherwise). A `created` or `saved` observer
+belongs to the create, as in Laravel: when its own insert breaks a unique
+index, outside a transaction the new row stays and is returned as one that was
+there, and inside one the savepoint takes the row away and the exception is
+thrown.
 
 Unlike Laravel's, the message keeps the `?` placeholders and only the first
 line of the driver's error, so binding values (a password hash, an email)
@@ -2031,6 +2518,82 @@ try {
 ```
 <!-- /include -->
 
+## When the server is gone
+
+A database server that cannot be reached is an outage, not a bug of the
+application. A query, or the start of a transaction, then throws
+`DatabaseUnreachableException`, a `QueryException` with the driver's error in
+`previous`:
+
+| Server | What counts |
+|---|---|
+| every one | a refused, reset or lost connection, no route to the host, a login that did not end within `DB_CONNECT_TIMEOUT` |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts) |
+| MySQL, MariaDB | 1053 (it stops), 1927, 3169 and 4031 (the session was ended), and a lost connection, which the C client numbers 2006 and 2013 |
+| SQLite | nothing: it has no server. A busy or locked database is another transaction (`attempts:`), and a file that does not open is a mistake |
+
+A server that is there and has no connection left is not gone: a pool that has
+others waits for these, and one that has none throws a
+[`PoolExhaustedException`](operations.md#database-connections),
+which is a `503` too.
+
+A call that waits for a connection of the pool while the server is gone hears
+the same after `DB_CONNECT_TIMEOUT`, not that the pool is full (with
+`DB_PGSQL_CLIENT=package` it still does). Windows takes about two seconds to
+refuse a connection to a port where nothing listens, so an outage shows later
+there than on Linux.
+
+A request that does not catch it is answered `503` with `Retry-After` and
+`{"message": "Service Unavailable"}`, as for a full pool or a Redis that is
+down, and the log gets one line a second for each connection, with the number of
+the others as `suppressed`. While it lasts, the stack trace is in it once a
+minute.
+
+A mistake of the configuration stays a `500` with the server's own words in the
+log, for no wait repairs it: a wrong password, an unknown database, a user
+without rights, a host name that does not exist. A host name that stops
+resolving after the application was connected counts as gone: a stopped container
+takes its name with it.
+
+- **After a `503` nothing of the failed statement, or of its transaction, is
+  saved; a write whose connection was lost after it was sent outside a
+  transaction, or a `COMMIT` without an answer, may have happened and is a `500`
+  without `Retry-After`.** The first throws `UnknownWriteException` and the
+  `COMMIT` of `DB.transaction` an
+  [`UnknownCommitException`](#when-nobody-knows-whether-it-committed): look
+  whether the write is there before you repeat it.
+- **What the request had saved before that**, in another statement or
+  transaction, stays saved after the `503`, and a request that comes again writes
+  it again. Keep the writes of a request in one transaction, or make the route
+  [`.idempotent()`](routing.md#safe-retries).
+- **A transaction that ended before its own `COMMIT`** is a `500` when it is
+  lost later: the application sent a `COMMIT` itself, or, on MySQL and MariaDB,
+  a statement that commits (`CREATE`, `ALTER`, `TRUNCATE`). So it is when that
+  statement got no answer. A few are a `500` although nothing was saved, for
+  nobody can tell: on MySQL and MariaDB after a `CALL` or `EXECUTE`, after a
+  script that cannot be read for certain, with `autocommit` off, and behind a
+  proxy that does not pass on whether a transaction is open.
+- **Something saved on another connection inside a transaction**, by a single
+  write there, by a script or a procedure (also one that failed on its way), or
+  by a transaction of its own that committed, is not rolled back with it. An
+  outage of the transaction around it is then a `500`. So it is
+  after a write there that ran out of time (`DB_QUERY_TIMEOUT`) when the server
+  did not say that it stopped it.
+  Writes to the tables of the `database` cache do not count.
+- **A view that calls a function that writes** is not seen: a `SELECT` from it
+  outside a transaction is taken for one that only reads, and its lost
+  connection is a `503`. A `SELECT` that calls such a function itself counts as
+  a write.
+- **An outage after the commit** is a `500` too, for the rows are saved: in
+  `DB.afterCommit`, a job that is queued then, or saving the database session of a
+  request other than a `GET`.
+- **A job** that meets it fails its attempt like with any other error. A worker
+  that cannot fetch a job waits and counts nothing.
+
+`on QueryException` catches it too. Name it first to do something else, such as
+show what a cache still holds. A driver of your own implements
+`UnreachableErrors` to say which of its errors mean this.
+
 ## Retrying transactions
 
 ```dart
@@ -2045,6 +2608,14 @@ errors) run the whole callback again. When an exception implements
 attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
 
+The callback does not run again when its work may be there already: after a
+`COMMIT` or `ROLLBACK` in it, or on MySQL and MariaDB a change of the schema; after a write
+or a `COMMIT` in it whose answer was lost, on any connection, also when the
+callback caught that error; and when the error is one of work after a commit.
+A `CALL` does not count, so a procedure that commits must not be in a
+transaction with `attempts:`. Neither does a write on another connection that
+was confirmed: it is done once for each attempt.
+
 Load the models you change inside the callback. A rollback undoes the rows, not
 the objects: a model loaded outside counts as saved after the first attempt, so
 in the second its `save()` finds nothing to write and the transaction commits
@@ -2055,6 +2626,59 @@ On MySQL and MariaDB, a deadlock (also error 1206, a full lock table, and error
 read) undoes the whole transaction, so
 catch it around `DB.transaction`, not inside: after it, every later statement
 in the body fails, and so does the commit.
+
+### When nobody knows whether it committed
+
+A connection can be lost after `COMMIT` was sent and before the server has
+answered. The database then has the whole transaction or nothing of it, and the
+application cannot tell which. On PostgreSQL, MySQL and MariaDB,
+`DB.transaction` throws an `UnknownCommitException` for that. It is also an
+error of the class that the driver has for a lost connection, so what catches
+those catches it too.
+
+```dart
+try {
+  await DB.transaction(() => placeOrder(number));
+} on UnknownCommitException {
+  // There: it is committed. Not there: perhaps not yet.
+  if (!await DB.table('orders').where('number', number).exists()) {
+    rethrow;
+  }
+}
+```
+
+Look for a row that the transaction wrote, under a key of your own, and then
+decide. A row that is there is final: the transaction is committed. One that is
+missing is not: the server may still be at that `COMMIT`, waiting for a replica
+for example, and until it has ended that connection the row can still appear.
+So undo nothing because the row is missing. Look again later, or put a unique
+index on the key and do the work again: the repeat then does it, or fails with a
+`UniqueConstraintViolationException` because it is done.
+
+- `attempts:` does not run the body again: its work may be there already. For
+  the same reason, give work that is repeated from outside (a job with `tries`,
+  a client that sends its request again) such a key too.
+- A route with [`.idempotent()`](routing.md#safe-retries) does not run its
+  handler again for the same `Idempotency-Key`. A repeat gets a `409` that says
+  to find out first, or what the handler answered when the transaction was its
+  own.
+- `afterCommit` callbacks do not run. A mail about an order that does not exist
+  is worse than one that is missing, and you can send it once you know.
+- `afterRollback` callbacks run. They give back what the transaction held
+  outside the database, such as the lock of a unique job, which would otherwise
+  stay until it expires. Do not delete there what belongs to a row (a file):
+  the callback is not told why it runs, and the row may appear yet. Do it where
+  you catch the error, and not for this one. The media library keeps the files
+  and names them in the log.
+- Listeners get `DbTransactionRolledBack` (`TransactionRolledBack`), so that
+  each beginning has an end. Its `error` is the `UnknownCommitException`.
+
+A server that refuses the `COMMIT` (a deferred constraint, a serialization
+failure) has rolled back, and one that has confirmed it has committed, even
+when the connection ends right after that. A single write outside a
+transaction whose connection is lost is just as uncertain: it throws an
+`UnknownWriteException`, and a route with `.idempotent()` does not run its
+handler again for it either.
 
 ## Transactions left open
 
@@ -2201,6 +2825,9 @@ Without listeners, queries are neither timed nor reported. Register
 listeners once, in a service provider's `boot`: each runs for every query of
 the isolate. `DB.listen`, `DB.listenTransactions` and
 `DB.whenQueryingForLongerThan` return a function that removes the listener.
+An error thrown by a `DB.listen` listener is the error of the query, as in
+Laravel, although the database has done its work by then: catch inside the
+listener what must not fail an `INSERT` that is already written.
 
 When every pooled connection stays busy for `DB_CONNECT_TIMEOUT`, a query or
 transaction throws `PoolExhaustedException` (a `QueryException`) on
@@ -2457,6 +3084,14 @@ first when they are joined by `orWhere` (or another `or*` method):
 Laravel adds the bound after them as they are. An `OR` written inside raw
 SQL (`whereRaw`) cannot be seen: write it in parentheses, or the walk can
 repeat pages.
+
+`chunkById()` reads the value to go on from in the last row of each page. A
+query that does not select the column, or a last row with `NULL` in it, is a
+`StateError` once the callback has had that page, also when it was the only
+one, as in Laravel: `The chunkById operation was aborted because the [id]
+column is not present in the query result.` When the column has another name in
+the rows, say which: `select(['posts.id as post_id'])` with
+`chunkById(100, fn, column: 'posts.id', alias: 'post_id')`.
 
 A `?cursor=` that is not one of the query is read as no cursor, so the
 first page: one that is not base64 of a JSON object with

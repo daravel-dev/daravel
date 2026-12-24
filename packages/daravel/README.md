@@ -10,8 +10,10 @@
 </p>
 
 <p align="center">
-  <strong>A batteries-included web framework for Dart: your app compiles to a native bundle you copy to the server.</strong><br>
-  <em>A Laravel-inspired, AOT-native backend framework for Dart with routing, validation, ORM, auth, queues, and wire compatibility.</em>
+  <strong>Write like Laravel. Build with Dart. Accelerated by Rust.</strong><br>
+  A batteries-included web framework for Dart: your app compiles to a native bundle you copy to the server.<br>
+  <em>A Laravel-inspired, AOT-native backend framework for Dart with routing, validation, ORM, auth, queues, and wire compatibility.</em><br>
+  The Rust part is an optional native HTTP core, <a href="https://github.com/daravel-dev/daravel/blob/main/docs/guide/deployment.md#daravels-own-core">experimental and one setting away</a>.
 </p>
 
 <p align="center">

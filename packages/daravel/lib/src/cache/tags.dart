@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import '../server/coordinator.dart';
 import 'cache.dart';
+import 'stores.dart';
 
 /// A store whose entries can carry tags (Laravel's `TaggableStore`):
 /// `Cache.tags(['posts']).put(...)`, then `Cache.tags(['posts']).flush()`
@@ -72,12 +73,17 @@ final class TagSetCacheStore
   static Future<Object?> _strict(CacheStore store, String key) =>
       store is StrictReadCacheStore ? store.getStrict(key) : store.get(key);
 
-  Future<String> _resetTag(String name) async {
+  /// Gives tag [name] a new id; for a [flush] also when the store comes to
+  /// it after the call timed out, as it does to every other flush.
+  Future<String> _resetTag(String name, {bool flush = false}) async {
+    final store = this.store;
     final id = [
       for (var i = 0; i < 12; i++)
         _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ].join();
-    await store.forever(_tagKey(name), id);
+    await (flush && store is ProcessStore
+        ? store.putHoweverLate(_tagKey(name), id)
+        : store.forever(_tagKey(name), id));
     return id;
   }
 
@@ -87,14 +93,16 @@ final class TagSetCacheStore
     return '$prefix${sha1.convert(utf8.encode(ids.join('|')))}:$key';
   }
 
-  /// As [store] reads: a miss while it cannot be reached, and for a tag
-  /// whose id is damaged (a [flush] gives it a new one).
+  /// As [store] reads: a miss while it cannot be reached, unless its own reads
+  /// throw then (`process`), and for a tag whose id is damaged (a [flush] gives
+  /// it a new one).
   @override
   Future<Object?> get(String key) async {
     final String item;
     try {
       item = await itemKey(key);
     } on CacheUnreachableException {
+      if (store is! StrictReadCacheStore) rethrow;
       return null;
     } on DamagedCacheEntryException {
       return null;
@@ -108,6 +116,7 @@ final class TagSetCacheStore
     try {
       items = [for (final key in keys) await itemKey(key)];
     } on CacheUnreachableException {
+      if (store is! StrictReadCacheStore) rethrow;
       return {for (final key in keys) key: null};
     } on DamagedCacheEntryException {
       return {for (final key in keys) key: null};
@@ -170,7 +179,7 @@ final class TagSetCacheStore
   @override
   Future<void> flush() async {
     for (final name in names) {
-      await _resetTag(name);
+      await _resetTag(name, flush: true);
     }
   }
 

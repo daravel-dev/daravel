@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
@@ -68,6 +70,71 @@ void main() {
           throwsFormatException,
           reason: bad,
         );
+      }
+    });
+
+    test('a text alone is read by its length in bytes', () {
+      for (final text in [
+        '',
+        'a',
+        '";',
+        's:1:"a";',
+        'a:1:{s:4:"name";s:5:"Désa";}',
+        '€' * 40,
+        '\u{1F600}',
+        'x' * 100000,
+      ]) {
+        final php = PhpSerializer.encode(text);
+        expect(php, 's:${utf8.encode(text).length}:"$text";');
+        expect(PhpSerializer.decode(php), text);
+        expect(RedisStore.decode(php), text);
+      }
+      for (final bad in [
+        's:',
+        's:"";',
+        's::"";',
+        's:0:"',
+        's:0:";',
+        's:0:"";"',
+        's:1:"é";',
+        's:3:"é";',
+        's:-1:"";',
+        's:1:"a"',
+        's:1:"a";s:1:"b";',
+        's:2:"a";',
+        's:99999999999999999999:"a";',
+      ]) {
+        expect(
+          () => PhpSerializer.decode(bad),
+          throwsFormatException,
+          reason: bad,
+        );
+        // A text of someone else's, as it is.
+        expect(RedisStore.decode(bad), bad);
+      }
+    });
+
+    test('numbers as they are, and what only looks like one as text', () {
+      for (final (raw, value) in <(String, Object?)>[
+        ('0', 0),
+        ('7', 7),
+        ('-7', -7),
+        ('999999999999999', 999999999999999),
+        ('9007199254740993', 9007199254740993),
+        ('1.5', 1.5),
+        ('007', '007'),
+        ('00', '00'),
+        ('', ''),
+        ('1a', '1a'),
+        ('+1', '+1'),
+        ('N', 'N'),
+        ('N;', null),
+        ('N;x', 'N;x'),
+        ('C:3:"Foo":0:{}', 'C:3:"Foo":0:{}'),
+      ]) {
+        final decoded = RedisStore.decode(raw);
+        expect(decoded, value, reason: raw);
+        expect(decoded.runtimeType, value.runtimeType, reason: raw);
       }
     });
 

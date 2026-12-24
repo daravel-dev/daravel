@@ -103,6 +103,18 @@ final class OrderController {
 }
 // #endregion architecture-inject
 
+// #region architecture-singleton-scope
+/// A singleton: it keeps the container, not this request's audit.
+final class Invoices {
+  Invoices(this._container);
+  final Container _container;
+
+  String paidBy() => _container.make<RequestAudit>().request.ip;
+}
+
+// .withBindings((c) => c.singleton(Invoices.new))
+// #endregion architecture-singleton-scope
+
 // #region config-section
 final class BillingConfig implements ConfigSection {
   BillingConfig(this.currency, this.trialDays);
@@ -252,6 +264,18 @@ Application createApp(String basePath) =>
         .create();
 
 void main() {
+  test('a singleton that keeps the container asks in each request', () async {
+    final c = Container()
+      ..scoped((c) => RequestAudit(c()))
+      ..singleton(Invoices.new);
+    for (final ip in ['10.0.0.1', '10.0.0.2']) {
+      await c.runScoped('request', (scope) {
+        scope.put<Request>(Request.fake(ip: ip));
+        expect(c.make<Invoices>().paidBy(), ip);
+      });
+    }
+  });
+
   late Directory base;
   late Application app;
   late TestClient client;
@@ -275,6 +299,13 @@ void main() {
   });
 
   group('architecture.md', () {
+    // #region architecture-singleton-check
+    test('no singleton takes what belongs to one request', () async {
+      final failed = await app.buildSingletons();
+      expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
+    });
+    // #endregion architecture-singleton-check
+
     test('withShutdown writes what is left before it closes the '
         'client', () async {
       final search = withSearch(

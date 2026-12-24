@@ -55,7 +55,12 @@ void main() {
       final streamCase = cases.next();
       final chunks = cases.split(streamCase.bytes);
       final handed = _handOn(chunks);
-      if (!_startsWith(streamCase.bytes, handed.bytes) && !handed.marked) {
+      final out = handed.bytes;
+      if (!_startsWith(streamCase.bytes, out) &&
+          !handed.marked &&
+          // A NUL behind the first byte of what is no header name.
+          !(out.last == 0 &&
+              _startsWith(streamCase.bytes, out.sublist(0, out.length - 1)))) {
         failures.add('handed on what was not sent: ${streamCase.text}');
       }
       final [plain, framed] = await Future.wait([
@@ -80,6 +85,197 @@ void main() {
     // The streams do hold what it refuses.
     expect(refusals, greaterThan(100));
   }, timeout: const Timeout(Duration(minutes: 5)));
+
+  test('a request that may be answered without dart:io is one that dart:io '
+      'serves, and it reads the next one of the connection', () async {
+    const next = 'GET /next HTTP/1.1\r\nHost: x\r\n\r\n';
+    final failures = <String>[];
+    var alike = 0;
+    var ended = 0;
+    final cases = _heads(Random(20261224)).toList();
+    for (final head in cases) {
+      final bytes = Uint8List.fromList(latin1.encode(head));
+      final mayAnswer =
+          RequestFraming().takeWhole(bytes).isWhole && _isPath(head);
+      final served = await _serve([
+        Uint8List.fromList([...bytes, ...latin1.encode(next)]),
+      ], framed: false);
+      final isKept =
+          served.records.length == 2 &&
+          served.records.last.startsWith('GET /next ') &&
+          !served.records.first.contains('BODYERROR');
+      if (mayAnswer && !isKept) {
+        failures.add('${jsonEncode(head)}\n  dart:io: ${served.records}');
+      }
+      alike += mayAnswer && isKept ? 1 : 0;
+      ended += !mayAnswer && !isKept ? 1 : 0;
+    }
+    expect(
+      failures,
+      isEmpty,
+      reason:
+          '${failures.length} of ${cases.length}\n'
+          '${failures.take(40).join('\n')}',
+    );
+    // The heads are of both kinds.
+    expect(alike, greaterThan(1000));
+    expect(ended, greaterThan(1000));
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
+  // dart:io says so in an assert alone, which a compiled server has not.
+  test('a header name that begins with no token character ends the '
+      'connection, whether asserts run or not', () async {
+    for (final head in [
+      'GET /a HTTP/1.1\r\n Transfer-Encoding: chunked\r\nHost: x\r\n\r\n',
+      'GET /a HTTP/1.1\r\n\tX: 1\r\nHost: x\r\n\r\n',
+      'GET /a HTTP/1.1\r\n:X: 1\r\nHost: x\r\n\r\n',
+      'GET /a HTTP/1.1\r\nHost: x\r\n(X: 1\r\n\r\n',
+      'GET /a HTTP/1.1\r\nHost: x\r\n\xe9X: 1\r\n\r\n',
+      'GET /a HTTP/1.1\r\nHost: x\r\n\x01X: 1\r\n\r\n',
+    ]) {
+      for (final cut in [head.length, 1]) {
+        final bytes = latin1.encode('${head}GET /b HTTP/1.1\r\n\r\n');
+        final served = await _serve([
+          for (var i = 0; i < bytes.length; i += cut)
+            Uint8List.fromList(bytes.sublist(i, min(bytes.length, i + cut))),
+        ], framed: true);
+        expect(served.records, isEmpty, reason: jsonEncode(head));
+        expect(served.timedOut, isFalse);
+      }
+      final bytes = Uint8List.fromList(latin1.encode(head));
+      final (:handed, :isWhole) = RequestFraming().takeWhole(bytes);
+      expect(isWhole, isFalse);
+      // The byte that begins the name, and one that dart:io fails on.
+      expect(handed!.last, 0);
+      expect(_startsWith(bytes, handed.sublist(0, handed.length - 1)), isTrue);
+      expect(handed.length, lessThan(bytes.length));
+    }
+  });
+
+  test('a head larger than dart:io takes is left to it', () {
+    Uint8List head(int length) {
+      const start = 'GET /a HTTP/1.1\r\nX: ';
+      return latin1.encode(
+        '$start${'a' * (length - start.length - 4)}\r\n\r\n',
+      );
+    }
+
+    const limit = 1024 * 1024;
+    expect(RequestFraming().takeWhole(head(limit - 1)).isWhole, isTrue);
+    expect(RequestFraming().takeWhole(head(limit)).isWhole, isFalse);
+  });
+}
+
+/// Whether the target of [head] is a path: the engine leaves any other to
+/// `dart:io` ([ServerEngine]).
+bool _isPath(String head) {
+  final at = head.indexOf(' ') + 1;
+  return head.startsWith('/', at) && !head.startsWith('//', at);
+}
+
+/// Whole requests, most of them malformed in some way.
+Iterable<String> _heads(Random random) sync* {
+  String every(int byte) => String.fromCharCode(byte);
+  for (var byte = 0; byte < 256; byte++) {
+    final b = every(byte);
+    yield 'GET /a HTTP/1.1\r\n${b}X: 1\r\nHost: x\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r\n${b}X: 1\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r\nX${b}Y: 1\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r\nX$b: 1\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r\nX: ${b}1\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r\nX: 1${b}1\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r\nX: 1$b\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x$b\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nConnection: keep-alive$b\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nConnection: ${b}keep-alive\r\n\r\n';
+    yield 'POST /a HTTP/1.1\r\nTransfer-Encoding$b: chunked\r\n\r\n'
+        '0\r\n\r\n';
+    yield 'POST /a HTTP/1.1\r\n${b}Transfer-Encoding: chunked\r\n\r\n';
+    yield 'POST /a HTTP/1.1\r\nTransfer-Encoding: chunked$b\r\n\r\n'
+        '0\r\n\r\n';
+    yield 'POST /a HTTP/1.1\r\nTransfer-Encoding: ${b}chunked\r\n\r\n'
+        '0\r\n\r\n';
+    yield 'POST /a HTTP/1.1\r\nContent-Length$b: 2\r\n\r\nhi';
+    yield 'POST /a HTTP/1.1\r\nContent-Length: 2$b\r\n\r\nhi';
+    yield 'POST /a HTTP/1.1\r\nContent-Length: ${b}2\r\n\r\nhi';
+    yield '${b}GET /a HTTP/1.1\r\nHost: x\r\n\r\n';
+    yield 'G${b}ET /a HTTP/1.1\r\nHost: x\r\n\r\n';
+    yield 'H${b}ET /a HTTP/1.1\r\nHost: x\r\n\r\n';
+    yield 'GET$b /a HTTP/1.1\r\nHost: x\r\n\r\n';
+    yield 'GET /a${b}b HTTP/1.1\r\nHost: x\r\n\r\n';
+    yield 'GET /a?$b HTTP/1.1\r\nHost: x\r\n\r\n';
+    yield 'GET /a?%$b HTTP/1.1\r\nHost: x\r\n\r\n';
+    yield 'GET /a HTTP/1.1$b\r\nHost: x\r\n\r\n';
+    yield 'GET /a HTTP/1.$b\r\nHost: x\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r$b\nHost: x\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r$b\r\n\r\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r\n\r$b\n';
+    yield 'GET /a HTTP/1.1\r\nHost: x\r\n${b}folded\r\n\r\n';
+    yield 'POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
+        '1$b\r\nx\r\n0\r\n\r\n';
+    yield 'POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
+        '1\r\nx\r\n0\r\n$b\r\n';
+  }
+  const starts = [
+    'GET /a HTTP/1.1', 'POST /a HTTP/1.1', 'GET /a HTTP/1.0', //
+    'GET /a HTTP/1.2', 'GET /a HTTP/2.0', 'GET /a http/1.1', 'GET /a',
+    'GET  /a HTTP/1.1', 'GET /a  HTTP/1.1', 'GET /a HTTP/1.1 ', 'GET',
+    'GET http://x/a HTTP/1.1', 'GET http://x:y/a HTTP/1.1',
+    'GET http://[x/a HTTP/1.1', 'GET //x:y/a HTTP/1.1', 'GET * HTTP/1.1',
+    'OPTIONS * HTTP/1.1', 'CONNECT x:80 HTTP/1.1', 'GET a:b HTTP/1.1',
+    'GET :b HTTP/1.1', 'GET /a:b@c HTTP/1.1', 'GET /a?[%zz HTTP/1.1',
+    'GET /a#b HTTP/1.1', 'HTTP/1.1 200 OK', 'HTT /a HTTP/1.1',
+    'get /a HTTP/1.1', 'HEAD /a HTTP/1.1', '',
+  ];
+  const fields = [
+    'Host: x', 'Host: x:y', 'Host:', 'Host: [::1', 'Host : x', ' Host: x', //
+    'Content-Length: 2', 'Content-Length:2', 'Content-Length: 02',
+    'Content-Length: +2', 'Content-Length: 2, 2', 'Content-Length:',
+    'Content-Length: 1234567890123456', 'Content-Length: 0',
+    'Content-Length : 2', ' Content-Length: 2', 'Content-Length: \x0b2',
+    'Transfer-Encoding: chunked', 'Transfer-Encoding : chunked',
+    ' Transfer-Encoding: chunked', '\tTransfer-Encoding: chunked',
+    'Transfer-Encoding\x00: chunked', 'Transfer-Encoding: chunked\x00',
+    'Transfer-Encoding: \x0bchunked', 'Transfer-Encoding: identity',
+    'Transfer-Encoding: gzip, chunked', 'Transfer-Encoding: chunked, gzip',
+    'Transfer-Encoding:', 'Transfer-Encoding: chunked;q=1',
+    'Transfer_Encoding: chunked', 'Transfer-Encoding', 'Transfer-Encoding;: x',
+    'Connection: keep-alive', 'Connection: close', 'Connection: Close, x',
+    'Connection: upgrade', 'Connection:', 'Connection: x', 'Connection : close',
+    'Upgrade: websocket', 'X: a\x00b', 'X: a\x01b', 'X: a\x7fb', 'X: \xff',
+    'X\xff: a', 'X\x7f: a', 'X(: a', 'X Y: a', ': a', '::', 'X', '',
+    'X: a\r\n b', 'X:\r\n\tb', 'X: a\r\n Transfer-Encoding: chunked',
+    'X: a\rb', 'X: a\r', 'Expect: 100-continue', 'Date: x', 'Cookie: ;=,',
+    'Content-Type: ;;', 'If-Modified-Since: x', 'Expires: x',
+  ];
+  const bodies = ['', '', 'hi', '2\r\nhi\r\n0\r\n\r\n', '0\r\n\r\n'];
+  T pick<T>(List<T> all) => all[random.nextInt(all.length)];
+  String end() => random.nextInt(8) == 0 ? '\n' : '\r\n';
+  for (final start in starts) {
+    for (final field in fields) {
+      for (final body in bodies.skip(1)) {
+        yield '$start\r\n$field\r\n\r\n$body';
+      }
+    }
+  }
+  for (final one in fields) {
+    for (final other in fields) {
+      yield 'POST /a HTTP/1.1\r\n$one\r\n$other\r\n\r\n${pick(bodies)}';
+    }
+  }
+  for (var i = 0; i < 10000; i++) {
+    final start = random.nextInt(4) == 0 ? pick(starts) : 'POST /a HTTP/1.1';
+    final lines = [for (var n = random.nextInt(4); n > 0; n--) pick(fields)];
+    var head = '$start${end()}${lines.map((l) => '$l${end()}').join()}${end()}';
+    for (var n = random.nextInt(3); n > 0 && head.isNotEmpty; n--) {
+      final at = random.nextInt(head.length);
+      head =
+          head.substring(0, at) +
+          every(random.nextInt(256)) +
+          head.substring(at + random.nextInt(2));
+    }
+    yield '$head${pick(bodies)}';
+  }
 }
 
 /// What [RequestFraming] hands on of [chunks], and whether it marked a

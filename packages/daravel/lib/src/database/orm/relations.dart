@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import '../database_manager.dart';
 import '../query/group_limit.dart';
 import '../query/query_ast.dart';
@@ -669,7 +671,8 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     RelationConstraint? constraint,
   ]) async {
     final keys = _MatchedKeys(parents, foreignKey);
-    final byKey = <Object?, R>{};
+    // Only looked things up in: without the index an ordered map keeps.
+    final byKey = HashMap<Object?, R>();
     for (final batch in Relation.chunk(keys.values, 500)) {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       constraint?.call(query as ModelQuery<Model>);
@@ -955,16 +958,20 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   }
 
   /// Inserts pivot rows linking [parent] to [ids] (keys, or models, whose
-  /// [relatedKey] is written), with the extra [pivot] columns. Many rows
-  /// are inserted in batches the database takes, together in one
-  /// transaction.
+  /// [relatedKey] is written), with the extra [pivot] columns; no ids, no
+  /// query. Many rows are inserted in batches the database takes, together
+  /// in one transaction.
   Future<void> attach(
     Model parent,
     DatabaseManager db,
     Object ids,
     Map<String, Object?> pivot,
   ) async {
-    final batches = _attachBatches(_pivotRows(parent, _ids(ids), pivot));
+    final rows = _pivotRows(parent, _ids(ids), pivot);
+    if (rows.isEmpty) {
+      return;
+    }
+    final batches = _attachBatches(rows);
     if (batches.length == 1) {
       await _pivot(db).insert(batches.single);
     } else {

@@ -1,0 +1,26 @@
+
+/// What the model sees of the pool.
+extension PoolLook on PgWirePool {
+  int get taken => _taken;
+  int get promised => _promised;
+  int get ending => _ending;
+  bool get isClosing => _isClosing;
+  int get room => _room;
+  void askAgain() => _askAgain(0);
+  List<PgWireConnection> get free => _free;
+  Set<PgWireConnection> get every => _all;
+  List<PgLine> get shared => _lines;
+  Iterable<int> get waiting => _waiters.map((waiter) => waiter.deadline);
+  Iterable<int> get reading => _readers.map((waiter) => waiter.deadline);
+
+  /// Whether a read that waits could join [line].
+  bool hasRoom(PgLine line) =>
+      !line._isReserved &&
+      line._users < _settings.sharedReads &&
+      line.connection.takesReads;
+}
+
+extension LineLook on PgLine {
+  int get users => _users;
+  bool get isReserved => _isReserved;
+}

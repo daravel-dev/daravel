@@ -11,8 +11,9 @@ import 'support/test_databases.dart';
 
 /// The migration lock on PostgreSQL. Runs only when `DARAVEL_TEST_PG` is
 /// set (see `postgres_integration_test.dart`); with `DARAVEL_TEST_PGBOUNCER`,
-/// the same URL through a PgBouncer in transaction mode, the exclusion is
-/// tested through it too.
+/// the same URL through a PgBouncer in transaction mode that serves every
+/// database of the server (`* = ...`), the exclusion is tested through it
+/// too.
 void main() {
   final shared = Platform.environment['DARAVEL_TEST_PG'];
   if (shared == null || shared.isEmpty) {
@@ -25,14 +26,15 @@ void main() {
   }
 
   // Every test drops all tables and counts the advisory locks of its
-  // database, which other files hold too. Behind a PgBouncer, which may
-  // know no other one, the shared database: run the file alone then.
-  final bouncer = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
+  // database, which other files hold too.
+  final pooler = Platform.environment['DARAVEL_TEST_PGBOUNCER'];
   late final String url;
+  late final String bouncer;
   setUpAll(() async {
-    url = bouncer == null || bouncer.isEmpty
-        ? await ownPostgresDatabase(shared, 'postgres_migration_lock')
-        : shared;
+    url = await ownPostgresDatabase(shared, 'postgres_migration_lock');
+    if (pooler != null && pooler.isNotEmpty) {
+      bouncer = Uri.parse(pooler).replace(path: Uri.parse(url).path).toString();
+    }
   });
 
   DatabaseManager connect(
@@ -72,6 +74,33 @@ void main() {
   setUp(() async {
     await SchemaBuilder(await connect(url).executor()).dropAllTables();
   });
+
+  test(
+    'a migration with a COMMIT of its own goes on, and is recorded',
+    () async {
+      for (final up in <Future<void> Function(DatabaseManager db)>[
+        // What `pg_dump` in one transaction, or an older script, holds.
+        (db) => db.unprepared(
+          'BEGIN; CREATE TABLE dumped (n INT); '
+          'INSERT INTO dumped VALUES (1); COMMIT;',
+        ),
+        (db) async {
+          await db.statement('CREATE TABLE dumped (n INT)');
+          await db.statement('COMMIT');
+          await db.statement('INSERT INTO dumped VALUES (1)');
+        },
+      ]) {
+        final db = connect(url);
+        Future<List<String>> migrate() =>
+            Migrator(db, [_Do('create_dumped', () => up(db))]).run();
+        expect(await migrate(), ['create_dumped']);
+        expect(await db.table('dumped').count(), 1);
+        expect(await db.table('migrations').count(), 1);
+        expect(await migrate(), isEmpty);
+        await SchemaBuilder(await db.executor()).dropAllTables();
+      }
+    },
+  );
 
   const holders =
       "FROM pg_locks WHERE locktype = 'advisory' AND granted AND database = "
@@ -481,7 +510,7 @@ void main() {
       final migrations = [slow('a'), slow('b')];
       final ran = await Future.wait([
         for (var i = 0; i < 3; i++)
-          Migrator(connect(bouncer!), migrations).run(),
+          Migrator(connect(bouncer), migrations).run(),
       ]);
       expect(ran.expand((names) => names), ['a', 'b']);
       expect(log, ['a', 'b']);
@@ -490,7 +519,7 @@ void main() {
       // Held while others use the pooler's server connections.
       final gate = Completer<void>();
       final holding = Migrator(
-        connect(bouncer!),
+        connect(bouncer),
         const [],
       ).locked(() => gate.future);
       final other = connect(bouncer);
@@ -508,7 +537,7 @@ void main() {
         isEmpty,
       );
     },
-    skip: bouncer == null || bouncer.isEmpty
+    skip: pooler == null || pooler.isEmpty
         ? 'DARAVEL_TEST_PGBOUNCER not set'
         : false,
   );

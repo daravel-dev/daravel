@@ -1,8 +1,12 @@
 @Tags(['integration'])
 library;
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -116,5 +120,40 @@ void main() {
 
   test('require without a CA connects, encrypted and unchecked', () async {
     expect(await encrypted(driver({'sslmode': 'require'})), isTrue);
+  });
+
+  // TLS takes 8 KB at a time: each part once copied the whole rest.
+  test('a value of 10 MB goes there and comes back', () async {
+    final db = driver({'sslmode': 'verify-full', 'sslrootcert': ca});
+    addTearDown(db.close);
+    await db.connect();
+    final text = List.filled(
+      400 * 1000,
+      'abcdefghijklmnopqrstuvwx\u00e9',
+    ).join();
+    final bytes = Uint8List.fromList([
+      for (var i = 0; i < 10 * 1000 * 1000; i++) i * 7 + i ~/ 251 & 255,
+    ]);
+    var turns = 0;
+    var isOver = false;
+    void turn() {
+      turns++;
+      if (!isOver) Timer.run(turn);
+    }
+
+    turn();
+    final rows = await db.select(
+      r'select $1::text as text, $2::bytea as bytes, md5($1::text) as sum',
+      [text, bytes],
+    );
+    isOver = true;
+    // Other work of the isolate comes in between.
+    expect(turns, greaterThan(100));
+    expect(rows.single['text'] == text, isTrue);
+    expect(rows.single['sum'], '${md5.convert(utf8.encode(text))}');
+    final back = rows.single['bytes']! as List<int>;
+    expect(back.length, bytes.length);
+    expect(sha1.convert(back), sha1.convert(bytes));
+    expect((await db.select('select 1 as one')).single['one'], 1);
   });
 }

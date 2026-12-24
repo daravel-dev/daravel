@@ -1,10 +1,14 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../../routing/route_entry.dart';
 import '../../routing/router.dart';
+import '../body_type.dart';
 import '../../server/ready_timeout.dart';
 import '../http_exceptions.dart';
 import '../middleware.dart';
+import '../middleware_chain.dart';
 import '../request.dart';
 import '../response.dart';
 
@@ -32,7 +36,7 @@ import '../response.dart';
 /// catch-all `PUT`, `PATCH` or `DELETE` route (`any('/{path}')`) gives
 /// every path a candidate, so form bodies are then read everywhere, under
 /// that route's limit.
-final class MethodOverrideMiddleware implements Middleware {
+final class MethodOverrideMiddleware implements MiddlewareStep {
   /// Reads `_method` from a `POST` form, as Laravel does for HTML forms.
   ///
   /// [keepRawBody] (set by `withUpstream`) keeps a form's bytes before they
@@ -64,17 +68,35 @@ final class MethodOverrideMiddleware implements Middleware {
   final Duration? Function()? defaultTimeout;
 
   @override
-  Future<Response> handle(Request request, Next next) async {
-    if (request.method == 'POST') {
-      final target = await _target(request);
-      if (allowed.contains(target)) {
-        request.overrideMethod(target!);
-      }
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  /// Waits only for the body of a form: any other `POST` goes on at once.
+  @internal
+  @override
+  FutureOr<Response?> before(Request request) {
+    if (request.method != 'POST') {
+      return null;
     }
-    return next(request);
+    final target = _target(request);
+    if (target is Future<String?>) {
+      return target.then((target) => _override(request, target));
+    }
+    return _override(request, target);
   }
 
-  Future<String?> _target(Request request) async {
+  static Response? _override(Request request, String? target) {
+    if (allowed.contains(target)) {
+      request.overrideMethod(target!);
+    }
+    return null;
+  }
+
+  @internal
+  @override
+  Response after(Request request, Response response) => response;
+
+  FutureOr<String?> _target(Request request) {
     final header = request.headers.first('x-http-method-override');
     if (header != null && header.isNotEmpty) {
       return header.toUpperCase();
@@ -83,11 +105,7 @@ final class MethodOverrideMiddleware implements Middleware {
       final String method => method.toUpperCase(),
       _ => null,
     };
-    final contentType = (request.headers.contentType ?? '').toLowerCase();
-    final isForm =
-        contentType.contains('application/x-www-form-urlencoded') ||
-        contentType.contains('multipart/form-data');
-    if (!isForm) {
+    if (!BodyType.of(request.headers.contentType).mentionsForm) {
       return query;
     }
     final routes = router?.call();
@@ -108,6 +126,15 @@ final class MethodOverrideMiddleware implements Middleware {
         ?routes.lookup('POST', request.path, host: request.host)?.value,
       ];
     }
+    return _fromBody(request, reachable, query);
+  }
+
+  /// The `_method` of the form in the body of [request], else [query].
+  Future<String?> _fromBody(
+    Request request,
+    List<RouteEntry> reachable,
+    String? query,
+  ) async {
     final before = request.maxBodyBytes;
     try {
       final timeout = _loosest(request, reachable);

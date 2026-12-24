@@ -26,7 +26,10 @@ final class PulseConfig implements ConfigSection {
   /// The settings in `PULSE_*`.
   factory PulseConfig.fromEnv(Env env) => PulseConfig(
     storage: _storage(env.string('PULSE_STORAGE_DRIVER', 'process')),
-    storageConnection: env.maybeString('PULSE_DB_CONNECTION'),
+    storageConnection: switch (env.maybeString('PULSE_DB_CONNECTION')) {
+      null || '' => null,
+      final name => name,
+    },
     storageAllowSqlite: env.boolean('PULSE_STORAGE_ALLOW_SQLITE', false),
     enabled: env.boolean('PULSE_ENABLED', true),
     path: env.string('PULSE_PATH', '/pulse'),

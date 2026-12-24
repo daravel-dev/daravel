@@ -116,13 +116,15 @@ final class DebugQueryLog {
   /// Keeps [event] in the current scope's log (a query listener).
   static void record(QueryExecuted event) {
     final scope = Container.currentOrNull?.currentScope;
-    if (scope == null) {
+    // A query left behind by a request whose answer is out: no error page
+    // will show it.
+    if (scope == null || scope.disposed) {
       return;
     }
-    var log = scope.get<DebugQueryLog>();
+    var log = scope.record<DebugQueryLog>();
     if (log == null) {
       log = DebugQueryLog._();
-      scope.put<DebugQueryLog>(log);
+      scope.putRecord<DebugQueryLog>(log);
     }
     if (log.queries.length < limit) {
       log.queries.add(event);
@@ -133,7 +135,7 @@ final class DebugQueryLog {
 
   /// The log of the current scope, if it ran any query.
   static DebugQueryLog? current() =>
-      Container.currentOrNull?.currentScope?.get<DebugQueryLog>();
+      Container.currentOrNull?.currentScope?.record<DebugQueryLog>();
 }
 
 /// One frame of the stack trace on the error page.

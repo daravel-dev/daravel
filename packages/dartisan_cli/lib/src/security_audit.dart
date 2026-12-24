@@ -330,6 +330,10 @@ final class SecurityAudit {
         }
       } on SocketException catch (error) {
         skipped[check.id] = 'connection failed: ${error.message}';
+      } on OSError catch (error) {
+        // As `dart:io` tells of a connection that is reset the moment it is
+        // made.
+        skipped[check.id] = 'connection failed: ${error.message}';
       } on HttpException catch (error) {
         skipped[check.id] = 'HTTP error: ${error.message}';
       }

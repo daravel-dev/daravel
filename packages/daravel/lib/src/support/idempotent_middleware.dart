@@ -8,6 +8,8 @@ import '../auth/contracts.dart';
 import '../cache/cache.dart';
 import '../cache/stores.dart';
 import '../database/database_manager.dart';
+import '../database/query_executor.dart';
+import '../database/saved_apart.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/container.dart';
 import '../foundation/lock_extensions.dart';
@@ -38,7 +40,10 @@ import '../logging/logger.dart';
 /// key expires after [lockFor] and a repeat runs the handler again. Inside a
 /// transaction that a middleware opened around the route, it is written, and
 /// the key given back, once that has committed; after a rollback there is no
-/// record, and a repeat runs the handler.
+/// record, and a repeat runs the handler. When nobody knows whether it
+/// committed ([UnknownCommitException]), or whether a write of the handler
+/// outside of it happened ([UnknownWriteException]), the record says that, and
+/// a repeat gets a 409.
 final class IdempotentMiddleware implements Middleware {
   /// See `RouteEntry.idempotent` for the arguments.
   const IdempotentMiddleware({
@@ -105,6 +110,9 @@ final class IdempotentMiddleware implements Middleware {
     'date',
   };
 
+  /// Of which record the try before this one was undone, in which scope.
+  static const String _undoneAttribute = 'daravel.idempotent.undone';
+
   static const String _apartAttribute = 'daravel.idempotent.apart';
 
   /// Keeps the answers of [request] apart from those to requests with
@@ -160,7 +168,7 @@ final class IdempotentMiddleware implements Middleware {
   @override
   Future<Response> handle(Request request, Next next) async {
     // Of the try before, in a transaction with `attempts:`.
-    request.refusedInTransaction = false;
+    request.lostWithRefusal = null;
     if (const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
       return next(request);
     }
@@ -191,6 +199,35 @@ final class IdempotentMiddleware implements Middleware {
       _ => false,
     };
 
+    // Not the transaction a test runs in, which no request ends.
+    final around = switch (cache.store) {
+      final DatabaseStore store
+          when store.db.applicationTransactionLevel(
+                connection: store.connection,
+              ) >
+              0 =>
+        store.db,
+      _ => null,
+    };
+
+    /// The refusal of a request that may come again at once. The transaction
+    /// around it may fail when it ends, with an error of any driver or
+    /// client; one that was lost before has an error of its own. What the
+    /// application throws, in the transaction or after it, is its own.
+    HttpException refusal([
+      int status = 503,
+      String message = 'Service Unavailable',
+    ]) {
+      request.lostWithRefusal = (error) =>
+          error is LostTransaction ||
+          (around?.isEndOfTransaction(error) ?? false);
+      return HttpException(
+        status,
+        message,
+        headers: const {'retry-after': '1'},
+      );
+    }
+
     Future<T> reach<T>(Future<T> Function() call) async {
       try {
         return await call();
@@ -203,14 +240,7 @@ final class IdempotentMiddleware implements Middleware {
           error: error,
           stackTrace: stackTrace,
         );
-        if (within) {
-          request.refusedInTransaction = true;
-        }
-        throw const HttpException(
-          503,
-          'Service Unavailable',
-          headers: {'retry-after': '1'},
-        );
+        throw refusal();
       }
     }
 
@@ -236,17 +266,22 @@ final class IdempotentMiddleware implements Middleware {
       );
     });
 
-    if ((await look()).stored case final known?) {
+    // A transaction around the route that was rolled back is tried again, by
+    // the server and with this very request: what [settle] wrote for the try
+    // before is for others. It stays until this try has its answer.
+    final own = (record, Scope.current);
+    bool isForOthers(Map<String, Object?> stored) =>
+        stored['u'] == true && request.attributes[_undoneAttribute] == own;
+    if ((await look()).stored case final known? when !isForOthers(known)) {
       return _replay(request, known, fingerprint);
     }
     // A name of its own: Redis keeps locks and values in one key space.
     final lock = cache.lock('idempotency:lock:$id', ttl: lockFor);
     final held = Stopwatch()..start();
     if (!await reach(lock.acquire)) {
-      throw const HttpException(
+      throw refusal(
         409,
         'A request with this Idempotency-Key is still running.',
-        headers: {'retry-after': '1'},
       );
     }
     var settled = false;
@@ -292,17 +327,13 @@ final class IdempotentMiddleware implements Middleware {
       final (:stored, :damage, :empty) = free
           ? (stored: null, damage: null, empty: true)
           : await look(lock: within);
-      if (stored != null) {
+      if (stored != null && !isForOthers(stored)) {
         return await _replay(request, stored, fingerprint);
       }
       if (within && !free && empty) {
         // There is a record, and this transaction cannot see it (PostgreSQL
         // at REPEATABLE READ). The next one does.
-        throw const HttpException(
-          503,
-          'Service Unavailable',
-          headers: {'retry-after': '1'},
-        );
+        throw refusal();
       }
       if (damage != null) {
         // A file that was cut off may not tell when it ends. `add` goes by
@@ -331,11 +362,7 @@ final class IdempotentMiddleware implements Middleware {
         // stays in each case. A delete that comes late would take the answer
         // of the request that ran meanwhile.
         if (!await reach(lock.refresh)) {
-          throw const HttpException(
-            503,
-            'Service Unavailable',
-            headers: {'retry-after': '1'},
-          );
+          throw refusal();
         }
       }
       // After a slow read the lock may be gone all the same (the isolate
@@ -347,20 +374,23 @@ final class IdempotentMiddleware implements Middleware {
           'Idempotency: the cache store was so slow that the lock of a '
           'request expired before it ran; it was refused.',
         );
-        throw const HttpException(
-          503,
-          'Service Unavailable',
-          headers: {'retry-after': '1'},
-        );
+        throw refusal();
       }
       running = true;
       // A transaction around the route may try it again: what the handler
       // of the try before did is undone.
       request.handlerBegan = false;
       request.attributes[runningAttribute] = true;
-      Future<void> settle(Response response) async {
+      Future<void> settle(Response response, [Object? error]) async {
         request.attributes.remove(runningAttribute);
-        if (!_isFinal(request, response)) {
+        // Of the handler's own transaction: no refusal, whatever it is shown
+        // as, also when the handler caught the error.
+        final scope = Scope.current;
+        final isUnknown =
+            request.handlerBegan &&
+            (DatabaseManager.isUnknownCommit(error ?? response.exception) ||
+                (SavedApart.of(scope)?.isUnknown ?? false));
+        if (!isUnknown && !_isFinal(request, response)) {
           return;
         }
         // From here a second run would be a second order: until the record
@@ -368,26 +398,44 @@ final class IdempotentMiddleware implements Middleware {
         // The same when the request was cancelled at its timeout meanwhile.
         final value = _encode(response, fingerprint);
         settled = true;
+        Future<void> keep(String value) async {
+          running = false;
+          Future<void> write() =>
+              _write(cache, record, value, replaces: isForOthers);
+          if (await _store(write, longest, logger)) {
+            await giveBack();
+          } else {
+            _storeLater(write, heartbeat, giveBack, longest, logger);
+          }
+        }
+
+        // Once no transaction is left around it, whatever becomes of them:
+        // one that rolls back would take the record with it.
+        Future<void> keepUnknown({required bool isUndone}) =>
+            DatabaseManager.afterOutcome(
+              committed: () {
+                if (isUndone) {
+                  request.attributes[_undoneAttribute] = own;
+                } else {
+                  // The order may be there: not for this request either.
+                  request.attributes.remove(_undoneAttribute);
+                }
+                return keep(_unknown(fingerprint));
+              },
+              rolledBack: () => keepUnknown(isUndone: isUndone),
+            );
+
         await CancellationToken.uncancellable(
           () => DatabaseManager.afterOutcome(
-            committed: () async {
-              running = false;
-              if (await _store(cache, record, value, longest, logger)) {
-                await giveBack();
-              } else {
-                _storeLater(
-                  cache,
-                  record,
-                  value,
-                  heartbeat,
-                  giveBack,
-                  longest,
-                  logger,
-                );
-              }
-            },
-            // The order is gone with the transaction, so a repeat must run.
-            rolledBack: giveBack,
+            committed: () => keep(value),
+            // The order is gone with the transaction, so a repeat must run;
+            // unless it may be there, or something of it is on another
+            // connection.
+            rolledBack: () => isUnknown || DatabaseManager.isRollbackUnknown
+                ? keepUnknown(isUndone: false)
+                : SavedApart.of(scope)?.outlastsRollback ?? false
+                ? keepUnknown(isUndone: true)
+                : giveBack(),
           ),
         );
       }
@@ -402,6 +450,7 @@ final class IdempotentMiddleware implements Middleware {
           Response.json(const {
             'message': 'Server Error',
           }, status: error is HttpException ? error.status : 500),
+          error,
         );
         rethrow;
       }
@@ -609,8 +658,9 @@ final class IdempotentMiddleware implements Middleware {
   Future<void> _write(
     CacheRepository cache,
     String record,
-    String value,
-  ) async {
+    String value, {
+    required bool Function(Map<String, Object?> stored) replaces,
+  }) async {
     final limit = CancellationToken()
       ..expireIn(lockFor, 'the answer was not stored in time');
     final overdue = Completer<void>();
@@ -632,7 +682,10 @@ final class IdempotentMiddleware implements Middleware {
       } on DamagedCacheEntryException {
         return; // Of a run too.
       }
-      if (there == null || there == _ended) {
+      final stored = _decode(there);
+      if (there == null ||
+          there == _ended ||
+          stored != null && replaces(stored)) {
         limit.throwIfCancelled();
         await cache.put(record, value, ttl: ttl);
       }
@@ -645,18 +698,16 @@ final class IdempotentMiddleware implements Middleware {
     }
   }
 
-  /// Calls [_write]. Whether it is written; three tries, since the handler
+  /// Calls [write]. Whether it is written; three tries, since the handler
   /// is done and nothing else keeps it from running again.
   Future<bool> _store(
-    CacheRepository cache,
-    String record,
-    String value,
+    Future<void> Function() write,
     Duration longest,
     Logger? logger,
   ) async {
     for (final wait in const [200, 1000, null]) {
       try {
-        await _write(cache, record, value);
+        await write();
         return true;
       } on Object catch (error, stackTrace) {
         if (wait == null) {
@@ -679,9 +730,7 @@ final class IdempotentMiddleware implements Middleware {
   /// [heartbeat] extends the lock, and then calls [giveBack]. An outage longer than [lockFor] ends the
   /// lock, so the record must be there soon after the store is.
   void _storeLater(
-    CacheRepository cache,
-    String record,
-    String value,
+    Future<void> Function() write,
     Timer heartbeat,
     Future<void> Function() giveBack,
     Duration longest,
@@ -695,9 +744,7 @@ final class IdempotentMiddleware implements Middleware {
       }
       busy = true;
       try {
-        await CancellationToken.uncancellable(
-          () => _write(cache, record, value),
-        );
+        await CancellationToken.uncancellable(write);
       } on Object catch (error, stackTrace) {
         busy = false;
         if (since.elapsed >= longest) {
@@ -746,6 +793,11 @@ final class IdempotentMiddleware implements Middleware {
       },
     });
   }
+
+  /// The record of a request that may have been carried out or not (`u`).
+  /// A server of an older version reads it as an answer that was not stored.
+  static String _unknown(String fingerprint) =>
+      jsonEncode({'f': fingerprint, 's': 500, 'u': true});
 
   /// The record that [value] is, null when it is none (any more).
   static Map<String, Object?>? _decode(Object? value) {
@@ -796,10 +848,14 @@ final class IdempotentMiddleware implements Middleware {
     final body = stored['b'] as String?;
     if (body == null) {
       // Without Retry-After: coming back later changes nothing.
-      throw const HttpException(
+      throw HttpException(
         409,
-        'This request was completed before; its answer was not stored.',
-        headers: {replayedHeader: 'true'},
+        stored['u'] == true
+            ? 'This Idempotency-Key was used before, and it is not known '
+                  'whether the request was carried out. Find out before you '
+                  'send it again with a new key.'
+            : 'This request was completed before; its answer was not stored.',
+        headers: const {replayedHeader: 'true'},
       );
     }
     final headers = Headers({

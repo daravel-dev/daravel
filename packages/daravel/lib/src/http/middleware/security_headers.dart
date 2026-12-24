@@ -1,11 +1,15 @@
+import 'package:meta/meta.dart';
+
 import '../csp.dart';
+import '../headers.dart';
 import '../middleware.dart';
+import '../middleware_chain.dart';
 import '../request.dart';
 import '../response.dart';
 
 /// Conservative security headers for API responses (BLUEPRINT_V2 §9.2).
 /// Headers already set by the handler are preserved.
-final class SecurityHeadersMiddleware implements Middleware {
+final class SecurityHeadersMiddleware implements MiddlewareStep {
   /// Adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`
   /// and, over HTTPS, `Strict-Transport-Security`; with
   /// [contentSecurityPolicy], also `Content-Security-Policy` on HTML
@@ -17,6 +21,9 @@ final class SecurityHeadersMiddleware implements Middleware {
     this.noStoreWhenAuthenticated = true,
     this.contentSecurityPolicy,
   });
+
+  /// The default of [referrerPolicy].
+  static const String _referrerPolicy = 'strict-origin-when-cross-origin';
 
   /// `X-Frame-Options` applied to HTML responses.
   final String frameOptions;
@@ -39,19 +46,38 @@ final class SecurityHeadersMiddleware implements Middleware {
   final Csp? contentSecurityPolicy;
 
   @override
-  Future<Response> handle(Request request, Next next) async {
-    final response = await next(request);
-    final headers = <String, String>{};
-    void setIfAbsent(String name, String value) {
-      if (!response.headers.has(name)) {
-        headers[name] = value;
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @internal
+  @override
+  Response? before(Request request) => null;
+
+  @internal
+  @override
+  Response after(Request request, Response response) {
+    final current = response.headers;
+    // Copied for the first header that is missing, once for all of them;
+    // changed in place in a response of the framework's own.
+    Headers? changed;
+    void setIfAbsent(String name, String value, {bool isOwn = false}) {
+      if (current.hasLower(name)) {
+        return;
       }
+      final headers = changed ??= response.isOwn ? current : current.copy();
+      isOwn ? headers.setOwn(name, value) : headers.set(name, value);
     }
 
-    setIfAbsent('x-content-type-options', 'nosniff');
-    setIfAbsent('referrer-policy', referrerPolicy);
-    final contentType = (response.headers.contentType ?? '').toLowerCase();
-    if (contentType.contains('text/html')) {
+    setIfAbsent('x-content-type-options', 'nosniff', isOwn: true);
+    setIfAbsent(
+      'referrer-policy',
+      referrerPolicy,
+      isOwn: identical(referrerPolicy, _referrerPolicy),
+    );
+    final contentType = current.contentType;
+    if (contentType != null &&
+        contentType != 'application/json' &&
+        contentType.toLowerCase().contains('text/html')) {
       setIfAbsent('x-frame-options', frameOptions);
       final csp = contentSecurityPolicy;
       if (csp != null) {
@@ -65,11 +91,15 @@ final class SecurityHeadersMiddleware implements Middleware {
       setIfAbsent(
         'strict-transport-security',
         'max-age=${hstsMaxAge.inSeconds}; includeSubDomains',
+        isOwn: true,
       );
     }
     if (noStoreWhenAuthenticated && request.headers.has('authorization')) {
-      setIfAbsent('cache-control', 'no-store');
+      setIfAbsent('cache-control', 'no-store', isOwn: true);
     }
-    return headers.isEmpty ? response : response.withHeaders(headers);
+    final headers = changed;
+    return headers == null || identical(headers, current)
+        ? response
+        : response.withOwnHeaders(headers);
   }
 }

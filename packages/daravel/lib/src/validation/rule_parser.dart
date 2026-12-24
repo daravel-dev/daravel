@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '../database/query/query_builder.dart';
 import 'rule_builder.dart';
 import 'rule.dart';
@@ -42,10 +44,87 @@ abstract final class RuleParser {
   };
 
   /// Parses `'required|email|max:255|in:a,b'`.
-  static List<Rule> parse(String dsl) => [
-    for (final part in dsl.split('|'))
-      if (part.trim().isNotEmpty) parseOne(part.trim()),
-  ];
+  static List<Rule> parse(String dsl) {
+    final kept = _kept[dsl];
+    if (kept != null) {
+      final (parts, all, _) = kept;
+      return all != null
+          ? all.toList()
+          : [for (final (segment, rule) in parts) rule ?? parseOne(segment)];
+    }
+    final segments = [
+      for (final part in dsl.split('|'))
+        if (part.trim().isNotEmpty) part.trim(),
+    ];
+    final rules = [for (final segment in segments) parseOne(segment)];
+    if (dsl.length <= _longestKept) {
+      if (_kept.length == _mostKept) {
+        _kept.remove(_kept.keys.first);
+      }
+      final parts = [
+        for (final (i, segment) in segments.indexed)
+          (
+            segment,
+            _unchanging.contains(segment.split(':').first) ? rules[i] : null,
+          ),
+      ];
+      _kept[dsl] = (
+        parts,
+        parts.every((part) => part.$2 != null) ? List.of(rules) : null,
+        segments.every(_onlyLooks),
+      );
+    }
+    return rules;
+  }
+
+  /// The parts of a text parsed before, each with its rule when that is one
+  /// of the [_unchanging], and the list of them when all are: the same few
+  /// texts come with every request, and a rule holds nothing of the request
+  /// it ran for. Bounded, as a text can have a value of the request in it
+  /// (`unique:users,email,7`). Last, whether all of them [_onlyLooks].
+  static final Map<String, (List<(String, Rule?)>, List<Rule>?, bool)> _kept =
+      {};
+
+  /// The rules with nothing in them that can be changed, so that one can
+  /// serve every request. Any other has a list, a map or a set of its
+  /// arguments (`in:a,b`), which is its caller's to change: it is made anew.
+  static const Set<String> _unchanging = {
+    'required', 'nullable', 'sometimes', 'bail', 'present', 'filled', //
+    'prohibited', 'missing', 'exclude', 'string',
+    'integer', 'int', 'numeric', 'boolean', 'bool', 'list', 'url', 'uuid',
+    'ulid', 'ip', 'ipv4', 'ipv6', 'json', 'alpha', 'alpha_num', 'alpha_dash',
+    'ascii', 'lowercase', 'uppercase', 'hex_color', 'mac_address', 'base64',
+    'date', 'min', 'max', 'between', 'size', 'digits', 'digits_between',
+    'min_digits', 'max_digits', 'max_bytes', 'decimal', 'gt', 'gte', 'lt',
+    'lte', 'confirmed',
+  };
+
+  /// The rules of [dsl] for a `RulePlan`, which nobody else gets to see: null
+  /// when [parse] does not keep it, or one of them does more than look at the
+  /// input. Those with a list of arguments are made for the plan alone.
+  @internal
+  static List<Rule>? keptForPlan(String dsl) {
+    final kept = _kept[dsl];
+    if (kept == null || !kept.$3) {
+      return null;
+    }
+    return [for (final (segment, rule) in kept.$1) rule ?? parseOne(segment)];
+  }
+
+  /// Whether the rule of [segment] does nothing but look at the input, and
+  /// gives its answer at once: the [_unchanging] but for `exclude`, which
+  /// changes the input, and some with a list of arguments.
+  static bool _onlyLooks(String segment) {
+    final name = segment.split(':').first;
+    return name != 'exclude' &&
+        (_unchanging.contains(name) || _looking.contains(name));
+  }
+
+  static const Set<String> _looking = {
+    'in', 'not_in', 'array', 'map', 'object', 'starts_with', 'ends_with', //
+  };
+  static const int _mostKept = 512;
+  static const int _longestKept = 512;
 
   /// Parses one `name[:arg,arg]` segment.
   static Rule parseOne(String segment) {

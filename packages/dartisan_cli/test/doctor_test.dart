@@ -9,6 +9,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:dartisan_cli/src/address_in_use.dart';
+import 'package:dartisan_cli/src/project_commands.dart'
+    show sharedReadsCheck, unixSocketCheck;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -48,6 +50,124 @@ void main() {
     for (final c in checks)
       if (c.status == CheckStatus.notice) c.title,
   ];
+
+  group('singletons', () {
+    Future<List<DoctorCheck>> checksWith(
+      void Function(Container c) bindings, {
+      bool production = false,
+    }) => inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': production ? 'production' : 'local',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+            })
+            .withBindings(bindings)
+            .create(),
+      ).diagnose(production: production),
+    );
+
+    Iterable<DoctorCheck> about(List<DoctorCheck> checks) =>
+        checks.where((c) => '${c.title} ${c.detail}'.contains('ingleton'));
+
+    test('one that takes a scoped service fails, named once', () async {
+      for (final production in [false, true]) {
+        final found = about(
+          await checksWith(
+            (c) => c
+              ..scoped<_Tenant>((_) => _Tenant())
+              ..singleton<_Reports>((c) => _Reports(c()))
+              ..singleton<_Export>((c) => _Export(c())),
+            production: production,
+          ),
+        );
+        expect(found, hasLength(1));
+        expect(found.single.status, CheckStatus.error);
+        expect(found.single.title, contains('_Reports'));
+        expect(found.single.detail, contains('_Tenant'));
+        expect(found.single.detail, contains('scoped()'));
+      }
+    });
+
+    test('says where it is asked for, and where it was registered', () async {
+      final [found] = about(
+        await checksWith(
+          (c) => c
+            ..scoped<_Tenant>((_) => _Tenant())
+            ..singleton<_Reports>(_Reports.of),
+        ),
+      ).toList();
+      // This file is not in the project: its path stays whole.
+      expect(found.detail, matches(RegExp(r'In .*doctor_test\.dart:\d+\.$')));
+
+      final [late] = about(
+        await checksWith(
+          (c) => c
+            ..scoped<_Tenant>((_) => _Tenant())
+            ..singleton<Future<_Reports>>((c) async {
+              await Future<void>.delayed(Duration.zero);
+              return _Reports.of(c);
+            }),
+        ),
+      ).toList();
+      expect(
+        late.detail,
+        matches(
+          RegExp(
+            r'In .*doctor_test\.dart:\d+, from .*doctor_test\.dart:\d+\.$',
+          ),
+        ),
+      );
+    });
+
+    test('one that cannot be built here is noted, not failed', () async {
+      final found = about(
+        await checksWith(
+          (c) => c.singleton<_Tenant>((_) => throw StateError('no key')),
+        ),
+      );
+      expect(found.single.status, CheckStatus.notice);
+      expect(
+        found.single.detail,
+        allOf(contains('_Tenant'), contains('no key')),
+      );
+    });
+
+    test('one that asks for what only a middleware puts there is noted with '
+        'that', () async {
+      final found = about(
+        await checksWith((c) => c.singleton<_Reports>((c) => _Reports(c()))),
+      );
+      expect(found.single.status, CheckStatus.notice);
+      expect(
+        found.single.detail,
+        allOf(contains('_Tenant'), contains('middleware')),
+      );
+    });
+
+    test('the password of a URL in an error is not shown', () async {
+      final found = about(
+        await checksWith(
+          (c) => c.singleton<_Tenant>(
+            (_) => throw StateError('no answer from amqp://app:geheim@mq/'),
+          ),
+        ),
+      );
+      expect(
+        found.single.detail,
+        allOf(contains('amqp://app:***@mq'), isNot(contains('geheim'))),
+      );
+    });
+
+    test('others pass in one line', () async {
+      final found = about(
+        await checksWith((c) => c.singleton<_Tenant>((_) => _Tenant())),
+      );
+      expect(found.single.status, CheckStatus.ok);
+    });
+  });
 
   group('HTTP_CANCEL_ON_TIMEOUT', () {
     Future<List<String>> noticesWith(
@@ -224,6 +344,16 @@ void main() {
             null,
           ),
         ],
+      );
+    });
+
+    test('says why the library behind it was chosen', () async {
+      final checks = await native({
+        'DARAVEL_ENGINE': 'native',
+      }, engine: (_) => _Engine(null, false, 'It was there.'));
+      expect(
+        checks.first.$3,
+        endsWith('Experimental.\n         It was there.'),
       );
     });
 
@@ -1404,10 +1534,6 @@ Future<void> main() async {
           'database',
         ]) {
           final env = {'APP_CLUSTERED': 'true', ...shared, setting: store};
-          // CacheConfig reads CACHE_STORE=array as memory, as Laravel's.
-          final named = setting == 'CACHE_STORE' && store == 'array'
-              ? 'memory'
-              : store;
           final doctor = clusterChecks(await diagnose(env));
           Object? refused;
           try {
@@ -1435,13 +1561,13 @@ Future<void> main() async {
             clustered
                 ? [
                     'error: APP_CLUSTERED=true with state other instances '
-                        'would not see: $setting=$named',
+                        'would not see: $setting=$store',
                   ]
                 : isEmpty,
             reason: '$setting=$store',
           );
           if (clustered) {
-            expect(refused, contains('between them: $setting=$named.'));
+            expect(refused, contains('between them: $setting=$store.'));
           }
         }
       }
@@ -2194,6 +2320,173 @@ Future<void> main() async {
       ...titled(local, CheckStatus.warning),
     ], isNot(contains(contains('in production'))));
   });
+
+  test('names how many short reads share a connection, and why', () {
+    String? found(String driver, Map<String, String> values) {
+      final env = Env.fromMap(values);
+      final config = DatabaseConfig.fromEnv(env, basePath: '/srv');
+      final check = sharedReadsCheck(config.connections[driver], env);
+      return check == null
+          ? null
+          : '${check.status.name}: ${check.title}. ${check.detail}';
+    }
+
+    const native = {'DARAVEL_ENGINE': 'native'};
+    const io = {'DARAVEL_ENGINE': 'io'};
+    expect(
+      found('pgsql', native),
+      allOf(
+        startsWith('ok: Shared reads: up to 8 short reads use one connection'),
+        contains('the default with DARAVEL_ENGINE=native'),
+        contains('DB_PGSQL_SHARED_READS=0'),
+      ),
+    );
+    expect(
+      found('mariadb', native),
+      allOf(contains('DB_MYSQL_SHARED_READS=0'), contains('ProxySQL')),
+    );
+    expect(
+      found('pgsql', {...io, 'DB_PGSQL_SHARED_READS': '4'}),
+      allOf(contains('up to 4'), contains('DB_PGSQL_SHARED_READS=4')),
+    );
+    expect(
+      found('mysql', {...native, 'DB_MYSQL_SHARED_READS': '0'}),
+      allOf(contains('none'), contains('DB_MYSQL_SHARED_READS=0')),
+    );
+    expect(found('pgsql', io), isNull);
+    expect(found('mysql', io), isNull);
+    expect(found('sqlite', native), isNull);
+    expect(found('pgsql', {...native, 'DB_PGSQL_CLIENT': 'package'}), isNull);
+    expect(sharedReadsCheck(null, Env.fromMap(native)), isNull);
+  });
+
+  group('a database on this machine that is reached over TCP', () {
+    Future<String?> found(
+      Map<String, String> env, {
+      Map<String, Object?>? server,
+      String socket = '/var/run/postgresql/.s.PGSQL.5432',
+    }) async {
+      final config = DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');
+      final check = await unixSocketCheck(
+        config.connections[config.defaultConnection],
+        (sql) async => [server ?? (throw StateError('no answer'))],
+        hasUrl: env.containsKey('DB_URL'),
+        hostname: 'here',
+        isSocket: (path) => path == socket,
+      );
+      return check == null
+          ? null
+          : '${check.status.name}: ${check.title}. ${check.detail}';
+    }
+
+    const pgsql = {'DB_CONNECTION': 'pgsql'};
+    const postgres = {'host': '127.0.0.1', 'port': '5432'};
+    const mysql = {'DB_CONNECTION': 'mysql', 'DB_HOST': 'localhost'};
+    const mysqld = {'host': 'here', 'port': 3306, 'path': '/run/mysqld.sock'};
+
+    test('a notice with the setting for its Unix socket', () async {
+      expect(
+        await found(pgsql, server: postgres),
+        allOf(
+          startsWith('notice: The database is on this machine'),
+          contains('DB_HOST=/var/run/postgresql connects'),
+          contains('pg_hba.conf'),
+          isNot(contains('DB_SSLMODE')),
+        ),
+      );
+      expect(
+        await found(
+          {...pgsql, 'DB_HOST': '::1', 'DB_SSLMODE': 'require'},
+          server: {...postgres, 'host': '::1'},
+          socket: '/tmp/.s.PGSQL.5432',
+        ),
+        allOf(contains('DB_HOST=/tmp connects'), contains('DB_SSLMODE out')),
+      );
+      expect(
+        await found(mysql, server: mysqld, socket: '/run/mysqld.sock'),
+        allOf(
+          contains('DB_SOCKET=/run/mysqld.sock connects'),
+          contains("'localhost'"),
+          contains('if several run here'),
+          isNot(contains('DB_URL')),
+        ),
+      );
+    });
+
+    test('with DB_URL, whose host and sslmode win, it says what to take out '
+        'there', () async {
+      expect(
+        await found({
+          'DB_URL': 'postgres://app:x@127.0.0.1/shop?sslmode=require',
+        }, server: postgres),
+        allOf(
+          contains('DB_HOST=/var/run/postgresql connects'),
+          contains('Take the host out of DB_URL'),
+          contains('sslmode out'),
+        ),
+      );
+      expect(
+        await found(
+          {'DB_URL': 'mysql://app:x@127.0.0.1/shop'},
+          server: mysqld,
+          socket: '/run/mysqld.sock',
+        ),
+        allOf(contains('DB_SOCKET='), isNot(contains('Take the host out'))),
+      );
+    });
+
+    test('nothing without a socket of that server here', () async {
+      // A tunnel: the server has another address than the one called.
+      expect(
+        await found({...pgsql, 'DB_HOST': '127.0.0.2'}, server: postgres),
+        isNull,
+      );
+      // In a container: its own address, name, or port.
+      expect(
+        await found(pgsql, server: {...postgres, 'host': '172.17.0.2'}),
+        isNull,
+      );
+      expect(
+        await found({...pgsql, 'DB_PORT': '5433'}, server: postgres),
+        isNull,
+      );
+      expect(
+        await found(
+          mysql,
+          server: {...mysqld, 'host': 'f00d'},
+          socket: '/run/mysqld.sock',
+        ),
+        isNull,
+      );
+      expect(await found(pgsql, server: postgres, socket: '/else'), isNull);
+      expect(await found(mysql, server: mysqld), isNull);
+      // It does not say.
+      expect(await found(pgsql), isNull);
+    });
+
+    test('nothing for another machine, a socket already, or SQLite', () async {
+      expect(
+        await found({...pgsql, 'DB_HOST': 'db.internal'}, server: postgres),
+        isNull,
+      );
+      expect(
+        await found({
+          ...pgsql,
+          'DB_HOST': '/var/run/postgresql',
+        }, server: postgres),
+        isNull,
+      );
+      expect(
+        await found(
+          {...mysql, 'DB_SOCKET': '/run/mysqld.sock'},
+          server: mysqld,
+          socket: '/run/mysqld.sock',
+        ),
+        isNull,
+      );
+      expect(await found({}, server: postgres), isNull);
+    });
+  }, testOn: '!windows');
 
   test('DB_IDLE_TRANSACTION_TIMEOUT: shown for PostgreSQL and MariaDB, a '
       'notice on MySQL', () {
@@ -3355,18 +3648,20 @@ final class DoctorUser extends Model with AuthenticatableModel {
 
 /// An engine that says why it cannot serve, and is never asked to.
 final class _Engine implements ServerTransport {
-  _Engine([this.reason, this.trialFails = false]);
+  _Engine([this.reason, this.trialFails = false, this.note]);
 
   final String? reason;
   final bool trialFails;
+  final String? note;
 
   @override
-  ServerTransportInfo get info => const ServerTransportInfo(
+  ServerTransportInfo get info => ServerTransportInfo(
     package: 'daravel_fake',
     version: '1.2.3',
     backend: 'fake_backend',
     backendVersion: '>=2.0.0 <3.0.0',
     platform: 'test_x64, glibc 2.39',
+    note: note,
   );
 
   @override
@@ -3378,4 +3673,17 @@ final class _Engine implements ServerTransport {
     ServeOptions options,
     void Function(ServerTransportExchange exchange) onExchange,
   ) => throw StateError('doctor starts no server');
+}
+
+class _Tenant {}
+
+class _Reports {
+  _Reports(this.tenant);
+  static _Reports of(Container c) => _Reports(c());
+  final _Tenant tenant;
+}
+
+class _Export {
+  _Export(this.reports);
+  final _Reports reports;
 }

@@ -265,7 +265,15 @@ void main() {
       allOf(contains('Restart the server'), contains('APP_PROCESSES')),
     );
     expect(supervisor.stopping, isFalse);
-    expect(await get('/whoami'), startsWith('daravel-worker-'));
+    // The listener is still there: on Windows a connection it is given waits
+    // until the next one comes, as the error says.
+    String? answer;
+    for (var i = 0; i < 6 && answer == null; i++) {
+      answer = await get('/whoami')
+          .then<String?>((body) => body)
+          .timeout(const Duration(seconds: 5), onTimeout: () => null);
+    }
+    expect(answer, startsWith('daravel-worker-'));
     await supervisor.stop();
     expect(supervisor.exitCode, 0);
   }, timeout: const Timeout(Duration(minutes: 2)));

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/cancellation.dart';
 import '../../foundation/exceptions.dart';
 import '../advisory_lock.dart';
@@ -97,6 +99,14 @@ final class Migrator {
 
   /// Zone key of the lock [locked] holds, for the calls inside it.
   static const Symbol _lockKey = #daravel.migrationLock;
+
+  /// Zone key of the database whose migration runs.
+  static const Symbol _migratingKey = #daravel.migrating;
+
+  /// The database of the migrator that runs a migration in this zone.
+  @internal
+  static DatabaseManager? get migrating =>
+      Zone.current[_migratingKey] as DatabaseManager?;
 
   /// Runs [body] while this process alone migrates the database: a second
   /// process waits until [body] ends. [run], [rollback], [reset] and [fresh]
@@ -388,6 +398,15 @@ final class Migrator {
   /// when that process did this [migration], so that it is no longer
   /// [whenRecorded], and [body] did not run.
   Future<bool> _apply(
+    Migration migration,
+    Future<void> Function() body, {
+    required bool whenRecorded,
+  }) => runZoned(
+    () => _applyHere(migration, body, whenRecorded: whenRecorded),
+    zoneValues: <Object?, Object?>{_migratingKey: _db},
+  );
+
+  Future<bool> _applyHere(
     Migration migration,
     Future<void> Function() body, {
     required bool whenRecorded,

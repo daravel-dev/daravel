@@ -290,6 +290,9 @@ final class _Server {
         final body = await utf8.decodeStream(response);
         return (jsonDecode(body) as Map<String, Object?>)['pid'] as int?;
       }().timeout(const Duration(seconds: 10));
+    } on OSError {
+      // No IOException: macOS says so of a connection that was reset.
+      return null;
     } on SocketException {
       return null;
     } finally {

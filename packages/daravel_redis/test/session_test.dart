@@ -6,6 +6,8 @@ import 'package:daravel_redis/daravel_redis.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
 
+import 'support/fake_redis.dart';
+
 /// `SESSION_DRIVER=redis` as Laravel 12 lays it out
 /// (`SessionManager::createRedisDriver`, `CacheBasedSessionHandler`,
 /// `RedisStore::put`): `SETEX` of the key `REDIS_PREFIX` + `CACHE_PREFIX` +
@@ -133,6 +135,99 @@ void main() {
     });
   });
 
+  group('a session that did not change', () {
+    const id = 'ASessionOfFortyCharactersThatIsReadAgain';
+    final payload = phpSerialize({
+      '_token': 'token',
+      '_flash': {'old': <Object?>[], 'new': <Object?>[]},
+    });
+    late FakeRedis redis;
+    late CacheSessionHandler handler;
+    late Application app;
+    late String key;
+
+    setUp(() async {
+      redis = await FakeRedis.listen();
+      addTearDown(redis.stop);
+      app = await boot({'REDIS_URL': redis.url, 'SESSION_LIFETIME': '30'});
+      handler = await handlerOf(app);
+      key = 'shop-database-shop-cache-$id';
+      await app.run(() => handler.write(id, payload));
+      redis.commands.clear();
+    });
+
+    Future<Session> visit() async {
+      final session = Session(name: 's', handler: handler, id: id);
+      await session.start();
+      await session.save();
+      return session;
+    }
+
+    test('is renewed for its lifetime by one PEXPIRE', () async {
+      final asked = <List<String>>[];
+      redis.answer = (args, _) {
+        asked.add(args);
+        return null;
+      };
+      await app.run(visit);
+      expect(asked.last, ['PEXPIRE', key, '${30 * 60 * 1000}']);
+      expect(redis.commands.where((name) => name != 'SELECT'), [
+        'GET',
+        'PEXPIRE',
+      ]);
+    });
+
+    test('is written for a Redis user without PEXPIRE, asked once', () async {
+      redis.answer = (args, _) => args.first == 'PEXPIRE'
+          ? "-NOPERM User shop has no permissions to run the 'pexpire' command"
+          : null;
+      final sessions = await app.run(
+        () async => [await visit(), await visit()],
+      );
+      expect(sessions.map((session) => session.isGone), [false, false]);
+      expect(redis.commands.where((name) => name != 'SELECT'), [
+        'GET',
+        'PEXPIRE',
+        'SET',
+        'GET',
+        'SET',
+      ]);
+    });
+
+    test('is written while Redis is busy, and renewed again after', () async {
+      redis.answer = (args, _) => args.first == 'PEXPIRE'
+          ? '-BUSY Redis is busy running a script.'
+          : null;
+      await app.run(visit);
+      redis.answer = null;
+      await app.run(visit);
+      expect(redis.commands.where((name) => name != 'SELECT'), [
+        'GET',
+        'PEXPIRE',
+        'SET',
+        'GET',
+        'PEXPIRE',
+      ]);
+    });
+
+    test('gets a 503 of a server that is gone, after one try', () async {
+      await app.run(() async {
+        final session = Session(name: 's', handler: handler, id: id);
+        await session.start();
+        redis.answer = (args, _) => '-LOADING Redis is loading the dataset.';
+        await expectLater(
+          session.save(),
+          throwsA(isA<ServiceUnavailableHttpException>()),
+        );
+        expect(session.lostChanges(), isFalse);
+        expect(redis.commands.last, 'PEXPIRE');
+        redis.answer = null;
+        expect((await visit()).isGone, isFalse);
+        expect(redis.commands.last, 'PEXPIRE');
+      });
+    });
+  });
+
   final url = Platform.environment['DARAVEL_TEST_REDIS'];
   group('round trip', tags: ['integration'], () {
     if (url == null || url.isEmpty) {
@@ -191,7 +286,15 @@ void main() {
         expect(await handler.read(id), 'two');
         // For the whole lifetime again.
         expect(await raw.command(['TTL', key]), greaterThan(60));
+        await raw.command(['EXPIRE', key, 60]);
+        expect(await handler.renew(id), isTrue);
+        expect(await handler.read(id), 'two');
+        expect(
+          await raw.command(['PTTL', key]),
+          inInclusiveRange(30 * 60000 - 5000, 30 * 60000),
+        );
         expect(await handler.remove(id), isTrue);
+        expect(await handler.renew(id), isFalse);
         expect(await handler.replace(id, 'three'), isFalse);
         expect(await handler.read(id), isNull);
         expect(await handler.remove(id), isFalse);

@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'no_delay.dart';
+
 /// A server for tests that say themselves what is answered, and when. It
 /// takes any login. A prepared statement has one integer parameter and gives
 /// it back as the column `n`. `SELECT 1` gives a row, `@@aurora_version` and an
@@ -14,7 +16,17 @@ final class FakeMySql {
     final fake = FakeMySql._(
       await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
     );
-    fake._server.listen((socket) => _Session(fake, socket));
+    fake._server.listen((socket) {
+      if (fake.open >= fake.room) {
+        final (code, message) = fake.refusal(++fake.refused);
+        socket
+          ..done.ignore()
+          ..add(MySqlReply.error(code, message, 0))
+          ..close().ignore();
+        return;
+      }
+      _Session(fake, socket);
+    });
     return fake;
   }
 
@@ -42,8 +54,29 @@ final class FakeMySql {
   /// The texts that came.
   final List<String> texts = [];
 
+  /// How often it was asked to KILL a statement.
+  int get kills => texts.where((text) => text.startsWith('KILL QUERY')).length;
+
+  /// The values that are answered once with the error of a killed statement.
+  final Set<int?> fails = {};
+
+  /// That error: most servers give 1317, some another one for a sort.
+  (int, String) killError = (1317, 'Query execution was interrupted');
+
   /// How many connections were opened.
   int connections = 0;
+
+  /// How many of them are open now.
+  int open = 0;
+
+  /// How many it lets in at once (`max_connections`), and how often it
+  /// refused one more.
+  int room = 1 << 30;
+  int refused = 0;
+
+  /// The error of the nth refusal, from 1.
+  (int, String) Function(int nth) refusal = (_) =>
+      (1040, 'Too many connections');
 
   void drop() {
     for (final socket in _sockets) {
@@ -144,9 +177,11 @@ abstract final class MySqlReply {
 final class _Session {
   _Session(this._fake, this._socket) {
     _fake._sockets.add(_socket);
-    _fake.connections++;
+    _fake
+      ..connections += 1
+      ..open += 1;
+    noDelay(_socket);
     _socket
-      ..setOption(SocketOption.tcpNoDelay, true)
       ..done.ignore()
       ..add(
         MySqlReply.packet(0, [
@@ -156,7 +191,14 @@ final class _Session {
           ...[...ascii.encode('mysql_native_password'), 0],
         ]),
       );
-    _socket.listen(_read, onError: (_) {}, onDone: _socket.destroy);
+    _socket.listen(
+      _read,
+      onError: (_) {},
+      onDone: () {
+        _fake.open--;
+        _socket.destroy();
+      },
+    );
   }
 
   final FakeMySql _fake;
@@ -214,10 +256,12 @@ final class _Session {
         case 0x17 || 0x0e:
           await _fake.before(value);
           _socket.add(
-            _fake.answer(
-              value,
-              value == null ? MySqlReply.ok() : MySqlReply.row([value]),
-            ),
+            _fake.fails.remove(value)
+                ? MySqlReply.error(_fake.killError.$1, _fake.killError.$2)
+                : _fake.answer(
+                    value,
+                    value == null ? MySqlReply.ok() : MySqlReply.row([value]),
+                  ),
           );
         case 0x16:
           _socket.add([

@@ -157,6 +157,9 @@ final class UpstreamProxy {
       throw const HttpException(504, 'Gateway Timeout');
     } on IOException {
       throw const HttpException(502, 'Bad Gateway');
+    } on OSError {
+      // A connection that is reset the moment it is made: no IOException.
+      throw const HttpException(502, 'Bad Gateway');
     } finally {
       // On any failure before the answer (a timeout, the network, or the
       // client's body refused as too large half way): without this the
@@ -291,6 +294,8 @@ final class UpstreamProxy {
     } on TimeoutException {
       return null;
     } on IOException {
+      return null;
+    } on OSError {
       return null;
     } finally {
       if (!complete) {

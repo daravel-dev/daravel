@@ -23,15 +23,66 @@ void main() {
     expect(await ok(['x'], 'contains:x,y'), isFalse);
     expect(await ok({'k': 'x'}, 'contains:x'), isTrue);
     expect(await ok('x', 'contains:x'), isFalse);
+    // PHP 8's `in_array($parameter, $value)`.
+    for (final (item, parameter, found) in <(Object?, String, bool)>[
+      (true, '1', true),
+      (true, 'x', true),
+      (true, '0', false),
+      (false, '0', true),
+      (false, 'false', false),
+      (null, 'null', false),
+      ('01', '1', true),
+      ('1.0', '1', true),
+      ('1x', '1', false),
+      (1.0, '1', true),
+      (<Object?>[1], '[1]', false),
+    ]) {
+      expect(
+        await ok([item], 'contains:$parameter'),
+        found,
+        reason: '$item contains $parameter',
+      );
+    }
     expect(await errors({'a': <Object>[]}, {'a': 'contains:x'}), {
       'a': ['The a field is missing a required value.'],
     });
   });
 
-  test('doesnt_contain: none of the values, compared strictly', () async {
+  test('doesnt_contain: none of the values, each item as text', () async {
     expect(await ok(['x'], 'doesnt_contain:y'), isTrue);
     expect(await ok(['x'], 'doesnt_contain:x,y'), isFalse);
-    expect(await ok([1], 'doesnt_contain:1'), isTrue, reason: 'int 1 !== "1"');
+    // Laravel 13.48: `in_array((string) $element, $parameters, true)`, and
+    // an array has no such text.
+    for (final (item, parameter, found) in <(Object?, String, bool)>[
+      (1, '1', true),
+      (true, '1', true),
+      (true, 'true', false),
+      (false, '', true),
+      (false, '0', false),
+      (null, '', true),
+      (null, 'null', false),
+      ('01', '1', false),
+      ('1.0', '1', false),
+      (1.0, '1', true),
+      (1.5, '1.5', true),
+      (<Object?>[1], '1', false),
+      (<String, Object?>{'a': 1}, 'Array', false),
+    ]) {
+      expect(
+        (await errors(
+          {
+            'a': [item],
+          },
+          {
+            'a': [
+              Rules.doesntContain([parameter]),
+            ],
+          },
+        )).isEmpty,
+        !found,
+        reason: '$item contains $parameter',
+      );
+    }
     expect(
       await errors(
         {

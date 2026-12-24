@@ -46,7 +46,8 @@ AWS_VISIBILITY=private            # atau public: objek mendapat x-amz-acl public
 Dengan `FILESYSTEM_DISK=s3`, boot gagal selama key, secret, atau bucket
 masih kosong. Tanpa variabel itu, bucket tetap tersedia sebagai
 `Storage.disk('s3')` di samping `local` dan `public`. `withS3(disk: 'media')`
-mendaftarkannya dengan nama lain.
+mendaftarkannya dengan nama lain, dan boot gagal dengan cara yang sama pada
+`FILESYSTEM_DISK=media`.
 
 ### Provider lain
 
@@ -77,7 +78,7 @@ final png = await Storage.disk('s3').getBytes('avatars/$userId.png');
 
 // Copied inside S3: the bytes do not pass through the server.
 await Storage.disk('s3').copy('a.pdf', 'archive/a.pdf');
-// One request per 1000 paths.
+// Asks for each path whether it is there, then one request per 1000.
 await Storage.disk('s3').delete(['old/1.txt', 'old/2.txt']);
 final files = await Storage.disk('s3').allFiles('reports');
 ```

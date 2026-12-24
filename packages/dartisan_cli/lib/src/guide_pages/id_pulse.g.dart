@@ -164,7 +164,9 @@ isolate beserta request-nya; `PULSE_STORAGE_ALLOW_SQLITE=true` mengizinkannya
 untuk satu server atau test. `CreatePulseTables` membuat tabel di
 `PULSE_DB_CONNECTION` (atau di `CreatePulseTables(connection: ...)`),
 hanya yang belum ada: dengan Pulse di koneksi tersendiri, `migrate:fresh`
-mengosongkan koneksi default dan menjalankannya lagi tanpa error. Kolom
+mengosongkan koneksi default dan menjalankannya lagi tanpa error, dan
+rollback hanya menghapus tabel di sana yang kosong: tabel yang berisi baris
+dibiarkan, dan log menyebut statement yang menghapusnya. Kolom
 `instance` memuat 160 karakter, sehingga index-nya muat dalam key 768 byte
 InnoDB dengan page 4 KB.
 
@@ -184,7 +186,8 @@ request dashboard di dalam transaksi berjalan di koneksinya sendiri.
 Bila dipanggil langsung di dalam transaksi seperti itu, atau di dalam
 transaksi di koneksi lain yang sendirinya berjalan di dalam transaksi di
 koneksi storage, `store` milik storage database tidak menulis apa pun dan
-menjawab `false` alih-alih menunggu transaksi itu (di SQLite, selamanya);
+menjawab `false` alih-alih menjadi bagian transaksi itu, yang rollback-nya
+akan menghilangkan datanya;
 tulisan berikutnya membawa datanya. Bacaan dashboard yang memakai koneksi
 transaksi itu (storage database, storage apa pun yang di-bind aplikasi,
 ukuran antrean database dan job yang gagal) menjadi savepoint transaksi

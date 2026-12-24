@@ -185,6 +185,27 @@ void main() {
         expect(await queue.size('default'), 0);
       });
 
+      test('(2d) reservationOf: held, ended, lost, gone', () async {
+        await queue.push(JobPayload.forJob(const _Job()), queue: 'default');
+        final a = (await queue.pop('default'))!;
+        expect(await queue.reservationOf(a), ReservationState.held);
+        await queue.release(a, Duration.zero);
+        expect(await queue.reservationOf(a), ReservationState.ended);
+        expect(await queue.extend(a), isNull, reason: 'it is not taken back');
+        final b = (await queue.pop('default'))!;
+        expect(await queue.reservationOf(a), ReservationState.lost);
+        expect(await queue.reservationOf(b), ReservationState.held);
+        await client.command(['DEL', '${prefix}daravel:$kind:{default}']);
+        expect(
+          await queue.reservationOf(b),
+          engine == RedisQueueEngine.stream
+              ? ReservationState.ended
+              : ReservationState.held,
+        );
+        await queue.delete(b);
+        expect(await queue.reservationOf(b), ReservationState.gone);
+      });
+
       test('(3) a release after the job was deleted makes no job', () async {
         final (a, b) = await taken();
         await queue.delete(b);

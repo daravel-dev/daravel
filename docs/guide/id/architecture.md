@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:f6ffe793467e -->
+<!-- sha256:d9992fc94af6 -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -166,8 +166,79 @@ di-bind. Container ini bukan `get_it`: service scoped hidup di zone milik
 request, sehingga request yang berjalan bersamaan tidak pernah melihat
 instance milik yang lain.
 
+Singleton dibuat oleh request pertama yang membutuhkannya, dan semua request
+berikutnya mendapat instance yang sama. Karena itu factory-nya tidak bisa
+mengambil apa pun yang menjadi milik request pertama tadi: service scoped,
+`Request.current`, user, session, nilai `Context`, atau locale yang dipilih
+request itu. Factory tersebut mendapat `ScopeRequiredException` yang menyebut
+keduanya. Apa yang dibuat factory lewat `bind` dihitung sebagai bagian dari
+singleton. Ada dua jalan keluar: daftarkan service itu dengan `scoped` juga,
+atau biarkan ia menyimpan container dan bertanya saat dipakai:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-scope -->
+```dart
+/// A singleton: it keeps the container, not this request's audit.
+final class Invoices {
+  Invoices(this._container);
+  final Container _container;
+
+  String paidBy() => _container.make<RequestAudit>().request.ip;
+}
+
+// .withBindings((c) => c.singleton(Invoices.new))
+```
+<!-- /include -->
+
+`singleton(factory, keepsScoped: true)` mengizinkannya untuk satu binding:
+semua request berikutnya lalu mendapat apa yang dimiliki request pertama. Factory
+`async` harus meminta service scoped-nya sebelum `await` pertamanya: sesudah itu
+scope request pertama mungkin sudah berakhir, dan memintanya melempar `StateError`.
+
+Pekerjaan yang dimulai factory dan ditinggalkan berjalan, misalnya isi fungsi
+`async` setelah `await` pertamanya, timer, atau stream yang ia dengarkan, tidak
+punya scope: service scoped ditolak juga di sana, `Request.current` bernilai
+`null`, baris log tidak punya request id, dan pekerjaan itu tidak ikut dibatalkan
+bersama request pertama. Pemanggilan yang tanpa scope akan menulis untuk seluruh
+isolate, seperti `Context.add` atau `setCurrentLocale`, melempar `StateError`.
+Pekerjaan itu tetap berada di dalam transaksi request tersebut, bila ada, dan
+selama ia berjalan, hasil yang dikembalikan request itu tetap tertahan di memori.
+Karena itu loop atau stream yang hidup selama proses berjalan tempatnya di
+`runDetached`, yang tidak melakukan keduanya.
+
+Singleton yang berupa `Future` dibuat satu kali, juga untuk request yang
+memintanya saat ia belum selesai. Bila gagal, setiap request yang menunggunya
+mendapat error-nya, dan request berikutnya yang meminta membuatnya lagi. `Future`
+itu harus dibuat oleh factory sendiri atau diambil dari container. `Future` yang
+sudah dibuat sebelumnya, misalnya saat aplikasi dimulai, tidak memberi tahu
+request bila gagal, dan request itu terus menunggu: jalankan pekerjaan seperti itu
+di dalam `SharedResult`, lalu kembalikan `value`-nya.
+
+`dartisan doctor` menemukan singleton seperti ini sebelum ada request yang
+mengalaminya. Ia membuat setiap singleton yang terdaftar, di dalam request
+buatannya sendiri, dan gagal untuk setiap yang ditolak, beserta file dan baris yang
+memintanya, jadi `doctor --production` sebelum deploy berhenti di situ. Factory yang membuka
+koneksi atau memulai sesuatu juga melakukannya di `doctor`. Pengecekan yang sama
+di test aplikasi Anda:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-check -->
+```dart
+test('no singleton takes what belongs to one request', () async {
+  final failed = await app.buildSingletons();
+  expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
+});
+```
+<!-- /include -->
+
+Tidak ada middleware yang berjalan untuk request itu, jadi ia tidak punya
+session, user, locale, atau nilai `Context`: baca sendiri factory yang memintanya
+hanya kalau ada. Singleton yang gagal dibuat karena alasan lain menjadi catatan
+di `doctor` dan tidak menggagalkannya: key yang tidak diatur di sana, atau tipe
+yang tidak didaftarkan siapa pun. Perhatikan yang kedua: kalau tipe itu
+dimasukkan middleware ke request, seperti `Session`, singleton tersebut ditolak
+di request yang sebenarnya.
+
 ## Zone sebagai pengganti state global
-<!-- sha256:e6f492dd5121 -->
+<!-- sha256:fc60c118e307 -->
 
 Request PHP dimulai dari proses yang kosong; server Dart menangani banyak
 request sekaligus dalam satu proses. Daravel memberi setiap request, job di
@@ -177,6 +248,18 @@ me-resolve dari zone saat ini lebih dulu, sehingga user yang sedang login,
 request id di baris log, atau transaksi yang aktif tetap milik request yang
 sedang berjalan, bahkan ketika request lain sedang tertahan di sebuah
 `await`.
+
+Pekerjaan yang dimulai sebuah request tanpa ditunggu dengan `await` (timer,
+future, stream yang didengarkan) tetap memakai scope request itu, bukan scope
+request lain yang kebetulan sedang berjalan. Scope berakhir setelah jawaban
+dikirim dan `terminate()` selesai. Sesudah itu service scoped, `Auth`, dan
+`Context` melempar `StateError`, `Request.current` bernilai `null`, locale
+kembali ke locale aplikasi, dan baris log tidak punya request id. Baca dulu apa
+yang dibutuhkan pekerjaan itu sebelum memulainya lalu teruskan nilainya, atau
+dispatch sebuah job, yang ikut membawa `Context`. Untuk pekerjaan yang berjalan
+selama proses hidup, pakai `runDetached`: sejak awal ia tidak punya scope. Jangan
+panggil `App.setLocale` di sana: di luar scope, yang berubah adalah locale
+aplikasi.
 
 Transaksi memakai mekanisme yang sama: `DB.transaction` menaruh executor-nya
 di zone, pemanggilan bersarang menjadi savepoint, dan job di queue atau

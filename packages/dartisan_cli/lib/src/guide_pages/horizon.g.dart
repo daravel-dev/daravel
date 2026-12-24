@@ -346,7 +346,10 @@ worker last reported, and the memory, database and Redis queues check it
 (`AttemptReclaimableQueueDriver`): a job that left the worker just before
 it went down (released, or failed with tries left) and that another worker
 reserved since stays with that worker, and the master logs that it was no
-longer the killed worker's reservation. A queue driver of your own that
+longer the killed worker's reservation. On Redis the worker reports the identity of
+its reservation too (`ReservationReclaimableQueueDriver`), so the same holds
+for a job that was retried since and has as many attempts again. A queue driver
+of your own that
 implements only `ReclaimableQueueDriver` is reclaimed by id, as before.
 Laravel Horizon hands no job back: there a killed worker's job waits for
 `retry_after`. A job whose worker went down while Horizon stops does so too
@@ -383,6 +386,17 @@ jobs are read from the queue, a failed job's payload and exception from
 | `process` (default) | The memory of the process that runs Horizon, shared by its isolates | Nothing. The dashboard must be served by that process: `serve --embed-worker=horizon`, or `horizon --dashboard` | At most 1 000 jobs per status; gone when the process ends |
 | `database` | The tables `horizon_jobs`, `horizon_job_counts`, `horizon_job_tags`, `horizon_monitored_tags` and `horizon_snapshots`, on `HORIZON_STORE_CONNECTION` | `CreateHorizonTables()` in `withMigrations` | No limit on the number of jobs |
 | `redis` | Keys that start with `REDIS_PREFIX` and the hash tag `{daravel:horizon}`, on `HORIZON_STORE_CONNECTION` | `daravel_redis` and `withRedis()`; without it the boot stops | At most `HORIZON_STORE_MAX_PER_STATUS` jobs per status; the counts are kept apart and not cut by that limit |
+
+`CreateHorizonTables` makes its tables on `HORIZON_STORE_CONNECTION` when
+`HORIZON_STORE` is `database`, only those not there yet. The `migrations`
+table stays on the default connection. On another connection a rollback drops
+only the tables that are empty. One with rows stays, and the log names it, the
+connection and the statement that drops it. An application that ran the
+migration before it chose this connection has the tables on the default one
+and the migration recorded as run, so `migrate` has nothing to do: the log
+then says which connection has no tables. Run `delete from migrations where
+migration = '0001_01_01_000010_create_horizon_tables'` on the default
+connection, then `dartisan migrate`. The old tables stay until you drop them.
 
 Every store keeps completed and silenced jobs for 60 minutes, failed jobs
 and the jobs of monitored tags for 7 days, and the last 24 snapshots per
@@ -489,7 +503,7 @@ of a dashboard tab. Paths are under `HORIZON_PATH/api`.
 | `GET /metrics/jobs`, `/metrics/jobs/{name}`, `/metrics/queues`, `/metrics/queues/{queue}` | The names that have snapshots, and the snapshots of one |
 | `GET /jobs/pending`, `/jobs/completed`, `/jobs/silenced`, `/jobs/failed` | Lists, paged with `limit` (50, at most 500) and `starting_at` |
 | `GET /jobs/{uuid}`, `GET /jobs/failed/{uuid}` | One recorded job; a failed one with its payload and exception |
-| `POST /jobs/retry/{uuid}` | Pushes a failed job back onto its queue |
+| `POST /jobs/retry/{uuid}` | Pushes a failed job back onto its queue. 409 while the job is still in it (Redis): its worker has not removed it yet |
 | `POST /jobs/retry-all` | Pushes back at most 1 000 failed jobs, or 10 seconds' worth, per request. It answers how many are `remaining`; call again with the `after` and `up_to` it gave. 409 while another one runs |
 
 ## Commands

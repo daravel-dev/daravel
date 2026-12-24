@@ -125,7 +125,10 @@ final class BroadcastConfig implements ConfigSection {
       ),
       scaling: env.boolean('REVERB_SCALING_ENABLED', false),
       scalingDriver: env.string('REVERB_SCALING_DRIVER', 'database'),
-      scalingConnection: env.maybeString('REVERB_SCALING_CONNECTION'),
+      scalingConnection: switch (env.maybeString('REVERB_SCALING_CONNECTION')) {
+        null || '' => null,
+        final name => name,
+      },
       scalingPoll: env.duration(
         'REVERB_SCALING_POLL',
         const Duration(milliseconds: 100),
@@ -170,7 +173,8 @@ final class BroadcastConfig implements ConfigSection {
   /// How many bytes may wait to be sent to one client before it is closed
   /// with 4100 as too slow to read (`REVERB_MAX_BUFFERED_BYTES`, 1 MiB):
   /// a paused tab or a phone on a bad network otherwise made the server
-  /// queue every frame published to its channels in memory.
+  /// queue every frame published to its channels in memory. What waits for
+  /// a subscription on its way is held to the same limit.
   final int maxBufferedBytes;
 
   /// [maxBufferedBytes] unless `REVERB_MAX_BUFFERED_BYTES` says otherwise.

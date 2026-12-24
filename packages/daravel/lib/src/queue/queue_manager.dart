@@ -24,6 +24,7 @@ import '../foundation/exceptions.dart';
 import '../logging/context.dart';
 import '../logging/logger.dart';
 import 'drivers.dart';
+import 'failure_record.dart';
 import 'job.dart';
 
 /// `QUEUE_*` configuration (`config/queue.php` parity).
@@ -63,7 +64,10 @@ final class QueueConfig implements ConfigSection {
           _ => 'process',
         },
       ),
-      signalStore: env.maybeString('QUEUE_SIGNAL_STORE'),
+      signalStore: switch (env.maybeString('QUEUE_SIGNAL_STORE')) {
+        null || '' => null,
+        final name => name,
+      },
     );
   }
 
@@ -171,14 +175,14 @@ final class QueueFake {
 /// destructor); awaiting it yields the driver job id (`null` when a unique
 /// job was skipped) or the push's error. A failed push nobody awaits is
 /// logged; when it is the unique lock that cannot be taken, for a job that
-/// waits for a transaction to commit, that transaction rolls back with the
-/// error. To commit without the job, handle the error (`catchError`,
-/// `ignore`).
+/// waits for a transaction to commit, or a push onto the `database` queue
+/// within that transaction, the transaction rolls back with the error. To
+/// commit without the job, handle the error (`catchError`, `ignore`).
 final class PendingDispatch implements Future<Object?> {
   /// A dispatch of [job], pushed in a microtask.
   PendingDispatch(this._manager, this.job) {
     final db = _manager.database;
-    if (db == null || !db.inTransaction) {
+    if (db == null || !db.callbacksWait) {
       scheduleMicrotask(_start);
       return;
     }
@@ -189,7 +193,7 @@ final class PendingDispatch implements Future<Object?> {
       _start();
       started.complete();
     });
-    unawaited(db.holdOpen(() => started.future));
+    unawaited(db.holdOpen(() => started.future, innermost: true));
   }
 
   final QueueManager _manager;
@@ -297,7 +301,8 @@ enum JobOutcome {
   /// The job finished and was removed.
   processed,
 
-  /// The job was put back on the queue for a later attempt.
+  /// The job was put back on the queue for a later attempt, or its
+  /// reservation ran out here and it is left to the worker that takes it.
   released,
 
   /// The job asked to be removed without failing.
@@ -363,6 +368,13 @@ final class JobProcessor {
       QueueLockKeys.debounce(job.displayName, job.debounceId);
   final DateTime Function() _clock;
 
+  /// The name the application gave the connection of a driver; set by the
+  /// [QueueManager]. The driver knows only its kind (`database`), which
+  /// several connections can share: a job recorded under that would be
+  /// retried on another one.
+  String Function(QueueDriver driver) _nameOf = _ownName;
+  static String _ownName(QueueDriver driver) => driver.name;
+
   /// How many jobs can run again after a timeout with their handler still
   /// running (Dart cannot cancel it): released, or still reserved because
   /// the queue could not be told. The worker stops when it grows, so the
@@ -385,8 +397,12 @@ final class JobProcessor {
   /// How long a release has while the handler still runs.
   static const Duration _releasePatience = Duration(seconds: 10);
 
-  /// How many handlers were given up past their timeout, whatever became of
-  /// their jobs. Any of them may still run, and keep this process alive.
+  /// How long the middleware around a handler past its timeout has to end.
+  static const Duration _unwindPatience = Duration(seconds: 5);
+
+  /// How many handlers, or middleware before them, were given up past the
+  /// timeout, whatever became of their jobs. Any of them may still run, and
+  /// keep this process alive.
   int abandonedHandlers = 0;
 
   /// Processes [queued] from [driver]. [tries]/[backoff] override the job's
@@ -406,31 +422,68 @@ final class JobProcessor {
     Duration? extendEvery,
     void Function(QueuedJob job, DateTime until)? onReservationExtended,
   }) {
+    return _processHeld(
+      driver,
+      queued,
+      _hold(
+        driver,
+        queued,
+        patience: timeout ?? queued.payload.timeout,
+        every: extendEvery,
+        onExtended: onReservationExtended,
+      ),
+      tries: tries,
+      backoff: backoff,
+      timeout: timeout,
+    );
+  }
+
+  /// [process] for a job whose reservation is kept already ([_hold]).
+  Future<JobOutcome> _processHeld(
+    QueueDriver driver,
+    QueuedJob queued,
+    _Reservation reservation, {
+    required int? tries,
+    required List<Duration>? backoff,
+    required Duration? timeout,
+  }) {
     final caller = CancellationToken.current;
     return CancellationToken.uncancellable(
       () => _process(
         driver,
         queued,
+        reservation,
         caller: caller,
         tries: tries,
         backoff: backoff,
         timeout: timeout,
-        extendEvery: extendEvery,
-        onReservationExtended: onReservationExtended,
-      ),
+      ).whenComplete(reservation.end),
     );
   }
 
-  Future<JobOutcome> _process(
+  _Reservation _hold(
     QueueDriver driver,
     QueuedJob queued, {
+    required Duration patience,
+    required Duration? every,
+    required void Function(QueuedJob job, DateTime until)? onExtended,
+  }) => _Reservation(
+    driver,
+    queued,
+    patience: patience,
+    every: every,
+    onExtended: onExtended,
+    logger: logger,
+  );
+
+  Future<JobOutcome> _process(
+    QueueDriver driver,
+    QueuedJob queued,
+    _Reservation reservation, {
     required CancellationToken? caller,
     required int? tries,
     required List<Duration>? backoff,
     required Duration? timeout,
-    required Duration? extendEvery,
-    required void Function(QueuedJob job, DateTime until)?
-    onReservationExtended,
   }) async {
     final payload = queued.payload;
     final Job job;
@@ -440,7 +493,15 @@ final class JobProcessor {
       // An unknown job name, or a fromJson that throws on this payload (one
       // written by another release): retrying cannot help, and letting it
       // escape ended the worker with the row re-reserved for the next one.
-      await _fail(driver, queued, error, stackTrace, job: null);
+      reservation.end();
+      await _fail(
+        driver,
+        queued,
+        error,
+        stackTrace,
+        job: null,
+        maxTries: tries ?? payload.maxTries,
+      );
       return .failed;
     }
     unawaited(_releaseAgain()); // Also where no worker loop runs (`sync`).
@@ -466,12 +527,14 @@ final class JobProcessor {
                     'again in ${wait.inSeconds}s'}: $error',
         );
         if (!last) {
+          reservation.end();
           await driver.release(queued, wait);
           return .released;
         }
         // Rather an older one too often than the newest one never.
       }
       if (superseded) {
+        reservation.end();
         await _finish(driver, queued, payload);
         return .deleted;
       }
@@ -480,13 +543,13 @@ final class JobProcessor {
       id: queued.id,
       attempt: queued.attempts,
       queue: queued.queue,
-      connection: driver.name,
+      connection: _nameOf(driver),
       payload: payload.data,
       maxTries: maxTries == 0 ? null : maxTries,
     );
     await _announce(
       JobProcessing(
-        connection: driver.name,
+        connection: _nameOf(driver),
         queue: queued.queue,
         jobName: payload.jobName,
         jobId: queued.id,
@@ -511,6 +574,7 @@ final class JobProcessor {
       // WithoutOverlapping, or abandoned past its timeout) fails without
       // running, instead of being released for ever. So does one whose
       // driver cannot count another attempt (the database queue at 255).
+      reservation.end();
       await _fail(
         driver,
         queued,
@@ -520,17 +584,22 @@ final class JobProcessor {
         ),
         StackTrace.current,
         job: job,
+        maxTries: maxTries,
       );
       return .failed;
     }
     final limit = timeout ?? payload.timeout;
     _warnRetryAfter(driver, payload.displayName, limit);
-    final heartbeat = _heartbeat(
-      driver,
-      queued,
-      every: extendEvery,
-      onExtended: onReservationExtended,
-    );
+    if (!await reservation.begin()) {
+      logger?.warning(
+        'Job ${queued.id} on queue [${queued.queue}] was held up past '
+        'retry_after before its handler began, by a listener or by work that '
+        'blocked this isolate: it is left to the worker that takes it next.',
+        <String, Object?>{'job_id': queued.id},
+      );
+      await _giveBackIfGone(driver, queued);
+      return .released;
+    }
     final stopwatch = Stopwatch()..start();
     Object? error;
     StackTrace? trace;
@@ -541,6 +610,7 @@ final class JobProcessor {
     // and started attempt 2 beside attempt 1 in this very worker.
     (Object, StackTrace)? stray;
     var running = true;
+    Timer? alarm;
     if (caller != null) {
       ctx.cancellation.follow(caller);
     }
@@ -555,26 +625,48 @@ final class JobProcessor {
             'job',
             (_) async {
               Context.current.hydrate(payload.context);
-              await _runWithMiddleware(ctx, job, () async {
-                // Only this timer is the job's timeout: a TimeoutException
-                // of the handler's own (an HTTP client's) is an ordinary
-                // failure, retried with backoff, as it was not before.
-                ctx.cancellation.expireIn(limit, ctx.givenUp);
+              // The time limit is that of the attempt, middleware included:
+              // one that waits for ever would keep the job reserved, and the
+              // worker, for ever. While the handler runs, the middleware
+              // around it hears of the timeout as the handler's error, and
+              // has [_unwindPatience] to clean up.
+              final handlerGivenUp = Completer<Never>()..future.ignore();
+              final attemptGivenUp = Completer<Never>()..future.ignore();
+              var handling = false;
+              TimeoutExceededException pastLimit() =>
+                  TimeoutExceededException(payload.displayName, limit);
+              void leave() {
+                ctx.cancelled = true;
+                attemptGivenUp.completeError(pastLimit(), StackTrace.current);
+              }
+
+              void giveUp() {
+                if (!timedOut) {
+                  timedOut = true;
+                  abandonedHandlers++;
+                  if (!handling) {
+                    return leave();
+                  }
+                  ctx.cancelled = true;
+                  handlerGivenUp.completeError(pastLimit(), StackTrace.current);
+                } // Else the handler heard of it first, and has ended.
+                alarm = Timer(_unwindPatience, leave);
+              }
+
+              // Only this timer is the job's timeout: a TimeoutException of
+              // the handler's own (an HTTP client's) is an ordinary failure,
+              // retried with backoff.
+              ctx.cancellation.expireIn(limit, ctx.givenUp);
+              alarm = Timer(limit, giveUp);
+              final chain = _runWithMiddleware(ctx, job, () async {
+                if (timedOut) {
+                  // The middleware went on too late: the job was released or
+                  // failed, and may run elsewhere.
+                  throw pastLimit();
+                }
+                handling = true;
                 try {
-                  await job
-                      .handle(ctx)
-                      .timeout(
-                        limit,
-                        onTimeout: () {
-                          ctx.cancelled = true;
-                          abandonedHandlers++;
-                          timedOut = true;
-                          throw TimeoutExceededException(
-                            payload.displayName,
-                            limit,
-                          );
-                        },
-                      );
+                  await Future.any([job.handle(ctx), handlerGivenUp.future]);
                 } on OperationCancelledException {
                   if (!ctx.cancellation.expired) {
                     rethrow;
@@ -582,9 +674,12 @@ final class JobProcessor {
                   // A query stopped at the same moment, heard of before the
                   // timer: the same timeout, with a handler that has ended.
                   timedOut = true;
-                  throw TimeoutExceededException(payload.displayName, limit);
+                  throw pastLimit();
+                } finally {
+                  handling = false;
                 }
               });
+              await Future.any([chain, attemptGivenUp.future]);
             },
             onUncaughtError: (e, s) {
               if (running && stray == null) {
@@ -601,15 +696,23 @@ final class JobProcessor {
           ),
         ),
       );
+    } on OperationCancelledException catch (e, s) {
+      // A middleware's own query, stopped at that moment as the handler's is.
+      timedOut |= ctx.cancellation.expired;
+      error = timedOut
+          ? TimeoutExceededException(payload.displayName, limit)
+          : e;
+      trace = s;
     } catch (e, s) {
       error = e;
       trace = s;
     } finally {
       running = false;
+      alarm?.cancel();
       ctx.cancellation
         ..unfollow()
         ..disarm();
-      heartbeat?.cancel();
+      reservation.end();
     }
     final strayError = stray;
     if (error == null && strayError != null) {
@@ -633,10 +736,12 @@ final class JobProcessor {
           debounce,
         );
       }
-      await _finish(driver, queued, payload);
+      if (!await _finish(driver, queued, payload)) {
+        return .released; // Another worker runs it, and announces it.
+      }
       await _announce(
         JobProcessed(
-          connection: driver.name,
+          connection: _nameOf(driver),
           queue: queued.queue,
           jobName: payload.jobName,
           jobId: queued.id,
@@ -692,7 +797,7 @@ final class JobProcessor {
                   !ctx.lockStoreFailed && await _exceptionsExhausted(payload));
     await _announce(
       JobExceptionOccurred(
-        connection: driver.name,
+        connection: _nameOf(driver),
         queue: queued.queue,
         jobName: payload.jobName,
         jobId: queued.id,
@@ -705,7 +810,14 @@ final class JobProcessor {
     );
     if (exhausted) {
       final removed = await orStillReserved(
-        _fail(driver, queued, error, trace ?? StackTrace.current, job: job),
+        _fail(
+          driver,
+          queued,
+          error,
+          trace ?? StackTrace.current,
+          job: job,
+          maxTries: maxTries,
+        ),
       );
       if (!removed) {
         stillReserved();
@@ -771,18 +883,14 @@ final class JobProcessor {
       }
     }
     await driver.release(queued, delay);
+    await _giveBackIfGone(driver, queued);
     return .released;
   }
 
   /// Laravel's `markJobAsFailedIfAlreadyExceedsMaxAttempts`: past
   /// `retryUntil`, or reserved more times than [maxTries] allows.
-  bool _alreadyExceeded(JobPayload payload, int attempts, int maxTries) {
-    final retryUntil = payload.retryUntil;
-    if (retryUntil != null) {
-      return _clock().millisecondsSinceEpoch ~/ 1000 > retryUntil;
-    }
-    return maxTries > 0 && attempts > maxTries;
-  }
+  bool _alreadyExceeded(JobPayload payload, int attempts, int maxTries) =>
+      FailureRecord.exceedsTries(payload, attempts, maxTries, _clock());
 
   /// Whether a job that ran past its timeout on attempt [attempts] fails
   /// now rather than being tried again: Laravel's timeout handler, in its
@@ -831,6 +939,7 @@ final class JobProcessor {
       error,
       stackTrace ?? StackTrace.current,
       job: job,
+      maxTries: payload.maxTries,
     );
   }
 
@@ -859,75 +968,16 @@ final class JobProcessor {
   void _warnRetryAfter(QueueDriver driver, String job, Duration timeout) {
     if (driver is! ReservingQueueDriver ||
         timeout < driver.retryAfter ||
-        !_retryAfterWarned.add('${driver.name}:$job')) {
+        !_retryAfterWarned.add('${_nameOf(driver)}:$job')) {
       return;
     }
     logger?.warning(
       'Job $job may run for ${timeout.inSeconds}s, which is not less than '
-      'retry_after (${driver.retryAfter.inSeconds}s) of the [${driver.name}] '
+      'retry_after (${driver.retryAfter.inSeconds}s) of the [${_nameOf(driver)}] '
       'queue. The worker keeps a running job reserved, but a worker that '
       'stops responding leaves it to another only after retry_after: set '
       'QUEUE_RETRY_AFTER above the longest job timeout.',
     );
-  }
-
-  /// Keeps [queued] reserved while it runs: extends it every [every]
-  /// (half `retry_after` by default), so a job running longer than that is
-  /// not reserved again by another worker and run twice at once. An
-  /// [ExtendingQueueDriver] says until when; [onExtended] hears it.
-  ///
-  /// One extension at a time: a tick while the previous one is still on
-  /// its way (a slow database) is skipped, not queued behind it.
-  Timer? _heartbeat(
-    QueueDriver driver,
-    QueuedJob queued, {
-    Duration? every,
-    void Function(QueuedJob job, DateTime until)? onExtended,
-  }) {
-    if (driver is! ReservingQueueDriver) {
-      return null;
-    }
-    final interval = every ?? driver.retryAfter ~/ 2;
-    if (interval <= Duration.zero) {
-      return null;
-    }
-    var inFlight = false;
-    Future<void> extendOnce() async {
-      DateTime? until;
-      try {
-        if (driver is ExtendingQueueDriver) {
-          until = await driver.extend(queued);
-        } else {
-          await driver.touch(queued);
-        }
-      } on Object catch (error) {
-        logger?.warning(
-          'Could not extend the reservation of job ${queued.id}: $error',
-        );
-      } finally {
-        inFlight = false;
-      }
-      if (until != null && onExtended != null) {
-        try {
-          onExtended(queued, until);
-        } on Object catch (error, stackTrace) {
-          logger?.error(
-            'onReservationExtended failed for job ${queued.id}',
-            error: error,
-            stackTrace: stackTrace,
-          );
-        }
-      }
-    }
-
-    // A wall-clock timer: a frozen test clock must not stop it.
-    return Timer.periodic(interval, (_) {
-      if (inFlight) {
-        return;
-      }
-      inFlight = true;
-      unawaited(extendOnce());
-    });
   }
 
   /// Dispatches a job lifecycle event. A listener that throws is logged:
@@ -1018,11 +1068,19 @@ final class JobProcessor {
   /// in Laravel's `CallQueuedHandler`: a worker killed in between leaves a job
   /// that runs again, which every job has to bear, and not an id whose
   /// dispatches are skipped until [Job.uniqueFor] ends (a year by default).
-  Future<void> _finish(
+  ///
+  /// False, with nothing removed or given back, when another worker has taken
+  /// the job: it runs there, and its lock keeps a third one away until then.
+  ///
+  /// For a job that [failed], false whenever the removal was refused, also
+  /// because the job is gone; and nothing is asked after that, as a question
+  /// that fails would hide the refusal.
+  Future<bool> _finish(
     QueueDriver driver,
     QueuedJob queued,
-    JobPayload payload,
-  ) async {
+    JobPayload payload, {
+    bool failed = false,
+  }) async {
     if (payload.uniqueKey != null &&
         driver is DatabaseQueue &&
         _locksIn(driver)) {
@@ -1031,12 +1089,17 @@ final class JobProcessor {
           () async {
             // In the order of a dispatch, against deadlocks.
             await _giveBack(payload);
-            await driver.delete(queued);
+            if (!await driver.deleteOwned(queued) &&
+                (failed || await _isLost(driver, queued))) {
+              throw const _NotOwner(); // The driver warned.
+            }
           },
           connection: driver.connection,
           attempts: _failAttempts,
         );
-        return;
+        return true;
+      } on _NotOwner {
+        return false;
       } on Object catch (error) {
         // One by one: the removal goes on trying for longer than this did.
         logger?.debug(
@@ -1045,8 +1108,53 @@ final class JobProcessor {
         );
       }
     }
+    if (payload.uniqueKey != null) {
+      if (await _isLost(driver, queued)) {
+        await driver.delete(queued); // Does nothing, and warns.
+        return false;
+      }
+      await _releaseUnique(payload);
+    }
+    if (driver is! OwnershipQueueDriver) {
+      await driver.delete(queued);
+      return true;
+    }
+    return await driver.deleteOwned(queued) ||
+        !failed && !await _isLost(driver, queued);
+  }
+
+  /// Whether another worker has reserved [queued] since this one did.
+  static Future<bool> _isLost(QueueDriver driver, QueuedJob queued) async =>
+      switch (driver) {
+        ReservationQueueDriver() => await driver.reservationOf(queued) == .lost,
+        OwnershipQueueDriver() => !await driver.owns(queued),
+        _ => false,
+      };
+
+  /// Gives back the unique lock of a job that was cleared while a worker had
+  /// it: it does not run again, and nobody else would. The dispatch's own
+  /// lock only, so one whose payload does not name the owner keeps it: the job
+  /// may have ended at another worker, and the lock be a later dispatch's.
+  Future<void> _giveBackIfGone(QueueDriver driver, QueuedJob queued) async {
+    final payload = queued.payload;
+    if (payload.uniqueKey == null ||
+        payload.uniqueOwner == null ||
+        driver is! ReservationQueueDriver) {
+      return;
+    }
+    try {
+      if (await driver.reservationOf(queued) != .gone) {
+        return;
+      }
+    } on Object catch (error) {
+      // What was to be done with the job is done: this must not undo it.
+      logger?.warning(
+        'Could not ask whether job ${queued.id} was cleared; its unique lock '
+        'stays: $error',
+      );
+      return;
+    }
     await _releaseUnique(payload);
-    await driver.delete(queued);
   }
 
   /// Whether the unique locks are rows of the database [driver] works on.
@@ -1152,15 +1260,17 @@ final class JobProcessor {
   /// reserved the job since ([OwnershipQueueDriver]): this worker ran past
   /// `retry_after` and the job runs elsewhere, so it is not failed here.
   /// In the transaction the removal decides (and the record is rolled
-  /// back); otherwise the driver is asked before the record.
+  /// back). Otherwise the driver is asked before the record, and when the
+  /// removal is refused all the same, because another worker took the job in
+  /// between, the record is taken back ([FailureRecord.takeBack]).
   ///
   /// A record refused because `failed_jobs` holds the job's uuid already
-  /// does not decide by itself (a retry whose old row is still there, a row
-  /// restored from a backup, another app sharing the table): ownership
-  /// does. When the job is no longer this worker's (another worker failed
-  /// it: two reservations at 255 attempts, or a failure between asking and
-  /// recording), it is not failed here; when it still is, or the driver
-  /// cannot tell (`sync`, `memory`), the error is thrown, as before.
+  /// does not decide by itself: ownership does. When the job is no longer
+  /// this worker's (another worker failed it: two reservations at 255
+  /// attempts, or a failure between asking and recording), it is not failed
+  /// here; when it still is, or the driver cannot tell (`sync`, `memory`),
+  /// the row there is of an earlier failure, and the new record takes its
+  /// place ([FailureRecord.insteadOf]).
   ///
   /// A deadlock ends the whole transaction (PostgreSQL refuses its other
   /// statements, MySQL and MariaDB have rolled it back), so it is run again
@@ -1174,13 +1284,16 @@ final class JobProcessor {
     QueueDriver driver,
     QueuedJob queued,
     Object error,
-    StackTrace stackTrace,
-  ) async {
-    Future<Object> record() => failedJobs.log(
-      connection: driver.name,
+    StackTrace stackTrace, {
+    required int maxTries,
+  }) async {
+    final record = FailureRecord(
+      failedJobs,
+      connection: _nameOf(driver),
       queue: queued.queue,
       payload: queued.raw,
       exception: '$error\n$stackTrace',
+      ran: error is! MaxAttemptsExceededException,
     );
     void notOwner() => logger?.warning(
       'Job ${queued.id} on queue [${queued.queue}] ran past retry_after: '
@@ -1204,7 +1317,7 @@ final class JobProcessor {
               // A savepoint: a unique violation must not abort the
               // transaction (PostgreSQL) before the removal decides.
               id = await driver.db.transaction(
-                record,
+                record.log,
                 connection: driver.connection,
               );
             } on UniqueConstraintViolationException catch (error, trace) {
@@ -1215,9 +1328,11 @@ final class JobProcessor {
               throw const _NotOwner(); // The driver warned.
             }
             if (recorded != null) {
-              // Still this worker's job: the uuid was there before. Rolled
-              // back, and thrown as it was before.
-              Error.throwWithStackTrace(recorded, recordedTrace!);
+              // Still this worker's job: the uuid was there before.
+              id = switch (await record.earlier()) {
+                final FailedJob earlier => await record.insteadOf(earlier),
+                null => Error.throwWithStackTrace(recorded, recordedTrace!),
+              };
             }
             // Of another store: once, however often this runs.
             if (_locksIn(driver)) {
@@ -1239,19 +1354,34 @@ final class JobProcessor {
       notOwner();
       return null;
     }
-    final Object id;
-    try {
-      id = await record();
-    } on UniqueConstraintViolationException {
-      if (driver is OwnershipQueueDriver && !await driver.owns(queued)) {
-        notOwner();
-        return null;
-      }
-      rethrow;
+    final id = await record.write(
+      owned: driver is OwnershipQueueDriver ? () => driver.owns(queued) : null,
+    );
+    if (id == null) {
+      notOwner();
+      return null;
     }
     var removed = true;
     try {
-      await _finish(driver, queued, queued.payload);
+      if (!await _finish(driver, queued, queued.payload, failed: true)) {
+        try {
+          await record.takeBack(
+            id,
+            last:
+                queued.attemptsExhausted ||
+                _alreadyExceeded(queued.payload, queued.attempts + 1, maxTries),
+          );
+        } on Object catch (error, trace) {
+          logger?.error(
+            'Job ${queued.id} on queue [${queued.queue}] is in failed_jobs '
+            'with the id $id, but another worker has it, or had',
+            error: error,
+            stackTrace: trace,
+            context: <String, Object?>{'job_id': queued.id},
+          );
+        }
+        return null; // The driver warned.
+      }
     } on Object catch (removeError, removeTrace) {
       removed = false;
       logger?.error(
@@ -1273,10 +1403,19 @@ final class JobProcessor {
     Object error,
     StackTrace stackTrace, {
     required Job? job,
+    required int maxTries,
   }) async {
-    final recorded = await _recordThenFinish(driver, queued, error, stackTrace);
+    final recorded = await _recordThenFinish(
+      driver,
+      queued,
+      error,
+      stackTrace,
+      maxTries: maxTries,
+    );
     if (recorded == null) {
-      return true; // Another worker runs it: no record, no hook, no event.
+      // Another worker runs it, or it was cleared: no record, no hook, no event.
+      await _giveBackIfGone(driver, queued);
+      return true;
     }
     final failedId = recorded.id;
     logger?.error(
@@ -1296,7 +1435,7 @@ final class JobProcessor {
     }
     await _announce(
       JobFailed(
-        connection: driver.name,
+        connection: _nameOf(driver),
         queue: queued.queue,
         jobName: queued.payload.jobName,
         jobId: queued.id,
@@ -1312,6 +1451,127 @@ final class JobProcessor {
   static DateTime _utcNow() => Clock.now().toUtc();
 }
 
+/// The reservation of a job that a worker holds.
+///
+/// It is extended every half `retry_after` (or as often as `every` says), so
+/// a job running longer than that is not reserved again by another worker and
+/// run twice at once. An [ExtendingQueueDriver] says until when.
+final class _Reservation {
+  _Reservation(
+    this._driver,
+    this._job, {
+    required this._patience,
+    required Duration? every,
+    required this._onExtended,
+    required this._logger,
+  }) {
+    final driver = _driver;
+    if (driver is! ReservingQueueDriver) {
+      return;
+    }
+    final half = driver.retryAfter ~/ 2;
+    final interval = every ?? half;
+    _due = interval < half ? interval : half;
+    if (interval > Duration.zero) {
+      // A wall-clock timer: a frozen test clock must not stop it.
+      _timer = Timer.periodic(interval, (_) => _tick());
+    }
+  }
+
+  final QueueDriver _driver;
+  final QueuedJob _job;
+  final void Function(QueuedJob job, DateTime until)? _onExtended;
+  final Logger? _logger;
+
+  /// How long it is extended before the handler begins: a listener that never
+  /// returns must not keep the job from the other workers for ever.
+  final Duration _patience;
+  final Stopwatch _held = Stopwatch()..start();
+  bool _begun = false;
+
+  Timer? _timer;
+  bool _inFlight = false;
+
+  /// After which time an extension was due.
+  Duration _due = Duration.zero;
+
+  /// Since when the queue is known to keep the job for this worker. The clock
+  /// too: a suspended machine stops the stopwatch.
+  final Stopwatch _sinceConfirmed = Stopwatch()..start();
+  DateTime _confirmedAt = Clock.now();
+
+  /// One extension at a time: a tick while the previous one is still on its
+  /// way (a slow database) is skipped, not queued behind it.
+  void _tick() {
+    if (_inFlight || !_begun && _held.elapsed >= _patience) {
+      return;
+    }
+    _inFlight = true;
+    unawaited(
+      _extend().then<void>((_) {}, onError: _notExtended).whenComplete(() {
+        _inFlight = false;
+      }),
+    );
+  }
+
+  void _notExtended(Object error) => _logger?.warning(
+    'Could not extend the reservation of job ${_job.id}: $error',
+  );
+
+  /// Asks the queue for more time; false when an [ExtendingQueueDriver] says
+  /// that nothing changed.
+  Future<bool> _extend() async {
+    final driver = _driver as ReservingQueueDriver;
+    final asked = Clock.now();
+    if (driver is! ExtendingQueueDriver) {
+      await driver.touch(_job);
+      return true;
+    }
+    final until = await driver.extend(_job);
+    if (until == null) {
+      return false;
+    }
+    _confirmedAt = asked;
+    _sinceConfirmed.reset();
+    try {
+      _onExtended?.call(_job, until);
+    } on Object catch (error, stackTrace) {
+      _logger?.error(
+        'onReservationExtended failed for job ${_job.id}',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+    return true;
+  }
+
+  /// The handler is to begin: whether the job is still this worker's. Asks
+  /// the queue only when an extension is overdue, which it is when what ran
+  /// until now blocked the isolate or took longer than [_patience].
+  Future<bool> begin() async {
+    _begun = true;
+    final driver = _driver;
+    if (driver is! ReservingQueueDriver ||
+        _sinceConfirmed.elapsed <= _due &&
+            Clock.now().difference(_confirmedAt) <= _due) {
+      return true;
+    }
+    // Also when it has not ended yet: it might before the next extension.
+    if (await _extend() && driver is ExtendingQueueDriver) {
+      return true;
+    }
+    return switch (_driver) {
+      final ReservationQueueDriver queue =>
+        await queue.reservationOf(_job) == .held,
+      final OwnershipQueueDriver queue => await queue.owns(_job),
+      _ => true,
+    };
+  }
+
+  /// Leaves the reservation as it is: the job is over here.
+  void end() => _timer?.cancel();
+}
+
 /// Another retry of all failed jobs holds the lock
 /// ([QueueManager.retryAllFailed]): two at once would push the same jobs
 /// twice.
@@ -1322,7 +1582,8 @@ final class RetryAllRunningException extends DaravelException {
 }
 
 /// A failed job [QueueManager.retryAllFailed] left in `failed_jobs`, with
-/// why: its payload could not be read, so it cannot run again.
+/// why: its payload could not be read, so it cannot run again, or it is still
+/// in its queue ([JobStillQueuedException]).
 typedef SkippedFailedJob = ({Object id, String uuid, String reason});
 
 /// What one call of [QueueManager.retryAllFailed] did.
@@ -1374,7 +1635,9 @@ final class QueueManager {
     this.lockStore,
     this._signalStore,
     this.logger,
-  });
+  }) {
+    processor._nameOf = _nameOf;
+  }
 
   /// The queue settings.
   final QueueConfig config;
@@ -1420,14 +1683,14 @@ final class QueueManager {
   /// Pushes the failed job [id] (its `failed_jobs` id or uuid) back onto
   /// the queue it failed on and forgets it, as `queue:retry` does (its
   /// unique lock is not taken again); the job, or null when no failed job
-  /// matches.
+  /// matches. Of two calls at once one pushes the job, and the other answers
+  /// null. Throws [JobStillQueuedException], and keeps the record, while the
+  /// job has not left a queue that knows it by its uuid (Redis).
   Future<FailedJob?> retryFailed(Object id) async {
     final failed = await processor.failedJobs.find(id);
-    if (failed == null) {
-      return null;
-    }
-    await _retry(failed);
-    return failed;
+    return failed != null && await _push(failed, _retryPayload(failed))
+        ? failed
+        : null;
   }
 
   /// The most skipped jobs a [RetryAllResult] lists ([RetryAllResult.
@@ -1452,7 +1715,8 @@ final class QueueManager {
   /// the job under way takes as long as the job itself.
   ///
   /// A job whose payload cannot be read stays in `failed_jobs` and is
-  /// reported as skipped (Laravel pushes such a payload as `null`); the
+  /// reported as skipped (Laravel pushes such a payload as `null`), and so is
+  /// one that has not left its queue yet ([JobStillQueuedException]); the
   /// others are still retried. Each call holds the lock `queue:retry-all`
   /// in [signalStore]: a second call while it runs, from another request or
   /// `dartisan`, throws [RetryAllRunningException] instead of pushing the
@@ -1514,18 +1778,27 @@ final class QueueManager {
         (budget != null && watch.elapsed >= budget);
     Future<void> handle(FailedJob failed) async {
       handled++;
-      final JobPayload payload;
-      try {
-        payload = _retryPayload(failed);
-      } on Object catch (error) {
+      void skip(Object error) {
         skippedCount++;
         if (skipped.length < maxSkippedReported) {
           skipped.add((id: failed.id, uuid: failed.uuid, reason: '$error'));
         }
         onSkipped?.call(failed, error);
-        return;
       }
-      await _push(failed, payload);
+
+      final JobPayload payload;
+      try {
+        payload = _retryPayload(failed);
+      } on Object catch (error) {
+        return skip(error);
+      }
+      try {
+        if (!await _push(failed, payload)) {
+          return; // Retried by another call since the page was read.
+        }
+      } on JobStillQueuedException catch (error) {
+        return skip(error);
+      }
       retried.add(failed.uuid);
       onRetried?.call(failed);
     }
@@ -1586,8 +1859,6 @@ final class QueueManager {
     );
   }
 
-  Future<void> _retry(FailedJob failed) => _push(failed, _retryPayload(failed));
-
   /// The payload [failed] runs again with: its unique lock is not taken
   /// again, and its retry window ([Job.retryUntil]) starts again, as in
   /// Laravel (`RetryCommand::refreshRetryUntil`), or a job retried after the
@@ -1617,14 +1888,63 @@ final class QueueManager {
         : Clock.now().millisecondsSinceEpoch ~/ 1000 + window.inSeconds;
   }
 
-  Future<void> _push(FailedJob failed, JobPayload payload) async {
+  /// Pushes [payload], the job of [failed], and deletes the record; false when
+  /// another retry does so, or has: pushed twice, the job would run twice.
+  Future<bool> _push(FailedJob failed, JobPayload payload) async {
     // A queue outside the database does not look at the token.
     CancellationToken.current?.throwIfCancelled();
-    await connection(failed.connection).push(payload, queue: failed.queue);
-    // It is queued again: a record left behind would be retried once more.
-    await CancellationToken.uncancellable(
-      () => processor.failedJobs.forget(failed.id),
+    final failedJobs = processor.failedJobs;
+    final driver = connection(failed.connection);
+    if (failedJobs is DatabaseFailedJobProvider &&
+        _canPushWithin(failedJobs, driver)) {
+      // The row goes first: another retry waits for it, and then finds none.
+      // It is back when the push fails or this process dies before the end.
+      return CancellationToken.uncancellable(
+        () => failedJobs.db.transaction(() async {
+          if (!await failedJobs.forget(failed.id)) {
+            return false;
+          }
+          await driver.push(payload, queue: failed.queue);
+          return true;
+        }, connection: failedJobs.connection),
+      );
+    }
+    final lock = signalStore?.lock(
+      'queue:retry:${failed.uuid}',
+      // On `sync` the push runs the job.
+      ttl: payload.timeout + const Duration(minutes: 1),
     );
+    if (lock != null && !await lock.acquire()) {
+      return false;
+    }
+    try {
+      if (await failedJobs.find(failed.id) == null) {
+        return false;
+      }
+      await driver.push(payload, queue: failed.queue);
+      // It is queued again: a record left behind would be retried once more.
+      await CancellationToken.uncancellable(() => failedJobs.forget(failed.id));
+      return true;
+    } finally {
+      await lock?.release();
+    }
+  }
+
+  /// Whether [driver] can push while a transaction holds the record. Not the
+  /// `sync` queue, which would run the job in it; and not a second SQLite
+  /// connection, which may be to the same file and wait for its write lock.
+  static bool _canPushWithin(
+    DatabaseFailedJobProvider records,
+    QueueDriver driver,
+  ) {
+    final db = records.db;
+    final fallback = db.config.defaultConnection;
+    return driver is! SyncQueue &&
+        (driver is! DatabaseQueue ||
+            db.dialectOf(records.connection) != SqlDialect.sqlite ||
+            identical(driver.db, db) &&
+                (driver.connection ?? fallback) ==
+                    (records.connection ?? fallback));
   }
 
   /// The connection named [name] (default: `QUEUE_CONNECTION`).
@@ -1649,6 +1969,17 @@ final class QueueManager {
     return _connections[resolved] = driver;
   }
 
+  /// The name [driver] was asked for by ([connection]); its own when it is
+  /// not one of this manager's.
+  String _nameOf(QueueDriver driver) {
+    for (final MapEntry(key: name, value: known) in _connections.entries) {
+      if (identical(known, driver)) {
+        return name;
+      }
+    }
+    return driver.name;
+  }
+
   /// Fluent dispatch; await the result to push.
   PendingDispatch dispatch(Job job) => PendingDispatch(this, job);
 
@@ -1663,7 +1994,9 @@ final class QueueManager {
   void route<T extends Job>({String? queue, String? connection}) =>
       _routes[T] = (queue: queue, connection: connection);
 
-  /// Pushes [job] onto its queue; returns its id.
+  /// Pushes [job] onto its queue; returns its id. Made in a transaction that
+  /// it belongs to and not awaited, a push that fails once the body has
+  /// returned rolls the transaction back.
   Future<Object?> push(
     Job job, {
     String? queue,
@@ -1713,7 +2046,7 @@ final class QueueManager {
     }
     final db = database;
     if ((afterCommit ?? config.afterCommit) && db != null) {
-      if (!db.inTransaction) {
+      if (!db.callbacksWait) {
         if (db.transactionLost) {
           // Cancelled work that goes on hears of it, as at a query.
           CancellationToken.current?.throwIfCancelled();
@@ -1745,19 +2078,21 @@ final class QueueManager {
       // The hook comes first: the transaction can roll back while the store
       // has not answered yet, and a later push must know that this lock is
       // on its way back ([_rolledBackTakes]).
-      final take = _LockTake();
-      db.afterRollback(take.rollBack);
+      final take = _LockTake(db);
+      take.afterRollback(() => _rollBack(take));
       // Nobody has to await a dispatch, and a lock store in the database
       // takes its locks inside this transaction: its end waits for them.
       final locks = job.uniqueId == null
           ? await _takeLocks(job, delay)
           : await db.holdOpen(
               () => _takeLocks(job, delay, take),
+              innermost: true,
               orFail:
                   'The transaction was rolled back: its body returned while '
                   'the unique lock of the job ${job.displayName} was being '
                   'taken, and the lock store has not answered.',
               unheard: unheard,
+              isPart: true,
             );
       if (locks == null) {
         if (take.rolledBack) {
@@ -1765,7 +2100,7 @@ final class QueueManager {
         }
         return null;
       }
-      await db.afterCommit(() async {
+      await db.afterCommitTo('pushing the job ${job.displayName}', () async {
         try {
           await _pushHeld(job, targetQueue, targetConnection, locks);
         } on Object catch (error, stackTrace) {
@@ -1793,6 +2128,30 @@ final class QueueManager {
       });
       return null;
     }
+    final driver = this.connection(targetConnection);
+    if (driver is DatabaseQueue &&
+        driver.db.inTransactionOn(driver.connection)) {
+      _LockTake? take;
+      if (job.uniqueId != null) {
+        // A rollback takes the row away, so it gives the lock back: a retry
+        // of the transaction would be skipped as a duplicate of nothing. That
+        // of the transaction the row is in, which need not be the innermost.
+        final held = take = _LockTake.withRows(driver.db, driver.connection);
+        held.afterRollback(() => _rollBack(held));
+      }
+      // Nobody has to await a dispatch, and its row belongs to what commits:
+      // the whole of it, the lock that comes first included.
+      return driver.db.holdOpen(
+        () => _pushNow(job, targetQueue, targetConnection, delay, take),
+        connection: driver.connection,
+        orFail:
+            'The transaction was rolled back: its body returned while the job '
+            '${job.displayName} was being put on the queue, and its lock '
+            'store or the database has not answered.',
+        unheard: unheard,
+        isPart: true,
+      );
+    }
     return _pushNow(job, targetQueue, targetConnection, delay);
   }
 
@@ -1809,10 +2168,14 @@ final class QueueManager {
     Job job,
     String queue,
     String connection,
-    Duration? delay,
-  ) async {
-    final locks = await _takeLocks(job, delay);
+    Duration? delay, [
+    _LockTake? take,
+  ]) async {
+    final locks = await _takeLocks(job, delay, take);
     if (locks == null) {
+      if (take?.rolledBack ?? false) {
+        _logDropped(job);
+      }
       return null;
     }
     return _pushHeld(job, queue, connection, locks);
@@ -1867,7 +2230,7 @@ final class QueueManager {
       );
       if (take.rolledBack) {
         if (locks != null) {
-          await _releaseAfterRollback(locks);
+          await _giveBack(locks);
         }
         return null;
       }
@@ -1881,17 +2244,118 @@ final class QueueManager {
     }
   }
 
-  /// Gives back [locks] of a push whose transaction has rolled back: through
-  /// the database manager, which runs it in a zone whose queries still work
-  /// (a lock store in the database), at once or when the transaction around
-  /// the failed one has ended. A push that waits for the lock waits for that
-  /// too.
-  Future<void> _releaseAfterRollback(_DispatchLocks locks) {
-    final released = Completer<void>();
-    database!.afterRollback(
-      () => locks.release().whenComplete(released.complete),
+  /// Undoes [take]: its transaction has rolled back. A lock that the store
+  /// has not answered for is given back by the push itself: waiting for it
+  /// here would hold up the caller of a transaction that timed out.
+  Future<void> _rollBack(_LockTake take) async {
+    take.rolledBack = true;
+    if (take.locks case final locks?) {
+      await _giveBack(locks);
+    }
+  }
+
+  /// Gives back [locks] of a push that queued nothing, where the queries of
+  /// the lock store work: a transaction around this may have ended. At once,
+  /// so that the next try of a transaction finds the lock free, unless the
+  /// store is in the database, on the connection of a broken transaction
+  /// around this: then when that one has ended ([_waiting]), and this returns
+  /// before.
+  Future<void> _giveBack(_DispatchLocks locks) async {
+    if (locks._released) {
+      return; // Or passed on: the lock is another push's by now.
+    }
+    final key = locks.uniqueKey;
+    if (key != null) {
+      _waiting.putIfAbsent(key, () => locks);
+    }
+    await DatabaseManager.afterwards(
+      () {
+        if (identical(_waiting[key], locks)) {
+          _waiting.remove(key);
+        }
+        return CancellationToken.uncancellable(() => _release(locks));
+      },
+      queries: [
+        for (final store in {lockStore?.store, lockStore?.lockStore})
+          if (store case DatabaseStore(:final db, :final connection))
+            (db, connection),
+      ],
     );
-    return released.future;
+  }
+
+  /// Gives back [locks] now. A unique lock that the store did not take back
+  /// is left to the next push of its id here ([_waiting]), and is tried again
+  /// for the other processes ([_releaseAgain]).
+  Future<void> _release(_DispatchLocks locks) async {
+    await locks.release();
+    final key = locks.uniqueKey;
+    if (locks._released || key == null) {
+      return;
+    }
+    if (_unreleased.length < 1000 || _unreleased.containsKey(locks)) {
+      _waiting.putIfAbsent(key, () => locks);
+      _unreleased.putIfAbsent(locks, Clock.now);
+    }
+  }
+
+  /// The locks of jobs that will never be queued and that are not given back
+  /// yet, by lock key: the next push here takes one over, or it would be
+  /// skipped as a duplicate of such a job.
+  final Map<String, _DispatchLocks> _waiting = {};
+
+  /// Those of [_waiting] that the store did not take back, and since when.
+  final Map<_DispatchLocks, DateTime> _unreleased = Map.identity();
+  bool _releasing = false;
+  int _releasesFailed = 0;
+  final Stopwatch _releaseWait = Stopwatch();
+
+  /// Tries the locks of [_unreleased] again, as the worker does those of its
+  /// finished jobs: at a push and when a worker looks for a job, at first at
+  /// once, after a failure a second later and then less often, up to once in
+  /// half a minute, for an hour. No timer: it would keep a command running.
+  ///
+  /// The caller does not wait, and may be in a transaction that rolls back,
+  /// so this runs outside of its zone.
+  void _releaseAgain() {
+    if (_unreleased.isEmpty ||
+        _releasing ||
+        _releaseWait.isRunning &&
+            _releaseWait.elapsed <
+                Duration(
+                  seconds: math.min(30, 1 << math.min(_releasesFailed - 1, 5)),
+                )) {
+      return;
+    }
+    _releasing = true;
+    unawaited(
+      Zone.root.run(() async {
+        try {
+          for (final MapEntry(key: locks, value: since)
+              in _unreleased.entries.toList()) {
+            if (!locks._released &&
+                Clock.now().difference(since) < const Duration(hours: 1)) {
+              await _giveBack(locks);
+              if (!locks._released) {
+                _releasesFailed++;
+                _releaseWait
+                  ..reset()
+                  ..start();
+                return;
+              }
+            } else if (identical(_waiting[locks.uniqueKey], locks)) {
+              _waiting.remove(locks.uniqueKey);
+            }
+            _unreleased.remove(locks);
+          }
+          _releasesFailed = 0;
+          _releaseWait
+            ..stop()
+            ..reset();
+        } finally {
+          _releasing = false;
+        }
+      }),
+    );
   }
 
   /// The unique locks being taken for transactions, by lock key.
@@ -1947,20 +2411,32 @@ final class QueueManager {
     final ttl = job.uniqueFor == Duration.zero
         ? const Duration(days: 365)
         : job.uniqueFor;
-    final unique = store.lock(uniqueKey, ttl: ttl);
+    // As the same owner, whom the store lets take it again. What still waits
+    // to give it back then leaves it alone.
+    final left = _waiting.remove(uniqueKey)?..passOn();
+    // Not only when they are tried again: while the store is down, each push
+    // of one id would leave one more there, until no other has a place.
+    _unreleased.remove(left);
+    final unique = store.lock(uniqueKey, ttl: ttl, owner: left?.unique?.owner);
     final locks = _DispatchLocks(uniqueKey, unique, delay, job, logger);
     try {
       if (await unique.acquire()) {
+        if (store.store case DatabaseStore(:final db, :final connection)) {
+          // Its row may be in another transaction than the push waits for.
+          db.afterRollbackAtOnceOn(connection, () {
+            locks.isLost = true;
+          });
+        }
         return locks;
       }
     } catch (_) {
       // The store may have the key, and only its answer is lost.
-      if (take == null || database!.inTransaction) {
-        await locks.release();
+      if (take == null || take.isOpen) {
+        await _release(locks);
       } else if (take.rolledBack) {
         // Not waited for, here or by the next push: on a database of one
         // connection that push may hold the one this needs.
-        unawaited(_releaseAfterRollback(locks));
+        unawaited(_giveBack(locks));
       } else {
         // The transaction can only roll back now, which gives it back. Not
         // waited for: its body may still run, and wait for this push.
@@ -2002,14 +2478,27 @@ final class QueueManager {
   }
 
   /// Pushes [job] holding [locks], and makes a debounced one the newest once
-  /// it is queued; a failed push gives back what was taken.
+  /// it is queued; a failed push gives back what was taken, and so does the
+  /// rollback of a transaction the row lands in. That need not be the one the
+  /// job waited for: an after-commit callback runs in the transaction around
+  /// it.
   Future<Object?> _pushHeld(
     Job job,
     String queue,
     String connection,
     _DispatchLocks locks,
   ) async {
+    _releaseAgain(); // Here: this push has taken over the one of its id.
     try {
+      if (locks.isLost) {
+        final unique = locks.unique!;
+        if (!await unique.acquire()) {
+          // Another dispatch took it meanwhile, and its job is the one.
+          _logSkipped(job, job.uniqueId!, locks.uniqueKey!, unique.ttl);
+          return null;
+        }
+        locks.isLost = false;
+      }
       final driver = this.connection(connection);
       Future<Object?> pushed() => driver.push(
         JobPayload.forJob(
@@ -2022,6 +2511,13 @@ final class QueueManager {
         delay: locks.wait,
       );
       final debounce = job.debounceFor;
+      if (driver is DatabaseQueue &&
+          (locks.unique != null || debounce != null)) {
+        driver.db.afterRollbackAtOnceOn(
+          driver.connection,
+          () => _giveBack(locks),
+        );
+      }
       if (debounce != null) {
         CancellationToken.current?.throwIfCancelled();
         final store = lockStore;
@@ -2043,14 +2539,24 @@ final class QueueManager {
           ..owner = token
           ..replaced = replaced
           ..undoDebounce = undo;
+        // Now: the body of the transaction may end while the push runs.
+        final inTransaction =
+            driver is DatabaseQueue &&
+            driver.db.inTransactionOn(driver.connection);
+        final keysInTransaction = keys.isInTransaction;
         // The sync queue runs the job here, and a cancel must reach it.
         final id = driver is SyncQueue
             ? await pushed()
             : await CancellationToken.uncancellable(pushed);
         final db = database;
-        if (db != null && (driver is DatabaseQueue || keys.isInTransaction)) {
-          // The row is there once the transaction around it commits, and a
+        if (inTransaction) {
+          // The row is there once the transaction it is in commits, and a
           // statement that fails in one would end it.
+          await driver.db.afterCommitOn(
+            driver.connection,
+            () => _own(keys, locks),
+          );
+        } else if (db != null && keysInTransaction) {
           await db.afterCommit(() => _own(keys, locks));
         } else {
           await _own(keys, locks);
@@ -2065,7 +2571,7 @@ final class QueueManager {
       // Nothing was queued: a unique lock left behind would skip every
       // dispatch of this id for `uniqueFor` (a year by default), and the
       // burst of a debounced one would be counted from this dispatch.
-      await locks.release();
+      await _giveBack(locks);
       rethrow;
     }
   }
@@ -2393,7 +2899,7 @@ final class QueueWorker {
     _queues ??= List<String>.unmodifiable(options.queues);
     _logger?.info(
       'Processing jobs from [${queues.join(', ')}] on connection '
-      '[${driver.name}].',
+      '[${manager._nameOf(driver)}].',
     );
     final timeout = options.timeout;
     if (timeout != null &&
@@ -2401,7 +2907,7 @@ final class QueueWorker {
         timeout >= driver.retryAfter) {
       _logger?.warning(
         '--timeout=${timeout.inSeconds} is not less than retry_after '
-        '(${driver.retryAfter.inSeconds}s) of the [${driver.name}] queue: a '
+        '(${driver.retryAfter.inSeconds}s) of the [${manager._nameOf(driver)}] queue: a '
         'job of a worker that stops responding runs again elsewhere only '
         'after retry_after. Set QUEUE_RETRY_AFTER above the timeout.',
       );
@@ -2573,6 +3079,7 @@ final class QueueWorker {
   Future<bool> runNextJob(QueueDriver driver, WorkerOptions options) async {
     final processor = manager.processor;
     unawaited(processor._releaseAgain());
+    manager._releaseAgain();
     if (_paused) {
       return false;
     }
@@ -2604,6 +3111,15 @@ final class QueueWorker {
           }
         }
         final before = processor.timedOutAndReleased;
+        // From here on, not from the start of the handler: what runs before
+        // it may take longer than the reservation.
+        final reservation = processor._hold(
+          driver,
+          job,
+          patience: options.timeout ?? job.payload.timeout,
+          every: options.extendEvery,
+          onExtended: options.onReservationExtended,
+        );
         try {
           Object? failWith;
           if (options.failBeforeRun case final ask?) {
@@ -2618,16 +3134,16 @@ final class QueueWorker {
             }
           }
           if (failWith != null) {
+            reservation.end();
             await processor.failReserved(driver, job, failWith);
           } else {
-            await processor.process(
+            await processor._processHeld(
               driver,
               job,
+              reservation,
               tries: options.tries,
               backoff: options.backoff,
               timeout: options.timeout,
-              extendEvery: options.extendEvery,
-              onReservationExtended: options.onReservationExtended,
             );
           }
         } finally {
@@ -2665,12 +3181,14 @@ final class QueueWorker {
           stackTrace: stackTrace,
         );
         try {
-          await processor.failedJobs.log(
-            connection: driver.name,
+          await FailureRecord(
+            processor.failedJobs,
+            connection: manager._nameOf(driver),
             queue: error.queue,
             payload: error.raw,
             exception: '$error\n$stackTrace',
-          );
+            ran: false,
+          ).write();
         } on Object catch (logError, logTrace) {
           _failed(
             'Could not record failed job ${error.id}; it stays in the queue '
@@ -2802,6 +3320,26 @@ final class _Debounce {
     ttl: _grace * 2,
   );
 
+  /// Takes back the [start] of a burst that the dispatch of [moment] wrote,
+  /// unless there was another dispatch since: it counts from this start, or
+  /// from one of its own (the database took ours away with the transaction).
+  ///
+  /// No store deletes a value under a condition on another, so it looks again
+  /// afterwards. A dispatch takes its moment before it reads the start: one
+  /// that read ours before it went is seen here, and gets it back.
+  Future<void> _undoStart(int start, int moment, Duration ttl) async {
+    // The `database` store keeps a counter as a plain number, as Laravel does.
+    Future<bool> isLast() async =>
+        await store.getIntact(_countKey, foreign: int.tryParse) == moment;
+    if (await store.get<int>(_firstKey) != start || !await isLast()) {
+      return;
+    }
+    await store.forget(_firstKey);
+    if (!await isLast()) {
+      await store.add(_firstKey, start, ttl: ttl);
+    }
+  }
+
   /// The job runs: a dispatch from now on is the first of a new burst.
   Future<void> endBurst() => store.forget(_firstKey);
 
@@ -2848,8 +3386,9 @@ final class _Debounce {
     final ttl = _lifeAfter(wait);
     final first = await store.get<int>(_firstKey);
     if (first == null) {
-      await store.put(_firstKey, _now, ttl: ttl);
-      return (owner, current, false, () => store.forget(_firstKey));
+      final start = _now;
+      await store.put(_firstKey, start, ttl: ttl);
+      return (owner, current, false, () => _undoStart(start, moment, ttl));
     }
     if (_now - first >= maxWait.inMilliseconds) {
       await store.forget(_firstKey);
@@ -2924,9 +3463,18 @@ final class _DispatchLocks {
   String? replaced;
   Future<void> Function()? undoDebounce;
 
+  /// Whether a rollback took the unique lock away, in a database store, from
+  /// a job that is still to be pushed.
+  bool isLost = false;
+
+  /// Whether there is nothing to give back: false again after a store that
+  /// failed, which may still have the unique lock.
   bool _released = false;
 
-  /// Gives back the one it holds, once.
+  /// Leaves the lock to another push, which has its owner.
+  void passOn() => _released = true;
+
+  /// Gives back the one it holds, once; again after a store that failed.
   Future<void> release() async {
     if (_released) {
       return;
@@ -2938,6 +3486,7 @@ final class _DispatchLocks {
         await CancellationToken.uncancellable(undo);
       }
     } on Object catch (error, stackTrace) {
+      _released = unique == null; // A job has a unique lock or a debounce.
       logger?.error(
         'Could not undo the locks of a failed push of ${job.displayName}',
         error: error,
@@ -2949,6 +3498,24 @@ final class _DispatchLocks {
 
 /// The unique lock a push inside a transaction is taking.
 final class _LockTake {
+  /// For a push that waits for the innermost transaction.
+  _LockTake(DatabaseManager db)
+    : afterRollback = db.afterRollbackAtOnce,
+      _isOpen = (() => db.callbacksWait);
+
+  /// For a push that puts its row in the transaction on [connection].
+  _LockTake.withRows(DatabaseManager db, String? connection)
+    : afterRollback = ((callback) =>
+          db.afterRollbackAtOnceOn(connection, callback)),
+      _isOpen = (() => db.inTransactionOn(connection));
+
+  /// Runs a callback when the transaction of the push rolls back.
+  final void Function(FutureOr<void> Function() callback) afterRollback;
+  final bool Function() _isOpen;
+
+  /// Whether the body of that transaction still runs.
+  bool get isOpen => _isOpen();
+
   bool rolledBack = false;
 
   /// The lock, once the store gave it, or failed, before a rollback.
@@ -2957,14 +3524,6 @@ final class _LockTake {
   /// Completes when the store has answered, and the lock of a transaction
   /// that rolled back meanwhile is given back.
   final Completer<void> settled = Completer<void>();
-
-  /// Gives the lock back. One the store has not answered for is given back
-  /// by the push itself: waiting for it here would hold up the caller of a
-  /// transaction that timed out.
-  Future<void> rollBack() async {
-    rolledBack = true;
-    await locks?.release();
-  }
 }
 
 /// Thrown inside the failed-job transaction to roll the record back when

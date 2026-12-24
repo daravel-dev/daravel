@@ -13,7 +13,7 @@ import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_lints/daravel_lints.dart';
 import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
-import 'package:meta/meta.dart' show visibleForTesting;
+import 'package:meta/meta.dart' show internal, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../dartisan_cli.dart';
@@ -197,6 +197,7 @@ Future<List<DoctorCheck>> _nativeChecks(
     final backend =
         '${info.backend} '
         '${_resolvedVersion(root, info.backend) ?? info.backendVersion}';
+    final note = info.note == null ? '' : '\n         ${info.note}';
     final String? reason;
     try {
       reason = await engine.unavailableReason();
@@ -215,13 +216,13 @@ Future<List<DoctorCheck>> _nativeChecks(
           ? DoctorCheck(
               CheckStatus.ok,
               'Native: $package loads on this machine',
-              'Library: $backend (${info.platform}). Experimental.',
+              'Library: $backend (${info.platform}). Experimental.$note',
             )
           : DoctorCheck(
               CheckStatus.notice,
               'Native: $package does not run on this machine',
               '$reason\n         Library: $backend (${info.platform}). '
-                  'Experimental.',
+                  'Experimental.$note',
             ),
       if (selected == null)
         const DoctorCheck(
@@ -342,6 +343,46 @@ DoctorCheck? packageConfigCheck(String root, {required bool windows}) {
   return null;
 }
 
+/// The lines of the application in [trace], the innermost first, as
+/// `lib/app/reports.dart:12`: what the factory of a singleton went through,
+/// up to `Container.buildSingletons`. [root] is the project and [package] its
+/// name; in a build bundle, which has neither the sources nor the name, every
+/// package that is not Daravel's counts.
+@visibleForTesting
+List<String> projectFrames(StackTrace? trace, String? root, String? package) {
+  final frame = RegExp(r'\(((?:package|file):.+?\.dart):(\d+)(?::\d+)?\)$');
+  final lines = <String>{};
+  for (final line in '${trace ?? ''}'.split('\n')) {
+    if (line.contains('Container.buildSingletons')) {
+      break;
+    }
+    final match = frame.firstMatch(line.trimRight());
+    final uri = match == null ? null : Uri.tryParse(match[1]!);
+    if (uri == null) {
+      continue;
+    }
+    final String file;
+    if (uri.isScheme('package')) {
+      final [name, ...rest] = uri.pathSegments;
+      if (package == null
+          ? name.startsWith('daravel') || name == 'dartisan_cli'
+          : name != package) {
+        continue;
+      }
+      file = ['lib', ...rest].join('/');
+    } else {
+      final windows = RegExp('^/[A-Za-z]:/').hasMatch(uri.path);
+      final context = windows ? p.windows : p.posix;
+      final path = uri.toFilePath(windows: windows);
+      file = root != null && context.isWithin(root, path)
+          ? context.relative(path, from: root).replaceAll(r'\', '/')
+          : path;
+    }
+    lines.add('$file:${match![2]}');
+  }
+  return lines.toList();
+}
+
 /// The `daravel` server of [root]`/.mcp.json`, which a team commits and
 /// every machine of it starts: a warning when it starts in a way that
 /// fails, or is too slow for an MCP client, on some of them. `null` when
@@ -452,6 +493,140 @@ DoctorCheck? idleTransactionTimeoutCheck(ConnectionConfig? connection) {
     ),
     _ => null,
   };
+}
+
+/// How many short reads of the default [connection] use one connection at
+/// once (`DB_PGSQL_SHARED_READS`, `DB_MYSQL_SHARED_READS`), and whether the
+/// setting says so or the engine of [env]. `null` when nobody asked and none
+/// do.
+@internal
+DoctorCheck? sharedReadsCheck(ConnectionConfig? connection, Env env) {
+  final setting = switch (connection?.driver) {
+    'pgsql' => 'DB_PGSQL_SHARED_READS',
+    'mysql' || 'mariadb' => 'DB_MYSQL_SHARED_READS',
+    _ => null,
+  };
+  if (connection == null ||
+      setting == null ||
+      connection.driver == 'pgsql' &&
+          PostgresDriver.clientOf(connection.options['client']) ==
+              PostgresClient.package) {
+    return null;
+  }
+  final value = connection.options['shared_reads'];
+  final isSet = '${value ?? ''}'.trim().isNotEmpty;
+  final reads = isSet
+      ? PostgresDriver.sharedReadsOption(value)
+      : DatabaseConfig.defaultSharedReads(env, setting: setting);
+  if (reads < 2) {
+    return isSet
+        ? DoctorCheck(
+            CheckStatus.ok,
+            'Shared reads: none, each query has a connection to itself '
+            '($setting=$reads)',
+          )
+        : null;
+  }
+  final detail = [
+    if (!isSet) '$setting=0 gives each query a connection to itself.',
+    if (connection.driver != 'pgsql')
+      isSet
+          ? 'ProxySQL, MaxScale and Aurora refuse it.'
+          : 'Behind ProxySQL or MaxScale and on Aurora none share.',
+  ].join(' ');
+  return DoctorCheck(
+    CheckStatus.ok,
+    'Shared reads: up to $reads short reads use one connection when all are '
+    'taken (${isSet ? '$setting=$reads' : 'the default with '
+              'DARAVEL_ENGINE=native'})',
+    detail.isEmpty ? null : detail,
+  );
+}
+
+/// A notice when the server of the default [connection] runs on this machine
+/// and is reached over TCP, with the setting that takes its Unix socket.
+/// `null` for any other: also for one in a container whose port is published
+/// here, and for a tunnel or a pooler that can be told from the server.
+/// [select] asks the server; its socket is looked for, and never connected
+/// to: at that path may be another server, and the notice says so. [hasUrl]:
+/// the connection has a `DB_URL`, whose parts win over the other settings.
+@internal
+Future<DoctorCheck?> unixSocketCheck(
+  ConnectionConfig? connection,
+  Future<List<Map<String, Object?>>> Function(String sql) select, {
+  bool hasUrl = false,
+  String? hostname,
+  bool Function(String path)? isSocket,
+}) async {
+  final host = connection?.host;
+  if (connection == null ||
+      host == null ||
+      connection.unixSocket != null ||
+      Platform.isWindows ||
+      !(host.toLowerCase() == 'localhost' ||
+          (InternetAddress.tryParse(host)?.isLoopback ?? false))) {
+    return null;
+  }
+  final isThere =
+      isSocket ??
+      (path) =>
+          FileSystemEntity.typeSync(path) ==
+          FileSystemEntityType.unixDomainSock;
+  final isPostgres = DatabaseConfig.postgresDrivers.contains(connection.driver);
+  final Map<String, Object?> server;
+  try {
+    server = (await select(
+      isPostgres
+          ? "select host(inet_server_addr()) as host, "
+                "current_setting('port') as port"
+          : 'select @@hostname as host, @@port as port, @@socket as path',
+    )).single;
+  } catch (_) {
+    // A server that does not say: no advice.
+    return null;
+  }
+  final port = connection.port ?? (isPostgres ? 5432 : 3306);
+  if ('${server['port']}' != '$port') {
+    return null;
+  }
+  final String setting;
+  if (isPostgres) {
+    final address = InternetAddress.tryParse('${server['host']}');
+    // Where the packages of the systems put it, and PostgreSQL itself. Its
+    // own setting is for superusers to read.
+    final directory = const [
+      '/var/run/postgresql',
+      '/run/postgresql',
+      '/tmp',
+    ].where((path) => isThere('$path/.s.PGSQL.$port')).firstOrNull;
+    if (directory == null ||
+        address == null ||
+        !address.isLoopback ||
+        // At the far end of a tunnel.
+        (InternetAddress.tryParse(host) ?? address) != address) {
+      return null;
+    }
+    setting = 'DB_HOST=$directory';
+  } else {
+    final path = '${server['path'] ?? ''}';
+    if ('${server['host']}' != (hostname ?? Platform.localHostname) ||
+        !path.startsWith('/') ||
+        !isThere(path)) {
+      return null;
+    }
+    setting = 'DB_SOCKET=$path';
+  }
+  final hasTls = '${connection.options['sslmode'] ?? ''}'.trim().isNotEmpty;
+  return DoctorCheck(
+    CheckStatus.notice,
+    'The database is on this machine, and is reached over TCP',
+    '$setting connects over its Unix socket instead, which takes less CPU: 5 '
+        'to 10 % of a request with a few short statements. '
+        '${isPostgres && hasUrl ? 'Take the host out of DB_URL, where it wins (postgres://user:password@/database). ' : ''}'
+        '${hasTls ? 'It needs no TLS: take ${hasUrl ? 'DB_SSLMODE or the sslmode' : 'DB_SSLMODE'} out with it. ' : ''}'
+        'Look whose socket it is if several run here. '
+        '${isPostgres ? 'The `local` lines of pg_hba.conf say how it logs in there.' : "The account is then the one of 'localhost'."}',
+  );
 }
 
 /// The body limits a request of each type gets in [app] (served with
@@ -1357,6 +1532,20 @@ final class DoctorCommand extends DaravelCommand {
     if (idleTransactionTimeoutCheck(connection) case final check?) {
       checks.add(check);
     }
+    if (sharedReadsCheck(connection, app.env) case final check?) {
+      checks.add(check);
+    }
+    if (reachable) {
+      final url = app.env.maybeString('DB_URL') ?? '';
+      if (await unixSocketCheck(
+            connection,
+            DB.manager.select,
+            hasUrl: url.trim().isNotEmpty,
+          )
+          case final check?) {
+        checks.add(check);
+      }
+    }
     if (serve != null && db.sharesSqliteFile(serve.isolates)) {
       checks.add(
         DoctorCheck(
@@ -1577,6 +1766,8 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     checks.addAll(await waitingJobsChecks(app, reachable: reachable));
+    // Last: a factory may change what the checks above look at.
+    checks.addAll(await _singletonChecks(app, paths, root));
     return checks;
   }
 
@@ -1706,6 +1897,56 @@ final class DoctorCommand extends DaravelCommand {
       );
     }
     return checks;
+  }
+
+  /// Makes every singleton, as the first request that needs it would: an
+  /// error for each that takes what belongs to one request, which that
+  /// request would find as a `500`. One that fails for another reason (a key
+  /// that is not set here, say) is a note: it was not checked.
+  Future<List<DoctorCheck>> _singletonChecks(
+    Application app,
+    ProjectPaths? paths,
+    String? root,
+  ) async {
+    final failed = await app.buildSingletons();
+    final refused = <BindingKey, ScopeRequiredException>{
+      for (final MapEntry(:key, :value) in failed.entries)
+        if (value is ScopeRequiredException) value.singleton ?? key: value,
+    };
+    final others = [
+      for (final MapEntry(:key, :value) in failed.entries)
+        if (value is! ScopeRequiredException)
+          '$key: ${redactUrlInText('$value'.split('\n').first)}'
+              '${value is BindingResolutionException ? ' If a middleware puts '
+                        'it into the request, the singleton is refused there: '
+                        'let it keep the container and ask when it is used.' : ''}',
+    ];
+    return [
+      for (final MapEntry(:key, :value) in refused.entries)
+        DoctorCheck(
+          CheckStatus.error,
+          'Singleton $key takes what belongs to one request',
+          '${value.message}'
+              // ignore: invalid_use_of_internal_member (made for this)
+              '${switch (projectFrames(value.askedAt, root, paths?.packageName)) {
+                [] => '',
+                [final asked] => '\n         In $asked.',
+                [final asked, ..., final from] => '\n         In $asked, from $from.',
+              }}',
+        ),
+      if (others.isNotEmpty)
+        DoctorCheck(
+          CheckStatus.notice,
+          '${others.length} singleton(s) could not be built here, so whether '
+          'they take what belongs to one request is not known',
+          others.join('\n         '),
+        ),
+      if (failed.isEmpty)
+        const DoctorCheck(
+          CheckStatus.ok,
+          'Singletons take nothing that belongs to one request',
+        ),
+    ];
   }
 
   /// What must not reach production: no application key (an error even

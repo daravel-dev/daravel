@@ -71,7 +71,7 @@ void main() {
     final base = Directory.systemTemp.createTempSync('daravel_replace');
     addTearDown(() => base.deleteSync(recursive: true));
     final cache = CacheRepository(FileStore(base.path));
-    // Windows has one file for the order of all forgets.
+    // There is one file for the order of all keys.
     int files() => base
         .listSync(recursive: true)
         .whereType<File>()

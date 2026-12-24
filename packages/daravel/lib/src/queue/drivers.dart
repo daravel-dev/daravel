@@ -73,7 +73,7 @@ final class JobPayload {
       debounceOwner: debounceOwner,
       tags: List.unmodifiable(job.tags),
       // The dispatching request's Context travels with the job.
-      context: Context.current.dehydrate(),
+      context: Context.carried,
     );
   }
 
@@ -245,6 +245,7 @@ final class QueuedJob {
     required this.payload,
     required this.attempts,
     required this.raw,
+    this.reservation,
     this.reservedUntil,
     this.attemptsExhausted = false,
   });
@@ -266,6 +267,13 @@ final class QueuedJob {
 
   /// Attempts including the current one.
   final int attempts;
+
+  /// What tells this reservation from every other one of the job, also after
+  /// the job left the queue and was queued again under the same [id] with its
+  /// [attempts] starting anew: the Redis queue, whose ids are the uuids of the
+  /// jobs. Null when [id] and [attempts] tell, as with the database queue,
+  /// where a job that is queued again is a new row.
+  final String? reservation;
 
   /// Stored JSON (for `failed_jobs`).
   final String raw;
@@ -291,7 +299,9 @@ abstract interface class NonDatabaseQueueDriver implements QueueDriver {}
 
 /// Queue backend (BLUEPRINT_V2 §7.9.1).
 abstract interface class QueueDriver {
-  /// The connection's name.
+  /// The driver's own name, such as `database`. A job is recorded and
+  /// announced under the name its connection was registered by
+  /// (`ApplicationBuilder.withQueueDriver`), which may be another.
   String get name;
 
   /// Where the jobs live: one isolate, the process, or the cluster.
@@ -534,6 +544,23 @@ abstract interface class AttemptReclaimableQueueDriver
   });
 }
 
+/// An [AttemptReclaimableQueueDriver] whose jobs keep their id when they are
+/// queued again, with their `attempts` starting anew: the Redis queue. There
+/// a [QueuedJob.reservation] tells the reservation of the gone worker from a
+/// later one with as many attempts. `daravel_horizon` passes it on.
+abstract interface class ReservationReclaimableQueueDriver
+    implements AttemptReclaimableQueueDriver {
+  /// As [AttemptReclaimableQueueDriver.reclaimReservation], and only while it
+  /// is [reservation] that the job is reserved by, when it is given.
+  @override
+  Future<bool> reclaimReservation(
+    String queue,
+    Object jobId, {
+    required int attempts,
+    String? reservation,
+  });
+}
+
 /// A queue that knows which reservation of a job is current: `attempts`
 /// grows with every reservation, so a worker that ran past `retry_after`
 /// (and lost its job to another worker) can tell. The worker asks before
@@ -548,6 +575,52 @@ abstract interface class OwnershipQueueDriver implements QueueDriver {
   /// [QueueDriver.delete], answering whether it removed the job: false when
   /// another worker reserved it since (and nothing was removed).
   Future<bool> deleteOwned(QueuedJob job);
+}
+
+/// What became of a reservation ([ReservationQueueDriver.reservationOf]).
+enum ReservationState {
+  /// The job is reserved by the worker that asks.
+  held,
+
+  /// The reservation ran out, and no other worker has reserved the job since.
+  ended,
+
+  /// Another worker has reserved the job since: it runs, or ran, there.
+  lost,
+
+  /// The job is not in the queue any more: it is done, or was cleared.
+  gone,
+}
+
+/// An [OwnershipQueueDriver] that tells a job another worker took from one
+/// that is not there any more, such as after a `clear`: the database and
+/// Redis queues. The unique lock of the first is the other worker's to give
+/// back; that of the second is given back by the worker that ran it.
+abstract interface class ReservationQueueDriver
+    implements OwnershipQueueDriver {
+  /// What became of the reservation [job] is.
+  Future<ReservationState> reservationOf(QueuedJob job);
+}
+
+/// Thrown by [QueueDriver.push] of a queue that keeps a job under its uuid
+/// (Redis) for one that is in the queue still, after an attempt. The worker
+/// that ran it may be about to remove it: taken for queued, a failed job that
+/// is retried between its record and its removal would be lost. Its record in
+/// `failed_jobs` stays, for a retry later.
+final class JobStillQueuedException extends DaravelException {
+  /// The job [uuid] is still in [queue].
+  JobStillQueuedException(this.uuid, this.queue)
+    : super(
+        'The job [$uuid] is still in the queue [$queue]: the worker that ran '
+        'it has not removed it yet, or it runs again. Retry it once it has '
+        'left the queue.',
+      );
+
+  /// The uuid of the job.
+  final String uuid;
+
+  /// The queue it is in.
+  final String queue;
 }
 
 /// Clamps a page request to sane values.
@@ -805,7 +878,7 @@ final class DatabaseQueue
         ExtendingQueueDriver,
         BrowsableQueueDriver,
         AttemptReclaimableQueueDriver,
-        OwnershipQueueDriver {
+        ReservationQueueDriver {
   /// A queue in the [table] (`jobs`) of [db], shared with Laravel's
   /// database queue.
   DatabaseQueue(
@@ -887,14 +960,14 @@ final class DatabaseQueue
 
   /// Whether [raw] was pushed by Laravel rather than Daravel.
   ///
-  /// Not a JSON object, a `job` that is not a string, or one with a `\` or
-  /// `@` (a PHP handler such as `Illuminate\Queue\CallQueuedHandler@call`;
-  /// Daravel job names never hold either) is foreign. A `job` that
-  /// [isKnownJob] knows is Daravel's whatever its `data` holds. Otherwise a
-  /// `data` with `commandName`, or a string `command` (Laravel's
-  /// serialized command), is foreign: an unregistered Daravel job with a
-  /// string `command` field is therefore skipped as foreign, never popped;
-  /// register it to have it run. Any other row is Daravel's.
+  /// Not a JSON object, or a `job` that is not a string, is foreign. A `job`
+  /// that [isKnownJob] knows is Daravel's, whatever its name and its `data`
+  /// hold. Otherwise a name with a `\` or `@` (a PHP handler such as
+  /// `Illuminate\Queue\CallQueuedHandler@call`), and a `data` with
+  /// `commandName`, or a string `command` (Laravel's serialized command), is
+  /// foreign: an unregistered Daravel job with a string `command` field is
+  /// therefore skipped as foreign, never popped; register it to have it run.
+  /// Any other row is Daravel's.
   static bool isForeignPayload(
     String raw, {
     bool Function(String jobName)? isKnownJob,
@@ -909,11 +982,14 @@ final class DatabaseQueue
       return true;
     }
     final job = decoded['job'];
-    if (job is! String || job.contains(r'\') || job.contains('@')) {
+    if (job is! String) {
       return true;
     }
     if (isKnownJob != null && isKnownJob(job)) {
       return false;
+    }
+    if (job.contains(r'\') || job.contains('@')) {
+      return true;
     }
     final data = decoded['data'];
     return data is Map<String, Object?> &&
@@ -937,23 +1013,28 @@ final class DatabaseQueue
     JobPayload payload, {
     required String queue,
     Duration? delay,
-  }) async {
-    final now = _now;
-    final id = await _query().insertGetId(<String, Object?>{
-      'queue': queue,
-      'payload': payload.encode(),
-      'attempts': 0,
-      'reserved_at': null,
-      'available_at': now + (delay?.inSeconds ?? 0),
-      'created_at': now,
-    });
-    // Wakes idle workers on every machine (PostgreSQL; sent at commit when
-    // pushed inside a transaction). Delayed jobs wait for their time.
-    if (delay == null || delay <= Duration.zero) {
-      await _wake(queue);
-    }
-    return id!;
-  }
+    // Nobody has to await a dispatch: the transaction it is made in waits.
+  }) => db.holdOpen(
+    () async {
+      final now = _now;
+      final id = await _query().insertGetId(<String, Object?>{
+        'queue': queue,
+        'payload': payload.encode(),
+        'attempts': 0,
+        'reserved_at': null,
+        'available_at': now + (delay?.inSeconds ?? 0),
+        'created_at': now,
+      });
+      // Wakes idle workers on every machine (PostgreSQL; sent at commit when
+      // pushed inside a transaction). Delayed jobs wait for their time.
+      if (delay == null || delay <= Duration.zero) {
+        await _wake(queue);
+      }
+      return id!;
+    },
+    connection: connection,
+    isPart: true,
+  );
 
   /// Tells the workers of [queue]. Also in cancelled work: the job is there,
   /// and a dispatch that threw now would be made again by its caller.
@@ -1391,6 +1472,21 @@ final class DatabaseQueue
   @override
   Future<bool> owns(QueuedJob job) => _unchanged(job).exists();
 
+  @override
+  Future<ReservationState> reservationOf(QueuedJob job) async {
+    final row = await _query()
+        .select(['attempts', 'reserved_at'])
+        .where('id', job.id)
+        .first();
+    return switch (row) {
+      null => .gone,
+      {'attempts': final num attempts} when attempts > job.attempts => .lost,
+      {'attempts': final num attempts} when attempts < job.attempts => .gone,
+      {'reserved_at': null} => .ended,
+      _ => .held,
+    };
+  }
+
   /// Runs [body] (the delete or release of a job this worker ran) again
   /// after a transient error (a deadlock, SQLite busy or locked), for at
   /// most half of [retryAfter] counted from the first attempt of [body].
@@ -1692,6 +1788,26 @@ abstract interface class FailedJobProvider {
   Future<int> prune(Duration olderThan);
 }
 
+/// A [FailedJobProvider] that can put a record in the place of an earlier one
+/// in one step. Optional: with a provider that refuses a second record for a
+/// uuid ([UniqueConstraintViolationException]) and cannot do this, the earlier
+/// record of a job that fails again is deleted before the new one is written.
+abstract interface class ReplacingFailedJobProvider
+    implements FailedJobProvider {
+  /// Deletes the failed job with the row id [id], when it is there still, and
+  /// records one as [log] does; both or neither. Returns the new id.
+  ///
+  /// It must not delete the record of the same job under another id: that one
+  /// is another worker's, and the call throws as [log] does.
+  Future<Object> replace(
+    Object id, {
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  });
+}
+
 /// A [FailedJobProvider] that reads its failed jobs a page at a time, by
 /// their integer row ids, so retrying all of them (`queue:retry all`,
 /// Horizon's retry-all) never holds every payload at once. Optional, as
@@ -1721,7 +1837,7 @@ abstract interface class FailedJobPages {
 
 /// In-memory failed job list (sync/memory connections, tests).
 final class MemoryFailedJobProvider
-    implements FailedJobProvider, FailedJobPages {
+    implements ReplacingFailedJobProvider, FailedJobPages {
   final List<FailedJob> _jobs = <FailedJob>[];
   int _nextId = 0;
 
@@ -1782,6 +1898,23 @@ final class MemoryFailedJobProvider
   }
 
   @override
+  Future<Object> replace(
+    Object id, {
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  }) {
+    _jobs.removeWhere((job) => job.id == id);
+    return log(
+      connection: connection,
+      queue: queue,
+      payload: payload,
+      exception: exception,
+    );
+  }
+
+  @override
   Future<List<FailedJob>> all() async => List<FailedJob>.unmodifiable(_jobs);
 
   @override
@@ -1819,7 +1952,7 @@ final class MemoryFailedJobProvider
 
 /// Laravel-compatible `failed_jobs` table.
 final class DatabaseFailedJobProvider
-    implements FailedJobProvider, FailedJobPages {
+    implements ReplacingFailedJobProvider, FailedJobPages {
   /// Failed jobs in the [table] (`failed_jobs`) of [db]; [prune] deletes
   /// [pruneChunkSize] rows at a time.
   DatabaseFailedJobProvider(
@@ -1864,6 +1997,28 @@ final class DatabaseFailedJobProvider
     });
     return id!;
   }
+
+  /// In one transaction.
+  @override
+  Future<Object> replace(
+    Object id, {
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  }) => db.transaction(
+    () async {
+      await _query().where('id', id).delete();
+      return log(
+        connection: connection,
+        queue: queue,
+        payload: payload,
+        exception: exception,
+      );
+    },
+    connection: this.connection,
+    attempts: 3,
+  );
 
   @override
   Future<List<FailedJob>> all() async =>

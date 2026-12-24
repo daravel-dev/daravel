@@ -27,6 +27,7 @@ ctor Heartbeat.new(jobId:) optional String?
 ctor Heartbeat.new(jobMaxExceptions:) optional int?
 ctor Heartbeat.new(jobMaxTries:) optional int?
 ctor Heartbeat.new(jobName:) optional String?
+ctor Heartbeat.new(jobReservation:) optional String?
 ctor Heartbeat.new(jobReservedAtMs:) optional int?
 ctor Heartbeat.new(jobReservedUntilMs:) optional int?
 ctor Heartbeat.new(jobRetryAfterMs:) optional int?
@@ -81,6 +82,7 @@ ctor HorizonMaster.new(0) required Application Function()
 ctor HorizonMaster.new(1) required HorizonConfig
 ctor HorizonMaster.new(coordinator:) optional SendPort?
 ctor HorizonMaster.new(crashDelay:) optional Duration Function(int)?
+ctor HorizonMaster.new(defaultConnection:) optional String?
 ctor HorizonMaster.new(driver:) required QueueDriver Function(String?)
 ctor HorizonMaster.new(failedJobs:) optional FailedJobProvider?
 ctor HorizonMaster.new(failsAfterTimeout:) optional Future<bool> Function(JobPayload, int, {int? tries})?
@@ -296,11 +298,7 @@ member BalanceStrategy.auto value
 member BalanceStrategy.off value
 member BalanceStrategy.simple value
 member BufferedHorizonStore.close abstract method -> Future<void>
-member CreateHorizonTables.down method -> Future<void>
-member CreateHorizonTables.down(0) required SchemaBuilder
 member CreateHorizonTables.name getter -> String
-member CreateHorizonTables.up method -> Future<void>
-member CreateHorizonTables.up(0) required SchemaBuilder
 member DatabaseHorizonStore.appMetrics field final AppMetrics?
 member DatabaseHorizonStore.batchSize field final int
 member DatabaseHorizonStore.close method -> Future<void>
@@ -349,6 +347,7 @@ member Heartbeat.jobId field final String?
 member Heartbeat.jobMaxExceptions field final int?
 member Heartbeat.jobMaxTries field final int?
 member Heartbeat.jobName field final String?
+member Heartbeat.jobReservation field final String?
 member Heartbeat.jobReservedAtMs field final int?
 member Heartbeat.jobReservedUntilMs field final int?
 member Heartbeat.jobRetryAfterMs field final int?
@@ -474,6 +473,7 @@ member HorizonMaster.balance method -> Future<ScalingDecision>
 member HorizonMaster.balance(0) required SupervisorPlan
 member HorizonMaster.config field final HorizonConfig
 member HorizonMaster.coordinator field final SendPort?
+member HorizonMaster.defaultConnection field final String?
 member HorizonMaster.detectLongWaits method -> void
 member HorizonMaster.detectLongWaits(0) required String
 member HorizonMaster.detectLongWaits(1) required List<QueueLoad>
@@ -789,7 +789,7 @@ type Assign final class implements WorkerCommand
 type AutoScalingStrategy enum
 type BalanceStrategy enum
 type BufferedHorizonStore abstract interface class implements HorizonStore
-type CreateHorizonTables final class extends Migration
+type CreateHorizonTables final class extends Migration with ConnectionTables
 type DatabaseHorizonStore final class implements BufferedHorizonStore
 type Exited final class implements WorkerReport
 type Heartbeat final class implements WorkerReport

@@ -84,6 +84,11 @@ final class CacheJwtDenylist implements JwtDenylist {
       () => switch (store) {
         DatabaseStore() => _addRow(store, jti, forever ? null : left),
         FileStore() => store.putDurably(key, true, ttl: forever ? null : left),
+        ProcessStore() => store.putHoweverLate(
+          key,
+          true,
+          ttl: forever ? null : left,
+        ),
         _ when forever => store.forever(key, true),
         _ => store.put(key, true, ttl: left),
       },
@@ -98,24 +103,28 @@ final class CacheJwtDenylist implements JwtDenylist {
   Future<bool> contains(String jti) async {
     final key = '$prefix$jti';
     final store = this.store;
-    return ServiceUnavailableHttpException.guard(() async {
-      try {
-        if (store is DatabaseStore) {
-          return await store.hasAny([_hashKey(jti), key]);
-        }
-        final revoked = switch (store) {
-          StrictReadCacheStore() => await store.getStrict(key),
-          _ => await store.get(key),
-        };
-        return revoked != null;
-      } on DamagedCacheEntryException {
-        // A store around it (tags) may keep entries of its own there, which
-        // say nothing about this token.
-        if (store is! FileStore) {
-          rethrow;
-        }
+    // One wait: every request with a token asks.
+    try {
+      if (store is DatabaseStore) {
+        return await store.hasAny([_hashKey(jti), key]);
+      }
+      final revoked = await switch (store) {
+        StrictReadCacheStore() => store.getStrict(key),
+        _ => store.get(key),
+      };
+      return revoked != null;
+    } on ServiceUnavailableHttpException {
+      rethrow;
+    } on Exception catch (error, stack) {
+      // A store around it (tags) may keep entries of its own there, which
+      // say nothing about this token.
+      if (error is DamagedCacheEntryException && store is FileStore) {
         return true;
       }
-    });
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
+      );
+    }
   }
 }

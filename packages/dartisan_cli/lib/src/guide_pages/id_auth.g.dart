@@ -165,11 +165,15 @@ cache store-nya `process` atau yang disimpan di setiap isolate (`memory`, atau
 buatan sendiri yang scope-nya isolate), id yang dicabut
 mendapat store tersendiri di coordinator, sehingga semua worker isolate
 menolak token itu dan key yang di-cache aplikasi tidak dapat
-menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000):
-id yang kedaluwarsa dibuang lebih dulu, dan bila id yang masih berlaku
-harus dibuang, server mencatat peringatan satu kali. Tentukan ukurannya
+menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000).
+Bila penuh, id yang kedaluwarsa dihapus, paling sering sekali untuk setiap
+seperenam belas dari jumlah itu id baru; bila itu tidak memberi tempat, atau
+baru saja dilakukan, yang dibuang adalah id yang pencabutan atau pemakaian
+terakhirnya paling lama. Bila token itu belum kedaluwarsa, **token itu diterima
+lagi** sampai kedaluwarsa, dan server mencatat peringatan
+saat itu pertama kali terjadi. Tentukan ukurannya
 dari masa berlaku token dikali jumlah logout per detik, atau pakai
-`database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
+`CACHE_STORE=database` atau `redis`, yang tidak punya batas seperti itu. Id token tanpa `exp`, yang hanya lolos bila
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
 semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
 18 Januari 2038, mendekati batas kolom `expiration`-nya. Id dengan panjang dan
@@ -478,6 +482,14 @@ yang diterima secara default; kedua preset hanya menerima RS256. `validate:`
 adalah tempat memeriksa klaim lainnya: boleh asinkron, dan melempar
 `JwtException` untuk menolak.
 
+`aud` yang berupa daftar diterima bila `audience` Anda ada di dalamnya (kedua
+preset menolak daftar). Token seperti itu juga ditujukan untuk pihak lain, dan
+`azp`, bila provider menulisnya, menyebut client yang menerima token itu.
+`verify` tidak memeriksa `azp`, karena client lain di sana bisa saja benar:
+saat aplikasi mobile login dengan Google, `aud` berisi client id server Anda
+dan `azp` client id aplikasinya. Bila hanya client tertentu yang boleh
+memanggil Anda, bandingkan `azp` di `validate:` dengan id semua client itu.
+
 **Jenis tokennya.** ID token memberi tahu aplikasi siapa yang login, dan
 `aud`-nya adalah OAuth client. Access token membuka sebuah API, dan `aud`-nya
 adalah API itu. Jangan menerima yang satu sebagai yang lain: `verify`
@@ -612,6 +624,14 @@ sebagai teks PHP `serialize()`, seperti `Crypt::encrypt` di Laravel: map atau
 list yang dienkripsi di sini menjadi array di Laravel, dan sebaliknya (objek
 PHP tiba sebagai `PhpObject`). Payload buatan Daravel 1.17 atau sebelumnya,
 yang berisi JSON, tetap bisa didekripsi.
+
+Di Linux, `libcrypto` milik sistem (OpenSSL 3, `libcrypto.so.3`) yang
+mengerjakan enkripsi dan HMAC, termasuk HMAC token `HS256`: payload-nya sama,
+dan request dengan cookie session terenkripsi lebih hemat sekitar 20 µs. Bila
+pustaka itu tidak ada (`debian:bookworm-slim` baru memilikinya bila
+`ca-certificates` atau `libssl3` dipasang), di sistem lain, atau dengan
+`DARAVEL_NATIVE_CRYPT=false` di environment proses (tidak dibaca dari `.env`),
+implementasi Dart yang mengerjakannya.
 
 ## Otorisasi
 

@@ -408,6 +408,20 @@ Streaming membatasi memori, bukan CPU: baris tetap di-decode dan di-encode
 terlalu besar untuk ditahan, atau yang perlu mulai dibaca klien sebelum
 query halaman terakhir berjalan; gunakan paginasi bila memungkinkan.
 
+### Jawaban besar dan klien yang lambat
+
+`Response.text`, `Response.html`, dan `Response.json` membuat seluruh body lebih
+dulu, dan body itu tetap di memori sampai kliennya membaca byte terakhir. Untuk
+beberapa kilobyte tidak terasa. 200 klien yang membaca jawaban 8 MB dengan lambat
+menahan 1,8 GB di `dart:io` dan 668 MB di engine native, dan selama 200 body itu
+dibuat, request lain di isolate yang sama menunggu sampai 2,9 detik.
+
+Kirim yang besar sepotong demi sepotong: `Response.stream` atau
+`Response.streamJson` untuk yang dibuat bagi request itu, `Response.file` atau
+sebuah [disk](#file) untuk yang tersimpan. Keduanya hanya membaca secepat
+kliennya. Proxy yang mem-buffer jawaban (nginx begitu) mengambil alih klien yang
+lambat dari aplikasi, selama jawabannya muat di buffer proxy.
+
 ## Server-sent events dan WebSocket
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
@@ -854,15 +868,27 @@ Seperti di Laravel, setiap error kecuali 401 dan 422 ditulis pretty-print
 body 401 `Unauthenticated.` dan 422 compact, sehingga client yang membandingkan
 byte melihat body yang sama.
 
+Handler yang menjawab dengan status di bawah 200 adalah kekeliruan: status
+seperti itu tidak mengakhiri request, dan klien akan mengira jawaban berikutnya
+di koneksi itu adalah jawaban untuk request ini. Daravel mengirim `500` dan
+mencatat statusnya di log.
+
 Daftarkan renderer sendiri dengan `withExceptions((e) =>
 e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.
 Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
 
+Error yang menjadi `500` dicatat di log beserta stack trace-nya. Bila error yang
+sama (tipe, teks, dan tempatnya; angka di dalam teks hanya dibedakan bila berupa
+status atau kode) datang lebih dari lima kali per detik, sisanya hanya dihitung:
+satu baris per detik lalu menyebutkan berapa yang dilewati (`suppressed`) dan
+membawa stack trace sekali per menit, supaya halaman yang gagal untuk semua orang
+tidak memenuhi disk. Reporter (`e.report`) tetap menerima semuanya.
+
 ### Halaman error buatan sendiri
 
-Renderer untuk `Object` menerima semua error, jadi renderer itu harus menentukan
-mana yang `503`:
+Renderer untuk `Object` menerima semua error, jadi renderer itu perlu tahu status
+masing-masing:
 
 <!-- include: packages/daravel_session/test/error_page_outage_test.dart#error-page -->
 ```dart
@@ -874,13 +900,9 @@ e.render<Object>((error, request) {
       error is AuthenticationException) {
     return null;
   }
-  final (int status, Map<String, String> headers) = switch (error) {
-    HttpException() => (error.status, error.headers),
-    // Busy or gone, not broken.
-    PoolExhaustedException() ||
-    CacheUnreachableException() => (503, {'retry-after': '2'}),
-    _ => (500, {}),
-  };
+  // 503 with Retry-After for what is busy or gone, but not when something
+  // is saved already.
+  final (:status, :headers) = e.statusOf(error, request);
   // The store of the sessions may be what is down.
   final session = request.sessionOrNull;
   final notice = session == null || session.isUnavailable
@@ -900,10 +922,15 @@ e.render<Object>((error, request) {
   dibaca, dan membacanya melempar error. Layout yang menampilkan pesan flash
   membaca session, jadi tanyakan `isUnavailable` lebih dulu
   ([Saat penyimpanannya mati](sessions.md#saat-penyimpanannya-mati)).
-- **Teruskan `error.headers`.** Isinya `Retry-After` dari session atau denylist
-  yang mati, `Allow` dari `405`, dan apa yang diberikan ke `abort`. Pool database
-  yang penuh dan cache yang mati bukan `HttpException`: beri `503` dan
-  `Retry-After` sendiri.
+- **Ambil status dan header dari `e.statusOf`**: keduanya sama dengan jawaban
+  bawaan Daravel. Header-nya berisi `Allow` dari `405`, apa yang diberikan ke
+  `abort`, dan `Retry-After` saat pool database penuh, atau saat database, cache,
+  atau penyimpanan session mati.
+- **Jangan menjawab `503` berdasarkan tipe error-nya.**
+  `DatabaseUnreachableException` yang sama menjadi `500` tanpa `Retry-After` bila
+  terjadi setelah ada yang tersimpan, misalnya di `DB.afterCommit`: klien yang
+  mengirim ulang request-nya akan menulis dua kali. Tipe error tidak
+  menunjukkannya; `statusOf` tahu.
 
 Bila renderer gagal, atau halaman yang direndernya, klien tetap mendapat jawaban
 untuk error semula: status dan header-nya, sebagai JSON atau, untuk browser,

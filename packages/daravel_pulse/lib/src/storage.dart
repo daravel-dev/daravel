@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:daravel/daravel.dart';
+import 'package:meta/meta.dart';
 
 import 'config.dart';
 import 'recorder.dart';
@@ -63,8 +64,7 @@ final class DatabasePulseStorage implements PulseStorage {
   /// of it, gone if it rolls back after the recorder forgot the changes.
   /// So too, for an application that calls [store] directly, inside a
   /// transaction on another connection that itself runs inside one on
-  /// [connection]: the write would wait for that one, which waits for this
-  /// zone (for ever on SQLite). Pulse's own writes run in the root zone,
+  /// [connection]. Pulse's own writes run in the root zone,
   /// outside any transaction. The next write, from the publish timer, has
   /// them.
   @override
@@ -449,41 +449,31 @@ final class DatabasePulseStorage implements PulseStorage {
 /// They are made on [connection], else on `PULSE_DB_CONNECTION` when the
 /// application uses `withPulse`, else on the connection of the migrations
 /// (as a Laravel migration's `$connection`).
-final class CreatePulseTables extends Migration {
+// ignore: invalid_use_of_internal_member (the framework's own)
+final class CreatePulseTables extends Migration with ConnectionTables {
   /// The migration creating the Pulse tables, on [connection] when given.
   const CreatePulseTables({this.connection});
 
   /// The connection of the tables; null: see the class.
   final String? connection;
 
-  /// Pulse's tables on another connection than the migrations': not in
-  /// their transaction.
+  @internal
   @override
-  bool get withinTransaction => _connection == null;
+  String get connectionSetting => connection == null
+      ? 'PULSE_DB_CONNECTION'
+      : 'CreatePulseTables(connection:)';
 
-  String? get _connection {
-    if (connection != null) {
-      return connection;
-    }
-    final container = Container.current;
-    final config = container.tryMake<ConfigRepository>();
-    if (config == null || !config.hasSection<PulseConfig>()) {
-      return null;
-    }
-    final name = config.section<PulseConfig>().storageConnection;
-    final db = container.tryMake<DatabaseManager>();
-    return name == null || name == db?.config.defaultConnection ? null : name;
-  }
+  @internal
+  @override
+  String? configuredConnection(ConfigRepository config) =>
+      connection ??
+      (config.hasSection<PulseConfig>()
+          ? config.section<PulseConfig>().storageConnection
+          : null);
 
-  Future<SchemaBuilder> _schema(SchemaBuilder given) async {
-    final name = _connection;
-    if (name == null) {
-      return given;
-    }
-    return SchemaBuilder(
-      await Container.current.make<DatabaseManager>().executor(name),
-    );
-  }
+  @internal
+  @override
+  List<String> get connectionTables => tables;
 
   /// The length of the `instance` columns: [PulseRecorder.instance] fits
   /// (159 at most), and an index of it with a number stays under InnoDB's
@@ -501,12 +491,9 @@ final class CreatePulseTables extends Migration {
   @override
   String get name => '2026_12_21_000000_create_daravel_pulse_tables';
 
-  /// Only the tables not there yet: on a connection of their own,
-  /// `migrate:fresh` (which empties the migrations' connection) leaves
-  /// them, and runs this again.
+  @internal
   @override
-  Future<void> up(SchemaBuilder given) async {
-    final schema = await _schema(given);
+  Future<void> createTables(SchemaBuilder schema) async {
     await schema.createIfNotExists('daravel_pulse_workers', (table) {
       table.id();
       table.string('instance', length: instanceLength).unique();
@@ -544,13 +531,5 @@ final class CreatePulseTables extends Migration {
       table.string('holder', length: 191);
       table.bigInteger('expires_at');
     });
-  }
-
-  @override
-  Future<void> down(SchemaBuilder given) async {
-    final schema = await _schema(given);
-    for (final table in tables.reversed) {
-      await schema.dropIfExists(table);
-    }
   }
 }

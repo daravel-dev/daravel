@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import '../foundation/container.dart';
 import '../routing/router.dart';
 import 'middleware/trust_proxies.dart';
+import 'middleware_chain.dart';
 import 'request.dart';
 import 'response.dart';
 
@@ -331,13 +332,25 @@ final class MiddlewareRegistry {
 /// header replaces the server's ([Request.applyForwardedId]); the response
 /// then carries the proxy's. The kernel puts the same id in the log
 /// context as `request_id`, with or without this middleware.
-final class RequestIdMiddleware implements Middleware {
+final class RequestIdMiddleware implements MiddlewareStep {
   /// Creates the middleware; it holds no state.
   const RequestIdMiddleware();
 
   @override
-  Future<Response> handle(Request request, Next next) async {
-    final response = await next(request);
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @internal
+  @override
+  Response? before(Request request) => null;
+
+  @internal
+  @override
+  Response after(Request request, Response response) {
+    if (response.isOwn) {
+      response.headers.set('x-request-id', request.id);
+      return response;
+    }
     return response.withHeader('x-request-id', request.id);
   }
 }

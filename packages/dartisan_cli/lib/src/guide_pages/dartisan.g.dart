@@ -23,7 +23,7 @@ options.
 | Command | What it does |
 | :-- | :-- |
 | `about` | Versions, environment, drivers and paths |
-| `doctor [--production]` | Checks configuration, database, storage, the port and the HTTP engine ("Native"), in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
+| `doctor [--production]` | Checks configuration, database, storage, the port, the HTTP engine ("Native") and whether a singleton [takes what belongs to one request](architecture.md#service-container), in a project or in a build bundle: run it in the bundle directory, where only the checks of the source tree (`package_config.json`) are skipped, see [Deployment](deployment.md#vps-with-systemd-and-caddy) |
 | `doctor --live [--url] [--token] [--queues] [--json]` | Asks the server running on this machine to diagnose itself (`DOCTOR_LIVE_TOKEN`): memory, readiness, the database pool, queues, each isolate's event loop lag and recent errors, see [Operations](operations.md#asking-a-running-server-doctor---live) |
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |
@@ -272,7 +272,7 @@ application, so agents see the application as it is, not a guess:
 | `routes` | Methods, URI, name, action, middleware, validation rules and their JSON Schema, documented response |
 | `schema` | Tables with column and row counts, or one table's columns |
 | `models` | The registered models and their relations, or one model's attributes, keys and relations |
-| `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds; `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
+| `db_query` | One `SELECT`/`WITH`/`EXPLAIN` statement, at most 100 rows by default; always rolled back, read-only in the database (SQLite `query_only`, PostgreSQL `READ ONLY`, MySQL and MariaDB `START TRANSACTION READ ONLY`) and stopped after 10 seconds (not an `EXPLAIN` on MySQL, whose limit is for `SELECT` only); `GET_LOCK` is refused on MySQL. On a shared database, give the connection a user that can only read |
 | `read_logs`, `last_error` | The newest records of the daily log files (`LOG_STACK` with `daily`), or the newest error |
 | `conventions` | Registries and generators, models, queries, validation, time, locked Laravel formats, tests and checks; its code is compiled and tested with the framework |
 | `docs_search` | The best sections of this guide, for the installed version. When no section has every word of the query, the closest sections, each with the words it lacks under `missing`. A long section is cut where the query matches |

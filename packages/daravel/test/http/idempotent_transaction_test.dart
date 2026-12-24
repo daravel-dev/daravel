@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:sqlite3/sqlite3.dart' show SqliteException;
 import 'package:test/test.dart';
 
+typedef _Route = Future<Response> Function();
+
 /// `RouteEntry.idempotent()` inside a transaction that a middleware opened
 /// around the route: the answer is one only once that transaction committed.
 void main() {
@@ -167,6 +169,144 @@ void main() {
     expect(runs, 1);
   });
 
+  test('a COMMIT that fails after a 409 is a 503', () async {
+    final end = Completer<void>();
+    await boot(
+      store: 'database',
+      timeout: const Duration(seconds: 5),
+      answer: () async {
+        await end.future;
+        return Response.created({'run': runs});
+      },
+    );
+    around = (route) => route();
+    final first = send();
+    while (runs == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    late Response refused;
+    around = (route) => DB.transaction(() async {
+      await DB.statement('insert into lines (order_id) values (999)');
+      return refused = await route();
+    });
+    final second = await send();
+    expect((refused.status, second.status), (409, 503));
+    expect(second.headers.has('retry-after'), isTrue);
+    end.complete();
+    expect((await first).status, 201);
+    expect(runs, 1);
+  });
+
+  // The refusal is no reason for what the application itself does wrong.
+  for (final (name, wraps, fails)
+      in <
+        (
+          String,
+          bool,
+          Future<Response> Function(Future<Response> Function() route),
+        )
+      >[
+        (
+          'after the transaction',
+          false,
+          (route) async {
+            await DB.transaction(route);
+            await DB.statement('insert into nowhere (id) values (1)');
+            throw StateError('not reached');
+          },
+        ),
+        (
+          'in the transaction',
+          false,
+          (route) => DB.transaction(() async {
+            await route();
+            throw const FormatException('mine');
+          }),
+        ),
+        (
+          'in a nested one',
+          false,
+          (route) => DB.transaction(
+            () => DB.transaction(() async {
+              await route();
+              throw const FormatException('mine');
+            }),
+          ),
+        ),
+        (
+          'without one, in the transaction a test runs in',
+          true,
+          (route) async {
+            await route();
+            throw const FormatException('mine');
+          },
+        ),
+      ]) {
+    test('an error of the application after a 409 is a 500: $name', () async {
+      final end = Completer<void>();
+      await boot(
+        store: 'database',
+        timeout: const Duration(seconds: 5),
+        answer: () async {
+          await end.future;
+          return Response.created({'run': runs});
+        },
+      );
+      Future<void> refused() async {
+        late Response refusal;
+        around = (route) => fails(() async => refusal = await route());
+        final response = await send();
+        expect((refusal.status, response.status), (409, 500));
+        expect(response.headers.has('retry-after'), isFalse);
+      }
+
+      around = (route) => route();
+      final first = send();
+      while (runs == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await (wraps
+          ? app.run(
+              () =>
+                  app.container.make<DatabaseManager>().rollbackAfter(refused),
+            )
+          : refused());
+      end.complete();
+      expect((await first).status, 201);
+      expect(runs, 1);
+    });
+  }
+
+  test(
+    'without a transaction no error after a refusal is the refusal',
+    () async {
+      final end = Completer<void>();
+      await boot(
+        timeout: const Duration(seconds: 5),
+        answer: () async {
+          await end.future;
+          return Response.created({'run': runs});
+        },
+      );
+      around = (route) => route();
+      final first = send();
+      while (runs == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      late Response refused;
+      around = (route) async {
+        refused = await route();
+        await DB.statement('insert into nowhere (id) values (1)');
+        return refused;
+      };
+      final second = await send();
+      expect((refused.status, second.status), (409, 500));
+      expect(second.headers.has('retry-after'), isFalse);
+      end.complete();
+      expect((await first).status, 201);
+    },
+  );
+
   test('a retry of the transaction runs the handler again', () async {
     await boot();
     var tries = 0;
@@ -304,25 +444,33 @@ void main() {
     await runsAgain();
   });
 
-  test('so does a transaction on another connection', () async {
-    await boot();
-    around = (route) => DB.transaction(() async {
-      await route();
-      throw const HttpException(500, 'after the route');
-    }, connection: 'other');
-    expect((await send()).status, 500);
-    await app.run(() => DB.table('orders').delete());
-    await runsAgain();
-  });
+  for (final (String name, Future<Response> Function(_Route) run) in [
+    ('a transaction on another connection', (route) => route()),
+    ('nor one with a transaction inside it that committed', DB.transaction),
+  ]) {
+    test('$name does not take the order back, and the key stays', () async {
+      await boot();
+      around = (route) => DB.transaction(() async {
+        await run(route);
+        throw const HttpException(500, 'after the route');
+      }, connection: 'other');
+      expect((await send()).status, 500);
+      expect(await orders(), 1);
+      around = (route) => route();
+      expect((await send()).status, 409);
+      expect((runs, await orders()), (1, 1));
+    });
+  }
 
-  test('and one inside it that committed', () async {
+  test('one on another connection does when all in it rolled back', () async {
     await boot();
     around = (route) => DB.transaction(() async {
-      await DB.transaction(route);
-      throw const HttpException(500, 'after the inner transaction');
+      await DB.transaction(() async {
+        await route();
+        throw const HttpException(500, 'after the route');
+      });
     }, connection: 'other');
     expect((await send()).status, 500);
-    await app.run(() => DB.table('orders').delete());
     await runsAgain();
   });
 

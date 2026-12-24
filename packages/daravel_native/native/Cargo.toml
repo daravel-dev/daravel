@@ -1,0 +1,37 @@
+[package]
+name = "daravel_native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+description = "Daravel's own native core: HTTP/1.1 and plain client sockets on one event loop per isolate."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+httparse = "=1.10.1"
+mio = { version = "=1.2.6", features = ["os-poll", "net"] }
+socket2 = { version = "=0.6.7", features = ["all"] }
+memchr = "=2.8.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.192"
+
+# Only with `--cfg loom`, for the scenes of loom/ (VERIFYING.md): no build
+# and no other test takes it.
+[target.'cfg(loom)'.dev-dependencies]
+loom = "=0.7.3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)", "cfg(loom)"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# A panic must never unwind into Dart; ffi.rs stops it before.
+panic = "unwind"
+strip = "debuginfo"

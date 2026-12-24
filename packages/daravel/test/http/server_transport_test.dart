@@ -126,6 +126,16 @@ void main() {
       );
     });
 
+    test('the start says why the library behind it was chosen, after the '
+        'line of the port', () async {
+      await serve(transport: _FakeTransport('fake', note: 'It was there.'));
+      final said = [for (final record in memory.records) record.message];
+      final at = said.indexOf('It was there.');
+      expect(at, isPositive);
+      expect(said[at - 1], contains('(fake engine, experimental)'));
+      expect(said.lastIndexOf('It was there.'), at);
+    });
+
     test('a name nothing was registered under fails the start, and the '
         'error names the engines there are', () async {
       Matcher refused(String message) => throwsA(
@@ -479,6 +489,8 @@ void main() {
         ('a length that is no number', {'content-length': '3 3'}),
         ('two different lengths in one field', {'content-length': '3, 4'}),
         ('an empty length', {'content-length': ''}),
+        ('a length of 17 digits', {'content-length': '00000000000000003'}),
+        ('a digit that is not ASCII', {'content-length': '٣'}),
       ]) {
         test(label, () async {
           final (_, fake) = await serve();
@@ -502,6 +514,9 @@ void main() {
           {'transfer-encoding': 'gzip, CHUNKED'},
           {'content-length': '3'},
           {'content-length': '3, 3'},
+          {'content-length': '999999999999999'},
+          {'content-length': '1000000000000000'},
+          {'content-length': ' 3 '},
           {'content-length': '9007199254740991'},
         ]) {
           reached = false;
@@ -644,6 +659,49 @@ void main() {
       await pumpEventQueue();
       expect((await fake.send(_FakeExchange('GET', '/ok'))).status, 200);
       expect(engine.shedRequests, 1);
+    });
+
+    test('during the drain WebSocket handshakes are let in beyond '
+        'HTTP_MAX_IN_FLIGHT, 256 of them, and nothing that only looks like '
+        'one', () async {
+      final (engine, fake) = await serve(options: limited(maxInFlight: 1));
+      release = Completer<void>();
+      final statuses = <int>[];
+      void ask([Map<String, String> without = const {}]) => unawaited(
+        fake
+            .send(
+              _FakeExchange(
+                'GET',
+                '/slow',
+                headers: {
+                  'connection': 'Upgrade',
+                  'upgrade': 'websocket',
+                  'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+                  'sec-websocket-version': '13',
+                  ...without,
+                }..removeWhere((_, value) => value.isEmpty),
+              ),
+            )
+            .then((response) => statuses.add(response.status)),
+      );
+      ask();
+      await pumpEventQueue();
+      final stopping = engine.stop();
+      await pumpEventQueue();
+      ask({'sec-websocket-key': ''});
+      ask({'sec-websocket-version': ''});
+      ask({'sec-websocket-version': '8'});
+      await pumpEventQueue();
+      expect(statuses, [503, 503, 503]);
+      expect(engine.inFlight, 1);
+      for (var n = 0; n < 300; n++) {
+        ask();
+      }
+      await pumpEventQueue();
+      expect(engine.inFlight, 1 + 256);
+      expect(statuses, List.filled(3 + 300 - 256, 503));
+      release.complete();
+      await stopping;
     });
 
     test('HTTP_MAX_QUEUE_DELAY: refused once the loop is behind, served '
@@ -831,6 +889,45 @@ void main() {
       expect(fake.listener.forced, isTrue);
     });
 
+    test('a transport whose forced close hangs is given up, and counts as '
+        'held', () async {
+      final transport = _FakeTransport('fake-stuck')..forceCloseHangs = true;
+      final (engine, fake) = await serve(
+        transport: transport,
+        engine: 'fake-stuck',
+      );
+      await engine.stop(force: true).timeout(const Duration(seconds: 10));
+      expect(fake.listener.forced, isTrue);
+      expect(engine.transportHeld, isTrue);
+    });
+
+    test(
+      'a transport whose close fails at once is logged and dropped',
+      () async {
+        final transport = _FakeTransport('fake-broken')
+          ..closeError = StateError('no such listener');
+        final (engine, fake) = await serve(
+          transport: transport,
+          engine: 'fake-broken',
+        );
+        final stopped = Completer<void>();
+        final uncaught = <Object>[];
+        runZonedGuarded(
+          () => unawaited(engine.stop().whenComplete(stopped.complete)),
+          (error, _) => uncaught.add(error),
+        );
+        await stopped.future;
+        expect(uncaught, isEmpty);
+        expect(fake.listener.forced, isTrue);
+        expect(
+          memory.records.where(
+            (record) => record.message == 'Error while closing server',
+          ),
+          hasLength(1),
+        );
+      },
+    );
+
     test('the shutdown timeout bounds the wait for requests', () async {
       final transport = _FakeTransport('fake-hang')..closeHangs = true;
       final (engine, fake) = await serve(
@@ -858,12 +955,15 @@ void main() {
 }
 
 final class _FakeTransport implements ServerTransport {
-  _FakeTransport(this.name, {this.unavailable, this.bindError});
+  _FakeTransport(this.name, {this.unavailable, this.bindError, this.note});
 
   final String name;
   final String? unavailable;
   final Object? bindError;
+  final String? note;
   bool closeHangs = false;
+  Object? closeError;
+  bool forceCloseHangs = false;
 
   /// Whether the listener's close waits for the exchanges handed over, as
   /// a real one does.
@@ -881,12 +981,13 @@ final class _FakeTransport implements ServerTransport {
   late void Function(ServerTransportExchange exchange) _onExchange;
 
   @override
-  ServerTransportInfo get info => const ServerTransportInfo(
+  ServerTransportInfo get info => ServerTransportInfo(
     package: 'fake',
     version: '1.0.0',
     backend: 'none',
     backendVersion: '0',
     platform: 'test',
+    note: note,
   );
 
   @override
@@ -910,9 +1011,12 @@ final class _FakeTransport implements ServerTransport {
     return listener = _FakeListener(
       closing: () => closeHangs
           ? Completer<void>().future
+          : closeError != null
+          ? Future<void>.error(closeError!)
           : closeUntilAnswered
           ? Future.wait(_answers)
           : Future<void>.value(),
+      forceCloseHangs: forceCloseHangs,
     );
   }
 
@@ -925,7 +1029,9 @@ final class _FakeTransport implements ServerTransport {
 }
 
 final class _FakeListener implements ServerTransportListener {
-  _FakeListener({required this.closing});
+  _FakeListener({required this.closing, required this.forceCloseHangs});
+
+  final bool forceCloseHangs;
 
   final Future<void> Function() closing;
   bool closed = false;
@@ -944,7 +1050,12 @@ final class _FakeListener implements ServerTransportListener {
   }
 
   @override
-  Future<void> forceClose() async => forced = true;
+  Future<void> forceClose() async {
+    forced = true;
+    if (forceCloseHangs) {
+      await Completer<void>().future;
+    }
+  }
 }
 
 final class _FakeExchange implements ServerTransportExchange {

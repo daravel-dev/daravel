@@ -43,6 +43,27 @@ Future<List<List<double>>> embed(List<String> texts) async => [
     ],
 ];
 
+/// The same table, its text in French.
+final class French extends Model with Searchable {
+  static final ModelDefinition<French> definition = ModelDefinition<French>(
+    table: 'scout_articles',
+    factory: French.new,
+    timestamps: false,
+  );
+
+  @override
+  ModelDefinition<French> get modelDefinition => definition;
+
+  @override
+  Map<String, Object?> toSearchableArray() => const {'body': null};
+
+  @override
+  List<String> get searchUsingFullText => const ['body'];
+
+  @override
+  Map<String, String> get fullTextOptions => const {'language': 'french'};
+}
+
 Application boot(String url, {required bool vector}) {
   final uri = Uri.parse(url);
   final user = uri.userInfo.split(':');
@@ -123,6 +144,22 @@ void main() {
         ]);
         final found = await Scout.search(Article.definition, 'laravel').get();
         expect([for (final a in found) a.key], [1, 3, 5]);
+      });
+    });
+
+    test('the language of fullTextOptions is that of the rank too', () async {
+      final app = await seed(pg ?? pgvector!, vector: false);
+      await app.run(() async {
+        await DB.table('scout_articles').insert([
+          {
+            'id': 5,
+            'title': 'Une fois',
+            'body': 'Un cheval, puis des vaches, des moutons et des poules',
+          },
+          {'id': 6, 'title': 'Souvent', 'body': 'Cheval, chevaux, cheval'},
+        ]);
+        final found = await Scout.search(French.definition, 'chevaux').get();
+        expect([for (final a in found) a.key], [6, 5]);
       });
     });
   }, skip: pg == null && pgvector == null ? 'needs DARAVEL_TEST_PG' : false);

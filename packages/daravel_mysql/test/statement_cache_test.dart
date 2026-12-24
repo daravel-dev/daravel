@@ -231,4 +231,137 @@ void main() {
     await small.select('SELECT 1 AS one');
     expect(warnings, isEmpty);
   });
+
+  group('A prepared statement belongs to the database it was prepared in:', () {
+    // Every user may read information_schema, which has a table of this name.
+    const own = 'ENGINES';
+    const sql = 'SELECT COUNT(*) AS n FROM $own WHERE ENGINE <> ?';
+    late MySqlDriver db;
+    late String home;
+
+    setUp(() async {
+      db = driver();
+      await db.connect();
+      home = '${(await db.select('SELECT DATABASE() AS d')).single['d']}';
+      await db.unprepared(
+        'DROP TABLE IF EXISTS $own; '
+        'CREATE TABLE $own (ENGINE varchar(64), n int)',
+      );
+    });
+
+    // Runs before the drivers are closed.
+    tearDown(() => db.unprepared('DROP TABLE `$home`.$own'));
+
+    Future<bool> isHome(QueryExecutor on) async =>
+        (await on.select(sql, ['none'])).single['n'] == 0;
+
+    for (final (what, use) in [
+      ('USE', 'USE information_schema'),
+      ('in small letters, quoted', ' use`information_schema`;'),
+      ('behind a comment', '/* a */ -- b\n USE information_schema'),
+      ('behind a hash', '# a\nUSE information_schema'),
+      ('in a script', 'SELECT 1; USE information_schema; SELECT 2'),
+      ('in a comment that is run', '/*! USE information_schema */'),
+    ]) {
+      test('$what is followed by the tables of the other one', () async {
+        expect(await isHome(db), isTrue);
+        await db.unprepared(use);
+        expect(await isHome(db), isFalse);
+        await db.unprepared('USE `$home`');
+        expect(await isHome(db), isTrue);
+      });
+
+      test('$what, in a transaction', () async {
+        expect(await isHome(db), isTrue);
+        for (var i = 0; i < 2; i++) {
+          await db.transaction((tx) async {
+            expect(await isHome(tx), isTrue);
+            await UnpreparedExecutor.run(tx, use);
+            expect(await isHome(tx), isFalse);
+            await UnpreparedExecutor.run(tx, 'USE `$home`');
+            expect(await isHome(tx), isTrue);
+          });
+        }
+      });
+    }
+
+    test('the columns are those of the other one too', () async {
+      const all = 'SELECT * FROM $own WHERE ENGINE <> ? ORDER BY ENGINE';
+      await db.execute('INSERT INTO $own VALUES (?, ?)', ['x', 7]);
+      for (var i = 0; i < 3; i++) {
+        expect(await db.select(all, ['none']), [
+          {'ENGINE': 'x', 'n': 7},
+        ]);
+        await db.unprepared('USE information_schema');
+        final row = (await db.select(all, ['none'])).first;
+        expect(row.keys, contains('SUPPORT'));
+        expect(row['ENGINE'], isNot('x'));
+        await db.unprepared('USE `$home`');
+      }
+    });
+
+    test('one that names it goes on', () async {
+      for (final text in [
+        'SELECT n FROM $own USE INDEX () WHERE n = 1',
+        'UPDATE $own SET n = 1 WHERE n = 2',
+        "SELECT 'use it' AS a",
+        'SELECT 1; SELECT 2',
+        'INSERT INTO $own (n) VALUES (3)',
+        'SET @used = 1',
+      ]) {
+        await isHome(db);
+        final before = await status(db, 'Com_stmt_prepare');
+        await db.unprepared(text);
+        await isHome(db);
+        // One: after a script the text of `SHOW` is checked again.
+        final now = await status(db, 'Com_stmt_prepare');
+        expect(now - before, 1, reason: text);
+      }
+    });
+  });
+
+  test('A statement is read again after sql_mode has changed', () async {
+    final db = driver();
+    await db.connect();
+    const text = "SELECT 'a' || ? AS v";
+    Future<Object?> value(QueryExecutor on) async =>
+        (await on.select(text, ['1'])).single['v'];
+
+    final mode = (await db.select('SELECT @@sql_mode AS m')).single['m'];
+    for (final set in [
+      "SET SESSION sql_mode = 'PIPES_AS_CONCAT'",
+      "set @@session.sql_mode='PIPES_AS_CONCAT'",
+      "SET time_zone = '+00:00', SQL_MODE = 'PIPES_AS_CONCAT'",
+    ]) {
+      expect(await value(db), 1, reason: 'before $set');
+      await db.unprepared(set);
+      expect(await value(db), 'a1', reason: set);
+      await db.unprepared("SET SESSION sql_mode = '$mode'");
+      expect(await value(db), 1, reason: 'after $set');
+      await db.transaction((tx) async {
+        expect(await value(tx), 1);
+        await UnpreparedExecutor.run(tx, set);
+        expect(await value(tx), 'a1', reason: 'in a transaction, $set');
+      });
+    }
+
+    // With a binding it is a prepared statement itself, kept like the others.
+    for (final set in [
+      'SET SESSION sql_mode = ?',
+      'set @@session.sql_mode=?',
+      '\n  /* as text */ SET SESSION SQL_MODE = ?',
+    ]) {
+      for (var i = 0; i < 2; i++) {
+        expect(await value(db), 1, reason: 'before $set');
+        await db.execute(set, ['PIPES_AS_CONCAT']);
+        expect(await value(db), 'a1', reason: set);
+        await db.execute(set, [mode]);
+      }
+      await db.transaction((tx) async {
+        expect(await value(tx), 1);
+        await tx.execute(set, ['PIPES_AS_CONCAT']);
+        expect(await value(tx), 'a1', reason: 'in a transaction, $set');
+      });
+    }
+  });
 }

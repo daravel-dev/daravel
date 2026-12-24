@@ -1,6 +1,8 @@
 // The engine implements Daravel's transport interface, experimental
 // while this package is (#762).
 // ignore_for_file: experimental_member_use
+// The header lists are read as they are, without a copy.
+// ignore_for_file: invalid_use_of_internal_member
 
 import 'dart:async';
 import 'dart:io';
@@ -25,12 +27,15 @@ final class NativeTransport implements daravel.ServerTransport {
   /// largest body read before the request is handed over;
   /// [maxConnections] caps the connections open at once (0: no cap).
   ///
+  /// [note] is that of its [info].
+  ///
   /// For tests, [unavailable] stands in for [nativeUnavailableReason], and
   /// [bindAdapter] for `NativeAdapter.bind`.
   NativeTransport({
     this.chunkedBodies = false,
     this.inlineBody = defaultInlineBody,
     this.maxConnections = 0,
+    this.note,
     @visibleForTesting String? Function()? unavailable,
     @visibleForTesting BindAdapter? bindAdapter,
   }) : _unavailable = unavailable ?? nativeUnavailableReason,
@@ -50,11 +55,13 @@ final class NativeTransport implements daravel.ServerTransport {
   /// The engine as [env] configures it: `HTTP_NATIVE_CHUNKED_BODIES`
   /// (`false`), `HTTP_NATIVE_INLINE_BODY` (bytes, 1 MiB) and
   /// `HTTP_NATIVE_MAX_CONNECTIONS` (0, no cap).
-  factory NativeTransport.fromEnv(daravel.Env env) => NativeTransport(
-    chunkedBodies: env.boolean('HTTP_NATIVE_CHUNKED_BODIES'),
-    inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
-    maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
-  );
+  factory NativeTransport.fromEnv(daravel.Env env, {String? note}) =>
+      NativeTransport(
+        chunkedBodies: env.boolean('HTTP_NATIVE_CHUNKED_BODIES'),
+        inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
+        maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
+        note: note,
+      );
 
   /// The name `DARAVEL_ENGINE` selects it by.
   static const String engineName = 'native';
@@ -82,6 +89,9 @@ final class NativeTransport implements daravel.ServerTransport {
   /// The most connections relic_native keeps open at once
   /// (`HTTP_NATIVE_MAX_CONNECTIONS`), 0 for no cap.
   final int maxConnections;
+
+  /// Why it serves, where nobody named it.
+  final String? note;
 
   final String? Function() _unavailable;
   final BindAdapter _bindAdapter;
@@ -137,6 +147,7 @@ final class NativeTransport implements daravel.ServerTransport {
           rn.NativeOptions(
             reactorCapacity: isolateSlots,
             maxConnections: maxConnections,
+            backlog: daravel.ServeOptions.listenBacklog,
             idleTimeout: options.idleTimeout,
             // A body relic_native reads before the request is handed over
             // is under no timeout of Daravel's: the request timeout bounds
@@ -168,6 +179,7 @@ final class NativeTransport implements daravel.ServerTransport {
     backend: 'relic_native',
     backendVersion: relicNativeVersions,
     platform: platformText(),
+    note: note,
   );
 
   @override
@@ -277,12 +289,16 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
   late final daravel.Headers headers = () {
     final headers = daravel.Headers();
     _wire.headers.forEach((name, value) => headers.add(name.lower, value));
-    if (protocolVersion == '1.0' && headers.has('transfer-encoding')) {
+    final encodings = headers.valuesOf('transfer-encoding');
+    if (encodings == null) {
+      return headers;
+    }
+    if (protocolVersion == '1.0') {
       // HTTP/1.0 has no transfer coding: what is in front may have read
       // the body otherwise (RFC 9112 6.1).
       throw const daravel.BadRequestHttpException('Malformed request framing.');
     }
-    if (!_chunkedBodies && _chunkedOnce(headers.all('transfer-encoding'))) {
+    if (!_chunkedBodies && _chunkedOnce(encodings)) {
       // A chunked body: refused unless HTTP_NATIVE_CHUNKED_BODIES says a
       // proxy in front frames it again, since relic_native's framing of
       // such a body differs from dart:io's. Any other transfer coding is
@@ -335,7 +351,20 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
   }
 
   @override
-  Future<void> respond(daravel.ServerTransportResponse response) async {
+  Future<void> respond(daravel.ServerTransportResponse response) {
+    try {
+      _respond(response);
+    } on Object catch (error, stackTrace) {
+      return Future<void>.error(error, stackTrace);
+    }
+    return _outgoing == null ? _done : _written(_outgoing!);
+  }
+
+  /// What a response held in memory completes with: relic writes it as it
+  /// is handed over.
+  static final Future<void> _done = daravel.ServerTransportExchange.written;
+
+  void _respond(daravel.ServerTransportResponse response) {
     if (_responding || _result.isCompleted) {
       throw StateError('The exchange was already answered');
     }
@@ -352,16 +381,10 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
         closesForBody: _streamed && !(_incoming?.readToEnd ?? false),
       ),
     );
-    return _written();
   }
 
-  /// Completes when relic wrote the streamed body, or at once for one
-  /// held in memory, which relic writes as it is handed over.
-  Future<void> _written() async {
-    final outgoing = _outgoing;
-    if (outgoing == null) {
-      return;
-    }
+  /// Completes when relic wrote the streamed body.
+  Future<void> _written(_Outgoing outgoing) async {
     // relic's server hands the response to the connection in the
     // microtasks after this; one it does not read (its client is gone)
     // is let go of.
@@ -403,21 +426,17 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
     final source = response.headers;
     String? contentType;
     final close = response.close || closesForBody;
-    for (final MapEntry(key: name, value: values) in source.entries) {
-      _checkHeader(name, values);
-    }
+    // All of them before the first is taken: nothing is half written.
+    source.forEachList(_checkHeader);
     final headers = relic.Headers.build((out) {
-      for (final MapEntry(key: name, value: values) in source.entries) {
+      source.forEachList((name, values) {
         if (name == 'content-type') {
           // Written from the body's type: relic writes it last.
           contentType = values.last;
-          continue;
+        } else if (!close || name != 'connection') {
+          out[name] = values;
         }
-        if (close && name == 'connection') {
-          continue;
-        }
-        out[name] = values;
-      }
+      });
       if (close) {
         out['connection'] = const ['close'];
       }
@@ -490,11 +509,16 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
   }
 
   static void _checkHeader(String name, List<String> values) {
-    if (name.isEmpty || !name.codeUnits.every(_isTokenChar)) {
+    var token = name.isNotEmpty;
+    for (var i = 0; token && i < name.length; i++) {
+      token = _isTokenChar(name.codeUnitAt(i));
+    }
+    if (!token) {
       throw const FormatException('Invalid HTTP header field name');
     }
     for (final value in values) {
-      for (final unit in value.codeUnits) {
+      for (var i = 0; i < value.length; i++) {
+        final unit = value.codeUnitAt(i);
         if ((unit < 0x20 && unit != 0x09) || unit == 0x7f || unit > 0xff) {
           throw FormatException('Invalid HTTP header field value of $name');
         }
@@ -507,7 +531,12 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
       (unit >= 0x30 && unit <= 0x39) ||
       (unit >= 0x41 && unit <= 0x5a) ||
       (unit >= 0x61 && unit <= 0x7a) ||
-      "!#\$%&'*+-.^_`|~".codeUnits.contains(unit);
+      switch (unit) {
+        // ! # $ % & ' * + - . ^ _ ` | ~
+        0x21 || 0x23 || 0x24 || 0x25 || 0x26 || 0x27 || 0x2a || 0x2b => true,
+        0x2d || 0x2e || 0x5e || 0x5f || 0x60 || 0x7c || 0x7e => true,
+        _ => false,
+      };
 
   static Uint8List _uint8(List<int> bytes) =>
       bytes is Uint8List ? bytes : Uint8List.fromList(bytes);

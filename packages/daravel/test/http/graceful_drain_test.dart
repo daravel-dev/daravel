@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 // dart:io's HttpException is the one the client throws; the framework's
 // (an HTTP error response) would shadow it.
@@ -10,6 +11,7 @@ import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:test/test.dart';
 
 import 'support/engine.dart';
+import 'support/slow_to_close.dart';
 import 'support/websocket_counts.dart';
 
 /// Opens a connection, waits for [send], then sends one request and
@@ -18,12 +20,15 @@ Future<String> requestWhen(
   int port,
   Future<void> send, {
   String path = '/',
+  void Function()? onSent,
 }) async {
-  final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+  Socket? socket;
   try {
+    socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
     await send;
     socket.write('GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
     await socket.flush();
+    onSent?.call();
     final response = await utf8.decoder
         .bind(socket)
         .join()
@@ -32,7 +37,7 @@ Future<String> requestWhen(
   } on Object catch (error) {
     return 'error: $error';
   } finally {
-    socket.destroy();
+    socket?.destroy();
   }
 }
 
@@ -100,6 +105,203 @@ Future<void> otherIsolate(List<Object> args) async {
   (args[1] as SendPort).send(control.sendPort);
 }
 
+/// Sends [count] requests for [path], each on a connection of its own, and says
+/// what came back. Once all are sent it makes the file [sent].
+Future<void> _ask(
+  ({SendPort to, int port, String path, int count, String sent}) ask,
+) async {
+  var left = ask.count;
+  // Whoever cannot connect says so too: an error would end the isolate, and
+  // the test would wait for its answers for ever.
+  Future<String> one() async {
+    var isSent = false;
+    void sent() {
+      if (!isSent) {
+        isSent = true;
+        if (--left == 0) {
+          File(ask.sent).createSync();
+        }
+      }
+    }
+
+    try {
+      return await requestWhen(
+        ask.port,
+        Future<void>.value(),
+        path: ask.path,
+        onSent: sent,
+      );
+    } on Object catch (error) {
+      return 'not connected: $error';
+    } finally {
+      sent(); // Or it never will be.
+    }
+  }
+
+  ask.to.send(await Future.wait([for (var n = 0; n < ask.count; n++) one()]));
+}
+
+/// Asks for [path] [count] times from an isolate of its own while this one is
+/// busy, as under load: it accepts nobody until all have sent their request,
+/// however long that takes on this machine. Completes then, with what will
+/// complete with the answers.
+Future<Future<List<String>> Function()> _askedWhileBusy(
+  int port,
+  String path,
+  int count,
+) async {
+  final directory = Directory.systemTemp.createTempSync('daravel_drain');
+  addTearDown(() => directory.deleteSync(recursive: true));
+  final sent = File('${directory.path}/sent');
+  final ports = ReceivePort();
+  // Paused, so that this isolate is busy before the first connects: a request
+  // it takes before starts the measuring of its lag.
+  final clients = await Isolate.spawn(_ask, (
+    to: ports.sendPort,
+    port: port,
+    path: path,
+    count: count,
+    sent: sent.path,
+  ), paused: true);
+  addTearDown(() {
+    clients.kill(priority: Isolate.immediate);
+    ports.close();
+  });
+  final answers = ports.first.then((said) => said as List<String>);
+  clients.resume(clients.pauseCapability!);
+  final watch = Stopwatch()..start();
+  while (!sent.existsSync()) {
+    if (watch.elapsed > const Duration(seconds: 20)) {
+      fail('not all of $count have sent their request');
+    }
+    sleep(const Duration(milliseconds: 5));
+  }
+  return () => answers;
+}
+
+/// A connection whose request has arrived, and is read once it is [report]ed.
+final class _Arrived extends Stream<Uint8List> implements Socket {
+  final StreamController<Uint8List> _request = StreamController<Uint8List>();
+  final BytesBuilder _answer = BytesBuilder();
+  final Completer<void> _done = Completer<void>();
+
+  String get answer => latin1.decode(_answer.toBytes());
+
+  /// Whether the server listens to it.
+  bool get isHandedOn => _request.hasListener;
+
+  void report() {
+    if (!_done.isCompleted) {
+      _request.add(latin1.encode('GET /ping HTTP/1.1\r\nHost: x\r\n\r\n'));
+    }
+  }
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _request.stream.listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  void add(List<int> data) => _answer.add(data);
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) => stream.forEach(add);
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  Future<void> close() async => destroy();
+
+  @override
+  void destroy() {
+    if (!_done.isCompleted) {
+      _done.complete();
+    }
+  }
+
+  @override
+  Future<void> get done => _done.future;
+
+  @override
+  bool setOption(SocketOption option, bool enabled) => true;
+
+  @override
+  InternetAddress get address => InternetAddress.loopbackIPv4;
+
+  @override
+  InternetAddress get remoteAddress => InternetAddress.loopbackIPv4;
+
+  @override
+  int get port => 4242;
+
+  @override
+  int get remotePort => 4243;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// How far the event loop of this isolate gets behind, from now on.
+final class _Lag {
+  _Lag() {
+    _timer = Timer.periodic(_tick, (_) => _look());
+  }
+
+  static const Duration _tick = Duration(milliseconds: 10);
+  final Stopwatch _since = Stopwatch()..start();
+  late final Timer _timer;
+  Duration _most = Duration.zero;
+
+  void _look() {
+    final late = _since.elapsed - _tick;
+    _since.reset();
+    if (late > _most) {
+      _most = late;
+    }
+  }
+
+  /// The most it was.
+  Duration stop() {
+    _timer.cancel();
+    _look();
+    return _most;
+  }
+}
+
+/// How many were told what: the first line of each answer, or the error.
+Map<String, int> _told(List<String> answers) {
+  final told = <String, int>{};
+  for (final answer in answers) {
+    // A client's own port is in the text of its error.
+    final line = answer
+        .split('\r\n')
+        .first
+        .replaceAll(RegExp(r'port = \d+'), 'port');
+    told[line] = (told[line] ?? 0) + 1;
+  }
+  return told;
+}
+
+/// How many connect before the server accepts any: no more than the queue of
+/// the system holds, [most] where that is 4096 as on Linux. macOS takes 128
+/// (`kern.ipc.somaxconn`) and drops who comes then, whose next try, a second
+/// later, finds the port closed. Windows shortens the queue without a word and
+/// refuses the others, who try again for two seconds.
+int waiting(int most) {
+  final queue = File('/proc/sys/net/core/somaxconn');
+  final holds = queue.existsSync() ? int.parse(queue.readAsStringSync()) : 128;
+  return holds >= most ? most : 120;
+}
+
 Application drainApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -108,6 +310,13 @@ Application drainApp() =>
           apiPrefix: '',
           api: (router) => router
             ..get('/ping', (_) => 'pong')
+            // Half a second for a hundred of them, whatever else waits.
+            ..get('/busy', (_) {
+              // Worked and not slept: on Windows a sleep of 5 ms takes 16.
+              final watch = Stopwatch()..start();
+              while (watch.elapsedMilliseconds < 5) {}
+              return 'busy';
+            })
             ..get('/slow', (_) async {
               await Future<void>.delayed(const Duration(milliseconds: 800));
               return 'slow';
@@ -243,7 +452,10 @@ void main() {
       Duration drainGrace = const Duration(milliseconds: 250),
       Duration drainDelay = Duration.zero,
       Duration shutdownTimeout = const Duration(seconds: 5),
+      int? maxInFlight,
+      Duration? maxQueueDelay,
       Logger? logger,
+      bool shared = true,
     }) async {
       final app = drainApp();
       await app.boot();
@@ -257,6 +469,9 @@ void main() {
           shutdownTimeout: shutdownTimeout,
           drainGrace: drainGrace,
           drainDelay: drainDelay,
+          maxInFlight: maxInFlight,
+          maxQueueDelay: maxQueueDelay,
+          shared: shared,
         ),
         kernel: app.kernel,
         logger: logger ?? Logger(minimumLevel: LogLevel.critical),
@@ -386,9 +601,228 @@ void main() {
       );
     });
 
+    test('connections that wait in the kernel when it stops are answered as '
+        'well, with Connection: close', () async {
+      final (_, engine) = await serving();
+      final asked = await _askedWhileBusy(engine.port!, '/ping', waiting(400));
+      final stopping = engine.stop();
+      final answers = await asked();
+      await stopping;
+      expect(_told(answers), {'HTTP/1.1 200 OK': waiting(400)});
+      expect(
+        answers.every((a) => a.toLowerCase().contains('connection: close')),
+        isTrue,
+      );
+    });
+
+    test('a stop in a storm answers who has connected, thousands of them: '
+        'those it cannot serve in time with 503, and the connection '
+        'closes', () async {
+      if (dartIoOnly('the native engines take them in at once')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(
+        maxQueueDelay: const Duration(milliseconds: 300),
+      );
+      final asked = await _askedWhileBusy(engine.port!, '/busy', 2500);
+      final watch = Stopwatch()..start();
+      await engine.stop();
+      expect(watch.elapsedMilliseconds, lessThan(5500));
+      final answers = await asked();
+      final served = answers.where((a) => a.startsWith('HTTP/1.1 200'));
+      final refused = answers.where((a) => a.startsWith('HTTP/1.1 503'));
+      expect(served, isNotEmpty);
+      expect(refused, isNotEmpty);
+      expect(served.length + refused.length, 2500, reason: '${_told(answers)}');
+      for (final answer in answers) {
+        expect(answer.toLowerCase(), contains('connection: close'));
+      }
+      for (final answer in refused) {
+        expect(answer.toLowerCase(), contains('retry-after: '));
+      }
+    }, testOn: 'linux');
+
+    test('a burst that had connected is served whole when there is time, '
+        'though that takes longer than HTTP_MAX_QUEUE_DELAY', () async {
+      if (dartIoOnly('the native engines take them in at once')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      // Less than all of them take, and six times what the sixteen take that
+      // are served in one turn.
+      const limit = Duration(milliseconds: 500);
+      final (_, engine) = await serving(
+        maxQueueDelay: limit,
+        shutdownTimeout: const Duration(seconds: 20),
+      );
+      final asked = await _askedWhileBusy(engine.port!, '/busy', waiting(200));
+      final lag = _Lag();
+      // A second of work, or 600 ms.
+      await engine.stop();
+      final answers = await asked();
+      final behind = lag.stop();
+      final told = _told(answers);
+      final reason =
+          '${engine.shedRequests} were refused, the event loop was up to '
+          '${behind.inMilliseconds} ms behind';
+      // Where the machine takes longer than the limit for one turn, some are
+      // refused for that, as at any other time; but nobody is lost.
+      if (behind > limit) {
+        told['HTTP/1.1 200 OK'] =
+            (told['HTTP/1.1 200 OK'] ?? 0) +
+            (told.remove('HTTP/1.1 503 Service Unavailable') ?? 0);
+      }
+      expect(told, {'HTTP/1.1 200 OK': waiting(200)}, reason: reason);
+    });
+
+    test(
+      'a request that had arrived is answered though it is read after the '
+      'drain grace: a machine that is late reports a few at a time',
+      () async {
+        if (dartIoOnly('of how dart:io reports what arrived') case final why?) {
+          markTestSkipped(why);
+          return;
+        }
+        final listener = SlowToClose()..closed.complete();
+        final (_, engine) = await listener.boundBy(
+          () => serving(
+            drainGrace: const Duration(milliseconds: 2),
+            shared: false, // One listener.
+          ),
+        );
+        final clients = [for (var n = 0; n < 320; n++) _Arrived()];
+        clients.forEach(listener.connections.add);
+        // As the event handler of dart:io: 16 of those that wait at a time.
+        var reported = 0;
+        final reports = Timer.periodic(const Duration(milliseconds: 1), (
+          timer,
+        ) {
+          if (!clients.last.isHandedOn) {
+            return;
+          }
+          for (final client in clients.skip(reported).take(16)) {
+            client.report();
+          }
+          reported += 16;
+        });
+        addTearDown(reports.cancel);
+        await engine.stop();
+        final served = clients.where(
+          (one) => one.answer.startsWith('HTTP/1.1 200'),
+        );
+        expect(served, hasLength(clients.length));
+      },
+    );
+
+    test('a refusal while it stops ends its connection: what the client sent '
+        'behind it is not answered', () async {
+      if (dartIoOnly('of the refusal before dart:io reads') case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(maxInFlight: 1);
+      final port = engine.port!;
+      final slow = requestWhen(port, Future<void>.value(), path: '/slow');
+      await until(() => engine.inFlight == 1, 'the slow request');
+      final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      addTearDown(socket.destroy);
+      final got = StringBuffer();
+      final ended = utf8.decoder
+          .bind(socket)
+          .listen(got.write)
+          .asFuture<void>();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final stopping = engine.stop();
+      socket.write('GET /ping HTTP/1.1\r\nHost: x\r\n\r\n');
+      await until(() => got.isNotEmpty, 'the refusal');
+      socket.write('GET /ping HTTP/1.1\r\nHost: x\r\n\r\n');
+      await ended.timeout(const Duration(seconds: 1)).catchError((Object _) {});
+      expect('$got', startsWith('HTTP/1.1 503'));
+      expect('$got'.toLowerCase(), contains('connection: close'));
+      expect('HTTP/1.1'.allMatches('$got'), hasLength(1));
+      expect(await slow, contains('200 OK'));
+      await stopping;
+    });
+
+    test('one deadline covers those it takes in: SHUTDOWN_TIMEOUT', () async {
+      if (dartIoOnly('the native engines take them in at once')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      // A fifth of the work there is.
+      final count = waiting(500);
+      final timeout = Duration(milliseconds: 2 * count);
+      final (_, engine) = await serving(shutdownTimeout: timeout);
+      final asked = await _askedWhileBusy(engine.port!, '/busy', count);
+      final watch = Stopwatch()..start();
+      await engine.stop();
+      expect(watch.elapsedMilliseconds, lessThan(timeout.inMilliseconds + 500));
+      final answers = await asked();
+      expect(answers.where((a) => a.contains('200 OK')), isNotEmpty);
+      // Whoever it had no time for heard so.
+      expect(answers.where((a) => a.contains(' 503 ')), isNotEmpty);
+      expect(
+        answers.where((a) => !a.startsWith('HTTP/1.1 ')),
+        isEmpty,
+        reason: '${_told(answers)}, ${engine.shedRequests} were refused',
+      );
+    });
+
+    test('a WebSocket handshake read during the drain is upgraded as well '
+        'where any other request is refused for HTTP_MAX_IN_FLIGHT', () async {
+      if (dartIoOnly('relic_native serves no WebSocket') case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(maxInFlight: 1);
+      final port = engine.port!;
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final slow = client
+          .getUrl(Uri.parse('http://127.0.0.1:$port/slow'))
+          .then((request) => request.close());
+      await until(() => engine.inFlight == 1, 'the slow request');
+      Future<String> ask(String head) async {
+        final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+        try {
+          // Half of it, so the server has taken the connection.
+          socket.write('GET /ws HTTP/1.1\r\n');
+          await socket.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          socket.write(head);
+          final bytes = await socket
+              .fold<List<int>>(<int>[], (all, chunk) => all..addAll(chunk))
+              .timeout(const Duration(seconds: 10));
+          return latin1.decode(bytes);
+        } finally {
+          socket.destroy();
+        }
+      }
+
+      final handshake = ask(
+        'Host: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+        'Sec-WebSocket-Version: 13\r\n\r\n',
+      );
+      final other = ask('Host: x\r\n\r\n');
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final stopping = engine.stop();
+      expect(await handshake, startsWith('HTTP/1.1 101'));
+      expect(await other, startsWith('HTTP/1.1 503'));
+      expect((await slow).statusCode, 200);
+      await stopping;
+    });
+
     test('a WebSocket handshake read during the drain is upgraded and told '
         'to go away, not refused with 426', () async {
-      if (dartIoOnly('WebSockets are served by dart:io only') case final why?) {
+      if (dartIoOnly(
+            'the test counts connections by acceptedConnections, which only dart:io counts',
+          )
+          case final why?) {
         markTestSkipped(why);
         return;
       }
@@ -519,7 +953,11 @@ void main() {
       // Headers out, the body still coming: now the drain.
       final stopping = engine.stop();
       expect(await body, [for (var i = 0; i < 10; i++) 'chunk $i\n'].join());
+      // The connection ends with the answer: it said nothing of closing, and
+      // must not count as one that waits for its next request.
+      final rest = Stopwatch()..start();
       await stopping;
+      expect(rest.elapsed, lessThan(const Duration(seconds: 2)));
     });
 
     for (final force in [false, true]) {

@@ -751,7 +751,8 @@ final class RequiredIfRule extends Rule {
     if (!c.has(other)) {
       return null;
     }
-    return _dependentMatches(c, other, values) && isEmptyValue(c.value)
+    // FROZEN: `'false'` under a `boolean` rule is false (1.32), as below.
+    return _otherMatches(c, other, values) && isEmptyValue(c.value)
         ? 'required_if'
         : null;
   }
@@ -806,7 +807,8 @@ final class RequiredUnlessRule extends Rule {
   @override
   String? passes(ValidationContext c) =>
       // 13.x ValidatesAttributes::validateRequiredUnless (2413-2424).
-      !_dependentMatches(c, other, values) && isEmptyValue(c.value)
+      // FROZEN: `'false'` under a `boolean` rule is false (1.32).
+      !_otherMatches(c, other, values) && isEmptyValue(c.value)
       ? 'required_unless'
       : null;
 }
@@ -3734,13 +3736,13 @@ final class DateFormatRule extends Rule {
 
 /// [value] as PHP's loose `==` sees it against a rule's string parameter:
 /// the same text, or the same number.
-bool _looselyEquals(Object? value, String parameter) {
-  if ('$value' == parameter) {
-    return true;
-  }
-  final number = num.tryParse(parameter);
-  return number != null && value is num && value == number;
-}
+// FROZEN: as `in_array` compares a bool, a null and a numeric text (1.32).
+bool _looselyEquals(Object? value, String parameter) => switch (value) {
+  null => parameter.isEmpty,
+  final bool flag => flag == phpTruthy(parameter),
+  final String text => PhpLooseString(text).equals(parameter),
+  _ => _phpLooseEquals(value, null, parameter),
+};
 
 /// The values of an array (JSON list or object), or null for anything else.
 Iterable<Object?>? _arrayValues(Object? value) => switch (value) {
@@ -3769,6 +3771,10 @@ final class ArrayValuesRule extends Rule {
     if (items == null) {
       return name;
     }
+    // FROZEN: `contains` follows a wanted change of 1.32, which was made here
+    // and in the rule itself: it compares as PHP's `in_array` does
+    // (`_looselyEquals`). So the comparison of the two says nothing of this
+    // line; `content_rules_test.dart` does.
     final ok = name == 'contains'
         ? values.every((v) => items.any((item) => _looselyEquals(item, v)))
         // `in_array(..., true)`: a parameter is a string, so only an equal

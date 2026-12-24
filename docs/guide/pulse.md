@@ -157,7 +157,8 @@ server or tests. `CreatePulseTables` makes the tables on
 `PULSE_DB_CONNECTION` (or on `CreatePulseTables(connection: ...)`), only
 those not there yet: with Pulse on a connection of its own,
 `migrate:fresh` empties the default connection and runs it again without
-error. The `instance` columns hold 160 characters, so their indexes fit
+error, and a rollback drops only the tables there that are empty: one with
+rows stays, and the log names the statement that drops it. The `instance` columns hold 160 characters, so their indexes fit
 InnoDB's 768-byte keys with 4 KB pages.
 
 Each isolate of each server writes what it recorded a few seconds after
@@ -174,8 +175,8 @@ application: one asked for by a dashboard request inside a transaction
 runs on a connection of its own. Called directly inside such a
 transaction, or inside a transaction on another connection that itself
 runs inside one on the storage's connection, the database storage's
-`store` writes nothing and answers `false` rather than wait for that
-transaction (on SQLite, for ever); the next write has the data. The
+`store` writes nothing and answers `false` rather than become part of that
+transaction, whose rollback would lose the data; the next write has it. The
 dashboard's reads that use the transaction's connection (the database
 storage, any storage the application binds, the database queue's sizes
 and failed jobs) are a savepoint of that transaction, so one that fails

@@ -65,6 +65,9 @@ void main() {
           return null;
         }
         return await utf8.decodeStream(response);
+      } on OSError {
+        // No IOException: macOS says so of a connection that was reset.
+        return null;
       } on IOException {
         return null;
       }
@@ -121,7 +124,7 @@ void main() {
     addTearDown(() => client.close(force: true));
     // No kept-alive connection: a dead isolate's sockets may stay open (only
     // the process closes them), so a pooled one would hang.
-    Future<bool> get(String path) async {
+    Future<String?> get(String path) async {
       try {
         final request = await client.getUrl(
           Uri.parse('http://127.0.0.1:$port$path'),
@@ -130,18 +133,27 @@ void main() {
         final response = await request.close().timeout(
           const Duration(seconds: 2),
         );
-        await response.drain<void>();
-        return response.statusCode == 200;
+        final body = await utf8.decodeStream(response);
+        return response.statusCode == 200 ? body : null;
+      } on OSError {
+        // No IOException: macOS says so of a connection that was reset.
+        return null;
       } on IOException {
-        return false;
+        return null;
       } on TimeoutException {
-        return false;
+        return null;
       }
     }
 
-    Future<void> up() async {
+    /// Who serves, once it is another than [old]: the one that restarts
+    /// answers until its port closes, and refuses what comes next.
+    Future<String> servedBy({String? old}) async {
       final deadline = DateTime.now().add(const Duration(seconds: 30));
-      while (!await get('/whoami')) {
+      while (true) {
+        final body = await get('/whoami');
+        if (body != null && body != old) {
+          return body;
+        }
         if (DateTime.now().isAfter(deadline)) {
           fail('The worker did not come back.');
         }
@@ -152,11 +164,11 @@ void main() {
     // With maxCrashesPerMinute: 1, a restart counted as a crash would stop
     // the supervisor; it does not. The restart flag is not left set on the
     // respawned worker, so its first crash stops the supervisor (exit 1).
-    expect(await get('/restart'), isTrue);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    await up();
+    final old = await servedBy();
+    expect(await get('/restart'), 'restarting');
+    await servedBy(old: old);
     expect(supervisor.exitCode, 0);
-    expect(await get('/crash'), isTrue);
+    expect(await get('/crash'), 'crashing');
     await supervisor.done.timeout(const Duration(seconds: 30));
     expect(supervisor.exitCode, 1);
   }, timeout: const Timeout(Duration(minutes: 2)));

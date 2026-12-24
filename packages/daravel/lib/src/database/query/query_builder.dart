@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -13,6 +14,7 @@ import '../../http/response.dart' show jsonArrayBytes;
 import '../database_manager.dart';
 import '../column_rows.dart';
 import '../query_executor.dart';
+import '../sqlite_driver.dart';
 import 'group_limit.dart';
 import 'paginator.dart';
 import 'query_ast.dart';
@@ -222,7 +224,8 @@ final class QueryBuilder {
   }
 
   /// The condition `where(column, operator, value)` adds: `IS [NOT] NULL`
-  /// for a null [value] with `=`, `!=` or `<>`, otherwise a [BasicWhere]
+  /// for a null [value] with `=`, `!=`, `<>`, `IS` or `IS NOT` (MySQL takes no
+  /// placeholder after `IS`), otherwise a [BasicWhere]
   /// ([escaped] for an escaped `LIKE` pattern). The typed column
   /// conditions are built here too, so they bind values exactly as the
   /// string form does.
@@ -235,8 +238,13 @@ final class QueryBuilder {
     bool escaped = false,
   }) {
     final op = SqlTokens.operator(operator);
-    if (value == null && (op == '=' || op == '!=' || op == '<>')) {
-      return NullWhere('$column', not: op != '=', boolean: boolean);
+    if (value == null) {
+      switch (op) {
+        case '=' || 'IS':
+          return NullWhere('$column', boolean: boolean);
+        case '<>' || 'IS NOT':
+          return NullWhere('$column', not: true, boolean: boolean);
+      }
     }
     return BasicWhere(column, op, value, boolean: boolean, escaped: escaped);
   }
@@ -1180,14 +1188,16 @@ final class QueryBuilder {
   /// called: what is added to the builder afterwards is for its next query.
   Future<List<Map<String, Object?>>> get() => clone()._get();
 
-  /// [get] of a builder that nobody else holds, such as the one a model
-  /// query has just made: without the copy.
+  /// [get] for the models, whose builder nobody else holds: without a copy
+  /// of it, and rows they read by position where the driver has them so
+  /// ([ColumnRows]).
   @internal
-  Future<List<Map<String, Object?>>> getOwned() => _get();
+  Future<List<Map<String, Object?>>> getRows() => _get(positional: true);
 
   /// [get] of a builder no caller holds.
   Future<List<Map<String, Object?>>> _get({bool positional = false}) async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     // An eager load's limit per parent (ModelQuery.getPerParent).
     final grouped = _ast.groupLimit != null;
     if (grouped) {
@@ -1241,7 +1251,10 @@ final class QueryBuilder {
       // throws: that error is not one to share.
       return read();
     }
-    final pending = _versionReads[driver] ??= SharedResult(read);
+    final pending = _versionReads[driver] ??= SharedResult.detached(
+      read,
+      name: 'server version',
+    );
     try {
       return await pending.value;
     } finally {
@@ -1365,7 +1378,8 @@ final class QueryBuilder {
   /// Whether any row matches.
   Future<bool> exists() async {
     final query = _ast.clone();
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileExists(query);
     final rows = await executor.select(compiled.sql, compiled.bindings);
@@ -1507,7 +1521,8 @@ final class QueryBuilder {
     QueryAst query, {
     QueryAst? unlockOnPostgres,
   }) async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     if (executor.dialect == .postgres) {
       unlockOnPostgres?.lock = LockMode.none;
     }
@@ -1541,6 +1556,16 @@ final class QueryBuilder {
     String pageName = 'page',
     Map<String, String> query = const {},
   }) => clone()._page(page, perPage, path, pageName, query, positional: false);
+
+  /// [paginate] for the models, over [getRows].
+  @internal
+  Future<LengthAwarePaginator<Map<String, Object?>>> paginateRows({
+    required int? page,
+    required int perPage,
+    required String path,
+    required String pageName,
+    required Map<String, String> query,
+  }) => _page(page, perPage, path, pageName, query, positional: true);
 
   /// A JSON response for a page of explicitly selected database columns.
   /// Like [select] followed by [paginate], on a copy of this query.
@@ -1959,13 +1984,19 @@ final class QueryBuilder {
   static String _rowName(String column) => column.split('.').last;
 
   /// Chunks by ascending [column] (stable while rows are inserted/deleted).
+  ///
+  /// Each page begins after the last value of [column], so the rows must have
+  /// it: under its own name, or as [alias] when the query selects it as
+  /// that. A page whose last row has no such value, or null, is handed to
+  /// [callback] and then ends the work with a [StateError], as in Laravel.
   Future<void> chunkById(
     int size,
     FutureOr<Object?> Function(List<Map<String, Object?>> rows) callback, {
     String column = 'id',
+    String? alias,
   }) async {
     final query = _keyset();
-    final key = _rowName(column);
+    final key = alias ?? _rowName(column);
     // Qualified, a join may need it; a union's rows have the name alone.
     final by = _ast.unions.isEmpty ? column : key;
     Object? last;
@@ -1980,10 +2011,20 @@ final class QueryBuilder {
       if (rows.isEmpty) {
         return;
       }
-      if (await callback(rows) == false || rows.length < size) {
+      // Read before the callback, which may change the rows.
+      last = rows.last[key];
+      if (await callback(rows) == false) {
         return;
       }
-      last = rows.last[key];
+      if (last == null) {
+        throw StateError(
+          'The chunkById operation was aborted because the [$key] column is '
+          'not present in the query result.',
+        );
+      }
+      if (rows.length < size) {
+        return;
+      }
     }
   }
 
@@ -2056,7 +2097,8 @@ final class QueryBuilder {
   Future<int> _insert(Object rows) async {
     final table = _ast.table;
     final list = _rows(rows);
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileInsert(table, list);
     return executor.execute(compiled.sql, compiled.bindings);
@@ -2068,32 +2110,126 @@ final class QueryBuilder {
     _refuseConditions('insertOrIgnore');
     final table = _ast.table;
     final list = _rows(rows);
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileInsert(table, list, ignore: true);
     return executor.execute(compiled.sql, compiled.bindings);
   }
 
-  /// Inserts [row] and returns its auto-incremented [idColumn].
+  /// Inserts [row] and returns its [idColumn]: the value the row got on
+  /// PostgreSQL and SQLite, the last auto-increment on MySQL and MariaDB.
+  /// Null when a trigger kept the row out.
+  ///
+  /// A table without that column refuses the insert, except on SQLite when it
+  /// has an `INTEGER PRIMARY KEY` of another name: that is returned, for two
+  /// queries more. Name it with [idColumn].
   Future<Object?> insertGetId(
     Map<String, Object?> row, {
     String idColumn = 'id',
   }) async {
     _refuseConditions('insertGetId');
+    // As they are now: the caller may change both while this waits.
     final table = _ast.table;
-    final written = {...row};
-    final executor = await _db.executor(_connection);
+    final id = _ast.ownColumn(idColumn);
+    final ready = _db.readyExecutor(_connection);
+    // SQLite may be asked a second time.
+    final again = ready?.dialect == SqlDialect.sqlite && !row.containsKey(id);
+    final written = ready == null || again ? _copyOf(row) : row;
+    final executor = ready ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
-    final compiled = grammar.compileInsertGetId(table, written, idColumn);
-    if (grammar.supportsReturning && executor.dialect == .postgres) {
-      final rows = await executor.select(compiled.sql, compiled.bindings);
-      return rows.first[idColumn];
+    final compiled = grammar.compileInsertGetId(table, written, id);
+    if (!grammar.supportsReturning) {
+      return executor.insertGetId(compiled.sql, compiled.bindings);
     }
-    return executor.insertGetId(compiled.sql, compiled.bindings);
+    if (executor.dialect != SqlDialect.sqlite || written.containsKey(id)) {
+      final rows = await executor.select(compiled.sql, compiled.bindings);
+      return rows.firstOrNull?.values.first;
+    }
+    Future<Object?> insert(CompiledQuery query) async {
+      final rows = await executor.select(query.sql, query.bindings);
+      return rows.firstOrNull?.values.first;
+    }
+
+    Future<Object?> ask() async {
+      try {
+        return await insert(compiled);
+      } on QueryException catch (error) {
+        // One of another table is not this table's to give: it may well be
+        // there, and the key is no answer to it.
+        if (id.contains('.') || !SqliteDriver.isMissingColumn(error.previous)) {
+          rethrow;
+        }
+        final key = await _rowNumberColumn(executor, table);
+        if (key == null || key == id) {
+          rethrow;
+        }
+        return insert(grammar.compileInsertGetId(table, written, key));
+      }
+    }
+
+    // One query for the transaction: the first try is no failure of it.
+    return _db.inTransactionOn(_connection)
+        ? _db.holdOpen(ask, connection: _connection, isPart: true)
+        : ask();
+  }
+
+  /// [row] for a statement that is sent after a wait: with what its values
+  /// hold now, not only the values themselves. A driver reads a map, a list
+  /// or bytes when it sends them.
+  static Map<String, Object?> _copyOf(Map<String, Object?> row) => {
+    for (final MapEntry(:key, :value) in row.entries) key: _copyOfValue(value),
+  };
+
+  static Object? _copyOfValue(Object? value) {
+    switch (value) {
+      case Uint8List():
+        return Uint8List.fromList(value);
+      case Map<String, Object?>():
+        return _copyOf(value);
+      case Map<Object?, Object?>():
+        return {
+          for (final MapEntry(:key, :value) in value.entries)
+            key: _copyOfValue(value),
+        };
+      case List<Object?>():
+        // [List.toList] keeps the type of the elements, which PostgreSQL's
+        // arrays go by.
+        return value.any((item) => item is Map || item is List)
+            ? [for (final item in value) _copyOfValue(item)]
+            : value.toList();
+      default:
+        return value;
+    }
+  }
+
+  /// The `INTEGER PRIMARY KEY` of [table] on SQLite, when that is the number of
+  /// the row. It is not in a table `WITHOUT ROWID`, nor with `DESC`: these keep
+  /// an index for the key, which the number of the row needs none of.
+  static Future<String?> _rowNumberColumn(
+    QueryExecutor executor,
+    String table,
+  ) async {
+    final name = QueryAst.withoutAlias(table).split('.');
+    final of = name.length > 1 ? '(?, ?)' : '(?)';
+    final arguments = [name.last, if (name.length > 1) name.first];
+    final keys = await executor.select(
+      'SELECT name, type FROM pragma_table_info$of WHERE pk > 0 '
+      'AND NOT EXISTS '
+      "(SELECT 1 FROM pragma_index_list$of WHERE origin = 'pk')",
+      [...arguments, ...arguments],
+    );
+    return switch (keys) {
+      [{'name': final String key, 'type': final String type}]
+          when type.toUpperCase() == 'INTEGER' =>
+        key,
+      _ => null,
+    };
   }
 
   /// Insert or update on conflict of [uniqueBy]; [update] defaults to every
-  /// non-unique column. A query with a condition is refused, as [insert].
+  /// non-unique column. Without rows it does nothing and returns 0. A query
+  /// with a condition is refused, as [insert].
   Future<int> upsert(
     Object rows,
     List<String> uniqueBy, [
@@ -2103,10 +2239,14 @@ final class QueryBuilder {
     final table = _ast.table;
     final keys = [...uniqueBy];
     final list = _rows(rows);
+    if (list.isEmpty) {
+      return 0;
+    }
     final columns =
         update?.toList() ??
         list.first.keys.where((k) => !keys.contains(k)).toList();
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileUpsert(table, list, keys, columns);
     return executor.execute(compiled.sql, compiled.bindings);
@@ -2146,16 +2286,23 @@ final class QueryBuilder {
     compile, {
     bool delete = false,
   }) async {
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     // Compiled first: what it refuses is refused before a row is locked.
-    var write = compile(grammar, null);
+    final write = compile(grammar, null);
     if (grammar.compileAddressColumns(query) case final columns?) {
-      final hidden = {
-        for (final row in await executor.select(columns.sql, columns.bindings))
-          row['name'],
-      };
-      if (hidden.contains(query.rowAddress)) {
+      Future<int> addressed(QueryExecutor executor) async {
+        final hidden = {
+          for (final row in await executor.select(
+            columns.sql,
+            columns.bindings,
+          ))
+            row['name'],
+        };
+        if (!hidden.contains(query.rowAddress)) {
+          return executor.execute(write.sql, write.bindings);
+        }
         query.rowAddress = const ['rowid', 'oid'].firstWhere(
           (name) => !hidden.contains(name),
           orElse: () => throw UnsupportedError(
@@ -2165,8 +2312,22 @@ final class QueryBuilder {
             'key.',
           ),
         );
-        write = compile(grammar, null);
+        final other = compile(grammar, null);
+        return executor.execute(other.sql, other.bindings);
       }
+
+      // In an open transaction as a savepoint, as below: a query sent after
+      // this one, which nobody awaits, does not come before the write.
+      return _db.inTransactionOn(_connection)
+          ? _db.transactionOfQuery(
+              write.sql,
+              () async => addressed(
+                _db.readyExecutor(_connection) ??
+                    await _db.executor(_connection),
+              ),
+              connection: _connection,
+            )
+          : addressed(executor);
     }
     final lock = grammar.compileWriteLock(query, delete: delete);
     if (lock == null) {
@@ -2174,8 +2335,9 @@ final class QueryBuilder {
     }
     // In an open transaction too, as a savepoint: the other queries of its
     // level wait for one, so none moves the rows between the statements.
-    return _db.transaction(() async {
-      final executor = await _db.executor(_connection);
+    return _db.transactionOfQuery(write.sql, () async {
+      final executor =
+          _db.readyExecutor(_connection) ?? await _db.executor(_connection);
       final rows = await executor.select(lock.sql, lock.bindings);
       // Sent without a row too: a mistake in it is told as ever.
       final write = compile(grammar, [...rows.single.values]);
@@ -2196,19 +2358,29 @@ final class QueryBuilder {
     Map<String, Object?> attributes, [
     Map<String, Object?> values = const {},
   ]) async {
+    // As they are now: the caller may change them while this waits.
+    final sought = _copyOf(attributes);
+    final changes = _copyOf(values);
+    final row = {...sought, ...changes};
     final q = clone()
       .._nestWheresHoldingOr()
-      ..where(attributes);
-    final row = {...attributes, ...values};
-    final changes = {...values};
-    if (await q.exists()) {
-      if (changes.isNotEmpty) {
-        await q.update(changes);
+      ..where(sought);
+    Future<bool> write() async {
+      if (await q.exists()) {
+        if (changes.isNotEmpty) {
+          await q.update(changes);
+        }
+      } else {
+        await q._insert(row);
       }
       return true;
     }
-    await q._insert(row);
-    return true;
+
+    // One query for the transaction: a body that does not wait for it has the
+    // whole of it, or none.
+    return _db.inTransactionOn(_connection)
+        ? _db.holdOpen(write, connection: _connection, isPart: true)
+        : write();
   }
 
   /// Adds [amount] to [column] of the matching rows in one statement, and
@@ -2262,7 +2434,8 @@ final class QueryBuilder {
   /// Empties the table (`DELETE FROM` on SQLite, `TRUNCATE` elsewhere).
   Future<void> truncate() async {
     final table = _ast.table;
-    final executor = await _db.executor(_connection);
+    final executor =
+        _db.readyExecutor(_connection) ?? await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
         .compileTruncate(table);
     await executor.execute(compiled.sql, compiled.bindings);

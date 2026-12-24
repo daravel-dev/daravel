@@ -251,10 +251,11 @@ void main() {
       expect(await notes(), isEmpty);
       // Not a QueryException, which a handler may catch and go on from.
       expect(met, isA<OperationCancelledException>());
-      expect(
-        metrics().timeouts.value({'mode': 'enforce', 'waiting_on': 'query'}),
-        5,
-      );
+      num timeouts(String waitingOn) => metrics().timeouts.value({
+        'mode': 'enforce',
+        'waiting_on': waitingOn,
+      });
+      expect([timeouts('query'), timeouts('handler')], [5, 0]);
     });
 
     // DB_QUERY_TIMEOUT does not hold for a script, so the time a request has

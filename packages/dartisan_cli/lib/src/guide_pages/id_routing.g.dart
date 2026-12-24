@@ -386,6 +386,22 @@ bisa sejenak tidak tersedia bagi worker lain, paling lama 200 ms, juga saat
 worker itu berhenti menerima request), dan coordinator tidak lagi dilibatkan
 di setiap request: request bersamaan untuk satu key di satu worker berbagi
 satu permintaan lease.
+Sebuah lease berakhir paling lambat bersama jendelanya, dan perubahan jam
+sistem tidak mengakhiri maupun memperpanjang jendela. `limiter.clear` langsung
+memulai hitungan sebuah key dari awal; selama paling lama 200 ms worker lain
+masih bisa memakai hit yang sudah mereka lease sebelumnya (jumlahnya tidak
+pernah lebih dari satu batas) atau menjawab `429` dari memori.
+
+Coordinator menyimpan hitungan untuk sekitar 100.000 key. Setiap kali
+kelebihannya mencapai 6.250 key, jendela yang sudah berakhir dibuang. Hanya bila
+yang tersisa masih lebih dari 100.000, jendela yang masih terbuka ikut dibuang
+sampai jumlah itu: kira-kira yang hit-nya paling sedikit lebih dulu (yang
+dibedakan adalah 1 hit, 2 sampai 3, 4 sampai 7, dan seterusnya), dan di antara yang
+setara, yang paling lama tidak dipakai. Jadi banjir key yang masing-masing hanya
+punya satu hit tidak menggusur login yang sudah gagal beberapa kali. Key yang
+hitungannya dibuang mulai lagi dari nol, dan server mencatat peringatan saat itu
+pertama kali terjadi sebelum jendelanya berakhir. `CACHE_LIMITER=database` atau
+`redis` tidak punya batas seperti itu.
 
 Fixed window bisa meloloskan sampai dua kali batas di sekitar reset.
 `Limit.perMinute(60).slidingWindow()` juga menimbang jendela sebelumnya,
@@ -484,7 +500,8 @@ Header-nya mengikuti draft IETF `draft-ietf-httpapi-idempotency-key-header`.
 | key yang sama setelah handler mulai berjalan dan jawabannya 5xx (exception, `503` dari handler sendiri, cache atau pool yang gagal di dalamnya, request yang dibatalkan karena timeout) | 5xx itu juga; handler tidak dijalankan lagi |
 | key yang sama setelah 4xx (termasuk error validasi atau otorisasi yang dirender sebagai redirect), atau setelah 5xx yang muncul sebelum handler (maintenance, `throttle`, validasi yang dideklarasikan) | dijalankan lagi |
 | key yang sama setelah handler menjawab di bawah 400, lalu sesuatu sesudahnya gagal (middleware, penyimpanan session, timeout route) | jawaban dari handler |
-| key yang sama setelah transaksi yang dibuka middleware di sekeliling route di-rollback | dijalankan lagi |
+| key yang sama setelah transaksi yang dibuka middleware di sekeliling route di-rollback | dijalankan lagi; bila ada yang tersimpan di koneksi lain, `409` seperti di baris berikutnya |
+| key yang sama setelah transaksi seperti itu, bila [tidak ada yang tahu apakah sudah di-commit](database.md#saat-tidak-ada-yang-tahu-apakah-sudah-di-commit) | `409` dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`; handler tidak dijalankan |
 | cache store tidak bisa dihubungi, terlalu lambat untuk menjaga key tetap terkunci, atau kehilangan transaksi yang membungkus route sebelum handler mulai | `503` dengan `Retry-After`; handler tidak dijalankan |
 | key yang sama, tetapi catatan jawabannya rusak | `409` dengan `Idempotency-Replayed: true` dan tanpa `Retry-After`; handler tidak dijalankan |
 
@@ -680,8 +697,25 @@ disimpan setelah handler selesai, bukan di dalam transaksi penulisan
 database-nya. Bila proses mati di antara keduanya, key tetap terkunci selama
 `lockFor:` (default 30 detik, paling sedikit 2), lalu pengulangannya
 menjalankan handler lagi.
-Bila itu sama sekali tidak boleh terjadi, simpan juga key-nya di kolom dengan
-unique index. Lock milik handler yang lambat diperpanjang selama ia berjalan,
+
+Handler bisa berjalan dua kali untuk satu key bila
+
+- proses dimatikan setelah pesanan tersimpan dan sebelum jawabannya tersimpan,
+- lock-nya hilang selagi handler masih berjalan: store dimulai ulang dalam
+  keadaan kosong, membuangnya, atau tidak bisa dihubungi lebih lama dari umur
+  lock itu, atau
+- store mati setelah handler selesai, lebih lama dari waktu server terus
+  mencoba.
+
+Handler juga dijalankan lagi setelah 4xx, apa pun yang sudah disimpannya
+sebelum itu.
+
+**Untuk uang, itu belum cukup.** Tulis key-nya di kolom dengan unique index,
+dalam transaksi yang sama dengan pembayarannya: kali kedua lalu gagal dengan
+`UniqueConstraintViolationException` dan pembayarannya ikut di-rollback. Untuk
+pembayaran di penyedia luar, kirimkan key yang sama ke sana.
+
+Lock milik handler yang lambat diperpanjang selama ia berjalan,
 paling lama 30 kali `lockFor:` (default 15 menit) atau selama timeout
 request-nya, mana yang lebih lama. Handler yang setelah itu masih berjalan,
 karena yang ditunggunya tidak pernah menjawab, kehilangan key-nya, log
@@ -693,7 +727,10 @@ middleware, jawaban baru disimpan setelah transaksi itu commit, dan key-nya
 tetap terkunci sampai saat itu. Setelah rollback, commit yang gagal, atau
 request yang dibatalkan sebelum commit, tidak ada yang disimpan dan
 pengulangannya menjalankan handler lagi, termasuk apa pun yang dilakukannya di
-luar database. Dengan store `database`, buka transaksinya di dalam handler:
+luar database. Yang disimpannya di koneksi database lain tidak ikut
+di-rollback, jadi key-nya tetap terpakai dan pengulangannya mendapat `409`;
+hanya `attempts:` dari transaksi itu yang menjalankannya lagi.
+Dengan store `database`, buka transaksinya di dalam handler:
 kalau tidak, lock-nya ikut transaksi itu dan tidak terlihat oleh yang lain
 sampai commit. Pengulangan yang bertemu di sana saling menunggu, dan MySQL atau
 MariaDB bisa mengakhiri salah satu transaksinya (deadlock, atau error 1020 di

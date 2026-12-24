@@ -577,13 +577,15 @@ renderer-nya sebelum renderer untuk `HttpException`: renderer pertama yang
 cocok yang menjawab.
 
 ### `boolean` menerima lebih banyak
-<!-- sha256:d8b2678cdf83 -->
+<!-- sha256:d031ba306990 -->
 
 `boolean` biasa meloloskan `true`, `false`, `1`, `0`, `'1'`, dan `'0'`,
 seperti Laravel, dan juga `'true'`, `'false'`, `1.0`, dan `0.0`, yang
 ditolak Laravel (`1.0` di JSON di-decode menjadi double).
 `ValidatedData.boolean`, `maybeBoolean`, dan `field` membaca masing-masing
-sebagai `bool` yang sesuai.
+sebagai `bool` yang sesuai, begitu pula rule yang bergantung pada field itu:
+`required_if:flag,false` mewajibkan field-nya ketika form mengirim
+`flag=false`.
 Karena itu payload yang divalidasi kedua framework mendapat jawaban berbeda
 untuk empat nilai tersebut: kirim `true` dan `false` JSON, atau `1` dan
 `0`. Untuk daftar persis milik Laravel pada `boolean` biasa, tulis `Rule`

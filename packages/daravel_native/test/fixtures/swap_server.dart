@@ -6,15 +6,13 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_native/src/native_transport.dart';
 
 import '../../../daravel/test/server/fixtures/swap_server.dart' as swap;
+import '../support/backend.dart';
 
 /// Daravel's swap server with this package's engine registered, in each
 /// worker isolate too. `DARAVEL_ENGINE` comes from the environment, which
 /// the supervisor hands on to its processes.
 Application createApp() {
-  ServerTransport.registerForTests(
-    NativeTransport.engineName,
-    NativeTransport.fromEnv,
-  );
+  ServerTransport.registerForTests(NativeTransport.engineName, testTransport);
   return swap.createApp();
 }
 

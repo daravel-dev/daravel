@@ -22,7 +22,8 @@ import 'dart:typed_data';
 ///
 /// What `dart:io` refuses itself (a transfer coding that does not end in
 /// `chunked`, a `Content-Length` that is not digits or comes twice, a
-/// trailer, a CR without its LF, a head over its size limit) is left to
+/// trailer, a CR without its LF, a byte that a method, a header name or a
+/// header value may not hold, a head over its size limit) is left to
 /// it, and fails closed here: the bytes up to the one `dart:io` fails on,
 /// or to the end of the head it refuses, are handed on, and nothing after
 /// them. Should a later SDK accept one of these, the connection stalls
@@ -102,8 +103,46 @@ final class RequestFraming {
   bool _upgrade = false;
   int _hosts = 0;
 
+  /// Whether a header name began with a byte that no name may hold.
+  bool _isNoName = false;
+
   // The body being skipped: what is left of it, or of its current chunk.
   int _remaining = 0;
+
+  /// How many requests were read to their end, body included.
+  int _whole = 0;
+
+  /// Whether the request being read is one that anybody may answer and keep
+  /// the connection: HTTP/1.1 without a `Connection` header but
+  /// `keep-alive`. That of the last whole one: [_wasPlain].
+  bool _plain = true;
+  bool _wasPlain = false;
+
+  /// Whether nothing of a request has been read since the last whole one.
+  bool get _isBetween => _mode == _Mode.requestLine && !_heldCr;
+
+  /// [take], and whether [chunk] is one whole request, no more and no less,
+  /// that a server may answer without reading on ([isWhole]): one that is
+  /// [_plain], or any when the answer [closes] the connection.
+  ({Uint8List? handed, bool isWhole}) takeWhole(
+    Uint8List chunk, {
+    bool closes = false,
+  }) {
+    final between = _isBetween;
+    final before = _whole;
+    final handed = take(chunk);
+    return (
+      handed: handed,
+      isWhole:
+          between &&
+          _isBetween &&
+          _whole == before + 1 &&
+          (closes || _wasPlain) &&
+          // A head that dart:io takes for too large is no shorter.
+          chunk.length < _headLimit &&
+          identical(handed, chunk),
+    );
+  }
 
   /// What of [chunk] to hand on to `dart:io`, in order: [chunk] itself as
   /// long as nothing is refused, or `null` for nothing.
@@ -126,7 +165,7 @@ final class RequestFraming {
     while (i < n) {
       switch (_mode) {
         // The request line, as dart:io reads it: a method, which may hold
-        // one byte of any value right after an `H`, `HT`, `HTT` or `HTTP`
+        // one byte of any value (also a separator) right after an `H`, `HT`, `HTT` or `HTTP`
         // that does not go on as `HTTP/` (dart:io first reads it as a
         // response's version), a target, and
         // `HTTP/1.0` or `HTTP/1.1` and whatever follows up to the CR LF.
@@ -135,7 +174,7 @@ final class RequestFraming {
           if (byte == 0x48) {
             _index = 1;
             _mode = _Mode.methodOrVersion;
-          } else if (byte == _cr || byte == _lf || byte == _sp) {
+          } else if (_isTokenByte[byte] == 0) {
             _mode = _Mode.failed; // dart:io fails on it
           } else {
             _mode = _Mode.method;
@@ -158,7 +197,7 @@ final class RequestFraming {
               _mode = _Mode.target;
               break;
             }
-            if (byte == _cr || byte == _lf) {
+            if (byte == _cr || byte == _lf || _isSeparator(byte)) {
               _mode = _Mode.failed; // dart:io fails on it
               break;
             }
@@ -189,6 +228,7 @@ final class RequestFraming {
               if (byte != 0x30 && byte != 0x31) {
                 _mode = _Mode.failed; // dart:io fails on it
               }
+              _plain = byte == 0x31;
             } else if (byte == _cr) {
               _mode = _Mode.requestLineLf;
             } else if (byte == _lf) {
@@ -209,7 +249,18 @@ final class RequestFraming {
           } else {
             _startName(byte);
           }
+        case _Mode.otherName:
+          final isToken = _isTokenByte;
+          while (i < n) {
+            final byte = chunk[i++];
+            if (isToken[byte] == 0) {
+              // dart:io fails on it.
+              _mode = byte == _colon ? _Mode.skipLine : _Mode.failed;
+              break;
+            }
+          }
         case _Mode.name:
+          final isToken = _isTokenByte;
           while (i < n) {
             final byte = chunk[i++];
             if (byte == _colon) {
@@ -219,7 +270,7 @@ final class RequestFraming {
                   : _Mode.valueStart;
               break;
             }
-            if (byte == _cr || byte == _lf) {
+            if (isToken[byte] == 0) {
               _mode = _Mode.failed; // dart:io fails on it
               break;
             }
@@ -231,10 +282,14 @@ final class RequestFraming {
           }
         case _Mode.skipLine:
           // A header not read here: on to the CR or LF that ends its line
-          // (dart:io fails on a CR that no LF follows).
+          // (dart:io fails on a CR that no LF follows, and on a NUL).
           i = _lineBreak(chunk, words ??= ByteData.sublistView(chunk), i);
           if (i < n) {
-            _mode = chunk[i++] == _lf ? _Mode.foldOrEnd : _Mode.foldOrEndCr;
+            _mode = switch (chunk[i++]) {
+              _lf => _Mode.foldOrEnd,
+              _cr => _Mode.foldOrEndCr,
+              _ => _Mode.failed,
+            };
           }
         case _Mode.valueStart:
           final byte = chunk[i++];
@@ -242,6 +297,8 @@ final class RequestFraming {
             _mode = _Mode.foldOrEndCr;
           } else if (byte == _lf) {
             _mode = _Mode.foldOrEnd;
+          } else if (byte == 0) {
+            _mode = _Mode.failed; // dart:io fails on it
           } else if (byte != _sp && byte != _ht) {
             _addToValue(byte);
             if (_mode == _Mode.valueStart) {
@@ -254,6 +311,8 @@ final class RequestFraming {
             _mode = _Mode.foldOrEndCr;
           } else if (byte == _lf) {
             _mode = _Mode.foldOrEnd;
+          } else if (byte == 0) {
+            _mode = _Mode.failed; // dart:io fails on it
           } else {
             _addToValue(byte);
           }
@@ -355,7 +414,7 @@ final class RequestFraming {
           return _refuse(chunk, held, blank, i);
         case _Mode.failed:
           // dart:io fails on the byte just before i: nothing after it.
-          return _handOn(chunk, held, i);
+          return _fail(chunk, held, i);
         case _Mode.pass:
           break loop;
       }
@@ -364,7 +423,7 @@ final class RequestFraming {
       return _refuse(chunk, held, blank, n);
     }
     if (_mode == _Mode.failed) {
-      return _handOn(chunk, held, n);
+      return _fail(chunk, held, n);
     }
     var end = n;
     if (_mode == _Mode.headEnding) {
@@ -376,6 +435,16 @@ final class RequestFraming {
       return chunk;
     }
     return _handOn(chunk, held, end);
+  }
+
+  /// [_handOn] up to [end], where `dart:io` fails. It takes any byte as the
+  /// first of a header name, but for an `assert`: a NUL behind that one, which
+  /// no name may hold, is what it fails on then.
+  Uint8List? _fail(Uint8List chunk, bool held, int end) {
+    final bytes = _handOn(chunk, held, end);
+    return bytes == null || !_isNoName
+        ? bytes
+        : (Uint8List(bytes.length + 1)..setAll(0, bytes));
   }
 
   /// The [held] CR, if any, and [chunk] up to [end]; `null` for nothing.
@@ -426,12 +495,17 @@ final class RequestFraming {
   }
 
   /// A header name starting with [byte]. Only names that start with `t`,
-  /// `c` or `h` are read on: the others are none of those read here.
+  /// `c` or `h` are kept: the others are none of those read here.
   void _startName(int byte) {
+    if (_isTokenByte[byte] == 0) {
+      _isNoName = true;
+      _mode = _Mode.failed;
+      return;
+    }
     final lower = _lower(byte);
     if (lower != 0x74 && lower != 0x63 && lower != 0x68) {
       _header = _Header.other;
-      _mode = _Mode.skipLine;
+      _mode = _Mode.otherName;
       return;
     }
     _nameLength = 1;
@@ -518,6 +592,9 @@ final class RequestFraming {
         if (_hasUpgrade(bytes, length)) {
           _upgrade = true;
         }
+        if (!_isKeepAlive(bytes, length)) {
+          _plain = false;
+        }
       case _Header.other:
         break;
     }
@@ -560,7 +637,7 @@ final class RequestFraming {
     }
     _resetHead();
     if (length == 0) {
-      _mode = _Mode.requestLine;
+      _nextHead();
     } else {
       _remaining = length;
       _mode = _Mode.body;
@@ -572,6 +649,8 @@ final class RequestFraming {
   }
 
   void _nextHead() {
+    _whole++;
+    _wasPlain = _plain;
     _resetHead();
     _mode = _Mode.requestLine;
   }
@@ -589,7 +668,7 @@ final class RequestFraming {
     _hosts = 0;
   }
 
-  /// The index of the first CR or LF in [chunk] from [from], or its
+  /// The index of the first CR, LF or NUL in [chunk] from [from], or its
   /// length: eight bytes at a time through [words] (a view of [chunk]),
   /// then one.
   static int _lineBreak(Uint8List chunk, ByteData words, int from) {
@@ -603,12 +682,16 @@ final class RequestFraming {
       final word = words.getUint64(i, Endian.little);
       final lf = word ^ lfs;
       final cr = word ^ crs;
-      if ((((lf - ones) & ~lf) | ((cr - ones) & ~cr)) & highs != 0) {
-        break; // a CR or LF among these eight
+      if ((((lf - ones) & ~lf) |
+                  ((cr - ones) & ~cr) |
+                  ((word - ones) & ~word)) &
+              highs !=
+          0) {
+        break; // a CR, LF or NUL among these eight
       }
       i += 8;
     }
-    while (i < n && chunk[i] != _lf && chunk[i] != _cr) {
+    while (i < n && chunk[i] != _lf && chunk[i] != _cr && chunk[i] != 0) {
       i++;
     }
     return i;
@@ -627,6 +710,19 @@ final class RequestFraming {
     }
     return -1;
   }
+
+  /// `dart:io`'s `_Const.SEPARATOR_MAP`.
+  static bool _isSeparator(int byte) =>
+      byte == _ht || byte >= _sp && byte < 0x7f && _isTokenByte[byte] == 0;
+
+  /// 1 for each byte that `dart:io`'s `_HttpParser._isTokenChar` takes.
+  static final Uint8List _isTokenByte = () {
+    final table = Uint8List(256)..fillRange(_sp, 0x80, 1);
+    for (final separator in latin1.encode('()<>@,;:\\"/[]?={} ')) {
+      table[separator] = 0;
+    }
+    return table;
+  }();
 
   /// `dart:io`'s `_HttpParser._toLowerCaseByte`.
   static int _lower(int byte) =>
@@ -656,6 +752,19 @@ final class RequestFraming {
   }
 
   static bool _isOws(int unit) => unit == _sp || unit == _ht;
+
+  static bool _isKeepAlive(Uint8List bytes, int length) {
+    const keepAlive = 'keep-alive';
+    if (length != keepAlive.length) {
+      return false;
+    }
+    for (var i = 0; i < length; i++) {
+      if (_lower(bytes[i]) != keepAlive.codeUnitAt(i)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// Whether the `Connection` value in [bytes] (up to [length]) has an
   /// `upgrade` token, as `dart:io` splits it ([_tokens]) and compares it.
@@ -719,6 +828,7 @@ enum _Mode {
   version,
   headerStart,
   name,
+  otherName,
   requestLineLf,
   skipLine,
   valueStart,
@@ -751,10 +861,131 @@ enum _Header { transferEncoding, contentLength, connection, other }
 /// [RequestFraming]; everything else is the socket's.
 final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   /// [inner], read through [RequestFraming].
-  RequestFramingSocket(this._inner, {this.stallCheck = defaultStallCheck})
-    : _peer = _peerOf(_inner);
+  RequestFramingSocket(
+    this._inner, {
+    this.stallCheck = defaultStallCheck,
+    this._refusal,
+    this._refuses,
+    this._closes,
+    this._onHeard,
+    Duration? idleTimeout,
+  }) : _peer = _peerOf(_inner),
+       _unseenUs = idleTimeout == null ? null : idleTimeout.inMicroseconds ~/ 2;
 
   final Socket _inner;
+
+  /// The whole answer to a request that is refused, given its bytes, or
+  /// `null` for one that is to be served. `dart:io` never sees one that was
+  /// refused: to read it, to make a response of it and to write that costs
+  /// several times what its answer is worth, and a server that is given five
+  /// times what it can do spends its processor on refusals.
+  ///
+  /// Asked only about a request that arrived whole, in one piece, on a
+  /// connection where nothing else is to be answered ([_isAnswered]), and
+  /// only while [_mayRefuse].
+  final Uint8List? Function(Uint8List request)? _refusal;
+
+  /// Whether requests are refused at all just now, or always without it:
+  /// asked first, so that a request costs next to nothing more while none
+  /// is.
+  final bool Function()? _refuses;
+
+  /// Whether a connection ends with the refusal, whose bytes say so: while the
+  /// server stops.
+  final bool Function()? _closes;
+
+  /// Called once, with the first bytes that come while the server stops
+  /// ([_closes]). Once for a connection, so that no client holds up a stop by
+  /// sending a little at a time.
+  final void Function()? _onHeard;
+  bool _isHeard = false;
+
+  /// For how long `dart:io` may be shown nothing of a connection in use: it
+  /// closes one that it takes for idle, and knows only of what it reads.
+  /// Half of its idle timeout, or `null` when it has none.
+  final int? _unseenUs;
+
+  /// When `dart:io` was last given a request, on [_clock], or a while before
+  /// that: see [tick].
+  int _seenUs = _clock.elapsedMicroseconds;
+
+  /// Reads the clock for all connections, every few milliseconds while there
+  /// are requests: a look at it for each request that is served would cost
+  /// more than the rest of what is done here.
+  static void tick() => _lastTickUs = _clock.elapsedMicroseconds;
+  static int _lastTickUs = _clock.elapsedMicroseconds;
+  static final Stopwatch _clock = Stopwatch()..start();
+
+  /// How many requests were refused since then. `dart:io` reads no request
+  /// before the client has taken the last answer; here nothing waits for
+  /// that, and what a client that only sends does not take is kept in
+  /// memory. So every [_mostUnseen] requests one is left to `dart:io`.
+  int _unseen = 0;
+  static const int _mostUnseen = 32;
+
+  /// The requests of this connection up to the last that was answered: those
+  /// `dart:io` was given, once their answer is flushed ([answered]), and those
+  /// refused here.
+  int _answers = 0;
+
+  /// Those that were whole before the bytes `dart:io` was given last.
+  int _wholeBefore = 0;
+
+  /// Whether every request that came was answered. `dart:io` reads one
+  /// request ahead while an answer is under way, so a client that sends
+  /// several at once would otherwise get a refusal before the answer to an
+  /// earlier one, or in the middle of it.
+  ///
+  /// An answer nobody told of counts as under way, and `dart:io` gets what
+  /// follows: for good after an upgrade or a failed write, and after a request
+  /// that `dart:io` read later than it was given ([handing]) until a later one
+  /// was answered of which it is known which one it is.
+  bool get _isAnswered => _framing._isBetween && _framing._whole == _answers;
+
+  /// The connection that `dart:io` is being given bytes of right now: a
+  /// request it hands to its listener meanwhile, which it does before it
+  /// returns, is this one's. `null` for one that waited behind another.
+  static RequestFramingSocket? get handing => _handing;
+  // Closed with its connection.
+  // ignore: close_sinks
+  static RequestFramingSocket? _handing;
+
+  /// Which request of the connection comes while this is [handing], counted
+  /// from 0: asked then, for [answered]. `dart:io` hands on none before the
+  /// answer to the one before is done, so what was whole before these bytes
+  /// was answered.
+  int get number => _wholeBefore;
+
+  /// The answer to request [number], and with it to those before, is written
+  /// and flushed. Called once for each, or never.
+  void answered(int number) {
+    if (number >= _answers) {
+      _answers = number + 1;
+    }
+  }
+
+  void _hand(EventSink<Uint8List> sink, Uint8List bytes, int wholeBefore) {
+    _handing = this;
+    _wholeBefore = wholeBefore;
+    try {
+      sink.add(bytes);
+    } finally {
+      _handing = null;
+    }
+  }
+
+  /// Whether [close] or [destroy] was called: nothing is written any more.
+  bool _ending = false;
+
+  /// Whether the last request was refused, and the connection closed with it.
+  bool _isRefusedForGood = false;
+
+  bool get _mayRefuse {
+    final unseenUs = _unseenUs;
+    return _unseen < _mostUnseen &&
+        !_ending &&
+        (unseenUs == null || _clock.elapsedMicroseconds - _seenUs < unseenUs);
+  }
 
   /// The writes under way, failed by [_failPending].
   final Set<Completer<void>> _pending = <Completer<void>>{};
@@ -885,8 +1116,49 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
       .transform(
         StreamTransformer<Uint8List, Uint8List>.fromHandlers(
           handleData: (bytes, sink) {
-            if (_framing.take(bytes) case final handed?) {
-              sink.add(handed);
+            if (!_isHeard && (_closes?.call() ?? false)) {
+              _isHeard = true;
+              _onHeard?.call();
+            }
+            if (_isRefusedForGood) {
+              return; // Sent before the client read that it was the last.
+            }
+            final whole = _framing._whole;
+            final refusal = _refusal;
+            if (refusal == null || !(_refuses?.call() ?? true)) {
+              _unseen = 0;
+              _seenUs = _lastTickUs;
+              if (_framing.take(bytes) case final handed?) {
+                _hand(sink, handed, whole);
+              }
+              return;
+            }
+            final isAnswered = _isAnswered;
+            final closes = _closes?.call() ?? false;
+            final (:handed, :isWhole) = _framing.takeWhole(
+              bytes,
+              closes: closes,
+            );
+            if (isWhole) {
+              if (isAnswered && _mayRefuse) {
+                if (refusal(bytes) case final answer?) {
+                  _unseen++;
+                  _answers++;
+                  // Client gone.
+                  _inner.done.ignore();
+                  _inner.add(answer);
+                  if (closes) {
+                    _isRefusedForGood = true;
+                    close().ignore();
+                  }
+                  return;
+                }
+              }
+              _unseen = 0;
+              _seenUs = _clock.elapsedMicroseconds;
+            }
+            if (handed != null) {
+              _hand(sink, handed, whole);
             }
           },
           handleDone: (sink) {
@@ -909,22 +1181,87 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   @override
   set encoding(Encoding value) => _inner.encoding = value;
 
-  @override
-  void add(List<int> data) => _inner.add(data);
+  /// Runs [write], which gives a `dart:io` response its whole body, held in
+  /// memory, so that its head and that body go out in one write: `dart:io`
+  /// writes the head on its own, a system call and a packet more for every
+  /// response. A response on any other socket is written as ever.
+  static void writeWhole(void Function() write) {
+    _whole = true;
+    try {
+      write();
+    } finally {
+      _whole = false;
+    }
+  }
+
+  /// Whether [addStream] is called from [writeWhole], which calls it before
+  /// it returns, if at all.
+  static bool _whole = false;
+
+  /// The largest body [writeWhole] is worth copying behind its head for.
+  static const int largestWhole = 32 << 10;
+
+  /// What [writeWhole] keeps until the end of the response comes, with
+  /// [add] and [flush].
+  final BytesBuilder _held = BytesBuilder(copy: false);
+
+  /// Writes what is held, before anything that comes after it.
+  void _release() {
+    if (_held.isNotEmpty) {
+      _inner.add(_held.takeBytes());
+    }
+  }
 
   @override
-  void addError(Object error, [StackTrace? stackTrace]) =>
-      _inner.addError(error, stackTrace);
+  void add(List<int> data) {
+    if (_held.isEmpty) {
+      _inner.add(data);
+      return;
+    }
+    _held.add(data);
+    _release();
+  }
 
   @override
-  Future<void> addStream(Stream<List<int>> stream) =>
-      _settled(_inner.addStream(stream));
+  void addError(Object error, [StackTrace? stackTrace]) {
+    _release();
+    _inner.addError(error, stackTrace);
+  }
 
   @override
-  Future<void> close() => _inner.close();
+  Future<void> addStream(Stream<List<int>> stream) {
+    if (_whole) {
+      return _hold(stream);
+    }
+    _release();
+    return _settled(_inner.addStream(stream));
+  }
+
+  Future<void> _hold(Stream<List<int>> stream) {
+    final held = Completer<void>();
+    stream.listen(
+      _held.add,
+      onError: (Object error, StackTrace stackTrace) {
+        _held.clear();
+        held.completeError(error, stackTrace);
+      },
+      onDone: held.complete,
+      cancelOnError: true,
+    );
+    return held.future;
+  }
+
+  @override
+  Future<void> close() {
+    _ending = true;
+    _release();
+    return _inner.close();
+  }
 
   @override
   void destroy() {
+    _ending = true;
+    _held.clear();
     _inner.destroy();
     _failPending();
   }
@@ -933,20 +1270,34 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   Future<void> get done => _inner.done;
 
   @override
-  Future<void> flush() => _settled(_inner.flush());
+  Future<void> flush() {
+    _release();
+    return _settled(_inner.flush());
+  }
 
   @override
-  void write(Object? object) => _inner.write(object);
+  void write(Object? object) {
+    _release();
+    _inner.write(object);
+  }
 
   @override
-  void writeAll(Iterable<Object?> objects, [String separator = '']) =>
-      _inner.writeAll(objects, separator);
+  void writeAll(Iterable<Object?> objects, [String separator = '']) {
+    _release();
+    _inner.writeAll(objects, separator);
+  }
 
   @override
-  void writeCharCode(int charCode) => _inner.writeCharCode(charCode);
+  void writeCharCode(int charCode) {
+    _release();
+    _inner.writeCharCode(charCode);
+  }
 
   @override
-  void writeln([Object? object = '']) => _inner.writeln(object);
+  void writeln([Object? object = '']) {
+    _release();
+    _inner.writeln(object);
+  }
 
   @override
   int get port => _peer?.local ?? _inner.port;
@@ -960,9 +1311,18 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   @override
   InternetAddress get remoteAddress => _peer?.address ?? _inner.remoteAddress;
 
+  /// False for a connection that was reset, of which macOS says that the
+  /// option is not valid. `HttpServer` sets one on each connection it is
+  /// handed, before it listens to it: an [OSError] would leave the connection
+  /// open with nobody to hear of its end, and be an error of the server.
   @override
-  bool setOption(SocketOption option, bool enabled) =>
-      _inner.setOption(option, enabled);
+  bool setOption(SocketOption option, bool enabled) {
+    try {
+      return _inner.setOption(option, enabled);
+    } on OSError {
+      return false;
+    }
+  }
 
   @override
   Uint8List getRawOption(RawSocketOption option) => _inner.getRawOption(option);

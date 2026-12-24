@@ -53,7 +53,8 @@ void main() {
 
   /// Sends [bytes] ([split] bytes at a time, if given) and reads what comes
   /// back until the server closes, or 3 s pass without it: the text, and
-  /// whether it closed.
+  /// whether it closed. What is sent in pieces has longer: a wait of 1 ms
+  /// between two of them takes 16 on Windows.
   Future<(String, bool)> exchange(
     ServerEngine engine,
     List<int> bytes, {
@@ -65,7 +66,10 @@ void main() {
     final closed = Completer<bool>();
     socket
         .timeout(
-          const Duration(seconds: 3),
+          Duration(
+            milliseconds:
+                3000 + (split == null ? 0 : 32 * bytes.length ~/ split),
+          ),
           onTimeout: (sink) {
             if (!closed.isCompleted) {
               closed.complete(false);
@@ -363,7 +367,12 @@ void main() {
             latin1.encode('$head$body$follow$lastFollow'),
             split: split,
           );
-          expect(statuses(text), ['200', '200', '200'], reason: text);
+          expect(
+            statuses(text),
+            ['200', '200', '200'],
+            reason:
+                '${closed ? 'the server closed' : 'the client gave up after a while without a byte'}\n$text',
+          );
           expect(text, contains('{"body":"$expected"}'));
           expect(closed, isTrue);
           expect(echoed, 1);

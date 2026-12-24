@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:meta/meta.dart';
+
 import '../../foundation/cancellation.dart';
 import '../query_executor.dart';
 import 'blueprint.dart';
@@ -20,6 +22,15 @@ final class SchemaBuilder {
   /// The grammar writing the DDL.
   final SchemaGrammar grammar;
   SqliteVersion? _sqliteVersion;
+
+  /// Whether this works on [connection] of [manager] (a `DatabaseManager`).
+  @internal
+  bool isOn(Object manager, String connection) => switch (_executor) {
+    final QueryExceptionExecutor executor =>
+      identical(executor.manager, manager) &&
+          executor.connectionName == connection,
+    _ => false,
+  };
 
   /// How many times a schema builder of this isolate created, altered,
   /// renamed or dropped a table: what the column types read for route

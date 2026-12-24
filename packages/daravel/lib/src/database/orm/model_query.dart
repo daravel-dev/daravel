@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 import '../../foundation/clock.dart';
 
 import '../../foundation/container.dart';
+import '../column_rows.dart';
 import '../database_manager.dart';
 import '../query/group_limit.dart';
 import '../query/paginator.dart';
@@ -28,13 +29,14 @@ final class ModelQuery<T extends Model> {
   /// A query on the model of [definition]; `Model.query()` and the
   /// generated statics create it. Relations listed in the definition's `with`
   /// are eager loaded by default.
-  ModelQuery(this.definition, {DatabaseManager? db})
-    : _db = db ?? Container.current.make<DatabaseManager>(),
-      builder = (db ?? Container.current.make<DatabaseManager>()).table(
-        definition.table,
-        connection: definition.connection,
-      ) {
-    _with.addAll({for (final name in definition.withRelations) name: null});
+  ModelQuery(ModelDefinition<T> definition, {DatabaseManager? db})
+    : this._on(definition, db ?? Container.current.make<DatabaseManager>());
+
+  ModelQuery._on(this.definition, this._db)
+    : builder = _db.table(definition.table, connection: definition.connection) {
+    for (final name in definition.withRelations) {
+      _with[name] = null;
+    }
   }
 
   /// A copy of [other] that can change without touching it: its builder,
@@ -1270,9 +1272,72 @@ final class ModelQuery<T extends Model> {
   /// The SQL this query runs, with `?` placeholders, for debugging.
   String toSql() => prepared().toSql();
 
-  Future<ModelCollection<T>> _hydrateAll(
-    List<Map<String, Object?>> rows,
-  ) async {
+  /// The value of the primary key when the row of one key is all this query
+  /// asks for (`find`, a route's model), and no scope has a say in it.
+  Object? get _onlyKey {
+    if (_withTrashed ||
+        _onlyTrashed ||
+        _withoutTrashed ||
+        _withoutGlobalScopes ||
+        _only != null ||
+        _tableAlias != null ||
+        _aggregates.isNotEmpty ||
+        definition.globalScopes.isNotEmpty ||
+        definition.namedGlobalScopes.isNotEmpty) {
+      return null;
+    }
+    final where = builder.ast.onlyWhere;
+    if (where == null ||
+        where.operator != '=' ||
+        where.boolean != 'AND' ||
+        where.escaped ||
+        builder.ast.table != definition.table) {
+      return null;
+    }
+    final value = where.value;
+    return (value is int || value is String) &&
+            where.column == _qualify(definition.primaryKey)
+        ? value
+        : null;
+  }
+
+  /// The SQL that reads the row of one key of a model, for each dialect and
+  /// each of the two kinds of key: the query compiles to the same each time.
+  static final Expando<List<String?>> _keySql = Expando('SQL of a key');
+
+  /// The row whose key is [key], for a query that asks for nothing else.
+  Future<List<Map<String, Object?>>> _rowOf(Object key) {
+    final executor = _db.readyExecutor(definition.connection);
+    return executor != null
+        ? _rowFrom(executor, key)
+        : _db
+              .executor(definition.connection)
+              .then((executor) => _rowFrom(executor, key));
+  }
+
+  Future<List<Map<String, Object?>>> _rowFrom(
+    QueryExecutor executor,
+    Object key,
+  ) {
+    final kept = _keySql[definition] ??= List.filled(
+      SqlDialect.values.length * 2,
+      null,
+    );
+    // The values are the key and the limit.
+    final at = executor.dialect.index * 2 + (key is int ? 0 : 1);
+    if (kept[at] case final sql?) {
+      return ColumnSelect.run(executor, sql, <Object?>[key, 1]);
+    }
+    final query = ModelQuery<T>(definition, db: _db).whereKey(key);
+    final compiled = QueryGrammar.forDialect(executor.dialect)
+        .compileSelect(query._applyScopes()._compiled().limit(1).ast);
+    if (compiled.bindings case [final first, 1] when identical(first, key)) {
+      kept[at] = compiled.sql;
+    }
+    return ColumnSelect.run(executor, compiled.sql, compiled.bindings);
+  }
+
+  Future<ModelCollection<T>> _hydrateAll(List<Map<String, Object?>> rows) {
     // `withExists` columns read as bool, as Laravel casts them.
     final exists = [
       for (final (_, function, _, alias, _) in _aggregates)
@@ -1293,25 +1358,33 @@ final class ModelQuery<T extends Model> {
           },
       ];
     }
-    final autoload = _autoload || Model.automaticallyEagerLoad;
+    return _modelsOf(rows, _with, _autoload);
+  }
+
+  Future<ModelCollection<T>> _modelsOf(
+    List<Map<String, Object?>> rows,
+    Map<String, RelationConstraint?> wants,
+    bool groups,
+  ) async {
+    final autoload = groups || Model.automaticallyEagerLoad;
     makingModelsOfQueryRows = true;
     final ModelCollection<T> models;
     try {
-      models = ModelCollection<T>([
-        for (final row in rows) definition.hydrate(row, db: _db),
-      ]);
+      models = ModelCollection<T>(definition.hydrateAll(rows, db: _db));
     } finally {
       makingModelsOfQueryRows = false;
     }
-    final allowed = Future<bool>.value(true);
-    for (final model in models) {
-      final fired = Model.fireRetrieved(model, allowed);
-      if (fired != null) {
-        await fired;
+    if (Model.anyHearsRetrieved(models)) {
+      final allowed = Future<bool>.value(true);
+      for (final model in models) {
+        final fired = Model.fireRetrieved(model, allowed);
+        if (fired != null) {
+          await fired;
+        }
       }
     }
-    if (_with.isNotEmpty && models.isNotEmpty) {
-      await loadRelationsOn(models, _with, autoload: autoload);
+    if (wants.isNotEmpty && models.isNotEmpty) {
+      await loadRelationsOn(models, wants, autoload: autoload);
     }
     if (autoload) {
       Model.groupForAutoloading(models);
@@ -1381,7 +1454,7 @@ final class ModelQuery<T extends Model> {
   /// `withCount` values.
   Future<ModelCollection<T>> get() async {
     final scoped = _applyScopes();
-    return scoped._hydrateAll(await scoped._compiled().getOwned());
+    return scoped._hydrateAll(await scoped._compiled().getRows());
   }
 
   /// [get] for an eager-load batch of many parents. [keep] adds the
@@ -1422,7 +1495,7 @@ final class ModelQuery<T extends Model> {
         ..limit = null
         ..offset = null;
     }
-    return scoped._hydrateAll(await query.getOwned());
+    return scoped._hydrateAll(await query.getRows());
   }
 
   /// Selects every column of the table at most once in [ast], ahead of a
@@ -1466,8 +1539,17 @@ final class ModelQuery<T extends Model> {
 
   /// The first model, or null.
   Future<T?> first() async {
+    if (_onlyKey case final key?) {
+      // Of this moment: the query may change while it waits.
+      final wants = _with.isEmpty
+          ? const <String, RelationConstraint?>{}
+          : {..._with};
+      final groups = _autoload;
+      final rows = await _rowOf(key);
+      return rows.isEmpty ? null : (await _modelsOf(rows, wants, groups)).first;
+    }
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().limit(1).getOwned();
+    final rows = await scoped._compiled().limit(1).getRows();
     if (rows.isEmpty) {
       return null;
     }
@@ -1482,7 +1564,7 @@ final class ModelQuery<T extends Model> {
   /// and `MultipleRecordsFoundException` with more.
   Future<T> sole() async {
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().limit(2).getOwned();
+    final rows = await scoped._compiled().limit(2).getRows();
     if (rows.isEmpty) {
       throw ModelNotFoundException(definition.morphClass);
     }
@@ -1543,7 +1625,7 @@ final class ModelQuery<T extends Model> {
   }) async {
     final base = path ?? Pagination.resolvePath();
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().paginate(
+    final rows = await scoped._compiled().paginateRows(
       page: page,
       perPage: _perPage(perPage),
       path: base,

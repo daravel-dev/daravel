@@ -6,10 +6,13 @@ import 'package:daravel/daravel.dart';
 
 /// Keeps the lines, and writes them to the table `log_lines` when it closes.
 final class _DatabaseLog implements LogHandler {
-  _DatabaseLog(this.then);
+  _DatabaseLog(this.then, this.session);
 
   /// What it does once they are written.
   final String then;
+
+  /// The `application_name` of the session whose query never ends.
+  final String session;
 
   final List<String> _lines = [];
 
@@ -27,19 +30,26 @@ final class _DatabaseLog implements LogHandler {
       case 'hangs':
         await Completer<void>().future;
       case 'waits for a query':
-        await DB.select('select pg_sleep(600)');
+        // The server does not see this process end, and runs the query on.
+        // Named by the statement itself, so that the test finds the session
+        // as soon as there is one to end.
+        await DB.select(
+          "select set_config('application_name', ?, false), pg_sleep(600)",
+          [session],
+        );
     }
   }
 }
 
 final class _Logs extends ServiceProvider {
-  _Logs(this.then);
+  _Logs(this.then, this.session);
 
   final String then;
+  final String session;
 
   @override
   void boot(Container container) => container.make<Logger>()
-    ..addHandler(_DatabaseLog(then))
+    ..addHandler(_DatabaseLog(then, session))
     ..info('the last line');
 }
 
@@ -54,7 +64,7 @@ final class _Fails extends ServiceProvider {
 /// it begins, and how that ended.
 Future<void> main(List<String> args) async {
   stdout.writeln('begun');
-  final [env, then, provider, how] = args;
+  final [env, then, provider, how, session] = args;
   Application create() =>
       Application.configure(basePath: Directory.systemTemp.path)
           .withEnv({
@@ -65,7 +75,10 @@ Future<void> main(List<String> args) async {
                 in (jsonDecode(env) as Map<String, Object?>).entries)
               key: '$value',
           })
-          .withProviders([_Logs(then), if (provider == 'fails') _Fails()])
+          .withProviders([
+            _Logs(then, session),
+            if (provider == 'fails') _Fails(),
+          ])
           .create();
 
   var outcome = 'ended';

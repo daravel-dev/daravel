@@ -147,8 +147,10 @@ for it (`_meta.progressToken`); each value must be higher than the last.
 `context.log` sends `notifications/message` at or above the level the
 client chose with `logging/setLevel` (`info` until then). Over HTTP, the
 first notification turns the response into a server-sent event stream:
-the notifications as they come, then the result. A client that does not
-accept `text/event-stream` gets JSON and no notifications.
+the notifications as they come, then the result. A client must accept both
+`application/json` and `text/event-stream`, as the specification asks, or
+gets a 406. An endpoint with `streaming: false` answers in JSON only, without
+notifications.
 
 `notifications/cancelled` cancels `context.cancellation`, Daravel's
 `CancellationToken`: `isCancelled` turns true, `throwIfCancelled()` throws,
@@ -339,8 +341,9 @@ carries only protocol messages; logs and `print` go to stderr.
   servers) pass.
 - **Limits.** Bodies above `MCP_MAX_BODY` (4 MiB) are a 413, JSON deeper
   than `MCP_MAX_JSON_DEPTH` (64) a 400 before it is decoded, URIs longer
-  than 4 096 characters a `-32602`, and stdio lines above the body limit a
-  parse error without being held whole.
+  than 4 096 characters a `-32602`. `dartisan mcp:app` keeps to the same
+  settings: a line above the body limit is a parse error without being held
+  whole, and one that nests deeper, or a larger batch, a `-32600`.
 - **Sessions** are bound to their user, their ids never stored as cache
   keys (a SHA-256 is), and a stateless client cannot cancel another
   client's request.

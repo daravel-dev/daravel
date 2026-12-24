@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// Which host and which body length a request has when its head could be
 /// read in two ways, over a real socket and on either HTTP engine (#762).
 /// How a refusal looks is each engine's: `dart:io` closes some without an
@@ -138,6 +140,18 @@ void main() {
       await serve(),
       'GET http://target.example/show HTTP/1.1\r\nHost: a.example\r\n\r\n',
     );
+    if (onNativeCore) {
+      // Of the same host only.
+      expect(statuses(text), ['400'], reason: text);
+      expect(reached, 0);
+      final same = await send(
+        await serve(),
+        'GET http://a.example/show HTTP/1.1\r\nHost: a.example\r\n\r\n',
+      );
+      expect(statuses(same), ['200', '200'], reason: same);
+      expect(same, contains('"host":"a.example"'));
+      return;
+    }
     expect(statuses(text), ['200', '200'], reason: text);
     expect(text, contains('"host":"target.example"'));
     expect(text, contains('"host":"next.example"'));

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File, FileSystemException;
 
-import 'package:meta/meta.dart' show internal;
+import 'package:meta/meta.dart';
 
 import '../database/orm/keys.dart';
 import '../foundation/config.dart';
@@ -12,6 +12,7 @@ import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import '../foundation/hmac_keys.dart';
 import '../http/middleware.dart';
+import '../http/middleware_chain.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import 'authorization.dart';
@@ -739,7 +740,8 @@ final class AuthManager {
 /// `auth` / `auth:token,jwt` — tries each guard in order and activates the
 /// first that authenticates; otherwise 401 `{"message":"Unauthenticated."}`,
 /// or a redirect to the login page for a browser ([guestRedirectFor]).
-final class AuthenticateMiddleware implements RunsBeforeBindings {
+final class AuthenticateMiddleware
+    implements RunsBeforeBindings, MiddlewareStep {
   /// The `auth` middleware: 401 unless one of [guards] (the default one
   /// when empty) authenticates the request.
   const AuthenticateMiddleware([this.guards = const <String>[]]);
@@ -748,13 +750,22 @@ final class AuthenticateMiddleware implements RunsBeforeBindings {
   final List<String> guards;
 
   @override
-  Future<Response> handle(Request request, Next next) async {
+  Future<Response> handle(Request request, Next next) =>
+      runStep(this, request, next);
+
+  @internal
+  @override
+  Response after(Request request, Response response) => response;
+
+  @internal
+  @override
+  Future<Response?> before(Request request) async {
     final auth = Container.current.make<AuthManager>();
     final names = guards.isEmpty ? <String>[auth.defaultGuard] : guards;
     for (final name in names) {
       if (await auth.guard(name).check()) {
         auth.useForRequest(name);
-        return next(request);
+        return null;
       }
     }
     throw AuthenticationException(

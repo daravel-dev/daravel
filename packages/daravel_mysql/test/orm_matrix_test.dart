@@ -10,6 +10,8 @@ import 'package:test/test.dart';
 // The framework's database-independent suites, run here because only this
 // package has the MySQL driver. Not published (.pubignore): the imports
 // reach into the workspace.
+import '../../daravel/test/broadcasting/cluster_races_test.dart'
+    show RacingDriver, clusterRaceTests;
 import '../../daravel/test/broadcasting/scaling_test.dart' show scalingTests;
 import '../../daravel/test/database/binary_columns_test.dart'
     show binaryColumnTests;
@@ -33,6 +35,8 @@ import '../../daravel/test/database/json_column_values_test.dart'
     show jsonColumnValueTests;
 import '../../daravel/test/database/generated_columns_test.dart'
     show generatedColumnTests;
+import '../../daravel/test/database/left_statements_test.dart'
+    show leftStatementTests;
 import '../../daravel/test/database/limited_writes_test.dart'
     show limitedWriteTests;
 import '../../daravel/test/database/model_lost_updates_test.dart'
@@ -50,6 +54,10 @@ import '../../daravel/test/database/paginate_totals_test.dart'
     show paginationTotalTests;
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
+import '../../daravel/test/database/plain_find_test.dart' show plainFindTests;
+import '../../daravel/test/database/query_findings_test.dart'
+    show queryFindingTests;
+import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
 import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
@@ -114,6 +122,10 @@ void main() {
   group('cache store concurrency', () => cacheStoreConcurrencyTests(open));
   group('cache counter values (LK-1)', () => cacheCounterValueTests(open));
   group('cache lock insert (LK-1)', () => cacheLockInsertTests(open));
+  group('statements left behind', () => leftStatementTests(open));
+  group('the way of a query', () => queryPathTests(open));
+  group('queries of an unusual shape', () => queryFindingTests(open));
+  group('a plain find', () => plainFindTests(open));
   group('cache lock refresh (#565)', () => cacheLockRefreshTests(open));
   group(
     'cache replace beside another writer',
@@ -157,6 +169,18 @@ void main() {
     () => datetimePrecisionTests(open),
   );
   group('expression defaults (#540)', () => expressionDefaultTests(open));
+  group(
+    'broadcasting servers at once',
+    () => clusterRaceTests(
+      (gate) => DatabaseManager(
+        config,
+        drivers: {
+          'mysql': (name, connection) =>
+              RacingDriver(MySqlDriver.fromConfig(name, connection), gate),
+        },
+      ),
+    ),
+  );
   group(
     'broadcast scaling',
     () => scalingTests(

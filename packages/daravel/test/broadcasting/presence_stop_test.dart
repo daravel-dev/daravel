@@ -129,7 +129,13 @@ void presenceStopTests({
         final server = await start(
           'a',
           isolates: 2,
-          more: {'TEST_STATE_GOES_FIRST': '$channelGoesFirst'},
+          more: {
+            'TEST_STATE_GOES_FIRST': '$channelGoesFirst',
+            // The connections close at random moments of it. All that did
+            // before the server had stopped to accept have left in time, and
+            // on Windows that took as long as the two seconds of the default.
+            if (channelGoesFirst) 'REVERB_DRAIN_SPREAD': '10',
+          },
         );
         for (var i = 1; i <= 10; i++) {
           await (await _Client.connect(server)).join('m$i');
@@ -139,8 +145,12 @@ void presenceStopTests({
         final late = await _Client.connect(server);
         await late.join('late');
         expect(late.members, {'late'}, reason: 'the list');
-        final lost = contains('could not leave $room');
-        expect('${server.output}', channelGoesFirst ? lost : isNot(lost));
+        final lost = 'could not leave $room';
+        if (channelGoesFirst) {
+          await server.said(lost); // It may still be on its way to us.
+        } else {
+          expect('${server.output}', isNot(contains(lost)));
+        }
       });
     }
     return;

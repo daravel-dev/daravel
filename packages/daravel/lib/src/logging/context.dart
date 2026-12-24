@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '../foundation/container.dart';
 
 /// Data of one request, job or command (Laravel 11's `Context`).
@@ -50,6 +52,12 @@ abstract final class Context {
 
   /// The repository of the current scope (created on first use).
   static ContextRepository get current {
+    Scope.ensureNotLeftBySingleton('Context');
+    return _current;
+  }
+
+  /// [current], to read: a singleton's factory may find nothing at any time.
+  static ContextRepository get _current {
     final Scope? scope;
     try {
       scope = Container.current.currentScope;
@@ -87,16 +95,16 @@ abstract final class Context {
 
   /// The context value [key], or [fallback].
   static T? get<T>(String key, [T? fallback]) =>
-      current.data[key] as T? ?? fallback;
+      _current.data[key] as T? ?? fallback;
 
   /// Whether the context holds [key].
-  static bool has(String key) => current.data.containsKey(key);
+  static bool has(String key) => _current.data.containsKey(key);
 
   /// Removes [key] from the context.
   static void forget(String key) => current.data.remove(key);
 
   /// Every visible entry.
-  static Map<String, Object?> all() => Map.unmodifiable(current.data);
+  static Map<String, Object?> all() => Map.unmodifiable(_current.data);
 
   /// Carried into queued jobs like the rest, but never logged.
   static void addHidden(String key, Object? value) =>
@@ -104,16 +112,28 @@ abstract final class Context {
 
   /// The hidden context value [key], or [fallback].
   static T? getHidden<T>(String key, [T? fallback]) =>
-      current.hidden[key] as T? ?? fallback;
+      _current.hidden[key] as T? ?? fallback;
 
   /// Whether the hidden context holds [key].
-  static bool hasHidden(String key) => current.hidden.containsKey(key);
+  static bool hasHidden(String key) => _current.hidden.containsKey(key);
 
   /// Removes [key] from the hidden context.
   static void forgetHidden(String key) => current.hidden.remove(key);
 
   /// The whole hidden context.
-  static Map<String, Object?> allHidden() => Map.unmodifiable(current.hidden);
+  static Map<String, Object?> allHidden() => Map.unmodifiable(_current.hidden);
+
+  /// What a queued job carries (`null` when empty).
+  @internal
+  static Map<String, Object?>? get carried {
+    try {
+      final scope = Container.current.currentScope;
+      return (scope == null ? _isolate : scope.record<ContextRepository>())
+          ?.dehydrate();
+    } on StateError {
+      return _isolate.dehydrate();
+    }
+  }
 
   /// Visible entries without creating a repository (for log records).
   static Map<String, Object?> get forLogging {
@@ -121,7 +141,7 @@ abstract final class Context {
       final scope = Container.current.currentScope;
       return scope == null
           ? _isolate.data
-          : scope.get<ContextRepository>()?.data ?? const {};
+          : scope.record<ContextRepository>()?.data ?? const {};
     } on StateError {
       return _isolate.data;
     }

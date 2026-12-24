@@ -15,6 +15,7 @@ void main() {
   late Application app;
   late Map<String, String> cookies;
   FutureOr<void> Function()? during;
+  var orders = 0;
 
   Future<Application> boot(
     Map<String, String> env, {
@@ -61,6 +62,10 @@ void main() {
                 await web().login(await ann());
                 return 'in';
               })
+              ..post('/login', (_) async {
+                await web().login(await ann());
+                return 'in';
+              })
               ..get('/login/ben', (_) async {
                 await web().login((await guard.query().find(2))!);
                 return 'in';
@@ -103,6 +108,16 @@ void main() {
                 request.session.put('cart', 1);
                 await during?.call();
                 return 'put';
+              })
+              ..post('/touch', (_) async {
+                await during?.call();
+                return 'touched';
+              })
+              ..post('/order', (request) async {
+                orders++;
+                request.session.put('cart', 1);
+                await during?.call();
+                return 'ordered';
               })
               ..get('/me', (_) async => {'id': await Auth.id()})
               ..get('/late', (_) async {
@@ -183,6 +198,7 @@ void main() {
     shared = _Shared();
     cookies = {};
     during = null;
+    orders = 0;
   });
 
   /// Boots, logs in and takes the store away.
@@ -241,6 +257,40 @@ void main() {
     shared.down = false;
     expect(await me(), contains('1'));
   });
+
+  // What the route wrote is saved: a client told to try again would have it
+  // written twice.
+  for (final (whose, error) in const [
+    ('of the framework', _Unreachable()),
+    ("of the application's own", SocketException('refused')),
+  ]) {
+    group('a store $whose that goes away while the route runs', () {
+      setUp(() async {
+        app = await boot(const {});
+        expect(await status('/login'), 200);
+        shared.error = error;
+        during = () => shared.down = true;
+      });
+
+      test('a POST that changed the session is a 500 without '
+          'Retry-After', () async {
+        final response = await send('/order', method: 'POST');
+        expect(orders, 1);
+        expect(response.status, 500);
+        expect(response.headers['retry-after'], isNull);
+        expect(response.headers.all('set-cookie'), isEmpty);
+      });
+
+      test('a GET is a 503: to send it again does no harm', () async {
+        expect(await status('/put'), 503);
+      });
+
+      test('a POST that left the session as it was has its answer', () async {
+        final response = await send('/touch', method: 'POST');
+        expect((shared.down, response.status), (true, 200));
+      });
+    });
+  }
 
   test('asking for the user is a 503, also behind auth', () async {
     await outage();
@@ -399,6 +449,9 @@ void main() {
     await outage();
     final before = cookies['my_app_session']!;
     expect(await status('/login'), 503, reason: 'nowhere to store it');
+    final posted = await send('/login', method: 'POST');
+    expect(posted.status, 500, reason: 'the route has run');
+    expect(posted.headers['retry-after'], isNull);
     expect(cookies['my_app_session'], before);
 
     // The login did succeed: its session is stored and sent, also with the
@@ -493,6 +546,9 @@ final class _Shared implements StrictReadCacheStore, ReplacingCacheStore {
   final MemoryStore _store = MemoryStore();
   bool down = false;
 
+  /// What it throws while it is [down].
+  Exception error = const SocketException('refused');
+
   /// How many of the next reads fail although the store is up.
   int failRead = 0;
   final Map<String, Object?> _held = {};
@@ -500,8 +556,7 @@ final class _Shared implements StrictReadCacheStore, ReplacingCacheStore {
   /// What it holds, by key.
   Map<String, Object?> get held => {..._held};
 
-  Future<T> _up<T>(Future<T> Function() ask) =>
-      down ? throw const SocketException('refused') : ask();
+  Future<T> _up<T>(Future<T> Function() ask) => down ? throw error : ask();
 
   @override
   StateScope get scope => StateScope.cluster;
@@ -510,7 +565,7 @@ final class _Shared implements StrictReadCacheStore, ReplacingCacheStore {
   Future<Object?> get(String key) async {
     try {
       return await getStrict(key);
-    } on SocketException {
+    } on Exception {
       return null;
     }
   }
@@ -548,6 +603,11 @@ final class _Shared implements StrictReadCacheStore, ReplacingCacheStore {
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// What the Redis store throws, by its type.
+final class _Unreachable implements CacheUnreachableException {
+  const _Unreachable();
 }
 
 /// Asks for the user before the route's session has started, as one that

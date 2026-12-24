@@ -158,6 +158,72 @@ one, and before the providers register, so they can use its services.
 not `get_it`: scoped services live in the request's zone, so concurrent
 requests never see each other's instances.
 
+The first request that needs a singleton builds it, and every later one gets
+the same instance. So its factory cannot take anything that belongs to that
+first request: a scoped service, `Request.current`, the user, the session, a
+`Context` value or a locale the request chose. It gets a
+`ScopeRequiredException` that names both. What the factory builds from a
+`bind` counts as the singleton. There are two ways out: register the service
+with `scoped` too, or let it keep the container and ask when it is used:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-scope -->
+```dart
+/// A singleton: it keeps the container, not this request's audit.
+final class Invoices {
+  Invoices(this._container);
+  final Container _container;
+
+  String paidBy() => _container.make<RequestAudit>().request.ip;
+}
+
+// .withBindings((c) => c.singleton(Invoices.new))
+```
+<!-- /include -->
+
+`singleton(factory, keepsScoped: true)` allows it for one binding: every later
+request then gets what the first one had. An `async` factory asks for its scoped
+services before its first `await`: the scope of the first request may have ended
+after it, and asking then throws a `StateError`.
+
+What the factory starts and leaves running, such as an `async` body after its
+first `await`, a timer or a stream it listens to, has no scope: a scoped service
+is refused there too, `Request.current` is `null`, log lines have no request id,
+and it is not cancelled with the first request. What would then be written for
+the whole isolate, such as `Context.add` or `setCurrentLocale`, throws a
+`StateError`. The work does stay in that request's transaction, if there was one,
+and keeps what the request returned in memory for as long as it runs. A loop or a
+stream for the life of the process therefore belongs in `runDetached`, which does
+neither.
+
+A singleton that is a `Future` is made once, also for requests that ask while it
+is on its way. When it fails, each request that waits for it gets the error, and
+the next one that asks makes it again. The factory has to make the future itself
+or take it from the container. A future that was made before, at the start of the
+application for example, tells a request nothing when it fails, and the request
+waits on: start that work in a `SharedResult`, and return its `value`.
+
+`dartisan doctor` finds these singletons before a request does. It makes every
+one that is registered, in a request of its own, and fails for each that is
+refused, with the file and line that asked, so `doctor --production` in front of
+a deploy stops there. A factory that connects or starts something does so in
+`doctor` too. The same check in a test of your application:
+
+<!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-check -->
+```dart
+test('no singleton takes what belongs to one request', () async {
+  final failed = await app.buildSingletons();
+  expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
+});
+```
+<!-- /include -->
+
+No middleware runs for that request, so it has no session, user, locale or
+`Context` value: read the factories that ask for one only when it is there. A
+singleton that cannot be made for another reason is a note in `doctor`, which
+does not fail it: a key that is not set there, or a type that nothing registers.
+Look at the second one: if a middleware puts that type into the request, as
+`Session` is, a real request finds the singleton refused.
+
 ## Zones instead of global state
 
 A PHP request starts from an empty process; a Dart server handles many
@@ -167,6 +233,16 @@ console command its own scope stored in a Dart `Zone`
 resolve from the current zone first, so the authenticated user, the request
 id in log lines or the active transaction belong to the request that is
 running, even while others are suspended at an `await`.
+
+Work that a request starts and does not await (a timer, a future, a stream it
+listens to) keeps that request's scope, never the scope of the request that
+happens to run at that moment. The scope ends with the answer and `terminate()`.
+After that a scoped service, `Auth` and `Context` throw a `StateError`,
+`Request.current` is `null`, the locale is the application's and log lines have
+no request id. Read what such work needs before you start it and pass it on, or
+dispatch a job, which carries the `Context`. For work that goes on for the life
+of the process, use `runDetached`: it has no scope from the start. Do not call
+`App.setLocale` there: outside a scope it sets the locale of the application.
 
 Transactions use the same mechanism: `DB.transaction` puts its executor in
 the zone, nested calls become savepoints, and queued jobs or

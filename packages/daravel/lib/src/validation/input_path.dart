@@ -163,8 +163,14 @@ final class InputPath {
   String get dotted => _dotted ??= _render();
 
   String _render() {
-    if (segments.length == 1) {
-      return segments.first.key;
+    // Rendered for each item of a list: the short ones without a buffer.
+    switch (segments) {
+      case [final only]:
+        return only.key;
+      case [final a, final b]:
+        return '${a.key}.${b.key}';
+      case [final a, final b, final c]:
+        return '${a.key}.${b.key}.${c.key}';
     }
     final out = StringBuffer();
     for (var i = 0; i < segments.length; i++) {
@@ -209,12 +215,15 @@ final class InputPath {
   /// the canonical form of an index that exists.
   PathLookup lookup(Object? data) {
     Object? current = data;
-    for (final segment in segments) {
+    final segments = this.segments;
+    for (var i = 0; i < segments.length; i++) {
+      final segment = segments[i];
       if (current is Map<Object?, Object?>) {
-        if (!current.containsKey(segment.key)) {
+        final value = current[segment.key];
+        if (value == null && !current.containsKey(segment.key)) {
           return _missing;
         }
-        current = current[segment.key];
+        current = value;
       } else if (current is List<Object?>) {
         final index = segment.indexIn(current.length);
         if (index == null || ListWithGaps.isGap(current, index)) {
@@ -270,6 +279,22 @@ final class PathPattern {
     for (final part in _writtenParts(written)) part == '*' ? null : part,
   ]);
 
+  /// [parse] for the key of a rule, kept for the next validation: the keys
+  /// are the application's and the same each time.
+  static PathPattern ofRule(String written) {
+    final kept = _kept[written];
+    if (kept != null) {
+      return kept;
+    }
+    if (_kept.length == _mostKept) {
+      _kept.remove(_kept.keys.first);
+    }
+    return _kept[written] = parse(written);
+  }
+
+  static final Map<String, PathPattern> _kept = {};
+  static const int _mostKept = 512;
+
   /// [concrete] as a pattern, for what is written below it: each segment
   /// the key it is, a key that holds a dot or is an asterisk included, so
   /// the pattern matches [concrete] alone.
@@ -284,6 +309,11 @@ final class PathPattern {
 
   /// The parts, the outermost first; null is a wildcard.
   final List<String?> parts;
+
+  /// [parts] as segments; null is a wildcard.
+  late final List<PathSegment?> segments = [
+    for (final part in parts) part == null ? null : PathSegment(part),
+  ];
 
   /// Whether [written] holds an asterisk anywhere, as a part or in one.
   late final bool hasAsterisk = written.contains('*');
@@ -319,12 +349,10 @@ final class PathPattern {
   /// a pattern without an asterisk is its own single path.
   List<InputPath> expand(Object? data) {
     if (!hasAsterisk) {
-      return [_literal()];
+      return [own];
     }
     final results = <InputPath>[];
-    final literal = [
-      for (final part in parts) part == null ? null : PathSegment(part),
-    ];
+    final literal = segments;
     final stack = <PathSegment>[];
     void walk(Object? current, int at) {
       if (at == parts.length) {
@@ -377,7 +405,7 @@ final class PathPattern {
     required PathPattern matchedBy,
   }) {
     if (!hasAsterisk || !matchedBy.hasAsterisk) {
-      return _literal();
+      return own;
     }
     final keys = <String>[];
     final matched = matchedBy.parts;
@@ -401,10 +429,10 @@ final class PathPattern {
     ]);
   }
 
-  // Every part as the key it writes, a wildcard as the key `*`.
-  InputPath _literal() =>
-      InputPath._([for (final part in parts) PathSegment(part ?? '*')])
-        .._dotted = written;
+  /// Every part as the key it writes, a wildcard as the key `*`.
+  late final InputPath own = InputPath._([
+    for (final part in parts) PathSegment(part ?? '*'),
+  ]).._dotted = written;
 
   @override
   bool operator ==(Object other) =>
