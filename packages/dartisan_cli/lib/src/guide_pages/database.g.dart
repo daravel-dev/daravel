@@ -427,7 +427,9 @@ TCP. What to know before you change it:
 - **The user of the application needs access** to the file and its directory. An
   error of the connection names the path.
 - **No TLS.** Nothing leaves the machine. Take `DB_SSLMODE` out: PostgreSQL
-  has no TLS on a socket and the connection would fail.
+  has no TLS on a socket and the connection would fail. With
+  `DB_SOCKET`, MySQL and MariaDB encrypt, but no certificate is checked, not
+  with `verify-full` either.
 - **`DB_URL`** with a host wins over `DB_HOST`. Leave the host out of it
   (`postgres://app:secret@/shop`), or use the settings of their own. For MySQL,
   `?unix_socket=/path` does what `DB_SOCKET` does, and either wins over the host

@@ -689,8 +689,11 @@ final class NativeCore implements Finalizable {
     _generation++;
     _cutSockets();
     _keepAlive();
-    http?.lost();
-    _schedule();
+    try {
+      http?.lost();
+    } finally {
+      _schedule();
+    }
   }
 
   /// Tells every socket that it is gone.

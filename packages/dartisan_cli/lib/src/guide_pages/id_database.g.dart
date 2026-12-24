@@ -446,7 +446,9 @@ yang masih dihubungi lewat TCP. Sebelum menggantinya, perhatikan:
 - **User yang menjalankan aplikasi harus punya akses** ke file itu dan
   direktorinya. Kalau koneksi gagal, pesan galatnya menyebutkan path-nya.
 - **Tanpa TLS.** Tidak ada data yang keluar dari mesin. Hapus `DB_SSLMODE`:
-  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal.
+  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal. Lewat
+  `DB_SOCKET`, MySQL dan MariaDB tetap mengenkripsi, tetapi sertifikatnya
+  tidak diperiksa, dengan `verify-full` sekalipun.
 - **`DB_URL`** yang memuat host mengalahkan `DB_HOST`. Kosongkan host-nya
   (`postgres://app:secret@/shop`), atau pakai setting satu per satu. Untuk
   MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`, dan keduanya

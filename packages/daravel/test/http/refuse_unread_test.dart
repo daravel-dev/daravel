@@ -184,6 +184,35 @@ void main() {
     });
   }
 
+  for (final (name, request) in [
+    (
+      'a space before the colon of a header',
+      'POST /echo HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n',
+    ),
+    (
+      'a space before the first header',
+      'POST /echo HTTP/1.1\r\n Transfer-Encoding: chunked\r\n\r\n',
+    ),
+    ('a NUL in a header value', 'GET /echo HTTP/1.1\r\nX: a\x00b\r\n\r\n'),
+    (
+      'two lengths',
+      'POST /echo HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n',
+    ),
+    ('a target that is no URL', 'GET http://a:b/echo HTTP/1.1\r\n\r\n'),
+  ]) {
+    test('$name ends the connection, as without a refusal', () async {
+      client.write('${request}GET /echo HTTP/1.1\r\nHost: a\r\n\r\n');
+      await isClosed();
+      expect(engine.shedRequests, 0);
+      client = await Socket.connect('127.0.0.1', engine.port!);
+      addTearDown(client.destroy);
+      replies = StreamIterator(client);
+      client.write(request);
+      await isClosed();
+      expect(engine.shedRequests, 0);
+    });
+  }
+
   test('a connection that is only refused is not taken for idle', () async {
     final clock = Stopwatch()..start();
     var refused = 0;

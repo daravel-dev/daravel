@@ -223,13 +223,20 @@ impl Core {
             debug_assert!(false, "poll: {e}");
         }
         self.http.upgraded = self.pipes.adopted();
+        let mut arrived = false;
         for e in self.events.iter() {
             match e.token() {
                 WAKE => {}
-                LISTENER => self.http.accept(cx!(self)),
+                LISTENER => arrived = true,
                 Token(t) if t % 2 == 0 => self.http.event(t, e, cx!(self)),
                 Token(t) => self.pipes.event(t, e, cx!(self)),
             }
+        }
+        // Behind all others: a kqueue tells of one socket in two events, and
+        // the second must not meet another client in the slot that the first
+        // has freed.
+        if arrived {
+            self.http.accept(cx!(self));
         }
     }
 

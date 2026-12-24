@@ -41,6 +41,9 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ),
     // A client that closed its side behind a long answer.
     ("ended", "http", "Rx::Busy(ahead) => is_owed || !ahead.is_empty(),", "Rx::Busy(_) => c.id != 0,"),
+    // Two events of one socket in a poll, and a new client between them, in the
+    // slot that the first has freed (only with `KQUEUE=1`).
+    ("behind", "core", "LISTENER => arrived = true,", "LISTENER => self.http.accept(cx!(self)),"),
     // A pause that ends does not say that there is more.
     ("pause", "pipe", "if !p.paused && std::mem::take(&mut p.unread) {", "if false && std::mem::take(&mut p.unread) {"),
     // No event says what an upgrade finds.

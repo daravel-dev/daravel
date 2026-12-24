@@ -3771,6 +3771,10 @@ final class ArrayValuesRule extends Rule {
     if (items == null) {
       return name;
     }
+    // FROZEN: `contains` follows a wanted change of 1.32, which was made here
+    // and in the rule itself: it compares as PHP's `in_array` does
+    // (`_looselyEquals`). So the comparison of the two says nothing of this
+    // line; `content_rules_test.dart` does.
     final ok = name == 'contains'
         ? values.every((v) => items.any((item) => _looselyEquals(item, v)))
         // `in_array(..., true)`: a parameter is a string, so only an equal

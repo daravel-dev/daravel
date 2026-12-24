@@ -257,7 +257,30 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   void lost() {
     _open.values.toList().forEach(_gone);
     // One that fails as it begins to listen has no port yet, and no server.
-    if (!_isStopping && port != 0) _listen(port);
+    if (port != 0) _listenAgain();
+  }
+
+  Timer? _nextTry;
+
+  /// How often it began to listen again.
+  int _tries = 0;
+
+  /// Listens on [port] again, now or as soon as the system lets it.
+  void _listenAgain() {
+    _nextTry?.cancel();
+    if (_isStopping) return;
+    final attempt = ++_tries;
+    try {
+      _listen(port);
+    } on Object catch (error) {
+      // The core failed in there once more, and that has seen to it.
+      if (attempt != _tries) return;
+      _core.log(
+        'The server cannot listen on port $port again ($error). It takes no '
+        'connection until it can: the next try is in a second.',
+      );
+      _nextTry = _zone.createTimer(const Duration(seconds: 1), _listenAgain);
+    }
   }
 
   /// The end of [exchange], whoever brought it about: see [_Exchange].
@@ -302,6 +325,7 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
     // and start the next.
     if (_released) return;
     _released = true;
+    _nextTry?.cancel();
     _core.http = null;
     if (_core.isShared) return;
     // One of its own ends with it, or with the last connection that it
