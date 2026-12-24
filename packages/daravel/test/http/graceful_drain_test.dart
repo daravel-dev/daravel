@@ -18,6 +18,7 @@ Future<String> requestWhen(
   int port,
   Future<void> send, {
   String path = '/',
+  void Function()? onSent,
 }) async {
   Socket? socket;
   try {
@@ -25,6 +26,7 @@ Future<String> requestWhen(
     await send;
     socket.write('GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
     await socket.flush();
+    onSent?.call();
     final response = await utf8.decoder
         .bind(socket)
         .join()
@@ -101,21 +103,119 @@ Future<void> otherIsolate(List<Object> args) async {
   (args[1] as SendPort).send(control.sendPort);
 }
 
-/// Says that it begins, sends [count] requests for [path], each on a
-/// connection of its own, and says what came back.
-Future<void> _ask(({SendPort to, int port, String path, int count}) ask) async {
-  ask.to.send(null);
+/// Sends [count] requests for [path], each on a connection of its own, and says
+/// what came back. Once all are sent it makes the file [sent].
+Future<void> _ask(
+  ({SendPort to, int port, String path, int count, String sent}) ask,
+) async {
+  var left = ask.count;
   // Whoever cannot connect says so too: an error would end the isolate, and
   // the test would wait for its answers for ever.
   Future<String> one() async {
+    var isSent = false;
+    void sent() {
+      if (!isSent) {
+        isSent = true;
+        if (--left == 0) {
+          File(ask.sent).createSync();
+        }
+      }
+    }
+
     try {
-      return await requestWhen(ask.port, Future<void>.value(), path: ask.path);
+      return await requestWhen(
+        ask.port,
+        Future<void>.value(),
+        path: ask.path,
+        onSent: sent,
+      );
     } on Object catch (error) {
       return 'not connected: $error';
+    } finally {
+      sent(); // Or it never will be.
     }
   }
 
   ask.to.send(await Future.wait([for (var n = 0; n < ask.count; n++) one()]));
+}
+
+/// Asks for [path] [count] times from an isolate of its own while this one is
+/// busy, as under load: it accepts nobody until all have sent their request,
+/// however long that takes on this machine. Completes then, with what will
+/// complete with the answers.
+Future<Future<List<String>> Function()> _askedWhileBusy(
+  int port,
+  String path,
+  int count,
+) async {
+  final directory = Directory.systemTemp.createTempSync('daravel_drain');
+  addTearDown(() => directory.deleteSync(recursive: true));
+  final sent = File('${directory.path}/sent');
+  final ports = ReceivePort();
+  // Paused, so that this isolate is busy before the first connects: a request
+  // it takes before starts the measuring of its lag.
+  final clients = await Isolate.spawn(_ask, (
+    to: ports.sendPort,
+    port: port,
+    path: path,
+    count: count,
+    sent: sent.path,
+  ), paused: true);
+  addTearDown(() {
+    clients.kill(priority: Isolate.immediate);
+    ports.close();
+  });
+  final answers = ports.first.then((said) => said as List<String>);
+  clients.resume(clients.pauseCapability!);
+  final watch = Stopwatch()..start();
+  while (!sent.existsSync()) {
+    if (watch.elapsed > const Duration(seconds: 20)) {
+      fail('not all of $count have sent their request');
+    }
+    sleep(const Duration(milliseconds: 5));
+  }
+  return () => answers;
+}
+
+/// How far the event loop of this isolate gets behind, from now on.
+final class _Lag {
+  _Lag() {
+    _timer = Timer.periodic(_tick, (_) => _look());
+  }
+
+  static const Duration _tick = Duration(milliseconds: 10);
+  final Stopwatch _since = Stopwatch()..start();
+  late final Timer _timer;
+  Duration _most = Duration.zero;
+
+  void _look() {
+    final late = _since.elapsed - _tick;
+    _since.reset();
+    if (late > _most) {
+      _most = late;
+    }
+  }
+
+  /// The most it was.
+  Duration stop() {
+    _timer.cancel();
+    _look();
+    return _most;
+  }
+}
+
+/// How many were told what: the first line of each answer, or the error.
+Map<String, int> _told(List<String> answers) {
+  final told = <String, int>{};
+  for (final answer in answers) {
+    // A client's own port is in the text of its error.
+    final line = answer
+        .split('\r\n')
+        .first
+        .replaceAll(RegExp(r'port = \d+'), 'port');
+    told[line] = (told[line] ?? 0) + 1;
+  }
+  return told;
 }
 
 /// How many connect before the server accepts any: no more than the queue of
@@ -429,27 +529,11 @@ void main() {
     test('connections that wait in the kernel when it stops are answered as '
         'well, with Connection: close', () async {
       final (_, engine) = await serving();
-      final ports = ReceivePort();
-      final clients = await Isolate.spawn(_ask, (
-        to: ports.sendPort,
-        port: engine.port!,
-        path: '/ping',
-        count: waiting(400),
-      ));
-      addTearDown(() {
-        clients.kill(priority: Isolate.immediate);
-        ports.close();
-      });
-      final said = StreamIterator(ports);
-      await said.moveNext();
-      // Busy, as under load: it accepts none of them before it stops.
-      sleep(const Duration(milliseconds: 800));
+      final asked = await _askedWhileBusy(engine.port!, '/ping', waiting(400));
       final stopping = engine.stop();
-      await said.moveNext();
+      final answers = await asked();
       await stopping;
-      final answers = said.current as List<String>;
-      expect(answers, hasLength(waiting(400)));
-      expect(answers.where((a) => !a.contains('200 OK')), isEmpty);
+      expect(_told(answers), {'HTTP/1.1 200 OK': waiting(400)});
       expect(
         answers.every((a) => a.toLowerCase().contains('connection: close')),
         isTrue,
@@ -467,31 +551,16 @@ void main() {
       final (_, engine) = await serving(
         maxQueueDelay: const Duration(milliseconds: 300),
       );
-      final ports = ReceivePort();
-      final clients = await Isolate.spawn(_ask, (
-        to: ports.sendPort,
-        port: engine.port!,
-        path: '/busy',
-        count: 2500,
-      ));
-      addTearDown(() {
-        clients.kill(priority: Isolate.immediate);
-        ports.close();
-      });
-      final said = StreamIterator(ports);
-      await said.moveNext();
-      // Busy, as in a storm: they all wait in the kernel.
-      sleep(const Duration(milliseconds: 1500));
+      final asked = await _askedWhileBusy(engine.port!, '/busy', 2500);
       final watch = Stopwatch()..start();
       await engine.stop();
       expect(watch.elapsedMilliseconds, lessThan(5500));
-      await said.moveNext();
-      final answers = said.current as List<String>;
+      final answers = await asked();
       final served = answers.where((a) => a.startsWith('HTTP/1.1 200'));
       final refused = answers.where((a) => a.startsWith('HTTP/1.1 503'));
       expect(served, isNotEmpty);
       expect(refused, isNotEmpty);
-      expect(served.length + refused.length, 2500);
+      expect(served.length + refused.length, 2500, reason: '${_told(answers)}');
       for (final answer in answers) {
         expect(answer.toLowerCase(), contains('connection: close'));
       }
@@ -507,32 +576,31 @@ void main() {
         markTestSkipped(why);
         return;
       }
+      // Less than all of them take, and six times what the sixteen take that
+      // are served in one turn.
+      const limit = Duration(milliseconds: 500);
       final (_, engine) = await serving(
-        maxQueueDelay: const Duration(milliseconds: 300),
+        maxQueueDelay: limit,
         shutdownTimeout: const Duration(seconds: 20),
       );
-      final ports = ReceivePort();
-      final clients = await Isolate.spawn(_ask, (
-        to: ports.sendPort,
-        port: engine.port!,
-        path: '/busy',
-        count: waiting(200),
-      ));
-      addTearDown(() {
-        clients.kill(priority: Isolate.immediate);
-        ports.close();
-      });
-      final said = StreamIterator(ports);
-      await said.moveNext();
-      sleep(const Duration(milliseconds: 250));
+      final asked = await _askedWhileBusy(engine.port!, '/busy', waiting(200));
+      final lag = _Lag();
       // A second of work, or 600 ms.
       await engine.stop();
-      await said.moveNext();
-      final answers = said.current as List<String>;
-      expect(
-        answers.where((a) => a.contains('200 OK')),
-        hasLength(waiting(200)),
-      );
+      final answers = await asked();
+      final behind = lag.stop();
+      final told = _told(answers);
+      final reason =
+          '${engine.shedRequests} were refused, the event loop was up to '
+          '${behind.inMilliseconds} ms behind';
+      // Where the machine takes longer than the limit for one turn, some are
+      // refused for that, as at any other time; but nobody is lost.
+      if (behind > limit) {
+        told['HTTP/1.1 200 OK'] =
+            (told['HTTP/1.1 200 OK'] ?? 0) +
+            (told.remove('HTTP/1.1 503 Service Unavailable') ?? 0);
+      }
+      expect(told, {'HTTP/1.1 200 OK': waiting(200)}, reason: reason);
     });
 
     test('a refusal while it stops ends its connection: what the client sent '
@@ -575,32 +643,18 @@ void main() {
       final count = waiting(500);
       final timeout = Duration(milliseconds: 2 * count);
       final (_, engine) = await serving(shutdownTimeout: timeout);
-      final ports = ReceivePort();
-      final clients = await Isolate.spawn(_ask, (
-        to: ports.sendPort,
-        port: engine.port!,
-        path: '/busy',
-        count: count,
-      ));
-      addTearDown(() {
-        clients.kill(priority: Isolate.immediate);
-        ports.close();
-      });
-      final said = StreamIterator(ports);
-      await said.moveNext();
-      sleep(const Duration(milliseconds: 800));
+      final asked = await _askedWhileBusy(engine.port!, '/busy', count);
       final watch = Stopwatch()..start();
       await engine.stop();
       expect(watch.elapsedMilliseconds, lessThan(timeout.inMilliseconds + 500));
-      await said.moveNext();
-      final answers = said.current as List<String>;
+      final answers = await asked();
       expect(answers.where((a) => a.contains('200 OK')), isNotEmpty);
       // Whoever it had no time for heard so.
       expect(answers.where((a) => a.contains(' 503 ')), isNotEmpty);
       expect(
         answers.where((a) => !a.startsWith('HTTP/1.1 ')),
         isEmpty,
-        reason: '${engine.shedRequests} were refused',
+        reason: '${_told(answers)}, ${engine.shedRequests} were refused',
       );
     });
 
