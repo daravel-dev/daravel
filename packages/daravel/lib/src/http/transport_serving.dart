@@ -529,27 +529,41 @@ final class _Serving {
     return rest is Future<void> ? _ended(rest) : _end();
   }
 
-  /// [run] from the [pending] answer on.
-  Future<void> _later(Future<Response> pending) async {
+  /// [run] from the [pending] answer on: a listener and no `await`, for the
+  /// rest seldom waits.
+  Future<void> _later(Future<Response> pending) =>
+      pending.then<void>(_whenAnswered, onError: _whenThrown);
+
+  FutureOr<void> _whenAnswered(Response answer) {
     try {
-      Response response;
-      try {
-        response = await pending;
-        engine._warnUntrustedForwarding(request);
-      } catch (error, stackTrace) {
-        response = _unhandled(error, stackTrace);
-      }
-      _leave();
-      final rest = _send(response);
-      if (rest is Future<void>) {
-        await rest;
-      }
-    } finally {
-      final end = _end();
-      if (end is Future<void>) {
-        await end;
-      }
+      engine._warnUntrustedForwarding(request);
+    } catch (error, stackTrace) {
+      return _whenThrown(error, stackTrace);
     }
+    return _rest(answer);
+  }
+
+  FutureOr<void> _whenThrown(Object error, StackTrace stackTrace) {
+    final Response response;
+    try {
+      response = _unhandled(error, stackTrace);
+    } catch (error, stackTrace) {
+      // Not even that could be logged: the request ends all the same.
+      return _ended(Future<void>.error(error, stackTrace));
+    }
+    return _rest(response);
+  }
+
+  /// The end of [run] once there is an answer.
+  FutureOr<void> _rest(Response response) {
+    FutureOr<void> rest;
+    try {
+      _leave();
+      rest = _send(response);
+    } catch (error, stackTrace) {
+      rest = Future<void>.error(error, stackTrace);
+    }
+    return rest is Future<void> ? _ended(rest) : _end();
   }
 
   /// [run] from what its last step waits for.

@@ -16,6 +16,25 @@ void main() {
   Future<bool> ok(Map<String, Object?> data, String rule) async =>
       (await errors(data, {'a': rule})).isEmpty;
 
+  test('max counts the characters of a text, and takes numeric text by its '
+      'value', () async {
+    // Of more code units than characters.
+    for (final one in ['\u{1F600}', '\u{1F468}\u200D\u{1F469}']) {
+      final length = one.runes.length;
+      expect(await ok({'a': one}, 'max:$length'), isTrue);
+      expect(await ok({'a': one}, 'max:${length - 1}'), isFalse);
+      expect(await ok({'a': 'ab$one'}, 'max:${length + 2}'), isTrue);
+      expect(await ok({'a': 'ab$one'}, 'max:${length + 1}'), isFalse);
+    }
+    expect(await ok({'a': 'abc'}, 'max:3'), isTrue);
+    expect(await ok({'a': 'abc'}, 'max:2.5'), isFalse);
+    expect(await ok({'a': '9'}, 'max:5'), isTrue);
+    expect(await ok({'a': '9'}, 'numeric|max:5'), isFalse);
+    expect(await ok({'a': '9'}, 'max:5|integer'), isFalse);
+    expect(await ok({'a': '5'}, 'numeric|max:5'), isTrue);
+    expect(await ok({'a': 'a'}, 'max:-1'), isFalse);
+  });
+
   group('gt, gte, lt, lte', () {
     test('a number against a number', () async {
       expect(await ok({'a': 5}, 'gt:3'), isTrue);

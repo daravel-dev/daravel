@@ -20,6 +20,7 @@ import '../routing/route_entry.dart';
 import '../support/php_query.dart';
 import '../support/request_id.dart';
 import '../support/trace_context.dart';
+import '../validation/rule_plan.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
 import 'body_limit_refusal.dart' show BodyLimitArrival;
@@ -528,7 +529,7 @@ final class Request {
   List<int>? _bodyBytes;
   Object? _parsedBody;
   BadRequestHttpException? _inputVarsError;
-  bool _bodyParsed = false;
+  _BodyRead _bodyRead = _BodyRead.not;
   final List<UploadedFile> _uploads = [];
   bool _cleanupScheduled = false;
   Map<String, Object?>? _queryInput;
@@ -1241,14 +1242,29 @@ final class Request {
   /// Parses the body according to its content type:
   /// JSON → decoded value, form → a map read like PHP's `parse_str` (see
   /// [parseQueryString]), otherwise the raw text (or `null` when empty).
-  Future<Object?> body() async => _body();
+  Future<Object?> body() async {
+    final body = _body();
+    return _handOut(body is Future<Object?> ? await body : body);
+  }
+
+  /// [parsed], which whoever gets it may change: the input has its own then,
+  /// if it was read before ([_readInput]).
+  Object? _handOut(Object? parsed) {
+    if (parsed != null) {
+      if (identical(_allInput, parsed)) {
+        _allInput = <String, Object?>{..._allInput!};
+      }
+      _bodyRead = _BodyRead.handedOut;
+    }
+    return parsed;
+  }
 
   /// [body], at once when its bytes are here already.
   FutureOr<Object?> _body() {
     if (_inputVarsError case final error?) {
       throw error;
     }
-    if (_bodyParsed) {
+    if (_bodyRead != _BodyRead.not) {
       return _parsedBody;
     }
     final declared = headers.contentType;
@@ -1264,7 +1280,7 @@ final class Request {
   }
 
   Future<Object?> _multipartBody(String boundary) async {
-    _bodyParsed = true;
+    _bodyRead = _BodyRead.parsed;
     final multipart = await parseMultipart(
       _limitedBody(),
       boundary,
@@ -1278,7 +1294,7 @@ final class Request {
   }
 
   Object? _parseBody(List<int> raw, BodyType type) {
-    _bodyParsed = true;
+    _bodyRead = _BodyRead.parsed;
     if (raw.isEmpty) {
       return _parsedBody = null;
     }
@@ -1376,6 +1392,29 @@ final class Request {
         : _bodyAndQuery(body);
   }
 
+  /// [_all] for who only reads it: the map that is kept, not a copy.
+  FutureOr<Map<String, Object?>> _readInput() {
+    final cached = _allInput;
+    if (cached != null) {
+      return cached;
+    }
+    final parsed = _body();
+    return parsed is Future<Object?> ? parsed.then(_inputOf) : _inputOf(parsed);
+  }
+
+  /// The input of the body [parsed]: that map itself where nothing is to be
+  /// added to it or changed, and nobody else has it.
+  Map<String, Object?> _inputOf(Object? parsed) {
+    if (parsed is Map<String, Object?> &&
+        _bodyRead == _BodyRead.parsed &&
+        _bodyTransformedBy >= _inputTransformers.length &&
+        _query.isEmpty) {
+      return _allInput = parsed;
+    }
+    _bodyAndQuery(_fieldsOf(parsed));
+    return _allInput!;
+  }
+
   /// Adds the query to [body], a map of its own.
   Map<String, Object?> _bodyAndQuery(Map<String, Object?> body) {
     final query = _query;
@@ -1447,7 +1486,7 @@ final class Request {
 
   void _setBody(Map<String, Object?> fields) {
     _parsedBody = fields;
-    _bodyParsed = true;
+    _bodyRead = _BodyRead.parsed;
     _bodyTransformedBy = _inputTransformers.length;
     _allInput = null;
   }
@@ -1711,6 +1750,18 @@ final class Request {
     Map<String, String> messages = const <String, String>{},
     Map<String, String> attributes = const <String, String>{},
   }) async {
+    final plan = RulePlan.of(rules);
+    if (plan != null) {
+      final input = _readInput();
+      final fields = input is Future<Map<String, Object?>>
+          ? await input
+          : input;
+      _checkLocale();
+      final data = plan.validated(fields);
+      if (data != null) {
+        return data;
+      }
+    }
     final input = _all();
     final answer = Validator(
       input is Future<Map<String, Object?>> ? await input : input,
@@ -1721,6 +1772,15 @@ final class Request {
       locale: this.attributes['locale'] as String? ?? currentLocale(),
     ).validateNow();
     return answer is Future<ValidatedData> ? await answer : answer;
+  }
+
+  /// The locale is for the messages of a failure, but one that cannot be had
+  /// ends a validation that passes as well.
+  void _checkLocale() {
+    final own = attributes.isEmpty ? null : attributes['locale'] as String?;
+    if (own == null) {
+      checkCurrentLocale();
+    }
   }
 
   /// Schedules [callback] to run after the response has been sent
@@ -1775,6 +1835,18 @@ final class Request {
 
   @override
   String toString() => 'Request($method ${_target.path})';
+}
+
+/// What became of a request's body.
+enum _BodyRead {
+  /// Not parsed yet.
+  not,
+
+  /// Parsed, for the request alone.
+  parsed,
+
+  /// Given to the application, which may change it.
+  handedOut,
 }
 
 /// Parses a query string (or form body) the way PHP's `parse_str` fills

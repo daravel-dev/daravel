@@ -93,6 +93,61 @@ Future<String> _outcome(FutureOr<Response> Function() run) async {
   }
 }
 
+/// A future that is none of Dart's own.
+final class _Own<T> implements Future<T> {
+  _Own(T Function() get) : _future = Future<T>.microtask(get);
+
+  final Future<T> _future;
+
+  @override
+  Future<R> then<R>(
+    FutureOr<R> Function(T value) onValue, {
+    Function? onError,
+  }) => _future.then<R>(onValue, onError: onError);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// How a value comes: as it is, as a future, or as an [_Own].
+enum _Coming {
+  now,
+  later,
+  own;
+
+  FutureOr<T> call<T>(T Function() get) => switch (this) {
+    now => get(),
+    later => Future<T>(get),
+    own => _Own<T>(get),
+  };
+}
+
+/// Who waits for a chain that was started.
+final class _Late extends LateAnswer {
+  final Completer<Response> _told = Completer<Response>();
+  bool _isStarted = false;
+
+  FutureOr<Response> of(MiddlewareChain chain, Request request) {
+    final response = chain.start(request, this);
+    expect(_told.isCompleted, isFalse, reason: 'told before start came back');
+    _isStarted = true;
+    return response ?? _told.future;
+  }
+
+  // A second call of either fails the completer.
+  @override
+  void answered(Response response) {
+    expect(_isStarted, isTrue);
+    _told.complete(response);
+  }
+
+  @override
+  void failed(Object error, StackTrace stackTrace) {
+    expect(_isStarted, isTrue);
+    _told.completeError(error, stackTrace);
+  }
+}
+
 void main() {
   test('a chain does what the pipeline does, in the same order', () async {
     final random = Random(133);
@@ -209,6 +264,65 @@ void main() {
         reason: 'round $round: $expectedEndTrace',
       );
       expect(trace, expectedEndTrace, reason: 'round $round');
+    }
+  });
+
+  test('whatever the core and its answer are waited for, what was started is '
+      'told once, of the same', () async {
+    final random = Random(134);
+    for (var round = 0; round < 3000; round++) {
+      final trace = <String>[];
+      final steps = <Middleware>[
+        for (var i = 0; i < random.nextInt(3); i++)
+          _Step('s$i', _Way.pick(random), trace, waits: random.nextInt(6) == 0),
+      ];
+      final coreThrows = random.nextInt(4) == 0;
+      final answerThrows = random.nextInt(4) == 0;
+      final rescueThrows = random.nextInt(4) == 0;
+      final hasFinish = random.nextBool();
+      final request = Request.fake(method: 'GET', path: '/');
+      MiddlewareChain chain(_Coming core, _Coming answer) => MiddlewareChain(
+        steps,
+        (request) => core<Object?>(() {
+          trace.add('core');
+          return coreThrows ? throw StateError('core') : 'body';
+        }),
+        answer: (result, request) => answer(() {
+          trace.add('answer');
+          return answerThrows
+              ? throw StateError('answer')
+              : Response.text('$result');
+        }),
+        rescue: (error, stack, request) async {
+          trace.add('rescue $error');
+          return rescueThrows
+              ? throw StateError('rescue of ($error)')
+              : Response.text('$error', status: 500);
+        },
+        finish: hasFinish
+            ? (request, response) {
+                trace.add('finish ${response.status}');
+                return response.withHeader('x-finish', '1');
+              }
+            : null,
+      );
+
+      (String, List<String>)? expected;
+      for (final core in _Coming.values) {
+        for (final answer in _Coming.values) {
+          final reason = 'round $round: $core $answer';
+          for (final isStarted in [false, true]) {
+            trace.clear();
+            final made = chain(core, answer);
+            final outcome = await _outcome(
+              () => isStarted ? _Late().of(made, request) : made.run(request),
+            );
+            expected ??= (outcome, trace.toList());
+            expect(outcome, expected.$1, reason: reason);
+            expect(trace, expected.$2, reason: reason);
+          }
+        }
+      }
     }
   });
 
