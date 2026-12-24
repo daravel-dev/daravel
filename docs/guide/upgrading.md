@@ -13,6 +13,24 @@ takes something of one request** no longer does so silently
 ([below](#a-singleton-takes-nothing-of-one-request)). `dartisan doctor` finds
 them.
 
+An application on 1.33 that moves to 1.34 needs only the next section.
+
+## Upgrading to 1.34
+
+- **Roll back a transaction by throwing in its body, not with `ROLLBACK` as
+  SQL** (`git grep -nE "['\";] ?(ROLLBACK|ABORT)\b"`). A body of `DB.transaction`
+  that sent one, also at its end, in a script or as `ROLLBACK AND CHAIN`, and
+  then returned, was told success, and its `DB.afterCommit` callbacks, queued jobs
+  among them, ran for work that is not in the database. It now gets a `StateError`
+  that names the statement, the `DB.afterRollback` callbacks run, and `attempts:`
+  does not run the body again. When the caller is to see no error, throw an
+  exception of your own and catch it around `DB.transaction`. `ROLLBACK TO` a
+  savepoint of your own, a `COMMIT` before the `ROLLBACK` and a migration are as
+  before ([Database](database.md#ending-a-transaction-with-sql)).
+- **PostgreSQL: `COMMIT AND CHAIN` or `ROLLBACK AND CHAIN` in a `DB.transaction`
+  inside another is an error**, as it was in 1.32 and is with
+  `DB_PGSQL_CLIENT=package`. The savepoint of the inner one is gone after it.
+
 ## The steps
 
 1. Update the tool, move the packages, and let the tools find what they can:

@@ -1380,7 +1380,7 @@ MariaDB and PostgreSQL. Its next statement fails and is not sent, unless it is
 `START TRANSACTION` or `BEGIN` on MySQL and MariaDB. On PostgreSQL only the
 same script can begin another (`COMMIT; BEGIN`), and without one the
 `DB.transaction` fails too. Return from the body to commit, and throw to roll
-back.
+back ([Ending a transaction with SQL](#ending-a-transaction-with-sql)).
 
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
@@ -2621,6 +2621,39 @@ takes its name with it.
 `on QueryException` catches it too. Name it first to do something else, such as
 show what a cache still holds. A driver of your own implements
 `UnreachableErrors` to say which of its errors mean this.
+
+## Ending a transaction with SQL
+
+Return from the body of `DB.transaction` to commit, and throw to roll back. To
+roll back without an error for the caller, throw an exception of your own and
+catch it around the transaction:
+
+```dart
+try {
+  await DB.transaction(() async {
+    // ...
+    if (isDryRun) throw const DryRun();
+  });
+} on DryRun {
+  // Nothing was saved.
+}
+```
+
+A body that sends `ROLLBACK` (`ABORT` on PostgreSQL) as SQL has ended the
+transaction itself. When it then returns, `DB.transaction` throws a `StateError`
+that names the statement: the caller is not to take for saved what is gone. The
+`DB.afterRollback` callbacks run, those of `DB.afterCommit` do not, and
+`attempts:` does not run the body again. That holds on every database, for a
+`ROLLBACK` in a script of `DB.unprepared` and for `ROLLBACK AND CHAIN` too.
+One case is left on MySQL and MariaDB: a script that fails after a `ROLLBACK`
+that is not its first statement. When the body catches that error,
+`DB.transaction` still reports success.
+
+A `ROLLBACK TO` a savepoint of your own ends nothing. After a `COMMIT` as SQL the
+work before it is saved, and a `ROLLBACK` later in the same body is no error by
+itself. In a `DB.transaction` inside another, a `COMMIT` or `ROLLBACK` as SQL also
+ends the outer one, so both fail. A migration may end its transaction and goes on
+([above](#migrations)).
 
 ## Retrying transactions
 

@@ -18,6 +18,26 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
 ([di bawah](#singleton-tidak-mengambil-apa-pun-milik-satu-request)).
 `dartisan doctor` menemukannya.
 
+Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
+
+## Upgrade ke 1.34
+
+- **Batalkan transaksi dengan throw di body-nya, bukan dengan `ROLLBACK` sebagai
+  SQL** (`git grep -nE "['\";] ?(ROLLBACK|ABORT)\b"`). Body `DB.transaction` yang
+  mengirimnya, juga di akhir body, di dalam skrip, atau sebagai
+  `ROLLBACK AND CHAIN`, lalu selesai tanpa error, dulu dilaporkan berhasil, dan
+  callback `DB.afterCommit`-nya, termasuk job di queue, berjalan untuk pekerjaan
+  yang tidak ada di database. Kini hasilnya `StateError` yang menyebut
+  statement-nya, callback `DB.afterRollback` berjalan, dan `attempts:` tidak
+  mengulang body itu. Bila pemanggil tidak boleh melihat error, lempar exception
+  buatan sendiri dan tangkap di luar `DB.transaction`. `ROLLBACK TO` ke savepoint
+  Anda sendiri, `COMMIT` sebelum `ROLLBACK`, dan migration tetap seperti semula
+  ([Database](database.md#mengakhiri-transaksi-dengan-sql)).
+- **PostgreSQL: `COMMIT AND CHAIN` atau `ROLLBACK AND CHAIN` di `DB.transaction` yang
+  berada di dalam `DB.transaction` lain menjadi error**, seperti di 1.32 dan seperti
+  dengan `DB_PGSQL_CLIENT=package`. Sesudahnya, savepoint transaksi dalam sudah
+  tidak ada.
+
 ## Langkah-langkahnya
 
 1. Perbarui alatnya, pindahkan package-nya, lalu biarkan alatnya mencari apa yang

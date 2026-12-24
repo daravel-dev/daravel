@@ -1423,7 +1423,7 @@ ia menjawab apa saja yang diminta, dan tidak mau dijalankan bersama
 `DB_REQUIRE_AUTH`.
 
 ## Migrasi
-<!-- sha256:4bbd096f7e47 -->
+<!-- sha256:c20bf6815587 -->
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#migration -->
 ```dart
@@ -1486,7 +1486,8 @@ MariaDB, dan PostgreSQL. Statement berikutnya gagal dan tidak dikirim, kecuali
 bila itu `START TRANSACTION` atau `BEGIN` di MySQL dan MariaDB. Di PostgreSQL
 hanya skrip yang sama yang bisa memulai transaksi baru (`COMMIT; BEGIN`), dan
 tanpa itu `DB.transaction`-nya ikut gagal. Untuk commit, biarkan isinya selesai;
-untuk rollback, lempar exception.
+untuk rollback, lempar exception
+([Mengakhiri transaksi dengan SQL](#mengakhiri-transaksi-dengan-sql)).
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
@@ -2814,6 +2815,41 @@ dihentikan ikut membawa namanya.
 penanganan lain, misalnya menampilkan isi cache yang masih ada. Driver buatan
 sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
+
+## Mengakhiri transaksi dengan SQL
+<!-- sha256:236c914c2243 -->
+
+Selesaikan body `DB.transaction` untuk commit, dan lempar exception untuk
+rollback. Untuk rollback tanpa error bagi pemanggil, lempar exception buatan
+sendiri dan tangkap di luar transaksinya:
+
+```dart
+try {
+  await DB.transaction(() async {
+    // ...
+    if (isDryRun) throw const DryRun();
+  });
+} on DryRun {
+  // Nothing was saved.
+}
+```
+
+Body yang mengirim `ROLLBACK` (`ABORT` di PostgreSQL) sebagai SQL sudah mengakhiri
+transaksinya sendiri. Bila body itu kemudian selesai tanpa error, `DB.transaction`
+melempar `StateError` yang menyebut statement-nya: pemanggil tidak boleh mengira
+bahwa pekerjaan yang sudah hilang itu tersimpan. Callback `DB.afterRollback`
+berjalan, callback `DB.afterCommit` tidak, dan `attempts:` tidak mengulang body
+itu. Ini berlaku di setiap database, juga untuk `ROLLBACK` di dalam skrip
+`DB.unprepared` dan untuk `ROLLBACK AND CHAIN`. Satu kasus tersisa di MySQL dan
+MariaDB: skrip yang gagal setelah `ROLLBACK` yang bukan statement pertamanya. Bila
+body menangkap error itu, `DB.transaction` tetap melaporkan berhasil.
+
+`ROLLBACK TO` ke savepoint Anda sendiri tidak mengakhiri apa pun. Setelah `COMMIT`
+sebagai SQL, pekerjaan sebelumnya sudah tersimpan, dan `ROLLBACK` sesudahnya di
+body yang sama tidak dengan sendirinya menjadi error. Di `DB.transaction` yang
+berada di dalam `DB.transaction` lain, `COMMIT` atau `ROLLBACK` sebagai SQL juga
+mengakhiri transaksi luarnya, jadi keduanya gagal. Migrasi boleh mengakhiri
+transaksinya dan tetap berjalan ([di atas](#migrasi)).
 
 ## Mengulang transaksi
 <!-- sha256:7716b0f0cb08 -->
