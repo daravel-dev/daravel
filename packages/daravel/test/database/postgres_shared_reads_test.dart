@@ -515,7 +515,18 @@ void main() {
         for (final (at, value) in got.indexed) {
           expect(
             value,
-            at < lost ? order[at] : isA<Exception>(),
+            at < lost
+                ? order[at]
+                : anyOf(
+                    isA<Exception>(),
+                    // On a machine that is late a statement counts as long and
+                    // runs alone: not sent yet, it goes to a new connection.
+                    predicate(
+                      (got) =>
+                          at > lost && got == order[at] && server.sessions > 1,
+                      'its own row, from a new connection',
+                    ),
+                  ),
             reason: 'lost $lost of $order, shift $shift: $got',
           );
         }
