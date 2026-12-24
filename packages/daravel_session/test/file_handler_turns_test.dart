@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:daravel_session/src/session_file.dart';
 import 'package:path/path.dart' as p;
@@ -22,10 +23,7 @@ Future<void> _asOnMacOS(File file) async {
   }
 }
 
-void _macOS() {
-  debugDelete = _asOnMacOS;
-  debugDeletesInTurn = true;
-}
+void _macOS() => debugDelete = _asOnMacOS;
 
 const Duration _day = Duration(days: 1);
 const int _sessions = 100;
@@ -45,7 +43,6 @@ Future<List<String>> _removeAll(String path, DateTime start) async {
 void main() {
   late Directory dir;
   late FileSessionHandler handler;
-  final inTurn = debugDeletesInTurn;
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('session_turns');
@@ -54,7 +51,6 @@ void main() {
   });
   tearDown(() {
     debugDelete = deleteNow;
-    debugDeletesInTurn = inTurn;
     dir.deleteSync(recursive: true);
   });
 
@@ -94,14 +90,22 @@ void main() {
 
   test('without a lock file that can be opened a session still ends', () async {
     // As one that belongs to another user.
-    Directory(p.join(dir.path, '.daravel-remove.lock')).createSync();
+    final lock = p.join(dir.path, '.daravel-remove.lock');
+    Directory(lock).createSync();
+    final log = MemoryHandler();
+    Container.setRoot(Container()..instance<Logger>(Logger(handlers: [log])));
+    addTearDown(() => Container.setRoot(null));
     await handler.write('session', 'a:0:{}');
+    expect(await handler.replace('session', 'a:1:{i:0;i:0;}'), isTrue);
     expect(await handler.remove('session'), isTrue);
     expect(await handler.read('session'), isNull);
     expect(await handler.remove('session'), isFalse);
+    expect(await handler.replace('session', 'a:0:{}'), isFalse);
     await handler.write('session', 'a:0:{}');
     await handler.destroy('session');
     expect(await handler.read('session'), isNull);
+    expect(log.records, hasLength(1));
+    log.assertLogged(LogLevel.warning, lock);
   });
 
   test('in a read-only directory the error is that of the delete', () async {
@@ -116,24 +120,21 @@ void main() {
       // As it should.
     }
     debugDelete = deleteNow;
-    for (final turns in [false, true]) {
-      debugDeletesInTurn = turns;
-      await expectLater(
-        handler.remove('session'),
-        throwsA(
-          isA<PathAccessException>().having(
-            (error) => p.basename(error.path!),
-            'path',
-            'session',
-          ),
+    await expectLater(
+      handler.remove('session'),
+      throwsA(
+        isA<PathAccessException>().having(
+          (error) => p.basename(error.path!),
+          'path',
+          'session',
         ),
-        reason: '$turns',
-      );
-    }
+      ),
+    );
   }, testOn: '!windows');
 
   test('a missing session, or directory, leaves no lock file', () async {
     expect(await handler.remove('session'), isFalse);
+    expect(await handler.replace('session', 'a:0:{}'), isFalse);
     expect(dir.listSync(), isEmpty);
     final gone = p.join(dir.path, 'gone');
     final nowhere = FileSessionHandler(gone, lifetime: _day);

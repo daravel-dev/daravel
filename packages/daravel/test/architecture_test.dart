@@ -62,7 +62,8 @@ const Map<String, Set<String>> allowedDependencies = {
     'observability',
     'database',
   },
-  'cache': {'foundation', 'database', 'server'},
+  // A lock file that the file store cannot use is logged.
+  'cache': {'foundation', 'database', 'server', 'logging'},
   'events': {'foundation', 'queue'},
   'queue': {
     'foundation',

@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart' show sha1;
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 
@@ -43,9 +42,9 @@ abstract interface class SessionHandler {
 /// A [SessionHandler] that stores a session only where one still is, in one
 /// step, and says whether there was one to delete. A session that ended while
 /// a request ran (a logout, a login that gave it a new id) then stays ended
-/// when that request saves. Every handler of the framework is one; for any
-/// other [Session.save] and [Session.migrate] read the session first, which
-/// leaves the moment between the two.
+/// when that request saves. Every handler of the framework is one, and one of
+/// your own should be; for any other [Session.save] and [Session.migrate] read
+/// the session first, which leaves the moment between the two.
 abstract interface class ReplacingSessionHandler implements SessionHandler {
   /// Stores [payload] as session [id] if the store still holds that session,
   /// also one past its lifetime that was not swept yet; `false`, and nothing
@@ -121,6 +120,10 @@ final class FileSessionHandler
 
   File _file(String id) => File(p.join(directory, id));
 
+  /// The lock file of [replace] and [remove]: a dotfile, which neither [gc]
+  /// nor Laravel's sweep takes for a session.
+  File get _turns => File(p.join(directory, '.daravel-remove.lock'));
+
   /// The session, or null when its file is missing, expired, or deleted
   /// while being read (a sweep in another isolate or process, or Laravel's).
   /// Access refused on a file that stays is an error.
@@ -146,14 +149,15 @@ final class FileSessionHandler
   Future<void> write(String id, String payload, {Request? request}) async {
     final file = _file(id);
     file.parent.createSync(recursive: true);
-    await replaceFile(file, payload);
+    await replaceFile(file, payload, turns: _turns);
   }
 
-  /// As [write], where the session's file still is. The look and the rename
-  /// have nothing of this isolate between them.
+  /// As [write], where the session's file still is. No [remove] comes between
+  /// the look and the rename, in this isolate, another one or another process
+  /// of Daravel.
   @override
   Future<bool> replace(String id, String payload, {Request? request}) =>
-      replaceFile(_file(id), payload, replacing: true);
+      replaceFile(_file(id), payload, turns: _turns, replacing: true);
 
   /// Deletes the session's file; one that is gone already, or being deleted
   /// by a sweep elsewhere, is done (as Laravel's `Filesystem::delete`).
@@ -162,88 +166,12 @@ final class FileSessionHandler
     await remove(id);
   }
 
+  /// Of several at the same moment one alone answers true. It waits for its
+  /// turn while another call replaces or removes the session, for 30 seconds
+  /// at most. A file that another request has open then cannot be deleted for
+  /// that moment on Windows, so that is tried again, for five seconds at most.
   @override
-  Future<bool> remove(String id) async {
-    final file = _file(id);
-    if (Platform.isWindows) {
-      return _removeInTurn(file, id);
-    }
-    return deleteOnce(file, turns: File(p.join(directory, _turnsName)));
-  }
-
-  /// [remove] on Windows, where two deletes of one file at the same moment
-  /// can both succeed: they go one after the other, also from other isolates
-  /// and processes of Daravel, so one alone answers true.
-  ///
-  /// Each holds the byte of its session in one lock file for all sessions.
-  /// Windows locks bytes past the end of a file, per handle, and releases them
-  /// when a process ends. The lock file is a dotfile, which neither [gc] nor
-  /// Laravel's sweep takes for a session.
-  ///
-  /// A file that another request has open cannot be deleted for that moment,
-  /// so that is tried again. The whole call gives up after [_busyTimeout].
-  ///
-  /// Where the lock file cannot be opened (another user made it), the deletes
-  /// of this isolate alone go one after the other: a logout that two requests
-  /// take for theirs is better than one that never succeeds.
-  Future<bool> _removeInTurn(File file, String id) async {
-    if (!await file.exists()) {
-      return false;
-    }
-    final turns = File(p.join(directory, _turnsName));
-    // Two ids that differ in case name one file on Windows.
-    final hash = sha1.convert(utf8.encode(id.toLowerCase())).bytes;
-    final byte = hash.take(4).fold(0, (byte, next) => byte << 8 | next);
-    final RandomAccessFile handle;
-    try {
-      handle = await turns.open(mode: FileMode.append);
-    } on PathNotFoundException {
-      return false; // The directory went meanwhile.
-    } on FileSystemException {
-      return deleteOnce(file, turns: turns, inTurn: true);
-    }
-    try {
-      final waited = Stopwatch()..start();
-      while (true) {
-        try {
-          await handle.lock(FileLock.exclusive, byte, byte + 1);
-          break;
-        } on FileSystemException {
-          if (!await file.exists()) {
-            return false; // The one before deleted it.
-          }
-          if (waited.elapsed > _busyTimeout) {
-            rethrow;
-          }
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 1));
-      }
-      while (true) {
-        try {
-          await file.delete();
-          return true;
-        } on PathNotFoundException {
-          return false;
-        } on PathAccessException {
-          if (!await file.exists()) {
-            return false;
-          }
-          if (waited.elapsed > _busyTimeout) {
-            rethrow;
-          }
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-    } finally {
-      await handle.close();
-    }
-  }
-
-  static const String _turnsName = '.daravel-remove.lock';
-
-  /// How long a session's file may stay open elsewhere, or refuse the delete
-  /// for another reason, before that is an error.
-  static const Duration _busyTimeout = Duration(seconds: 5);
+  Future<bool> remove(String id) => deleteOnce(_file(id), turns: _turns);
 
   /// One bounded round: skips the [gcPosition] entries examined before,
   /// then deletes the expired files among the next [gcBatch] (or as many as

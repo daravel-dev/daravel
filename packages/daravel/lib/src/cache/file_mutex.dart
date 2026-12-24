@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:ffi/ffi.dart';
 import 'package:meta/meta.dart';
 
@@ -20,14 +22,22 @@ import 'package:meta/meta.dart';
 /// 32 of them stall every file operation of the process, the holder's too),
 /// and because the kernel can report a deadlock (EDEADLK) when two processes
 /// each wait for a key the other holds.
+///
+/// One file can hold the mutexes of all keys: each has two bytes of its own,
+/// which the file need not be long enough for.
 abstract base class FileMutex {
-  /// Opens [file], creating it if needed.
-  static Future<FileMutex> open(File file) async {
+  FileMutex._(int? slot)
+    : _mutexByte = slot ?? 0,
+      _queueByte = slot == null ? 1 : slot + _slots;
+
+  /// Opens [file], creating it if needed: the mutex of a key in it, by its
+  /// [slotOf], or the one of the whole file.
+  static Future<FileMutex> open(File file, {int? slot}) async {
     if (Platform.isWindows) {
-      return _HandleMutex(await _create(file));
+      return HandleMutex(await _create(file), slot);
     }
     for (var attempt = 1; ; attempt++) {
-      final mutex = OpenFileMutex.open(file.path);
+      final mutex = OpenFileMutex.open(file.path, slot: slot);
       if (mutex != null) {
         return mutex;
       }
@@ -53,10 +63,26 @@ abstract base class FileMutex {
   }
 
   static const int _attempts = 5;
-  static const int _mutexByte = 0;
-  static const int _queueByte = 1;
+
+  /// How many keys have bytes of their own. Two keys that share theirs wait
+  /// for each other, no more.
+  static const int _slots = 1 << 32;
+
+  /// Where the bytes of [key] are: the first of them is the one that the
+  /// versions before 1.33 lock on Windows to forget it.
+  static int slotOf(String key) => sha1
+      .convert(utf8.encode(key))
+      .bytes
+      .take(4)
+      .fold(0, (slot, byte) => slot << 8 | byte);
+
+  final int _mutexByte;
+  final int _queueByte;
 
   /// Takes the mutex if it is free, before anybody who waits for it.
+  ///
+  /// This and the others that take it throw a [FileSystemException] at once
+  /// where the system gives no lock to anybody, instead of waiting for one.
   Future<bool> tryLock() => _tryLock(_mutexByte);
 
   /// Takes the mutex in turn with everybody who waits for it; false when
@@ -94,6 +120,45 @@ abstract base class FileMutex {
     }
   }
 
+  /// Takes the mutex beside others that take it so, and apart from who takes
+  /// it with [lockAlone]; false when that took longer than [timeout].
+  Future<bool> lockShared(Duration timeout) => _poll(timeout, () async {
+    if (!await _tryLock(_queueByte, shared: true)) {
+      return false; // One that wants it alone waits, or has it.
+    }
+    try {
+      return await _tryLock(_mutexByte, shared: true);
+    } finally {
+      await _unlock(_queueByte);
+    }
+  });
+
+  /// Takes the mutex apart from everybody; false when that took longer than
+  /// [timeout]. It keeps the queue byte for itself from the start, so those of
+  /// [lockShared] that come later wait, and it does not starve.
+  Future<bool> lockAlone(Duration timeout) async {
+    final waited = Stopwatch()..start();
+    return await _poll(timeout, () => _tryLock(_queueByte)) &&
+        await _poll(timeout - waited.elapsed, tryLock);
+  }
+
+  static Future<bool> _poll(
+    Duration timeout,
+    Future<bool> Function() attempt,
+  ) async {
+    final waited = Stopwatch()..start();
+    while (!await attempt()) {
+      if (waited.elapsed > timeout) {
+        return false;
+      }
+      // As in [lock].
+      await Future<void>.delayed(
+        Duration(milliseconds: waited.elapsedMilliseconds < 1000 ? 1 : 10),
+      );
+    }
+    return true;
+  }
+
   /// Gives the mutex up, if it is held, and closes the file.
   Future<void> close();
 
@@ -104,8 +169,10 @@ abstract base class FileMutex {
 
 /// Windows, where the lock of a [RandomAccessFile] belongs to its handle, so
 /// it keeps isolates apart as it is.
-final class _HandleMutex extends FileMutex {
-  _HandleMutex(this._handle);
+@visibleForTesting
+final class HandleMutex extends FileMutex {
+  /// The mutex in the file that [_handle] has open.
+  HandleMutex(this._handle, [super.slot]) : super._();
 
   final RandomAccessFile _handle;
 
@@ -118,10 +185,18 @@ final class _HandleMutex extends FileMutex {
         byte + 1,
       );
       return true;
-    } on FileSystemException {
-      return false;
+    } on FileSystemException catch (error) {
+      if (error.osError?.errorCode == _lockViolation) {
+        return false;
+      }
+      // No lock to be had here (a share without them).
+      rethrow;
     }
   }
+
+  /// `ERROR_LOCK_VIOLATION`, what `LockFileEx` answers when another handle
+  /// has the byte.
+  static const int _lockViolation = 33;
 
   @override
   Future<void> _unlock(int byte) async {
@@ -134,7 +209,8 @@ final class _HandleMutex extends FileMutex {
 
   @override
   Future<void> close() async {
-    await _unlock(FileMutex._mutexByte);
+    await _unlock(_mutexByte);
+    await _unlock(_queueByte);
     await _handle.close();
   }
 }
@@ -157,17 +233,17 @@ typedef _ErrnoNative = Pointer<Int> Function();
 /// those of an isolate that does.
 @visibleForTesting
 final class OpenFileMutex extends FileMutex implements Finalizable {
-  OpenFileMutex._(this._descriptor, this._path) {
+  OpenFileMutex._(this._descriptor, this._path, super.slot) : super._() {
     _closer.attach(this, Pointer.fromAddress(_descriptor), detach: this);
   }
 
   /// Opens the file at [path]; null when it is not there or cannot be opened
-  /// for writing.
-  static OpenFileMutex? open(String path) {
+  /// for writing. As [FileMutex.open] for the rest.
+  static OpenFileMutex? open(String path, {int? slot}) {
     final name = path.toNativeUtf8();
     try {
       final descriptor = _open(name, _readWriteCloseOnExec, 0);
-      return descriptor < 0 ? null : OpenFileMutex._(descriptor, path);
+      return descriptor < 0 ? null : OpenFileMutex._(descriptor, path, slot);
     } finally {
       malloc.free(name);
     }
@@ -178,21 +254,25 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
 
   @override
   Future<bool> _tryLock(int byte, {bool shared = false}) async {
-    var error = _record(shared ? _readLock : _writeLock, byte);
+    final type = shared ? _readLock : _writeLock;
+    var error = _record(type, byte);
     if (error == 0) {
       return true;
     }
     if (_unknownCommand.contains(error)) {
       // A system without locks of an open file (an old gVisor sandbox, for
       // one) does not know the command. `flock` is one too, but on the whole
-      // file: the mutex works, its waiters are not known.
-      if (byte != FileMutex._mutexByte ||
-          _flock(_descriptor, _flockExclusiveNow) == 0) {
+      // file: the mutex works, its waiters are not known, and nobody shares
+      // it.
+      if (byte != _mutexByte || _flock(_descriptor, _flockExclusiveNow) == 0) {
         return true;
       }
       error = _errno().value;
     }
-    if (_held.contains(error)) {
+    // Its holder may have left between the two questions: then locks are
+    // given here, as the byte that nobody has alone shows.
+    if (_held.contains(error) ||
+        error == _accessDenied && (_isHeld(type, byte) || _givesLocks())) {
       return false;
     }
     throw FileSystemException(
@@ -202,9 +282,33 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
     );
   }
 
+  /// Whether the system gives a lock on this file at all.
+  bool _givesLocks() {
+    if (_record(_readLock, _sharedByte) != 0) {
+      return false;
+    }
+    _record(_noLock, _sharedByte);
+    return true;
+  }
+
+  /// A byte after those of the keys, which is only ever locked shared.
+  static const int _sharedByte = 2 * FileMutex._slots;
+
+  /// Whether another holds [byte] in a way that keeps a lock of [type] out;
+  /// false where the system does not say.
+  bool _isHeld(int type, int byte) {
+    final record = _recordOf(type, byte);
+    try {
+      return _fcntl(_descriptor, _askCommand, record) == 0 &&
+          (record + _typeOffset).cast<Int16>().value != _noLock;
+    } finally {
+      calloc.free(record);
+    }
+  }
+
   @override
   Future<void> _unlock(int byte) async {
-    if (_record(_noLock, byte) != 0 && byte == FileMutex._mutexByte) {
+    if (_record(_noLock, byte) != 0 && byte == _mutexByte) {
       _flock(_descriptor, _flockUnlock);
     }
   }
@@ -214,26 +318,35 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
     _closer.detach(this);
     // Not left to the close: a child process being started holds a copy of
     // the descriptor for a moment, and the lock with it.
-    await _unlock(FileMutex._mutexByte);
+    await _unlock(_mutexByte);
+    await _unlock(_queueByte);
     _close(_descriptor);
   }
 
   /// Sets the lock of one [byte] to [type]: 0, or the `errno` of the refusal.
   int _record(int type, int byte) {
-    // A `struct flock`; what is not set stays 0 (`SEEK_SET`, no process).
-    final record = calloc<Uint8>(_recordSize);
+    final record = _recordOf(type, byte);
     try {
-      (record + _typeOffset).cast<Int16>().value = type;
-      (record + _startOffset).cast<Int64>().value = byte;
-      (record + _startOffset + 8).cast<Int64>().value = 1; // The length.
       // Two leaf calls with nothing between them, not even the `free`: other
       // work of the VM could change `errno`.
+      if (debugRefusal?.call(byte) case final error? when type != _noLock) {
+        return error;
+      }
       return _fcntl(_descriptor, debugCommand, record) == 0
           ? 0
           : _errno().value;
     } finally {
       calloc.free(record);
     }
+  }
+
+  /// A `struct flock`; what is not set stays 0 (`SEEK_SET`, no process).
+  static Pointer<Uint8> _recordOf(int type, int byte) {
+    final record = calloc<Uint8>(_recordSize);
+    (record + _typeOffset).cast<Int16>().value = type;
+    (record + _startOffset).cast<Int64>().value = byte;
+    (record + _startOffset + 8).cast<Int64>().value = 1; // The length.
+    return record;
   }
 
   static final bool _darwin = Platform.isMacOS || Platform.isIOS;
@@ -260,13 +373,25 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
     if (_darwin) ...{25, 45},
   };
 
-  /// The errors that say another holds the lock (`EAGAIN`, `EACCES`), or that
-  /// a signal came first (`EINTR`).
-  static final Set<int> _held = {_darwin ? 35 : 11, 13, 4};
+  /// The errors that say another holds the lock (`EAGAIN`), or that a signal
+  /// came first (`EINTR`).
+  static final Set<int> _held = {_darwin ? 35 : 11, 4};
+
+  /// `EACCES`: another holds the lock, on some network file systems (CIFS), or
+  /// nobody may have one here, by a policy of the system (an AppArmor profile
+  /// without `k`). [_isHeld] and [_givesLocks] tell the two apart.
+  static const int _accessDenied = 13;
+
+  /// `F_OFD_GETLK`, which no policy is asked about.
+  static final int _askCommand = _darwin ? 92 : 36;
 
   /// `F_OFD_SETLK`; replaced in a test by a command no system knows.
   @visibleForTesting
   static int debugCommand = _darwin ? 90 : 37;
+
+  /// The `errno` with which the system refuses a lock of the byte, in a test.
+  @visibleForTesting
+  static int? Function(int byte)? debugRefusal;
 
   static final DynamicLibrary _libc = DynamicLibrary.process();
   static final _open = _libc

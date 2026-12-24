@@ -72,6 +72,54 @@ void main() {
     );
   });
 
+  group('EACCES', () {
+    tearDown(() => OpenFileMutex.debugRefusal = null);
+    const refused = 13;
+
+    test('is a refusal when nobody holds the lock', () async {
+      final lock = OpenFileMutex.open(path)!;
+      addTearDown(lock.close);
+      OpenFileMutex.debugRefusal = (_) => refused;
+      for (final take in [
+        lock.tryLock,
+        () => lock.lock(const Duration(seconds: 5)),
+        () => lock.lockShared(const Duration(seconds: 5)),
+        () => lock.lockAlone(const Duration(seconds: 5)),
+      ]) {
+        await expectLater(
+          take(),
+          throwsA(
+            isA<FileSystemException>().having(
+              (error) => error.osError?.errorCode,
+              'errno',
+              refused,
+            ),
+          ),
+        );
+      }
+    });
+
+    test('is a holder when there is one, as on CIFS', () async {
+      final held = OpenFileMutex.open(path)!;
+      addTearDown(held.close);
+      expect(await held.tryLock(), isTrue);
+      final lock = OpenFileMutex.open(path)!;
+      addTearDown(lock.close);
+      OpenFileMutex.debugRefusal = (_) => refused;
+      expect(await lock.tryLock(), isFalse);
+    });
+
+    test('is a holder that has just left when other bytes can be '
+        'locked', () async {
+      final lock = OpenFileMutex.open(path)!;
+      addTearDown(lock.close);
+      OpenFileMutex.debugRefusal = (byte) => byte == 0 ? refused : null;
+      expect(await lock.tryLock(), isFalse);
+      OpenFileMutex.debugRefusal = null;
+      expect(await lock.tryLock(), isTrue);
+    });
+  });
+
   test('a file that is not there', () {
     expect(OpenFileMutex.open(p.join(temp.path, 'no', 'file')), isNull);
   });

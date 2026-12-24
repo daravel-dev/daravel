@@ -72,7 +72,7 @@ void main() {
     expect(
       [
         for (final entity in dir.listSync())
-          // Windows takes its deletes in turn through this one, and keeps it.
+          // The one lock file of all sessions stays.
           if (p.basename(entity.path) != '.daravel-remove.lock')
             p.basename(entity.path),
       ],
@@ -95,7 +95,7 @@ void main() {
       expect(done..sort((a, b) => a ? -1 : 1), [true, false], reason: '$i');
     }
     expect(await one.remove('session'), isFalse);
-    // Windows has one file for the order of all removes, a dotfile: neither
+    // There is one file for the order of all removes, a dotfile: neither
     // sweep, Laravel's or this one, takes it for a session.
     expect(
       dir.listSync().map((file) => p.basename(file.path)),

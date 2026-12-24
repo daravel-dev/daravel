@@ -10,7 +10,9 @@ import 'package:path/path.dart' as p;
 
 /// Replaces [file] by one that holds [payload], in one step: who reads it
 /// meanwhile gets the old content or the new. False, and nothing written,
-/// when [replacing] and the file is not there, or is deleted meanwhile.
+/// when [replacing] and the file is not there, or is deleted meanwhile. The
+/// look and the write are one turn then ([inTurn], with the lock file
+/// [turns]), so no [deleteOnce] comes between them.
 ///
 /// The content is written beside the file and renamed over it. The new file
 /// gets the owner, the group and the mode of the old one. Where the system
@@ -20,11 +22,14 @@ import 'package:path/path.dart' as p;
 Future<bool> replaceFile(
   File file,
   String payload, {
+  required File turns,
   bool replacing = false,
 }) async {
   if (replacing && !file.existsSync()) {
     return false;
   }
+  Future<T> turn<T>(Future<T> Function() write) =>
+      replacing ? inTurn(turns, file, write, replacing: true) : write();
   final name = '.${p.basename(file.path)}.${_suffix()}.tmp';
   final temporary = File(p.join(file.parent.path, name));
   var renamed = false;
@@ -33,18 +38,20 @@ Future<bool> replaceFile(
     // Before the content: the old file may be closed to others.
     if (debugKeepOwnerAndMode(file, temporary)) {
       await temporary.writeAsString(payload, flush: true);
-      final done = await whileBusy<bool?>(() {
-        // Nothing of this isolate comes between the looks and the rename.
-        if (replacing && !file.existsSync()) {
-          return false;
-        }
-        // Again: another user may have made the file meanwhile.
-        if (!debugKeepOwnerAndMode(file, temporary)) {
-          return null;
-        }
-        debugRename(temporary, file.path);
-        return renamed = true;
-      });
+      final done = await turn(
+        () => whileBusy<bool?>(() {
+          // Nothing of this isolate comes between the looks and the rename.
+          if (replacing && !file.existsSync()) {
+            return false;
+          }
+          // Again: another user may have made the file meanwhile.
+          if (!debugKeepOwnerAndMode(file, temporary)) {
+            return null;
+          }
+          debugRename(temporary, file.path);
+          return renamed = true;
+        }),
+      );
       if (done != null) {
         return done;
       }
@@ -63,7 +70,7 @@ Future<bool> replaceFile(
       }
     }
   }
-  return _writeInPlace(file, payload, replacing: replacing);
+  return turn(() => _writeInPlace(file, payload, replacing: replacing));
 }
 
 Future<bool> _writeInPlace(
@@ -133,39 +140,56 @@ const int _sharingViolation = 32;
 @visibleForTesting
 bool debugTreatAsWindows = false;
 
+/// Runs the [body] that deletes the session of [file] while no other call for
+/// it does, in this isolate, another one or another process of Daravel; or
+/// one that is [replacing] it while none deletes it.
+///
+/// All sessions share the lock file [turns], in which each has bytes of its
+/// own: a lock file for each would stay for ever. Where it cannot be opened
+/// (another user made it), only the calls of this isolate go one after the
+/// other: a logout that two requests take for theirs is better than one that
+/// never succeeds.
+Future<T> inTurn<T>(
+  File turns,
+  File file,
+  Future<T> Function() body, {
+  bool replacing = false,
+}) =>
+    // ignore: invalid_use_of_internal_member (as the file cache store does)
+    FileStore.oneAtATime(
+      turns,
+      body,
+      // Two ids that differ in case name one file on Windows and macOS.
+      key: p.basename(file.path).toLowerCase(),
+      shared: replacing,
+    );
+
 /// Deletes [file]; whether this call did, and not one before it or another at
-/// the same moment. [turns] is the lock file they wait for each other with
-/// where the system does not tell, or always [inTurn].
-Future<bool> deleteOnce(
-  File file, {
-  required File turns,
-  bool inTurn = false,
-}) async {
-  Future<bool> delete() async {
+/// the same moment ([inTurn]), which Windows and macOS do not tell.
+Future<bool> deleteOnce(File file, {required File turns}) async {
+  if (!file.existsSync()) {
+    return false; // Nothing to wait for, and no lock file.
+  }
+  return inTurn(turns, file, () async {
     try {
-      await whileBusy(() => debugDelete(file));
+      await whileBusy(() async {
+        try {
+          await debugDelete(file);
+        } on PathAccessException {
+          // Windows refuses a file that is deleted already but still open
+          // elsewhere.
+          if (!Platform.isWindows || file.existsSync()) {
+            rethrow;
+          }
+          throw PathNotFoundException(file.path, const OSError());
+        }
+      });
       return true;
     } on PathNotFoundException {
       return false;
     }
-  }
-
-  if (!inTurn && !debugDeletesInTurn) {
-    return delete();
-  }
-  try {
-    await file.lastModified(); // Nothing to wait for when it is missing.
-  } on PathNotFoundException {
-    return false;
-  }
-  // ignore: invalid_use_of_internal_member (as the file cache store does)
-  return FileStore.oneAtATime(turns, delete);
+  });
 }
-
-/// Whether several deletes of one file at the same moment can all succeed
-/// here, as on macOS, so that they have to go one after the other.
-@visibleForTesting
-bool debugDeletesInTurn = Platform.isMacOS;
 
 /// Deletes a file; replaced in tests by one that does as macOS.
 @visibleForTesting
