@@ -230,12 +230,18 @@ void main() {
   });
 
   test('a connection that is refused gives its place back', () async {
+    // Windows takes two seconds to say that nobody listens, and three times
+    // eight are refused here.
+    final client = connect(const Duration(seconds: 30));
     await client.command(['PING']);
     await redis.stop();
-    final sent = [for (var i = 0; i < 30; i++) transaction(client, 't$i')];
+    final sent = [for (var i = 0; i < 24; i++) transaction(client, 't$i')];
     await Future.wait([
       for (final replies in sent)
-        expectLater(replies.timeout(_bound), failsWith('Cannot connect')),
+        expectLater(
+          replies.timeout(const Duration(seconds: 25)),
+          failsWith('Cannot connect'),
+        ),
     ]);
     await redis.start();
     await expectAllFree(client);
@@ -295,7 +301,11 @@ void main() {
           await redis.start();
           server.release();
           await Future.wait(sent).timeout(const Duration(seconds: 10));
-          expect(right, greaterThan(0));
+          if (!closes || !Platform.isWindows) {
+            // There a refused connection keeps its place for two seconds, which
+            // may be all the time until the client is closed.
+            expect(right, greaterThan(0));
+          }
           expect(failed, greaterThan(0));
           // A connection that the server has ended is known when the event loop
           // comes round, and until then it is lent out once more.

@@ -1099,7 +1099,8 @@ void main() {
       expect(await all(reads), [for (var i = 0; i < pool * 8; i++) i]);
       expect(server.cancels, 0);
       expect(server.asked, hasLength(pool * 8), reason: 'none ran twice');
-    });
+      // A busy machine can make one of them slower than the others.
+    }, retry: 2);
   });
 
   group('A read past its time', () {

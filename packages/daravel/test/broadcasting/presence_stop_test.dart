@@ -139,8 +139,12 @@ void presenceStopTests({
         final late = await _Client.connect(server);
         await late.join('late');
         expect(late.members, {'late'}, reason: 'the list');
-        final lost = contains('could not leave $room');
-        expect('${server.output}', channelGoesFirst ? lost : isNot(lost));
+        final lost = 'could not leave $room';
+        if (channelGoesFirst) {
+          await server.said(lost); // It may still be on its way to us.
+        } else {
+          expect('${server.output}', isNot(contains(lost)));
+        }
       });
     }
     return;
