@@ -69,7 +69,8 @@ void main() {
       sh(r"printf '\377\000\376'"),
       ['od', '-An', '-tx1'],
     ]);
-    expect(result.output.trim(), 'ff 00 fe');
+    // macOS prints more spaces between them.
+    expect(result.output.trim().split(RegExp(r'\s+')), ['ff', '00', 'fe']);
   });
 
   test('an error of onOutput ends the command and the call', () async {
