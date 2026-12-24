@@ -1,3 +1,8 @@
+// A port that refuses takes two seconds to say so on Windows, and a test here
+// asks for up to twenty.
+@Timeout(Duration(minutes: 3))
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -199,7 +204,7 @@ void main() {
         gone = true;
         await listener.close();
         children.single.exit(1);
-        await pumpEventQueue();
+        await until(() => told() > 0);
         expect(delays(), [1]);
         await restart();
         expect(delays(), [1, 2]);
@@ -222,7 +227,7 @@ void main() {
         gone = true;
         await listener.close();
         children.single.exit(1);
-        await pumpEventQueue();
+        await until(() => told() > 0);
         for (var i = 0; i < 4; i++) {
           await restart();
         }
@@ -328,13 +333,15 @@ void main() {
           }
           await restart();
           await listen(0);
-          await Future<void>.delayed(const Duration(milliseconds: 300));
+          // Until it is seen: the question before has half a second for its
+          // answer, and Windows takes longer to refuse.
+          for (var i = 0; i < 3; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+          }
           // Process 1, whose restart has waited since the beginning.
           final before = children.length;
           timers.firstWhere((timer) => !timer.$2.cancelled).$2.fire();
-          for (var i = 0; i < 50 && children.length == before; i++) {
-            await Future<void>.delayed(const Duration(milliseconds: 10));
-          }
+          await until(() => children.length > before);
           await pumpEventQueue();
           await exits(children.length - 1);
           expect(log.hasLogged(LogLevel.error, 'Crash loop'), isFalse);
@@ -370,7 +377,7 @@ void main() {
           await restart();
           final fifth = children.length - 1;
           final swap = server.swap();
-          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await until(() => children.length >= fifth + 3);
           expect(children, hasLength(fifth + 3));
           await exits(fifth);
           expect(server.exitCode, 0);

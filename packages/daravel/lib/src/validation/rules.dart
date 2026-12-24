@@ -520,7 +520,7 @@ abstract final class Rules {
   /// `ends_with`: ends with one of [suffixes].
   static Rule endsWith(List<String> suffixes) => EndsWithRule(suffixes);
 
-  /// `date`: a date `DateTime.tryParse` accepts.
+  /// `date`: a date `DateTime.tryParse` reads, of a day that exists.
   static Rule date() => const DateRule();
 
   /// Laravel's `date_format:Y-m-d` (several formats: any of them).
@@ -1706,6 +1706,26 @@ int _runes(String text) {
   return count;
 }
 
+/// How the size of [c]'s value ([sizeOf]) compares with [bound]: below, at
+/// or above it; null when it has none. A number sent as text is read as the
+/// double nearest to it, so one that comes out at the bound is compared once
+/// more by its digits: `1.0000000000000001` is above 1. The others lie on
+/// the side their double does.
+int? _sizeAgainst(ValidationContext c, num bound) {
+  final value = c.value;
+  final size = sizeOf(value, numeric: c.numeric);
+  if (size == null || size.isNaN) {
+    return null;
+  }
+  if (size != bound) {
+    return size > bound ? 1 : -1;
+  }
+  // A length is an int, and so is a whole number, which is exact.
+  final exact = size is double && value is String ? _decimalOf(value) : null;
+  final limit = exact == null ? null : _decimalOf(bound);
+  return limit == null ? 0 : exact!.compareTo(limit);
+}
+
 String _sizeKind(Object? value, {bool numeric = false}) => switch (value) {
   num() => 'numeric',
   String() when numeric && num.tryParse(value.trim()) != null => 'numeric',
@@ -1729,8 +1749,8 @@ final class MinRule extends Rule {
   Map<String, Object?> get schemaHint => {'minimum': min, 'minLength': min};
   @override
   String? passes(ValidationContext c) {
-    final size = sizeOf(c.value, numeric: c.numeric);
-    return size != null && size >= min
+    final order = _sizeAgainst(c, min);
+    return order != null && order >= 0
         ? null
         : 'min.${_sizeKind(c.value, numeric: c.numeric)}';
   }
@@ -1751,8 +1771,8 @@ final class MaxRule extends Rule {
   Map<String, Object?> get schemaHint => {'maximum': max, 'maxLength': max};
   @override
   String? passes(ValidationContext c) {
-    final size = sizeOf(c.value, numeric: c.numeric);
-    return size != null && size <= max
+    final order = _sizeAgainst(c, max);
+    return order != null && order <= 0
         ? null
         : 'max.${_sizeKind(c.value, numeric: c.numeric)}';
   }
@@ -1816,8 +1836,9 @@ final class BetweenRule extends Rule {
   Map<String, Object?> get parameters => {'min': min, 'max': max};
   @override
   String? passes(ValidationContext c) {
-    final size = sizeOf(c.value, numeric: c.numeric);
-    return size != null && size >= min && size <= max
+    final low = _sizeAgainst(c, min);
+    final high = low == null || low < 0 ? null : _sizeAgainst(c, max);
+    return high != null && high <= 0
         ? null
         : 'between.${_sizeKind(c.value, numeric: c.numeric)}';
   }
@@ -1835,8 +1856,7 @@ final class SizeRule extends Rule {
   @override
   Map<String, Object?> get parameters => {'size': size};
   @override
-  String? passes(ValidationContext c) =>
-      sizeOf(c.value, numeric: c.numeric) == size
+  String? passes(ValidationContext c) => _sizeAgainst(c, size) == 0
       ? null
       : 'size.${_sizeKind(c.value, numeric: c.numeric)}';
 }
@@ -2063,7 +2083,9 @@ Map<InputPath, Object?> _distinctLeaves(
 
     if (node is List<Object?>) {
       for (var i = 0; i < node.length; i++) {
-        visit(i, node[i]);
+        if (!ListWithGaps.isGap(node, i)) {
+          visit(i, node[i]);
+        }
       }
     } else if (node is Map<Object?, Object?>) {
       for (final MapEntry(:key, :value) in node.entries) {
@@ -2191,6 +2213,9 @@ List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
     if (list != null) {
       while (frame.index < list.length) {
         final index = frame.index++;
+        if (ListWithGaps.isGap(list, index)) {
+          continue;
+        }
         final value = list[index];
         if (isLeaf(value)) {
           leaf(index, value);
@@ -2519,7 +2544,9 @@ bool? _hasAffix(Object? value, List<String> affixes, {required bool start}) {
 // Dates
 // ---------------------------------------------------------------------------
 
-/// Parses ISO-8601 dates/datetimes and `yyyy-MM-dd`.
+/// Parses ISO-8601 dates/datetimes and `yyyy-MM-dd`; null for a day that
+/// does not exist (`2025-02-29`), as Laravel's `checkdate`, which
+/// [DateTime.tryParse] reads as one of the next month.
 DateTime? parseDate(Object? value) => switch (value) {
   DateTime() => value,
   String() => _parseDateText(value.trim()),
@@ -2528,8 +2555,35 @@ DateTime? parseDate(Object? value) => switch (value) {
 
 /// No date is longer than this: [DateTime.tryParse] reads with a pattern,
 /// on which the engine gives up for millions of digits (see [RegexRule]).
-DateTime? _parseDateText(String text) =>
-    text.length > 1 << 20 ? null : DateTime.tryParse(text);
+DateTime? _parseDateText(String text) {
+  final date = text.length > 1 << 20 ? null : DateTime.tryParse(text);
+  return date != null && _exists(text) ? date : null;
+}
+
+/// The fields of a date that [DateTime.tryParse] has read.
+final RegExp _dateFields = RegExp(
+  r'^([+-]?\d{4,6})-?(\d\d)-?(\d\d)'
+  r'(?:[ T](\d\d)(?::?(\d\d)(?::?(\d\d))?)?)?',
+);
+
+/// Whether the date [text] names a day of its month and a time of the day,
+/// with the hour 24 and the leap second 60 that `strtotime` takes too.
+bool _exists(String text) {
+  final fields = _dateFields.firstMatch(text);
+  if (fields == null) {
+    return false;
+  }
+  int field(int group) => int.parse(fields[group] ?? '0');
+  final month = field(2);
+  final day = field(3);
+  return month >= 1 &&
+      month <= 12 &&
+      day >= 1 &&
+      (day <= 28 || day <= DateTime.utc(field(1), month + 1, 0).day) &&
+      field(4) <= 24 &&
+      field(5) <= 59 &&
+      field(6) <= 60;
+}
 
 /// `date`: see [Rules.date].
 final class DateRule extends Rule {

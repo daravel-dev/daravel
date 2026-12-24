@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:daravel/daravel.dart' show Validator;
 import 'package:daravel_lints/daravel_lints.dart' show InvalidValidationRule;
 import 'package:test/test.dart';
 
@@ -47,11 +48,14 @@ void main() {
   late Differential differential;
 
   setUpAll(() async {
+    // What `validated()` gave before 1.32, as the frozen copy does.
+    Validator.includeUnvalidatedArrayKeys();
     environment = await RuleEnvironment.start(rows: 4);
     differential = Differential(environment.container);
   });
 
   tearDownAll(() async {
+    Validator.excludeUnvalidatedArrayKeys();
     await environment.close();
     // ignore: avoid_print
     print(stats.summary());

@@ -123,6 +123,11 @@ int? _check(int seed, _Rows rows, {required bool plain, required int count}) {
   final graph = _graph(seed, rows.read(seed), plain: plain, count: count);
   _tally.clear();
   final actual = _outcome(graph, _response);
+  if (_tally.failed > 0 && graph.$1.calls > 0) {
+    // Relations that lead back to a model are ended by its `toJson`, which
+    // the writer turns to: the code of the application ran once more.
+    return null;
+  }
   if (actual != expected) {
     var at = 0;
     while (at < actual!.length &&

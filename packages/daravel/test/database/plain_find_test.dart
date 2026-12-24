@@ -279,10 +279,15 @@ void main() {
     final source = File('lib/src/database/query/query_ast.dart')
         .readAsStringSync();
     final all = source.substring(source.indexOf('final class QueryAst {'));
-    final fields = RegExp(
-      r'^  (?:final )?[\w<>]+\?? (\w+)(?: = [^;]+)?;$',
-      multiLine: true,
-    ).allMatches(all).map((m) => m[1]!).toSet()..remove('table');
+    final fields =
+        RegExp(
+          r'^  (?:final )?[\w<>]+\?? (\w+)(?: = [^;]+)?;$',
+          multiLine: true,
+        ).allMatches(all).map((m) => m[1]!).toSet()..removeAll([
+          'table',
+          // Of a write alone.
+          'rowAddress',
+        ]);
     expect(fields, hasLength(15), reason: '$fields');
     final getter = all.substring(
       all.indexOf('get onlyWhere'),

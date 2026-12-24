@@ -60,7 +60,10 @@ void main() {
   }
 
   /// Sends a body of [sent] bytes declaring [declared], and reads the reply
-  /// until the server closes or goes quiet for a second.
+  /// until the server closes, as every request here asks it to. The 20
+  /// seconds without a byte are for a server that never does: on a busy
+  /// machine this isolate, which is client and server, can stand still for
+  /// more than one.
   ///
   /// The reply is read while the body is written: a server refusing the
   /// body (413) answers without reading it and closes the connection, so
@@ -81,7 +84,7 @@ void main() {
     }
 
     socket
-        .timeout(const Duration(seconds: 1), onTimeout: (sink) => sink.close())
+        .timeout(const Duration(seconds: 20), onTimeout: (sink) => sink.close())
         .listen(
           received.add,
           onError: (Object _) => finish(),

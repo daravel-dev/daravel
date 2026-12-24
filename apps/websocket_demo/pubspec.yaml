@@ -1,6 +1,6 @@
 name: websocket_demo
 description: A clean, working Daravel WebSocket and Broadcasting demo application.
-version: 1.30.0
+version: 1.32.0
 publish_to: none
 
 environment:

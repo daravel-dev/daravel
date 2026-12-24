@@ -182,6 +182,10 @@ final class FileSessionHandler
   ///
   /// A file that another request has open cannot be deleted for that moment,
   /// so that is tried again. The whole call gives up after [_busyTimeout].
+  ///
+  /// Where the lock file cannot be opened (another user made it), the deletes
+  /// of this isolate alone go one after the other: a logout that two requests
+  /// take for theirs is better than one that never succeeds.
   Future<bool> _removeInTurn(File file, String id) async {
     if (!await file.exists()) {
       return false;
@@ -195,6 +199,8 @@ final class FileSessionHandler
       handle = await turns.open(mode: FileMode.append);
     } on PathNotFoundException {
       return false; // The directory went meanwhile.
+    } on FileSystemException {
+      return deleteOnce(file, turns: turns, inTurn: true);
     }
     try {
       final waited = Stopwatch()..start();

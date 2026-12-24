@@ -253,6 +253,10 @@ database and without a cast, the `created_at`, `updated_at` and
 `deleted_at` the model writes are ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
 
+A model that its own loaded relations lead back to (a post with its author, the
+author with its posts) is written there with its attributes and appends, without
+its relations, as in Laravel.
+
 ## Model registry
 
 `bootstrap/models.dart` lists the application's models, the way the other
@@ -324,6 +328,10 @@ await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
 <!-- /include -->
+
+`attach`, `detach`, `sync`, `toggle` and `updateExistingPivot` take keys or
+models. Of a model they use the column the pivot points at: the relation's
+`relatedKey`, `id` unless you name another.
 
 `load` and `loadMissing` load relations onto models you already have.
 `Model.preventLazyLoading` turns an unloaded relation into an error, which
@@ -740,14 +748,18 @@ listed types, where Laravel reads the distinct types from the table.
   writes no accessor of that name. Relations and queries about the model
   (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
   Laravel.
+- A model read without its key (`select(['title'])`) can be read, not
+  written: `save()` with a change, `delete()`, `forceDelete()`, `restore()`,
+  `refresh()`, `fresh()` and `increment()` throw a `MissingAttributeException`
+  that names the column, also when a key is set on the model afterwards.
+  Laravel would write to the row of that key. Add the key to the `select`.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
   hook cancels the operation. On a model that exists, `model.increment()`
   and `decrement()` fire `updating` and `updated` (not `saving` and
   `saved`), as Laravel's do, and write the row by the key the model was
-  read or last saved with (its current key when it was read without one),
-  without global scopes; a model that does not exist is written by the
+  read or last saved with, without global scopes; a model that does not exist is written by the
   key it holds, without events, and one without a key throws a
   `StateError` (save it first) where Laravel would raise every row of the
   table.
@@ -770,6 +782,9 @@ listed types, where Laravel reads the distinct types from the table.
   written: hexadecimal, `NaN`, `1_000`, a no-break space around the digits,
   and text that only starts as a number (`"5abc"`, which PHP adds to with
   a warning).
+- A global scope limits what is read, updated and deleted, not what is
+  inserted or upserted through the builder (`Post.query().builder.upsert(...)`),
+  as in Laravel: give the column yourself.
 - A global scope limits which rows a bulk write of a model query touches
   (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
   not what it writes, and a bulk write fires no model events, as in

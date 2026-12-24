@@ -67,6 +67,27 @@ final class Capture implements Stdout {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
+/// A directory for temporary ones that cannot be deleted.
+final class _StuckTemp implements Directory {
+  _StuckTemp(this._directory);
+
+  final Directory _directory;
+
+  @override
+  String get path => _directory.path;
+
+  @override
+  Directory createTempSync([String? prefix]) =>
+      _StuckTemp(_directory.createTempSync(prefix));
+
+  @override
+  void deleteSync({bool recursive = false}) =>
+      throw FileSystemException('Deletion failed', path);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// `bin/dartisan.dart` of an old commit: it writes the document of a
 /// `GET /api/users` with an `email`, and to `$LOG` (of `.env`) where it ran.
 const oldCli = r'''
@@ -135,9 +156,10 @@ void main() {
   late String project;
 
   setUp(() {
-    temp = Directory.systemTemp.createTempSync('api_breaking_test_');
+    final made = Directory.systemTemp.createTempSync('api_breaking_test_');
     // As git and the old program name it (macOS: /var is a link).
-    project = p.join(temp.resolveSymbolicLinksSync(), 'project');
+    temp = Directory(made.resolveSymbolicLinksSync());
+    project = p.join(temp.path, 'project');
     Directory(project).createSync();
   });
   tearDown(() => deleteTempDirectory(temp));
@@ -515,6 +537,14 @@ ${removed.replaceFirst('UserController@show', 'Old@show')}
     }
   });
 
+  test('--help: whose code a git ref runs', () {
+    final help = ApiBreakingCommand(() => create(released)).argParser.usage;
+    expect(
+      help.replaceAll(RegExp(r'\s+'), ' '),
+      contains('only a ref you trust'),
+    );
+  });
+
   group('against a git ref', () {
     setUp(() {
       git(['init', '-q']);
@@ -646,6 +676,18 @@ environment:
         nothingLeft();
         git(['tag', '-d', 'v1']);
       }
+    });
+
+    test('a worktree that cannot be removed: says where it is', () async {
+      old('works');
+      final result = await IOOverrides.runZoned(
+        () => run(['--against=v1']),
+        getSystemTempDirectory: () => _StuckTemp(temp),
+      );
+      final box = p.dirname(log()['cwd']! as String);
+      expect(result.err, contains('delete $box yourself'));
+      expect(result.err, contains('can hold a copy of the .env'));
+      expect(result.code, 1);
     });
 
     test('a ref with no project, or that does not resolve', () async {

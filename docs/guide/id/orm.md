@@ -238,7 +238,7 @@ timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
 dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 
 ### Serialisasi
-<!-- sha256:8281514ddb73 -->
+<!-- sha256:08dcb1876d8d -->
 
 `hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
 `$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.
@@ -270,6 +270,10 @@ yang di-cast serta `created_at`, `updated_at`, dan `deleted_at` yang ditulis
 model, di setiap database dan tanpa cast, memakai ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
 
+Model yang ditemui lagi lewat relasinya sendiri yang sudah dimuat (post dengan
+author-nya, author dengan post-nya) ditulis di sana dengan atribut dan
+append-nya, tanpa relasinya, seperti di Laravel.
+
 ## Registry model
 <!-- sha256:4da0d9781962 -->
 
@@ -299,7 +303,7 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
-<!-- sha256:b2758e5fa6ea -->
+<!-- sha256:ceac08b6b9cf -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi
@@ -345,6 +349,10 @@ await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
 <!-- /include -->
+
+`attach`, `detach`, `sync`, `toggle`, dan `updateExistingPivot` menerima key atau
+model. Dari sebuah model diambil kolom yang ditunjuk pivot: `relatedKey` milik
+relasinya, yaitu `id` kecuali Anda menyebut yang lain.
 
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
 `Model.preventLazyLoading` mengubah relasi yang belum dimuat menjadi error,
@@ -713,7 +721,7 @@ harus dicantumkan di `types:` atau di morph map. Karena alasan yang sama,
 Laravel membaca tipe yang berbeda-beda dari tabelnya.
 
 ## Scope, soft delete, dan event
-<!-- sha256:abd810de5e42 -->
+<!-- sha256:f439125f0bfd -->
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
@@ -792,14 +800,20 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `model:sync` tidak menulis accessor dengan nama itu. Relasi dan query
   tentang model (`media()`, `activities()`, `hasMany`) membaca dengan key
   yang dipegangnya sekarang, seperti di Laravel.
+- Model yang dibaca tanpa key-nya (`select(['title'])`) bisa dibaca, tidak bisa
+  ditulis: `save()` yang membawa perubahan, `delete()`, `forceDelete()`,
+  `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar
+  `MissingAttributeException` yang menyebut kolomnya, juga bila key baru diisikan
+  ke model itu sesudahnya. Laravel akan menulis ke baris milik key itu. Tambahkan
+  key-nya ke `select`.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
   `*ing` membatalkan operasinya. Pada model yang sudah ada,
   `model.increment()` dan `decrement()` memicu `updating` dan `updated`
   (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
-  berdasarkan key saat model dibaca atau terakhir disimpan (key yang
-  sekarang bila model dibaca tanpa key), tanpa global scope; model yang
+  berdasarkan key saat model dibaca atau terakhir disimpan, tanpa global
+  scope; model yang
   belum ada ditulis berdasarkan key yang dipegangnya, tanpa event, dan
   model tanpa key melempar `StateError` (simpan dulu) di mana Laravel akan
   menaikkan setiap baris tabelnya.
@@ -823,6 +837,9 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   melempar `ArgumentError` sebelum apa pun ditulis: heksadesimal, `NaN`,
   `1_000`, spasi no-break di sekitar digit, dan teks yang hanya diawali
   angka (`"5abc"`, yang di PHP ditambah dengan peringatan).
+- Global scope membatasi apa yang dibaca, diperbarui, dan dihapus, bukan apa
+  yang di-insert atau di-upsert lewat builder
+  (`Post.query().builder.upsert(...)`), seperti di Laravel: isi sendiri kolomnya.
 - Global scope membatasi baris mana yang disentuh penulisan massal dari
   query model (`update`, `increment`, `decrement`, `delete`,
   `forceDelete`, `restore`), bukan apa yang ditulisnya, dan penulisan
