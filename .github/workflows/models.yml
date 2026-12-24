@@ -1,0 +1,83 @@
+name: Models
+
+# TLC on the models in TLA+ (packages/*/test_models): every configuration has
+# to hold (check.sh), and without any one of its guards the model has to fail
+# (mutants.sh). For a pull request those models whose directory it changes,
+# their stamps.txt included; every week all of them. That a change of the code
+# reaches a stamp is for ci.yml (tool/models.dart). Not a required check.
+on:
+  pull_request:
+    paths:
+      - "packages/*/test_models/**"
+      - ".github/workflows/models.yml"
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+# A new push cancels the older run of the same pull request.
+concurrency:
+  group: models-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  pick:
+    name: Which models
+    if: github.event_name != 'schedule' || github.repository == 'daravel-dev/daravel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      models: ${{ steps.pick.outputs.models }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # For a pull request HEAD is the merge commit, HEAD^1 its base.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Those the pull request changes, or all
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          picked=()
+          for check in packages/*/test_models/*/check.sh; do
+            model=$(dirname "$check")
+            if [ "$EVENT" != pull_request ] ||
+              ! git diff --quiet HEAD^1 HEAD -- "$model" .github/workflows/models.yml; then
+              picked+=("$model")
+            fi
+          done
+          echo "models=$(jq -nc '$ARGS.positional' --args "${picked[@]}")" | tee -a "$GITHUB_OUTPUT"
+
+  tlc:
+    name: ${{ matrix.model }}
+    needs: pick
+    if: needs.pick.outputs.models != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # One model that fails says nothing of the others.
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(needs.pick.outputs.models) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # Java is on the runner. The first check.sh loads tla2tools.jar and
+      # looks at its checksum; each has a time limit for TLC of its own.
+      - name: Every configuration holds
+        run: |
+          java -version
+          for cfg in *.cfg; do
+            echo "::group::${cfg%.cfg}"
+            ./check.sh "${cfg%.cfg}"
+            echo "::endgroup::"
+          done
+      - name: Without any one guard it does not
+        run: ./mutants.sh
