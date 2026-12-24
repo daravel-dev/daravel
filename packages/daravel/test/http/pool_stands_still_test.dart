@@ -71,6 +71,9 @@ void main() {
   /// Completes when the database answers again.
   late Completer<void> frozen;
 
+  /// The requests for a page that the pool had no room for.
+  late int refusedByPool;
+
   /// Set for a database that takes this long for each query.
   Duration? slow;
 
@@ -130,6 +133,15 @@ void main() {
     });
   }
 
+  /// The isolate goes round for half a second, longer than the limit and a
+  /// burst's 200 ms. A time in which the machine stood still is none of it: the
+  /// server does not hold that against the pool.
+  Future<void> halfASecond() async {
+    for (var n = 0; n < 100; n++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
   /// [count] users who open a page while the database answers nobody, one
   /// after the other.
   ///
@@ -160,6 +172,7 @@ void main() {
     other = _Pool(4);
     frozen = Completer<void>();
     slow = null;
+    refusedByPool = 0;
     app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
@@ -168,7 +181,12 @@ void main() {
           health: '/up',
           api: (router) {
             router.get('/page', (_) async {
-              await pool.use(query);
+              try {
+                await pool.use(query);
+              } on PoolExhaustedException {
+                refusedByPool++;
+                rethrow;
+              }
               return 'page';
             });
             // Two queries, the second long after the pool stood still.
@@ -221,9 +239,8 @@ void main() {
         'as it answers', () async {
       await serve(concurrency: concurrency, maxConcurrency: number);
       final first = await users(12);
-      // Four hold a connection and eight wait: longer than the limit and a
-      // burst's 200 ms.
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      // Four hold a connection and eight wait.
+      await halfASecond();
       final asked = pool.asked;
       for (var n = 0; n < 5; n++) {
         final refused = await get('/page');
@@ -288,7 +305,7 @@ void main() {
     expect((await get('/many')).status, 200);
     pool.lose();
     final first = await users(12);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await halfASecond();
     final late = get('/page').then((answer) => answer.status);
     expect(
       await late.timeout(const Duration(seconds: 2), onTimeout: () => 0),
@@ -316,7 +333,7 @@ void main() {
     final two = get('/two');
     await waitFor(() => pool.asked == 1);
     final first = await users(12);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await halfASecond();
     expect((await get('/page')).status, 503);
     await waitFor(() => pool.asked == 14);
     frozen.complete();
@@ -328,7 +345,7 @@ void main() {
       'as long as the first did before anybody is refused', () async {
     await serve();
     final first = await users(12);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await halfASecond();
     expect((await get('/page')).status, 503);
     pool.giveUp();
     // As many as the pool has connections, right away.
@@ -348,23 +365,50 @@ void main() {
     );
   });
 
-  test('a long line that moves refuses nobody whose turn comes soon', () async {
+  test('an isolate that stood still, for longer than the limit and a burst\'s '
+      '200 ms, refuses nobody for it: the pool did not', () async {
     slow = const Duration(milliseconds: 20);
+    await serve(delay: const Duration(milliseconds: 400));
+    await Future.wait([for (var n = 0; n < 24; n++) get('/cached')]);
+    final line = [for (var n = 0; n < 24; n++) get('/page')];
+    await waitFor(() => pool.asked == 24);
+    // The server has looked at the line.
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    sleep(const Duration(milliseconds: 800));
+    // Until its timer has run, the loop itself is behind, and refuses.
+    await waitFor(() => engine.queueDelay < const Duration(milliseconds: 400));
+    expect(pool.waiting, greaterThan(4));
+    expect((await get('/page')).status, 200);
+    expect({for (final page in await Future.wait(line)) page.status}, {200});
+  });
+
+  test('a long line that moves refuses nobody whose turn comes soon', () async {
+    slow = const Duration(milliseconds: 40);
     // Their connections first: else they come as fast as the system connects,
-    // and where that is slow the first are served before many wait.
-    await serve();
+    // and who comes when the line has stood for 0.7 seconds, with 100 others
+    // before him, is refused as he should be.
+    await serve(delay: const Duration(milliseconds: 500));
     await Future.wait([for (var n = 0; n < 160; n++) get('/cached')]);
-    // 160 at 200 a second: the last waits for 0.8 seconds.
+    final shed = engine.shedRequests;
+    // 160 at 100 a second: the last waits for 1.6 seconds.
     final burst = [for (var n = 0; n < 160; n++) get('/page')];
-    // How long it gets depends on how fast they connect: some are answered by
-    // the time the last has. 60 wait for three times the limit already.
-    await waitFor(() => pool.waiting > 60);
+    // How long it gets depends on how fast they come: some are answered by
+    // the time the last has. 80 wait for longer than the limit already.
+    await waitFor(() => pool.waiting > 80);
     await waitFor(() => pool.waiting < 20);
     expect(pool.waiting, greaterThan(4));
     final late = await get('/page');
+    expect(refusedByPool, 0);
     expect(late.status, 200);
-    expect(late.ms, lessThan(300));
-    expect({for (final page in await Future.wait(burst)) page.status}, {200});
+    expect(late.ms, lessThan(500));
+    // A machine that needs more than the limit to read them all refuses some
+    // before they ask the pool: that is the loop's rule, which counts them.
+    final pages = await Future.wait(burst);
+    expect(refusedByPool, 0);
+    expect(
+      pages.where((page) => page.status != 200),
+      hasLength(engine.shedRequests - shed),
+    );
   });
 
   for (final (name, number) in [('a number', 40), ('no handler limit', null)]) {

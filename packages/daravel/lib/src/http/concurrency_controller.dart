@@ -100,9 +100,16 @@ final class PoolUse {
     if (waiting == 0) {
       return;
     }
+    // A look that comes late was held up by the isolate, and so were the
+    // connections that came back meanwhile: the pool is not seen to stand
+    // still for that long.
+    final lateUs = nowUs - _nowUs - Pace.window.inMicroseconds;
+    _sinceUs = switch (_sinceUs) {
+      final sinceUs? => sinceUs + math.max(0, lateUs),
+      null => nowUs,
+    };
     _nowUs = nowUs;
     _longestUs = limitUs + patience.inMicroseconds;
-    _sinceUs ??= nowUs;
     final pace = _pace ??= Pace(
       span: Duration(microseconds: math.max(1000000, _longestUs)) + Pace.window,
     );

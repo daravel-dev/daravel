@@ -106,57 +106,75 @@ Future<List<_Fate>> _withDoor(
   return fates;
 }
 
+/// What became of a request at [_atPool]: whether it was refused, how many
+/// waited then, and otherwise how long it waited for its connection.
+typedef _AtPool = ({bool wasRefused, int found, int waited});
+
 /// The same load at a database pool of [size] connections, each request one
-/// query as long as its work: whom it refuses, and how many waited then.
-List<({bool wasRefused, int found})> _atPool(
+/// query as long as its work. In each of the [pauses] (when, how long) the
+/// isolate does nothing: what comes meanwhile, and the look at the line, waits
+/// for its end. With [refuses] false everybody may ask.
+List<_AtPool> _atPool(
   List<_Arrival> load, {
   required int size,
   required int limitUs,
+  List<(int, int)> pauses = const [],
+  bool refuses = true,
 }) {
   final use = PoolUse(size);
   final line = Queue<int>();
   final ends = HeapPriorityQueue<int>();
-  final fates = <({bool wasRefused, int found})>[];
-  void give(int i, int us) {
+  final read = List.filled(load.length, 0);
+  final fates = List<_AtPool>.filled(load.length, (
+    wasRefused: false,
+    found: 0,
+    waited: 0,
+  ));
+  var now = 0;
+  var tick = 0;
+  var pause = 0;
+  var next = 0;
+  void give(int i, {required int found}) {
     use
       ..gave(i)
       ..moved();
-    ends.add(us + load[i].work);
+    ends.add(now + load[i].work);
+    fates[i] = (wasRefused: false, found: found, waited: now - read[i]);
   }
 
-  var tick = 0;
-  void until(int us) {
-    while (true) {
-      final end = ends.isEmpty ? 1 << 60 : ends.first;
-      if (min(end, tick) > us) {
-        return;
-      }
-      if (end > tick) {
-        use.look(tick, limitUs);
-        tick += 5000;
-        continue;
-      }
+  while (next < load.length || line.isNotEmpty) {
+    final arrival = next < load.length ? load[next].us : 1 << 60;
+    final end = ends.isEmpty ? 1 << 60 : ends.first;
+    final due = min(min(arrival, end), tick);
+    now = max(now, due);
+    if (pause < pauses.length && pauses[pause].$1 <= now) {
+      now += pauses[pause++].$2;
+    }
+    // A look comes first: it sees nothing yet of what came in a pause.
+    if (tick == due) {
+      use.look(now, limitUs);
+      tick = now + 5000;
+    } else if (end == due) {
       ends.removeFirst();
       if (line.isNotEmpty) {
         use.leave();
-        give(line.removeFirst(), end);
+        final i = line.removeFirst();
+        give(i, found: fates[i].found);
       }
-    }
-  }
-
-  for (final (i, (:us, work: _)) in load.indexed) {
-    until(us);
-    final wasRefused = use.noneFreeForUs != null;
-    fates.add((wasRefused: wasRefused, found: use.waiting));
-    if (wasRefused) {
-      use.refused();
-      continue;
-    }
-    if (ends.length < size) {
-      give(i, us);
     } else {
-      use.join();
-      line.add(i);
+      final i = next++;
+      final found = use.waiting;
+      read[i] = now;
+      if (refuses && use.noneFreeForUs != null) {
+        use.refused();
+        fates[i] = (wasRefused: true, found: found, waited: 0);
+      } else if (ends.length < size) {
+        give(i, found: found);
+      } else {
+        use.join();
+        line.add(i);
+        fates[i] = (wasRefused: false, found: found, waited: 0);
+      }
     }
   }
   return fates;
@@ -414,7 +432,7 @@ void main() {
       );
       final without = _withoutDoor(load, handlers);
       final fates = _atPool(load, size: handlers, limitUs: limitUs);
-      for (final (i, (:wasRefused, :found)) in fates.indexed) {
+      for (final (i, (:wasRefused, :found, waited: _)) in fates.indexed) {
         if (wasRefused) {
           refused++;
           expect(found, greaterThanOrEqualTo(handlers), reason: 'seed $seed');
@@ -423,6 +441,44 @@ void main() {
       }
     }
     expect(refused, greaterThan(100000));
+  });
+
+  test('an isolate that stood still for longer than the pool has patience '
+      'refuses nobody for that: hardly one in 10,000 of those refused would '
+      'have been given a connection in time', () {
+    var refused = 0;
+    var wrong = 0;
+    for (var seed = 0; seed < 1500; seed++) {
+      final (:load, :handlers, :limitUs, pauses: _) = _drawn(
+        seed,
+        spread: 0,
+        slowOnes: false,
+      );
+      final random = Random(seed);
+      final longestUs = limitUs + PoolUse.patience.inMicroseconds;
+      final pauses = [
+        for (var at = random.nextInt(2000000); at < load.last.us; at += 2000000)
+          (at, longestUs + random.nextInt(500000)),
+      ];
+      List<_AtPool> at({required bool refuses}) => _atPool(
+        load,
+        size: handlers,
+        limitUs: limitUs,
+        pauses: pauses,
+        refuses: refuses,
+      );
+      final without = at(refuses: false);
+      for (final (i, fate) in at(refuses: true).indexed) {
+        if (fate.wasRefused) {
+          refused++;
+          if (without[i].waited <= longestUs) {
+            wrong++;
+          }
+        }
+      }
+    }
+    expect(refused, greaterThan(100000));
+    expect(wrong, lessThan(refused / 10000));
   });
 
   test('with slow requests among them, which nobody can foresee: less than '
