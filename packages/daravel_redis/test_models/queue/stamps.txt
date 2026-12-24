@@ -14,12 +14,12 @@ packages/daravel_redis/lib/src/queue.dart
   5e5aeed1ae90 RedisQueue.release: Queue.Release
   f210a7ee5ec8 RedisQueue._touch: Queue.Extend QueueTrace.ByWorker
   c2090d3febd9 RedisQueue.extend: Queue.Extend
-  8e48d9474077 RedisQueue._delete: Queue.DeleteOwned QueueTrace.ByWorker
-  7ac012d3fa74 RedisQueue._remove: Queue.DeleteOwned
-  9c1fe7cc839d RedisQueue.deleteOwned: Queue.DeleteOwned
+  8e48d9474077 RedisQueue._delete: Queue.DeleteOwned Queue.LostDelete QueueTrace.ByWorker
+  7ac012d3fa74 RedisQueue._remove: Queue.DeleteOwned Queue.LostDelete
+  9c1fe7cc839d RedisQueue.deleteOwned: Queue.DeleteOwned Queue.LostDelete
   4e46a67fe7b8 RedisQueue.owns: Queue.Owns QueueTrace.ByWorker
-  4d3765e9067d RedisQueue._state: Queue.ReservationOf QueueTrace.StateOf
-  ed19bb239e9c RedisQueue.reservationOf: Queue.ReservationOf
+  4d3765e9067d RedisQueue._state: Queue.ReservationOf Queue.LostState QueueTrace.StateOf
+  ed19bb239e9c RedisQueue.reservationOf: Queue.ReservationOf Queue.LostState
   b0a23b41c9e6 RedisQueue._reclaim: Queue.Reclaim QueueTrace.Observe
   3f2703c8e24a RedisQueue.reclaimReservation: Queue.Reclaim
   54fb308bf815 RedisQueue.reclaim: Queue.Reclaim
@@ -56,15 +56,15 @@ packages/daravel/lib/src/queue/queue_manager.dart
   be0eaee4bb6b JobProcessor._processHeld: Queue.Pop
   982b0b2e421a JobProcessor._process/begin: Queue.Pop
   d5036beeef00 JobProcessor._process/_fail: Queue.Pop Queue.Ran Queue.Owns
-  85a5668db552 JobProcessor._process/_finish: Queue.DeleteOwned Queue.Announce
+  85a5668db552 JobProcessor._process/_finish: Queue.DeleteOwned Queue.Announce Queue.LostDelete
   d934d09c82b2 JobProcessor._process/_release: Queue.Release
   fc28ea8e335e JobProcessor._alreadyExceeded: Queue.Ran Queue.Last
   749ea8b50d52 _Reservation.begin: Queue.Pop
   1403f9cc5d29 _Reservation._extend: Queue.Extend
   d73b0243d94f JobProcessor._release: Queue.Release
-  6f2600f158f0 JobProcessor._finish: Queue.DeleteOwned Queue.ReservationOf
-  f6dd3588e615 JobProcessor._isLost: Queue.ReservationOf
-  40812974740e JobProcessor._recordThenFinish: Queue.Owns Queue.Log Queue.Last Queue.DeleteOwned Queue.TakeBack
+  6f2600f158f0 JobProcessor._finish: Queue.DeleteOwned Queue.ReservationOf Queue.LostDelete
+  f6dd3588e615 JobProcessor._isLost: Queue.ReservationOf Queue.LostState
+  fa7d898960e8 JobProcessor._recordThenFinish: Queue.Owns Queue.Log Queue.Last Queue.DeleteOwned Queue.TakeBack Queue.LostDelete Queue.ReservationOf Queue.LostState
   588f0c5f0034 JobProcessor._fail: Queue.Announce
   7194d26f5b01 QueueManager.retryFailed: Queue.RetryFind
   8dd08addbe26 QueueManager._retryPayload: Queue.RetryPush
