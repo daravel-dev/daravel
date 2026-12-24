@@ -19,8 +19,9 @@ Future<String> requestWhen(
   Future<void> send, {
   String path = '/',
 }) async {
-  final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+  Socket? socket;
   try {
+    socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
     await send;
     socket.write('GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
     await socket.flush();
@@ -32,7 +33,7 @@ Future<String> requestWhen(
   } on Object catch (error) {
     return 'error: $error';
   } finally {
-    socket.destroy();
+    socket?.destroy();
   }
 }
 
@@ -118,11 +119,15 @@ Future<void> _ask(({SendPort to, int port, String path, int count}) ask) async {
 }
 
 /// How many connect before the server accepts any: no more than the queue of
-/// every system holds. Linux takes 4096 of them, macOS 128
-/// (`kern.ipc.somaxconn`), and Windows shortens the queue without a word and
-/// refuses who comes then: such a client tries again for two seconds, and may
-/// find the port closed.
-int waiting(int onLinux) => Platform.isLinux ? onLinux : 120;
+/// the system holds, [most] where that is 4096 as on Linux. macOS takes 128
+/// (`kern.ipc.somaxconn`) and drops who comes then, whose next try, a second
+/// later, finds the port closed. Windows shortens the queue without a word and
+/// refuses the others, who try again for two seconds.
+int waiting(int most) {
+  final queue = File('/proc/sys/net/core/somaxconn');
+  final holds = queue.existsSync() ? int.parse(queue.readAsStringSync()) : 128;
+  return holds >= most ? most : 120;
+}
 
 Application drainApp() =>
     Application.configure(basePath: Directory.systemTemp.path)

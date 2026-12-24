@@ -1047,8 +1047,9 @@ the others wait for it and are not refused. A pool of one connection
 
 The server accepts up to 4096 connections ahead of what it reads (the
 `backlog` of its port; Linux caps it at `net.core.somaxconn`, 4096 since
-Linux 5.4 and 128 before: raise it there; Windows shortens it without saying
-to what, and refuses who comes when it is full). That is enough for refusals to
+Linux 5.4 and 128 before: raise it there; macOS at `kern.ipc.somaxconn`, 128;
+Windows shortens it without saying to what, and refuses who comes when it is
+full). That is enough for refusals to
 reach everybody in a storm at five times what two cores can do. What it
 cannot do for you:
 
