@@ -46,6 +46,17 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     // Found by review, and then by the model once it had such clients: half of
     // one leaves in the middle of its body, and its answer is cut.
     ("half", "http", "matches!(c.rx, Rx::Stream(..)) && c.tx != Tx::None", "false"),
+    // A socket of this machine: an end is no error, until there is something
+    // for the peer; room to write is told of only when asked for; and who left
+    // before Dart wrote is found by asking anew.
+    (
+        "local-end",
+        "pipe",
+        "let left = e.is_write_closed() && !(p.local && p.out.is_empty());",
+        "let left = e.is_write_closed();",
+    ),
+    ("local-left", "pipe", "let left = e.is_write_closed() && !(p.local && p.out.is_empty());", "let left = false;"),
+    ("local-room", "pipe", "if self.local && waits != self.watched {", "if false && waits != self.watched {"),
     // One time for what a client sends and for what it takes.
     (
         "times",

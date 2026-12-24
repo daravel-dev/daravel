@@ -319,10 +319,19 @@ void main() {
       };
       await open(make(pool: pool));
       final free = Completer<void>(), heads = Completer<void>();
+      // The other connections are free once the batch is on its way: were
+      // all free at once, they would divide the four reads.
+      final others = Completer<void>();
+      var isFirst = true;
       final killed = <int>{};
       server.before = (value) async {
         if (value == 0) {
-          return heads.future;
+          final head = isFirst || room == 1 ? heads : others;
+          isFirst = false;
+          return head.future;
+        }
+        if (!others.isCompleted) {
+          others.complete();
         }
         if (value == 2 || second && value == 3) {
           final kills = server.kills;

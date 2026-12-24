@@ -9,7 +9,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:dartisan_cli/src/address_in_use.dart';
-import 'package:dartisan_cli/src/project_commands.dart' show sharedReadsCheck;
+import 'package:dartisan_cli/src/project_commands.dart'
+    show sharedReadsCheck, unixSocketCheck;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -2317,6 +2318,134 @@ Future<void> main() async {
     expect(found('pgsql', {...native, 'DB_PGSQL_CLIENT': 'package'}), isNull);
     expect(sharedReadsCheck(null, Env.fromMap(native)), isNull);
   });
+
+  group('a database on this machine that is reached over TCP', () {
+    Future<String?> found(
+      Map<String, String> env, {
+      Map<String, Object?>? server,
+      String socket = '/var/run/postgresql/.s.PGSQL.5432',
+    }) async {
+      final config = DatabaseConfig.fromEnv(Env.fromMap(env), basePath: '/srv');
+      final check = await unixSocketCheck(
+        config.connections[config.defaultConnection],
+        (sql) async => [server ?? (throw StateError('no answer'))],
+        hasUrl: env.containsKey('DB_URL'),
+        hostname: 'here',
+        isSocket: (path) => path == socket,
+      );
+      return check == null
+          ? null
+          : '${check.status.name}: ${check.title}. ${check.detail}';
+    }
+
+    const pgsql = {'DB_CONNECTION': 'pgsql'};
+    const postgres = {'host': '127.0.0.1', 'port': '5432'};
+    const mysql = {'DB_CONNECTION': 'mysql', 'DB_HOST': 'localhost'};
+    const mysqld = {'host': 'here', 'port': 3306, 'path': '/run/mysqld.sock'};
+
+    test('a notice with the setting for its Unix socket', () async {
+      expect(
+        await found(pgsql, server: postgres),
+        allOf(
+          startsWith('notice: The database is on this machine'),
+          contains('DB_HOST=/var/run/postgresql connects'),
+          contains('pg_hba.conf'),
+          isNot(contains('DB_SSLMODE')),
+        ),
+      );
+      expect(
+        await found(
+          {...pgsql, 'DB_HOST': '::1', 'DB_SSLMODE': 'require'},
+          server: {...postgres, 'host': '::1'},
+          socket: '/tmp/.s.PGSQL.5432',
+        ),
+        allOf(contains('DB_HOST=/tmp connects'), contains('DB_SSLMODE out')),
+      );
+      expect(
+        await found(mysql, server: mysqld, socket: '/run/mysqld.sock'),
+        allOf(
+          contains('DB_SOCKET=/run/mysqld.sock connects'),
+          contains("'localhost'"),
+          contains('if several run here'),
+          isNot(contains('DB_URL')),
+        ),
+      );
+    });
+
+    test('with DB_URL, whose host and sslmode win, it says what to take out '
+        'there', () async {
+      expect(
+        await found({
+          'DB_URL': 'postgres://app:x@127.0.0.1/shop?sslmode=require',
+        }, server: postgres),
+        allOf(
+          contains('DB_HOST=/var/run/postgresql connects'),
+          contains('Take the host out of DB_URL'),
+          contains('sslmode out'),
+        ),
+      );
+      expect(
+        await found(
+          {'DB_URL': 'mysql://app:x@127.0.0.1/shop'},
+          server: mysqld,
+          socket: '/run/mysqld.sock',
+        ),
+        allOf(contains('DB_SOCKET='), isNot(contains('Take the host out'))),
+      );
+    });
+
+    test('nothing without a socket of that server here', () async {
+      // A tunnel: the server has another address than the one called.
+      expect(
+        await found({...pgsql, 'DB_HOST': '127.0.0.2'}, server: postgres),
+        isNull,
+      );
+      // In a container: its own address, name, or port.
+      expect(
+        await found(pgsql, server: {...postgres, 'host': '172.17.0.2'}),
+        isNull,
+      );
+      expect(
+        await found({...pgsql, 'DB_PORT': '5433'}, server: postgres),
+        isNull,
+      );
+      expect(
+        await found(
+          mysql,
+          server: {...mysqld, 'host': 'f00d'},
+          socket: '/run/mysqld.sock',
+        ),
+        isNull,
+      );
+      expect(await found(pgsql, server: postgres, socket: '/else'), isNull);
+      expect(await found(mysql, server: mysqld), isNull);
+      // It does not say.
+      expect(await found(pgsql), isNull);
+    });
+
+    test('nothing for another machine, a socket already, or SQLite', () async {
+      expect(
+        await found({...pgsql, 'DB_HOST': 'db.internal'}, server: postgres),
+        isNull,
+      );
+      expect(
+        await found({
+          ...pgsql,
+          'DB_HOST': '/var/run/postgresql',
+        }, server: postgres),
+        isNull,
+      );
+      expect(
+        await found(
+          {...mysql, 'DB_SOCKET': '/run/mysqld.sock'},
+          server: mysqld,
+          socket: '/run/mysqld.sock',
+        ),
+        isNull,
+      );
+      expect(await found({}, server: postgres), isNull);
+    });
+  }, testOn: '!windows');
 
   test('DB_IDLE_TRANSACTION_TIMEOUT: shown for PostgreSQL and MariaDB, a '
       'notice on MySQL', () {

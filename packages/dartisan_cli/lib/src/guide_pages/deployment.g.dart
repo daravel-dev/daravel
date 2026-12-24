@@ -1406,9 +1406,10 @@ and probes of both engines found them:
 `HTTP_NATIVE_BACKEND=core` serves with a native core that Daravel writes
 itself, in place of `relic_native` (`HTTP_NATIVE_BACKEND=relic`, the default).
 It reads and writes HTTP/1.1 and carries the plain TCP connections of the
-MySQL, MariaDB, PostgreSQL and Redis clients on the same event loop;
-connections with TLS and over unix sockets stay with `dart:io`. WebSockets
-work on it.
+MySQL, MariaDB, PostgreSQL and Redis clients on the same event loop, on Linux
+also those to a database over its
+[Unix socket](database.md#a-database-on-the-same-machine). Connections with TLS
+stay with `dart:io`. WebSockets work on it.
 
 It is experimental, like the engine, and a build has its library only when the
 application asks for it, in the `pubspec.yaml` of the application (in a pub
@@ -1827,6 +1828,11 @@ ssh deploy@vps "cd $RELEASE && ln -s /srv/api/shared/.env .env \
 The application reads `.env` from its working directory, so each release
 links the shared `.env` and `storage/`. Rolling back means pointing
 `current` at the previous release and restarting.
+
+When the database runs on this server too, connect to it over its
+[Unix socket](database.md#a-database-on-the-same-machine): that takes less of
+the processor than TCP. With `PrivateTmp=true`, as in the unit below, a socket in
+`/tmp` is not seen.
 
 `doctor` checks the directory it runs in, which is why the command above
 changes to the release first: there it reports `Build bundle at ...` and

@@ -774,16 +774,16 @@ abstract class QueryGrammar {
       throw ArgumentError('insert() requires at least one row.');
     }
     if (_texts case final texts?
-        when !ignore && rows.length == 1 && KeyCondition.arePlain(rows.first)) {
-      return CompiledQuery(
-        texts.insert(
-          table,
-          rows.first,
-          null,
-          () => _compileInsert(table, rows, ignore: false).sql,
-        ),
-        [...rows.first.values],
+        when !ignore && rows.length == 1 && WriteTexts.haveNoSql(rows.first)) {
+      final sql = texts.insert(
+        table,
+        rows.first,
+        null,
+        () => _compileInsert(table, rows, ignore: false).sql,
       );
+      if (sql != null) {
+        return CompiledQuery(sql, [...rows.first.values]);
+      }
     }
     return _compileInsert(table, rows, ignore: ignore);
   }
@@ -824,20 +824,20 @@ abstract class QueryGrammar {
     String idColumn,
   ) {
     if (_texts case final texts?
-        when supportsReturning && KeyCondition.arePlain(row)) {
-      return CompiledQuery(
-        texts.insert(
+        when supportsReturning && WriteTexts.haveNoSql(row)) {
+      final sql = texts.insert(
+        table,
+        row,
+        idColumn,
+        () => _returning(
+          _compileInsert(table, [row], ignore: false),
           table,
-          row,
           idColumn,
-          () => _returning(
-            _compileInsert(table, [row], ignore: false),
-            table,
-            idColumn,
-          ).sql,
-        ),
-        [...row.values],
+        ).sql,
       );
+      if (sql != null) {
+        return CompiledQuery(sql, [...row.values]);
+      }
     }
     final base = compileInsert(table, [row]);
     return supportsReturning ? _returning(base, table, idColumn) : base;
@@ -878,18 +878,17 @@ abstract class QueryGrammar {
   ) {
     final texts = _texts;
     final key = texts == null || locked != null ? null : KeyCondition.of(query);
-    if (key == null || values.isEmpty || !KeyCondition.arePlain(values)) {
-      return _compileUpdateOf(locked, query, values);
-    }
-    return CompiledQuery(
-      texts!.update(
-        query.table,
-        values,
-        key,
-        () => _compileUpdateOf(null, query, values).sql,
-      ),
-      [...values.values, key.value],
-    );
+    final sql = key == null || values.isEmpty || !WriteTexts.haveNoSql(values)
+        ? null
+        : texts!.update(
+            query.table,
+            values,
+            key,
+            () => _compileUpdateOf(null, query, values).sql,
+          );
+    return sql == null
+        ? _compileUpdateOf(locked, query, values)
+        : CompiledQuery(sql, [...values.values, key!.value]);
   }
 
   CompiledQuery _compileUpdateOf(

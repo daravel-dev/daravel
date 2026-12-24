@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math' show Random, max, min;
-import 'dart:io' show SecurityContext, stderr;
+import 'dart:io'
+    show InternetAddress, InternetAddressType, SecurityContext, stderr;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:daravel/daravel.dart';
@@ -62,6 +63,7 @@ final class MySqlDriver
     required this.host,
     required this.database,
     this.port = 3306,
+    this.unixSocket,
     this.username,
     this.password,
     this.name = 'mysql',
@@ -107,8 +109,10 @@ final class MySqlDriver
 
   /// Builds the driver from a connection of `config/database` (`DB_*`).
   ///
+  /// `unix_socket` (`DB_SOCKET`, as in Laravel) sets [unixSocket].
   /// TLS follows `DB_SSLMODE` as [sslOptions] reads it, with the CA of
-  /// `DB_SSLROOTCERT` (or Laravel's `MYSQL_ATTR_SSL_CA`). Without TLS the
+  /// `DB_SSLROOTCERT` (or Laravel's `MYSQL_ATTR_SSL_CA`). A CA alone asks no
+  /// TLS of a Unix socket, which never leaves the machine. Without TLS the
   /// client may fetch the server's RSA key, which MySQL 8's default
   /// `caching_sha2_password` needs on a first login. An unknown
   /// `DB_SSLMODE` is reported once, at boot, through [onWarning] (standard
@@ -132,7 +136,14 @@ final class MySqlDriver
       final String path when path.isNotEmpty => path,
       _ => null,
     };
-    final ssl = sslOptions(connection.options['sslmode'], ca: ca);
+    final unixSocket = connection.unixSocket;
+    final sslmode = '${connection.options['sslmode'] ?? ''}'.trim();
+    final ssl = sslOptions(
+      sslmode.isEmpty && unixSocket != null
+          ? 'disable'
+          : connection.options['sslmode'],
+      ca: ca,
+    );
     if (ssl.warning case final warning?) {
       final void Function(String) warn = onWarning ?? stderr.writeln;
       warn('[$name] $warning');
@@ -144,6 +155,7 @@ final class MySqlDriver
             : SqlDialect.mysql,
         host: connection.host ?? '127.0.0.1',
         port: connection.port ?? 3306,
+        unixSocket: unixSocket,
         database: connection.database,
         username: connection.username,
         password: connection.password,
@@ -353,6 +365,16 @@ final class MySqlDriver
 
   /// The server port (3306).
   final int port;
+
+  /// The file of the server's Unix socket (`DB_SOCKET`), which the driver
+  /// connects to in place of [host] and [port]; null for TCP.
+  final String? unixSocket;
+
+  /// Where the client connects to, a name or an address.
+  Object get _address => switch (unixSocket) {
+    final path? => InternetAddress(path, type: InternetAddressType.unix),
+    null => host,
+  };
 
   /// The database name.
   final String database;
@@ -1386,7 +1408,7 @@ final class MySqlDriver
     }
     _statementLimitChecked = false;
     final pool = my.MySQLConnectionPool(
-      host: host,
+      host: _address,
       port: port,
       userName: username ?? 'root',
       password: password ?? '',
@@ -1394,7 +1416,7 @@ final class MySqlDriver
       databaseName: database,
       secure: secure,
       verifyServerCertificate: verifyServerCertificate,
-      securityContext: tlsContext(),
+      securityContext: secure ? tlsContext() : null,
       collation: collation,
       timeoutMs: connectTimeout.inMilliseconds,
       allowPublicKeyRetrieval: retrievesServerPublicKey,
@@ -1473,14 +1495,14 @@ final class MySqlDriver
         "CONCAT('daravel:$name:', LEFT(SHA1(DATABASE()), 32))";
     final lockName = named(AdvisoryLock.checkedName(name));
     final connection = await my.MySQLConnection.createConnection(
-      host: host,
+      host: _address,
       port: port,
       userName: username ?? 'root',
       password: password ?? '',
       databaseName: database,
       secure: secure,
       verifyServerCertificate: verifyServerCertificate,
-      securityContext: tlsContext(),
+      securityContext: secure ? tlsContext() : null,
       collation: collation,
       socketTimeout: connectTimeout,
       allowPublicKeyRetrieval: retrievesServerPublicKey,

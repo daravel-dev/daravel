@@ -44,6 +44,9 @@ pub enum Move {
     Upgrades(usize),
     Stops,
     Connects,
+    /// To a socket of this machine: open, or failed, at once.
+    ConnectsHere,
+    ConnectsNowhere,
     Writes(usize),
     Pauses(usize),
     Resumes(usize),
@@ -55,6 +58,8 @@ pub struct Scene {
     /// Clients that connect, and sockets that Dart opens, at most.
     clients: usize,
     sockets: usize,
+    /// Those are of this machine.
+    local: bool,
     /// How often each peer sends at most.
     sends: usize,
     /// How many clients the core takes, and the seconds it waits for more of
@@ -73,6 +78,7 @@ pub const SCENES: &[Scene] = &[
         name: "one-client",
         clients: 1,
         sockets: 0,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -83,6 +89,7 @@ pub const SCENES: &[Scene] = &[
         name: "one-socket",
         clients: 0,
         sockets: 1,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -93,6 +100,7 @@ pub const SCENES: &[Scene] = &[
         name: "two-sockets",
         clients: 0,
         sockets: 2,
+        local: false,
         sends: 1,
         room: 100,
         body: 1000,
@@ -103,6 +111,7 @@ pub const SCENES: &[Scene] = &[
         name: "two-clients",
         clients: 2,
         sockets: 0,
+        local: false,
         sends: 1,
         room: 100,
         body: 1000,
@@ -113,6 +122,7 @@ pub const SCENES: &[Scene] = &[
         name: "client-and-socket",
         clients: 1,
         sockets: 1,
+        local: false,
         sends: 1,
         room: 100,
         body: 1000,
@@ -124,6 +134,7 @@ pub const SCENES: &[Scene] = &[
         name: "parts",
         clients: 1,
         sockets: 0,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -135,6 +146,7 @@ pub const SCENES: &[Scene] = &[
         name: "slow",
         clients: 1,
         sockets: 0,
+        local: false,
         sends: 1,
         room: 100,
         body: 2,
@@ -147,6 +159,7 @@ pub const SCENES: &[Scene] = &[
         name: "times",
         clients: 1,
         sockets: 0,
+        local: false,
         sends: 2,
         room: 100,
         body: 4,
@@ -158,6 +171,7 @@ pub const SCENES: &[Scene] = &[
         name: "limit",
         clients: 2,
         sockets: 0,
+        local: false,
         sends: 1,
         room: 1,
         body: 1000,
@@ -169,17 +183,42 @@ pub const SCENES: &[Scene] = &[
         name: "full",
         clients: 4,
         sockets: 0,
+        local: false,
         sends: 1,
         room: 3,
         body: 1000,
         all: 1000,
         may: &["Asks", "Answers", "Stops"],
     },
+    // Sockets of this machine, whose peer leaves whole.
+    Scene {
+        name: "local",
+        clients: 0,
+        sockets: 1,
+        local: true,
+        sends: 2,
+        room: 100,
+        body: 1000,
+        all: 1000,
+        may: &["Sends", "Ends", "Resets", "Reads", "Writes", "Pauses", "Resumes", "Closes"],
+    },
     // Too large for that: up to a depth.
+    Scene {
+        name: "locals",
+        clients: 1,
+        sockets: 2,
+        local: true,
+        sends: 1,
+        room: 100,
+        body: 1000,
+        all: 1000,
+        may: &["Asks", "Answers", "Sends", "Ends", "Resets", "Reads", "Writes", "Pauses", "Resumes", "Closes", "Time"],
+    },
     Scene {
         name: "http",
         clients: 3,
         sockets: 0,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -190,6 +229,7 @@ pub const SCENES: &[Scene] = &[
         name: "sockets",
         clients: 0,
         sockets: 3,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -200,6 +240,7 @@ pub const SCENES: &[Scene] = &[
         name: "upgrade",
         clients: 2,
         sockets: 1,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -210,6 +251,7 @@ pub const SCENES: &[Scene] = &[
         name: "bodies",
         clients: 2,
         sockets: 0,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -220,6 +262,7 @@ pub const SCENES: &[Scene] = &[
         name: "stop",
         clients: 3,
         sockets: 0,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -230,6 +273,7 @@ pub const SCENES: &[Scene] = &[
         name: "closing",
         clients: 1,
         sockets: 2,
+        local: false,
         sends: 2,
         room: 100,
         body: 1000,
@@ -270,6 +314,10 @@ struct Peer {
     let_go: bool,
     /// Nothing waited for Dart when it closed this: it hears nothing more.
     silent: bool,
+    /// A socket of this machine; how often Dart wrote to it; Dart paused it.
+    local: bool,
+    writes: usize,
+    rested: bool,
 }
 
 impl Hash for Peer {
@@ -278,8 +326,8 @@ impl Hash for Peer {
         // Longer ago than any time there is makes no difference.
         let ago = [self.idle, self.stall, self.body].map(|t| (now - t).min(1_000_000));
         let flags = [self.is_client, self.fin, self.reset, self.connected, self.opened, self.ended];
-        let more = [self.gone, self.paused, self.let_go, self.silent];
-        (self.sock, self.id, &self.sent, self.seen, self.sends, self.asked, self.owes, self.said).hash(to);
+        let more = [self.gone, self.paused, self.let_go, self.silent, self.local, self.rested];
+        (self.sock, self.id, &self.sent, self.seen, self.sends, self.asked, self.owes, self.said, self.writes).hash(to);
         (ago, flags, more).hash(to);
     }
 }
@@ -401,7 +449,7 @@ impl Play {
             all.push(Arrives);
         }
         if self.peers.iter().filter(|p| !p.is_client).count() < self.scene.sockets {
-            all.push(Connects);
+            all.extend(if self.scene.local { &[ConnectsHere, ConnectsNowhere][..] } else { &[Connects] });
         }
         for (i, p) in self.peers.iter().enumerate() {
             let is_there = sim::with(|w| w.socks.contains_key(&p.sock));
@@ -429,7 +477,10 @@ impl Play {
             if p.id != 0 && !p.gone && !p.let_go {
                 all.push(Closes(i));
                 if p.opened {
-                    all.extend([Writes(i), if p.paused { Resumes(i) } else { Pauses(i) }]);
+                    all.push(if p.paused { Resumes(i) } else { Pauses(i) });
+                    if !p.local || p.writes < self.scene.sends {
+                        all.push(Writes(i));
+                    }
                 }
             }
         }
@@ -450,7 +501,7 @@ impl Play {
         if self.stopped {
             all.retain(|m| *m != Stops);
         }
-        let always = ["Turn", "Arrives", "Connects"];
+        let always = ["Turn", "Arrives", "Connects", "ConnectsHere", "ConnectsNowhere"];
         all.retain(|m| {
             let name = format!("{m:?}");
             let name = name.split('(').next().unwrap();
@@ -632,10 +683,32 @@ impl Play {
                 ))?;
                 self.peers.push(Peer::new(sim::with(|w| w.last()), id, false));
             }
-            Writes(i) => return self.say(bytes(6, self.peers[i].id, &[7; 304])),
+            ConnectsHere | ConnectsNowhere => {
+                let id = 100 + self.peers.len() as u64;
+                let is_there = m == ConnectsHere;
+                let path: &[u8] = if is_there { b"/there" } else { b"/where" };
+                self.say(record(
+                    5,
+                    &[&id.to_le_bytes(), &1_000_000u32.to_le_bytes(), &[80, 0, path.len() as u8, 1], path, &[0; 2]],
+                ))?;
+                // One that failed has no socket.
+                let sock = if is_there { sim::with(|w| w.last()) } else { 0 };
+                let mut peer = Peer::new(sock, id, false);
+                (peer.local, peer.connected, peer.reset) = (true, is_there, !is_there);
+                self.peers.push(peer);
+            }
+            Writes(i) => {
+                let p = &mut self.peers[i];
+                p.writes += 1;
+                p.said += 304 * p.local as usize;
+                // More than it takes without reading.
+                let rec = bytes(6, p.id, &[if p.local { b'x' } else { 7 }; 304]);
+                return self.say(rec);
+            }
             Pauses(i) | Resumes(i) => {
                 let p = &mut self.peers[i];
                 p.paused = m == Pauses(i);
+                p.rested |= p.paused;
                 let rec = record(8, &[&p.id.to_le_bytes(), &(p.paused as u32).to_le_bytes(), &[0; 4]]);
                 return self.say(rec);
             }
@@ -794,6 +867,14 @@ impl Play {
             (6, 0) => p.ended = true,
             // Nobody accepted it in all that time.
             (4, 110) if self.is_late && !p.connected => p.gone = true,
+            // It closed, and Dart had something for it. What it said last comes
+            // before, unless Dart did not want to hear.
+            (6, 32) if p.local && p.fin && p.got() < p.said => {
+                p.gone = true;
+                if p.seen < p.sent.len() && !p.rested {
+                    return Err(format!("peer {i} is lost before its last words"));
+                }
+            }
             (4 | 6, _) if !p.reset => return Err(format!("peer {i} is lost with {number}, and is there")),
             (4 | 6, _) => p.gone = true,
             _ => return Err(format!("a record of the kind {kind}")),
@@ -940,12 +1021,17 @@ impl Play {
             if waits(p) {
                 continue;
             }
-            let got = sim::with(|w| w.got.get(&p.sock).copied().unwrap_or(0));
-            if !p.reset && !(p.let_go && p.id == 0 && self.aborted.contains(&i)) && got < p.said {
+            let got = p.got();
+            if p.local && p.fin && !p.reset && !p.let_go && !p.gone && got < p.said {
+                return Err(format!("Dart never hears that peer {i} refused what was for it"));
+            }
+            if !p.reset && !(p.local && p.fin) && !(p.let_go && p.id == 0 && self.aborted.contains(&i)) && got < p.said
+            {
                 return Err(format!("peer {i} got {got} of the {} bytes of its answers", p.said));
             }
             let (there, left) = sim::with(|w| w.socks.get(&p.sock).map_or((false, 0), |s| (true, s.inbox.len())));
-            let has_right = !p.let_go && !p.reset && !(self.stopped && p.is_client && p.id == 0);
+            let has_right =
+                !p.let_go && !p.reset && !(p.local && p.gone) && !(self.stopped && p.is_client && p.id == 0);
             if has_right && p.seen < p.sent.len() {
                 return Err(format!("{} bytes of peer {i} never came to Dart", p.sent.len() - p.seen));
             }
@@ -996,7 +1082,15 @@ impl Peer {
             paused: false,
             let_go: false,
             silent: false,
+            local: false,
+            writes: 0,
+            rested: false,
         }
+    }
+
+    /// The `x` that it took.
+    fn got(&self) -> usize {
+        sim::with(|w| w.got.get(&self.sock).copied().unwrap_or(0))
     }
 
     fn takes(&mut self, data: &[u8], i: usize) -> Is {

@@ -39,6 +39,7 @@ ctor MySqlDriver.new(statementCacheSize:) optional int = defaultStatementCacheSi
 ctor MySqlDriver.new(statementTimeoutMode:) optional StatementTimeoutMode = StatementTimeoutMode.server
 ctor MySqlDriver.new(strict:) optional bool?
 ctor MySqlDriver.new(timeZone:) optional String?
+ctor MySqlDriver.new(unixSocket:) optional String?
 ctor MySqlDriver.new(username:) optional String?
 ctor MySqlDriver.new(verifyServerCertificate:) optional bool = true
 ctor StatementTimeoutException.new const generative
@@ -183,6 +184,7 @@ member MySqlDriver.timeZoneOption(0) required Object?
 member MySqlDriver.tlsContext method -> SecurityContext?
 member MySqlDriver.transaction method <T> -> Future<T>
 member MySqlDriver.transaction(0) required Future<T> Function(QueryExecutor)
+member MySqlDriver.unixSocket field final String?
 member MySqlDriver.unprepared method -> Future<void>
 member MySqlDriver.unprepared(0) required String
 member MySqlDriver.unreachableCodes field static const Set<int>

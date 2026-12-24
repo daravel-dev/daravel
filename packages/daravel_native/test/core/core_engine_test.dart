@@ -128,6 +128,21 @@ void main() {
     expect(logged.single, contains('TLS'));
   });
 
+  test('gives it the Unix sockets of the drivers on Linux', () async {
+    await serve();
+    final directory = Directory.systemTemp.createTempSync('daravel_unix_');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final path = InternetAddress(
+      '${directory.path}/s',
+      type: InternetAddressType.unix,
+    );
+    final database = await ServerSocket.bind(path, 0);
+    addTearDown(database.close);
+    final open = ClientSockets.openerFor(path, client: 'test');
+    expect(open != null, Platform.isLinux);
+    if (open != null) expect(await open(path, 5432), isA<CoreSocket>());
+  }, testOn: '!windows');
+
   test('relic leaves the sockets with dart:io', () async {
     await serve(backend: 'relic');
     expect(ClientSockets.openerFor('127.0.0.1', client: 'test'), isNull);

@@ -1,5 +1,5 @@
-//! Plain TCP sockets for clients written in Dart: bytes out, bytes in, on
-//! the core's poll. What the bytes mean is Dart's business.
+//! Plain sockets for clients written in Dart, over TCP or on this machine:
+//! bytes out, bytes in, on the core's poll. What the bytes mean is Dart's business.
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read};
 use std::net::{IpAddr, Shutdown, SocketAddr};
@@ -10,10 +10,11 @@ use mio::{Interest, Token};
 
 use crate::batch::{Batch, Cx, Lane, Out, SCRATCH};
 use crate::http::Https;
+use crate::local;
 use crate::wire::Reader;
 
 /// To Dart: a connect ended (u64 id, u32 error, u32 length, then u16 local
-/// port and the local address).
+/// port and the local address, and nothing for a socket of this machine).
 const OPENED: u32 = 4;
 /// Bytes came.
 const DATA: u32 = 5;
@@ -36,6 +37,9 @@ const RESET: u32 = 10054;
 const RESET: u32 = 54;
 #[cfg(not(any(windows, target_os = "macos")))]
 const RESET: u32 = 104;
+
+/// Of Unix: the peer of a socket of this machine takes nothing any more.
+const PIPE: u32 = 32;
 
 /// How long the peer of a socket that Dart closed may take nothing of what
 /// waits.
@@ -90,11 +94,35 @@ struct Pipe {
     tell: bool,
     /// It was a connection of HTTP.
     adopted: bool,
+    /// It is one of this machine ([local]).
+    local: bool,
+    /// And the poll tells when there is room to write ([Pipe::watch]).
+    watched: bool,
 }
 
 impl Pipe {
     fn lane(&self) -> Lane {
         if self.adopted { Lane::Upgraded } else { Lane::Client }
+    }
+
+    /// What is told of a peer that refused what came, when the system has no
+    /// error for it.
+    fn refusal(&self) -> u32 {
+        if self.local { PIPE } else { RESET }
+    }
+
+    /// Asks the poll for room to write on a socket of this machine, while
+    /// something waits for it: the system tells of room there each time the
+    /// peer takes a message, which would wake Dart for each. To ask anew also
+    /// brings back what the poll has told before: that the peer has left.
+    fn watch(&mut self, token: Token, cx: &mut Cx) {
+        let waits = !self.out.is_empty();
+        if self.local && waits != self.watched {
+            let how = if waits { Interest::READABLE | Interest::WRITABLE } else { Interest::READABLE };
+            if cx.registry.reregister(&mut self.sock, token, how).is_ok() {
+                self.watched = waits;
+            }
+        }
     }
 
     /// Whether the peer may be sending still when Dart has said all, and has
@@ -195,39 +223,52 @@ impl Pipes {
             last: cx.now,
             tell: false,
             adopted: true,
+            local: false,
+            watched: false,
         });
         Some(())
     }
 
-    /// u64 id, u32 milliseconds, u16 port, u8 length of the address, u8 0,
-    /// the address.
+    /// u64 id, u32 milliseconds, u16 port, u8 length of the address, u8 what
+    /// it is, the address: 0 of the Internet, 1 the path of a socket of this
+    /// machine. That one is open at once, or failed.
     pub fn connect(&mut self, rec: &[u8], cx: &mut Cx) -> Option<()> {
         let mut r = Reader::new(rec);
         let id = r.u64()?;
         let ms = r.u32()?;
         let port = r.u16()?;
         let n = r.u8()? as usize;
-        r.u8()?;
-        let ip: IpAddr = match r.take(n)? {
-            b if n == 4 => <[u8; 4]>::try_from(b).ok()?.into(),
-            b => <[u8; 16]>::try_from(b).ok()?.into(),
+        let local = r.u8()? == 1;
+        let address = r.take(n)?;
+        let ip: Option<IpAddr> = match n {
+            _ if local => None,
+            4 => Some(<[u8; 4]>::try_from(address).ok()?.into()),
+            _ => Some(<[u8; 16]>::try_from(address).ok()?.into()),
         };
         if self.by_id.contains_key(&id) {
             return None;
         }
         let k = self.slot();
-        let made = TcpStream::connect(SocketAddr::new(ip, port)).and_then(|mut sock| {
-            cx.registry.register(&mut sock, Self::token(k), Interest::READABLE | Interest::WRITABLE)?;
+        let made = match ip {
+            Some(ip) => TcpStream::connect(SocketAddr::new(ip, port)),
+            None => local::connect(address),
+        };
+        let how = if local { Interest::READABLE } else { Interest::READABLE | Interest::WRITABLE };
+        let made = made.and_then(|mut sock| {
+            cx.registry.register(&mut sock, Self::token(k), how)?;
             Ok(sock)
         });
         match made {
             Ok(sock) => {
+                if local {
+                    cx.batch.told(OPENED, id, 0, &[]);
+                }
                 self.by_id.insert(id, k);
                 self.list[k] = Some(Pipe {
                     sock,
                     id,
                     out: Out::default(),
-                    state: State::Connecting,
+                    state: if local { State::Open } else { State::Connecting },
                     deadline: cx.now + Duration::from_millis(ms as u64),
                     paused: false,
                     deaf: false,
@@ -241,6 +282,8 @@ impl Pipes {
                     last: cx.now,
                     tell: false,
                     adopted: false,
+                    local,
+                    watched: false,
                 });
             }
             Err(e) => cx.batch.told(OPENED, id, code(&e), &[]),
@@ -249,19 +292,20 @@ impl Pipes {
     }
 
     /// Bytes for a socket; one that is gone has told Dart, or will.
-    pub fn write(&mut self, rec: &[u8]) -> Option<()> {
+    pub fn write(&mut self, rec: &[u8], cx: &mut Cx) -> Option<()> {
         let mut r = Reader::new(rec);
         let id = r.u64()?;
         let n = r.u32()? as usize;
         r.u32()?;
         let b = r.take(n)?;
-        if let Some((_, p)) = self.find(id)
+        if let Some((k, p)) = self.find(id)
             && !p.shut
         {
             match p.state {
                 State::Connecting => p.out.keep(b),
                 _ => {
                     p.out.send(&mut p.sock, &[b]);
+                    p.watch(Self::token(k), cx);
                 }
             }
         }
@@ -371,12 +415,16 @@ impl Pipes {
             }
             cx.batch.told(OPENED, p.id, 0, &local);
         }
-        let broken = e.is_error() || e.is_write_closed();
+        // A peer on this machine that closed is a plain end, until there is
+        // something for it.
+        let left = e.is_write_closed() && !(p.local && p.out.is_empty());
+        let broken = e.is_error() || left;
         // Once both sides ended, the last is what always comes. To send takes
         // the error of the system.
         p.broken |= broken && (!p.shut || !p.out.is_empty());
         if e.is_writable() {
             p.go_on(cx.now);
+            p.watch(Self::token(k), cx);
             Self::sent(p, cx.batch);
             if p.state == State::Closing && p.out.is_empty() {
                 self.part(k, cx);
@@ -395,7 +443,8 @@ impl Pipes {
         {
             let error = p.sock.take_error().ok().flatten();
             if p.deaf || p.broken || error.is_some() {
-                self.lost(k, ENDED, error.map_or(RESET, |e| code(&e)), cx);
+                let refusal = p.refusal();
+                self.lost(k, ENDED, error.map_or(refusal, |e| code(&e)), cx);
             }
         }
     }
@@ -428,16 +477,17 @@ impl Pipes {
             match p.sock.read(cx.scratch) {
                 Ok(0) => {
                     if p.state == State::Closing {
-                        // It may still read what waits.
+                        // It may still read what waits, unless it refused it.
                         p.ended = true;
-                        if p.out.is_empty() {
+                        if p.out.is_empty() || p.local && p.broken {
                             self.drop(k, cx);
                         }
                     } else if let error = p.sock.take_error().ok().flatten()
                         && (p.broken || error.is_some())
                     {
                         // It ended, and then refused what came.
-                        return self.lost(k, ENDED, error.map_or(RESET, |e| code(&e)), cx);
+                        let refusal = p.refusal();
+                        return self.lost(k, ENDED, error.map_or(refusal, |e| code(&e)), cx);
                     } else if !std::mem::replace(&mut p.ended, true) {
                         cx.batch.told(ENDED, p.id, 0, &[]);
                     }
@@ -514,6 +564,7 @@ impl Pipes {
             // buffer is free; a slow peer may have read a little.
             if p.state == State::Closing {
                 let moves = p.go_on(cx.now);
+                p.watch(Self::token(k), cx);
                 if p.out.is_empty() && !p.parts {
                     self.part(k, cx);
                     continue;
