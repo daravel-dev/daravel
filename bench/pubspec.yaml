@@ -18,6 +18,7 @@ dependencies:
   daravel_horizon: any
   daravel_medialibrary: any
   daravel_mysql: any
+  daravel_native: any
   daravel_livekit: any
   daravel_redis: any
   daravel_scout: any

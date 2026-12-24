@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import '../bench/perf_gate/recorded_server.dart';
 import 'perf_gate.dart' as gate;
 
 /// Tests of what tool/perf_gate.dart reads and decides, run by the gate's
@@ -196,12 +200,166 @@ Future<void> main() async {
     '--scale=x',
     '--nope',
     'x',
+    '--parts=sqlite,oracle',
+    '--measure=',
+    '--plant=map,listener',
+    '--held-limit=0',
+    '--jobs=0',
   ]) {
     throws<FormatException>(
       '$bad is refused',
       () => gate.GateOptions.parse([bad]),
     );
   }
+
+  check(
+    'the parts keep their order',
+    gate.GateOptions.parse(['--parts=native,sqlite']).parts,
+    ['sqlite', 'native'],
+  );
+  final memoryOnly = gate.GateOptions.parse([
+    '--measure=memory',
+    '--memory-report-only',
+    '--memory-threshold=0.05',
+    '--held-limit=16',
+    '--jobs=2',
+    '--plant=map',
+  ]);
+  check(
+    'the options of memory',
+    [
+      memoryOnly.measures,
+      memoryOnly.memoryThreshold,
+      memoryOnly.heldLimit,
+      memoryOnly.jobs,
+      memoryOnly.plant,
+      memoryOnly.acceptsAll,
+    ],
+    [
+      {'memory'},
+      0.05,
+      16.0,
+      2,
+      'map',
+      true,
+    ],
+  );
+  check(
+    'each label accepts its own measure',
+    [
+      for (final (cpu, memory, args) in [
+        (['a'], <String>[], <String>[]),
+        (['a'], <String>[], ['--memory-report-only']),
+        (['a'], <String>[], ['--report-only']),
+        (<String>[], ['a'], ['--report-only']),
+        (<String>[], ['a'], ['--memory-report-only']),
+        (<String>[], <String>[], <String>[]),
+      ])
+        gate.gateCode(
+          cpu: cpu,
+          memory: memory,
+          options: gate.GateOptions.parse(args),
+        ),
+    ],
+    [1, 1, 0, 1, 0, 0],
+  );
+
+  // Memory: what a request allocates, and what stays of it.
+  gate.RouteMemory memory(
+    String name,
+    int allocated, [
+    int held = 0,
+    int native = 0,
+  ]) => gate.RouteMemory(name, 1000, [allocated], [held], [native]);
+  final memories = gate.MemoryComparison(
+    [for (final name in 'abcdef'.split('')) memory(name, 100000, 500)],
+    [
+      memory('a', 102000, 1500), // +2% and 1 byte: both at the limit
+      memory('b', 105000), // +5%
+      memory('c', 100000, 1600), // 1.1 bytes more
+      memory('d', 90000, -9000),
+      memory('e', 100000, 500, 8001), // in malloc
+      memory('f', 100000, 500, 8000),
+    ],
+  );
+  check('the routes over a limit of memory', memories.regressions, [
+    'b',
+    'c',
+    'e',
+  ]);
+  final memoryReport = memories.markdown(
+    reportOnly: false,
+    classes: {
+      'c': ['`Leak (x.dart)`: 1.1 bytes'],
+    },
+  );
+  check(
+    'the memory report marks what is over, and names label and classes',
+    [
+      memoryReport.contains('| b | 100 | 105 | **+5.00%** |'),
+      memoryReport.contains('| 0.5 / **1.6** |'),
+      memoryReport.contains('`memory-regression-accepted`'),
+      memoryReport.contains('- `Leak (x.dart)`: 1.1 bytes'),
+      memories
+          .markdown(reportOnly: true)
+          .contains('3 route(s) over a limit, accepted'),
+    ],
+    [true, true, true, true, true],
+  );
+  Map<String, Object?> classes(Map<String, (int, int)> held) => {
+    'requests': 1000,
+    'classes': [
+      for (final MapEntry(:key, value: (instances, bytes)) in held.entries)
+        {'class': key, 'instances': instances, 'bytes': bytes},
+    ],
+  };
+  check(
+    'the classes the head holds more of, the most bytes first',
+    gate.classesHeld(
+      classes({'_List': (10, 5000)}),
+      classes({
+        '_List': (10, 5100),
+        'Entry': (1000, 32000),
+        'Request': (1000, 480000),
+      }),
+    ),
+    [
+      '`Request`: 480.0 bytes, 1.00 objects',
+      '`Entry`: 32.0 bytes, 1.00 objects',
+    ],
+  );
+
+  // Runs side by side.
+  var running = 0;
+  var most = 0;
+  Future<int> task(int value) async {
+    running++;
+    most = running > most ? running : most;
+    await Future<void>.delayed(Duration(milliseconds: 5 - value));
+    running--;
+    return value;
+  }
+
+  check(
+    'the results keep the order of the tasks',
+    await gate.sideBySide([for (var i = 0; i < 5; i++) () => task(i)], 2),
+    [0, 1, 2, 3, 4],
+  );
+  check('no more than so many at once', most, 2);
+  var began = 0;
+  final failure = await gate
+      .sideBySide([
+        for (var i = 0; i < 5; i++)
+          () async => ++began == 2 ? throw StateError('second') : began,
+      ], 1)
+      .then<Object?>((_) => null, onError: (Object error) => error);
+  check(
+    'after a failure none is started',
+    [failure, began],
+    ['Bad state: second', 2],
+  );
+
+  await _recordedServers(check);
 
   // What a failed step shows: the compiler's error, not its stack trace.
   const buildOutput = """Running build hooks...
@@ -249,10 +407,15 @@ Bad state: Generating AOT kernel dill failed!
     Future<(int, String)> guarded(
       Object error, {
       bool reportOnly = false,
+      bool memoryReportOnly = false,
     }) async {
       final summary = File('${temp.path}/summary-${error.hashCode}.md');
       final code = await gate.guardedRun(
-        gate.GateOptions(summary: summary.path, reportOnly: reportOnly),
+        gate.GateOptions(
+          summary: summary.path,
+          reportOnly: reportOnly,
+          memoryReportOnly: memoryReportOnly,
+        ),
         () async => throw error,
       );
       return (code, summary.existsSync() ? summary.readAsStringSync() : '');
@@ -273,7 +436,7 @@ Bad state: Generating AOT kernel dill failed!
         baseSummary.contains('**The gate could not measure**'),
         baseSummary.contains("Error: The method 'newHelper'"),
         baseSummary.contains('#0'),
-        baseSummary.contains('add the label `perf-regression-accepted`'),
+        baseSummary.contains('add the labels `perf-regression-accepted` and '),
         baseSummary.contains("`gate-error.log` in the job's artifact"),
       ],
       [true, true, false, true, true],
@@ -294,11 +457,17 @@ Bad state: Generating AOT kernel dill failed!
     final (acceptedCode, acceptedSummary) = await guarded(
       const FormatException('x'),
       reportOnly: true,
+      memoryReportOnly: true,
     );
     check(
-      'with --report-only an error ends with 0, and says so',
-      [acceptedCode, acceptedSummary.contains('passed: `perf-regression-')],
+      'with both labels an error ends with 0, and says so',
+      [acceptedCode, acceptedSummary.contains('passed: accepted by label')],
       [0, true],
+    );
+    check(
+      'with one label of two an error ends with 2',
+      (await guarded(const FormatException('y'), reportOnly: true)).$1,
+      2,
     );
     check(
       'a summary that cannot be written does not change the code',
@@ -323,4 +492,160 @@ Bad state: Generating AOT kernel dill failed!
   } else {
     stdout.writeln('all passed');
   }
+}
+
+/// The servers of the gate, and what records them: a client that writes bytes,
+/// the recorder and a recorded server in a row have to give back the recording.
+Future<void> _recordedServers(
+  void Function(String name, Object? actual, Object? expected) check,
+) async {
+  Uint8List pg(String type, List<int> body) => Uint8List.fromList([
+    ...type.codeUnits,
+    ...(ByteData(4)..setInt32(0, body.length + 4)).buffer.asUint8List(),
+    ...body,
+  ]);
+  Uint8List my(int sequence, List<int> body) =>
+      Uint8List.fromList([body.length, 0, 0, sequence, ...body]);
+  final row = pg('D', [0, 1, 0, 0, 0, 1, 0x37]);
+  final columns = pg('T', [0, 0]);
+  final done = pg('C', [...'SELECT 1'.codeUnits, 0]);
+  final eof = [0xfe, 0, 0, 2, 0];
+  final result = [
+    ...my(1, [1]),
+    ...my(2, [3, ...'def'.codeUnits]),
+    ...my(3, eof),
+    // It begins with the byte of an OK.
+    ...my(4, [0, 0, 7]),
+    ...my(5, eof),
+  ];
+
+  Future<void> play(
+    String protocol,
+    Map<String, List<int>> answers,
+    List<List<int>> writes, {
+    required List<int> unknown,
+  }) async {
+    final recording = Recording('9.9', {
+      for (final MapEntry(:key, :value) in answers.entries)
+        key: Uint8List.fromList(value),
+    });
+    final server = await RecordedServer.start(protocol, recording);
+    final recorder = await Recorder.start(
+      protocol,
+      InternetAddress.loopbackIPv4.address,
+      server.port,
+    );
+    final socket = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      recorder.port,
+    );
+    final received = StreamIterator(socket);
+    if (protocol == 'mysql') {
+      await received.moveNext(); // The greeting.
+    }
+    for (final bytes in writes) {
+      socket.add(bytes);
+      await received.moveNext();
+    }
+    socket.destroy();
+    final made = await recorder.stop();
+    final file = File(
+      '${Directory.systemTemp.createTempSync('perf-gate-').path}/made.json',
+    );
+    made.write(file);
+    final read = Recording.read(file);
+    file.parent.deleteSync(recursive: true);
+    check(
+      '$protocol: what is recorded from a recorded server is its recording',
+      [
+        read.server,
+        for (final MapEntry(:key, :value) in read.answers.entries)
+          // The number of a prepared statement is the server's.
+          (key, key.startsWith('prepare') ? value.length : value.join(' ')),
+      ].join('\n'),
+      [
+        '9.9',
+        for (final key in answers.keys.toList()..sort())
+          (
+            key,
+            key.startsWith('prepare')
+                ? answers[key]!.length
+                : answers[key]!.join(' '),
+          ),
+      ].join('\n'),
+    );
+
+    final direct = await Socket.connect(
+      InternetAddress.loopbackIPv4,
+      server.port,
+    );
+    final answered = StreamIterator(direct);
+    if (protocol == 'mysql') {
+      await answered.moveNext();
+    }
+    direct.add(writes.first);
+    await answered.moveNext();
+    direct.add(unknown);
+    await answered.moveNext();
+    check(
+      '$protocol: a statement that is not in it is an error that names it',
+      latin1
+          .decode(answered.current)
+          .contains('not in the recording of the performance gate: '),
+      true,
+    );
+    direct.destroy();
+    await server.stop();
+  }
+
+  List<int> text(String value) => [...utf8.encode(value), 0];
+  await play(
+    'pgsql',
+    {
+      'describe SELECT \$1': [
+        ...pg('t', [0, 1, 0, 0, 0, 23]),
+        ...columns,
+      ],
+      'execute 1 SELECT \$1': [...row, ...done],
+      'query SET a': pg('C', text('SET')),
+    },
+    [
+      [0, 0, 0, 8, 0, 3, 0, 0],
+      [
+        ...pg('P', [...text('s1'), ...text('SELECT \$1'), 0, 0]),
+        ...pg('D', [0x53, ...text('s1')]),
+        ...pg('B', [
+          ...[...text(''), ...text('s1')],
+          // One parameter of one byte, and the result in the binary format.
+          ...[0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 7, 0, 1, 0, 1],
+        ]),
+        ...pg('E', [...text(''), 0, 0, 0, 0]),
+        ...pg('S', []),
+      ],
+      pg('Q', text('SET a')),
+    ],
+    unknown: pg('Q', text('SELECT 2')),
+  );
+  await play(
+    'mysql',
+    {
+      'execute SELECT ?': result,
+      'prepare SELECT ?': [
+        ...my(1, [0, 9, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0]),
+        ...my(2, [3]),
+        ...my(3, eof),
+        ...my(4, [3]),
+        ...my(5, eof),
+      ],
+      'query SET a': my(1, [0, 0, 0, 2, 0, 0, 0]),
+    },
+    [
+      my(1, [1, 2, 3]),
+      my(0, [0x16, ...'SELECT ?'.codeUnits]),
+      // The first statement that is prepared has the number 1.
+      my(0, [0x17, 1, 0, 0, 0, 0, 1, 0, 0, 0]),
+      my(0, [3, ...'SET a'.codeUnits]),
+    ],
+    unknown: my(0, [3, ...'SELECT 2'.codeUnits]),
+  );
 }

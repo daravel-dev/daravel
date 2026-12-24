@@ -57,43 +57,60 @@ worker that is killed) carry the tag `resilience` beside `integration`:
 `packages/daravel_mysql`. A scenario that is not handled yet is skipped
 with its issue; `--run-skipped` shows how it fails.
 
-### CPU per request
+### CPU and memory per request
 
 A pull request that touches `packages/daravel`, `packages/daravel_mysql`,
-`bench`, `pubspec.lock`, `tool/perf_gate*.dart` or the workflow itself
-also runs the performance gate (`.github/workflows/perf-gate.yml`). It
-counts the instructions four requests of a Chirper-like application cost
-(a page of 50 chirps with their authors, one chirp, a plain JSON response,
-a validated POST), on the pull request and on the base it is merged into,
-with Valgrind's Callgrind: counts, not time, so the runner's speed and
-load do not matter and nothing is stored between runs. A count repeats to
-within 0.1%, but a change of what is allocated can move garbage collection
-from one route to another by up to about 0.3%, so a result near the
-threshold can flip. A route more than 2% dearer per request fails the job;
-the job summary shows every route either way. The workload is
+`packages/daravel_native`, `bench`, `pubspec.lock`, `tool/perf_gate*.dart` or
+the workflow itself also runs the performance gate
+(`.github/workflows/perf-gate.yml`). It measures what requests of a
+Chirper-like application cost (a page of 50 chirps with their authors, one
+chirp, a plain JSON response, a validated POST), on the pull request and on the
+base it is merged into. The routes run on SQLite in process, through the
+PostgreSQL and the MySQL client against servers that answer from a recording,
+and on the native engine with its released core. Nothing is stored between
+runs, and the runner's speed and load do not matter:
+
+| | What is counted | Repeats to within | Fails above | Label that accepts it |
+| --- | --- | --- | --- | --- |
+| CPU | instructions, with Valgrind's Callgrind | 0.1% | +2% | `perf-regression-accepted` |
+| Allocation | bytes a request allocates in the heap | 0.01% | +2% | `memory-regression-accepted` |
+| Held | bytes that stay after 10,000 requests and full collections, for each request | 0.02 bytes in the heap, 3 in malloc | 1 more in the heap, 8 more in malloc | `memory-regression-accepted` |
+
+A change of what is allocated can move garbage collection from one route to
+another, which changes instructions by up to about 0.3%, so a result near that
+threshold can flip. The job summary shows every route either way, and names the
+classes of what is held when a route fails for it. The workload is
 `bench/bin/perf_gate.dart`, and the gate builds the pull request's copy of
-it on both revisions.
+it (with `bench/perf_gate/` and `bench/pubspec.yaml`) on both revisions.
+
+What is held is compared with the base, so a leak that is there already does
+not fail a pull request; the table shows it. A map that grows does so by
+doubling: one that grows with every route shows on some of them and not on each.
 
 Run it locally on Linux x64 with `valgrind` and a C compiler installed
 (`sudo apt-get install valgrind` on Ubuntu); it compares the working tree,
 uncommitted changes included, with its merge-base with `origin/main`
-(about 30 seconds on a recent x64 machine):
+(about a minute and a half on four recent x64 cores):
 
 ```bash
-dart run tool/perf_gate.dart                 # or --base=<rev>, --runs=3
+dart run tool/perf_gate.dart                    # or --base=<rev>, --runs=3
+dart run tool/perf_gate.dart --measure=memory   # needs neither valgrind nor cc
+dart run tool/perf_gate.dart --parts=native,pgsql
+dart run tool/perf_gate.dart --base=HEAD --plant=listener  # does it find a leak?
 ```
 
 When the extra cost is intended (a security check, a feature that has to
-do more work), say why in the pull request and add the label
-`perf-regression-accepted`: the gate runs again, reports the numbers and
-passes. The label is read from the pull request's event, so adding or
-removing it starts a new run. When the gate cannot measure at all, it ends
-with exit code 2 and the summary shows the first lines of the error: most
-often the base does not build the pull request's
+do more work), say why in the pull request and add the label: the gate runs
+again, reports the numbers and passes. The label is read from the pull
+request's event, so adding or removing it starts a new run. When the gate
+cannot measure at all, it ends with exit code 2 and the summary shows the first
+lines of the error: most often the base does not build the pull request's
 `bench/bin/perf_gate.dart` because the workload uses an API the pull
 request adds. Keep the workload buildable on the base (use the new API in
-it in a later pull request), or add the label. Callgrind's dumps are in
-the job's artifact; `callgrind_annotate callgrind.out.1` lists the
+it in a later pull request), or add both labels. A pull request that changes the
+text of a statement has to record the new one
+([bench/README.md](bench/README.md#the-recorded-servers)). Callgrind's dumps are
+in the job's artifact; `callgrind_annotate callgrind.out.1` lists the
 functions a route's instructions went to (`.1` is the first route).
 
 ### A test that fails now and then

@@ -272,19 +272,52 @@ On one core of the shared VPS (JIT, `taskset -c 12`), per tick:
 | `changed` | 0.80 | 1.88 | 1.05 |
 | `channel` | 0.55 | 0.39 | 0.22 |
 
-## CPU per request in pull requests
+## CPU and memory per request in pull requests
 
 `bin/perf_gate.dart` is not a throughput benchmark: it is the workload of
 the performance gate of pull requests (`tool/perf_gate.dart`,
-`.github/workflows/perf-gate.yml`). It boots a Chirper-like application in
-process, with SQLite in memory, and sends four routes through
-`Application.handle`, while Valgrind's Callgrind counts the instructions of
+`.github/workflows/perf-gate.yml`). It boots a Chirper-like application and
+sends it four routes, while Valgrind's Callgrind counts the instructions of
 the measured requests (`perf_gate/client_requests.c` switches the counting
-on and off around them). The gate runs it on a pull request and on its
-base and fails a route that costs more than 2% more instructions per
-request; see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-per-request).
+on and off around them), or, with `--memory`, while it reads the counters of its
+own heap. `--part` says what the application runs on:
+
+| Part | Requests come | Database |
+| --- | --- | --- |
+| `sqlite` | through `Application.handle` | SQLite in memory |
+| `pgsql`, `mysql` | the same | the framework's client, on a socket to a recorded server |
+| `native` | on a socket, through the native engine's released core | SQLite in memory |
+
+The recorded server and the HTTP client are processes of their own, which
+Callgrind does not follow. Under it they wait 1 ms before each answer and
+each request: how often an event loop looks for work before it sleeps depends on
+how fast the other side is, and made two runs of the native engine differ by
+up to 13%. With the wait they differ by 0.1% at most.
+
+The gate runs it on a pull request and on its base and fails a route that costs
+more; see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-and-memory-per-request).
 `dart run bin/perf_gate.dart --scale=0.1` runs it without Valgrind and
 prints the time per request of each route.
+
+### The recorded servers
+
+`perf_gate/recordings/` holds what PostgreSQL 16 and MySQL 8.4 answered to the
+statements of the workload, by the text of the statement;
+`perf_gate/recorded_server.dart` answers from it. When the text of a statement
+changes, the gate ends with "not in the recording of the performance gate" and
+the statement. Record it from a real server, whose database is emptied
+first:
+
+```bash
+docker run -d --name gate-pg -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=perf_gate -p 127.0.0.1:47294:5432 postgres:16
+docker run -d --name gate-my -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=perf_gate -p 127.0.0.1:47293:3306 mysql:8.4
+cd bench
+dart run bin/perf_gate.dart --part=pgsql --record=postgres://postgres:secret@127.0.0.1:47294/perf_gate
+dart run bin/perf_gate.dart --part=mysql --record=mysql://root:secret@127.0.0.1:47293/perf_gate
+```
+
+What was recorded before stays in the file, so that the base of the pull request
+finds its own statements; remove it by hand when no base asks for it any more.
 
 ## Interop with Laravel's broadcasting
 
