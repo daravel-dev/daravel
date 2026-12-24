@@ -722,6 +722,9 @@ final class _Outgoing {
 
   final _Exchange _exchange;
   final int? _declared;
+
+  /// That of the request, which answers.
+  final Zone _zone = Zone.current;
   final Completer<void> _written = Completer<void>();
   StreamSubscription<List<int>>? _subscription;
   bool _isEnded = false;
@@ -834,9 +837,15 @@ final class _Outgoing {
 
   /// Lets go of the source. How that fails is the application's to hear: it
   /// holds up nothing of the exchange, nor the end of the others.
+  ///
+  /// In the zone of the request: an `async*` source that waits as its client
+  /// goes may fail later, and the core tells of that client in the root zone,
+  /// where an error ends the isolate.
   void _cancel() {
+    final subscription = _subscription;
+    if (subscription == null) return;
     try {
-      unawaited(_subscription?.cancel());
+      unawaited(_zone.run(subscription.cancel));
     } on Object catch (error, stackTrace) {
       _exchange._server._zone.handleUncaughtError(error, stackTrace);
     }

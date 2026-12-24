@@ -16,8 +16,8 @@ import 'package:test/test.dart';
 
 import 'support/backend.dart';
 
-/// Whatever becomes of the write of an answer, its request ends: the scope is
-/// disposed of and the server counts it no more. The future of a write lives
+/// Whatever becomes of the write of an answer whose source goes on, its request
+/// ends: the scope is disposed of and the server counts it no more. The future of a write lives
 /// in a zone; one of another error zone than the request's would never tell
 /// it of a failure.
 void main() {
@@ -208,6 +208,94 @@ void main() {
       },
       skip: skip,
       timeout: const Timeout(Duration(minutes: 1)),
+    );
+  }
+
+  for (final MapEntry(key: name, value: (transport, skip))
+      in transports.entries) {
+    // The source is cancelled as it waits, and fails only then: whose error it
+    // is was once the root zone's, which ended the isolate.
+    test(
+      'a source that fails after its client has gone is an error of its '
+      'request: $name',
+      () async {
+        final temp = Directory.systemTemp.createTempSync('scope_end');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        final failed = Completer<void>();
+        final isGone = Completer<void>();
+        Stream<List<int>> body() async* {
+          yield [65];
+          await isGone.future;
+          failed.complete();
+          throw StateError('the query failed');
+        }
+
+        final builder = Application.configure(basePath: temp.path)
+            .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withLogLevel(LogLevel.critical)
+            .withRouting(
+              apiPrefix: '',
+              api: (router) => router
+                ..get(
+                  '/late',
+                  (_) => Response.stream(body(), contentType: 'x/y'),
+                )
+                ..get('/small', (_) => 'ok'),
+            );
+        if (transport != null) {
+          builder.withHttpEngine(name, transport);
+        }
+        final app = builder.create();
+        await app.boot();
+        final engine = ServerEngine(
+          app,
+          ServeOptions(
+            host: '127.0.0.1',
+            port: 0,
+            handleSignals: false,
+            engine: transport == null ? ServeOptions.ioEngine : name,
+          ),
+          kernel: app.kernel,
+          logger: Logger(handlers: const []),
+        );
+        await engine.start();
+        final socket = await Socket.connect('127.0.0.1', engine.port!);
+        socket.done.ignore();
+        final begun = Completer<void>();
+        socket
+          ..listen(
+            (_) => begun.isCompleted ? null : begun.complete(),
+            onError: (Object _) {},
+          )
+          ..write('GET /late HTTP/1.1\r\nHost: x\r\n\r\n');
+        await begun.future.timeout(const Duration(seconds: 5));
+        socket
+          ..setRawOption(
+            RawSocketOption(
+              1,
+              13,
+              Uint8List.fromList([1, 0, 0, 0, 0, 0, 0, 0]),
+            ),
+          )
+          ..destroy();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        isGone.complete();
+        await failed.future;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        final client = HttpClient();
+        final answer = await (await client.get(
+          '127.0.0.1',
+          engine.port!,
+          '/small',
+        )).close();
+        expect(await utf8.decodeStream(answer), 'ok');
+        client.close(force: true);
+        await engine.stop();
+        await app.shutdown();
+      },
+      skip: skip,
+      timeout: const Timeout(Duration(seconds: 30)),
     );
   }
 }
