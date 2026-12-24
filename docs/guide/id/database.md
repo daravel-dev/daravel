@@ -423,7 +423,7 @@ Seperti di Laravel, `DB_URL` berlaku untuk setiap koneksi bawaan, dan
 `DB_CONNECTION` memilih mana yang dipakai.
 
 ### Database di mesin yang sama
-<!-- sha256:c14194d87c01 -->
+<!-- sha256:d7f7506d9bf6 -->
 
 Server database yang berada satu mesin dengan aplikasi bisa dihubungi lewat
 Unix socket-nya, dan itu lebih ringan daripada TCP ke `127.0.0.1`: tidak ada
@@ -451,7 +451,9 @@ yang masih dihubungi lewat TCP. Sebelum menggantinya, perhatikan:
 - **User yang menjalankan aplikasi harus punya akses** ke file itu dan
   direktorinya. Kalau koneksi gagal, pesan galatnya menyebutkan path-nya.
 - **Tanpa TLS.** Tidak ada data yang keluar dari mesin. Hapus `DB_SSLMODE`:
-  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal.
+  PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal. Lewat
+  `DB_SOCKET`, MySQL dan MariaDB tetap mengenkripsi, tetapi sertifikatnya
+  tidak diperiksa, dengan `verify-full` sekalipun.
 - **`DB_URL`** yang memuat host mengalahkan `DB_HOST`. Kosongkan host-nya
   (`postgres://app:secret@/shop`), atau pakai setting satu per satu. Untuk
   MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`, dan keduanya
