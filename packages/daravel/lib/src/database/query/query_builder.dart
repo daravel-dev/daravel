@@ -2142,14 +2142,15 @@ final class QueryBuilder {
     if (!grammar.supportsReturning) {
       return executor.insertGetId(compiled.sql, compiled.bindings);
     }
+    if (executor.dialect != SqlDialect.sqlite || written.containsKey(id)) {
+      final rows = await executor.select(compiled.sql, compiled.bindings);
+      return rows.firstOrNull?.values.first;
+    }
     Future<Object?> insert(CompiledQuery query) async {
       final rows = await executor.select(query.sql, query.bindings);
       return rows.firstOrNull?.values.first;
     }
 
-    if (executor.dialect != SqlDialect.sqlite || written.containsKey(id)) {
-      return insert(compiled);
-    }
     Future<Object?> ask() async {
       try {
         return await insert(compiled);
