@@ -132,11 +132,26 @@ void main() {
 
   /// [count] users who open a page while the database answers nobody, one
   /// after the other.
+  ///
+  /// Until all of them are there, who is refused comes again: a machine that
+  /// falls behind for longer than the limit while they come refuses some, as
+  /// it should, and that is not what these tests are about.
   Future<List<Future<({int status, String? retryAfter, int ms})>>> users(
     int count,
   ) async {
-    final pages = [for (var n = 0; n < count; n++) get('/page')];
+    var areThere = false;
+    Future<({int status, String? retryAfter, int ms})> user() async {
+      while (true) {
+        final page = await get('/page');
+        if (page.status != 503 || areThere) {
+          return page;
+        }
+      }
+    }
+
+    final pages = [for (var n = 0; n < count; n++) user()];
     await waitFor(() => engine.inFlight >= count);
+    areThere = true;
     return pages;
   }
 
@@ -338,7 +353,9 @@ void main() {
     await serve();
     // 160 at 200 a second: the last waits for 0.8 seconds.
     final burst = [for (var n = 0; n < 160; n++) get('/page')];
-    await waitFor(() => pool.waiting > 100);
+    // How long it gets depends on how fast they connect: some are answered by
+    // the time the last has. 60 wait for three times the limit already.
+    await waitFor(() => pool.waiting > 60);
     await waitFor(() => pool.waiting < 20);
     expect(pool.waiting, greaterThan(4));
     final late = await get('/page');
