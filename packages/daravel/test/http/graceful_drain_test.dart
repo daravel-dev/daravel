@@ -70,16 +70,16 @@ enum DrainOutcome {
 /// Classifies [error], thrown while [connecting] (in `getUrl`, before the
 /// request is written) or later (sending it, reading the response).
 ///
-/// A raw [OSError] counts as refused only while connecting: `HttpClient`
-/// sets `tcpNoDelay` on a new socket inside `getUrl`, and on a socket the
-/// server reset that throws an [OSError], not a [SocketException] (seen on
-/// macOS). Later, an [OSError] means a request was lost, so it is not
-/// excused. Anything else is not a drain outcome: `null`, rethrow it.
+/// A [SocketException] or a raw [OSError] counts as refused only while
+/// connecting: `HttpClient` sets `tcpNoDelay` on a new socket inside `getUrl`,
+/// and on a socket the server reset that throws an [OSError], not a
+/// [SocketException] (seen on macOS). Later, either means a request was lost,
+/// so it is not excused. Anything else is not a drain outcome: `null`, rethrow
+/// it.
 DrainOutcome? classifyDrainError(Object error, {required bool connecting}) =>
     switch (error) {
-      SocketException() => DrainOutcome.refusedNew,
-      OSError() when connecting => DrainOutcome.refusedNew,
-      OSError() => DrainOutcome.cutShort,
+      SocketException() || OSError() when connecting => DrainOutcome.refusedNew,
+      SocketException() || OSError() => DrainOutcome.cutShort,
       HttpException(:final message)
           when message.contains('before full header') =>
         DrainOutcome.closedOnRequest,
@@ -997,11 +997,16 @@ void main() {
       );
     });
 
-    test('a raw OSError after the request was written is not excused', () {
-      expect(
-        classifyDrainError(reset, connecting: false),
-        DrainOutcome.cutShort,
-      );
+    test('neither is excused after the request was written', () {
+      for (final error in [
+        reset,
+        const SocketException('Connection reset by peer', osError: reset),
+      ]) {
+        expect(
+          classifyDrainError(error, connecting: false),
+          DrainOutcome.cutShort,
+        );
+      }
     });
 
     test('SocketException and HttpException keep their meaning', () {
