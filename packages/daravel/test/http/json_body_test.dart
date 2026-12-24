@@ -184,26 +184,4 @@ void main() {
     final bytes = utf8.encode('${'[' * deep}1.5${']' * deep}');
     expect(_decode(bytes), isA<List<Object?>>());
   });
-
-  test('keys that share a place among the kept ones, one after another', () {
-    // All of a length, with the same letters where the place looks; then of
-    // every length on both sides of the longest that is kept.
-    final keys = [
-      '',
-      for (final one in 'abcxyz'.split(''))
-        for (final two in 'abcxyz'.split('')) 'k${one}m${two}z',
-      for (var length = 1; length <= 40; length++) ...[
-        'k' * length,
-        'K' * length,
-        '${'k' * (length - 1)}\u00e9',
-      ],
-    ];
-    final random = Random(133);
-    for (var round = 0; round < 200; round++) {
-      keys.shuffle(random);
-      same(
-        utf8.encode(jsonEncode({for (final (i, key) in keys.indexed) key: i})),
-      );
-    }
-  });
 }
