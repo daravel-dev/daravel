@@ -23,29 +23,35 @@ import 'json_cells.dart';
 import 'socket.dart';
 import 'stream_socket.dart';
 
-/// HTTP/1.1 through Daravel's own native core (`DARAVEL_ENGINE=native` with
-/// `HTTP_NATIVE_BACKEND=core`). In an isolate it serves, the plain sockets
-/// of the database clients are on the same loop.
+/// HTTP/1.1 through Daravel's own native core (`DARAVEL_ENGINE=native`, where
+/// the build has its library). In an isolate it serves, the plain sockets of
+/// the database clients are on the same loop.
 final class CoreTransport implements daravel.ServerTransport {
   /// [inlineBody] is the largest body that is read before the request is
   /// handed over, [maxConnections] the most open connections of an isolate
   /// (0 for no cap), [sendTimeout] how long a client may take nothing of its
-  /// answer (0 for no limit).
+  /// answer (0 for no limit). [note] is that of its [info].
   CoreTransport({
     this.inlineBody = defaultInlineBody,
     this.maxConnections = 0,
     this.sendTimeout = defaultSendTimeout,
+    this.note,
   });
 
   /// From `HTTP_NATIVE_INLINE_BODY`, `HTTP_NATIVE_MAX_CONNECTIONS` and
   /// `HTTP_NATIVE_SEND_TIMEOUT`.
   /// `HTTP_NATIVE_CHUNKED_BODIES` is relic's: the core reads the chunks as
   /// strictly as `dart:io`, and takes such a body as that does.
-  factory CoreTransport.fromEnv(daravel.Env env) => CoreTransport(
-    inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
-    maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
-    sendTimeout: env.duration('HTTP_NATIVE_SEND_TIMEOUT', defaultSendTimeout),
-  );
+  factory CoreTransport.fromEnv(daravel.Env env, {String? note}) =>
+      CoreTransport(
+        inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
+        maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
+        sendTimeout: env.duration(
+          'HTTP_NATIVE_SEND_TIMEOUT',
+          defaultSendTimeout,
+        ),
+        note: note,
+      );
 
   static const int defaultInlineBody = 1 << 20;
   static const Duration defaultSendTimeout = Duration(seconds: 60);
@@ -53,24 +59,31 @@ final class CoreTransport implements daravel.ServerTransport {
   final int inlineBody;
   final int maxConnections;
   final Duration sendTimeout;
+  final String? note;
 
-  /// Why there is no library in this build: the platform has none ([pins]
-  /// says which have), or the application did not ask for it.
-  @visibleForTesting
-  static String missing({Abi? abi, CorePins? pins = corePins}) {
+  /// Why there is no library to serve with, in sentences: that of this build
+  /// does not work ([error]), the platform has none ([pins] says which
+  /// have), or the build went without.
+  @internal
+  static String missing({Abi? abi, CorePins? pins = corePins, String? error}) {
+    if (error != null) {
+      return "the library of Daravel's own native core (experimental) in "
+          'this build does not work on this machine: $error.';
+    }
     final target = '${abi ?? Abi.current()}'.replaceFirst('_', '-');
     const place =
         'under `hooks: user_defines: daravel_native:` in the pubspec.yaml of '
         'the application (of the workspace, in one)';
     return pins?.sums[target] == null
-        ? "Daravel's own native core (experimental) has no released library "
-              'for $target in this version of daravel_native, so `core: true` '
-              'adds nothing here; `core_lib:` $place names one of your own.'
+        ? "there is no released library of Daravel's own native core "
+              '(experimental) for $target in this version of daravel_native; '
+              '`core_lib:` '
+              '$place names one of your own.'
         : "this build has no library of Daravel's own native core "
-              '(experimental), which it gets only when the application asks '
-              'for it: write `core: true` $place, and build again with `dart '
-              'build cli`. A `core_lib:` there has to be a library of this '
-              'version of daravel_native.';
+              '(experimental): it was made with `core: false` $place, or '
+              'could not fetch the library, which it then said. Build again '
+              'with `dart build cli`; with `core: true` there, a build that '
+              'cannot fetch it stops.';
   }
 
   /// Gives the plain sockets of this isolate's database clients to its
@@ -96,7 +109,9 @@ final class CoreTransport implements daravel.ServerTransport {
     void Function(daravel.ServerTransportExchange exchange) onExchange,
   ) async {
     if (NativeCore.instance == null) {
-      throw daravel.ServerTransportUnavailable(missing());
+      throw daravel.ServerTransportUnavailable(
+        missing(error: NativeCore.error),
+      );
     }
     final address =
         InternetAddress.tryParse(options.host) ??
@@ -158,17 +173,18 @@ final class CoreTransport implements daravel.ServerTransport {
   daravel.ServerTransportInfo get info => daravel.ServerTransportInfo(
     package: 'daravel_native',
     version: daravelNativeVersion,
-    backend: 'its own core',
+    backend: "Daravel's own core",
     backendVersion: daravelNativeVersion,
     platform: platformText(),
     // The finalizer of [NativeCore] ends the loop with the isolate, and its
     // part of the port with that.
     closesWithIsolate: true,
+    note: note,
   );
 
   @override
   Future<String?> unavailableReason() async =>
-      NativeCore.instance == null ? missing() : null;
+      NativeCore.instance == null ? missing(error: NativeCore.error) : null;
 }
 
 final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {

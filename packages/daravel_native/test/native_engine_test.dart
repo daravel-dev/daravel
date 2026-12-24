@@ -44,7 +44,11 @@ void main() {
                     NativeTransport.engineName,
                     (_) => transport,
                   ))
-            .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withEnv(const {
+              'APP_ENV': 'testing',
+              'DB_DATABASE': ':memory:',
+              'HTTP_NATIVE_BACKEND': 'relic',
+            })
             .withLogLevel(LogLevel.critical)
             .withRouting(
               apiPrefix: '',

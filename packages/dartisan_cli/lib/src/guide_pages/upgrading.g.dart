@@ -171,6 +171,23 @@ them.
   an operator or a cast in your queries calls a function of your own that writes,
   takes a lock or changes a setting
   ([Database](database.md#short-reads-that-share-a-connection)).
+- **`DARAVEL_ENGINE=native` runs on Daravel's own core where the build has its
+  library**, no longer on `relic_native`. A build fetches the library where one is
+  released for the platform. `HTTP_NATIVE_BACKEND=relic` goes back, without a new
+  build; `core: false` under `hooks: user_defines: daravel_native:` in
+  `pubspec.yaml` fetches nothing. On the core:
+  - `HTTP_NATIVE_MAX_CONNECTIONS` counts in each isolate, no longer in the whole
+    process: divide it by `APP_ISOLATES`;
+  - a chunked request body is served, also with `HTTP_NATIVE_CHUNKED_BODIES=false`,
+    and one with a trailer gets a `400`;
+  - a request whose target is a whole URL with another host than `Host` gets a `400`;
+  - a client that takes nothing of its answer for 60 seconds is disconnected
+    (`HTTP_NATIVE_SEND_TIMEOUT`);
+  - a body reaches the route while it still arrives, so a slow upload counts in
+    `HTTP_MAX_IN_FLIGHT`;
+  - WebSockets work, and a worker that is lost is replaced alone.
+
+  [Daravel's own core](deployment.md#daravels-own-core) has the whole list.
 
 ## New names
 

@@ -18,7 +18,11 @@ import 'support/backend.dart';
 /// Top-level factory: sendable to worker isolates.
 Application _app() => Application.configure(basePath: Directory.systemTemp.path)
     .withNativeEngine()
-    .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+    .withEnv({
+      'APP_ENV': 'testing',
+      'DB_DATABASE': ':memory:',
+      'HTTP_NATIVE_BACKEND': testBackend,
+    })
     .withLogLevel(LogLevel.critical)
     .withRouting(
       apiPrefix: '',
@@ -233,6 +237,36 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
 
+  test('nobody names a library: the start says once which one serves, not '
+      'for each isolate', () async {
+    final server = await Process.start(
+      Platform.resolvedExecutable,
+      [p.join('test', 'fixtures', 'auto_server.dart'), '${await freePort()}'],
+      environment: {
+        'DARAVEL_ENGINE': 'native',
+        'APP_ISOLATES': '2',
+        'HTTP_NATIVE_BACKEND': '',
+      },
+    );
+    addTearDown(() => server.kill(ProcessSignal.sigkill));
+    final output = StringBuffer();
+    addTearDown(() => printOnFailure('$output'));
+    for (final stream in [server.stdout, server.stderr]) {
+      stream.transform(utf8.decoder).listen(output.write);
+    }
+    await _until(
+      () => '$output'.contains('2 workers listening'),
+      within: const Duration(minutes: 1),
+    );
+    expect('(native engine, experimental)'.allMatches('$output'), hasLength(2));
+    expect(
+      'HTTP_NATIVE_BACKEND is not set'.allMatches('$output'),
+      hasLength(1),
+    );
+    server.kill();
+    await server.exitCode;
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   for (final (store, held) in [('process', false), ('memory', true)]) {
     test(
       held
@@ -344,11 +378,14 @@ final class _Kept {
 }
 
 /// Waits until [done], twenty seconds at most.
-Future<void> _until(FutureOr<bool> Function() done) async {
+Future<void> _until(
+  FutureOr<bool> Function() done, {
+  Duration within = const Duration(seconds: 20),
+}) async {
   final watch = Stopwatch()..start();
   while (!await done()) {
-    if (watch.elapsed > const Duration(seconds: 20)) {
-      fail('not within 20 seconds');
+    if (watch.elapsed > within) {
+      fail('not within ${within.inSeconds} seconds');
     }
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }

@@ -44,12 +44,12 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
   AVX but without AES-NI, set `DARAVEL_ENGINE=io`.
 - `DARAVEL_ENGINE` with another name than `io`, `native` or one the
   application registers itself stops the start with an error.
-- WebSocket routes answer 501 on this engine: serve them with
-  `DARAVEL_ENGINE=io`. `dartisan reverb:start` serves with `dart:io`
+- WebSocket routes answer 501 on `relic_native`: serve them with
+  `DARAVEL_ENGINE=io`, or on Daravel's own core (below). `dartisan reverb:start` serves with `dart:io`
   whatever `DARAVEL_ENGINE` says.
 - With several isolates, a worker that is lost (an `OutOfMemoryError`, say)
   ends the server with exit code 1 instead of being replaced: the library
-  would go on handing it connections. (With `HTTP_NATIVE_BACKEND=core` only
+  would go on handing it connections. (On Daravel's own core only
   that worker is replaced, as on `dart:io`.) Run the server under something that
   starts it again after a failure (systemd's `Restart=on-failure`, Docker's
   `--restart unless-stopped`).
@@ -61,17 +61,22 @@ methods, unread bodies, the `Date` header, the drain on shutdown) and the
 
 ## What is inside, and licences
 
-daravel_native is MIT-licensed, like the rest of Daravel. The library it uses
-by default is that of
-[`relic_native`](https://pub.dev/packages/relic_native) (BSD-3-Clause),
-part of Serverpod's Relic; `HTTP_NATIVE_BACKEND=core` uses Daravel's own, in
-[`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
-That one is experimental too, and is in a build only when `core: true` is under
-`hooks: user_defines: daravel_native:` in the `pubspec.yaml` of the application
-(of the workspace, in one). No library of it has been released yet, so for now
-that adds nothing;
-[the guide](https://github.com/daravel-dev/daravel/blob/main/docs/guide/deployment.md#daravels-own-core)
-says more.
+daravel_native is MIT-licensed, like the rest of Daravel. The engine runs on one
+of two libraries, and the server says at its start which one it took:
+
+- **Daravel's own core**, written in Rust, in
+  [`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
+  A build fetches the released library of its platform once and checks its
+  SHA-256; `core: false` under `hooks: user_defines: daravel_native:` in the
+  `pubspec.yaml` of the application (of the workspace, in one) fetches nothing.
+  It is experimental. No library of it has been released yet, so for now the
+  other one serves;
+  [the guide](https://github.com/daravel-dev/daravel/blob/main/docs/guide/deployment.md#daravels-own-core)
+  says more.
+- That of [`relic_native`](https://pub.dev/packages/relic_native)
+  (BSD-3-Clause), part of Serverpod's Relic, where the build has no library of
+  the core, or with `HTTP_NATIVE_BACKEND=relic`.
+
 The package and its settings are named after their role, so they stay
 whichever library it is. It is an
 independent Daravel package, not affiliated with, sponsored by or endorsed

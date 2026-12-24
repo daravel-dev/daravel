@@ -8,10 +8,18 @@ import 'package:daravel_native/src/native_transport.dart';
 import 'package:daravel_native/src/preflight.dart';
 
 /// The backend these tests run on: `HTTP_NATIVE_BACKEND`, `relic` without
-/// it. Without the library of the core its tests skip, which hides a build
+/// it, whatever the build would choose ([testBackend] names it to the
+/// application). Without the library of the core its tests skip, which hides a build
 /// that lost it: where there must be one, `DARAVEL_TEST_NATIVE_CORE=required`
 /// makes them fail.
 final bool onCore = Platform.environment['HTTP_NATIVE_BACKEND'] == 'core';
+
+/// `HTTP_NATIVE_BACKEND` for the applications of these tests.
+final String testBackend = onCore ? 'core' : 'relic';
+
+/// The transport of [env] on the backend.
+ServerTransport testTransport(Env env) =>
+    onCore ? CoreTransport.fromEnv(env) : NativeTransport.fromEnv(env);
 
 /// Why the backend cannot run here, or `null`.
 String? backendUnavailable() => onCore

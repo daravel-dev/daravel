@@ -120,14 +120,36 @@ final class NativeCore implements Finalizable {
   static NativeCore? get instance {
     if (_instance case final core?) return core;
     if (!(_loaded ??= _load())) return null;
-    return _instance = _open();
+    final core = _open();
+    _error = core == null ? 'the system gave it no event loop or thread' : null;
+    return _instance = core;
   }
+
+  /// Why the library of this build gives no [instance]; `null` when it does,
+  /// or when the build has none.
+  @internal
+  static String? get error => instance == null ? _error : null;
+  static String? _error;
 
   static bool _load() {
     try {
-      return dnAbi() == coreAbi && dnInit(NativeApi.initializeApiDLData) == 0;
-    } on ArgumentError {
-      return false; // No library was bundled.
+      if (dnAbi() != coreAbi) {
+        _error = 'it is of another version of daravel_native';
+      } else if (dnInit(NativeApi.initializeApiDLData) != 0) {
+        _error = 'it does not work with this version of Dart';
+      }
+      return _error == null;
+    } on ArgumentError catch (error) {
+      final message = '${error.message}';
+      if (!message.contains('No asset with id')) {
+        // The last part names the file and what the system said of it.
+        final at = message.lastIndexOf('Failed to load dynamic library');
+        _error = message
+            .substring(at < 0 ? 0 : at)
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .replaceFirst(RegExp(r'[. ]+$'), '');
+      }
+      return false;
     }
   }
 

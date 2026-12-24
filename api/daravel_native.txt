@@ -8,9 +8,11 @@ ctor CoreSocket.detached(remoteAddress:) required InternetAddress
 ctor CoreSocket.detached(remotePort:) required int
 ctor CoreTransport.fromEnv factory
 ctor CoreTransport.fromEnv(0) required Env
+ctor CoreTransport.fromEnv(note:) optional String?
 ctor CoreTransport.new generative
 ctor CoreTransport.new(inlineBody:) optional int = defaultInlineBody
 ctor CoreTransport.new(maxConnections:) optional int = 0
+ctor CoreTransport.new(note:) optional String?
 ctor CoreTransport.new(sendTimeout:) optional Duration = defaultSendTimeout
 ctor NativeJsonCells.new const generative
 lib daravel_native.dart NativeEngineApplicationBuilder
@@ -72,6 +74,7 @@ member CoreTransport.defaultSendTimeout field static const Duration
 member CoreTransport.info getter -> ServerTransportInfo
 member CoreTransport.inlineBody field final int
 member CoreTransport.maxConnections field final int
+member CoreTransport.note field final String?
 member CoreTransport.sendTimeout field final Duration
 member CoreTransport.unavailableReason method -> Future<String?>
 member CoreTransport.useForClients static method -> void

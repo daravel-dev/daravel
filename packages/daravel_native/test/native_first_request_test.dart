@@ -13,7 +13,11 @@ void main() {
     WeakReference<Request>? first;
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withNativeEngine()
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withEnv(const {
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'HTTP_NATIVE_BACKEND': 'relic',
+        })
         .withLogLevel(LogLevel.critical)
         .withRouting(
           apiPrefix: '',
