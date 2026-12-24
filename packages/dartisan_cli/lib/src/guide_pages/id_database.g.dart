@@ -1129,8 +1129,9 @@ yang**
   tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
   `DateTime`-nya, sehingga `DELETE` bisa menghapus satu hari terlalu banyak.
 - membuat tabel di skema yang letaknya lebih awal di `search_path` daripada skema
-  yang sudah punya tabel bernama sama. Sampai saat itu tabel yang belakanganlah
-  yang dibaca.
+  yang sudah punya tabel bernama sama. Sampai saat itu statement yang disimpan
+  membaca tabel yang belakangan, dan juga menulis ke sana: baris dari sebuah
+  `INSERT` tidak ada di tabel yang baru.
 
 Dengan `DB_STATEMENT_CACHE_SIZE=0` selama migrasi seperti itu, tidak ada yang
 perlu dijalankan ulang.

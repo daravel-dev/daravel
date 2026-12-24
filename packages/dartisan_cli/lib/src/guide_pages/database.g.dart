@@ -1071,7 +1071,8 @@ that**
   old type: `at < $1` on a column that is a `date` by now still sees the time of
   day of the `DateTime`, so a `DELETE` can remove a day too many.
 - creates a table in a schema that comes earlier in the `search_path` than one
-  with a table of the same name. Until then the later one is read.
+  with a table of the same name. Until then a kept statement reads the later one,
+  and writes to it: the rows of an `INSERT` are missing in the new table.
 
 With `DB_STATEMENT_CACHE_SIZE=0` during such a migration there is nothing to
 restart for.

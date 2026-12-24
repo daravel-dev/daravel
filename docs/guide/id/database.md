@@ -1102,7 +1102,7 @@ perlu Anda pikirkan:
   `DB_STATEMENT_CACHE_SIZE=0` bila Anda memakainya.
 
 #### Apa yang disimpan koneksi
-<!-- sha256:25255ba53f49 -->
+<!-- sha256:018861b734ad -->
 
 PostgreSQL menentukan tipe setiap parameter saat me-prepare statement, lalu
 memegangnya terus. Teks yang dikirim untuk kolom `integer` yang sejak itu
@@ -1144,8 +1144,9 @@ yang**
   tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
   `DateTime`-nya, sehingga `DELETE` bisa menghapus satu hari terlalu banyak.
 - membuat tabel di skema yang letaknya lebih awal di `search_path` daripada skema
-  yang sudah punya tabel bernama sama. Sampai saat itu tabel yang belakanganlah
-  yang dibaca.
+  yang sudah punya tabel bernama sama. Sampai saat itu statement yang disimpan
+  membaca tabel yang belakangan, dan juga menulis ke sana: baris dari sebuah
+  `INSERT` tidak ada di tabel yang baru.
 
 Dengan `DB_STATEMENT_CACHE_SIZE=0` selama migrasi seperti itu, tidak ada yang
 perlu dijalankan ulang.
