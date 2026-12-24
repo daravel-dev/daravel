@@ -2,218 +2,112 @@ import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
-import 'pace.dart';
-
-/// Decides, for each request, whether the line for a handler is too long
-/// to join: by the line the request finds, not by that of a moment ago.
+/// Decides, for each request, whether the line for a handler is too long to
+/// join.
 ///
-/// A worker that is given five times what it can do gets thousands of
-/// requests within the tenth of a second in which a reading is taken.
-/// Judged by the reading, all of them are let in or all are refused; they
-/// then wait for seconds, or the worker runs dry.
+/// The requests before it, times what each turn took lately, are how long it
+/// would wait; for longer than [limitUs] it is refused. What a turn takes is
+/// read only while all of them are taken: with one to spare they come back as
+/// requests come, which says nothing of what the worker can do. So nothing is
+/// known of an earlier line, or of a storm: once a turn is free, all that was
+/// read is over. When none has come back for longer than one takes, the first
+/// in line tells as well, by how long it has waited.
 ///
-/// But a line that is long is not a storm yet. Two hundred requests that
-/// arrive at once are answered one after the other, and so are the
-/// requests of a fixed number of clients, however long their line is. What
-/// tells a storm apart is that its line keeps growing. So the door has two
-/// states:
+/// A line that is long is not a storm yet: a burst is answered one after the
+/// other, and so are the requests of a fixed number of clients, each of whom
+/// sends the next one after an answer. So the line may become as long again as
+/// it was when the first turn came back, and whoever is in it stays. In a
+/// storm others come on top: each refusal takes one place off that allowance,
+/// and once nothing is left of it, who has waited one and a half times the
+/// limit is sent away. The allowance is good for a wait as long as that too;
+/// for any wait in a line that the server itself makes (`isOurs`): without
+/// `HTTP_MAX_CONCURRENCY=auto` those in it would be at work, each waiting for
+/// a query at a time.
 ///
-/// 1. **Open.** Nobody is refused here. It closes when the line was longer
-///    in each of [growing] windows than in the one before, and the next
-///    request would wait longer than [limitUs].
-/// 2. **Closed**, until the line has ended or nobody was refused for [memory].
-///    A request is let in when it would wait for [limitUs] at most, and
-///    refused otherwise: the line stays as long as it may be, and the worker
-///    busy.
-///
-/// How long a request would wait is the requests before it over the pace at
-/// which handlers made room while this line stood. Before, they made room as
-/// requests came, which says nothing of what they can do; so with an empty
-/// line all that was read is over, and the next line is judged by itself.
-///
-/// But a line can be empty for a moment only because the others were just
-/// refused. Without a door they would be in it, and the next ones would wait
-/// behind them: it has not ended while somebody was refused in the last
-/// two windows, the pace is hardly older than that, and the worker has not had
-/// the time for all of them since ([wasEmpty]).
-///
-/// It knows no socket and no clock.
+/// It knows no gate and no clock, and works for each request in the same few
+/// steps, however long the line is.
 @internal
 final class LineDoor {
   /// A door behind which nobody is to wait longer than [limitUs]
   /// microseconds.
   LineDoor(this.limitUs);
 
-  /// The longest wait a request is let in for, once the door is closed.
   final int limitUs;
 
-  /// The time over which the line and the pace are read.
-  static const Duration window = Pace.window;
+  /// The fewest turns that tell how long one takes: a hiccup of the isolate
+  /// holds one up.
+  static const int few = 8;
 
-  /// In how many windows in a row the line has to grow: a burst that arrives
-  /// within one is let in. With a third, half as many requests again got in
-  /// before the door closed, and waited for seconds.
-  static const int growing = 2;
+  /// When the last turn came back, or since when all are taken.
+  int _lastUs = 0;
 
-  /// How long after its last refusal the door opens again.
-  static const Duration memory = Duration(seconds: 1);
+  /// The turns that came back in this round, which began [_roundUs]. It is
+  /// over when as many did as there are: handlers that started together end
+  /// together, and halfway through that a turn looks longer than it is.
+  int _round = 0;
+  int _roundUs = 0;
 
-  bool _closed = false;
-  int _nowUs = 0;
-  int _refusedUs = 0;
+  /// What a turn took in the last whole round: its time by its turns. `null`
+  /// before one was over.
+  double? _turnUs;
 
-  int? _startUs;
-  int _startCame = 0;
-  int _least = 0;
-  int _previousLeast = 0;
-  int _grew = 0;
+  /// How long the line may become again; `null` until the first turn came back
+  /// or the first request was refused.
+  int? _allowed;
 
-  /// The pace at which handlers make room, and as it was read last.
-  final Pace _pace = Pace();
-  ({int ended, int us})? _last;
-  ({int ended, int us})? _average;
-  int _atWork = 0;
+  /// All turns are taken since [nowUs], or one is free: a new line begins.
+  void restart(int nowUs) {
+    _lastUs = _roundUs = nowUs;
+    _round = 0;
+    _turnUs = null;
+    _allowed = null;
+  }
 
-  /// Whether requests are judged one by one.
-  bool get isClosed => _closed;
-
-  /// Whether the door is closed and the line kept growing until the last
-  /// window, with the refused counted: more comes than the worker can do. A
-  /// door that [close] closed may stand behind a burst, which is to be
-  /// answered whole.
-  bool get isStorm => _closed && _grew >= growing;
-
-  /// Whether handlers made room lately, so that a wait can be told.
-  bool get knowsPace => _last != null;
-
-  /// How long a request that finds [line] others before it would wait, in
-  /// microseconds ([Pace.waitUs]); zero while the pace is not known.
-  int waitUs(int line) => switch (_last) {
-    final pace? => Pace.waitUs(
-      line,
-      fastest: pace,
-      average: _average ?? pace,
-      atWork: _atWork,
-      refused: _owed,
-    ),
-    null => 0,
-  };
-
-  /// The requests refused since the line stands, less those a worker without
-  /// a door would have come to while nobody was in it.
-  int _owed = 0;
-
-  /// For how long after it was read the pace of before a moment without a line
-  /// is that of the line after it, which has none yet. Nothing makes it last
-  /// longer: in a worker that has recovered no line may ever stand for long
-  /// enough to tell the new one.
-  static const Duration _keeps = Duration(milliseconds: 150);
-
-  int _paceUs = 0;
-  bool _isKept = false;
-
-  /// A request was refused or sent away, for the line it found ([forLine]) or
-  /// for something else.
-  void refused({required bool forLine}) {
-    _owed++;
-    if (forLine) {
-      _refusedUs = _nowUs;
+  /// A turn came back at [nowUs] while all [turns] were taken and [before]
+  /// requests waited for one.
+  void ended(int nowUs, {required int before, required int turns}) {
+    _allowed ??= before;
+    _lastUs = nowUs;
+    if (++_round >= turns && _round >= few) {
+      _turnUs = (nowUs - _roundUs) / _round;
+      _round = 0;
+      _roundUs = nowUs;
     }
   }
 
-  /// Nobody was in line for the last [forUs] microseconds, until [nowUs].
-  void wasEmpty({required int forUs, required int nowUs}) {
-    final pace = _last;
-    if (_closed &&
-        pace != null &&
-        nowUs - _paceUs <= _keeps.inMicroseconds &&
-        nowUs - _refusedUs <= 2 * window.inMicroseconds) {
-      _owed -= (pace.ended + _atWork) * forUs ~/ pace.us + 1;
-      if (_owed > 0) {
-        // What ends without a line tells no pace.
-        _pace.clear();
-        _isKept = true;
-        return;
-      }
+  /// A request was refused, or sent away, for the line of [before].
+  void refused({required int before}) {
+    final allowed = _allowed ??= before + 1;
+    if (allowed > 0) {
+      _allowed = allowed - 1;
     }
-    reset();
   }
 
-  /// Closes the door: something else found that requests wait too long.
-  void close() {
-    _closed = true;
-    _refusedUs = _nowUs;
-  }
+  /// Whether it is known what a turn takes.
+  bool get knowsPace => _turnUs != null;
 
-  /// Reads the line at [nowUs] (any clock that only moves forward), every
-  /// few milliseconds: [line] requests are before the next one, and
-  /// handlers have made room [freed] times since the worker started, which
-  /// has [refused] so many. A line that no longer grows because the others
-  /// are refused is one that would: they count for its growth.
-  ///
-  /// [atWork] is how many handlers are at work.
-  void sample({
-    required int nowUs,
-    required int line,
-    required int freed,
-    required int refused,
-    required int atWork,
+  /// The longest anybody stays in line; `null` for as long as it takes.
+  int? get longestUs => _allowed == 0 ? _boundUs : null;
+
+  int get _boundUs => limitUs * 3 ~/ 2;
+
+  /// How long a request that comes at [nowUs] would wait behind [before]
+  /// others, the first of whom has waited for [firstUs]. No longer than
+  /// [limitUs] when it is among those the line has room for all the same.
+  int waitUs(
+    int nowUs, {
+    required int before,
+    required int firstUs,
+    required bool isOurs,
   }) {
-    final came = line + refused;
-    _atWork = atWork;
-    _nowUs = nowUs;
-    final startUs = _startUs;
-    if (startUs == null) {
-      _previousLeast = refused; // a line of nobody
-      _pace.read(nowUs, freed);
-      _open(nowUs, came);
-      return;
+    final turnUs = _turnUs;
+    if (turnUs == null) {
+      return firstUs;
     }
-    _least = math.min(_least, came);
-    if (nowUs - startUs >= window.inMicroseconds) {
-      _pace.read(nowUs, freed);
-      final last = _pace.of(atWork);
-      if (last != null) {
-        _paceUs = nowUs;
-        _isKept = false;
-      }
-      if (!_isKept || nowUs - _paceUs > _keeps.inMicroseconds) {
-        _last = last;
-        _average = _pace.onAverage(atWork);
-      }
-      // Longer than ever in the window before, and still getting longer:
-      // the window after a burst is the first, and not the second.
-      _grew = _least > _previousLeast && came > _startCame ? _grew + 1 : 0;
-      _previousLeast = _least;
-      _open(nowUs, came);
-    }
-    if (_closed) {
-      if (nowUs - _refusedUs >= memory.inMicroseconds) {
-        _closed = false;
-      }
-    }
-    if (!_closed && _grew >= growing && waitUs(line) > limitUs) {
-      close();
-    }
-  }
-
-  void _open(int nowUs, int came) {
-    _startUs = nowUs;
-    _startCame = came;
-    _least = came;
-  }
-
-  /// Forgets every reading and opens the door: for a worker that has had
-  /// nothing to do.
-  void reset() {
-    _closed = false;
-    _startUs = null;
-    _previousLeast = 0;
-    _grew = 0;
-    _last = null;
-    _average = null;
-    _owed = 0;
-    _isKept = false;
-    _pace.clear();
+    final paced = (before * turnUs).round();
+    final wait = nowUs - _lastUs > turnUs ? math.max(paced, firstUs) : paced;
+    return before < _allowed! && (isOurs || wait <= _boundUs)
+        ? math.min(wait, limitUs)
+        : wait;
   }
 }

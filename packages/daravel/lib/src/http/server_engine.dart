@@ -1278,17 +1278,14 @@ final class ServerEngine {
   }
 
   /// What a wait in [gate]'s line counts as when it is not the first
-  /// request's: see [_lineIsOurs].
+  /// request's: see [HandlerGate.isOurs].
   int? _heldUs(HandlerGate gate) =>
-      _lineIsOurs(gate) ? _controller!.poolWaitUs : null;
+      gate.isOurs ? _controller!.poolWaitUs : null;
 
-  /// Whether only the limit that [HandlerConcurrency.auto] chose keeps
-  /// [gate]'s line waiting. A handler of 60 queries waits 60 times for a
-  /// connection; in line, its request waits for all of them at once, and a
-  /// worker that refused requests for that would refuse what it answers
-  /// without a limit. At the upper bound the line is the application's own
-  /// choice, as with a number.
-  bool _lineIsOurs(HandlerGate gate) => _controller != null && !gate.isAtMost;
+  /// Whether a request was refused since the last tick but one, or would be
+  /// now: what a storm is to the rest of the engine.
+  bool _isRefusing = false;
+  int _shedBefore = 0;
 
   /// Requests queued behind synchronous work reach [_handle] before the late
   /// tick has run and updated the average, so a tick overdue right now
@@ -1345,11 +1342,10 @@ final class ServerEngine {
         for (final use in _pools.uses) {
           use.look(now, limitUs);
         }
-        if (_gate case final gate?) {
-          gate.read(nowUs: now, refused: _shed, heldUs: _heldUs(gate));
-        }
-        _socket?.isHurried =
-            (_door?.isClosed ?? false) || _loopOrPoolUs(now) > limitUs;
+        _gate?.sendAway();
+        _isRefusing = _shed != _shedBefore || _queueDelayUs(now) > limitUs;
+        _shedBefore = _shed;
+        _socket?.isHurried = _isRefusing;
       }
       if (_inFlight == 0 &&
           now - _lagBusyUs >= lagIdleStop.inMicroseconds &&
@@ -1358,12 +1354,11 @@ final class ServerEngine {
         // request in flight still sheds the requests queued behind it.
         timer.cancel();
         _lagTimer = null;
-        _socket?.isHurried = false;
+        _socket?.isHurried = _isRefusing = false;
         // A quiet worker starts over: the next load may be another one.
         if (controller != null) {
           _applyLimit(controller.reset());
         }
-        _door?.reset();
         _pools.clear();
       }
     });
@@ -1849,14 +1844,11 @@ final class ServerEngine {
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
         final gate = _gate;
         final cause =
-            waited > lag && waited > pooled && gate != null && gate.doorDecides
+            waited > lag && waited > pooled && gate != null && _door!.knowsPace
             ? 'one more request would wait ${ms(waited)}ms for a handler, '
                   'behind ${gate.before} others '
                   '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
-            : waited > lag &&
-                  waited > pooled &&
-                  gate != null &&
-                  _lineIsOurs(gate)
+            : waited > lag && waited > pooled && gate != null && gate.isOurs
             ? 'a query would wait ${ms(waited)}ms for a database connection '
                   'if nobody were in line, where ${gate.waiting} requests '
                   'are '
@@ -2412,7 +2404,7 @@ final class ServerEngine {
       // Until the last answer who comes is judged as before, by the lag
       // timer, the door and the limit: a stop in a storm has thousands left
       // to answer. Outside of one the requests in line all start now.
-      if (_controller case final controller? when !(_door?.isClosed ?? false)) {
+      if (_controller case final controller? when !_isRefusing) {
         _applyLimit(controller.reset());
       }
       for (final subscription in _signals) {
