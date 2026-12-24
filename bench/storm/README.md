@@ -141,9 +141,33 @@ cores whose siblings were 17 % busy at most:
 | `dart:io` | 2,514 and 2,606/s good, p99 0.97 and 1.10 s | 2,751, 2,632 and 2,535/s, p99 1.02, 1.11 and 1.03 s |
 | native | 3,602, 3,453, 3,864 and 3,522/s good, p99 0.80 to 0.86 s | 3,085, 3,182, 3,430 and 3,533/s, p99 0.81 to 0.88 s |
 
-Native has 8 % fewer on average; the runs overlap, and the cause was not found.
-The last two of each were builds that also logged the line. Nothing was left
+Native had 8 % fewer on average in these four. Eight more pairs in ABBA order
+(54bb25183 against a059910a2) say it was spread: 3,192 against 3,127/s good on
+average, standard deviation 311 and 177, p99 840 and 978 ms. Nothing was left
 without an answer in any of them.
+
+What the worker does at 5x, counted once on native: an accepted request takes
+1.80 M cycles and a refusal 0.083 M, so the 17,000 refusals a second take a fifth
+of the processor, which is idle for 1.9 % of the time. About 80 % of the capacity is
+all there is to have at 5x, and a longer line gains nothing.
+
+**The door with one rule** (branch storm-costs-133: what a turn takes is read only
+while all of them are taken, `line_door.dart`), six pairs for each engine with
+54bb25183, 20 s at 20,000/s in turns, on a machine with a load average of 25 to 55
+and siblings 2 to 40 % busy:
+
+| mean of six (least to most) | 54bb25183 | c0b6cac7d |
+|---|---|---|
+| native, good/s | 2,784 (2,150 to 3,188) | 2,933 (2,453 to 3,533) |
+| native, p99 | 875 ms | 868 ms |
+| `dart:io`, good/s | 2,314 (2,192 to 2,476) | 2,273 (1,825 to 2,647) |
+| `dart:io`, p99 | 1,075 ms | 1,080 ms |
+
+Three runs each on native that measured the capacity a minute before the storm:
+2,936 of 4,372, 3,006 of 3,608 and 2,553 of 3,999/s good at 5x with da98fb6d5 (67,
+83 and 64 %); 2,674 of 4,736, 2,933 of 3,813 and 3,082 of 4,375/s with 54bb25183
+(56, 77 and 70 %). The capacity itself moved by a quarter between two runs, so
+on this machine these say neither that 80 % holds nor that it does not.
 
 ### Scene 3
 
@@ -234,9 +258,24 @@ server on both backends of `native`; since then only on relic:
 
 Scene 8 again on `dart:io` with a059910a2 and aee70e650 (storm-door-133b), twelve
 stops each: at 5,000 arrivals a second, above what it can do, 20 connections
-cut and **1,822** (0 to 1,078 in a stop); at 2,000 a second 4 and 2. A stop now
-takes in 512 connections for each worker at most, so that it cannot run out of
-files or of its time, and in a storm more than that wait.
+cut and **1,822** (0 to 1,078 in a stop); at 2,000 a second 4 and 2. That came
+from a bound of 512 connections for each worker on what a stop takes in.
+
+Since storm-costs-133 the files the process may still open, 8,192 connections for
+each worker and two seconds are the bounds. Twelve stops each, in turns, connections
+cut (all exit codes 0):
+
+| arrivals a second | 54bb25183 | da98fb6d5 |
+|---|---|---|
+| 2,000 | 0 | 2 |
+| 5,000 | 1,169 | 35 and 24 |
+| 20,000 | not run | 9,635, 13,732 and 9,853 |
+
+A stop at 5,000/s took 0.8 to 2.5 s (0.9 to 1.9 s before). At 20,000/s both workers
+have taken in their 8,192 after about a second, as traced, and what the kernel
+still holds then is cut: a proxy that takes the server out first is what helps
+there. a059910a2, which took in without a bound, cut 13,432 at that rate and
+stopped in 4.1 to 7.3 s (now 2.0 to 4.0).
 
 ### Scene 2
 

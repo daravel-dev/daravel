@@ -686,8 +686,8 @@ Outside production the delay limit is off, and `HTTP_MAX_IN_FLIGHT` is off
 unless set: then nothing bounds the line but the open connections. `HTTP_REQUEST_TIMEOUT`
 starts when the handler does, and a request waits for as long as the
 handlers before it take. With a number that also holds while the server
-drains; with `auto` the whole line starts then, for nothing is behind it. A
-handler the timeout cuts off gives its turn back while
+drains; with `auto` the whole line starts then, for nothing is behind it,
+unless the server stops in a storm. A handler the timeout cuts off gives its turn back while
 what it was doing goes on, so behind a service that does not answer more
 than N can be at work. A client that gives up while its request waits is
 not noticed: the handler still runs when its turn comes, as it would have
@@ -724,13 +724,14 @@ handlers wait for a connection, and decides every 50 ms.
   was given a connection 100 times (for a query, or for a whole
   transaction), as an export is, would keep its turn for long. It gives it up to the next in line, and what it waits for from then
   on no longer brings the limit down.
-- **The time in line alone refuses nobody, as long as the line does not keep
-  growing.** With a number, it counts as queue delay. Under a limit the worker
-  chose itself, a line that keeps growing is more than the worker can do, and
-  [refuses](#the-line-a-request-finds). Of one that does not, what counts is how
-  long a query would wait for a connection if everybody in line had been let
-  in, so [load shedding](#load-shedding) starts about where it does without
-  a limit: a request with many queries waits longer in line than any of them
+- **The time in line alone refuses nobody, as long as nobody comes on top.**
+  With a number, it counts as queue delay. Under a limit the worker chose
+  itself, a line that gets longer than it was is more than the worker can do,
+  and [refuses](#the-line-a-request-finds). Of one that does not, what counts
+  is how long a query would wait for a connection if everybody in line had
+  been let in, so [load shedding](#load-shedding) starts about where it does
+  without a limit: a request with many queries waits longer in line than any
+  of them
   would. The worker counts everybody in line as if they wanted a connection:
   where many of them run no query, it can refuse requests that would be
   answered without a limit. At an upper bound of your own the time in line
@@ -820,8 +821,8 @@ What to know about it:
   handler gives up its turn before it is done, so many of them are at work at once,
   as without a limit.
 - **More requests than the worker can answer, for long, still end in
-  refusals or timeouts**. These numbers are from before a growing line
-  refused anybody, which it now does with `auto` as with a number. With 3 500 Chirper reads
+  refusals or timeouts**. These numbers are from before a line that gets
+  longer refused anybody, which it now does with `auto` as with a number. With 3 500 Chirper reads
   a second arriving it answered 1 682 and 1 714 a second in 1.6 seconds (the
   median), 1 093 and 1 097 in 1.8 to 1.9 without a limit, and 1 707 and
   1 712 in 0.5 with 16. With 400 a second of the page of 60 queries, 155 to
@@ -925,7 +926,7 @@ want.
   while it waits for one of `DB_POOL_SIZE` connections, and its event loop
   does not fall behind, so that queue is measured where it forms. As CoDel
   does, the waits are read over 100 ms intervals (what `auto` adds is no
-  measured wait and has rules of its own: two windows of 50 ms or more). The pool has a standing
+  measured wait and has [rules of its own](#the-line-a-request-finds)). The pool has a standing
   queue when even the shortest wait was over the limit in two intervals in a
   row, each with at least two waits. One query that got its connection
   sooner means there is no such queue. So does one slow checkout alone, such
@@ -972,33 +973,28 @@ higher limit.
 
 Behind a [handler limit](#handler-concurrency) requests wait in line, and in
 a storm that line is where the time goes. Whether a new request is refused
-depends on the line it finds itself: how many are before it, at the pace at
-which the last ones got their turn. If that makes more than
-`HTTP_MAX_QUEUE_DELAY`, it is refused; the next one, after a few turns were
-given back, is let in. So who is let in waits about as long as the limit
-says, and the worker stays busy.
+depends on the line it finds itself: how many are before it, times what a
+turn took lately. If that makes more than `HTTP_MAX_QUEUE_DELAY`, it is
+refused; the next one, after a few turns were given back, is let in. So who
+is let in waits about as long as the limit says, and the worker stays busy.
 
-That begins only when the line shows that more comes than the worker can do:
+What a turn takes is read only while all of them are taken, and once one is
+free it is forgotten. So a request that finds a handler free, or nobody
+before it, is never refused for a storm or a slow second before. When no turn
+has come back for longer than one takes, the time the first in line has
+waited counts as well.
 
-- it grew over two windows of 50 ms in a row, comparing the shortest line of
-  each, and one more request would wait longer than the limit, or
-- the first in line has waited longer than the limit, and one more request
-  would as well, as far as the pace is known. (With `auto`, longer
-  than its queries would have waited for a connection without a line.)
-
-And it ends as soon as nobody is in line (in a storm the line can be empty
-for a moment, because the others were just refused: that is no end), or when
-nobody had to be refused for a second. What was read of a line goes with it: a request that finds a
-handler free, or nobody before it, is never refused for the storm or the
-slow second before. A burst makes the
-line long once, and from then on shorter, and a fixed number of clients that
-each wait for their answer make it no longer than they are many: neither is
-refused for a line that does not grow.
-
-A storm has put more in line before it is known for one than the worker does
-in the limit. So while the line keeps growing, and until the door opens
-again, a request that has waited one and a half times
-`HTTP_MAX_QUEUE_DELAY` for its turn gets the `503` as well. Its handler has not run.
+A long line alone is no storm. A burst is answered one after the other, and a
+fixed number of clients that each wait for their answer make the line no
+longer than they are many. So a line may become as long again as it was when
+the first turn came back: with a number, for as long as a request in it waits
+no more than one and a half times the limit; with `auto`, however long that
+takes. In a storm others come on top, and find the line longer than that: they
+are refused, and each of them takes one place off that allowance, until the
+line is no longer than the limit says. Once nothing is left of it, a request
+that has waited one and a half times `HTTP_MAX_QUEUE_DELAY` for its turn gets
+the `503` as well. Its handler has not run. Before, whoever is in line stays
+there, and all of this ends with the line, once a handler is free.
 
 ### A pool that hands out nothing
 
@@ -1055,10 +1051,14 @@ drains in this order:
 
 1. `/up` and `/up/ready` answer `503`, so the load balancer or the
    platform stops sending new traffic here.
-2. It takes in the connections that already wait in the kernel, 512 for
-   each worker and for two seconds at most (half of `SHUTDOWN_TIMEOUT` if
-   that is less), and stops accepting. In a storm more may wait: those are
-   reset. The connections accepted just
+2. It takes in the connections that already wait in the kernel, for two
+   seconds at most (half of `SHUTDOWN_TIMEOUT` if that is less), and stops
+   accepting. A worker takes in up to 8,192, and no more than there are
+   files for: a quarter of the limit (`ulimit -n`) stays free for the
+   application. Whoever is left is reset. In a storm that can be thousands
+   of requests: they are judged as before the stop (`HTTP_MAX_QUEUE_DELAY`,
+   `HTTP_MAX_IN_FLIGHT`), and those there is no time for get their `503`
+   with `Retry-After`. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
    `SHUTDOWN_TIMEOUT`).

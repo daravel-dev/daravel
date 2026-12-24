@@ -35,6 +35,9 @@ final class Pace {
 
   void clear() => _marks.clear();
 
+  /// How many had ended at the last reading.
+  int get lastEnded => _marks.isEmpty ? 0 : _marks.last.ended;
+
   /// How many ended lately, and in how long. It is known once more have ended
   /// than are at work ([atWork]): a few that ended after a while of nothing
   /// say little. The last ones count, over as many windows as that takes, and

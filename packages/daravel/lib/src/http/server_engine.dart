@@ -1278,17 +1278,14 @@ final class ServerEngine {
   }
 
   /// What a wait in [gate]'s line counts as when it is not the first
-  /// request's: see [_lineIsOurs].
+  /// request's: see [HandlerGate.isOurs].
   int? _heldUs(HandlerGate gate) =>
-      _lineIsOurs(gate) ? _controller!.poolWaitUs : null;
+      gate.isOurs ? _controller!.poolWaitUs : null;
 
-  /// Whether only the limit that [HandlerConcurrency.auto] chose keeps
-  /// [gate]'s line waiting. A handler of 60 queries waits 60 times for a
-  /// connection; in line, its request waits for all of them at once, and a
-  /// worker that refused requests for that would refuse what it answers
-  /// without a limit. At the upper bound the line is the application's own
-  /// choice, as with a number.
-  bool _lineIsOurs(HandlerGate gate) => _controller != null && !gate.isAtMost;
+  /// Whether a request was refused since the last tick but one, or would be
+  /// now: what a storm is to the rest of the engine.
+  bool _isRefusing = false;
+  int _shedBefore = 0;
 
   /// Requests queued behind synchronous work reach [_handle] before the late
   /// tick has run and updated the average, so a tick overdue right now
@@ -1306,7 +1303,7 @@ final class ServerEngine {
   void _startLagTimer(int start) {
     if ((options.maxQueueDelay == null && _controller == null) ||
         _lagTimer != null ||
-        _stopping) {
+        _done.isCompleted) {
       return;
     }
     _lagUs = 0;
@@ -1345,11 +1342,10 @@ final class ServerEngine {
         for (final use in _pools.uses) {
           use.look(now, limitUs);
         }
-        if (_gate case final gate?) {
-          gate.read(nowUs: now, refused: _shed, heldUs: _heldUs(gate));
-        }
-        _socket?.isHurried =
-            (_door?.isClosed ?? false) || _loopOrPoolUs(now) > limitUs;
+        _gate?.sendAway();
+        _isRefusing = _shed != _shedBefore || _queueDelayUs(now) > limitUs;
+        _shedBefore = _shed;
+        _socket?.isHurried = _isRefusing;
       }
       if (_inFlight == 0 &&
           now - _lagBusyUs >= lagIdleStop.inMicroseconds &&
@@ -1358,12 +1354,11 @@ final class ServerEngine {
         // request in flight still sheds the requests queued behind it.
         timer.cancel();
         _lagTimer = null;
-        _socket?.isHurried = false;
+        _socket?.isHurried = _isRefusing = false;
         // A quiet worker starts over: the next load may be another one.
         if (controller != null) {
           _applyLimit(controller.reset());
         }
-        _door?.reset();
         _pools.clear();
       }
     });
@@ -1516,16 +1511,28 @@ final class ServerEngine {
   /// `/metrics`.
   ///
   /// Nor a WebSocket handshake while the server stops, which is upgraded and
-  /// told to go away: its client then connects elsewhere ([_upgrade]).
+  /// told to go away: its client then connects elsewhere ([_upgrade]). Up to
+  /// [_mostLateHandshakes] of them, for each is one more in flight than there
+  /// may be. Asked once for each request.
   bool _mustShed(HttpRequest httpRequest, int nowUs) {
-    if (!_overloadedAt(nowUs) || _stopping && _isHandshake(httpRequest)) {
+    if (!_overloadedAt(nowUs)) {
       return false;
     }
     final path = httpRequest.uri.path;
     return !_neverShed.contains(path) &&
         !_isPublish(path) &&
-        !_doctorAsked(httpRequest);
+        !_doctorAsked(httpRequest) &&
+        !(_stopping && _isHandshake(httpRequest) && _takesLateHandshake());
   }
+
+  /// How many WebSocket handshakes a server that stops lets in beyond its
+  /// limits. The others get their `503`, as whoever connects a moment later
+  /// finds no server.
+  static const int _mostLateHandshakes = 256;
+  int _lateHandshakes = 0;
+
+  bool _takesLateHandshake() =>
+      _lateHandshakes < _mostLateHandshakes && ++_lateHandshakes > 0;
 
   static bool _isHandshake(HttpRequest httpRequest) {
     try {
@@ -1536,10 +1543,11 @@ final class ServerEngine {
   }
 
   /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
-  /// reached.
+  /// reached, or a stop has more to answer than it has time for
+  /// ([GracefulServerSocket.isLate]).
   bool _overloadedAt(int nowUs) {
     final limit = options.maxInFlight;
-    if (limit != null && _inFlight >= limit) {
+    if (limit != null && _inFlight >= limit || (_socket?.isLate ?? false)) {
       return true;
     }
     final delay = options.maxQueueDelay;
@@ -1709,7 +1717,11 @@ final class ServerEngine {
   /// server less than a reconnect; one with a body is answered without
   /// waiting for it, and its connection is closed after the answer, so a
   /// client streaming into an overloaded worker is not kept.
-  void _shedRequest(HttpRequest httpRequest, RequestFramingSocket? connection) {
+  void _shedRequest(
+    HttpRequest httpRequest,
+    RequestFramingSocket? connection,
+    int number,
+  ) {
     if (_stopping) {
       httpRequest.response.persistentConnection = false;
     }
@@ -1732,7 +1744,7 @@ final class ServerEngine {
     response.write(_refusalBody);
     unawaited(
       response.close().then<void>(
-        (_) => connection?.answered(),
+        (_) => connection?.answered(number),
         onError: (Object _) {
           // Client gone.
         },
@@ -1777,9 +1789,16 @@ final class ServerEngine {
         path == _doctorPath) {
       return null;
     }
+    if (_stopping && _asksForUpgrade(request)) {
+      return null; // [_mustShed] looks whether it is a handshake.
+    }
     _countShed(method, path);
-    return _refusals[RetryAfterSpread.next()];
+    return (_stopping ? _lastRefusals : _refusals)[RetryAfterSpread.next()];
   }
+
+  /// Whether the head of [request], given whole, may have an `Upgrade` field.
+  static bool _asksForUpgrade(Uint8List request) =>
+      latin1.decode(request).toLowerCase().contains('\nupgrade');
 
   /// The answer to a request that is not let in, where [Response]s are
   /// written.
@@ -1796,10 +1815,18 @@ final class ServerEngine {
   static const String _refusalBody = '{"message":"Service Unavailable"}';
 
   /// The answer of [_refuseUnread] for each `Retry-After`.
-  static final Map<String, Uint8List> _refusals = {
+  static final Map<String, Uint8List> _refusals = _refusalsWith('');
+
+  /// The same while the server stops: the connection closes behind it.
+  static final Map<String, Uint8List> _lastRefusals = _refusalsWith(
+    'connection: close\r\n',
+  );
+
+  static Map<String, Uint8List> _refusalsWith(String header) => {
     for (final seconds in const ['1', '2', '3'])
       seconds: utf8.encode(
         'HTTP/1.1 503 Service Unavailable\r\n'
+        '$header'
         'content-type: application/json; charset=utf-8\r\n'
         'cache-control: no-store\r\n'
         'retry-after: $seconds\r\n'
@@ -1822,6 +1849,8 @@ final class ServerEngine {
       final String reason;
       if (limit != null && _inFlight >= limit) {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
+      } else if (_socket?.isLate ?? false) {
+        reason = 'more had connected before the stop than it has time for';
       } else {
         String ms(int us) => (us / 1000).toStringAsFixed(0);
         final lag = _currentLagUs(ServeClock.read());
@@ -1831,14 +1860,11 @@ final class ServerEngine {
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
         final gate = _gate;
         final cause =
-            waited > lag && waited > pooled && gate != null && gate.doorDecides
+            waited > lag && waited > pooled && gate != null && _door!.knowsPace
             ? 'one more request would wait ${ms(waited)}ms for a handler, '
                   'behind ${gate.before} others '
                   '(HTTP_MAX_CONCURRENCY=${_concurrencyLabel()})'
-            : waited > lag &&
-                  waited > pooled &&
-                  gate != null &&
-                  _lineIsOurs(gate)
+            : waited > lag && waited > pooled && gate != null && gate.isOurs
             ? 'a query would wait ${ms(waited)}ms for a database connection '
                   'if nobody were in line, where ${gate.waiting} requests '
                   'are '
@@ -1978,7 +2004,8 @@ final class ServerEngine {
       wrap: (connection) => RequestFramingSocket(
         connection,
         refusal: _refuseUnread,
-        refuses: () => !_stopping && _overloadedAt(ServeClock.read()),
+        refuses: () => _overloadedAt(ServeClock.read()),
+        closes: () => _stopping,
         idleTimeout: options.idleTimeout,
       ),
     );
@@ -2390,13 +2417,10 @@ final class ServerEngine {
     // listener's end no longer does it), so also when a step below throws.
     try {
       app.serverStopping(options.shutdownTimeout);
-      _lagTimer?.cancel();
-      _lagTimer = null;
-      // Nor does anybody read the line any more: the first in it tells.
-      _door?.reset();
-      if (_controller case final controller?) {
-        // Nobody moves the limit from here on: the requests in line are
-        // the last, and all start now.
+      // Until the last answer who comes is judged as before, by the lag
+      // timer, the door and the limit: a stop in a storm has thousands left
+      // to answer. Outside of one the requests in line all start now.
+      if (_controller case final controller? when !_isRefusing) {
         _applyLimit(controller.reset());
       }
       for (final subscription in _signals) {
@@ -2453,7 +2477,10 @@ final class ServerEngine {
             await waited.future;
             timer.cancel();
           }
-          await socket.finish();
+          await _within(
+            socket.finish(),
+            options.shutdownTimeout - drainWatch.elapsed,
+          );
         }
         // What is left of the shutdown timeout once the grace was spent, so
         // the whole drain stays within it.
@@ -2492,7 +2519,9 @@ final class ServerEngine {
           // stays the caller's): without this a forced stop, or a close that
           // threw, left the port bound and accepting connections nobody
           // served. Idempotent after the drain above.
-          await socket?.finish();
+          if (socket != null) {
+            await _within(socket.finish(), const Duration(seconds: 1));
+          }
         }
       }
     } catch (error, stackTrace) {
@@ -2502,6 +2531,8 @@ final class ServerEngine {
         stackTrace: stackTrace,
       );
     } finally {
+      _lagTimer?.cancel();
+      _lagTimer = null;
       if (!_closed.isCompleted) {
         _closed.complete();
       }
@@ -2510,6 +2541,11 @@ final class ServerEngine {
       }
     }
   }
+
+  /// Waits for [step], which never fails, for [atMost]: it goes on, and the
+  /// stop as well.
+  static Future<void> _within(Future<void> step, Duration atMost) => step
+      .timeout(atMost.isNegative ? Duration.zero : atMost, onTimeout: () {});
 
   final Random _drainRandom = Random();
 
@@ -2718,6 +2754,7 @@ final class ServerEngine {
   void _handle(HttpRequest httpRequest) {
     final arrived = ServeClock.read();
     final connection = RequestFramingSocket.handing;
+    final number = connection?.number ?? 0;
     if (RequestFraming.isRefused(httpRequest)) {
       // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
       // next to a `Content-Length`, or `chunked` named twice) and was
@@ -2738,7 +2775,7 @@ final class ServerEngine {
       return;
     }
     if (_mustShed(httpRequest, arrived)) {
-      _shedRequest(httpRequest, connection);
+      _shedRequest(httpRequest, connection, number);
       return;
     }
     if (_headersTooLarge(httpRequest) case final reason?) {
@@ -2830,12 +2867,14 @@ final class ServerEngine {
                     final wait = gate.enter();
                     holdsHandler = wait == null || await wait;
                   }
-                  if (gate != null && !holdsHandler) {
+                  if (gate != null &&
+                      !holdsHandler &&
+                      !(_stopping && _isHandshake(raw!))) {
                     _countShed(request.method, request.path);
                     response = _refusal();
                   } else {
                     if (slot != null) {
-                      slot.waits = turn = _turn(gate);
+                      slot.waits = turn = _turn(holdsHandler ? gate : null);
                     }
                     final answer = _respond(request);
                     response = answer is Future<Response>
@@ -2929,7 +2968,7 @@ final class ServerEngine {
                       sinkZone: _zone,
                       head: raw!.method == 'HEAD',
                     );
-                    connection?.answered();
+                    connection?.answered(number);
                     if (refused) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();

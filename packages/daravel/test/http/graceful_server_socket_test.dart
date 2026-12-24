@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/src/http/graceful_server_socket.dart';
+import 'package:daravel/src/http/open_files.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -180,20 +181,18 @@ void main() {
     await socket.finish();
   });
 
-  test('on the last call it takes in as many as may wait, and hands them on '
-      'a few at a time', () async {
+  test('who waits already when it stops counts with those of the last call, '
+      'and is handed on with them', () async {
     final socket = await GracefulServerSocket.bind(
       '127.0.0.1',
       0,
       shared: true,
     );
-    final taken = <Socket>[];
-    var others = 0;
-    var most = 0;
-    var sinceLast = 0;
+    // How many it had accepted as each was handed on.
+    final accepted = <int>[];
     socket.listen((connection) {
-      taken.add(connection);
-      most = max(most, ++sinceLast);
+      accepted.add(socket.accepted);
+      connection.destroy();
     });
     final ports = ReceivePort();
     final clients = await Isolate.spawn(_connectMany, (
@@ -201,27 +200,215 @@ void main() {
       socket.port,
     ));
     await ports.first;
-    // Nothing is accepted meanwhile.
     sleep(const Duration(milliseconds: 900));
-    final turns = Timer.periodic(Duration.zero, (_) {
-      others++;
-      sinceLast = 0;
-    });
-    await socket.stopAccepting();
-    turns.cancel();
+    while (socket.accepted - accepted.length < 50) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    final before = accepted.length;
+    await socket.stopAccepting(room: () => 60000);
     clients.kill(priority: Isolate.immediate);
-    expect(socket.accepted, greaterThanOrEqualTo(400));
-    expect(
-      socket.accepted,
-      lessThanOrEqualTo(GracefulServerSocket.mostWaiting + 64),
+    expect(before, lessThan(1000));
+    expect(socket.accepted, 1500);
+    expect(accepted, hasLength(1500));
+    expect(accepted.skip(before).toSet(), {1500});
+    await socket.finish();
+  }, testOn: 'linux');
+
+  test('a stop that is forced hands nobody on who still waits: they are '
+      'closed', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
     );
-    expect(taken, hasLength(socket.accepted));
-    expect(most, lessThanOrEqualTo(4 * GracefulServerSocket.portion));
-    expect(others, greaterThan(5));
+    final taken = <Socket>[];
+    socket.listen(taken.add);
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    Future<void>? forced;
+    await socket.stopAccepting(
+      room: () {
+        // In the middle of the last call.
+        if (socket.accepted > 700) {
+          forced ??= Future(socket.finish);
+        }
+        return 60000;
+      },
+    );
+    await forced!;
+    final handedOn = taken.length;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    clients.kill(priority: Isolate.immediate);
+    expect(socket.accepted, greaterThan(700));
+    expect(handedOn, lessThan(200));
+    expect(taken, hasLength(handedOn));
     for (final end in taken) {
       end.destroy();
     }
+  }, testOn: 'linux');
+
+  // How many files there is room for, as the system says it while others take
+  // from it as well, and how many of 1,500 connections are taken in.
+  for (final (name, room, least, most) in [
+    (
+      'all of them where files are free',
+      (int taken) => 60000 - taken,
+      1500,
+      1500,
+    ),
+    ('as many as there is room for', (int taken) => 600 - taken, 500, 664),
+    (
+      'fewer when another worker takes as many',
+      (int taken) => 600 - 2 * taken,
+      200,
+      364,
+    ),
+    ('a few where the system does not say', (int taken) => null, 448, 576),
+  ]) {
+    test('on the last call it takes in $name, and hands them on a few at a '
+        'time', () async {
+      await _lastCall(room, least: least, most: most);
+    }, testOn: 'linux');
+  }
+
+  test('on the last call it hands nobody on, also when it starts to hurry: '
+      'to serve them takes the time in which others connect', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
+    );
+    // How many it had accepted as each was handed on.
+    final accepted = <int>[];
+    socket.listen((connection) {
+      accepted.add(socket.accepted);
+      connection.destroy();
+    });
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    var looks = 0;
+    await socket.stopAccepting(
+      room: () {
+        looks++;
+        // As the engine does, whose timer runs meanwhile.
+        Timer.run(() => socket.isHurried = true);
+        return 60000;
+      },
+    );
+    clients.kill(priority: Isolate.immediate);
+    expect(looks, greaterThan(1));
+    expect(accepted, hasLength(1500));
+    expect(accepted.toSet(), {1500});
     await socket.finish();
+  }, testOn: 'linux');
+
+  test('a quarter of the files stays free for the application, however often '
+      'it looks', () async {
+    // The soft limit of a systemd service.
+    var taken = 0;
+    final files = OpenFiles(limit: () => 1024, open: () => 100 + taken);
+    await _lastCall(
+      (accepted) {
+        taken = accepted;
+        return files.room();
+      },
+      least: 600,
+      most: 1024 - 100 - 256,
+    );
+  }, testOn: 'linux');
+
+  test('no room is left when the look itself finds no file', () {
+    Never none() => throw const FileSystemException('', '', OSError('', 24));
+    expect(OpenFiles(limit: none).room(), 0);
+    var open = 100;
+    final files = OpenFiles(
+      limit: () => 1024,
+      open: () => open < 900 ? open : none(),
+    );
+    expect(files.room(), 668);
+    open = 900;
+    expect(files.room(), 0);
+    expect(
+      OpenFiles(
+        limit: () => throw const FileSystemException('', '', OSError('', 2)),
+      ).room(),
+      isNull,
+      reason: 'no /proc',
+    );
+  });
+
+  test('with the time running out who is handed on is late, also while the '
+      'server hurries', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
+    );
+    final late = <bool>[];
+    socket.listen((connection) {
+      late.add(socket.isLate);
+      if (!socket.isLate) {
+        sleep(const Duration(milliseconds: 2)); // It is served.
+      }
+      connection.destroy();
+    });
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    final hurry = Timer.periodic(
+      const Duration(milliseconds: 5),
+      (_) => socket.isHurried = true,
+    );
+    await socket.stopAccepting(
+      within: const Duration(milliseconds: 1500),
+      room: () => 60000,
+    );
+    hurry.cancel();
+    clients.kill(priority: Isolate.immediate);
+    expect(late, hasLength(1500));
+    expect(late.first, isFalse);
+    expect(late.last, isTrue);
+    expect(late.where((late) => !late).length, greaterThan(150));
+    await socket.finish();
+  }, testOn: 'linux');
+
+  test('says how many files there is room for: less than are free, and less '
+      'with each that is open', () async {
+    // The other tests in this process open and close files as well: it takes
+    // a moment in which they do not.
+    final seen = <int>[];
+    while (seen.length < 100) {
+      final before = OpenFiles().room()!;
+      expect(before, greaterThan(0));
+      final open = [
+        for (var n = 0; n < 40; n++) File('/proc/self/limits').openSync(),
+      ];
+      final less = before - OpenFiles().room()!;
+      for (final file in open) {
+        file.closeSync();
+      }
+      // One each, or half of one where few are left.
+      if (less == 40 || less == 20) {
+        return;
+      }
+      seen.add(less);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    fail('40 files more took from the room: $seen');
   }, testOn: 'linux');
 
   test('a shared port is free once all of its listeners have closed', () async {
@@ -289,4 +476,44 @@ Future<void> _open((SendPort, int) to, int count) async {
   for (final socket in sockets) {
     socket.destroy();
   }
+}
+
+/// 1,500 connections wait in the kernel when it stops: how many it takes in.
+Future<void> _lastCall(
+  int? Function(int taken) room, {
+  required int least,
+  required int most,
+}) async {
+  final socket = await GracefulServerSocket.bind('127.0.0.1', 0, shared: true);
+  final taken = <Socket>[];
+  var others = 0;
+  var atOnce = 0;
+  var sinceLast = 0;
+  socket.listen((connection) {
+    taken.add(connection);
+    atOnce = max(atOnce, ++sinceLast);
+  });
+  final ports = ReceivePort();
+  final clients = await Isolate.spawn(_connectMany, (
+    ports.sendPort,
+    socket.port,
+  ));
+  await ports.first;
+  // Nothing is accepted meanwhile.
+  sleep(const Duration(milliseconds: 900));
+  final turns = Timer.periodic(Duration.zero, (_) {
+    others++;
+    sinceLast = 0;
+  });
+  await socket.stopAccepting(room: () => room(socket.accepted));
+  turns.cancel();
+  clients.kill(priority: Isolate.immediate);
+  expect(socket.accepted, inInclusiveRange(least, most));
+  expect(taken, hasLength(socket.accepted));
+  expect(atOnce, lessThanOrEqualTo(4 * GracefulServerSocket.portion));
+  expect(others, greaterThan(5));
+  for (final end in taken) {
+    end.destroy();
+  }
+  await socket.finish();
 }

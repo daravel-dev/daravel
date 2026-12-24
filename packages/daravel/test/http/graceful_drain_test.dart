@@ -261,6 +261,7 @@ void main() {
       Duration drainDelay = Duration.zero,
       Duration shutdownTimeout = const Duration(seconds: 5),
       int? maxInFlight,
+      Duration? maxQueueDelay,
       Logger? logger,
     }) async {
       final app = drainApp();
@@ -276,6 +277,7 @@ void main() {
           drainGrace: drainGrace,
           drainDelay: drainDelay,
           maxInFlight: maxInFlight,
+          maxQueueDelay: maxQueueDelay,
         ),
         kernel: app.kernel,
         logger: logger ?? Logger(minimumLevel: LogLevel.critical),
@@ -435,6 +437,112 @@ void main() {
       );
     });
 
+    test('a stop in a storm answers who has connected, thousands of them: '
+        'those it cannot serve in time with 503, and the connection '
+        'closes', () async {
+      if (dartIoOnly('the native engines take them in at once')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(
+        maxQueueDelay: const Duration(milliseconds: 300),
+      );
+      final ports = ReceivePort();
+      final clients = await Isolate.spawn(_ask, (
+        to: ports.sendPort,
+        port: engine.port!,
+        path: '/busy',
+        count: 2500,
+      ));
+      addTearDown(() {
+        clients.kill(priority: Isolate.immediate);
+        ports.close();
+      });
+      final said = StreamIterator(ports);
+      await said.moveNext();
+      // Busy, as in a storm: they all wait in the kernel.
+      sleep(const Duration(milliseconds: 1500));
+      final watch = Stopwatch()..start();
+      await engine.stop();
+      expect(watch.elapsedMilliseconds, lessThan(5500));
+      await said.moveNext();
+      final answers = said.current as List<String>;
+      final served = answers.where((a) => a.startsWith('HTTP/1.1 200'));
+      final refused = answers.where((a) => a.startsWith('HTTP/1.1 503'));
+      expect(served, isNotEmpty);
+      expect(refused, isNotEmpty);
+      expect(served.length + refused.length, 2500);
+      for (final answer in answers) {
+        expect(answer.toLowerCase(), contains('connection: close'));
+      }
+      for (final answer in refused) {
+        expect(answer.toLowerCase(), contains('retry-after: '));
+      }
+    }, testOn: 'linux');
+
+    test('a burst that had connected is served whole when there is time, '
+        'though that takes longer than HTTP_MAX_QUEUE_DELAY', () async {
+      if (dartIoOnly('the native engines take them in at once')
+          case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(
+        maxQueueDelay: const Duration(milliseconds: 300),
+        shutdownTimeout: const Duration(seconds: 20),
+      );
+      final ports = ReceivePort();
+      final clients = await Isolate.spawn(_ask, (
+        to: ports.sendPort,
+        port: engine.port!,
+        path: '/busy',
+        count: 200,
+      ));
+      addTearDown(() {
+        clients.kill(priority: Isolate.immediate);
+        ports.close();
+      });
+      final said = StreamIterator(ports);
+      await said.moveNext();
+      sleep(const Duration(milliseconds: 250));
+      // A second of work.
+      await engine.stop();
+      await said.moveNext();
+      final answers = said.current as List<String>;
+      expect(answers.where((a) => a.contains('200 OK')), hasLength(200));
+    });
+
+    test('a refusal while it stops ends its connection: what the client sent '
+        'behind it is not answered', () async {
+      if (dartIoOnly('of the refusal before dart:io reads') case final why?) {
+        markTestSkipped(why);
+        return;
+      }
+      final (_, engine) = await serving(maxInFlight: 1);
+      final port = engine.port!;
+      final slow = requestWhen(port, Future<void>.value(), path: '/slow');
+      await until(() => engine.inFlight == 1, 'the slow request');
+      final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      addTearDown(socket.destroy);
+      final got = StringBuffer();
+      final ended = utf8.decoder
+          .bind(socket)
+          .listen(got.write)
+          .asFuture<void>();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final stopping = engine.stop();
+      socket.write('GET /ping HTTP/1.1\r\nHost: x\r\n\r\n');
+      await until(() => got.isNotEmpty, 'the refusal');
+      socket.write('GET /ping HTTP/1.1\r\nHost: x\r\n\r\n');
+      await ended.timeout(const Duration(seconds: 1)).catchError((Object _) {});
+      expect('$got', startsWith('HTTP/1.1 503'));
+      expect('$got'.toLowerCase(), contains('connection: close'));
+      expect('HTTP/1.1'.allMatches('$got'), hasLength(1));
+      expect(await slow, contains('200 OK'));
+      await stopping;
+    });
+
     test('one deadline covers those it takes in: SHUTDOWN_TIMEOUT', () async {
       if (dartIoOnly('the native engines take them in at once')
           case final why?) {
@@ -465,6 +573,9 @@ void main() {
       await said.moveNext();
       final answers = said.current as List<String>;
       expect(answers.where((a) => a.contains('200 OK')), isNotEmpty);
+      // Whoever it had no time for heard so.
+      expect(answers.where((a) => a.contains(' 503 ')), isNotEmpty);
+      expect(answers.where((a) => a.startsWith('HTTP/1.1 ')), hasLength(500));
     });
 
     test('a WebSocket handshake read during the drain is upgraded as well '

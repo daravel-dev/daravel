@@ -201,11 +201,12 @@ extension _TransportServing on ServerEngine {
     if (!exempt &&
         _overloadedAt(arrived) &&
         !(_stopping &&
-            asksForWebSocket(
+            isWebSocketHandshake(
               exchange.method,
               exchange.protocolVersion,
               headers,
-            ))) {
+            ) &&
+            _takesLateHandshake())) {
       _countShed(exchange.method, path);
       _answerEarly(
         exchange,

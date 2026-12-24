@@ -394,8 +394,8 @@ void main() {
 
     await poolWaits(const Duration(milliseconds: 1100));
     final stopped = engine.stop();
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(engine.queueDelay, lessThan(const Duration(seconds: 5)));
+    // Nobody waits for the database any more; the line is still there.
+    await waitFor(() => engine.queueDelay < const Duration(seconds: 5));
     expect(engine.queueDelay, greaterThan(const Duration(milliseconds: 150)));
     final second = await spared('/fast');
     expect(second.statusCode, 503);
