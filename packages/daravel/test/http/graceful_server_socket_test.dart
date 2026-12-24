@@ -82,9 +82,12 @@ void main() {
         }),
     ];
     // Well under the second after which a dropped one comes again, once
-    // nothing more arrives: a slow machine needs longer to connect them.
+    // nothing more arrives: a slow machine needs longer to connect them, and
+    // to connect the first.
+    final waited = Stopwatch()..start();
     var before = -1;
-    while (connected != before) {
+    while (connected != before ||
+        connected == 0 && waited.elapsed < const Duration(seconds: 15)) {
       before = connected;
       await Future<void>.delayed(const Duration(milliseconds: 300));
     }
