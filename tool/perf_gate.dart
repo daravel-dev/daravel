@@ -27,7 +27,7 @@ import 'dart:io';
 /// sweeping, no parallel scavenging, a fixed random seed, a heap growth
 /// policy that does not read the clock), marking and compaction on the
 /// mutator thread, and thread pool workers that stay. A count then
-/// repeats from run to run to within 0.1% on Linux x64; what is left is
+/// repeats from run to run to within 0.3% on Linux x64; what is left is
 /// work the framework does once a second of wall time (the
 /// maintenance-mode check), which each route's run is long enough to
 /// dilute. Between revisions, a change of what is allocated can move

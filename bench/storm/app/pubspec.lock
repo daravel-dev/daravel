@@ -103,51 +103,49 @@ packages:
       path: "../../../packages/daravel"
       relative: true
     source: path
-    version: "1.30.0"
+    version: "1.33.0"
   daravel_horizon:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      name: daravel_horizon
-      sha256: "989251ced7adbb7ecb614f1e87a608e610805ff5752e5f3115fee1e5434458d8"
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.30.0"
+      path: "../../../packages/daravel_horizon"
+      relative: true
+    source: path
+    version: "1.33.0"
   daravel_lints:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      name: daravel_lints
-      sha256: "6ad85609c098cda8f55d78aa1e27b382cdba79a92c57895377563ebcdcb453cc"
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.30.0"
+      path: "../../../packages/daravel_lints"
+      relative: true
+    source: path
+    version: "1.33.0"
   daravel_mysql:
     dependency: "direct main"
     description:
       path: "../../../packages/daravel_mysql"
       relative: true
     source: path
-    version: "1.30.0"
+    version: "1.33.0"
   daravel_native:
     dependency: "direct main"
     description:
       path: "../../../packages/daravel_native"
       relative: true
     source: path
-    version: "1.30.0"
+    version: "1.33.0"
   daravel_redis:
     dependency: "direct main"
     description:
       path: "../../../packages/daravel_redis"
       relative: true
     source: path
-    version: "1.30.0"
+    version: "1.33.0"
   daravel_session:
     dependency: "direct main"
     description:
       path: "../../../packages/daravel_session"
       relative: true
     source: path
-    version: "1.30.0"
+    version: "1.33.0"
   dart_style:
     dependency: transitive
     description:
@@ -157,13 +155,12 @@ packages:
     source: hosted
     version: "3.1.14"
   dartisan_cli:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      name: dartisan_cli
-      sha256: "97318001f8592b9a0acd97c5bec52ff333c9bc4fcfe44e5bae87642bb73170c2"
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.30.0"
+      path: "../../../packages/dartisan_cli"
+      relative: true
+    source: path
+    version: "1.33.0"
   ffi:
     dependency: transitive
     description:

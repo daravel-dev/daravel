@@ -292,7 +292,7 @@ The recorded server and the HTTP client are processes of their own, which
 Callgrind does not follow. Under it they wait 1 ms before each answer and
 each request: how often an event loop looks for work before it sleeps depends on
 how fast the other side is, and made two runs of the native engine differ by
-up to 13%. With the wait they differ by 0.1% at most.
+up to 13%. With the wait ten runs differ by 0.2% at most.
 
 The gate runs it on a pull request and on its base and fails a route that costs
 more; see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-and-memory-per-request).

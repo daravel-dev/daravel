@@ -57,11 +57,52 @@ published.
 | 2 | 10,000 idle connections (5,000 of them WebSockets on `dart:io`), then 200 slow readers and 200 slow senders | normal traffic beside them is as before, all of them are still open after 35 s, every WebSocket echoes, the files are closed afterwards |
 | 3 | the database stopped for 20 s, frozen (`docker pause`) for 20 s, 500 ms slower for 20 s; Redis stopped, Redis frozen | no request hangs (none over 32 s: `HTTP_REQUEST_TIMEOUT` is 30 s), `/up/ready` says so while it lasts, `/up` stays `200`, within 5 s after it `/up/ready` is `200` again, and the load is served as before by the same process |
 | 4 | an isolate killed under load; a new process on the same port, then `SIGTERM` to the old one; the documented swap (`APP_PROCESSES`, `SIGHUP`) behind HAProxy | no accepted request is lost; the old process ends with exit code 0 |
-| 5 | 30 minutes of the mix | memory, open files and database connections do not grow |
+| 5 | 30 minutes of the mix (`--soak-minutes`) | the last quarter is not above the second by more than the spread: resident memory, open files, database connections, p99; every request is answered, at most one of a thousand with a refusal |
 | 6 | after every scene | every write answered with success is in the database exactly once; every job answered with success ran |
 
 "As before": p50 within 1.25 times + 2 ms, p99 within 1.5 times + 20 ms,
 nothing refused.
+
+## The soak of every week
+
+`.github/workflows/soak.yml` runs scene 5 for 60 minutes on each engine every
+Sunday, at 500 arrivals a second, and ends red when a promise is broken. The
+first quarter is the warm-up. Of the second and the last quarter the medians are
+compared, and the difference may be as much as the medians of ten parts of the
+second quarter lie apart (around a straight line, so that a leak does not
+count as spread), but at least:
+
+| Measure | Sampled | Never a finding below |
+|---|---|---|
+| resident memory | every 10 s | 6 MB |
+| open files, without the connections it serves | every 10 s | 10 |
+| connections of the database | every 10 s | 2 |
+| p99 of the requests due in 10 s | each 10 s | 5 ms, and half of the second quarter |
+
+`soak.py` is that comparison; `python3 -I bench/storm/soak.py` tests it.
+`--server-env STORM_PLANT=map,files` plants a fault that it has to find (also
+`listener`, `connections` and `latency`; `app/lib/app.dart`), and the workflow
+takes one too when it is started by hand.
+
+**What an hour on a free runner can show.** Two quarters are half an hour apart
+from middle to middle, which is 900,000 requests. So 6 MB is a leak of 7 bytes for
+each request, or 12 MB an hour; open files are found when more than 20 an hour
+stay, connections of the database when more than 4 do.
+
+**What it cannot show:**
+
+- A leak that is slower than that, or one that needs a day, a midnight, an expired
+  certificate or a full disk. The gate of pull requests finds one byte for each
+  request, but only on its four routes.
+- How fast the server is. The runner has four virtual cores, as a rule two
+  real ones with their siblings, on a machine shared with others, and the load, the
+  database and the server take turns on them. The p99 is compared with that of the
+  same run only, and a neighbour that begins in the last quarter can turn it red:
+  start it again before looking for a cause.
+- More load than 500 arrivals a second, more than two isolates, a network, TLS,
+  a proxy in front, or arm64.
+- The spread on the runner itself is not known yet: the numbers below are of our
+  machine. Each run keeps its samples for 90 days as an artifact.
 
 ## Results, 23 December 2026
 

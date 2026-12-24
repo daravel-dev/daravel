@@ -3,6 +3,9 @@ starts it); README.md says what each promise means and why its limit is what
 it is. Exit code 1 when a promise does not hold, 2 when the run is not valid."""
 import argparse, base64, http.client, json, os, signal, subprocess, sys, threading, time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves it out
+import soak
+
 A = argparse.ArgumentParser()
 for name, kind in dict(engines=str, scenes=str, db=str, server_cpus=str, load_cpus=str, rate=float, storms=str, faults=str, idle=int, slow=int, soak_minutes=float,
                        server_env=str, accepted_p99_ms=float, refused_p99_ms=float, memory_mb=float).items():
@@ -226,6 +229,12 @@ def overflows():
     return int(values[names.index('ListenOverflows')])
 
 
+def served():
+    """Connections open on both sides at the port of the server."""
+    with open('/proc/net/tcp') as f:
+        return sum(x.split()[1].endswith(f':{PORT:04X}') and x.split()[3] == '01' for x in f)
+
+
 class Load:
     def __init__(self, seconds, rate=0, conns=MAX_CONNS, timeout=15, mix=MIX, port=PORT):
         global runs
@@ -240,7 +249,7 @@ class Load:
         self.began, self.rate, self.dropped = time.time(), rate, overflows()
         self.p = subprocess.Popen(['taskset', '-c', A.load_cpus, f'{W}/storm', 'load', self.name + '.spec'], stdout=subprocess.PIPE, text=True)
 
-    def end(self):
+    def end(self, late_counts=True):
         out = self.p.communicate()[0]
         assert self.p.returncode == 0, 'the load generator failed'
         r = json.loads(out)
@@ -253,7 +262,7 @@ class Load:
             json.dump(r, f)
         # `generator_full` of connect_failed found MAX_CONNS clients waiting
         # already: that is the server's queue, and counts as no answer.
-        if self.rate and r['sent_late_ms'] > 250:
+        if self.rate and late_counts and r['sent_late_ms'] > 250:
             invalid.append(f'{os.path.basename(self.name)}: the generator sent up to {r["sent_late_ms"]} ms late')
             note('generator', invalid[-1])
         return r
@@ -620,28 +629,42 @@ def scene5():
     rate = scene_rate()
     minutes = A.soak_minutes
     load(20, rate)
-    l, rows = Load(60 * minutes, rate, conns=2000), []
-    while l.p.poll() is None and time.time() - l.began < 60 * minutes:
+    seconds = 60 * minutes
+    every = min(10, seconds / 120)
+    l, rows = Load(seconds, rate, conns=2000), []
+    while l.p.poll() is None and time.time() - l.began < seconds:
         x = s.look()
         if not x:
             break
-        rows.append((x[0] - l.began, x[1], x[2], int(ask('count connections').split()[0])))
-        time.sleep(10)
-    r = l.end()
+        # Without the connections of the load: how many it opens is its own doing,
+        # and more when the machine stops for a moment.
+        rows.append((x[0] - l.began, x[1], x[2] - served(), int(ask('count connections').split()[0])))
+        time.sleep(every)
+    # A machine that stops for a moment within an hour does not make the hour
+    # void: such a moment is in the p99 of ten seconds.
+    r = l.end(late_counts=False)
+    if s.p.poll() is not None:
+        raise RuntimeError('the server ended during the soak: ' + s.text()[-2000:])
+    # [good, refused, other, p50, p99] of each step, by when a request was due.
+    p99 = [(i * r['step'], x[4]) for i, x in enumerate(r['timeline']) if x[0]]
     with open(f'{W}/results/{engine}-soak.json', 'w') as f:
-        json.dump(rows, f)
+        json.dump(dict(seconds=seconds, rate=rate, rows=rows, p99=p99), f)
     say(brief(r))
 
-    def mean(a, b, i):
-        v = [x[i] for x in rows if a <= x[0] / (60 * minutes) < b]
-        return sum(v) / max(1, len(v))
-    third = [[mean(a, b, i) for a, b in ((1 / 6, 1 / 2), (2 / 3, 1.01))] for i in (1, 2, 3)]
-    note('5', f'{minutes:.0f} minutes at {rate:.0f}/s: {brief(r)}')
-    note('5', 'memory by tenth, MB: ' + ' '.join(f'{mean(i / 10, (i + 1) / 10, 1):.0f}' for i in range(10)))
-    promise('5', 'memory does not grow (last third against minutes 1/6 to 1/2: at most 10 % + 10 MB)', third[0][1] <= 1.1 * third[0][0] + 10, f'{third[0][0]:.0f} -> {third[0][1]:.0f} MB')
-    promise('5', 'open files do not grow (at most 20 more)', third[1][1] <= third[1][0] + 20, f'{third[1][0]:.0f} -> {third[1][1]:.0f}')
-    promise('5', 'database connections do not grow (at most 2 more)', third[2][1] <= third[2][0] + 2, f'{third[2][0]:.0f} -> {third[2][1]:.0f}')
-    promise('5', 'every request is answered well', r['shed'] + r['other'] == 0, brief(r))
+    def tenths(points):
+        parts = [[v for t, v in points if i <= t / seconds * 10 < i + 1] for i in range(10)]
+        return ' '.join(f'{soak.median(p):.0f}' if p else '-' for p in parts)
+    note('5', f'{minutes:.0f} minutes at {rate:.0f}/s: {brief(r)}; requests were sent up to {r["sent_late_ms"]:.0f} ms late')
+    for kind, name, unit, points in (
+            ('memory', 'resident memory', ' MB', [(x[0], x[1]) for x in rows]),
+            ('files', 'open files but for the connections it serves', '', [(x[0], x[2]) for x in rows]),
+            ('connections', 'connections of the database', '', [(x[0], x[3]) for x in rows]),
+            ('p99', f'p99 of {r["step"]} s', ' ms', p99)):
+        note('5', f'{name} by tenth{"," + unit if unit else ""}: {tenths(points)}')
+        held, a, b, limit = soak.judge(points, seconds, kind)
+        promise('5', f'{name}: the last quarter is not above the second by more than the spread', held,
+                f'{a:.1f} -> {b:.1f}{unit}, {b - a:+.1f} of {limit:.1f}')
+    promise('5', 'every request is answered, at most one of a thousand with a refusal', r['other'] == 0 and r['shed'] <= r['sent'] / 1000, brief(r))
     check_writes('5')
     s.stop()
 

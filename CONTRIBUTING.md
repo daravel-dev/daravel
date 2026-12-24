@@ -72,7 +72,7 @@ runs, and the runner's speed and load do not matter:
 
 | | What is counted | Repeats to within | Fails above | Label that accepts it |
 | --- | --- | --- | --- | --- |
-| CPU | instructions, with Valgrind's Callgrind | 0.1% | +2% | `perf-regression-accepted` |
+| CPU | instructions, with Valgrind's Callgrind | 0.3% | +2% | `perf-regression-accepted` |
 | Allocation | bytes a request allocates in the heap | 0.01% | +2% | `memory-regression-accepted` |
 | Held | bytes that stay after 10,000 requests and full collections, for each request | 0.02 bytes in the heap, 3 in malloc | 1 more in the heap, 8 more in malloc | `memory-regression-accepted` |
 

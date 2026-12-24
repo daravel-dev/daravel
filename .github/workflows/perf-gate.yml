@@ -8,7 +8,7 @@ name: Performance gate
 # and on the native engine's released core.
 #
 # CPU: the instructions, counted by Valgrind's Callgrind. On Linux x64 a count
-# repeats from run to run to within 0.1%. A change of what is
+# repeats from run to run to within 0.3%. A change of what is
 # allocated can move garbage collection from one route to another, by up
 # to about 0.3%, so a result near the threshold can flip. A route more
 # than 2% dearer per request fails the job. A pull request whose extra cost is
