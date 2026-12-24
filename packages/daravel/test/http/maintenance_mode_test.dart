@@ -10,15 +10,23 @@ void main() {
   late MaintenanceMode mode;
   late Application app;
 
+  // Of each application here: a test without one has nothing to shut down.
+  Application stopped(Application created) {
+    addTearDown(created.shutdown);
+    return created;
+  }
+
   Future<Application> boot() async {
-    final created = Application.configure(basePath: base.path)
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-        .withRouting(
-          apiPrefix: '/api',
-          health: '/up',
-          api: (r) => r.get('/ping', (_) => {'ok': true}),
-        )
-        .create();
+    final created = stopped(
+      Application.configure(basePath: base.path)
+          .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withRouting(
+            apiPrefix: '/api',
+            health: '/up',
+            api: (r) => r.get('/ping', (_) => {'ok': true}),
+          )
+          .create(),
+    );
     await created.boot();
     return created;
   }
@@ -27,8 +35,7 @@ void main() {
     base = Directory.systemTemp.createTempSync('daravel_down');
     mode = MaintenanceMode.at(base.path);
   });
-  tearDown(() async {
-    await app.shutdown();
+  tearDown(() {
     Clock.restore();
     base.deleteSync(recursive: true);
   });
@@ -78,14 +85,11 @@ void main() {
     // An application each: one reads the state at most once a second.
     for (final status in [503, 599]) {
       mode.activate(status: status, except: ['/api/fails']);
-      app = create();
+      app = stopped(create());
       await app.boot();
       app.exceptions.logger = Logger(handlers: [log]);
       final response = await app.handle(Request.fake(path: '/api/ping'));
       expect(response.status, status);
-      if (status == 503) {
-        await app.shutdown();
-      }
     }
     expect(log.records, isEmpty);
     expect(reported, hasLength(2));
@@ -295,6 +299,5 @@ void main() {
       'status': 503,
       'template': null,
     });
-    app = await boot();
   });
 }
