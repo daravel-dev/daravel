@@ -145,17 +145,15 @@ final class HandlerGate {
   ///
   /// Zero while nobody is in line, whatever was before: the request gets a
   /// free turn, or is the next to get one.
-  int nextWaitUs({int? heldUs}) {
+  ///
+  /// [nowUs] is what the clock has just told, if the caller asked it.
+  int nextWaitUs({int? heldUs, int? nowUs}) {
     if (_line.isEmpty) {
       return 0;
     }
-    final first = heldUs ?? waitedUs;
-    return door?.waitUs(
-          _clock(),
-          before: before,
-          firstUs: first,
-          isOurs: isOurs,
-        ) ??
+    final now = nowUs ?? _clock();
+    final first = heldUs ?? now - _line.first.since;
+    return door?.waitUs(now, before: before, firstUs: first, isOurs: isOurs) ??
         first;
   }
 
@@ -171,15 +169,18 @@ final class HandlerGate {
   /// the caller's turn, which completes with `true` when a handler is its
   /// own, and the caller calls [leave] once, after either; or with `false`
   /// when it was sent away ([sendAway]).
-  Future<bool>? enter() {
+  ///
+  /// [nowUs] is what the clock told within this turn of the event loop, if
+  /// the caller asked it.
+  Future<bool>? enter({int? nowUs}) {
     if (_hasTurn) {
       _running++;
       if (!_hasTurn) {
-        door?.restart(_clock());
+        door?.restart(nowUs ?? _clock());
       }
       return null;
     }
-    final waiting = _InLine(_clock());
+    final waiting = _InLine(nowUs ?? _clock());
     _line.add(waiting);
     _tell(1);
     return waiting.turn.future;

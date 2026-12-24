@@ -39,16 +39,46 @@ abstract final class _Call<T> {
     this.want,
     this.deadline,
     this.transaction, {
-    this.simple = false,
-    this.cancellable = true,
-  });
+    bool simple = false,
+    bool cancellable = true,
+  }) : _flags = _isFirst | (simple ? _simple : 0) | (cancellable ? _able : 0);
+
+  // One word for all that is yes or no: with one for each, a call is too large
+  // for the short way to make an object, and takes one into the runtime that
+  // costs over a thousand instructions.
+  int _flags;
+  static const int _frozen = 1 << 0;
+  static const int _simple = 1 << 1;
+  static const int _able = 1 << 2;
+  static const int _cancelled = 1 << 3;
+  static const int _cancelSent = 1 << 4;
+  static const int _answered = 1 << 5;
+  static const int _isFirst = 1 << 6;
+  static const int _dropped = 1 << 7;
+  static const int _parses = 1 << 8;
+  static const int _named = 1 << 9;
+  static const int _reused = 1 << 10;
+  static const int _opens = 1 << 11;
+  static const int _parsed = 1 << 12;
+  static const int _bound = 1 << 13;
+  static const int _described = 1 << 14;
+  static const int _asks = 1 << 15;
+  static const int _hasValue = 1 << 16;
+  static const int _hasCaller = 1 << 17;
+
+  bool _is(int flag) => _flags & flag != 0;
+
+  void _set(int flag, bool value) =>
+      _flags = value ? _flags | flag : _flags & ~flag;
 
   final PgStatement statement;
 
   /// Its values: the list of its caller, for one that is written within its
   /// call, and else what that held then ([PgWriter.frozen]).
   List<Object?> parameters;
-  bool isFrozen = false;
+
+  bool get isFrozen => _is(_frozen);
+  set isFrozen(bool value) => _set(_frozen, value);
 
   /// Makes [parameters] its own; [values] are what they are sent as, if that is
   /// known.
@@ -94,11 +124,11 @@ abstract final class _Call<T> {
   final _WireTransaction? transaction;
 
   /// Whether it goes out with the simple protocol.
-  final bool simple;
+  bool get simple => _is(_simple);
 
   /// Whether the server is asked to cancel it past [deadline]; else the
   /// connection ends.
-  final bool cancellable;
+  bool get cancellable => _is(_able);
 
   /// Whether it is one of the body of a transaction, or goes in front of one,
   /// and not the COMMIT or ROLLBACK of the connection itself.
@@ -120,75 +150,88 @@ abstract final class _Call<T> {
   Future<void> get over => (_over ??= Completer<void>.sync()).future;
   Completer<void>? _over;
 
-  bool cancelled = false;
+  bool get cancelled => _is(_cancelled);
+  set cancelled(bool value) => _set(_cancelled, value);
 
   /// Whether the server was sent that cancel.
-  bool cancelSent = false;
+  bool get cancelSent => _is(_cancelSent);
+  set cancelSent(bool value) => _set(_cancelSent, value);
 
   /// Whether the server is done with it.
-  bool answered = false;
+  bool get answered => _is(_answered);
+  set answered(bool value) => _set(_answered, value);
 
   /// The size of its rows, and, while reads may share connections, when the
   /// server could begin with it, and whether the way there is still to come.
   int size = 0;
   int begun = 0;
-  bool isFirst = true;
+  bool get isFirst => _is(_isFirst);
+  set isFirst(bool value) => _set(_isFirst, value);
 
   // Of a read that shares its connection ([_Reads]) only:
 
   /// Whether its caller was told that its time is up. Its answer still comes,
   /// and nobody gets it.
-  bool isDropped = false;
+  bool get isDropped => _is(_dropped);
+  set isDropped(bool value) => _set(_dropped, value);
 
   /// Its number on the line, how many statements and portals are closed in
   /// front of it, whether it is parsed and described, and how far its answer is
   /// ([PgWireConnection._follow]).
   int number = -1;
   int closes = 0;
-  bool parses = false;
+  bool get parses => _is(_parses);
+  set parses(bool value) => _set(_parses, value);
   int step = 0;
 
   /// Whether the statement is one the connection keeps by name, and whether
   /// it was there before this call.
-  bool named = false;
-  bool reused = false;
+  bool get named => _is(_named);
+  set named(bool value) => _set(_named, value);
+  bool get reused => _is(_reused);
+  set reused(bool value) => _set(_reused, value);
 
   /// The statements its transaction owed, which go in front of its own and
   /// have not been completed yet ([_WireTransaction.owed]).
   List<PgStatement> paying = const <PgStatement>[];
 
   /// Whether the BEGIN of its transaction goes with it.
-  bool opens = false;
+  bool get opens => _is(_opens);
+  set opens(bool value) => _set(_opens, value);
 
   /// The call that pays in front of this one, which goes out alone.
   _Call<Object?>? payer;
 
   /// Whether the server has parsed its statement for this call.
-  bool parsed = false;
+  bool get parsed => _is(_parsed);
+  set parsed(bool value) => _set(_parsed, value);
 
   /// Whether the server has bound it: from then on it may have done its work.
-  bool bound = false;
+  bool get bound => _is(_bound);
+  set bound(bool value) => _set(_bound, value);
 
   /// Whether the server has said which columns it gives.
-  bool described = false;
+  bool get described => _is(_described);
+  set described(bool value) => _set(_described, value);
 
   /// Whether it runs without its name, to find out whether the kept statement
   /// was why its values were refused.
-  bool asks = false;
+  bool get asks => _is(_asks);
+  set asks(bool value) => _set(_asks, value);
 
   /// The [PgStatements.generation] in which it was sent.
   int generation = 0;
 
   Object? error;
   PgColumns? columns;
-  Map<String, Object?>? firstRow;
   List<Map<String, Object?>>? rows;
 
   /// The rows of [_Want.cells]: [buffer], or [cells] once that is too big.
   RowBuffer? buffer;
   List<List<Object?>>? cells;
   Object? value;
-  bool hasValue = false;
+  bool get hasValue => _is(_hasValue);
+  set hasValue(bool value) => _set(_hasValue, value);
   int affected = 0;
   String tag = '';
 
@@ -198,7 +241,8 @@ abstract final class _Call<T> {
 
   /// Whether its caller has [done]'s future. One that fails before is told by
   /// another: an error of this one that nobody listens to yet is uncaught.
-  bool hasCaller = false;
+  bool get hasCaller => _is(_hasCaller);
+  set hasCaller(bool value) => _set(_hasCaller, value);
 
   /// Tells the caller, and those of [over].
   void complete() {
@@ -857,7 +901,7 @@ final class PgWireConnection implements PgConnection {
     final data = _data;
     // A row after the first starts as a copy of it, in one block, and every
     // value is written over, so no hash table grows (#750).
-    final first = call.firstRow;
+    final first = call.rows?.first;
     final wantsValue = call.want == _Want.value;
     final cells = call.want == _Want.cells && columns.table != null
         ? List<Object?>.filled(kinds.length, null)
@@ -916,7 +960,6 @@ final class PgWireConnection implements PgConnection {
       (call.cells ??= <List<Object?>>[]).add(cells);
       return;
     }
-    call.firstRow ??= map;
     (call.rows ??= <Map<String, Object?>>[]).add(map);
   }
 
@@ -1203,11 +1246,9 @@ final class PgWireConnection implements PgConnection {
   }
 
   void _finished(_Call<Object?> call) {
-    if (_settings.sharedReads > 1) {
-      _noteRun(call);
-    }
+    final now = _settings.sharedReads > 1 ? _noteRun(call) : null;
     if (_reads case final reads?) {
-      _readFinished(reads, call);
+      _readFinished(reads, call, now);
       return;
     }
     _active = null;
@@ -1287,7 +1328,7 @@ final class PgWireConnection implements PgConnection {
           ..work = work
           ..latest = min(_latest, now + _settings.queryTimeout.inMicroseconds);
       }
-      return _enter(call, isLate: limit <= Duration.zero);
+      return _enter(call, isLate: limit <= Duration.zero, now: now);
     } catch (error, stack) {
       return _failedAtOnce(transaction, error, stack);
     }
@@ -1319,7 +1360,8 @@ final class PgWireConnection implements PgConnection {
     return told.future;
   }
 
-  Future<T> _enter<T>(_Call<T> call, {required bool isLate}) {
+  /// [call] was made [now] ([pgNow]), if that was looked up.
+  Future<T> _enter<T>(_Call<T> call, {required bool isLate, int? now}) {
     queries++;
     if (call.transaction == null) {
       call.asker = TransactionLevel.zoneToAsk;
@@ -1346,7 +1388,7 @@ final class PgWireConnection implements PgConnection {
     // caller at once, with the others still in the queue. A ROLLBACK that
     // overtook them would leave them to run outside the transaction.
     if (_active == null && _queue.isEmpty && !_isBlocked) {
-      isLate ? _tooLate(call) : _start(call);
+      isLate ? _tooLate(call) : _start(call, now);
     } else {
       call.freeze();
       _checkOpen(); // The code of a value may have closed it.
@@ -1421,7 +1463,7 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  void _start(_Call<Object?> call) {
+  void _start(_Call<Object?> call, [int? now]) {
     final transaction = call.transaction;
     if (transaction != null && call.cancellable) {
       if (call.payer?.error ?? transaction.refused case final error?) {
@@ -1463,7 +1505,7 @@ final class PgWireConnection implements PgConnection {
     }
     _active = call;
     if (_settings.sharedReads > 1) {
-      call.begun = pgNow();
+      call.begun = now ?? pgNow();
     }
     final wasInDoubt = _isInDoubt;
     final wasOfCommit = _isOfCommit;
@@ -2060,27 +2102,28 @@ final class PgWireConnection implements PgConnection {
     };
   }
 
-  /// The next one of those sent is the one that is answered.
-  void _nextRead(_Reads reads) {
+  /// The next one of those sent is the one that is answered, from [now] on.
+  void _nextRead(_Reads reads, [int? now]) {
     final next = _active = reads.sent.isEmpty ? null : reads.sent.removeFirst();
     if (next != null) {
-      next.begun = pgNow();
+      next.begun = now ?? pgNow();
       _alarm.by(next.deadline);
     }
   }
 
   /// Keeps what the run of [call] says about the next one of its statement.
-  void _noteRun(_Call<Object?> call) {
+  /// Gives the time ([pgNow]) if it had to look.
+  int? _noteRun(_Call<Object?> call) {
     final statement = call.statement;
     if (call.simple || call.transaction != null) {
-      return;
+      return null;
     }
     final now = pgNow();
     final time = now - call.begun;
     if (!statement.isRead) {
       _lastEnd = now;
       _lastTime = time - _statements.roundTrip.time;
-      return;
+      return now;
     }
     _statements.cancels.ended();
     if (call.cancelled) {
@@ -2093,6 +2136,7 @@ final class PgWireConnection implements PgConnection {
       _lastTime = onServer;
       statement.history.ran(onServer, call.size, call.begun, now);
     }
+    return now;
   }
 
   /// Whether [call] was stopped by a cancel for others, or may as well have
@@ -2100,11 +2144,11 @@ final class PgWireConnection implements PgConnection {
   bool _wasStopped(_Call<Object?> call) =>
       _mayBeStopped && !call.cancelled && _isStopped(call);
 
-  void _readFinished(_Reads reads, _Call<Object?> call) {
+  void _readFinished(_Reads reads, _Call<Object?> call, int? now) {
     if (_wasStopped(call)) {
       call.error = PgNotRun.stopped(call.error!);
     }
-    _nextRead(reads);
+    _nextRead(reads, now);
     if (!call.isDropped) {
       reads.told.add(call);
     }

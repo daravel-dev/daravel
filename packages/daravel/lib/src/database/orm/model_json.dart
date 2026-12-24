@@ -580,8 +580,7 @@ bool _namesMeet(
   final relations = model._relations;
   final pivot = model.pivot != null;
   if (appends == null && !pivot && relations.length < 2) {
-    return relations.isNotEmpty &&
-        plan.relation(relations.keys.first).meets(attributes);
+    return relations.isNotEmpty && _isMet(relations, plan, attributes);
   }
   final names = {...?appends};
   var count = names.length;
@@ -594,6 +593,17 @@ bool _namesMeet(
     count++;
   }
   return names.length != count || names.any(attributes.containsKey);
+}
+
+/// [_namesMeet] for one relation: without the iterator `keys.first` takes.
+bool _isMet(
+  Map<String, Object?> relations,
+  _JsonPlan plan,
+  Map<String, Object?> attributes,
+) {
+  var meets = false;
+  relations.forEach((name, _) => meets = plan.relation(name).meets(attributes));
+  return meets;
 }
 
 void _writeRelation(Object? value, JsonUtf8Writer out, _JsonPlans plans) {

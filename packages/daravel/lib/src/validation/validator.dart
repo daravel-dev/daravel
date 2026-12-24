@@ -136,10 +136,10 @@ final class Validator {
     try {
       _errors = null;
       _failed.clear();
-      _excluded.clear();
-      _nestedPatterns.clear();
-      _parents.clear();
-      _unnamed.clear();
+      _excluded = const {};
+      _nestedPatterns = const {};
+      _parents = const {};
+      _unnamed = const {};
       _input = data;
       _memo = {};
       final plan = _planned();
@@ -360,24 +360,30 @@ final class Validator {
   late Map<String, Object?> _input = data;
 
   // ValidationContext.memo, one per run.
-  Map<Object, Object?> _memo = {};
-  final Set<InputPath> _excluded = <InputPath>{};
+  Map<Object, Object?> _memo = const {};
+
+  // These four are empty for most rules, and then one set for all: whoever
+  // puts something in makes one ([_with]).
+  Set<InputPath> _excluded = const {};
 
   /// The attributes `forEachNested` gave rules in the last [run]
   /// (`items.2.meta`); [validated] includes them, as Laravel merges
   /// compiled rules into the validator's rules.
-  final Set<PathPattern> _nestedPatterns = <PathPattern>{};
+  Set<PathPattern> _nestedPatterns = const {};
 
   /// The rules of the last [run], `when` and `unless` decided.
   Map<String, List<Rule>>? _resolved;
 
   /// The attributes a `forEach` of the last [run] gave a rule that
   /// [_namesChildren].
-  final Set<InputPath> _parents = <InputPath>{};
+  Set<InputPath> _parents = const {};
 
   /// The attributes that got rules for their keys from a `forEachNested` of
   /// the last [run], and none of their own.
-  final Set<InputPath> _unnamed = <InputPath>{};
+  Set<InputPath> _unnamed = const {};
+
+  static Set<T> _with<T>(Set<T> set, T one) =>
+      (set.isEmpty ? <T>{} : set)..add(one);
 
   /// How deep `when`, `unless` and `forEach` may nest in one another. Laravel
   /// sets no limit; one here turns a `forEach` callback that returns itself
@@ -434,7 +440,7 @@ final class Validator {
     }
     if (!each) {
       if (depth > 0 && list.any(_namesChildren)) {
-        _parents.add(path);
+        _parents = _with(_parents, path);
       }
       plan.add(_Planned(path, pattern, list));
       return;
@@ -464,13 +470,13 @@ final class Validator {
       }
     }
     if (own.isEmpty && nested.isNotEmpty) {
-      _unnamed.add(path);
+      _unnamed = _with(_unnamed, path);
     } else {
       _plan(path, pattern, own, plan, depth + 1);
     }
     for (final MapEntry(:key, value: rules) in nested.entries) {
       final below = PathPattern.exact(path).append(key);
-      _nestedPatterns.add(below);
+      _nestedPatterns = _with(_nestedPatterns, below);
       for (final concrete in _attributes(below)) {
         _plan(concrete, pattern.append(key), rules, plan, depth + 1);
       }
@@ -519,7 +525,7 @@ final class Validator {
   bool _isExcluded(InputPath path) => path.isAtOrBelowAny(_excluded);
 
   void _exclude(InputPath path) {
-    _excluded.add(path);
+    _excluded = _with(_excluded, path);
     _input = _without(_input, path, 0) as Map<String, Object?>;
   }
 

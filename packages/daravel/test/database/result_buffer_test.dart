@@ -280,4 +280,20 @@ void main() {
     expect(() => rows.length = 0, throwsUnsupportedError);
     expect(jsonEncode(rows), '[{"id":7,"name":"ab"},{"id":8,"name":null}]');
   });
+
+  test('a column is found whatever was asked for before', () {
+    final columns = ColumnTable(['id', 'name']);
+    expect(columns.indexOf(null), isNull);
+    // Of two equal names that are two objects the one is as good.
+    final name = String.fromCharCodes('name'.codeUnits);
+    for (var i = 0; i < 2; i++) {
+      expect(columns.indexOf('id'), 0);
+      expect(columns.indexOf('id'), 0);
+      expect(columns.indexOf(name), 1);
+      expect(columns.indexOf('name'), 1);
+      expect(columns.indexOf('other'), isNull);
+      expect(columns.indexOf('other'), isNull);
+      expect(columns.indexOf(null), isNull);
+    }
+  });
 }

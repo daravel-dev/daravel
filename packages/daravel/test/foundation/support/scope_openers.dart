@@ -45,7 +45,7 @@ final class _StartScopedWith extends ScopeOpener {
     final result = Completer<R>();
     late final Scope opened;
     container.startScopedWith(
-      const {},
+      {},
       name,
       (scope) {
         opened = scope;

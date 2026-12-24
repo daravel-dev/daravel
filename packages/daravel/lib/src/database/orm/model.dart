@@ -612,10 +612,11 @@ abstract base class Model extends _ModelHooks {
   ) {
     if (rows is ResultBuffer && !rows.columns.hasPivot) {
       final manager = _refOf(db);
-      return [
-        for (var i = 0; i < rows.length; i++)
-          _hydrated(definition.factory(), RowMap.at(rows, i), manager, db),
-      ];
+      // As long as it gets at once.
+      return List<T>.generate(
+        rows.length,
+        (i) => _hydrated(definition.factory(), RowMap.at(rows, i), manager, db),
+      );
     }
     if (rows is! ColumnRows || rows.columns.hasPivot) {
       return [for (final row in rows) definition.hydrate(row, db: db)];

@@ -45,7 +45,10 @@ abstract final class RuleParser {
   static List<Rule> parse(String dsl) {
     final kept = _kept[dsl];
     if (kept != null) {
-      return [for (final (segment, rule) in kept) rule ?? parseOne(segment)];
+      final (parts, all) = kept;
+      return all != null
+          ? all.toList()
+          : [for (final (segment, rule) in parts) rule ?? parseOne(segment)];
     }
     final segments = [
       for (final part in dsl.split('|'))
@@ -56,22 +59,27 @@ abstract final class RuleParser {
       if (_kept.length == _mostKept) {
         _kept.remove(_kept.keys.first);
       }
-      _kept[dsl] = [
+      final parts = [
         for (final (i, segment) in segments.indexed)
           (
             segment,
             _unchanging.contains(segment.split(':').first) ? rules[i] : null,
           ),
       ];
+      _kept[dsl] = (
+        parts,
+        parts.every((part) => part.$2 != null) ? List.of(rules) : null,
+      );
     }
     return rules;
   }
 
   /// The parts of a text parsed before, each with its rule when that is one
-  /// of the [_unchanging]: the same few texts come with every request, and
-  /// a rule holds nothing of the request it ran for. Bounded, as a text can
-  /// have a value of the request in it (`unique:users,email,7`).
-  static final Map<String, List<(String, Rule?)>> _kept = {};
+  /// of the [_unchanging], and the list of them when all are: the same few
+  /// texts come with every request, and a rule holds nothing of the request
+  /// it ran for. Bounded, as a text can have a value of the request in it
+  /// (`unique:users,email,7`).
+  static final Map<String, (List<(String, Rule?)>, List<Rule>?)> _kept = {};
 
   /// The rules with nothing in them that can be changed, so that one can
   /// serve every request. Any other has a list, a map or a set of its

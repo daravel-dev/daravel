@@ -1263,7 +1263,7 @@ final class ServerEngine {
       // Measured for [HandlerConcurrency.auto] alone: nothing is refused.
       return 0;
     }
-    return max(_loopOrPoolUs(nowUs), _lineWaitUs());
+    return max(_loopOrPoolUs(nowUs), _lineWaitUs(nowUs));
   }
 
   /// How far the event loop is behind, or the standing wait for a pooled
@@ -1276,11 +1276,11 @@ final class ServerEngine {
   /// How long the next request would wait for a handler, as far as it counts
   /// ([HandlerGate.nextWaitUs]). Zero without [ServeOptions.maxQueueDelay], as
   /// the rest of [queueDelay].
-  int _lineWaitUs() {
+  int _lineWaitUs(int nowUs) {
     final gate = _gate;
     return gate == null || options.maxQueueDelay == null
         ? 0
-        : gate.nextWaitUs(heldUs: _heldUs(gate));
+        : gate.nextWaitUs(heldUs: _heldUs(gate), nowUs: nowUs);
   }
 
   /// What a wait in [gate]'s line counts as when it is not the first
@@ -1561,7 +1561,7 @@ final class ServerEngine {
       return false;
     }
     final delayUs = delay.inMicroseconds;
-    return _loopOrPoolUs(nowUs) > delayUs || _lineWaitUs() > delayUs;
+    return _loopOrPoolUs(nowUs) > delayUs || _lineWaitUs(nowUs) > delayUs;
   }
 
   /// The turn of a handler that came through [gate], in whose zone it runs.
@@ -1850,7 +1850,8 @@ final class ServerEngine {
     final most = options.maxInFlight;
     if (most == null ||
         _inFlight < most ||
-        _lineWaitUs() > (options.maxQueueDelay?.inMicroseconds ?? 0)) {
+        _lineWaitUs(ServeClock.read()) >
+            (options.maxQueueDelay?.inMicroseconds ?? 0)) {
       _gate?.refused();
     }
     onShed?.call();
@@ -1865,8 +1866,9 @@ final class ServerEngine {
         reason = 'more had connected before the stop than it has time for';
       } else {
         String ms(int us) => (us / 1000).toStringAsFixed(0);
-        final lag = _currentLagUs(ServeClock.read());
-        final waited = _lineWaitUs();
+        final nowUs = ServeClock.read();
+        final lag = _currentLagUs(nowUs);
+        final waited = _lineWaitUs(nowUs);
         // As [_queueDelayUs] reads it: not a wait left from before the
         // lag timer stopped.
         final pooled = _lagTimer == null ? 0 : _poolStandingUs;
@@ -3115,7 +3117,10 @@ final class _Turn implements ConnectionWaits {
 
   static int _turns = 0;
   final int _number = _turns++;
-  final Map<PoolUse, int> _waits = Map<PoolUse, int>.identity();
+
+  /// One for each pool the handler has asked: one or two, so a list is
+  /// looked through sooner than a map.
+  final List<_PoolWaits> _waits = [];
   int _open = 0;
   int _given = 0;
   bool _aside = false;
@@ -3138,14 +3143,9 @@ final class _Turn implements ConnectionWaits {
       }
     }
     use.asked++;
-    final before = _waits[use] ?? 0;
-    if (before == 0 && !_waits.containsKey(use)) {
-      _waits[use] = 0;
-      use.users++;
-    }
+    final waiting = _waitsOf(use);
     if (!_aside) {
-      _waits[use] = before + 1;
-      if (before == 0) {
+      if (waiting.open++ == 0) {
         use.join();
       }
       if (_open++ == 0) {
@@ -3170,9 +3170,7 @@ final class _Turn implements ConnectionWaits {
       if (_aside) {
         return;
       }
-      final left = _waits[use]! - 1;
-      _waits[use] = left;
-      if (left == 0) {
+      if (--waiting.open == 0) {
         use.leave();
       }
       if (--_open == 0) {
@@ -3188,6 +3186,18 @@ final class _Turn implements ConnectionWaits {
     };
   }
 
+  _PoolWaits _waitsOf(PoolUse use) {
+    for (final waits in _waits) {
+      if (identical(waits.use, use)) {
+        return waits;
+      }
+    }
+    use.users++;
+    final waits = _PoolWaits(use);
+    _waits.add(waits);
+    return waits;
+  }
+
   /// The handler has answered or thrown. A query it did not wait for, or
   /// one its request timeout cut off, may still wait for a connection.
   void end() {
@@ -3195,8 +3205,8 @@ final class _Turn implements ConnectionWaits {
     if (!_aside) {
       _forgetWaits();
     }
-    for (final use in _waits.keys) {
-      use.done(_number);
+    for (final waits in _waits) {
+      waits.use.done(_number);
     }
     _gate?.leave(aside: _aside);
   }
@@ -3205,14 +3215,22 @@ final class _Turn implements ConnectionWaits {
     if (_open > 0) {
       _pools.waiting--;
     }
-    for (final MapEntry(key: use, value: left) in _waits.entries) {
-      if (left > 0) {
-        use.leave();
+    for (final waits in _waits) {
+      if (waits.open > 0) {
+        waits.use.leave();
       }
     }
   }
 
   static void _nothing({required bool connected}) {}
+}
+
+/// How many waits of one [_Turn] are open for the pool of [use].
+final class _PoolWaits {
+  _PoolWaits(this.use);
+
+  final PoolUse use;
+  int open = 0;
 }
 
 /// A request body the server takes off the connection and throws away.

@@ -670,6 +670,9 @@ final class Container {
   ///
   /// What [body] fails with goes to [onFailure], outside the scope and once
   /// that has ended; everything else to [onUncaughtError].
+  ///
+  /// [zoneValues] is a map of this call's own, which it adds to: every request
+  /// comes this way.
   @internal
   void startScopedWith(
     Map<Object?, Object?> zoneValues,
@@ -703,11 +706,9 @@ final class Container {
         });
       },
       onUncaughtError,
-      zoneValues: <Object?, Object?>{
-        _containerKey: this,
-        _scopeKey: scope,
-        ...zoneValues,
-      },
+      zoneValues: zoneValues
+        ..[_containerKey] = this
+        ..[_scopeKey] = scope,
     );
   }
 

@@ -60,7 +60,18 @@ final class ColumnTable {
 
   /// The place of [name] in a row, or null.
   @pragma('vm:prefer-inline')
-  int? indexOf(Object? name) => _places[name];
+  int? indexOf(Object? name) =>
+      identical(name, _lastName) ? _lastPlace : _placeOf(name);
+
+  // The name asked for last: a loop over the rows asks for one all the time.
+  Object? _lastName;
+  int? _lastPlace;
+
+  int? _placeOf(Object? name) {
+    final place = _places[name];
+    _lastName = name;
+    return _lastPlace = place;
+  }
 }
 
 /// The rows of a result as lists of cells under one [ColumnTable]. Whoever

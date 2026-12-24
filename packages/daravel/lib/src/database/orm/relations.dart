@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import '../database_manager.dart';
 import '../query/group_limit.dart';
 import '../query/query_ast.dart';
@@ -669,7 +671,8 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     RelationConstraint? constraint,
   ]) async {
     final keys = _MatchedKeys(parents, foreignKey);
-    final byKey = <Object?, R>{};
+    // Only looked things up in: without the index an ordered map keeps.
+    final byKey = HashMap<Object?, R>();
     for (final batch in Relation.chunk(keys.values, 500)) {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       constraint?.call(query as ModelQuery<Model>);
