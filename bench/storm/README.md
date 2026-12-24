@@ -234,7 +234,7 @@ One stop says little: whether a connection waits to be accepted at the moment
 the port closes is chance. Commit a1c5cefdb merged with 10608cfba (branch
 native-core-133), 1,900 arrivals a second, server on cores 0 and 1, load average
 of the machine 89 to 102. "Own core" is `HTTP_NATIVE_BACKEND=core`, "relic" the
-default library of `native`.
+other library of `native`, its default at that commit.
 
 | | Own core | relic | dart:io |
 |---|---|---|---|

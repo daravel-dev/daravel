@@ -126,6 +126,16 @@ void main() {
       );
     });
 
+    test('the start says why the library behind it was chosen, after the '
+        'line of the port', () async {
+      await serve(transport: _FakeTransport('fake', note: 'It was there.'));
+      final said = [for (final record in memory.records) record.message];
+      final at = said.indexOf('It was there.');
+      expect(at, isPositive);
+      expect(said[at - 1], contains('(fake engine, experimental)'));
+      expect(said.lastIndexOf('It was there.'), at);
+    });
+
     test('a name nothing was registered under fails the start, and the '
         'error names the engines there are', () async {
       Matcher refused(String message) => throwsA(
@@ -906,11 +916,12 @@ void main() {
 }
 
 final class _FakeTransport implements ServerTransport {
-  _FakeTransport(this.name, {this.unavailable, this.bindError});
+  _FakeTransport(this.name, {this.unavailable, this.bindError, this.note});
 
   final String name;
   final String? unavailable;
   final Object? bindError;
+  final String? note;
   bool closeHangs = false;
 
   /// Whether the listener's close waits for the exchanges handed over, as
@@ -929,12 +940,13 @@ final class _FakeTransport implements ServerTransport {
   late void Function(ServerTransportExchange exchange) _onExchange;
 
   @override
-  ServerTransportInfo get info => const ServerTransportInfo(
+  ServerTransportInfo get info => ServerTransportInfo(
     package: 'fake',
     version: '1.0.0',
     backend: 'none',
     backendVersion: '0',
     platform: 'test',
+    note: note,
   );
 
   @override

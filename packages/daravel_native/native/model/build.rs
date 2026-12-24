@@ -57,6 +57,20 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ),
     ("local-left", "pipe", "let left = e.is_write_closed() && !(p.local && p.out.is_empty());", "let left = false;"),
     ("local-room", "pipe", "if self.local && waits != self.watched {", "if false && waits != self.watched {"),
+    // Found by review: a write takes along what waited, the poll is not asked
+    // for room any more, and Dart waits for ever for the word that all is sent.
+    (
+        "along",
+        "pipe",
+        "                        Self::sent(p, cx.batch);\n                    }",
+        "                    }",
+    ),
+    // The word to one that has closed meanwhile.
+    ("tell-closed", "pipe", "        p.tell = false;\n", ""),
+    // An end that is said again at the event that it makes itself.
+    ("end-again", "pipe", "if p.shut && !std::mem::replace(&mut p.told, true) {", "if p.shut {"),
+    // The last words of a peer that left while Dart paused.
+    ("words", "pipe", "self.broken && !self.adopted", "false"),
     // One time for what a client sends and for what it takes.
     (
         "times",

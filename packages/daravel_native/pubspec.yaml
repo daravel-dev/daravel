@@ -19,7 +19,7 @@ environment:
 resolution: workspace
 
 dependencies:
-  # The build hook of the native core (prototype), which checks the SHA-256
+  # The build hook of the native core (experimental), which checks the SHA-256
   # of what it fetches (crypto).
   code_assets: '>=1.1.0 <3.0.0'
   crypto: ^3.0.7

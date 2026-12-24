@@ -25,7 +25,11 @@ void main() {
     var streaming = 0;
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withNativeEngine()
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'HTTP_NATIVE_BACKEND': testBackend,
+        })
         .withLogLevel(LogLevel.critical)
         .withRouting(
           apiPrefix: '',

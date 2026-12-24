@@ -1,5 +1,5 @@
 // The engine on its own core, as an application gets it: chosen by
-// HTTP_NATIVE_BACKEND, and what happens where the build has no library.
+// HTTP_NATIVE_BACKEND or by what the build has, and what happens where the build has no library.
 // ignore_for_file: experimental_member_use
 import 'dart:async';
 import 'dart:convert';
@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/daravel_native.dart';
 import 'package:daravel_native/native_core.dart';
+import 'package:daravel_native/src/preflight.dart';
 import 'package:test/test.dart';
 
 import '../support/backend.dart';
@@ -16,7 +17,7 @@ void main() {
   tearDown(() => ClientSockets.use(null));
 
   Future<(ServerEngine, MemoryHandler)> serve({
-    String backend = 'core',
+    String? backend = 'core',
     Duration? maxQueueDelay,
     void Function(Router router)? routes,
   }) async {
@@ -27,7 +28,7 @@ void main() {
           'APP_ENV': 'testing',
           'DB_DATABASE': ':memory:',
           'DARAVEL_ENGINE': 'native',
-          'HTTP_NATIVE_BACKEND': backend,
+          'HTTP_NATIVE_BACKEND': backend ?? '',
         })
         .withLogLevel(LogLevel.critical)
         .withRouting(
@@ -77,13 +78,36 @@ void main() {
         isA<ConfigException>().having(
           (error) => error.message,
           'message',
-          contains('use relic (the default) or core'),
+          contains('use core or relic, or leave it out'),
         ),
       ),
     );
   });
 
+  /// What the start says of a library that nobody named.
+  Iterable<String> choice(MemoryHandler memory) => [
+    for (final record in memory.records)
+      if (record.message.contains('HTTP_NATIVE_BACKEND is not set'))
+        record.message,
+  ];
+
   if (testCore() == null) {
+    test(
+      'nobody names one: relic, said at the start with the reason',
+      () async {
+        final (server, memory) = await serve(backend: null);
+        expect(server.engineName, 'native');
+        expect(
+          choice(memory).single,
+          allOf(contains('takes relic_native'), contains('core_lib')),
+        );
+        expect(ClientSockets.openerFor('127.0.0.1', client: 'test'), isNull);
+        final (_, named) = await serve(backend: 'relic');
+        expect(choice(named), isEmpty);
+      },
+      skip: nativeUnavailableReason(),
+    );
+
     test('a build without the library: one warning, dart:io for HTTP and '
         'for the database sockets', () async {
       final (server, memory) = await serve();
@@ -109,6 +133,23 @@ void main() {
     });
     return;
   }
+
+  test('nobody names one: the core, said at the start with the way '
+      'back', () async {
+    final (server, memory) = await serve(backend: null);
+    expect(server.engineName, 'native');
+    expect(
+      choice(memory).single,
+      allOf(
+        contains("takes Daravel's own core"),
+        contains('HTTP_NATIVE_BACKEND=relic goes back'),
+      ),
+    );
+    expect(await get(server.port!, '/hello'), endsWith('Hello'));
+    expect(ClientSockets.openerFor('127.0.0.1', client: 'test'), isNotNull);
+    final (_, named) = await serve();
+    expect(choice(named), isEmpty);
+  });
 
   test('serves on the core, and gives it the plain sockets of the drivers; '
       'those with TLS stay with dart:io', () async {
