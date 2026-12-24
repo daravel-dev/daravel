@@ -148,7 +148,7 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   `assertRedirect()` hanya memeriksa statusnya.
 
 ## Yang memberi hasil lain, tanpa error
-<!-- sha256:3ee866b079e1 -->
+<!-- sha256:d553a29cfe74 -->
 
 - **Job, broadcast, dan `DB.afterCommit` juga menunggu transaksi di koneksi
   bernama** (`git grep -n "connection: '"`), dan rollback membatalkannya.
@@ -167,7 +167,10 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
 - **PostgreSQL: isi `DB_STATEMENT_CACHE_SIZE=0` selama Anda mengubah tipe kolom** pada
   aplikasi yang sedang berjalan. Tanpa itu, setiap isolate bisa menggagalkan satu
   transaksi yang membaca kolom itu, karena koneksinya menyimpan statement yang
-  dibuat untuk tipe lama. Nilai yang Anda tulis disimpan sesuai tipe kolom saat itu.
+  dibuat untuk tipe lama. Bila kolomnya menjadi lebih sempit atau mendapat jenis tipe
+  lain, kondisi pada kolom itu juga bisa menemukan baris yang berbeda, tanpa error:
+  jalankan ulang aplikasi, termasuk worker, bila Anda tidak mengisinya
+  ([rinciannya](database.md#apa-yang-disimpan-koneksi)).
 - **Daftarkan `DB.listen` sebelum query pertama.** Query di koneksi yang terbuka
   dikirim sebelum pemanggilannya kembali, jadi listener yang ditambahkan tepat
   sesudahnya tidak mendengarnya.

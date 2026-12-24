@@ -993,8 +993,12 @@ then parsed as it comes, as before 1.33. You need not think of these cases:
   class `42`; the next one works. The values you write are stored as the
   column is now ([below](#what-a-connection-keeps)).
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** The connection prepares again.
-- **A temporary table.** A kept statement reads the table that its name stands
-  for now, as a new one would.
+- **A temporary table, or any `CREATE`, `ALTER` or `DROP` of the application.** A
+  kept statement reads the table that its name stands for now, as a new one
+  would, also after a rollback.
+- **A date written as a word** in the SQL, such as `at >= 'today'` or `'now'`. The
+  server reads it when it prepares the statement, so such a statement is never
+  kept. (`now()` and `CURRENT_DATE` are read at each run.)
 - **Another `search_path`, role or time zone.** The schema of another tenant may
   have other types. So the rest of a transaction runs nothing by name after
   `SET LOCAL search_path`, `SET LOCAL ROLE`, `SET LOCAL TIME ZONE`, a
@@ -1010,8 +1014,8 @@ then parsed as it comes, as before 1.33. You need not think of these cases:
 PostgreSQL decides on the type of each parameter when it prepares a statement,
 and holds on to it. A text sent for an `integer` column that a migration has made
 a `varchar` since would lose its leading zero on the way. So a statement runs by
-name only with values that the type gives on as they came, whatever becomes of
-the column:
+name only with values that the type gives on as they came, also when the column
+has become wider since:
 
 | Column | By name with |
 |---|---|
@@ -1029,8 +1033,20 @@ timestamp, `jsonb`, `char(n)`, `time`, `bytea`, an enum of PostgreSQL, an array.
 That costs the server time, not correctness. One value of such a kind is enough
 for the whole statement; `null` fits everywhere. So give an id as an `int`.
 
-One case is left: a `text` column that becomes `citext` is compared by its case
-until the connections are new. Restart the application after such a migration.
+Some changes made by another process while the application runs are left, and
+give no error. **Restart the application, workers included, after a migration
+that**
+
+- makes a column narrower or gives it another kind of type: `timestamp` to
+  `date`, `numeric` to `integer`, `text` to `jsonb`, `citext` or an array. Until
+  the connections are new, a kept statement compares and calculates with the
+  old type: `at < $1` on a column that is a `date` by now still sees the time of
+  day of the `DateTime`, so a `DELETE` can remove a day too many.
+- creates a table in a schema that comes earlier in the `search_path` than one
+  with a table of the same name. Until then the later one is read.
+
+With `DB_STATEMENT_CACHE_SIZE=0` during such a migration there is nothing to
+restart for.
 
 By itself PostgreSQL goes over to one plan for all values (a *generic plan*)
 once a kept statement has run five times, and with a value that is rare in

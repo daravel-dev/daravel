@@ -1024,7 +1024,7 @@ sampai kepada yang menunggu statement-nya: sisanya di-commit. Jadi pakai
 `await` pada setiap statement.
 
 ### Client PostgreSQL
-<!-- sha256:b490444ed4e4 -->
+<!-- sha256:16ab06ba471b -->
 
 Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
 dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
@@ -1062,8 +1062,13 @@ perlu Anda pikirkan:
   berjalan. Nilai yang Anda tulis disimpan sesuai tipe kolom saat itu
   ([di bawah](#apa-yang-disimpan-koneksi)).
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
-- **Tabel sementara.** Statement yang disimpan membaca tabel yang ditunjuk
-  namanya saat itu, sama seperti statement baru.
+- **Tabel sementara, atau `CREATE`, `ALTER`, atau `DROP` apa pun dari aplikasi.**
+  Statement yang disimpan membaca tabel yang ditunjuk namanya saat itu, sama
+  seperti statement baru, juga setelah rollback.
+- **Tanggal yang ditulis sebagai kata** di dalam SQL, misalnya `at >= 'today'`
+  atau `'now'`. Server membacanya saat me-prepare statement, jadi statement
+  seperti itu tidak pernah disimpan. (`now()` dan `CURRENT_DATE` dibaca setiap
+  kali berjalan.)
 - **`search_path`, role, atau zona waktu yang lain.** Skema milik tenant lain
   bisa punya tipe yang berbeda. Karena itu sisa transaksi tidak menjalankan
   apa pun dengan nama setelah `SET LOCAL search_path`, `SET LOCAL ROLE`,
@@ -1076,13 +1081,13 @@ perlu Anda pikirkan:
   `DB_STATEMENT_CACHE_SIZE=0` bila Anda memakainya.
 
 #### Apa yang disimpan koneksi
-<!-- sha256:741e5cefbc30 -->
+<!-- sha256:341d187d4ec1 -->
 
 PostgreSQL menentukan tipe setiap parameter saat me-prepare statement, lalu
 memegangnya terus. Teks yang dikirim untuk kolom `integer` yang sejak itu
 dijadikan `varchar` oleh migrasi akan kehilangan nol di depannya. Karena itu
 statement hanya dijalankan dengan nama bila nilainya diteruskan apa adanya oleh
-tipe itu, menjadi apa pun kolomnya nanti:
+tipe itu, juga bila kolomnya sejak itu menjadi lebih lebar:
 
 | Kolom | Dengan nama untuk |
 |---|---|
@@ -1101,9 +1106,21 @@ bertambah hanya waktu server, hasilnya tetap benar. Satu nilai seperti itu sudah
 cukup untuk seluruh statement; `null` cocok di mana saja. Jadi, berikan id
 sebagai `int`.
 
-Tersisa satu kasus: kolom `text` yang menjadi `citext` tetap dibandingkan dengan
-membedakan huruf besar dan kecil sampai koneksinya baru. Jalankan ulang aplikasi
-setelah migrasi seperti itu.
+Masih ada perubahan dari proses lain, selagi aplikasi berjalan, yang tidak
+memunculkan error. **Jalankan ulang aplikasi, termasuk worker, setelah migrasi
+yang**
+
+- mempersempit kolom atau memberinya jenis tipe lain: `timestamp` menjadi `date`,
+  `numeric` menjadi `integer`, `text` menjadi `jsonb`, `citext`, atau array. Sampai
+  koneksinya baru, statement yang disimpan membandingkan dan menghitung dengan
+  tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
+  `DateTime`-nya, sehingga `DELETE` bisa menghapus satu hari terlalu banyak.
+- membuat tabel di skema yang letaknya lebih awal di `search_path` daripada skema
+  yang sudah punya tabel bernama sama. Sampai saat itu tabel yang belakanganlah
+  yang dibaca.
+
+Dengan `DB_STATEMENT_CACHE_SIZE=0` selama migrasi seperti itu, tidak ada yang
+perlu dijalankan ulang.
 
 PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
 setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang

@@ -178,6 +178,10 @@ final class PgStatement {
   /// connection does not prepare one that will not do.
   List<int>? types;
 
+  /// Whether it is never kept: its text holds a date such as `'today'`
+  /// ([pgHasMoment]).
+  late final bool hasMoment = pgHasMoment(sql);
+
   /// Whether a transaction keeps nothing after it ([pgMayRename]).
   late final bool mayRename = pgMayRename(sql);
 

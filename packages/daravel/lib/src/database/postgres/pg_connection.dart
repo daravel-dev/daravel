@@ -1080,6 +1080,9 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
+  /// Whether the open transaction has changed a table, or has made one.
+  bool _hasChangedTables = false;
+
   void _commandComplete(_Call<Object?> call, int start, int end) {
     var stop = start;
     while (stop < end && _bytes[stop] != 0) {
@@ -1113,14 +1116,23 @@ final class PgWireConnection implements PgConnection {
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
       _leftOver.clear();
-    } else if (tag.startsWith('ALTER') || tag.startsWith('DROP')) {
-      _statements.generation++;
     } else if (call.statement.hints.makesTemporary(tag)) {
       // The server looks for the tables of a kept statement again when the
       // search path changes, but not when a temporary table comes to hide one.
       for (final kept in _prepared.values) {
         kept.generation = -1;
       }
+    } else if (tag.startsWith('ALTER') ||
+        tag.startsWith('DROP') ||
+        tag.startsWith('CREATE') ||
+        tag.startsWith('SELECT') && call.statement.hints.into) {
+      // A new table too: it hides one of a schema later in the search path.
+      _statements.generation++;
+      _hasChangedTables = true;
+    } else if (_hasChangedTables && (tag == 'COMMIT' || tag == 'ROLLBACK')) {
+      // What was prepared since then saw them as they are not, here before a
+      // rollback, also one to a savepoint, or elsewhere before the commit.
+      _statements.generation++;
     }
     if (call.transaction case final transaction?
         when !transaction.mayRename && call.statement.mayRename) {
@@ -1134,6 +1146,9 @@ final class PgWireConnection implements PgConnection {
       throw FormatException('It is ready in a state $status.');
     }
     _status = status;
+    if (status == _idle) {
+      _hasChangedTables = false;
+    }
     if (call.isOfBody) {
       if (status != _idle) {
         _hasBegun = true;
@@ -1761,6 +1776,9 @@ final class PgWireConnection implements PgConnection {
       return false;
     }
     final statement = call.statement;
+    if (statement.hasMoment) {
+      return false;
+    }
     if (call.transaction case final transaction?) {
       // When a table has changed, the statement that finds out fails. Alone it
       // is run again; inside a transaction it would end that. And where a name

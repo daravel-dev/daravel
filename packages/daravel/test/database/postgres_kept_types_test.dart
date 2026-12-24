@@ -24,6 +24,7 @@ void main() {
     int keep = 100,
     int pool = 1,
     int sharedReads = 0,
+    List<String> path = const ['kept_types'],
   }) async {
     final driver = PostgresDriver(
       client: PostgresClient.daravel,
@@ -36,7 +37,7 @@ void main() {
       statementCacheSize: keep,
       sharedReads: sharedReads,
       queryTimeout: const Duration(seconds: 10),
-      searchPath: ['kept_types'],
+      searchPath: path,
     );
     await driver.connect();
     addTearDown(driver.close);
@@ -271,6 +272,111 @@ void main() {
     expect(results.values.skip(14), everyElement(isFalse), reason: '$results');
   });
 
+  group('A date the server reads from a word', () {
+    for (final reads in [0, 1]) {
+      test(
+        'is that of the run${reads == 0 ? '' : ', in a shared read'}',
+        () async {
+          final on = reads == 0 ? app : await open(sharedReads: 100);
+          await other.unprepared('CREATE TABLE log (id int, at timestamptz)');
+          const text = "SELECT id FROM log WHERE at <= 'now' AND id > \$1";
+          for (var i = 0; i < 6; i++) {
+            await on.select(text, [0]);
+          }
+          await other.unprepared(
+            'INSERT INTO log VALUES (1, clock_timestamp())',
+          );
+          expect(await on.select(text, [0]), hasLength(1));
+          expect(await prepared(on), isNot(contains(text)));
+        },
+      );
+    }
+
+    test('is looked for in the literals only', () async {
+      await other.unprepared(
+        'CREATE TABLE log (id int, at timestamptz, day date, status text)',
+      );
+      for (final (condition, stays) in [
+        ("at >= 'today'", false),
+        ("day = ' Yesterday '", false),
+        ("at < 'tomorrow 10:00'", false),
+        (r"at < E'n\157w'", false),
+        (r"at < $a$now$a$", false),
+        ("status = '' AND at < 'NOW'", false),
+        ("status = 'it''s' AND at < now()", true),
+        ("status = 'known'", true),
+        ("at < now()", true),
+        ("at < '2026-01-02'", true),
+      ]) {
+        final sql = 'SELECT id FROM log WHERE $condition AND id > \$1';
+        for (var i = 0; i < 6; i++) {
+          await app.select(sql, [0]);
+        }
+        expect(
+          await prepared(app),
+          stays ? contains(sql) : isNot(contains(sql)),
+          reason: condition,
+        );
+      }
+    });
+  });
+
+  group('A statement of the application itself that changes the tables', () {
+    late PostgresDriver two;
+    const sql = r'SELECT name FROM hidden WHERE id = $1';
+
+    setUp(() async {
+      await other.unprepared(
+        'CREATE SCHEMA kept_a; CREATE SCHEMA kept_b; '
+        'CREATE TABLE kept_b.hidden (id int, name text); '
+        "INSERT INTO kept_b.hidden VALUES (1, 'old')",
+      );
+      two = await open(path: ['kept_a', 'kept_b']);
+      for (var i = 0; i < 6; i++) {
+        await two.select(sql, [1]);
+      }
+      expect(await prepared(two), contains(sql));
+    });
+
+    for (final create in [
+      'CREATE TABLE kept_a.hidden (id int, name text)',
+      'CREATE TABLE kept_a.hidden AS SELECT 2 AS id, name FROM kept_b.hidden',
+      'SELECT 2 AS id, name INTO kept_a.hidden FROM kept_b.hidden',
+      'CREATE VIEW kept_a.hidden AS SELECT 2 AS id, name FROM kept_b.hidden',
+    ]) {
+      test('$create: its table is read', () async {
+        await two.unprepared(create);
+        expect(await two.select(sql, [1]), isEmpty);
+      });
+    }
+
+    test('one that is rolled back: the table is read as it was', () async {
+      await other.unprepared(
+        "CREATE TABLE days (v date); INSERT INTO days VALUES ('2026-01-02')",
+      );
+      const days = r'SELECT COUNT(v) AS n FROM days WHERE v < $1';
+      final fresh = await other.select(days, [at]);
+      for (final whole in [true, false]) {
+        await expectLater(
+          app.transaction((tx) async {
+            await tx.execute('SAVEPOINT a');
+            await tx.execute('ALTER TABLE days ALTER v TYPE timestamp');
+            for (var i = 0; i < 6; i++) {
+              await tx.select(days, [at]);
+            }
+            if (whole) {
+              throw StateError('undone');
+            }
+            await tx.execute('ROLLBACK TO SAVEPOINT a');
+            expect(await tx.select(days, [at]), fresh);
+          }),
+          whole ? throwsStateError : completes,
+        );
+        expect(await app.select(days, [at]), fresh);
+      }
+    });
+  });
+
   group('A transaction that has changed what a name means', () {
     setUp(() async {
       for (final (schema, type) in [
@@ -329,6 +435,13 @@ void main() {
     test('goes on with the kept ones after a setting that changes no name, '
         'and so does the next one', () async {
       const sql = r'SELECT id FROM kept_a.orders WHERE id = $1';
+      for (final name in ['pg_use', '"us\u00e9"']) {
+        await other.unprepared(
+          'CREATE FUNCTION kept_types.$name(name text) RETURNS void '
+          'LANGUAGE plpgsql AS '
+          r"$$ BEGIN PERFORM set_config('search_path', name, true); END $$",
+        );
+      }
       for (var i = 0; i < 4; i++) {
         await app.select(sql, [1]);
       }
@@ -345,6 +458,8 @@ void main() {
         (false, 'RESET search_path'),
         (false, "SET LOCAL TIME ZONE 'Asia/Makassar'"),
         (false, "SELECT set_config('Search_Path', 'kept_b', true)"),
+        (false, "SELECT kept_types.pg_use('kept_b')"),
+        (false, "SELECT kept_types.\"us\u00e9\"('kept_b')"),
       ]) {
         await app.transaction((tx) async {
           await tx.select(change);

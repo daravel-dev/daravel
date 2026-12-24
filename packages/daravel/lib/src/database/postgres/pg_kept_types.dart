@@ -11,7 +11,7 @@ import 'pg_shared_reads.dart';
 /// hold is lost without a word: `'0361'` for an `integer` that is a `varchar`
 /// by now is stored as `361`. A statement that is parsed each time takes the
 /// type of the column as it is. So one is kept only where the old type gives
-/// the value on as it came, whatever the column has become:
+/// the value on as it came, also when the column has become wider:
 ///
 /// | Type of the parameter | Kept with | Why not with others |
 /// |---|---|---|
@@ -30,6 +30,11 @@ import 'pg_shared_reads.dart';
 /// `timestamp` and `timestamptz` say the same because a session of this client
 /// is in UTC, and a [DateTime] is sent in UTC; a transaction that changes the
 /// time zone keeps nothing (`PgStatement.mayRename`).
+///
+/// The value alone does not show everything. When the column has become
+/// narrower or of another kind (`timestamp` to `date`, `numeric` to `integer`,
+/// `text` to `jsonb`), an operator still works with the old type: `at < $1`
+/// compares the time of day too. The guide asks for a restart then.
 ///
 /// A statement that is not kept is sent as text each time, and costs the
 /// server what it did before statements were kept.
@@ -106,6 +111,41 @@ bool _isUuid(String text) {
   return true;
 }
 
+/// Whether a literal of [sql] may be a date that depends on when it is read:
+/// `at >= 'today'`. The server reads it as it prepares the statement, so a kept
+/// one would go on with the day it was prepared on. (`now()` and `CURRENT_DATE`
+/// are those of each run.) One that only holds the word counts too.
+bool pgHasMoment(String sql) {
+  if (!sql.contains("'") && !sql.contains(r'$')) {
+    return false;
+  }
+  if (sql.contains(r'\') && _escaped.hasMatch(sql)) {
+    return true; // `E'n\157w'`: an escape can write any word.
+  }
+  if (!_moment.hasMatch(sql)) {
+    return false;
+  }
+  if (_hidesLiterals.hasMatch(sql)) {
+    return true; // Where a literal begins is not looked at more closely.
+  }
+  return _literal
+      .allMatches(sql)
+      .any((literal) => _moment.hasMatch(literal.group(0)!));
+}
+
+final RegExp _moment = RegExp(
+  r'(?<![a-z])(?:now|today|tomorrow|yesterday)(?![a-z])',
+  caseSensitive: false,
+);
+
+/// `E'…'` or `U&'…'`.
+final RegExp _escaped = RegExp("(?:e|u&)'", caseSensitive: false);
+
+/// A comment, a dollar quote, and a name in quotes that holds a `'`.
+final RegExp _hidesLiterals = RegExp(r'''--|/\*|\$\D|"[^"]*'[^"]*"''');
+
+final RegExp _literal = RegExp("'(?:[^']|'')*'");
+
 /// Whether [sql], once it has run in a transaction, may have changed what the
 /// name of a table or a type means there, or how a text is read as a value:
 /// the `search_path`, the role, the time zone. What is not known here may.
@@ -133,7 +173,7 @@ bool pgMayRename(String sql) {
             (name) => name == 'set_config'
                 ? !_setsHarmless(text)
                 : !_words.contains(name) &&
-                      !name.startsWith('pg_') &&
+                      !_plainOfServer.hasMatch(name) &&
                       !isPlainFunction(name),
           );
     case 'do' || 'call' || 'explain' || 'execute' || 'discard' || null:
@@ -158,7 +198,16 @@ final RegExp _setConfigOf = RegExp(
 );
 
 /// Every name before a parenthesis, without its schema.
-final RegExp _called = RegExp(r'(\w+)"?\s*\(');
+final RegExp _called = RegExp(r'([\w$\u0080-\uffff]+)"?\s*\(');
+
+/// The functions of the server that an application calls in a transaction and
+/// that change no setting. Not all that begin with `pg_`: anybody can make one.
+final RegExp _plainOfServer = RegExp(
+  r'^pg_(?:(?:try_)?advisory_(?:xact_)?(?:un)?lock(?:_shared|_all)?|sleep|'
+  'notify|typeof|backend_pid|size_pretty|table_size|relation_size|'
+  'total_relation_size|database_size|get_serial_sequence|column_size|'
+  r'current_xact_id|cancel_backend|terminate_backend)$',
+);
 
 /// Whether each `set_config` of [text] names a setting that is harmless.
 bool _setsHarmless(String text) {

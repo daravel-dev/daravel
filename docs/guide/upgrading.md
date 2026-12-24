@@ -152,7 +152,10 @@ them.
 - **PostgreSQL: set `DB_STATEMENT_CACHE_SIZE=0` while you change the type of a
   column** of a running application. Each isolate can otherwise fail one
   transaction that reads the column, because its connections keep statements made
-  for the old type. The values you write are stored as the column is now.
+  for the old type. When the column becomes narrower or gets another kind of type,
+  a condition on it can also find other rows, without an error: then restart the
+  application, workers included, if you did not set it
+  ([details](database.md#what-a-connection-keeps)).
 - **Register `DB.listen` before the first query.** A query on an open connection is
   sent before the call returns, so a listener added right after it does not hear it.
 - **`required_if` and `required_unless` read the text `'false'` of a `boolean` field
