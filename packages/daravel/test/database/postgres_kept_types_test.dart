@@ -306,6 +306,8 @@ void main() {
         ("status = 'it''s' AND at < now()", true),
         ("status = 'known'", true),
         ("at < now()", true),
+        ('"status" = \'x\' AND "at" < now()', true),
+        ('"status" = \'x\' AND "at" < \'now\'', false),
         ("at < '2026-01-02'", true),
       ]) {
         final sql = 'SELECT id FROM log WHERE $condition AND id > \$1';

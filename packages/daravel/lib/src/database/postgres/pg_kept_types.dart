@@ -130,7 +130,8 @@ bool pgHasMoment(String sql) {
   }
   return _literal
       .allMatches(sql)
-      .any((literal) => _moment.hasMatch(literal.group(0)!));
+      .map((literal) => literal.group(0)!)
+      .any((text) => text.startsWith("'") && _moment.hasMatch(text));
 }
 
 final RegExp _moment = RegExp(
@@ -141,10 +142,11 @@ final RegExp _moment = RegExp(
 /// `E'…'` or `U&'…'`.
 final RegExp _escaped = RegExp("(?:e|u&)'", caseSensitive: false);
 
-/// A comment, a dollar quote, and a name in quotes that holds a `'`.
-final RegExp _hidesLiterals = RegExp(r'''--|/\*|\$\D|"[^"]*'[^"]*"''');
+/// A comment, and a dollar quote.
+final RegExp _hidesLiterals = RegExp(r'--|/\*|\$\D');
 
-final RegExp _literal = RegExp("'(?:[^']|'')*'");
+/// A literal, or a name in quotes, which may hold a `'`.
+final RegExp _literal = RegExp("'(?:[^']|'')*'|\"[^\"]*\"");
 
 /// Whether [sql], once it has run in a transaction, may have changed what the
 /// name of a table or a type means there, or how a text is read as a value:
