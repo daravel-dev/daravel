@@ -255,8 +255,20 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// there was when it ended have gone by, or will have when those before them
   /// are served. The last quarter is for the answers, to them and to those
   /// before them.
-  bool get isLate => _isLate;
+  ///
+  /// It is asked when a request has been read. That can be long after its
+  /// connection was handed on, and after the last of them was: on a machine
+  /// that is late all are handed on before one is read.
+  bool get isLate {
+    final lateAt = _lateAt;
+    return _isLate || lateAt != null && _sinceStop.elapsed > lateAt;
+  }
+
   bool _isLate = false;
+
+  /// When that is on the clock [_sinceStop]; `null` when nobody waited.
+  Duration? _lateAt;
+  final Stopwatch _sinceStop = Stopwatch();
 
   Future<void>? _stopping;
   bool _isLastCall = false;
@@ -284,7 +296,7 @@ final class GracefulServerSocket extends StreamView<Socket>
   }
 
   Future<void> _stopAccepting(Duration within, int? Function() room) async {
-    final watch = Stopwatch()..start();
+    final watch = _sinceStop..start();
     _accepting = false;
     // Who is left of a burst stays first in line: one number and one
     // deadline for all.
@@ -305,6 +317,9 @@ final class GracefulServerSocket extends StreamView<Socket>
     // answers to those before them, and the timers of the stop.
     final ended = watch.elapsed;
     final late = ended + (within - ended) * 0.75;
+    if (_waiting.isNotEmpty) {
+      _lateAt = late;
+    }
     var before = ended;
     var turn = Duration.zero;
     while (_waiting.isNotEmpty) {

@@ -186,36 +186,60 @@ void main() {
 
   test('who waits already when it stops counts with those of the last call, '
       'and is handed on with them', () async {
-    final socket = await GracefulServerSocket.bind(
-      '127.0.0.1',
-      0,
-      shared: true,
+    final slow = SlowToClose()..closed.complete();
+    final socket = await slow.boundBy(
+      () => GracefulServerSocket.bind('127.0.0.1', 0),
     );
     // How many it had accepted as each was handed on.
     final accepted = <int>[];
-    socket.listen((connection) {
-      accepted.add(socket.accepted);
-      connection.destroy();
-    });
-    final ports = ReceivePort();
-    final clients = await Isolate.spawn(_connectMany, (
-      ports.sendPort,
-      socket.port,
-    ));
-    await ports.first;
-    _untilTheyWait(socket, 1500);
-    while (socket.accepted - accepted.length < 50) {
+    socket.listen((_) => accepted.add(socket.accepted));
+    void connect(int count) {
+      for (var n = 0; n < count; n++) {
+        slow.connections.add(_Connection());
+      }
+    }
+
+    connect(200);
+    while (accepted.isEmpty) {
       await Future<void>.delayed(Duration.zero);
     }
     final before = accepted.length;
-    await socket.stopAccepting(room: () => 60000);
-    clients.kill(priority: Isolate.immediate);
-    expect(before, lessThan(1000));
-    expect(socket.accepted, 1500);
-    expect(accepted, hasLength(1500));
-    expect(accepted.skip(before).toSet(), {1500});
+    expect(before, lessThan(200));
+    final stopping = socket.stopAccepting(
+      room: () => 60000,
+      queue: () => 200 + 300 - socket.accepted,
+    );
+    connect(300);
+    await stopping;
+    expect(accepted, hasLength(500));
+    expect(accepted.skip(before).toSet(), {500});
     await socket.finish();
-  }, testOn: 'linux');
+  });
+
+  test(
+    'who was handed on in time is late when the request is read too late',
+    () async {
+      for (final (count, isLate) in [(40, true), (0, false)]) {
+        final slow = SlowToClose()..closed.complete();
+        final socket = await slow.boundBy(
+          () => GracefulServerSocket.bind('127.0.0.1', 0),
+        );
+        final late = <bool>[];
+        socket.listen((_) => late.add(socket.isLate));
+        for (var n = 0; n < count; n++) {
+          slow.connections.add(_Connection());
+        }
+        const within = Duration(seconds: 2);
+        final watch = Stopwatch()..start();
+        await socket.stopAccepting(within: within, room: () => 60000);
+        expect(late, hasLength(count));
+        expect(late, everyElement(isFalse));
+        await Future<void>.delayed(within * 0.8 - watch.elapsed);
+        expect(socket.isLate, isLate, reason: '$count had waited');
+        await socket.finish();
+      }
+    },
+  );
 
   test('a stop that is forced hands nobody on who still waits: they are '
       'closed', () async {
