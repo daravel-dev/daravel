@@ -203,6 +203,24 @@ void main() {
     });
   }
 
+  test('A parameter that is named twice has the type of the column in both '
+      'places', () async {
+    const half = r'SELECT CASE WHEN v > $1 THEN $1 / 2 END AS half FROM items';
+    const both = r'SELECT v + $1 AS more, v - $2 AS less FROM items';
+    await other.unprepared(
+      'CREATE TABLE items (v int); INSERT INTO items VALUES (9);',
+    );
+    for (var i = 0; i < 6; i++) {
+      expect(await app.select(half, [5]), [
+        {'half': 2},
+      ]);
+      await app.select(both, [5, 5]);
+    }
+    expect(await prepared(app), allOf(contains(both), isNot(contains(half))));
+    await other.unprepared('ALTER TABLE items ALTER v TYPE numeric');
+    expect(await app.select(half, [5]), await other.select(half, [5]));
+  });
+
   test('A result whose type has changed is read as the new one', () async {
     final app = await open(sharedReads: 8);
     const sql = 'SELECT value FROM items';

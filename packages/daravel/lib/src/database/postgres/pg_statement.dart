@@ -182,6 +182,9 @@ final class PgStatement {
   /// ([pgHasMoment]).
   late final bool hasMoment = pgHasMoment(sql);
 
+  /// Whether it is never kept: it names a parameter twice ([pgNamesTwice]).
+  late final bool namesTwice = pgNamesTwice(sql);
+
   /// Whether a transaction keeps nothing after it ([pgMayRename]).
   late final bool mayRename = pgMayRename(sql);
 

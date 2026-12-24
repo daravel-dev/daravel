@@ -31,6 +31,8 @@ import 'pg_shared_reads.dart';
 /// is in UTC, and a [DateTime] is sent in UTC; a transaction that changes the
 /// time zone keeps nothing (`PgStatement.mayRename`).
 ///
+/// A statement that names a parameter twice is never kept ([pgNamesTwice]).
+///
 /// The value alone does not show everything. When the column has become
 /// narrower or of another kind (`timestamp` to `date`, `numeric` to `integer`,
 /// `text` to `jsonb`), an operator still works with the old type: `at < $1`
@@ -127,6 +129,30 @@ bool _isUuid(String text) {
     }
   }
   return true;
+}
+
+/// Whether [sql] names a parameter in two places: `v > $1` gives it the type
+/// of the column, and `$1 / 2` beside it calculates with that. Kept, it would
+/// go on as an `integer`, so that 5 / 2 is 2, when the column is `numeric` by
+/// now. The query builder numbers each place, and so does a `?` or a `:name`:
+/// only a text of the application with its own `$1` has this. One in a literal
+/// counts too.
+bool pgNamesTwice(String sql) {
+  final seen = <int>{};
+  for (var at = sql.indexOf(r'$'); at >= 0; at = sql.indexOf(r'$', at + 1)) {
+    var number = 0;
+    for (var i = at + 1; i < sql.length; i++) {
+      final digit = sql.codeUnitAt(i) - _zero;
+      if (digit < 0 || digit > 9) {
+        break;
+      }
+      number = number * 10 + digit;
+    }
+    if (number > 0 && !seen.add(number)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /// Whether a literal of [sql] may be a date that depends on when it is read:

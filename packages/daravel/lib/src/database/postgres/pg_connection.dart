@@ -1804,6 +1804,9 @@ final class PgWireConnection implements PgConnection {
       statement.uses++;
       return false;
     }
+    if (statement.namesTwice) {
+      return false;
+    }
     final types = kept?.types ?? statement.types;
     if (types != null) {
       return pgMayKeep(types, parameters);
