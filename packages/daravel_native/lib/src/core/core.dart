@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -441,7 +442,10 @@ final class NativeCore implements Finalizable {
   ) {
     _core; // Of a closed one nobody would hear.
     final id = _nextSocket++;
-    final raw = own(address.rawAddress);
+    final isLocal = address.type == InternetAddressType.unix;
+    final raw = own(
+      isLocal ? utf8.encode(address.address) : address.rawAddress,
+    );
     final ms = min(timeout.inMilliseconds, 1 << 31);
     final at = _begin(5, 24);
     _outData
@@ -449,7 +453,7 @@ final class NativeCore implements Finalizable {
       ..setUint32(at + 16, ms, Endian.little)
       ..setUint16(at + 20, port, Endian.little)
       ..setUint8(at + 22, raw.length)
-      ..setUint8(at + 23, 0);
+      ..setUint8(at + 23, isLocal ? 1 : 0);
     _bytes(at, raw, 0, raw.length);
     _end(at);
     _sockets[id] = events;

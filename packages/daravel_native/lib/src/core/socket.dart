@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -7,7 +8,7 @@ import 'package:meta/meta.dart';
 
 import 'core.dart';
 
-/// A TCP socket on the native loop: it reads and writes on the isolate's own
+/// A TCP or Unix socket on the native loop: it reads and writes on the isolate's own
 /// thread, together with HTTP and the isolate's other sockets, and what
 /// happened to all of them crosses into Dart at once.
 ///
@@ -17,8 +18,8 @@ import 'core.dart';
 /// one difference is time: an event comes within the turn that read it, and
 /// not a microtask later.
 ///
-/// `TCP_NODELAY` and `SO_KEEPALIVE` are on. Not offered: raw options and
-/// control messages.
+/// `TCP_NODELAY` and `SO_KEEPALIVE` are on, over TCP. Not offered: raw options
+/// and control messages.
 final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
   CoreSocket._(
     this._core,
@@ -33,8 +34,12 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       ..onCancel = close;
   }
 
+  /// Whether [connect] opens Unix sockets itself: on macOS and Windows they
+  /// stay with `dart:io`.
+  static final bool offersUnixSockets = Platform.isLinux;
+
   /// Connects as `RawSocket.connect` does; [host] is a name or an
-  /// [InternetAddress].
+  /// [InternetAddress], also of a Unix socket.
   static Future<RawSocket> connect(
     NativeCore core,
     Object host,
@@ -48,18 +53,13 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
         otherwise =
         RawSocket.connect,
   }) async {
+    if (host is InternetAddress && host.type == InternetAddressType.unix) {
+      return offersUnixSockets && _isPath(host.address)
+          ? _connectUnix(core, host, port, timeout)
+          : otherwise(host, port, timeout: timeout);
+    }
     final watch = Stopwatch()..start();
-    SocketException timedOut() => SocketException(
-      'Connection timed out, host: $host, port: $port',
-      osError: OSError(
-        'Connection timed out',
-        Platform.isWindows
-            ? 10060
-            : Platform.isMacOS
-            ? 60
-            : 110,
-      ),
-    );
+    SocketException timedOut() => _timedOut(host, port);
     var addresses = switch (host) {
       final InternetAddress address => [address],
       _ => [?InternetAddress.tryParse('$host')],
@@ -79,14 +79,62 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
       final rest = timeout == null ? null : timeout - watch.elapsed;
       return otherwise(host, port, timeout: rest);
     }
-    // As long as Linux tries by itself, when nobody sets a limit.
-    final rest = (timeout ?? const Duration(seconds: 130)) - watch.elapsed;
+    final rest = (timeout ?? _noTimeout) - watch.elapsed;
     if (rest <= Duration.zero) throw timedOut();
     try {
       return await connectAny(core, addresses, port, rest);
     } on SocketException {
       if (timeout != null && watch.elapsed >= timeout) throw timedOut();
       rethrow;
+    }
+  }
+
+  /// As long as Linux tries by itself, when nobody sets a limit.
+  static const Duration _noTimeout = Duration(seconds: 130);
+
+  static SocketException _timedOut(Object host, int port) => SocketException(
+    'Connection timed out, host: $host, port: $port',
+    osError: OSError(
+      'Connection timed out',
+      Platform.isWindows
+          ? 10060
+          : Platform.isMacOS
+          ? 60
+          : 110,
+    ),
+  );
+
+  /// What the core takes: the file of a socket, within the length that Linux
+  /// has room for. `dart:io` knows the names without a file (`@`), and what
+  /// to say of the rest.
+  static bool _isPath(String path) =>
+      !path.startsWith('@') && utf8.encode(path).length < 108;
+
+  /// What Linux says when the queue of the server is full. No event tells
+  /// when it is not any more, so the connect asks again, less and less often.
+  static const int _queueFull = 11;
+  static const Duration _firstWait = Duration(milliseconds: 1);
+  static const Duration _longestWait = Duration(milliseconds: 50);
+
+  static Future<RawSocket> _connectUnix(
+    NativeCore core,
+    InternetAddress address,
+    int port,
+    Duration? timeout,
+  ) async {
+    final watch = Stopwatch()..start();
+    final limit = timeout ?? _noTimeout;
+    var wait = _firstWait;
+    while (true) {
+      try {
+        return await connectAny(core, [address], port, limit);
+      } on SocketException catch (error) {
+        if (error.osError?.errorCode != _queueFull) rethrow;
+      }
+      final rest = limit - watch.elapsed;
+      if (rest <= Duration.zero) throw _timedOut(address.address, port);
+      await Future<void>.delayed(wait < rest ? wait : rest);
+      wait = wait * 2 < _longestWait ? wait * 2 : _longestWait;
     }
   }
 
@@ -145,6 +193,7 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     Duration timeout,
     void Function(CoreSocket? socket, SocketException? error) ended,
   ) {
+    final isUnix = address.type == InternetAddressType.unix;
     late final CoreSocket socket;
     late final int id;
     id = core.connectSocket(
@@ -169,9 +218,14 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
           socket = CoreSocket._(
             core,
             address,
-            port,
-            InternetAddress.fromRawAddress(Uint8List.sublistView(local, 2)),
-            local[0] | local[1] << 8,
+            isUnix ? 0 : port,
+            // As dart:io has it: both ends have the name of the server's.
+            isUnix
+                ? address
+                : InternetAddress.fromRawAddress(
+                    Uint8List.sublistView(local, 2),
+                  ),
+            isUnix ? 0 : local[0] | local[1] << 8,
           ).._id = id;
           ended(socket, null);
         },
@@ -495,11 +549,13 @@ final class CoreSocket extends Stream<RawSocketEvent> implements RawSocket {
     if (_isClosing) throw const SocketException.closed();
   }
 
-  /// `TCP_NODELAY` is on from the start and stays on, whatever is asked.
+  /// `TCP_NODELAY` is on from the start and stays on, whatever is asked. A
+  /// Unix socket has no such thing.
   @override
   bool setOption(SocketOption option, bool enabled) {
     _checkOpen();
-    return option == SocketOption.tcpNoDelay;
+    return option == SocketOption.tcpNoDelay &&
+        address.type != InternetAddressType.unix;
   }
 
   @override

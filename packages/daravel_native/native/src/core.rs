@@ -253,7 +253,7 @@ impl Core {
                     self.http.stop(cx!(self));
                 }
                 5 => self.pipes.connect(rec, cx!(self))?,
-                6 => self.pipes.write(rec)?,
+                6 => self.pipes.write(rec, cx!(self))?,
                 7 => self.pipes.close(of.u64()?, cx!(self)),
                 8 => {
                     let (id, paused) = (of.u64()?, of.u32()?);

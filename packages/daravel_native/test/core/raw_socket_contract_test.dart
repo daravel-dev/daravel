@@ -73,6 +73,16 @@ void main() {
     skip: core == null ? 'No library of the core in this build.' : false,
   );
 
+  group('over a Unix socket,', () {
+    group('dart:io', () => contract(RawSocket.connect, isUnix: true));
+    group('the native core', () {
+      Future<RawSocket> connect(Object host, int port, {Duration? timeout}) =>
+          CoreSocket.connect(core!, host, port, timeout: timeout);
+      contract(connect, isUnix: true);
+      unixConnects(connect);
+    }, skip: core == null ? 'No library of the core in this build.' : false);
+  }, testOn: 'linux');
+
   test(
     'a name whose first address is silent is there soon',
     () async {
@@ -110,13 +120,106 @@ void main() {
 
 Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 50));
 
-void contract(Connect connect) {
+/// The path of a socket in a directory of its own.
+InternetAddress unixAddress() {
+  final directory = Directory.systemTemp.createTempSync('daravel_unix_');
+  addTearDown(() => directory.deleteSync(recursive: true));
+  return InternetAddress('${directory.path}/s', type: InternetAddressType.unix);
+}
+
+/// What a client of a Unix socket meets as it connects. `dart:io` gives out a
+/// socket that is not connected when the queue of the server is full.
+void unixConnects(Connect connect) {
+  /// A server whose queue has room for two.
+  Future<(RawServerSocket, List<RawSocket>)> full() async {
+    final server = await RawServerSocket.bind(unixAddress(), 0, backlog: 1);
+    addTearDown(server.close);
+    return (
+      server,
+      [for (var i = 0; i < 2; i++) await connect(server.address, 5432)],
+    );
+  }
+
+  test('a full queue: the connect waits for its place', () async {
+    final (server, before) = await full();
+    var isThere = false;
+    final next = [
+      for (var i = 0; i < 5; i++)
+        connect(server.address, 5432, timeout: const Duration(seconds: 10)),
+    ];
+    unawaited(Future.wait(next).then((_) => isThere = true));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(isThere, isFalse);
+    final peers = <RawSocket>[];
+    final got = Completer<Uint8List?>();
+    server.listen((peer) {
+      peers.add(peer);
+      peer.listen((event) {
+        if (event == RawSocketEvent.read) got.complete(peer.read());
+      });
+    });
+    final sockets = await Future.wait(next);
+    sockets.first.write([1, 2, 3]);
+    expect(await got.future, [1, 2, 3]);
+    expect(peers, hasLength(7));
+    for (final socket in [...before, ...sockets, ...peers]) {
+      await socket.close();
+    }
+  });
+
+  test('a queue that stays full ends at the timeout', () async {
+    final (server, before) = await full();
+    final watch = Stopwatch()..start();
+    await expectLater(
+      connect(server.address, 5432, timeout: const Duration(milliseconds: 300)),
+      throwsA(
+        isA<SocketException>()
+            .having((e) => e.osError?.errorCode, 'errorCode', 110)
+            .having((e) => e.message, 'message', contains(server.address.host)),
+      ),
+    );
+    expect(watch.elapsedMilliseconds, inInclusiveRange(290, 3000));
+    for (final socket in before) {
+      await socket.close();
+    }
+  });
+
+  test('a name without a file and a path that is too long are for dart:io, '
+      'as is its error', () async {
+    final name = InternetAddress(
+      '@daravel-$pid-${DateTime.now().microsecondsSinceEpoch}',
+      type: InternetAddressType.unix,
+    );
+    final server = await ServerSocket.bind(name, 0);
+    addTearDown(server.close);
+    await (await connect(name, 0)).close();
+    final long = InternetAddress(
+      '/tmp/${'x' * 120}',
+      type: InternetAddressType.unix,
+    );
+    Future<Object> error(Connect connect) => connect(
+      long,
+      1,
+    ).then<Object>((socket) => socket, onError: (Object e) => e);
+    final (ours, theirs) = (
+      await error(connect),
+      await error(RawSocket.connect),
+    );
+    expect('$ours', allOf('$theirs', contains('length of path')));
+  });
+}
+
+void contract(Connect connect, {bool isUnix = false}) {
+  final onlyTcp = isUnix ? 'of TCP' : null;
   late ServerSocket server;
   late StreamIterator<Socket> accepted;
   final peers = <Socket>[];
 
   setUp(() async {
-    server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    server = await ServerSocket.bind(
+      isUnix ? unixAddress() : InternetAddress.loopbackIPv4,
+      0,
+    );
     accepted = StreamIterator(server);
   });
   tearDown(() async {
@@ -131,7 +234,8 @@ void contract(Connect connect) {
   Future<(RawSocket, Socket)> pair() async {
     final socket = await connect(server.address, server.port);
     await accepted.moveNext();
-    final peer = accepted.current..setOption(SocketOption.tcpNoDelay, true);
+    final peer = accepted.current;
+    if (!isUnix) peer.setOption(SocketOption.tcpNoDelay, true);
     peer.done.ignore();
     peers.add(peer);
     return (socket, peer);
@@ -145,28 +249,89 @@ void contract(Connect connect) {
     expect(socket.port, peer.remotePort);
     expect(socket.setOption(SocketOption.tcpNoDelay, true), isTrue);
     await socket.close();
-  });
+  }, skip: onlyTcp);
+
+  test('the path, at both ends', () async {
+    final (socket, _) = await pair();
+    expect(socket.remoteAddress, server.address);
+    expect(socket.address, server.address);
+    expect(socket.address.type, InternetAddressType.unix);
+    expect([socket.port, socket.remotePort], [0, 0]);
+    await socket.close();
+  }, skip: isUnix ? null : 'of Unix sockets');
+
+  test('no file, or nobody listens on it: an error with the path', () async {
+    final path = server.address.address;
+    Matcher fails(int code, String text) => throwsA(
+      isA<SocketException>()
+          .having((e) => e.osError?.errorCode, 'errorCode', code)
+          .having((e) => '$e', 'text', allOf(contains(text), contains(path))),
+    );
+    final file = File('$path-file')..writeAsStringSync('');
+    await expectLater(
+      connect(InternetAddress(file.path, type: InternetAddressType.unix), 5432),
+      fails(111, 'Connection refused'),
+    );
+    await server.close();
+    await expectLater(
+      connect(server.address, 5432),
+      fails(2, 'No such file or directory'),
+    );
+  }, skip: isUnix ? null : 'of Unix sockets');
+
+  test('the peer leaves with something unread, or before it is written: what '
+      'it said, an error, the end', () async {
+    for (final isUnread in [true, false]) {
+      final (socket, peer) = await pair();
+      final heard = Heard(socket);
+      await heard.says('write');
+      if (isUnread) socket.write([1]);
+      await settle();
+      peer.add([1, 2, 3]);
+      await settle();
+      peer.destroy();
+      if (!isUnread) {
+        await heard.says('readClosed');
+        expect(socket.write([1]), anyOf(0, 1));
+      }
+      await heard.says('done');
+      expect(heard.once, [
+        'write',
+        'read',
+        if (!isUnread) 'readClosed',
+        'error',
+        'closed',
+        'done',
+      ]);
+      expect(heard.bytes.takeBytes(), [1, 2, 3]);
+    }
+  }, skip: isUnix ? null : 'of Unix sockets');
 
   test('a name', () async {
     final socket = await connect('localhost', server.port);
     expect(socket.remoteAddress.address, '127.0.0.1');
     await socket.close();
-  });
+  }, skip: onlyTcp);
 
-  test('nobody listens there', () async {
-    final port = server.port;
-    await server.close();
-    await expectLater(
-      connect(InternetAddress.loopbackIPv4, port),
-      throwsA(
-        isA<SocketException>()
-            .having((e) => e.osError?.errorCode, 'errorCode', 111)
-            .having((e) => e.message, 'message', 'Connection refused')
-            .having((e) => e.osError?.message, 'os', 'Connection refused')
-            .having((e) => e.address?.address, 'address', '127.0.0.1'),
-      ),
-    );
-  }, testOn: 'linux');
+  test(
+    'nobody listens there',
+    () async {
+      final port = server.port;
+      await server.close();
+      await expectLater(
+        connect(InternetAddress.loopbackIPv4, port),
+        throwsA(
+          isA<SocketException>()
+              .having((e) => e.osError?.errorCode, 'errorCode', 111)
+              .having((e) => e.message, 'message', 'Connection refused')
+              .having((e) => e.osError?.message, 'os', 'Connection refused')
+              .having((e) => e.address?.address, 'address', '127.0.0.1'),
+        ),
+      );
+    },
+    testOn: 'linux',
+    skip: onlyTcp,
+  );
 
   test('a name that does not exist', () async {
     await expectLater(
@@ -179,43 +344,52 @@ void contract(Connect connect) {
         ),
       ),
     );
-  });
+  }, skip: onlyTcp);
 
-  test('a connect nobody answers ends at its timeout', () async {
-    // A listener whose queue is full answers no more.
-    final full = await RawServerSocket.bind(
-      InternetAddress.loopbackIPv4,
-      0,
-      backlog: 1,
-    );
-    addTearDown(full.close);
-    Object? failure;
-    final watch = Stopwatch()..start();
-    final waiting = <RawSocket>[];
-    for (var i = 0; i < 6 && failure == null; i++) {
-      try {
-        waiting.add(
-          await connect(
-            full.address,
-            full.port,
-            timeout: const Duration(milliseconds: 300),
-          ),
-        );
-      } on SocketException catch (error) {
-        failure = error;
+  test(
+    'a connect nobody answers ends at its timeout',
+    () async {
+      // A listener whose queue is full answers no more.
+      final full = await RawServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+        backlog: 1,
+      );
+      addTearDown(full.close);
+      Object? failure;
+      final watch = Stopwatch()..start();
+      final waiting = <RawSocket>[];
+      for (var i = 0; i < 6 && failure == null; i++) {
+        try {
+          waiting.add(
+            await connect(
+              full.address,
+              full.port,
+              timeout: const Duration(milliseconds: 300),
+            ),
+          );
+        } on SocketException catch (error) {
+          failure = error;
+        }
       }
-    }
-    for (final socket in waiting) {
-      await socket.close();
-    }
-    expect(
-      failure,
-      isA<SocketException>()
-          .having((e) => e.osError?.errorCode, 'errorCode', 110)
-          .having((e) => e.message, 'message', startsWith('Connection timed')),
-    );
-    expect(watch.elapsedMilliseconds, inInclusiveRange(290, 3000));
-  }, testOn: 'linux');
+      for (final socket in waiting) {
+        await socket.close();
+      }
+      expect(
+        failure,
+        isA<SocketException>()
+            .having((e) => e.osError?.errorCode, 'errorCode', 110)
+            .having(
+              (e) => e.message,
+              'message',
+              startsWith('Connection timed'),
+            ),
+      );
+      expect(watch.elapsedMilliseconds, inInclusiveRange(290, 3000));
+    },
+    testOn: 'linux',
+    skip: onlyTcp,
+  );
 
   test('events of a whole life, the peer first to end', () async {
     final (socket, peer) = await pair();
@@ -304,18 +478,23 @@ void contract(Connect connect) {
     expect(socket.write([1]), 0);
   });
 
-  test('the peer resets: an error, then the end', () async {
-    final (socket, peer) = await pair();
-    final heard = Heard(socket);
-    await heard.says('write');
-    peer.setRawOption(
-      // SO_LINGER of 0: a close is a reset.
-      RawSocketOption(1, 13, Uint8List(8)..[0] = 1),
-    );
-    peer.destroy();
-    await heard.says('done');
-    expect(heard.said, ['write', 'error', 'closed', 'done']);
-  }, testOn: 'linux');
+  test(
+    'the peer resets: an error, then the end',
+    () async {
+      final (socket, peer) = await pair();
+      final heard = Heard(socket);
+      await heard.says('write');
+      peer.setRawOption(
+        // SO_LINGER of 0: a close is a reset.
+        RawSocketOption(1, 13, Uint8List(8)..[0] = 1),
+      );
+      peer.destroy();
+      await heard.says('done');
+      expect(heard.said, ['write', 'error', 'closed', 'done']);
+    },
+    testOn: 'linux',
+    skip: onlyTcp,
+  );
 
   test('writing after this side ended its writing', () async {
     final (socket, _) = await pair();

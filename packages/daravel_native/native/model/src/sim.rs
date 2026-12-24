@@ -31,6 +31,11 @@ pub struct Sock {
     full: bool,
     pub shut: bool,
     token: Option<usize>,
+    /// The poll tells of room to write as well.
+    watched: bool,
+    /// One of this machine: its peer ends both ways at once, and the system
+    /// refuses what is written then.
+    pub local: bool,
     /// How many bytes the core wrote that the peer has not looked at.
     pub written: usize,
 }
@@ -73,6 +78,8 @@ impl World {
             full: false,
             shut: false,
             token: None,
+            watched: false,
+            local: false,
             written: 0,
         };
         self.socks.insert(self.next, sock);
@@ -176,20 +183,20 @@ pub mod mio {
     }
 
     pub trait Source {
-        fn token(&mut self, token: Option<usize>);
+        fn token(&mut self, token: Option<usize>, watched: bool);
     }
 
     pub struct Registry(());
     impl Registry {
-        pub fn register(&self, s: &mut impl Source, token: Token, _: Interest) -> io::Result<()> {
-            s.token(Some(token.0));
+        pub fn register(&self, s: &mut impl Source, token: Token, i: Interest) -> io::Result<()> {
+            s.token(Some(token.0), i.0 & 2 != 0);
             Ok(())
         }
         pub fn reregister(&self, s: &mut impl Source, token: Token, i: Interest) -> io::Result<()> {
             self.register(s, token, i)
         }
         pub fn deregister(&self, s: &mut impl Source) -> io::Result<()> {
-            s.token(None);
+            s.token(None, false);
             Ok(())
         }
     }
@@ -260,11 +267,11 @@ pub mod mio {
                 for id in std::mem::take(&mut w.ready) {
                     let Some(s) = w.socks.get(&id) else { continue };
                     let Some(token) = s.token else { continue };
-                    let both = s.fin && s.shut;
+                    let both = s.fin && (s.shut || s.local);
                     let e = event::Event {
                         token,
                         input: !s.inbox.is_empty() || s.fin || s.reset,
-                        output: s.reset || s.stage == super::Stage::Up && s.room > 0,
+                        output: s.watched && (s.reset || s.stage == super::Stage::Up && s.room > 0),
                         error: s.reset && !s.error_told,
                         hup: s.reset || both,
                         rdhup: s.fin || s.reset,
@@ -373,7 +380,7 @@ pub mod mio {
         impl TcpStream {
             fn takes(&self, b: &[u8]) -> io::Result<usize> {
                 self.on(|s| {
-                    if s.shut || s.reset {
+                    if s.shut || s.reset || s.local && s.fin {
                         return Err(ErrorKind::BrokenPipe.into());
                     }
                     let n = if s.stage == Stage::Up { s.room.min(b.len()) } else { 0 };
@@ -395,10 +402,10 @@ pub mod mio {
         }
 
         impl super::Source for TcpStream {
-            fn token(&mut self, token: Option<usize>) {
+            fn token(&mut self, token: Option<usize>, watched: bool) {
                 with(|w| {
                     if let Some(s) = w.socks.get_mut(&self.0) {
-                        s.token = token;
+                        (s.token, s.watched) = (token, watched);
                     }
                     // What it is ready for already is an event, too.
                     if w.socks.get(&self.0).is_some_and(|s| s.stage != Stage::Connecting) {
@@ -422,7 +429,7 @@ pub mod mio {
             }
         }
         impl super::Source for TcpListener {
-            fn token(&mut self, token: Option<usize>) {
+            fn token(&mut self, token: Option<usize>, _: bool) {
                 with(|w| {
                     w.listener = token;
                     w.listener_ready = token.is_some() && !w.waiting.is_empty();
@@ -452,6 +459,24 @@ pub mod listener {
     pub struct Lease;
     pub fn bind(_: SocketAddr, _: bool) -> io::Result<(super::mio::net::TcpListener, Lease, bool)> {
         Ok((super::mio::net::TcpListener(()), Lease, false))
+    }
+}
+
+/// In the place of `local.rs`.
+pub mod local {
+    use super::{Stage, mio::net::TcpStream, with};
+    use std::io;
+
+    /// The path says whether a server is there.
+    pub fn connect(path: &[u8]) -> io::Result<TcpStream> {
+        if path != b"/there" {
+            return Err(io::Error::from_raw_os_error(2));
+        }
+        Ok(TcpStream(with(|w| {
+            let id = w.add(Stage::Up);
+            w.socks.get_mut(&id).unwrap().local = true;
+            id
+        })))
     }
 }
 

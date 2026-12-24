@@ -16,6 +16,9 @@ core!(batch core http http1 pipe wire);
 mod listener {
     pub use crate::sim::listener::*;
 }
+mod local {
+    pub use crate::sim::local::*;
+}
 
 mod play;
 

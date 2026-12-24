@@ -84,6 +84,7 @@ final class CoreTransport implements daravel.ServerTransport {
         port,
         timeout: timeout,
       ),
+      unixSockets: CoreSocket.offersUnixSockets,
       log: log,
     );
     daravel.JsonCells.current = const NativeJsonCells();

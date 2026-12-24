@@ -18,7 +18,7 @@ use crate::sync::libc;
 use crate::sync::{Arc, AtomicBool, Condvar, Core, Instant, Mutex, Ordering, Waker, thread};
 
 /// Changes with every change of a signature or a record.
-pub const ABI: i32 = 5;
+pub const ABI: i32 = 6;
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
 pub(crate) static POST: OnceLock<Post> = OnceLock::new();
