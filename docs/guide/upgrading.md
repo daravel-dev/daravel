@@ -86,6 +86,10 @@ them.
   sessions in Redis or a cache store too.** It was a `503`, and a client that
   repeated it wrote twice what the route had saved. A `GET` stays a `503`
   ([Sessions](sessions.md#when-the-store-is-gone)).
+- **Read the body before the answer** (`git grep -n "terminate("`). A handler past
+  its timeout or a `terminate()` that is the first to read it gets a `StateError`;
+  it was an empty body
+  ([Operations](operations.md#requests-past-their-timeout)).
 - **End a transaction by returning or throwing, not with `COMMIT` or `ROLLBACK`
   as SQL** (`git grep -nE "'(COMMIT|ROLLBACK)"`). On PostgreSQL the later
   statements of that body fail, and so does the transaction. A migration goes on

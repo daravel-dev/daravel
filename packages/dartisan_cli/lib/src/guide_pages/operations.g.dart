@@ -406,6 +406,12 @@ query runs in it. A steady `query` or `transaction` points at the database
 client timeout longer than the request's. A stream or a WebSocket that stays
 open after its handler returned is not a request past its timeout.
 
+Read the body before the slow work. The server lets go of a body that nothing
+has read when it answers, so a handler that first asks for it after the timeout
+gets a `StateError` that says so, and so does a `terminate()` of a middleware.
+A body that was read before stays. The native engine reads one of up to
+`HTTP_NATIVE_INLINE_BODY` with the request, and that one stays too.
+
 `HTTP_CANCEL_ON_TIMEOUT=enforce` also cancels that work, so that it gives its
 connection back and does not write after the client was told it failed:
 

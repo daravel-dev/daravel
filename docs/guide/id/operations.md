@@ -403,7 +403,7 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:03fc1c37e3ee -->
+<!-- sha256:4e5730877dae -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
@@ -437,6 +437,13 @@ atau `transaction` yang terus muncul mengarah ke database (indeks yang kurang,
 row lock) atau ke pool yang terlalu kecil; `http` mengarah ke timeout klien yang
 lebih panjang daripada timeout request. Stream atau WebSocket yang tetap terbuka
 setelah handler-nya selesai bukan request yang melewati timeout.
+
+Baca body sebelum pekerjaan yang lambat. Body yang belum dibaca siapa pun dilepas
+server saat menjawab, sehingga handler yang baru memintanya setelah timeout
+mendapat `StateError` yang menjelaskannya, begitu juga `terminate()` milik
+middleware. Body yang sudah dibaca sebelumnya tetap ada. Engine native membaca
+body sampai `HTTP_NATIVE_INLINE_BODY` bersama request-nya, dan body itu juga
+tetap ada.
 
 `HTTP_CANCEL_ON_TIMEOUT=enforce` juga membatalkan pekerjaan itu, sehingga
 koneksinya dikembalikan dan ia tidak menulis lagi setelah klien diberi tahu

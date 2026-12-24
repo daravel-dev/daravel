@@ -434,6 +434,13 @@ row lock) atau ke pool yang terlalu kecil; `http` mengarah ke timeout klien yang
 lebih panjang daripada timeout request. Stream atau WebSocket yang tetap terbuka
 setelah handler-nya selesai bukan request yang melewati timeout.
 
+Baca body sebelum pekerjaan yang lambat. Body yang belum dibaca siapa pun dilepas
+server saat menjawab, sehingga handler yang baru memintanya setelah timeout
+mendapat `StateError` yang menjelaskannya, begitu juga `terminate()` milik
+middleware. Body yang sudah dibaca sebelumnya tetap ada. Engine native membaca
+body sampai `HTTP_NATIVE_INLINE_BODY` bersama request-nya, dan body itu juga
+tetap ada.
+
 `HTTP_CANCEL_ON_TIMEOUT=enforce` juga membatalkan pekerjaan itu, sehingga
 koneksinya dikembalikan dan ia tidak menulis lagi setelah klien diberi tahu
 bahwa request-nya gagal:

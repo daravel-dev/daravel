@@ -931,7 +931,8 @@ final class Request {
 
   /// Reads the raw body (once; cached). Throws
   /// [PayloadTooLargeHttpException] when [maxBodyBytes] is exceeded, checking
-  /// `content-length` first and the actual stream second.
+  /// `content-length` first and the actual stream second, and a [StateError]
+  /// when it is first asked for after the answer ([detachBody]).
   Future<List<int>> bytes() async => _bytes();
 
   /// [bytes], at once when the body is here already.
@@ -942,6 +943,7 @@ final class Request {
       _cacheHandedOut = true;
       return cached;
     }
+    _refuseGone();
     final declared = contentLength;
     if (declared != null) {
       _enforceLimit(declared);
@@ -1113,12 +1115,45 @@ final class Request {
     await subscription?.cancel();
   }
 
-  /// Lets go of the socket's body: a request upgraded to a WebSocket has
+  /// Lets go of the socket's body once the request is answered: the server
+  /// takes an unread one off the connection, one upgraded to a WebSocket has
   /// none, and the stream would keep the whole HTTP request (parser,
   /// headers, response) alive as long as the connection.
+  ///
+  /// A body that the client did send, and that nothing has read, is gone with
+  /// it: who asks for it from now on (a handler past its timeout, a
+  /// `terminate()`) gets a [StateError], not an empty one. One that was read,
+  /// or that came whole with its request, stays.
   void detachBody() {
+    if (_bodyStream != null && _declaresBody) {
+      _bodyGone = true;
+    } else {
+      _bodyBytes ??= const <int>[];
+    }
     _bodyStream = null;
-    _bodyBytes ??= const <int>[];
+  }
+
+  bool _bodyGone = false;
+
+  /// Whether the client announced a body: `dart:io` has a stream for a request
+  /// without one too.
+  bool get _declaresBody =>
+      headers.has('transfer-encoding') || (contentLength ?? 0) > 0;
+
+  /// Throws when the body went unread with the answer ([detachBody]).
+  void _refuseGone() {
+    if (!_bodyGone) {
+      return;
+    }
+    final declared = contentLength;
+    if (declared != null) {
+      _enforceLimit(declared);
+    }
+    throw StateError(
+      'The body of $methodText $path cannot be read any more: nothing had '
+      'read it when the request was answered. Read it before the answer, and '
+      'before the timeout of the request.',
+    );
   }
 
   /// Whether the body is still on the socket, unread and unclaimed:
@@ -1153,7 +1188,7 @@ final class Request {
   Stream<List<int>> _limitedBody() {
     final cached = _bodyBytes;
     final stream = _bodyStream;
-    if (cached == null) {
+    if (cached == null && !_bodyGone) {
       _bodyStream = null;
       _bodyBytes = const <int>[];
     }
@@ -1170,6 +1205,7 @@ final class Request {
       yield cached;
       return;
     }
+    _refuseGone();
     final declared = contentLength;
     if (declared != null) {
       try {
@@ -1267,6 +1303,7 @@ final class Request {
     if (_bodyRead != _BodyRead.not) {
       return _parsedBody;
     }
+    _refuseGone();
     final declared = headers.contentType;
     final type = BodyType.of(declared);
     final boundary = type.isMultipart ? multipartBoundary(declared) : null;

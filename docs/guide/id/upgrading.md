@@ -65,7 +65,7 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   ingin tetap memakai TCP.
 
 ## Yang gagal saat berjalan
-<!-- sha256:1875eb59c69f -->
+<!-- sha256:625be117ef2d -->
 
 - **Daftarkan service yang mengambil sesuatu milik satu request dengan `scoped`**,
   atau biarkan singleton menyimpan container
@@ -95,6 +95,10 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   `Retry-After`, juga dengan session di Redis atau cache store.** Dulu `503`, dan
   klien yang mengulangnya menulis dua kali apa yang sudah disimpan route. `GET`
   tetap `503` ([Session](sessions.md#saat-penyimpanannya-mati)).
+- **Baca body sebelum request dijawab** (`git grep -n "terminate("`). Handler yang
+  melewati timeout atau `terminate()` yang baru pertama kali membacanya mendapat
+  `StateError`; dulu body-nya kosong
+  ([Operasional](operations.md#request-yang-melewati-timeout)).
 - **Akhiri transaksi dengan return atau throw, bukan dengan `COMMIT` atau `ROLLBACK`
   sebagai SQL** (`git grep -nE "'(COMMIT|ROLLBACK)"`). Di PostgreSQL, statement
   berikutnya di body itu gagal, begitu juga transaksinya. Migration tetap berjalan
