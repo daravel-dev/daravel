@@ -57,7 +57,7 @@ Future<int> pinCore(
 
     final commit = await answer([
       'api',
-      'repos/$_repository/commits/tags/$tag',
+      'repos/$_repository/commits/refs/tags/$tag',
       '--jq=.sha',
     ]);
     if (commit == null) return 1;

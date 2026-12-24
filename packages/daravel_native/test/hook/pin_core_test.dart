@@ -37,7 +37,7 @@ void main() {
         if (args.first == 'api') {
           expect(
             args[1],
-            'repos/daravel-dev/daravel/commits/tags/native-core-v1.2.3',
+            'repos/daravel-dev/daravel/commits/refs/tags/native-core-v1.2.3',
           );
           return ProcessResult(0, 0, '${tagged ?? built}\n', '');
         } else if (args.first == 'release') {
