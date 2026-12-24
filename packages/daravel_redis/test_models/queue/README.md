@@ -12,6 +12,13 @@ It is a drawing of the code, made by hand. What TLC says holds for the
 drawing, within the bounds. Whoever changes one of the functions it names
 changes the model as well.
 
+`stamps.txt` names the code of each step, with a hash of it. When that code
+changes, `dart run tool/models.dart --check` (CI) is red and names the step:
+look whether it still does what the code does, change the model if not, run
+`./check.sh`, then `--stamp`. That says that somebody looked, not that the two
+agree. (`test_models/pool` in daravel is of the other kind: it runs the code
+itself.)
+
 ## Running it
 
 ```sh
@@ -25,7 +32,9 @@ changes the model as well.
 Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_WORKERS` (4), `TLC_HEAP` (6g) and
-`TLC_TIMEOUT` (465s) can be set. No test suite and no CI job runs any of this.
+`TLC_TIMEOUT` (465s) can be set. `.github/workflows/models.yml` runs every
+configuration and `mutants.sh` each week, and for a pull request that changes a
+file here; no test suite does.
 
 ## Bounds, states, time
 

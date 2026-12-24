@@ -32,6 +32,7 @@ queue, before anything reaches `main`):
 dart format --output=none --set-exit-if-changed .
 dart analyze --fatal-infos
 dart run tool/docs/generate.dart --check
+dart run tool/models.dart --check         # the models in TLA+, see below
 (cd packages/daravel && dart test)        # includes conformance, security, parity, architecture
 (cd packages/daravel_redis && dart test --tags storm)   # answers in an outage, with what it measured
 (cd packages/daravel_lints && dart test)
@@ -129,6 +130,17 @@ package's test files, `--json` gives one document. On a machine shared with
 others, start it with `taskset -c 0-3`: the number of suites at once
 follows from the processors it may use, unless the package's
 `dart_test.yaml` sets it.
+
+### Models in TLA+
+
+The coordinator, the broadcasting servers and the Redis queue have models in
+`packages/*/test_models`, drawn by hand from the code. The `stamps.txt` of a
+model names the functions, SQL and scripts that its steps stand for. When one
+of them changes, `dart run tool/models.dart --check` is red in CI and names
+the steps: look whether each still does what the code does, change the model
+where it does not, run its `check.sh` (Java 11), and then
+`dart run tool/models.dart --stamp=<model>`. `.github/workflows/models.yml`
+then runs that model with its mutants; it is not a required check.
 
 ### Secrets and local files
 
