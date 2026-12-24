@@ -118,6 +118,22 @@ void main() {
     expect(failed, hasLength(3));
   });
 
+  test('a deferred provider that one which fails has registered still '
+      'runs', () async {
+    final app = await appWith(
+      (c) => c.deferred([Late, Listener], (c) {
+        c.deferred([Late, Clock], (c) => c.singleton<Clock>((_) => Clock()));
+        throw StateError('no setting');
+      }),
+    );
+    final failed = await app.buildSingletons();
+    expect(
+      failed.keys,
+      unorderedEquals(const [BindingKey(Late), BindingKey(Listener)]),
+    );
+    expect(app.container.resolved<Clock>(), isNotNull);
+  });
+
   test(
     'leaves alone what is made already, and what may keep a scope',
     () async {

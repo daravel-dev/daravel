@@ -189,7 +189,9 @@ is refused there too, `Request.current` is `null`, log lines have no request id,
 and it is not cancelled with the first request. What would then be written for
 the whole isolate, such as `Context.add` or `setCurrentLocale`, throws a
 `StateError`. The work does stay in that request's transaction, if there was one,
-so a loop or a stream for the life of the process belongs in `runDetached`.
+and keeps what the request returned in memory for as long as it runs. A loop or a
+stream for the life of the process therefore belongs in `runDetached`, which does
+neither.
 
 A singleton that is a `Future` is made again for the next request when it fails.
 Requests that wait for the same one while it fails would wait for ever, all but

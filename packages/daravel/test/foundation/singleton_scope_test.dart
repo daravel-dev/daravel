@@ -25,6 +25,11 @@ class LazyGreeter {
   String greet() => _container.make<Visitor>().name;
 }
 
+/// Needs nothing.
+class Clock {
+  const Clock();
+}
+
 class Helper {
   Helper(this.visitor);
   final Visitor visitor;
@@ -90,6 +95,57 @@ void _tests(ScopeOpener open) {
         expect(() => c.make<Helper>(), _refuses(['Visitor', 'Helper']));
         expect(scope.get<Visitor>()!.name, 'A');
       });
+    });
+
+    test('is refused Scope.onDispose, which would end it with the first '
+        'request', () async {
+      final closed = <String>[];
+      void closes(Container c, String what) =>
+          c.currentScope!.onDispose(() => closed.add(what));
+      c
+        ..bind<Helper>((c) {
+          closes(c, 'transient');
+          return Helper(Visitor('nobody'));
+        })
+        ..singleton<LazyGreeter>((c) {
+          c.make<Helper>();
+          return LazyGreeter(c);
+        })
+        ..singleton<Greeter>((c) {
+          closes(c, 'singleton');
+          return Greeter(Visitor('nobody'));
+        });
+      await open(c, 'A', (_) {
+        expect(() => c.make<Greeter>(), _refuses(['Greeter', 'Scope']));
+        expect(
+          () => c.make<LazyGreeter>(),
+          _refuses(['LazyGreeter -> Helper -> Scope']),
+        );
+        c.make<Helper>();
+      });
+      expect(closed, ['transient'], reason: 'the one of the request itself');
+    });
+
+    test('may use Scope.onDispose of a scope it opens, and with '
+        'keepsScoped', () async {
+      final closed = <String>[];
+      c
+        ..singleton<Future<Greeter>>(
+          (c) => c.runScoped('own', (scope) {
+            scope.onDispose(() => closed.add('own'));
+            return Greeter(Visitor('nobody'));
+          }),
+        )
+        ..singleton<Helper>((c) {
+          c.currentScope!.onDispose(() => closed.add('kept'));
+          return Helper(Visitor('nobody'));
+        }, keepsScoped: true);
+      await open(c, 'A', (_) async {
+        await c.make<Future<Greeter>>();
+        expect(closed, ['own']);
+        c.make<Helper>();
+      });
+      expect(closed, ['own', 'kept']);
     });
 
     test('is refused the request, the user and the context of it', () async {
@@ -329,6 +385,18 @@ void _tests(ScopeOpener open) {
       expect((await made).visitor.name, 'nobody');
     });
 
+    test('is not cancelled with work that has no scope either', () async {
+      c.singleton<Future<Greeter>>((_) async {
+        await Future<void>.delayed(Duration.zero);
+        CancellationToken.current?.throwIfCancelled();
+        return Greeter(Visitor('nobody'));
+      });
+      final token = CancellationToken();
+      final made = token.run(() => c.make<Future<Greeter>>());
+      token.cancel('timeout');
+      expect(await made, isA<Greeter>());
+    });
+
     test('may open a scope of its own', () async {
       final seen = Completer<String>();
       c.singleton<Helper>((c) {
@@ -370,6 +438,45 @@ void _tests(ScopeOpener open) {
           ),
         );
       });
+    });
+
+    test('names the one that asks when that is made after an await', () async {
+      Future<List<String>> pathOf<T extends Object>() async {
+        final paths = <String>[];
+        await open(c, 'A', (_) async {
+          try {
+            await (c.make<Future<T>>() as Future<Object?>);
+          } on ScopeRequiredException catch (error) {
+            paths.addAll(['${error.singleton}', '${error.path}']);
+          }
+        });
+        return paths;
+      }
+
+      c
+        ..singleton<Helper>((c) => Helper(c.make()), keepsScoped: true)
+        ..singleton<Future<LazyGreeter>>((c) async {
+          await Future<void>.value();
+          c.make<Helper>();
+          return LazyGreeter(c);
+        })
+        ..singleton<Future<Greeter>>((c) async {
+          await Future<void>.value();
+          return Greeter(c.make());
+        })
+        ..singleton<Future<Clock>>((c) async {
+          await Future<void>.value();
+          await c.make<Future<Greeter>>();
+          return const Clock();
+        });
+      expect(await pathOf<LazyGreeter>(), [
+        'Future<LazyGreeter>',
+        '[Future<LazyGreeter>, Helper, Visitor]',
+      ]);
+      expect(await pathOf<Clock>(), [
+        'Future<Greeter>',
+        '[Future<Greeter>, Visitor]',
+      ]);
     });
 
     test('writes nothing for the whole isolate, and may read', () async {
@@ -427,6 +534,19 @@ void _tests(ScopeOpener open) {
         });
       }
       expect(seen, [isFormatException, isA<Greeter>()]);
+    });
+
+    test('an instance that is a future is not made again: extend keeps it, '
+        'and its error is heard', () async {
+      final heard = <Object>[];
+      await runZonedGuarded(() async {
+        c
+          ..instance<Future<Greeter>>(Future.error(const FormatException('no')))
+          ..extend<Future<Greeter>>((made, _) => made.then((it) => it));
+        await Future<void>.delayed(Duration.zero);
+      }, (error, _) => heard.add(error));
+      expect(c.bound<Future<Greeter>>(), isTrue);
+      expect(heard, [isFormatException]);
     });
 
     test('keepsScoped keeps the zones a factory opened around it', () async {

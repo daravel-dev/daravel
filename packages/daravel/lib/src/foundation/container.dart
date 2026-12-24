@@ -134,10 +134,10 @@ final class Container {
   /// The first request, job or command that asks for it builds it, and all
   /// later ones get the same instance. So [factory] is refused what belongs
   /// to that first one only, a [scoped] binding or a value of its [Scope]
-  /// ([Scope.get], `Request.current`, the user), with a
-  /// [ScopeRequiredException]; what it builds from a [bind] counts as the
-  /// singleton. Register the service with [scoped], or let it keep the
-  /// container and ask when it is used:
+  /// ([Scope.get], `Request.current`, the user) or ends with it
+  /// ([Scope.onDispose]), with a [ScopeRequiredException]; what it builds from
+  /// a [bind] counts as the singleton. Register the service with [scoped], or
+  /// let it keep the container and ask when it is used:
   ///
   /// ```dart
   /// c.singleton((c) => Reports(c)); // later: _container.make<Tenant>()
@@ -191,7 +191,13 @@ final class Container {
     final key = _canonical(BindingKey(T, name));
     final existing = _instances[key];
     if (existing != null) {
-      _keep(key, _forSingleton(key, () => decorator(existing as T, this)));
+      final made = _forSingleton(key, () => decorator(existing as T, this));
+      if (_bindings.containsKey(key)) {
+        _keep(key, made);
+      } else {
+        // An [instance]: nothing would make it again.
+        _instances[key] = made;
+      }
       return;
     }
     _extenders
@@ -334,7 +340,7 @@ final class Container {
             throw ScopeRequiredException(
               key,
               singleton: late.key,
-              path: [late.key, key],
+              path: [late.key, ..._resolutionStack, key],
             );
           }
           throw ScopeRequiredException(key);
@@ -384,16 +390,13 @@ final class Container {
       }
     }
     final building = _building = _SingletonBuild(this, key, scope);
+    final values = <Object?, Object?>{
+      ...?CancellationToken.uncancellableValues,
+      // Also in what another singleton left running: this one asks from here.
+      if (Zone.current[_scopeKey] != null) _scopeKey: building,
+    };
     try {
-      return scope == null
-          ? build()
-          : runZoned(
-              build,
-              zoneValues: <Object?, Object?>{
-                ...?CancellationToken.uncancellableValues,
-                _scopeKey: building,
-              },
-            );
+      return values.isEmpty ? build() : runZoned(build, zoneValues: values);
     } finally {
       building.scope = null;
       _building = outer;
@@ -493,12 +496,8 @@ final class Container {
       try {
         _registerDeferred(BindingKey(next.key), next.value);
       } on Object catch (error) {
-        final again = _deferred[next.key];
-        for (final MapEntry(:key, :value) in _deferred.entries) {
-          if (identical(value, again)) {
-            failed[BindingKey(key)] = error;
-          }
-        }
+        // Its other types get the same error, each in its turn.
+        failed[BindingKey(next.key)] = error;
       }
     }
     for (final MapEntry(:key, :value) in _bindings.entries.toList()) {
@@ -898,8 +897,11 @@ final class Scope {
   @internal
   void putRecord<T extends Object>(T instance) => _put(BindingKey(T), instance);
 
-  /// Registers a callback executed (LIFO) when the scope is disposed.
+  /// Registers a callback executed (LIFO) when the scope is disposed. Not in
+  /// the factory of a singleton, as [get]: it would end what later requests
+  /// still use.
   void onDispose(FutureOr<void> Function() callback) {
+    _refuseSingleton(const BindingKey(Scope));
     _ensureActive();
     _disposers.add(callback);
   }
