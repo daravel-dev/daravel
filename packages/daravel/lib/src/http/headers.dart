@@ -326,9 +326,12 @@ final class Headers implements Loggable {
 
 /// The fields of a request as [Headers.unread] describes them.
 final class _Unread {
-  _Unread(Uint8List bytes, int from, this.count) {
+  factory _Unread(Uint8List bytes, int from, int count) {
     final data = ByteData.sublistView(bytes);
     var at = from;
+    var size = 0;
+    var largest = 0;
+    var marks = 0;
     for (var i = 0; i < count; i++) {
       final name = data.getUint32(at, Endian.little);
       final both = name + data.getUint32(at + 4, Endian.little);
@@ -336,30 +339,46 @@ final class _Unread {
       if (both > largest) {
         largest = both;
       }
-      _marks |= _mark(name, bytes[at + _head]);
+      marks |= _mark(name, bytes[at + _head]);
       at += _head + both;
     }
-    fields = Uint8List(at - from)..setRange(0, at - from, bytes, from);
-    _lengths = ByteData.sublistView(fields);
+    final fields = Uint8List(at - from)..setRange(0, at - from, bytes, from);
+    return _Unread._(
+      fields,
+      ByteData.sublistView(fields),
+      count,
+      size,
+      largest,
+      marks,
+    );
   }
+
+  _Unread._(
+    this.fields,
+    this._lengths,
+    this.count,
+    this.size,
+    this.largest,
+    this._marks,
+  );
 
   /// The two lengths in front of a field.
   static const int _head = 8;
 
-  late final Uint8List fields;
+  final Uint8List fields;
 
   /// [fields], to read the lengths from.
-  late final ByteData _lengths;
+  final ByteData _lengths;
 
   final int count;
 
   /// The bytes of all names and values, and of the largest field.
-  int size = 0;
-  int largest = 0;
+  final int size;
+  final int largest;
 
   /// The [_mark] of every name: one whose mark is not in here is not there,
   /// which is so for most names a server asks for.
-  int _marks = 0;
+  final int _marks;
 
   /// One bit of 64 for a name of [length] characters that starts with
   /// [first], in either case.
@@ -413,26 +432,33 @@ final class _Unread {
 
   /// The values of the fields named [lower].
   List<String>? _scan(String lower) {
+    final fields = this.fields;
+    final lengths = _lengths;
     List<String>? values;
     for (var at = 0; at < fields.length;) {
       final from = at + _head;
-      final value = from + _length(at);
-      final end = value + _length(at + 4);
-      if (value - from == lower.length && _isNamed(from, lower)) {
-        (values ??= <String>[]).add(String.fromCharCodes(fields, value, end));
+      final value = from + lengths.getUint32(at, Endian.little);
+      final end = value + lengths.getUint32(at + 4, Endian.little);
+      if (value - from == lower.length && _isNamed(fields, from, lower)) {
+        final text = String.fromCharCodes(fields, value, end);
+        if (values == null) {
+          values = <String>[text];
+        } else {
+          values.add(text);
+        }
       }
       at = end;
     }
     return values;
   }
 
-  bool _isNamed(int from, String name) {
+  static bool _isNamed(Uint8List fields, int from, String name) {
     for (var i = 0; i < name.length; i++) {
-      var unit = fields[from + i];
-      if (unit >= 0x41 && unit <= 0x5A) {
-        unit |= 0x20;
-      }
-      if (unit != name.codeUnitAt(i)) {
+      final unit = fields[from + i];
+      final wanted = name.codeUnitAt(i);
+      final isUpper = unit <= 0x5A && unit >= 0x41;
+      // A [name] in upper case is nobody's: see [find].
+      if (unit == wanted ? isUpper : !isUpper || unit | 0x20 != wanted) {
         return false;
       }
     }

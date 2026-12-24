@@ -6,7 +6,6 @@ use std::io::{ErrorKind, IoSlice, Write};
 use std::time::Instant;
 
 use mio::Registry;
-use mio::net::TcpStream;
 
 /// What the parts of the loop share during a turn.
 pub struct Cx<'a> {
@@ -204,6 +203,11 @@ impl Batch {
 /// connection.
 const KEPT: usize = 16 * 1024;
 
+/// Parts that are no more than this together are put into one: a single piece
+/// goes out by `send`, which costs the system less than `writev`. That comes
+/// to the socket by way of the files.
+const JOINED: usize = 2048;
+
 /// Bytes the socket has not taken yet.
 #[derive(Default)]
 pub struct Out {
@@ -225,7 +229,7 @@ impl Out {
     /// Writes what waits and then `parts` (at most 6); keeps what the socket
     /// does not take. Whether it took any. A socket that fails is found by its
     /// next read, and by no `SIGPIPE`: Dart ignores that for the whole process.
-    pub fn send(&mut self, sock: &mut TcpStream, parts: &[&[u8]]) -> bool {
+    pub fn send(&mut self, sock: &mut impl Write, parts: &[&[u8]]) -> bool {
         let mut moves = false;
         while self.sent < self.b.len() {
             match sock.write(&self.b[self.sent..]) {
@@ -249,20 +253,34 @@ impl Out {
             self.b = Vec::new();
         }
         let total: usize = parts.iter().map(|p| p.len()).sum();
+        if parts.len() > 1 && total <= JOINED {
+            let mut joined = [0; JOINED];
+            let mut n = 0;
+            for p in parts {
+                joined[n..n + p.len()].copy_from_slice(p);
+                n += p.len();
+            }
+            return self.send(sock, &[&joined[..n]]) || moves;
+        }
         let mut done = 0;
         while done < total {
-            let mut skip = done;
-            let mut io = [IoSlice::new(&[]); 6];
-            let mut n = 0;
-            for p in parts.iter().take(io.len()) {
-                let from = skip.min(p.len());
-                skip -= from;
-                if from < p.len() {
-                    io[n] = IoSlice::new(&p[from..]);
-                    n += 1;
+            let taken = if let [p] = parts {
+                sock.write(&p[done..])
+            } else {
+                let mut skip = done;
+                let mut io = [IoSlice::new(&[]); 6];
+                let mut n = 0;
+                for p in parts.iter().take(io.len()) {
+                    let from = skip.min(p.len());
+                    skip -= from;
+                    if from < p.len() {
+                        io[n] = IoSlice::new(&p[from..]);
+                        n += 1;
+                    }
                 }
-            }
-            match sock.write_vectored(&io[..n]) {
+                sock.write_vectored(&io[..n])
+            };
+            match taken {
                 Ok(w) if w > 0 => done += w,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 _ => break,
@@ -281,6 +299,86 @@ impl Out {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A socket that takes so many bytes a call; at the end of `rooms`
+    /// it is full, and `usize::MAX` is an interrupted call.
+    #[derive(Default)]
+    struct Takes {
+        rooms: Vec<usize>,
+        got: Vec<u8>,
+        single: usize,
+        many: usize,
+    }
+
+    impl Write for Takes {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            assert!(!b.is_empty(), "a write of nothing");
+            self.single += 1;
+            match self.rooms.pop() {
+                None => Err(ErrorKind::WouldBlock.into()),
+                Some(usize::MAX) => Err(ErrorKind::Interrupted.into()),
+                Some(n) => {
+                    self.got.extend_from_slice(&b[..n.min(b.len())]);
+                    Ok(n.min(b.len()))
+                }
+            }
+        }
+        fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> std::io::Result<usize> {
+            self.many += 1;
+            self.write(&parts.iter().flat_map(|p| p.to_vec()).collect::<Vec<_>>())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Whatever the socket takes at a time, what is sent and what waits are the
+    /// bytes in their order, once; and small parts are one plain write.
+    #[test]
+    fn parts_go_out_in_order_however_little_the_socket_takes() {
+        let bytes: Vec<u8> = (0..3 * JOINED).map(|i| (i % 251) as u8).collect();
+        let sizes: &[&[usize]] = &[
+            &[5],
+            &[JOINED + 1],
+            &[3, 0, 2, 4],
+            &[0, 7],
+            &[JOINED - 1, 1],
+            &[1, JOINED],
+            &[9, 2, 2, JOINED, 7],
+            &[0, 0],
+            &[],
+        ];
+        for sizes in sizes {
+            let mut at = 0;
+            let parts: Vec<&[u8]> = sizes.iter().map(|n| (&bytes[at..at + n], at += n).0).collect();
+            let all = &bytes[..at];
+            let rooms = [1, 4, 6, 11, JOINED - 1, JOINED, 2 * JOINED];
+            // Miri is slow: there three of them, and one number of goes.
+            let step = if cfg!(miri) { 3 } else { 1 };
+            for room in rooms.into_iter().step_by(step) {
+                for goes in (0..4).skip(step - 1).step_by(step) {
+                    for waits in [0, 3] {
+                        let mut out = Out::default();
+                        out.keep(&bytes[bytes.len() - waits..]);
+                        let mut rooms = vec![room; goes];
+                        rooms.push(usize::MAX);
+                        let mut sock = Takes { rooms, ..Default::default() };
+                        let moves = out.send(&mut sock, &parts);
+                        assert_eq!(moves, !sock.got.is_empty());
+                        let is_joined = all.len() <= JOINED || parts.len() == 1;
+                        assert!(sock.many == 0 || !is_joined, "{sizes:?}");
+                        let mut whole = std::mem::take(&mut sock.got);
+                        assert_eq!(out.left(), waits + all.len() - whole.len());
+                        whole.extend_from_slice(&out.b[out.sent..]);
+                        assert_eq!(whole, [&bytes[bytes.len() - waits..], all].concat(), "{sizes:?} by {room}");
+                    }
+                }
+            }
+        }
+        let mut sock = Takes { rooms: vec![JOINED], ..Default::default() };
+        assert!(Out::default().send(&mut sock, &[b"head", b"", b"body"]));
+        assert_eq!((sock.single, sock.many, &sock.got[..]), (1, 0, &b"headbody"[..]));
+    }
 
     #[test]
     fn whole_records_only() {

@@ -235,31 +235,87 @@ final class MiddlewareChain {
 
   /// [run] from the core, whose [pending] result is waited for: finished
   /// too, and [late] told, so that nothing around it has to wait once more.
+  ///
+  /// A listener and no `await`: nearly every request comes by here twice, and
+  /// what follows seldom waits again.
   Future<Response> _whenAnswered(
     Request request,
     Future<Object?> pending,
     LateAnswer? late,
-  ) async {
+  ) {
     late?._isTold = true;
+    try {
+      return pending.then<Response>(
+        (result) => _whenGiven(request, result, late),
+        onError: (Object error, StackTrace stackTrace) => _told(
+          request,
+          _rescued(request, _steps.length, error, stackTrace),
+          late,
+        ),
+      );
+    } catch (_) {
+      // Not a future of Dart's own: [_run] answers for it.
+      late?._isTold = false;
+      rethrow;
+    }
+  }
+
+  /// [_whenAnswered] from the [result] on.
+  FutureOr<Response> _whenGiven(
+    Request request,
+    Object? result,
+    LateAnswer? late,
+  ) {
     FutureOr<Response> response;
     try {
-      final result = await pending;
       final answer = result is Response ? result : _answer!(result, request);
-      response = _back(
-        request,
-        _steps.length,
-        answer is Future<Response> ? await answer : answer,
-      );
+      response = answer is Future<Response>
+          ? _whenConverted(request, answer)
+          : _back(request, _steps.length, answer);
     } catch (error, stackTrace) {
       response = _rescued(request, _steps.length, error, stackTrace);
     }
-    response = _ended(request, response);
-    if (late == null) {
-      return response;
+    return _told(request, response, late);
+  }
+
+  Future<Response> _whenConverted(
+    Request request,
+    Future<Response> pending,
+  ) async {
+    final Response answer;
+    try {
+      answer = await pending;
+    } catch (error, stackTrace) {
+      return _rescued(request, _steps.length, error, stackTrace);
     }
+    // Rescues what its own steps throw: once is enough.
+    return _back(request, _steps.length, answer);
+  }
+
+  /// [response], finished, once [late] was told of it.
+  FutureOr<Response> _told(
+    Request request,
+    FutureOr<Response> response,
+    LateAnswer? late,
+  ) {
+    final ended = _ended(request, response);
+    if (late == null) {
+      return ended;
+    }
+    if (ended is Future<Response>) {
+      return _tell(late, ended);
+    }
+    late.answered(ended);
+    return ended;
+  }
+
+  static Future<Response> _tell(
+    LateAnswer late,
+    Future<Response> pending,
+  ) async {
     final Response last;
     try {
-      last = response is Future<Response> ? await response : response;
+      last = await pending;
     } catch (error, stackTrace) {
       late.failed(error, stackTrace);
       // Nobody waits for this one.

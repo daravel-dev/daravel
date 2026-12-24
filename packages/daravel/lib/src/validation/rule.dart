@@ -345,8 +345,18 @@ final class BailRule extends Rule {
 /// Whether [value] counts as empty for `required` (Laravel semantics).
 bool isEmptyValue(Object? value) => switch (value) {
   null => true,
-  String() => value.trim().isEmpty,
+  String() => isBlank(value),
   List<Object?>() => value.isEmpty,
   Map<Object?, Object?>() => value.isEmpty,
   _ => false,
 };
+
+/// `text.trim().isEmpty`, for nearly every text by its first character.
+@internal
+bool isBlank(String text) {
+  if (text.isEmpty) {
+    return true;
+  }
+  final first = text.codeUnitAt(0);
+  return (first <= 0x20 || first >= 0x7F) && text.trim().isEmpty;
+}

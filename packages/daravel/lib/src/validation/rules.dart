@@ -1771,6 +1771,10 @@ final class MaxRule extends Rule {
   Map<String, Object?> get schemaHint => {'maximum': max, 'maxLength': max};
   @override
   String? passes(ValidationContext c) {
+    final value = c.value;
+    if (value is String && !c.numeric && value.length <= max) {
+      return null; // It has no more characters than that.
+    }
     final order = _sizeAgainst(c, max);
     return order != null && order <= 0
         ? null

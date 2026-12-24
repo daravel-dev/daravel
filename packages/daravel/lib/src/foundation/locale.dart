@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'container.dart';
 
 /// The application's keyed translation lines, for the modules below
@@ -26,6 +28,19 @@ final _ApplicationLocale _application = _ApplicationLocale();
 
 final class _ApplicationLocale {
   String value = 'en';
+
+  /// Whether a scope of this isolate ever chose a locale of its own.
+  bool isChosenInScope = false;
+}
+
+/// Refuses where [currentLocale] would, for who has no use for the locale
+/// yet: the factory of a singleton may not see the one its scope chose. Where
+/// no scope ever chose one there is nothing to refuse.
+@internal
+void checkCurrentLocale() {
+  if (_application.isChosenInScope) {
+    currentLocale();
+  }
 }
 
 Scope? _scope() {
@@ -54,6 +69,7 @@ String currentLocale() {
 void setCurrentLocale(String locale) {
   final scope = _scope();
   if (scope != null) {
+    _application.isChosenInScope = true;
     scope.put<_ActiveLocale>(_ActiveLocale(locale));
   } else {
     Scope.ensureNotLeftBySingleton('setCurrentLocale');

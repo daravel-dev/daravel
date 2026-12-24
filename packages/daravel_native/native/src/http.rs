@@ -743,7 +743,8 @@ impl Https {
                     *cx.budget = cx.budget.saturating_sub(n);
                     self.data(k, &scratch[..n], cx);
                     // On Unix a short read means there is no more, and the
-                    // next bytes raise a new event.
+                    // next bytes raise a new event. (pipe.rs names what else
+                    // ends a read early.)
                     if cfg!(unix) && !closed && n < scratch.len() {
                         break;
                     }
