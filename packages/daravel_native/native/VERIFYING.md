@@ -23,8 +23,8 @@ there without a fault. Two can never pass, because the time is the core's own
 `a_flood_after_the_close_is_cut_off`. The connections end before the test has
 sent enough. We do not change the limits of the core for that.
 
-The tests of `listener.rs` are left out under Miri, which has no
-`SO_REUSEPORT`.
+The tests of `listener.rs` and those over Unix sockets are left out under Miri,
+which has neither `SO_REUSEPORT` nor `AF_UNIX`.
 
 ## Kani: every input up to a bound
 

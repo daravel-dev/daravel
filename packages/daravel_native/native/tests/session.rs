@@ -2127,8 +2127,9 @@ fn a_client_that_reads_is_not_cut_while_dart_adds_to_its_answer() {
 
 // ---- sockets of this machine ----
 
-/// With the error numbers of Linux, where Dart asks for them.
-#[cfg(target_os = "linux")]
+/// With the error numbers of Linux, where Dart asks for them. Miri has no Unix
+/// sockets.
+#[cfg(all(target_os = "linux", not(miri)))]
 mod local {
     use std::io::{Read, Write};
     use std::net::Shutdown;

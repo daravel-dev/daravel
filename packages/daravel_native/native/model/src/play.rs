@@ -365,6 +365,8 @@ struct Peer {
     asks: Option<usize>,
     /// Dart ended its side.
     shut: bool,
+    /// When Dart closed it.
+    closed: Option<u64>,
 }
 
 impl Hash for Peer {
@@ -375,7 +377,9 @@ impl Hash for Peer {
         let flags = [self.is_client, self.fin, self.reset, self.connected, self.opened, self.ended];
         let more = [self.gone, self.paused, self.let_go, self.silent, self.local, self.shut];
         (self.sock, self.id, &self.sent, self.seen, self.sends, self.asked, self.owes, self.said, self.writes).hash(to);
-        (self.asks, ago, flags, more).hash(to);
+        // Later than the time it has then makes no difference.
+        let closed = self.closed.map(|t| (now - t).min(LINGER));
+        (self.asks, closed, ago, flags, more).hash(to);
     }
 }
 
@@ -411,6 +415,8 @@ pub struct Play {
 }
 
 const BODY: usize = 100;
+/// As in `pipe.rs`, in milliseconds.
+const LINGER: u64 = 10_000;
 /// What the core reads ahead of a body, as in `build.rs`.
 const WINDOW: usize = 64;
 /// Smaller than what the core may have for Dart, so that some of it waits.
@@ -785,7 +791,7 @@ impl Play {
             Closes(i) => {
                 let silent = self.core.backlog() == 0;
                 let p = &mut self.peers[i];
-                (p.let_go, p.silent) = (true, silent);
+                (p.let_go, p.silent, p.closed) = (true, silent, Some(sim::with(|w| w.now)));
                 let rec = record(7, &[&p.id.to_le_bytes()]);
                 return self.say(rec);
             }
@@ -1099,8 +1105,10 @@ impl Play {
             if p.local && p.fin && !p.reset && !p.let_go && !p.gone && got < p.said {
                 return Err(format!("Dart never hears that peer {i} refused what was for it"));
             }
-            if !p.reset && !(p.local && p.fin) && !(p.let_go && p.id == 0 && self.aborted.contains(&i)) && got < p.said
-            {
+            // One that took nothing for so long after Dart closed it is cut.
+            let is_late = p.closed.is_some_and(|t| sim::with(|w| w.now) - t >= LINGER);
+            let is_cut = is_late || p.let_go && p.id == 0 && self.aborted.contains(&i);
+            if !p.reset && !(p.local && p.fin) && !is_cut && got < p.said {
                 return Err(format!("peer {i} got {got} of the {} bytes of its answers", p.said));
             }
             if p.asks.is_some() && p.listens() {
@@ -1166,6 +1174,7 @@ impl Peer {
             writes: 0,
             asks: None,
             shut: false,
+            closed: None,
         }
     }
 

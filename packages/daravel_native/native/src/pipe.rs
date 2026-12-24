@@ -617,12 +617,12 @@ fn code(e: &io::Error) -> u32 {
 }
 
 #[cfg(test)]
+#[cfg(all(target_os = "linux", not(miri)))] // Miri has no Unix sockets.
 mod tests {
     use super::*;
     use crate::batch::Queue;
 
     /// What waits would never be sent, and Dart would never hear of it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_poll_that_refuses_a_socket_loses_it() {
         let place = std::env::temp_dir().join(format!("dn-{}-refused", std::process::id()));
