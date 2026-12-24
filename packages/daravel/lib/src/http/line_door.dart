@@ -5,24 +5,19 @@ import 'package:meta/meta.dart';
 /// Decides, for each request, whether the line for a handler is too long to
 /// join.
 ///
-/// The requests before it, times what each turn took lately, are how long it
-/// would wait; for longer than [limitUs] it is refused. What a turn takes is
-/// read only while all of them are taken: with one to spare they come back as
-/// requests come, which says nothing of what the worker can do. So nothing is
-/// known of an earlier line, or of a storm: once a turn is free, all that was
-/// read is over. When none has come back for longer than one takes, the first
-/// in line tells as well, by how long it has waited.
-///
-/// A line that is long is not a storm yet: a burst is answered one after the
-/// other, and so are the requests of a fixed number of clients, each of whom
-/// sends the next one after an answer. So the line may become as long again as
-/// it was when the first turn came back, and whoever is in it stays. In a
-/// storm others come on top: each refusal takes one place off that allowance,
-/// and once nothing is left of it, who has waited one and a half times the
-/// limit is sent away. The allowance is good for a wait as long as that too;
-/// for any wait in a line that the server itself makes (`isOurs`): without
-/// `HTTP_MAX_CONCURRENCY=auto` those in it would be at work, each waiting for
-/// a query at a time.
+/// The requests before it, times what a turn took in the last round in which
+/// all of them were taken, are how long it would wait; for longer than
+/// [limitUs] it is refused. Once a turn is free, all that was read is over, so
+/// nothing is known of an earlier line or a storm; and when none has come back
+/// for longer than one takes, the first in line tells as well, by its age. The
+/// line may become as long again as it was when the first turn came back, and
+/// whoever is in it stays: a burst, or a fixed number of clients who each send
+/// the next request after an answer, is no storm. In one, others come on top:
+/// each refusal takes one place off that allowance, and once nothing is left of
+/// it, who has waited one and a half times the limit is sent away. The
+/// allowance is good for a wait as long as that too, or for any in a line that
+/// the server itself makes (`isOurs`): without `HTTP_MAX_CONCURRENCY=auto`
+/// those in it would be at work, each waiting for a query at a time.
 ///
 /// It knows no gate and no clock, and works for each request in the same few
 /// steps, however long the line is.
