@@ -21,6 +21,7 @@ import 'pg_client.dart';
 import 'pg_errors.dart';
 import 'pg_kept_types.dart';
 import 'pg_login.dart';
+import 'pg_plain_write.dart';
 import 'pg_session_state.dart';
 import 'pg_shared_reads.dart';
 import 'pg_statement.dart';
@@ -193,8 +194,9 @@ abstract final class _Call<T> {
   bool get reused => _is(_reused);
   set reused(bool value) => _set(_reused, value);
 
-  /// The statements its transaction owed, which go in front of its own and
-  /// have not been completed yet ([_WireTransaction.owed]).
+  /// The statements that go in front of its own and have not been completed
+  /// yet: those its transaction owed ([_WireTransaction.owed]), or outside of
+  /// one what [PgPlainWrite.front] gave.
   List<PgStatement> paying = const <PgStatement>[];
 
   /// Whether the BEGIN of its transaction goes with it.
@@ -1101,7 +1103,18 @@ final class PgWireConnection implements PgConnection {
     final tag = String.fromCharCodes(_bytes, start, stop);
     if (call.paying case [final paid, ...final rest]) {
       call.paying = rest;
-      _session.commandComplete(tag, paid.hints);
+      if (call.transaction != null) {
+        _session.commandComplete(tag, paid.hints);
+      } else if (identical(paid, pgPlanAsUsual)) {
+        _hasPlanAsUsual = true;
+      } else {
+        call
+          ..hasValue = false
+          ..statement.plainWrite!.checked(
+            call.generation,
+            isByKey: tag == 'SELECT 1',
+          );
+      }
       return;
     }
     // The digits at its end: `INSERT 0 3`, `SELECT 12`.
@@ -1131,6 +1144,7 @@ final class PgWireConnection implements PgConnection {
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
       _prepared.clear();
       _leftOver.clear();
+      _hasPlanAsUsual = false;
     } else if (call.statement.hints.makesTemporary(tag)) {
       // The server looks for the tables of a kept statement again when the
       // search path changes, but not when a temporary table comes to hide one.
@@ -1184,7 +1198,11 @@ final class PgWireConnection implements PgConnection {
     }
     if (call.error != null &&
         (call.paying.isNotEmpty || (call.opens && status == _idle))) {
-      call.transaction!.refused = call.error;
+      if (call.transaction case final transaction?) {
+        transaction.refused = call.error;
+      } else if (_runsWithoutFront(call)) {
+        return;
+      }
     }
     if (call.named) {
       if (_preparing.isNotEmpty) {
@@ -1246,16 +1264,7 @@ final class PgWireConnection implements PgConnection {
             _nextRead(reads);
             return;
           }
-          try {
-            call.asker?.run(TransactionLevel.throwIfGivenUp);
-          } catch (error) {
-            // Nobody asks for it any more, so this is its answer.
-            call
-              ..error = error
-              ..answered = true;
-          }
-          if (call.error == null) {
-            _send(call);
+          if (_isSentAgain(call)) {
             return;
           }
         }
@@ -1287,6 +1296,44 @@ final class PgWireConnection implements PgConnection {
       });
     }
     _finished(call);
+  }
+
+  /// Sends [call], of which nothing has run, once more, unless nobody asks for
+  /// it any more: then that is its answer.
+  bool _isSentAgain(_Call<Object?> call) {
+    try {
+      call.asker?.run(TransactionLevel.throwIfGivenUp);
+    } catch (error) {
+      call
+        ..error = error
+        ..answered = true;
+      return false;
+    }
+    _send(call);
+    return true;
+  }
+
+  /// Whether [call] is sent again, since what went in front of it failed
+  /// ([PgPlainWrite.front]): the server came to nothing of [call] itself then,
+  /// and that error is none of its caller's. Not one that was stopped.
+  bool _runsWithoutFront(_Call<Object?> call) {
+    if (call.cancelled || _isStopped(call) || _status != _idle) {
+      return false;
+    }
+    if (call.error case PgServerError(code: '26000')) {
+      // The server has it no more: `DEALLOCATE ALL` in a function, for one.
+      _hasPlanAsUsual = false;
+    } else {
+      _plansEachTime = false;
+    }
+    call
+      ..paying = const <PgStatement>[]
+      ..hasValue = false
+      ..error = null
+      ..answered = false
+      ..named = false
+      ..reused = false;
+    return _isSentAgain(call);
   }
 
   /// Whether the server stopped [call], for its cancel or for another reason.
@@ -1711,13 +1758,20 @@ final class PgWireConnection implements PgConnection {
           ..reused = true
           ..columns = kept.columns;
         _mark(writer, call);
-        _pay(writer, owed);
+        final List<PgStatement> front;
+        if (transaction == null && _plansEachTime) {
+          front = _frontOf(statement);
+          _payFront(writer, call, front);
+        } else {
+          front = owed;
+          _pay(writer, owed);
+        }
         writer
           ..bind(statement.nameText, parameters)
           ..executeAndSync();
         _leftOver.clear();
         call
-          ..paying = owed
+          ..paying = front
           ..opens = transaction != null && !transaction.begun;
         transaction?.paid();
         return;
@@ -1790,6 +1844,48 @@ final class PgWireConnection implements PgConnection {
         ..bind(_unnamed, const <Object?>[])
         ..execute();
     }
+  }
+
+  /// Whether the session has every statement planned for its values because the
+  /// driver set it so ([plansEachTime]), and whether it keeps [pgPlanAsUsual].
+  bool _plansEachTime = false;
+  bool _hasPlanAsUsual = false;
+
+  @override
+  void plansEachTime() => _plansEachTime = true;
+
+  /// What goes in front of [statement], which is kept and runs outside a
+  /// transaction: inside one [pgPlanAsUsual] would last to its end, and reach
+  /// the reads behind it. In a session that has been changed the application
+  /// may have set the same.
+  List<PgStatement> _frontOf(PgStatement statement) =>
+      _status == _idle && _reads == null && !_session.isDirty
+      ? statement.plainWrite?.front(_statements.generation) ??
+            const <PgStatement>[]
+      : const <PgStatement>[];
+
+  void _payFront(
+    PgWriter writer,
+    _Call<Object?> call,
+    List<PgStatement> front,
+  ) {
+    if (front.isEmpty) {
+      return;
+    }
+    if (!identical(front.first, pgPlanAsUsual)) {
+      // The row it gives is not for the caller.
+      call.hasValue = true;
+      _pay(writer, front);
+      return;
+    }
+    if (!_hasPlanAsUsual) {
+      writer
+        ..closeStatement(pgPlanAsUsual.name)
+        ..parse(pgPlanAsUsual.name, pgPlanAsUsual.text, const <Object?>[]);
+    }
+    writer
+      ..bind(pgPlanAsUsual.nameText, const <Object?>[])
+      ..execute();
   }
 
   /// Whether the statement of [call] is prepared by name, or runs as the one
@@ -2612,6 +2708,7 @@ final class PgWireConnection implements PgConnection {
 
   /// Puts the session back to what it was when it opened.
   Future<void> reset() async {
+    _plansEachTime = false;
     await _script('DISCARD ALL', _settings.connectTimeout, null);
     _session.clear();
     await _settings.onOpen(this);

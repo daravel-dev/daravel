@@ -903,14 +903,18 @@ final class PostgresDriver
   /// it does one that is not. By itself it goes over to a plan for any value
   /// after five runs; with a value that is rare in the table that plan can
   /// take a hundred times as long. A role or a database with a setting of its
-  /// own keeps it. PostgreSQL before 12 has no such setting.
+  /// own keeps it. PostgreSQL before 12 has no such setting. A write that one
+  /// plan serves for any values gets it all the same ([pgPlanAsUsual]).
   Future<void> _planEachTime(PgConnection connection) async {
     try {
-      await connection.execute(
+      final set = await connection.execute(
         "SELECT set_config('plan_cache_mode', 'force_custom_plan', false) "
         "WHERE current_setting('plan_cache_mode', true) = 'auto'",
         const [],
       );
+      if (set == 1) {
+        connection.plansEachTime();
+      }
     } on pg.ServerException catch (error) {
       if (error.severity != pg.Severity.error ||
           !connection.isOpen ||

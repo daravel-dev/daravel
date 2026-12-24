@@ -91,6 +91,10 @@ abstract interface class PgConnection implements PgSession {
   /// Whether it prepares statements by name and keeps them.
   bool get keepsStatements;
 
+  /// Tells that the session has every statement planned for its values because
+  /// the driver has set it so, and nobody else.
+  void plansEachTime();
+
   /// Whether no transaction is open, or failed and not rolled back.
   bool get isIdle;
 
@@ -570,6 +574,9 @@ final class PackageConnection extends _PackageSession implements PgConnection {
 
   @override
   bool get keepsStatements => false;
+
+  @override
+  void plansEachTime() {}
 
   @override
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body) async {

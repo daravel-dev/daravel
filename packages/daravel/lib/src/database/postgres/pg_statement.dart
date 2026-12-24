@@ -11,6 +11,7 @@ import '../result_buffer.dart';
 import '../row_buffer.dart';
 import '../statement_cache.dart';
 import 'pg_kept_types.dart';
+import 'pg_plain_write.dart';
 import 'pg_session_state.dart';
 import 'pg_shared_reads.dart';
 
@@ -123,6 +124,10 @@ final class PgStatement {
     }
   }
 
+  /// For [sql] that the client itself sends in front of another statement: a
+  /// fixed text that leaves nothing behind in the session, whatever it calls.
+  PgStatement.ofWire(this.sql) : hints = SqlSessionHints.none, hasStar = false;
+
   /// The text.
   final String sql;
 
@@ -169,6 +174,9 @@ final class PgStatement {
 
   /// Whether it may share a connection with others, as its text says.
   late final bool isRead = isPlainRead(sql);
+
+  /// What one plan for any values is good for; null for most statements.
+  late final PgPlainWrite? plainWrite = PgPlainWrite.of(sql);
 
   /// What its runs were like, kept only while reads share connections.
   final PgReadHistory history = PgReadHistory();
