@@ -34,7 +34,8 @@ without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_WORKERS` (4), `TLC_HEAP` (6g) and
 `TLC_TIMEOUT` (465s) can be set. `.github/workflows/models.yml` runs every
 configuration and `mutants.sh` each week, and for a pull request that changes a
-file here; no test suite does.
+file here. No test suite does; one runs `QueueTrace.tla`, see
+[below](#are-real-runs-in-it).
 
 ## Bounds, states, time
 
@@ -102,6 +103,45 @@ TLC gives a trace for each of the first five.
   the job looks like the first worker's reservation, which removes it: lost. Not
   in the model; `queue:retry` of this version refuses such a job.
 
+## Are real runs in it?
+
+`QueueTrace.tla` puts a recorded run of the real queue beside the model: is
+there an order of the model's steps that does what was recorded, with the same
+arguments and the same answers? `test/queue_traces_test.dart` records the runs
+and asks TLC. It needs a Redis in `DARAVEL_TEST_REDIS`, Java, and the
+`tla2tools.jar` of `TLA2TOOLS` or the one that `check.sh` has loaded; without
+one of them it is skipped and says which.
+
+```sh
+DARAVEL_TEST_REDIS=redis://127.0.0.1:6379/15 TLA2TOOLS=/path/tla2tools.jar \
+  dart test test/queue_traces_test.dart
+```
+
+Ten short stories, on lists and on streams: two workers in isolates of their
+own, `queue:retry`, the master's hand-back, `failed_jobs` in a SQLite file.
+Nothing in `lib/` knows of it. Each process reaches Redis through a proxy of
+the test, which wraps every script of the driver in one that appends its result
+to a list, in the same step; the steps on `failed_jobs` are appended by a
+database driver around the real one, and the story holds the other processes
+where their order matters. A script the proxy does not know, a call without a
+record or a statement it cannot place is an error of the recording, never a
+fit.
+
+The same test takes a guard out of a script on its way to Redis and wants the
+run refused at that script: the identity of the reservation in `touch`,
+`release`, `delete`, `reclaim` and `state`, the job that is gone in `state`,
+and both answers of `push`. Not found by any story:
+
+- the attempts beside the identity, in all five: they differ only beside a
+  worker of 1.32, which is in `Mixed` and in `queue_reservation_test.dart`;
+- a `touch`, `release` or `reclaim` by the owner of a job that waits again.
+  With one job and one report of a death nobody gets there.
+  `queue_beyond_model_test.dart` does, with a second job and with a hand-back
+  that names no reservation, and plays the lost reply of a removal.
+
+A run that fits is one that the model has. It does not say that every run of
+the queue is, nor that the model is right, nor anything about time.
+
 ## What it does not say
 
 - Nothing about a job queue with its `failed_jobs` in the same database: there
@@ -116,7 +156,7 @@ TLC gives a trace for each of the first five.
   goes the way of a failing worker.
 - A script is one step. How the list and the stream engine do that step is for
   the tests (`queue_races_test.dart`, `queue_reservation_test.dart`), which
-  play the traces against a real Redis.
+  play the traces against a real Redis, and for `queue_traces_test.dart`.
 - Redis keeps what it has acknowledged. A failover that loses writes, or an
   evicted key, is not in the model.
 - An identity (`reservation`) is taken to be unique. It is a random number of
