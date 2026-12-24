@@ -116,4 +116,14 @@ void main() {
       expect(await saves(work), isTrue);
     }
   });
+
+  test('a write that the factory of a singleton leaves running does', () async {
+    app.container.singleton<Future<int>>((_) async {
+      await Future<void>.delayed(Duration.zero);
+      expect(Scope.current, isNull);
+      await notes().insert({'body': 'a'});
+      return notes().count();
+    });
+    expect(await saves(() => app.container.make<Future<int>>()), isTrue);
+  });
 }
