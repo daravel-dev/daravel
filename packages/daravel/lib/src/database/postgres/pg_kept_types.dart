@@ -169,7 +169,7 @@ bool pgHasMoment(String sql) {
   if (!_moment.hasMatch(sql)) {
     return false;
   }
-  if (_hidesLiterals.hasMatch(sql)) {
+  if (sql.length > _long || _hidesLiterals.hasMatch(sql)) {
     return true; // Where a literal begins is not looked at more closely.
   }
   return _literal
@@ -177,6 +177,11 @@ bool pgHasMoment(String sql) {
       .map((literal) => literal.group(0)!)
       .any((text) => text.startsWith("'") && _moment.hasMatch(text));
 }
+
+/// From here on a text is not looked through piece by piece, on the event loop
+/// of all requests. A literal of megabytes is more than [_literal] can take: it
+/// ends in a stack overflow.
+const int _long = 64 * 1024;
 
 final RegExp _moment = RegExp(
   r'(?<![a-z])(?:now|today|tomorrow|yesterday)(?![a-z])',
@@ -212,16 +217,17 @@ bool pgMayRename(String sql) {
       final name = _setting.firstMatch(text)?.group(1);
       return name == null || !_isHarmless(name);
     case 'select' || 'with' || 'values' || 'table':
-      return _called
-          .allMatches(text)
-          .map((call) => call.group(1)!.toLowerCase())
-          .any(
-            (name) => name == 'set_config'
-                ? !_setsHarmless(text)
-                : !_words.contains(name) &&
-                      !_plainOfServer.hasMatch(name) &&
-                      !isPlainFunction(name),
-          );
+      return text.length > _long ||
+          _called
+              .allMatches(text)
+              .map((call) => call.group(1)!.toLowerCase())
+              .any(
+                (name) => name == 'set_config'
+                    ? !_setsHarmless(text)
+                    : !_words.contains(name) &&
+                          !_plainOfServer.hasMatch(name) &&
+                          !isPlainFunction(name),
+              );
     case 'do' || 'call' || 'explain' || 'execute' || 'discard' || null:
       return true;
     default:
@@ -243,8 +249,8 @@ final RegExp _setConfigOf = RegExp(
   caseSensitive: false,
 );
 
-/// Every name before a parenthesis, without its schema. It begins where a word
-/// does: from each letter of a long one it would be looked for to its end.
+/// Every name before a parenthesis, without its schema. Only from its first
+/// letter: tried from each, a file in base64 would take seconds.
 final RegExp _called = RegExp(
   r'(?<![\w$\u0080-\uffff])([\w$\u0080-\uffff]+)"?\s*\(',
 );
