@@ -50,7 +50,7 @@ ServerTransport nativeTransport(Env env) => switch (_usesCore(env)) {
     env,
     note:
         'HTTP_NATIVE_BACKEND is not set: the native engine takes relic_native, '
-        'since ${CoreTransport.missing(loadError: NativeCore.loadError)}',
+        'since ${CoreTransport.missing(error: NativeCore.error)}',
   ),
 };
 
@@ -59,7 +59,7 @@ ServerTransport nativeTransport(Env env) => switch (_usesCore(env)) {
     switch (env.string('HTTP_NATIVE_BACKEND', '').trim()) {
       'core' => (true, named: true),
       'relic' => (false, named: true),
-      '' => (NativeCore.isInBuild, named: false),
+      '' => (NativeCore.instance != null, named: false),
       final other => throw ConfigException(
         'HTTP_NATIVE_BACKEND "$other" is not a backend of the native engine: '
         "use core or relic, or leave it out: Daravel's own core then serves "

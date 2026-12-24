@@ -62,17 +62,13 @@ final class CoreTransport implements daravel.ServerTransport {
   final String? note;
 
   /// Why there is no library to serve with, in sentences: that of this build
-  /// does not load ([loadError]), the platform has none ([pins] says which
+  /// does not work ([error]), the platform has none ([pins] says which
   /// have), or the build went without.
   @internal
-  static String missing({
-    Abi? abi,
-    CorePins? pins = corePins,
-    String? loadError,
-  }) {
-    if (loadError != null) {
+  static String missing({Abi? abi, CorePins? pins = corePins, String? error}) {
+    if (error != null) {
       return "the library of Daravel's own native core (experimental) in "
-          'this build does not load on this machine: $loadError.';
+          'this build does not work on this machine: $error.';
     }
     final target = '${abi ?? Abi.current()}'.replaceFirst('_', '-');
     const place =
@@ -114,7 +110,7 @@ final class CoreTransport implements daravel.ServerTransport {
   ) async {
     if (NativeCore.instance == null) {
       throw daravel.ServerTransportUnavailable(
-        missing(loadError: NativeCore.loadError),
+        missing(error: NativeCore.error),
       );
     }
     final address =
@@ -187,9 +183,8 @@ final class CoreTransport implements daravel.ServerTransport {
   );
 
   @override
-  Future<String?> unavailableReason() async => NativeCore.instance == null
-      ? missing(loadError: NativeCore.loadError)
-      : null;
+  Future<String?> unavailableReason() async =>
+      NativeCore.instance == null ? missing(error: NativeCore.error) : null;
 }
 
 final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {

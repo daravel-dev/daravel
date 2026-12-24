@@ -119,32 +119,35 @@ final class NativeCore implements Finalizable {
   /// is no library here.
   static NativeCore? get instance {
     if (_instance case final core?) return core;
-    if (!isInBuild) return null;
-    return _instance = _open();
+    if (!(_loaded ??= _load())) return null;
+    final core = _open();
+    _error = core == null ? 'the system gave it no event loop or thread' : null;
+    return _instance = core;
   }
 
-  /// Whether this build has a library of the core that works here.
+  /// Why the library of this build gives no [instance]; `null` when it does,
+  /// or when the build has none.
   @internal
-  static bool get isInBuild => _loaded ??= _load();
-
-  /// What is wrong with the library of this build; `null` when nothing is,
-  /// or when it has none.
-  @internal
-  static String? get loadError => isInBuild ? null : _loadError;
-  static String? _loadError;
+  static String? get error => instance == null ? _error : null;
+  static String? _error;
 
   static bool _load() {
     try {
       if (dnAbi() != coreAbi) {
-        _loadError = 'it is of another version of daravel_native';
+        _error = 'it is of another version of daravel_native';
       } else if (dnInit(NativeApi.initializeApiDLData) != 0) {
-        _loadError = 'it does not work with this version of Dart';
+        _error = 'it does not work with this version of Dart';
       }
-      return _loadError == null;
+      return _error == null;
     } on ArgumentError catch (error) {
       final message = '${error.message}';
       if (!message.contains('No asset with id')) {
-        _loadError = message.replaceAll(RegExp(r'\s+'), ' ').trim();
+        // The last part names the file and what the system said of it.
+        final at = message.lastIndexOf('Failed to load dynamic library');
+        _error = message
+            .substring(at < 0 ? 0 : at)
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .replaceFirst(RegExp(r'[. ]+$'), '');
       }
       return false;
     }

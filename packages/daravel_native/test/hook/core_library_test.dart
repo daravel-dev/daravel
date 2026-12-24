@@ -278,6 +278,7 @@ void main() {
       expect(errors, contains('set `core: false`'));
       expect(errors, contains('`core_lib: <path>`'));
       expect(errors, contains('`core: true` in the same place stops'));
+      expect(errors, contains('"Build must be rerun"'));
       expect(errors, isNot(contains('#0 ')), reason: 'no stack trace');
       expect(files, isEmpty);
       // A dependency that is not there: the hook is run again.
@@ -292,7 +293,7 @@ void main() {
     asked.clear();
     stalls = 3;
     await goesOn('TimeoutException', timeoutMs: 500);
-    expect(asked, hasLength(4), reason: 'two attempts');
+    expect(asked, hasLength(2), reason: 'each build would wait for it again');
 
     final gone = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final port = gone.port;

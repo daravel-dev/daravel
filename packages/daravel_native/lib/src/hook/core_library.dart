@@ -68,9 +68,10 @@ Future<void> buildCore(
         if (strict) rethrow;
         // Shown by `dart run` and `dart build cli`, though the hook succeeds.
         stderr.writeln(
-          'WARNING: ${error.message} This build goes on without it, and the '
-          'next one tries again. `core: true` in the same place stops a '
-          'build that cannot fetch it.',
+          'WARNING: ${error.message} This build goes on without it. The next '
+          'one tries again, which is all that a line "Build must be rerun" '
+          'means here. `core: true` in the same place stops a build that '
+          'cannot fetch it.',
         );
         // A hook that succeeds is not run again until what it depends on
         // changes, and the network is nothing it can name. A file that is
@@ -101,7 +102,8 @@ enum Patience {
     fetch: Duration(minutes: 2),
   ),
 
-  /// Of one that goes on without it, and pays this each time.
+  /// Of one that goes on without it, and pays this each time: it asks again
+  /// only a server that answered with an error of its own.
   short(
     attempts: 2,
     connect: Duration(seconds: 5),
@@ -201,7 +203,8 @@ Future<List<int>> _fetch(
       final refused =
           error is _ProxySettingException ||
           error is HttpException && error.message.startsWith('status 4');
-      if (attempt == patience.attempts || refused) {
+      final silent = patience == Patience.short && error is! HttpException;
+      if (attempt == patience.attempts || refused || silent) {
         throw InfraError(
           message:
               'daravel_native could not fetch its library from $url: $error. '

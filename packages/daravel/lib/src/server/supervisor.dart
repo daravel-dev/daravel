@@ -1513,7 +1513,7 @@ final class Supervisor {
   }
 
   static Future<void> _runWorker(_WorkerSpawn spawn, ServeGuard guard) async {
-    ServerEngine.tellsChoice = spawn.index == 0;
+    ServerEngine.tellsChoice = spawn.index == 0 && spawn.generation == 1;
     final control = ReceivePort('daravel-worker-${spawn.index}');
     final channel = RemoteCoordinatorChannel(
       spawn.coordinator,

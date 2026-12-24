@@ -33,13 +33,13 @@ void main() {
     }
   });
 
-  test('the build has one that does not load: the reason', () {
+  test('the build has one that does not work: the reason', () {
     final reason = CoreTransport.missing(
       abi: Abi.linuxX64,
       pins: pins,
-      loadError: 'it is of another version of daravel_native',
+      error: 'it is of another version of daravel_native',
     );
-    expect(reason, contains('does not load on this machine: it is of another'));
+    expect(reason, contains('does not work on this machine: it is of another'));
     expect(reason, isNot(contains('`core: true`')));
   });
 

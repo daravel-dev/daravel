@@ -1056,7 +1056,7 @@ final class ServerEngine {
   static final Set<String> _engineWarnings = <String>{};
 
   /// Whether a server of this isolate logs [ServerTransportInfo.note]: of the
-  /// workers of a process, the first alone does.
+  /// workers of a process, the first alone does, and not its replacement.
   @internal
   static bool tellsChoice = true;
   final Completer<void> _done = Completer<void>();
