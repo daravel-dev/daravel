@@ -403,13 +403,15 @@ Penolakan yang terus-menerus (`http_requests_shed_total`) berarti server
 butuh lebih banyak isolate atau instance, bukan batas yang lebih tinggi.
 
 ## Request yang melewati timeout
-<!-- sha256:4e5730877dae -->
+<!-- sha256:f9b30e7bacf6 -->
 
 Request yang handler-nya belum menjawab dalam `HTTP_REQUEST_TIMEOUT` (30 detik,
 atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
 handler-nya, tetapi Dart tidak bisa menghentikan handler yang sedang berjalan:
 pekerjaannya terus berjalan sampai selesai, memegang koneksi database-nya, dan
 masih bisa melakukan commit setelah klien diberi tahu bahwa request-nya gagal.
+Namun scope-nya berakhir bersama jawaban itu: service scoped yang sedang dipakai
+pekerjaan tersebut dibuang, dan memintanya lagi setelah itu melempar `StateError`.
 `HTTP_CANCEL_ON_TIMEOUT=observe`, nilai default, tidak mengubah hal itu, tetapi
 membuatnya terlihat:
 

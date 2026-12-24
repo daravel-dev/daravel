@@ -406,6 +406,8 @@ atau `timeout(...)` milik route) mendapat `503`. Jawaban itu melepas giliran
 handler-nya, tetapi Dart tidak bisa menghentikan handler yang sedang berjalan:
 pekerjaannya terus berjalan sampai selesai, memegang koneksi database-nya, dan
 masih bisa melakukan commit setelah klien diberi tahu bahwa request-nya gagal.
+Namun scope-nya berakhir bersama jawaban itu: service scoped yang sedang dipakai
+pekerjaan tersebut dibuang, dan memintanya lagi setelah itu melempar `StateError`.
 `HTTP_CANCEL_ON_TIMEOUT=observe`, nilai default, tidak mengubah hal itu, tetapi
 membuatnya terlihat:
 

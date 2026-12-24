@@ -375,8 +375,10 @@ A request whose handler has not answered within `HTTP_REQUEST_TIMEOUT` (30 s,
 or the route's own `timeout(...)`) gets a `503`. The answer frees its handler
 turn, but Dart cannot stop a running handler: its work runs on to its end,
 holds its database connection, and may still commit after the client was told
-it failed. `HTTP_CANCEL_ON_TIMEOUT=observe`, the default, changes nothing of
-that and makes it visible:
+it failed. Its scope does end with the answer: a scoped service that the work
+holds is disposed of, and asking for one after that throws a `StateError`.
+`HTTP_CANCEL_ON_TIMEOUT=observe`, the default, changes nothing of that and makes
+it visible:
 
 - At the timeout, a `warning` with the request's id and route says what the
   work waits on: `GET /reports/{id} timed out after 30.0s and its work still
