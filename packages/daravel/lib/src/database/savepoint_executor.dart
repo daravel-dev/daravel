@@ -2,9 +2,11 @@ import 'package:meta/meta.dart';
 
 import 'query_executor.dart';
 
-/// A transaction's executor that sets savepoints in its own way: Daravel's
-/// PostgreSQL client sends them with the statement that comes next.
-@internal
+/// A transaction's executor that is told which savepoints are those of
+/// `DB.transaction`, and not left to guess it by the text of a statement, which
+/// an application may send as well. Daravel's PostgreSQL client sends them with
+/// the statement that comes next; the MySQL driver knows what became of them
+/// when a `CREATE` has committed.
 abstract interface class SavepointExecutor {
   /// `SAVEPOINT` [name].
   Future<void> savepoint(String name);

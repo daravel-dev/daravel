@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:daravel/daravel.dart'
     show NulInSqlException, QueryExecutor, SqlDialect, UnpreparedExecutor;
+import 'package:daravel/database_driver.dart' show SavepointExecutor;
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
@@ -267,9 +268,9 @@ void main() {
       await prepares(); // its own text, checked once
       const text = 'SELECT COUNT(*) AS c FROM db1_single';
       Future<void> nested() => db.transaction((tx) async {
-        await tx.execute('SAVEPOINT daravel_sp_2');
+        await SavepointExecutor.set(tx, 'daravel_sp_2');
         await tx.select(text);
-        await tx.execute('RELEASE SAVEPOINT daravel_sp_2');
+        await SavepointExecutor.release(tx, 'daravel_sp_2');
       });
       final first = await prepares();
       await nested();

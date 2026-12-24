@@ -2925,7 +2925,11 @@ final class _StatementCounts {
 
 /// Runs statements on one connection (a pooled one, or a transaction's).
 final class _MySqlExecutor
-    implements ColumnSelect, UnpreparedExecutor, OpenTransaction {
+    implements
+        ColumnSelect,
+        UnpreparedExecutor,
+        OpenTransaction,
+        SavepointExecutor {
   _MySqlExecutor(
     this._connection,
     this._queryTimeout,
@@ -3635,13 +3639,6 @@ final class _MySqlExecutor
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
     _ensureOpen();
-    if (inTransaction && bindings.isEmpty && sql.length <= 48) {
-      if (_nested.firstMatch(sql) case final match?) {
-        return _connection.inOneTurn(
-          () => _executeNested(sql, match[1]!, match[2]!),
-        );
-      }
-    }
     final locks = _locks;
     final affected = await _run(sql, bindings, _affected);
     if (locks > _unlocked && _unlocksTables(sql)) {
@@ -3650,10 +3647,21 @@ final class _MySqlExecutor
     return affected;
   }
 
-  /// The three statements of a nested `DatabaseManager.transaction`, whole.
-  static final RegExp _nested = RegExp(
-    r'^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) (daravel_sp_\d+)$',
-  );
+  @override
+  Future<void> savepoint(String name) => _nested('SAVEPOINT', name);
+
+  @override
+  Future<void> releaseSavepoint(String name) =>
+      _nested('RELEASE SAVEPOINT', name);
+
+  @override
+  Future<void> rollbackToSavepoint(String name) =>
+      _nested('ROLLBACK TO SAVEPOINT', name);
+
+  Future<void> _nested(String verb, String name) async {
+    _ensureOpen();
+    await _connection.inOneTurn(() => _executeNested(verb, name));
+  }
 
   /// Whether the server has said that this transaction, which has just begun,
   /// is open: a proxy that does not pass that on says nothing by its silence.
@@ -3725,8 +3733,8 @@ final class _MySqlExecutor
         _word(sql, next).word.startsWith('table');
   }
 
-  /// Runs [sql], the [verb] of the nested transaction whose savepoint is
-  /// [name].
+  /// Sends [verb] for the nested `DatabaseManager.transaction` whose savepoint
+  /// is [name].
   ///
   /// `CREATE`, `ALTER`, `DROP` and the like commit, and every savepoint goes
   /// with it. The server then takes a `SAVEPOINT` and forgets it at once, runs
@@ -3740,7 +3748,8 @@ final class _MySqlExecutor
   /// are sent and the 1305 tells the application: the server may have rolled
   /// back at an error, or `START TRANSACTION` would unlock tables. With
   /// autocommit off there is always a transaction to have savepoints in.
-  Future<int> _executeNested(String sql, String verb, String name) async {
+  Future<void> _executeNested(String verb, String name) async {
+    final sql = '$verb $name';
     Future<int> send(String sql) => _run(sql, const [], _affected, own: true);
     final known = _told && _locks == _unlocked && !_unknown;
     final committed =
@@ -3757,12 +3766,11 @@ final class _MySqlExecutor
         if (committed) {
           await send('START TRANSACTION');
         }
-        final done = await send(sql);
+        await send(sql);
         _committed.remove(name);
         if (_connection.transactionOpen) {
           _savepoints.add(name);
         }
-        return done;
       case 'RELEASE SAVEPOINT' when known && _committed.contains(name):
         if (_connection.transactionInDoubt) {
           // Something failed since, and only an answer without an error says
@@ -3770,12 +3778,12 @@ final class _MySqlExecutor
           await send('DO 0');
         }
         if (_connection.transactionInDoubt) {
-          return send(sql);
+          await send(sql);
+          return;
         }
         _committed.remove(name);
-        return 0;
       default:
-        return send(sql);
+        await send(sql);
     }
   }
 

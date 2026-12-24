@@ -2329,6 +2329,7 @@ ctor SameRule.differentFrom(1) required List<String>
 ctor SameRule.new const generative
 ctor SameRule.new(0) required String
 ctor SameRule.new(negate:) optional bool = false
+ctor SavepointExecutor.new generative
 ctor Schedule.new generative
 ctor Schedule.new(timezone:) optional Object?
 ctor ScheduledAction.new const generative
@@ -4224,6 +4225,7 @@ lib database_driver.dart PgRoundTrip
 lib database_driver.dart ResultBuffer
 lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
+lib database_driver.dart SavepointExecutor
 lib database_driver.dart StatementCache
 lib database_driver.dart TransactionEffect
 lib database_driver.dart TransactionLevel
@@ -14975,6 +14977,21 @@ member SameRule.parametersFor method -> Map<String, Object?>
 member SameRule.parametersFor(0) required ValidationContext
 member SameRule.passes method -> String?
 member SameRule.passes(0) required ValidationContext
+member SavepointExecutor.release static method -> Future<void>
+member SavepointExecutor.release(0) required QueryExecutor
+member SavepointExecutor.release(1) required String
+member SavepointExecutor.releaseSavepoint abstract method -> Future<void>
+member SavepointExecutor.releaseSavepoint(0) required String
+member SavepointExecutor.rollbackTo static method -> Future<void>
+member SavepointExecutor.rollbackTo(0) required QueryExecutor
+member SavepointExecutor.rollbackTo(1) required String
+member SavepointExecutor.rollbackToSavepoint abstract method -> Future<void>
+member SavepointExecutor.rollbackToSavepoint(0) required String
+member SavepointExecutor.savepoint abstract method -> Future<void>
+member SavepointExecutor.savepoint(0) required String
+member SavepointExecutor.set static method -> Future<void>
+member SavepointExecutor.set(0) required QueryExecutor
+member SavepointExecutor.set(1) required String
 member Schedule.call method -> ScheduledTask
 member Schedule.call(0) required FutureOr<void> Function()
 member Schedule.command method -> ScheduledTask
@@ -17975,7 +17992,7 @@ type QueryBuilder final class
 type QueryConstraint typedef Object? Function(QueryBuilder)
 type QueryErrors abstract interface class
 type QueryException class implements Exception
-type QueryExceptionExecutor final class implements ColumnSelect, UnpreparedExecutor
+type QueryExceptionExecutor final class implements ColumnSelect, SavepointExecutor, UnpreparedExecutor
 type QueryExecuted final class
 type QueryExecutor abstract interface class
 type QueryGrammar abstract class
@@ -18085,6 +18102,7 @@ type RuleParser abstract final class
 type Rules abstract final class
 type RunsBeforeBindings abstract interface class implements Middleware
 type SameRule final class extends Rule
+type SavepointExecutor abstract interface class
 type Schedule final class
 type ScheduleCommandRunner typedef Future<int> Function(String, List<String>)
 type ScheduledAction sealed class

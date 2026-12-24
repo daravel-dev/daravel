@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:daravel/database_driver.dart' show SavepointExecutor;
 import 'package:daravel_mysql/daravel_mysql.dart' show MySqlDriver;
 import 'package:daravel_mysql/src/wire/exception.dart';
 import 'package:daravel_mysql/src/wire/mysql_dart.dart';
@@ -120,8 +121,8 @@ void main() {
     await driver.connect();
     server.commands.clear();
     await driver.transaction((tx) async {
-      await tx.execute('SAVEPOINT daravel_sp_2');
-      await tx.execute('RELEASE SAVEPOINT daravel_sp_2');
+      await SavepointExecutor.set(tx, 'daravel_sp_2');
+      await SavepointExecutor.release(tx, 'daravel_sp_2');
     });
     expect(server.commands, [
       'START TRANSACTION',

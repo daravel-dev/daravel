@@ -482,6 +482,24 @@ void main() {
       ], unorderedEquals([...texts, ...texts]));
     });
 
+    test('a RELEASE of the application is answered by the server, also when '
+        'it names the savepoint of a nested transaction', () async {
+      Object? told;
+      await db.transaction(() async {
+        await db.transaction(() async {
+          await create('ic_rows');
+          try {
+            await db.statement('RELEASE SAVEPOINT daravel_sp_2');
+          } on QueryException catch (error) {
+            told = error;
+          }
+          await add(1);
+        });
+      });
+      expect('$told', contains('SAVEPOINT daravel_sp_2 does not exist'));
+      expect(await rows(), [1]);
+    });
+
     test('the connection goes back to its pool clean', () async {
       Future<Object?> id() async =>
           (await db.select('SELECT CONNECTION_ID() AS id')).single['id'];
