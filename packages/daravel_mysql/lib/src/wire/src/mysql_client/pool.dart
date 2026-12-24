@@ -681,8 +681,7 @@ class MySQLConnectionPool {
           return;
         }
         try {
-          final pooled =
-              await _getFreeConnection(waiter.isOver, waiter.order);
+          final pooled = await _getFreeConnection(waiter.isOver, waiter.order);
           if (!waiter.turn.isCompleted) {
             waiter.turn.complete(pooled);
           }
