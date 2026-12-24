@@ -243,8 +243,11 @@ final RegExp _setConfigOf = RegExp(
   caseSensitive: false,
 );
 
-/// Every name before a parenthesis, without its schema.
-final RegExp _called = RegExp(r'([\w$\u0080-\uffff]+)"?\s*\(');
+/// Every name before a parenthesis, without its schema. It begins where a word
+/// does: from each letter of a long one it would be looked for to its end.
+final RegExp _called = RegExp(
+  r'(?<![\w$\u0080-\uffff])([\w$\u0080-\uffff]+)"?\s*\(',
+);
 
 /// The functions of the server that an application calls in a transaction and
 /// that change no setting. Not all that begin with `pg_`: anybody can make one.
