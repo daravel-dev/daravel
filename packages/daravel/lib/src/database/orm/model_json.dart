@@ -580,8 +580,12 @@ bool _namesMeet(
   final relations = model._relations;
   final pivot = model.pivot != null;
   if (appends == null && !pivot && relations.length < 2) {
-    return relations.isNotEmpty &&
-        plan.relation(relations.keys.first).meets(attributes);
+    var meets = false;
+    // One at most: without the iterator `keys.first` takes.
+    relations.forEach(
+      (name, _) => meets = plan.relation(name).meets(attributes),
+    );
+    return meets;
   }
   final names = {...?appends};
   var count = names.length;
