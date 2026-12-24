@@ -94,7 +94,7 @@ Future<RawSocket> _secured(
     }
     // Cancelled with the socket.
     // ignore: cancel_subscriptions
-    final beneath = _Beneath(events);
+    final beneath = _Beneath(raw, events);
     final secured = await RawSecureSocket.secure(
       raw,
       subscription: beneath,
@@ -115,10 +115,12 @@ Future<RawSocket> _secured(
 
 /// Closes [socket], one of [openPgSocket].
 Future<void> closePgSocket(RawSocket socket) {
-  final closed = socket.close().then<void>((_) {}, onError: (_) {});
-  _beneath[socket]?.close();
-  return closed;
+  final closed = _ended(socket);
+  return _beneath[socket]?.close(closed) ?? closed;
 }
+
+Future<void> _ended(RawSocket socket) =>
+    socket.close().then<void>((_) {}, onError: (_) {});
 
 /// What ended [socket], when TLS does not tell it: a reset, a network that is
 /// gone.
@@ -135,8 +137,9 @@ final Expando<_Beneath> _beneath = Expando();
 /// side has ended: that it gives out after what it has read. The error follows
 /// when it is closed: with something left to send, it would wait for ever.
 final class _Beneath implements StreamSubscription<RawSocketEvent> {
-  _Beneath(this._events);
+  _Beneath(this._socket, this._events);
 
+  final RawSocket _socket;
   final StreamSubscription<RawSocketEvent> _events;
   void Function(RawSocketEvent event)? _tell;
 
@@ -148,9 +151,19 @@ final class _Beneath implements StreamSubscription<RawSocketEvent> {
   /// The one held back.
   Object? error;
 
-  void close() {
+  /// How long the last words to the server may take to leave.
+  static const Duration _goodbye = Duration(seconds: 1);
+
+  /// Told when TLS closes; over with [closed], when it has.
+  ///
+  /// It closes this socket once that has taken all it was given: never, when
+  /// it is full and the network is gone.
+  Future<void> close(Future<void> closed) {
     isOpen = false;
     _heldBack?.call();
+    return Zone.root.run(
+      () => closed.timeout(_goodbye, onTimeout: () => _ended(_socket)),
+    );
   }
 
   @override
