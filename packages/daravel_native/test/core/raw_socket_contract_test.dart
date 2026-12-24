@@ -63,7 +63,10 @@ class Heard {
 
 void main() {
   final core = testCore();
-  group('dart:io', () => contract(RawSocket.connect));
+  group(
+    'dart:io',
+    () => contract(RawSocket.connect, isDartIoOnWindows: Platform.isWindows),
+  );
   group(
     'the native core',
     () => contract(
@@ -242,7 +245,17 @@ void unixConnects(Connect connect) {
   });
 }
 
-void contract(Connect connect, {bool isUnix = false}) {
+/// With [isDartIoOnWindows] some of it is otherwise. `dart:io` takes 64 KiB in
+/// a write there, and nothing until those are out; it reads one packet ahead;
+/// and it tells no error of a reset that meets a write under way. The system
+/// itself throws away what is unread when a reset comes. So the clients go by
+/// what `write` returns (their tests with `WritesInParts`), and are done with
+/// `readClosed`.
+void contract(
+  Connect connect, {
+  bool isUnix = false,
+  bool isDartIoOnWindows = false,
+}) {
   final onlyTcp = isUnix ? 'of TCP' : null;
   late ServerSocket server;
   late StreamIterator<Socket> accepted;
@@ -511,9 +524,10 @@ void contract(Connect connect, {bool isUnix = false}) {
 
   test('what was written before a close arrives', () async {
     final (socket, peer) = await pair();
-    expect(socket.write(Uint8List(100000)), 100000);
+    final written = socket.write(Uint8List(100000));
+    expect(written, isDartIoOnWindows ? 65536 : 100000);
     await socket.close();
-    expect(await peer.fold<int>(0, (n, b) => n + b.length), 100000);
+    expect(await peer.fold<int>(0, (n, b) => n + b.length), written);
   });
 
   test('cancelling the subscription closes the socket', () async {
@@ -608,7 +622,7 @@ void contract(Connect connect, {bool isUnix = false}) {
           'closed',
           'done',
         ]);
-      });
+      }, skip: isDartIoOnWindows ? 'a reset throws away what is unread' : null);
     }
 
     test('who writes on hears of it, and need not read first', () async {
@@ -671,7 +685,11 @@ void contract(Connect connect, {bool isUnix = false}) {
     socket.readEventsEnabled = true;
     await heard.says('done');
     // dart:io says so before what is unread, which is lost then.
-    expect(heard.once.skip(heard.once.length - 3), ['error', 'closed', 'done']);
+    expect(heard.once.skip(heard.once.length - 3), [
+      isDartIoOnWindows ? 'readClosed' : 'error',
+      'closed',
+      'done',
+    ]);
   });
 
   group('read', () {
@@ -712,8 +730,9 @@ void contract(Connect connect, {bool isUnix = false}) {
       socket.readEventsEnabled = true;
       socket.readEventsEnabled = false;
       await settle();
-      if (socket.available() == 0) {
-        // dart:io looks at the kernel only when it tells.
+      if (socket.available() == 0 || isDartIoOnWindows) {
+        // dart:io looks at the kernel only when it tells, and on Windows it
+        // has the first packet.
         return;
       }
       expect(socket.available(), 12);
