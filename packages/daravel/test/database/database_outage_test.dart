@@ -166,7 +166,16 @@ void sharedReadTests(
       ];
       final writes = [for (var i = 0; i < 4; i++) outage.client.get('/insert')];
       await Future<void>.delayed(Duration(microseconds: 500 * round));
-      final ending = admin.run(() => DB.unprepared(endSession));
+      final ending = admin.run(() async {
+        try {
+          await DB.unprepared(endSession);
+        } on QueryException catch (error) {
+          // MySQL's "unknown thread": the proxy has ended it just before.
+          if (!'${error.previous}'.contains('[1094]')) {
+            rethrow;
+          }
+        }
+      });
       if (round.isOdd) {
         // Also what they are sent on next.
         proxy.away();

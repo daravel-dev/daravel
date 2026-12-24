@@ -148,6 +148,9 @@ final class ServerProxy {
         return;
       }
       final upstream = await Socket.connect(host, port);
+      // A write to one that ends at that moment fails there, and only there.
+      client.done.ignore();
+      upstream.done.ignore();
       final commands = <int>[0];
       proxy
         .._open.addAll([client, upstream])
@@ -273,7 +276,7 @@ final class ServerProxy {
           passes-- <= 0) {
         cutAfter = null;
         // Not `destroy` at once, which drops what the server is still to get.
-        unawaited(to.flush().whenComplete(_cut));
+        to.flush().whenComplete(_cut).ignore();
       }
     },
     onError: (_) {},
