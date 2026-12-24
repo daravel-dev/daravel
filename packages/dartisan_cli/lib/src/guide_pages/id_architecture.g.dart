@@ -190,7 +190,9 @@ final class Invoices {
 <!-- /include -->
 
 `singleton(factory, keepsScoped: true)` mengizinkannya untuk satu binding:
-semua request berikutnya lalu mendapat apa yang dimiliki request pertama.
+semua request berikutnya lalu mendapat apa yang dimiliki request pertama. Factory
+`async` harus meminta service scoped-nya sebelum `await` pertamanya: sesudah itu
+scope request pertama mungkin sudah berakhir, dan memintanya melempar `StateError`.
 
 Pekerjaan yang dimulai factory dan ditinggalkan berjalan, misalnya isi fungsi
 `async` setelah `await` pertamanya, timer, atau stream yang ia dengarkan, tidak
@@ -205,7 +207,11 @@ Karena itu loop atau stream yang hidup selama proses berjalan tempatnya di
 
 Singleton yang berupa `Future` dibuat satu kali, juga untuk request yang
 memintanya saat ia belum selesai. Bila gagal, setiap request yang menunggunya
-mendapat error-nya, dan request berikutnya yang meminta membuatnya lagi.
+mendapat error-nya, dan request berikutnya yang meminta membuatnya lagi. `Future`
+itu harus dibuat oleh factory sendiri atau diambil dari container. `Future` yang
+sudah dibuat sebelumnya, misalnya saat aplikasi dimulai, tidak memberi tahu
+request bila gagal, dan request itu terus menunggu: jalankan pekerjaan seperti itu
+di dalam `SharedResult`, lalu kembalikan `value`-nya.
 
 `dartisan doctor` menemukan singleton seperti ini sebelum ada request yang
 mengalaminya. Ia membuat setiap singleton yang terdaftar, di dalam request

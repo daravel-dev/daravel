@@ -185,7 +185,9 @@ final class Invoices {
 <!-- /include -->
 
 `singleton(factory, keepsScoped: true)` allows it for one binding: every later
-request then gets what the first one had.
+request then gets what the first one had. An `async` factory asks for its scoped
+services before its first `await`: the scope of the first request may have ended
+after it, and asking then throws a `StateError`.
 
 What the factory starts and leaves running, such as an `async` body after its
 first `await`, a timer or a stream it listens to, has no scope: a scoped service
@@ -199,7 +201,10 @@ neither.
 
 A singleton that is a `Future` is made once, also for requests that ask while it
 is on its way. When it fails, each request that waits for it gets the error, and
-the next one that asks makes it again.
+the next one that asks makes it again. The factory has to make the future itself
+or take it from the container. A future that was made before, at the start of the
+application for example, tells a request nothing when it fails, and the request
+waits on: start that work in a `SharedResult`, and return its `value`.
 
 `dartisan doctor` finds these singletons before a request does. It makes every
 one that is registered, in a request of its own, and fails for each that is

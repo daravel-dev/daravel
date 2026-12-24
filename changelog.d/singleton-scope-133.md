@@ -4,6 +4,7 @@
 - What the factory of a singleton starts and leaves running (an `async` body after its first `await`, a timer, a stream) has no scope: it finds no scoped service, no `Request.current` and no request id for its log lines, and is not cancelled with the request that asked first. `Context.add`, `Log.withContext`, `setCurrentLocale` and `setPermissionsTeamId` throw a `StateError` there: without a scope they would write for the whole isolate. It ran in the scope of that request.
 - A singleton that is a `Future` is forgotten when it fails, and the next that asks builds it again. It was kept, and every request but the first waited for ever for its error, also those that waited when it failed: each gets it now. An error of such a future that nobody awaits is not reported. `Application.buildSingletons()` and `dartisan doctor` give each such future five seconds to fail, and name it.
 - A deferred provider whose `register` throws gives that error to each that asks for one of its types. After the first they were not bound.
+- What the factory of a singleton itself registers for its own key (`instance`, `singleton`, `bind`) or takes away (`forget`) stays so. What the factory returned replaced it.
 
 ### Added
 

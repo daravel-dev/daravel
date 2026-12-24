@@ -45,7 +45,8 @@ typedef Rescue = Future<Response> Function(
 /// `answer`.
 typedef ChainCore = FutureOr<Object?> Function(Request request);
 
-/// Who gets a response that [MiddlewareChain.start] could not give at once.
+/// Who gets a response that [MiddlewareChain.start] could not give at once: of
+/// one call of it, and no second one.
 abstract base class LateAnswer {
   /// Whether the chain tells it itself.
   bool _isTold = false;

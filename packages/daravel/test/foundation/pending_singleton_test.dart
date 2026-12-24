@@ -158,13 +158,122 @@ void main() {
     expect(built, 1);
   });
 
-  test('a request gets one future, however often it asks', () async {
-    final asked = request(
-      c,
-      () => identical(c.make<Future<Client>>(), c.make<Future<Client>>()),
-    );
-    expect(await asked, isTrue);
+  test('each request gets one future, however often it asks', () async {
+    for (var i = 0; i < 3; i++) {
+      final asked = request(c, () async {
+        final made = c.make<Future<Client>>();
+        await Future<void>.value();
+        return identical(c.make<Future<Client>>(), made) &&
+            identical(c.resolved<Future<Client>>(), made);
+      });
+      expect(await asked, isTrue, reason: 'request $i');
+    }
     connecting.complete(Client());
+  });
+
+  /// [ask] outside of any request.
+  Future<Object?> outside(Future<Object?> Function() ask) async {
+    try {
+      return await ask().timeout(ceiling);
+    } on TimeoutException {
+      return 'waits for ever';
+    } on Object catch (error) {
+      return error;
+    }
+  }
+
+  test('a future made outside of the request that asks first gives its error '
+      'to who asks there, and by that to the other requests', () async {
+    final told = Completer<List<Object?>>();
+    // In a zone of its own: it hears of each that was given the future itself
+    // and could not be told.
+    // ignore: unawaited_futures
+    runZonedGuarded(() async {
+      final ready = Completer<Client>();
+      c.singleton<Future<Client>>((_) {
+        built++;
+        return built == 1 ? ready.future : Future.value(Client());
+      });
+      unawaited(
+        c.runScoped<Object?>('request', (_) => c.make<Future<Client>>()),
+      );
+      final second = request(c, () => c.make<Future<Client>>());
+      final here = outside(() => c.make<Future<Client>>());
+      ready.completeError(const FormatException('no'));
+      told.complete([
+        await here,
+        await second,
+        await request(c, () => c.make<Future<Client>>()),
+      ]);
+    }, (_, _) {});
+    expect(await told.future, [
+      isFormatException,
+      isFormatException,
+      isA<Client>(),
+    ]);
+  });
+
+  test('one that a request makes gives its error outside of it too', () async {
+    final first = c.runScoped<Object?>('request', (_) async {
+      try {
+        return await c.make<Future<Client>>();
+      } on Object catch (error) {
+        return error;
+      }
+    }, onUncaughtError: (_, _) {});
+    final here = outside(() => c.make<Future<Client>>());
+    connecting.completeError(const FormatException('no'));
+    expect(await first, isFormatException);
+    expect(await here, isFormatException);
+  });
+
+  for (final (name, change, then) in [
+    (
+      'instance',
+      (Container c, Client other) =>
+          c.instance<Future<Client>>(Future.value(other)),
+      true,
+    ),
+    (
+      'singleton',
+      (Container c, Client other) =>
+          c.singleton<Future<Client>>((_) async => other),
+      true,
+    ),
+    (
+      'forget',
+      (Container c, Client other) => c.forget<Future<Client>>(),
+      false,
+    ),
+  ]) {
+    test('a factory that calls $name for its own key has the last word, and '
+        'the error of its future is not reported', () async {
+      final other = FastClient();
+      c.singleton<Future<Client>>((c) {
+        change(c, other);
+        return connecting.future;
+      });
+      final stray = <Object>[];
+      await c.runScoped<void>('request', (_) async {
+        unawaited(c.make<Future<Client>>());
+        connecting.completeError(const FormatException('no'));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }, onUncaughtError: (error, _) => stray.add(error));
+      expect(stray, isEmpty);
+      expect(c.bound<Future<Client>>(), then);
+      if (then) {
+        expect(await request(c, () => c.make<Future<Client>>()), same(other));
+      }
+    });
+  }
+
+  test('extend to a value while the future is on its way keeps it', () async {
+    c.singleton<Object>((_) => connecting.future);
+    unawaited(request(c, () => c.make<Object>()));
+    c.extend<Object>((_, _) => 'decorated');
+    connecting.complete(Client());
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c.make<Object>(), 'decorated');
   });
 
   test('who asks in passing has no error to answer for', () async {

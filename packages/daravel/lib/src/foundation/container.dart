@@ -65,28 +65,89 @@ final class _Binding {
 ///
 /// A future hands its error to no listener in another error zone, and each
 /// request has one of its own: all but the first would wait for ever. So each
-/// zone gets a future of its own that ends as [made] does.
+/// error zone gets a future of its own that ends as [made] does.
 final class _PendingSingleton {
-  _PendingSingleton(this.made, {required this.isShared});
+  _PendingSingleton(this.made, this.onEnd, {required this.isShared}) {
+    _hear();
+  }
 
   final Future<Object?> made;
+
+  /// Told once how [made] ended.
+  final void Function({required bool failed}) onEnd;
 
   /// Whether another future may stand for [made] ([_Binding.isFuture]).
   final bool isShared;
 
-  /// Where [made] hands out its error.
+  /// The zone it was made in, whose error zone [made] is most likely of. No
+  /// future tells: a factory may give one that was made elsewhere.
   final Zone _zone = Zone.current;
+
+  final Completer<void> _ended = Completer<void>.sync();
+  Object? _value;
+  AsyncError? _failure;
+
+  /// Those given out, by the error zone they are for.
+  final Map<Zone, Future<Object?>> _given = {};
+
+  /// Listens to [made] in the current zone. The first to hear of the end
+  /// tells it to all.
+  void _hear() {
+    unawaited(
+      made.then<void>(
+        (value) => _end(value, null),
+        onError: (Object error, StackTrace stackTrace) =>
+            _end(null, AsyncError(error, stackTrace)),
+      ),
+    );
+  }
+
+  void _end(Object? value, AsyncError? failure) {
+    if (_ended.isCompleted) {
+      return;
+    }
+    _value = value;
+    _failure = failure;
+    onEnd(failed: failure != null);
+    _ended.complete();
+  }
 
   /// [made], for who asks in the current zone.
   Future<Object?> get forCaller {
-    if (!isShared || Zone.current.inSameErrorZone(_zone)) {
+    final errorZone = Zone.current.errorZone;
+    if (!isShared || identical(errorZone, _zone.errorZone)) {
       return made;
     }
+    return _given[errorZone] ??= _give(errorZone);
+  }
+
+  Future<Object?> _give(Zone errorZone) {
+    // Around the request that asked first, [made] may be of here: a future
+    // from the start of the application. When it is not, the zone of that
+    // request is told of one that could not hear its error. So not among
+    // requests, where that would be one report for each.
+    for (Zone? zone = _zone; zone != null; zone = zone.parent) {
+      if (identical(zone.errorZone, errorZone)) {
+        _hear();
+        break;
+      }
+    }
     // What a `SharedResult` does, whose value would have to be named here,
-    // where only [made] knows its type: a stream carries an error into any
-    // zone, and it and its first are of that type. Not reported when nobody
-    // awaits it, as that of [made] is not.
-    return _zone.run(made.asStream).first..ignore();
+    // where only [made] knows its type: the first of none of its values is a
+    // future of that type too. Not reported when nobody awaits it, as [made]
+    // is not.
+    return _zone
+        .run(made.asStream)
+        .take(0)
+        .first
+        .whenComplete(() => _ended.future)
+        .catchError((Object _) {
+          if (_failure case final failure?) {
+            Error.throwWithStackTrace(failure.error, failure.stackTrace);
+          }
+          return _value;
+        })
+      ..ignore();
   }
 }
 
@@ -192,10 +253,15 @@ final class Container {
   /// errors go to included: a loop belongs in `runDetached`. A singleton that
   /// is a `Future` is forgotten when it fails: every request that waits for it
   /// gets the error, and the next one builds it again. The error of one that
-  /// nobody awaits is not reported.
+  /// nobody awaits is not reported. That is for a future the [factory] makes, or
+  /// takes from the container: one made before, elsewhere, does not tell a
+  /// request that it failed. Let a `SharedResult` hold that one, and give its
+  /// `value`.
   ///
   /// With [keepsScoped] the factory may take them, also later, and every
-  /// later request gets those of the first. It is not cancelled either.
+  /// later request gets those of the first. It is not cancelled either, but the
+  /// scope of the first still ends with it: what an `async` factory makes of
+  /// the scope it makes before its first `await`.
   void singleton<T extends Object>(
     Factory<T> factory, {
     String? name,
@@ -238,9 +304,10 @@ final class Container {
     final key = _canonical(BindingKey(T, name));
     final existing = _instances[key] ?? _pending[key]?.forCaller;
     if (existing != null) {
+      final binding = _bindings[key];
       final made = _forSingleton(key, () => decorator(existing as T, this));
-      if (_bindings.containsKey(key)) {
-        _keep(key, made);
+      if (binding != null) {
+        _keep(key, binding, made);
       } else {
         // An [instance]: nothing would make it again.
         _instances[key] = made;
@@ -379,7 +446,7 @@ final class Container {
           return pending.forCaller;
         }
         final created = _buildSingleton(key, binding);
-        _keep(key, created);
+        _keep(key, binding, created);
         return created;
       case .transient:
         return _build(key, binding);
@@ -460,35 +527,33 @@ final class Container {
     }
   }
 
-  /// Keeps [made] as the singleton [key]. A future is among [_pending] until it
-  /// completes, and forgotten when it fails: a later request builds its own.
-  void _keep(BindingKey key, Object made) {
-    final binding = _bindings[key];
-    // Without one the factory took its own away: nothing would make it again.
-    if (made is! Future<Object?> || binding == null) {
+  /// Keeps [made] as the singleton [key], unless its [binding] was replaced or
+  /// taken away meanwhile: what the factory itself put there stays. A future
+  /// is among [_pending] until it completes, and forgotten when it fails: a
+  /// later request builds its own.
+  void _keep(BindingKey key, _Binding binding, Object made) {
+    if (!identical(_bindings[key], binding)) {
+      if (made is Future<Object?>) {
+        made.ignore();
+      }
+      return;
+    }
+    if (made is! Future<Object?>) {
+      _pending.remove(key);
       _instances[key] = made;
       return;
     }
-    final pending = _pending[key] = _PendingSingleton(
-      made,
-      isShared: binding.isFuture,
-    );
     _instances.remove(key);
-    bool left() {
-      final isKept = identical(_pending[key], pending);
-      if (isKept) {
+    late final _PendingSingleton pending;
+    pending = _PendingSingleton(made, ({required failed}) {
+      if (identical(_pending[key], pending)) {
         _pending.remove(key);
-      }
-      return isKept;
-    }
-
-    unawaited(
-      made.then<void>((_) {
-        if (left()) {
+        if (!failed) {
           _instances[key] = made;
         }
-      }, onError: (Object _) => left()),
-    );
+      }
+    }, isShared: binding.isFuture);
+    _pending[key] = pending;
   }
 
   // Not in [_makeByKey], where a closure would cost every call an allocation.
