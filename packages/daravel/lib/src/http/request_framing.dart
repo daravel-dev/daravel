@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+
+import 'stop_census.dart';
 
 /// The body framing of the requests on one connection, read from its bytes
 /// before `dart:io` reads them ([RequestFramingSocket]).
@@ -859,8 +862,11 @@ enum _Header { transferEncoding, contentLength, connection, other }
 
 /// A connection the engine's `dart:io` server reads through
 /// [RequestFraming]; everything else is the socket's.
-final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
-  /// [inner], read through [RequestFraming].
+final class RequestFramingSocket extends Stream<Uint8List>
+    with LinkedListEntry<RequestFramingSocket>
+    implements Socket {
+  /// [inner], read through [RequestFraming]; one of [connections] until it
+  /// ends.
   RequestFramingSocket(
     this._inner, {
     this.stallCheck = defaultStallCheck,
@@ -868,11 +874,137 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
     this._refuses,
     this._closes,
     this._onHeard,
+    this._connections,
     Duration? idleTimeout,
   }) : _peer = _peerOf(_inner),
-       _unseenUs = idleTimeout == null ? null : idleTimeout.inMicroseconds ~/ 2;
+       _unseenUs = idleTimeout == null
+           ? null
+           : idleTimeout.inMicroseconds ~/ 2 {
+    _connections?.add(this);
+  }
 
   final Socket _inner;
+
+  /// Those of the server, which count how each ends when it stops.
+  final OpenConnections? _connections;
+
+  /// Whether the server has begun to read it.
+  bool _isListenedTo = false;
+
+  /// Whether the client's side has ended, or was reset.
+  bool _hasLeft = false;
+
+  /// Whether a write failed, or was under way as the connection closed.
+  bool _isBroken = false;
+
+  /// How its last request ended, by [endedAs], and what had been read of it
+  /// then ([_read]; -1 when nothing that comes later counts).
+  ConnectionEnd? _end;
+  int _endedAt = 0;
+
+  /// Whether [endedAs] is to come: see [owes].
+  bool _isOwed = false;
+
+  /// As what it was counted when it closed, and whether nothing said later
+  /// changes that.
+  ConnectionEnd? _counted;
+  bool _isFinal = false;
+
+  int get _read => _framing._whole * 2 + (_framing._isBetween ? 1 : 0);
+
+  /// How its last request ended, unless that is not known or more came since.
+  ConnectionEnd? get lastEnd =>
+      !_isOwed && (_endedAt < 0 || _endedAt == _read) ? _end : null;
+
+  /// The answer to its request is being written, and nobody waits for that:
+  /// [endedAs] will tell. Until then it has no end, also when it closes.
+  void owes() => _isOwed = true;
+
+  /// [endedAs] a failed write, if it [owes] an end: it is closed now.
+  void giveUp() {
+    if (_isOwed) {
+      endedAs(.writeFailed, isLast: true);
+    }
+  }
+
+  /// Its last request ended as [end]; with [isLast] nothing that comes after
+  /// it is served. An answer is one once it is written: `dart:io` may have
+  /// closed the connection by then, whose end was guessed.
+  ///
+  /// `dart:io` keeps the failure of a flush to itself when the client is to
+  /// blame, so an answer it calls written is looked at here.
+  void endedAs(ConnectionEnd end, {bool isLast = false}) {
+    _isOwed = false;
+    final connections = _connections;
+    if (_isFinal || connections == null) {
+      return;
+    }
+    final said = _isBroken && end != .upgraded
+        ? ConnectionEnd.writeFailed
+        : end;
+    _end = said;
+    _endedAt = isLast ? -1 : _read;
+    if (list == null) {
+      connections.count(said, before: _counted);
+      _counted = said;
+    }
+  }
+
+  /// It closes: out of the list of those that are open, and into the count of
+  /// a stop as what it looks like.
+  void _leave() {
+    final connections = _connections;
+    if (connections == null || list == null) {
+      return;
+    }
+    unlink();
+    if (!connections.isCounting) {
+      _isFinal = true;
+      return;
+    }
+    final ConnectionEnd? end;
+    if (!_isListenedTo) {
+      _isFinal = true;
+      end = .droppedWaiting;
+    } else if (connections.isCuttingOff) {
+      // The handler that goes on without it has nobody to answer.
+      _isFinal = true;
+      end = _isBroken ? .writeFailed : .droppedHandling;
+    } else if (_isOwed) {
+      end = null;
+    } else if (lastEnd case final last?) {
+      end = last;
+    } else if (_hasLeft || _framing._mode == _Mode.failed) {
+      // In the middle of a request there is no answer to come.
+      _isFinal = !_framing._isBetween;
+      end = .gone;
+    } else if (_framing._isBetween && _framing._whole > 0) {
+      // Or its answer was the last, which the engine tells in a moment.
+      end = .idleClosed;
+    } else {
+      end = .droppedUnread;
+    }
+    connections.count(end);
+    _counted = end;
+  }
+
+  /// The connection that [request] came on, also when `dart:io` had read it
+  /// ahead and nobody is [handing] it: it asks the socket for its peer.
+  static RequestFramingSocket? of(HttpRequest request) {
+    _isSought = true;
+    try {
+      request.connectionInfo;
+      return _found;
+    } finally {
+      _isSought = false;
+      _found = null;
+    }
+  }
+
+  static bool _isSought = false;
+  // Closed with its connection.
+  // ignore: close_sinks
+  static RequestFramingSocket? _found;
 
   /// The whole answer to a request that is refused, given its bytes, or
   /// `null` for one that is to be served. `dart:io` never sees one that was
@@ -1027,6 +1159,7 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
         }
       },
       onError: (Object error, StackTrace stackTrace) {
+        _isBroken = true;
         if (_pending.remove(settled)) {
           settled.completeError(error, stackTrace);
         }
@@ -1071,6 +1204,10 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   void _failPending() {
     _check?.cancel();
     _check = null;
+    if (_pending.isEmpty) {
+      return;
+    }
+    _isBroken = true;
     final pending = _pending.toList();
     _pending.clear();
     for (final write in pending) {
@@ -1112,69 +1249,82 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
     Function? onError,
     void Function()? onDone,
     bool? cancelOnError,
-  }) => _inner
-      .transform(
-        StreamTransformer<Uint8List, Uint8List>.fromHandlers(
-          handleData: (bytes, sink) {
-            if (!_isHeard && (_closes?.call() ?? false)) {
-              _isHeard = true;
-              _onHeard?.call();
-            }
-            if (_isRefusedForGood) {
-              return; // Sent before the client read that it was the last.
-            }
-            final whole = _framing._whole;
-            final refusal = _refusal;
-            if (refusal == null || !(_refuses?.call() ?? true)) {
-              _unseen = 0;
-              _seenUs = _lastTickUs;
-              if (_framing.take(bytes) case final handed?) {
+  }) {
+    _isListenedTo = true;
+    return _inner
+        .transform(
+          StreamTransformer<Uint8List, Uint8List>.fromHandlers(
+            handleData: (bytes, sink) {
+              if (!_isHeard && (_closes?.call() ?? false)) {
+                _isHeard = true;
+                _onHeard?.call();
+              }
+              if (_isRefusedForGood) {
+                return; // Sent before the client read that it was the last.
+              }
+              final whole = _framing._whole;
+              final refusal = _refusal;
+              if (refusal == null || !(_refuses?.call() ?? true)) {
+                _unseen = 0;
+                _seenUs = _lastTickUs;
+                if (_framing.take(bytes) case final handed?) {
+                  _hand(sink, handed, whole);
+                }
+                return;
+              }
+              final isAnswered = _isAnswered;
+              final closes = _closes?.call() ?? false;
+              final (:handed, :isWhole) = _framing.takeWhole(
+                bytes,
+                closes: closes,
+              );
+              if (isWhole) {
+                if (isAnswered && _mayRefuse) {
+                  if (refusal(bytes) case final answer?) {
+                    _unseen++;
+                    _answers++;
+                    // Client gone.
+                    _inner.done.ignore();
+                    _inner.add(answer);
+                    if (closes) {
+                      _isRefusedForGood = true;
+                      owes();
+                      close().then(
+                        (_) => endedAs(.refused, isLast: true),
+                        onError: (Object _) =>
+                            endedAs(.writeFailed, isLast: true),
+                      );
+                    }
+                    return;
+                  }
+                }
+                _unseen = 0;
+                _seenUs = _clock.elapsedMicroseconds;
+              }
+              if (handed != null) {
                 _hand(sink, handed, whole);
               }
-              return;
-            }
-            final isAnswered = _isAnswered;
-            final closes = _closes?.call() ?? false;
-            final (:handed, :isWhole) = _framing.takeWhole(
-              bytes,
-              closes: closes,
-            );
-            if (isWhole) {
-              if (isAnswered && _mayRefuse) {
-                if (refusal(bytes) case final answer?) {
-                  _unseen++;
-                  _answers++;
-                  // Client gone.
-                  _inner.done.ignore();
-                  _inner.add(answer);
-                  if (closes) {
-                    _isRefusedForGood = true;
-                    close().ignore();
-                  }
-                  return;
-                }
+            },
+            handleError: (error, stackTrace, sink) {
+              _hasLeft = true;
+              sink.addError(error, stackTrace);
+            },
+            handleDone: (sink) {
+              _hasLeft = true;
+              if (_framing.flush() case final held?) {
+                sink.add(held);
               }
-              _unseen = 0;
-              _seenUs = _clock.elapsedMicroseconds;
-            }
-            if (handed != null) {
-              _hand(sink, handed, whole);
-            }
-          },
-          handleDone: (sink) {
-            if (_framing.flush() case final held?) {
-              sink.add(held);
-            }
-            sink.close();
-          },
-        ),
-      )
-      .listen(
-        onData,
-        onError: onError,
-        onDone: onDone,
-        cancelOnError: cancelOnError,
-      );
+              sink.close();
+            },
+          ),
+        )
+        .listen(
+          onData,
+          onError: onError,
+          onDone: onDone,
+          cancelOnError: cancelOnError,
+        );
+  }
 
   @override
   Encoding get encoding => _inner.encoding;
@@ -1262,6 +1412,11 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   void destroy() {
     _ending = true;
     _held.clear();
+    if (_pending.isNotEmpty) {
+      _isBroken = true;
+    }
+    // Before the socket ends, which looks like a client that left.
+    _leave();
     _inner.destroy();
     _failPending();
   }
@@ -1309,7 +1464,12 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
   InternetAddress get address => _inner.address;
 
   @override
-  InternetAddress get remoteAddress => _peer?.address ?? _inner.remoteAddress;
+  InternetAddress get remoteAddress {
+    if (_isSought) {
+      _found = this;
+    }
+    return _peer?.address ?? _inner.remoteAddress;
+  }
 
   /// False for a connection that was reset, of which macOS says that the
   /// option is not valid. `HttpServer` sets one on each connection it is

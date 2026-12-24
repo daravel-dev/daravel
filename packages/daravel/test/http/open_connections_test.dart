@@ -1,0 +1,149 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:daravel/src/http/request_framing.dart';
+import 'package:daravel/src/http/stop_census.dart';
+import 'package:test/test.dart';
+
+/// The end of each connection in [OpenConnections], in the orders that a
+/// server and `dart:io` seldom bring about: who tells first, and who last.
+void main() {
+  late OpenConnections open;
+  setUp(() => open = OpenConnections());
+
+  RequestFramingSocket connect({bool isRead = true, _Inner? inner}) {
+    final socket = RequestFramingSocket(inner ?? _Inner(), connections: open);
+    if (isRead) {
+      socket.listen(null, onError: (_) {});
+    }
+    return socket;
+  }
+
+  /// The ends that are not zero.
+  Map<String, Object?> ends() {
+    final census = open.end(elapsed: Duration.zero, isTimedOut: false);
+    return {
+      for (final MapEntry(:key, :value) in census.toJson().entries)
+        if ((StopCensus.ends.contains(key) || key == 'unresolved') &&
+            value != 0)
+          key: value,
+    };
+  }
+
+  test('an end that is told after dart:io closed the connection takes the '
+      'place of the guess', () {
+    final socket = connect();
+    open.begin();
+    socket.destroy();
+    socket.endedAs(.refused);
+    expect(ends(), {'refused': 1});
+  });
+
+  test('an answer on its way has no end, though the connection is closed and '
+      'the stop over', () {
+    final socket = connect();
+    open.begin();
+    socket
+      ..owes()
+      ..destroy();
+    expect(ends(), {'unresolved': 1});
+  });
+
+  test('an answer on its way that is given up failed', () {
+    final socket = connect();
+    open.begin();
+    socket
+      ..owes()
+      ..giveUp()
+      ..destroy()
+      // Told already.
+      ..giveUp();
+    expect(ends(), {'write_failed': 1});
+  });
+
+  test('what was cut off in its handler stays so, whatever that says '
+      'later', () {
+    final socket = connect();
+    open
+      ..begin()
+      ..isCuttingOff = true;
+    socket
+      ..destroy()
+      ..endedAs(.writeFailed);
+    expect(ends(), {'dropped_handling': 1});
+  });
+
+  test('an answer counts no more once the next request has begun', () async {
+    // It holds nothing.
+    // ignore: close_sinks
+    final inner = _Inner();
+    final socket = connect(inner: inner);
+    open.begin();
+    inner.receive('GET / HTTP/1.1\r\nHost: x\r\n\r\n');
+    socket.endedAs(.answered);
+    expect(socket.lastEnd, ConnectionEnd.answered);
+    inner.receive('GET / HTTP/1.1\r\n');
+    expect(socket.lastEnd, isNull);
+    // The client closes in the middle of it.
+    await inner.leave();
+    socket.destroy();
+    expect(ends(), {'gone': 1});
+  });
+
+  test('closed twice, it counts once', () {
+    final socket = connect();
+    open.begin();
+    socket
+      ..destroy()
+      ..destroy();
+    expect(ends(), {'dropped_unread': 1});
+  });
+
+  test('what ended before the stop is not in it, whoever tells of it '
+      'later', () {
+    final before = connect();
+    before.destroy();
+    open.begin();
+    before.endedAs(.answered);
+    expect(open.length, 0);
+    expect(ends(), isEmpty);
+  });
+}
+
+final class _Inner extends Stream<Uint8List> implements Socket {
+  final StreamController<Uint8List> _in = StreamController(sync: true);
+
+  void receive(String text) => _in.add(latin1.encode(text));
+
+  Future<void> leave() => _in.close();
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _in.stream.listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+
+  @override
+  void destroy() {}
+
+  @override
+  InternetAddress get remoteAddress => InternetAddress.loopbackIPv4;
+
+  @override
+  int get remotePort => 1;
+
+  @override
+  int get port => 2;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

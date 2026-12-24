@@ -78,6 +78,7 @@ export 'src/http/response.dart';
 export 'src/http/server_engine.dart';
 export 'src/http/server_transport.dart';
 export 'src/http/session_store.dart';
+export 'src/http/stop_census.dart' show StopCensus;
 export 'src/notifications/notification.dart';
 export 'src/notifications/notification_manager.dart';
 export 'src/mail/mail_config.dart';

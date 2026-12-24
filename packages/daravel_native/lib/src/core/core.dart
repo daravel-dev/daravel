@@ -639,7 +639,7 @@ final class NativeCore implements Finalizable {
   bool get isBeside => _isBeside;
   bool _isBeside = false;
 
-  /// Connections of the server that are not idle.
+  /// Open connections of the server, the idle ones too; none that left HTTP.
   int get connections => _connections & 0xFFFFFFFF;
 
   /// Sockets that were closed here and are not gone yet: what they were sent

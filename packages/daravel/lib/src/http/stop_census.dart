@@ -1,0 +1,380 @@
+import 'dart:collection';
+import 'dart:math';
+
+import 'package:meta/meta.dart';
+
+import '../logging/logger.dart';
+import 'request_framing.dart';
+import 'server_transport.dart';
+
+/// What became of every connection of a server when it stopped
+/// ([ServerEngine.stopCensus]), as its log line says it.
+///
+/// Each connection that was [open] when the stop began, or was [accepted]
+/// after that, has one end, that of its last request:
+///
+/// ```text
+/// open + accepted = answered + refused + idleClosed + gone + upgraded
+///                 + droppedWaiting + droppedUnread + droppedHandling
+///                 + writeFailed + unresolved
+/// ```
+///
+/// A number is `null` where the engine cannot tell it, `unknown` in the log
+/// line: `dart:io` tells them all, a [ServerTransport] what it knows.
+final class StopCensus {
+  /// The census of one server, or the sum of several.
+  const StopCensus({
+    required this.engine,
+    required this.elapsed,
+    required this.isTimedOut,
+    this.open,
+    this.accepted,
+    this.answered,
+    this.refused,
+    this.idleClosed,
+    this.gone,
+    this.upgraded,
+    this.droppedWaiting,
+    this.droppedUnread,
+    this.droppedHandling,
+    this.writeFailed,
+    this.unresolved,
+  });
+
+  /// That of all [parts] together: a number that one of them does not know is
+  /// not known. They stopped at the same time, so the longest took as long as
+  /// all.
+  factory StopCensus.sum(Iterable<StopCensus> parts) {
+    int? sum(int? Function(StopCensus part) of) {
+      var all = 0;
+      for (final part in parts) {
+        final n = of(part);
+        if (n == null) {
+          return null;
+        }
+        all += n;
+      }
+      return all;
+    }
+
+    return StopCensus(
+      engine: {for (final part in parts) part.engine}.join(', '),
+      elapsed: parts.fold(
+        Duration.zero,
+        (most, part) => part.elapsed > most ? part.elapsed : most,
+      ),
+      isTimedOut: parts.any((part) => part.isTimedOut),
+      open: sum((part) => part.open),
+      accepted: sum((part) => part.accepted),
+      answered: sum((part) => part.answered),
+      refused: sum((part) => part.refused),
+      idleClosed: sum((part) => part.idleClosed),
+      gone: sum((part) => part.gone),
+      upgraded: sum((part) => part.upgraded),
+      droppedWaiting: sum((part) => part.droppedWaiting),
+      droppedUnread: sum((part) => part.droppedUnread),
+      droppedHandling: sum((part) => part.droppedHandling),
+      writeFailed: sum((part) => part.writeFailed),
+      unresolved: sum((part) => part.unresolved),
+    );
+  }
+
+  /// The engine that served: `io`, or the name of its [ServerTransport].
+  final String engine;
+
+  /// From the beginning of the stop to its end.
+  final Duration elapsed;
+
+  /// Whether [ServeOptions.shutdownTimeout] ended it.
+  final bool isTimedOut;
+
+  /// Connections that were open when the stop began.
+  final int? open;
+
+  /// Connections accepted after that.
+  final int? accepted;
+
+  /// The last request has its answer, whatever the status, written whole.
+  final int? answered;
+
+  /// The last request got the `503` of the server itself, written whole.
+  final int? refused;
+
+  /// Used before, and closed while they waited for the next request.
+  final int? idleClosed;
+
+  /// Ended by the client, or by what it sent, which was no HTTP.
+  final int? gone;
+
+  /// Left HTTP for a WebSocket.
+  final int? upgraded;
+
+  /// Closed before the server began to read them.
+  final int? droppedWaiting;
+
+  /// Closed with no whole request read: nothing had come, or a part.
+  final int? droppedUnread;
+
+  /// Closed while the request was handled, or waited for a handler.
+  final int? droppedHandling;
+
+  /// Closed in the middle of the answer: the time was over, the client left
+  /// or the body failed.
+  final int? writeFailed;
+
+  /// Still open when the server ended, with an end nobody knows.
+  final int? unresolved;
+
+  /// The names of the ends in [toJson], but for `unresolved`.
+  @visibleForTesting
+  static const List<String> ends = [
+    'answered',
+    'refused',
+    'idle_closed',
+    'gone',
+    'upgraded',
+    'dropped_waiting',
+    'dropped_unread',
+    'dropped_handling',
+    'write_failed',
+  ];
+
+  /// How many connections were dropped, failed in the write or are
+  /// [unresolved], as far as the engine knows.
+  int get lost =>
+      (droppedWaiting ?? 0) +
+      (droppedUnread ?? 0) +
+      (droppedHandling ?? 0) +
+      (writeFailed ?? 0) +
+      (unresolved ?? 0);
+
+  /// Whether somebody may have got no answer: some are [lost], or requests
+  /// were cut off and the engine cannot say how many.
+  bool get hasLosses => lost > 0 || droppedHandling == null;
+
+  /// The sentence of the log line.
+  String get summary {
+    String many(int? n) => n == null ? 'unknown' : '$n';
+    final known =
+        droppedWaiting != null &&
+        droppedUnread != null &&
+        droppedHandling != null &&
+        writeFailed != null &&
+        unresolved != null;
+    return 'open ${many(open)}, accepted ${many(accepted)}: '
+        'answered ${many(answered)}, refused ${many(refused)}, '
+        '${known ? 'lost' : 'known as lost'} $lost';
+  }
+
+  /// Writes it to [logger] as one line that begins with [what], with [more]
+  /// among its fields: a warning when it [hasLosses], or is not that of all
+  /// workers because the [missing] ones said nothing.
+  @internal
+  void logTo(
+    Logger logger,
+    String what, {
+    Map<String, Object?> more = const {},
+    List<int> missing = const [],
+  }) {
+    final message = '$what: $summary';
+    final context = {...toJson(), ...more};
+    if (missing.isNotEmpty) {
+      logger.warning(
+        '$message; nothing is known of the connections of '
+        '${missing.length == 1 ? 'worker' : 'workers'} ${missing.join(', ')}',
+        context,
+      );
+    } else if (hasLosses) {
+      logger.warning(message, context);
+    } else {
+      logger.info(message, context);
+    }
+  }
+
+  /// The fields of the log line.
+  Map<String, Object?> toJson() {
+    Object known(int? n) => n ?? 'unknown';
+    return {
+      'engine': engine,
+      'elapsed_ms': elapsed.inMilliseconds,
+      'timed_out': isTimedOut,
+      'open': known(open),
+      'accepted': known(accepted),
+      'answered': known(answered),
+      'refused': known(refused),
+      'idle_closed': known(idleClosed),
+      'gone': known(gone),
+      'upgraded': known(upgraded),
+      'dropped_waiting': known(droppedWaiting),
+      'dropped_unread': known(droppedUnread),
+      'dropped_handling': known(droppedHandling),
+      'write_failed': known(writeFailed),
+      'unresolved': known(unresolved),
+    };
+  }
+}
+
+/// How a connection ended: see the fields of [StopCensus].
+@internal
+enum ConnectionEnd {
+  answered,
+  refused,
+  idleClosed,
+  gone,
+  upgraded,
+  droppedWaiting,
+  droppedUnread,
+  droppedHandling,
+  writeFailed,
+}
+
+/// The connections of a `dart:io` server that are open, and from the
+/// beginning of a stop how those ended that are not any more.
+///
+/// A connection enters as it is accepted and leaves with its `destroy()`,
+/// which every way ends in that `dart:io` has. Outside of a stop nothing else
+/// is done with it.
+@internal
+final class OpenConnections {
+  final LinkedList<RequestFramingSocket> _open =
+      LinkedList<RequestFramingSocket>();
+
+  /// How many are open.
+  int get length => _open.length;
+
+  /// Whether a stop has begun, and has not ended.
+  bool get isCounting => _isCounting;
+  bool _isCounting = false;
+
+  /// Whether those that are closed now are in use: a request is handled on
+  /// each, or its answer is written.
+  bool isCuttingOff = false;
+
+  int _openAtStop = 0;
+  int _accepted = 0;
+  final List<int> _ended = List<int>.filled(ConnectionEnd.values.length, 0);
+
+  /// [connection] was accepted.
+  void add(RequestFramingSocket connection) {
+    _open.add(connection);
+    if (_isCounting) {
+      _accepted++;
+    }
+  }
+
+  /// The stop begins.
+  void begin() {
+    _isCounting = true;
+    _openAtStop = _open.length;
+  }
+
+  /// One ended as [end], and not as [before], as was thought.
+  void count(ConnectionEnd? end, {ConnectionEnd? before}) {
+    if (before != null) {
+      _ended[before.index]--;
+    }
+    if (end != null) {
+      _ended[end.index]++;
+    }
+  }
+
+  /// The stop has ended, after [elapsed]. What is open yet ended as its last
+  /// request did, if that is known.
+  StopCensus end({required Duration elapsed, required bool isTimedOut}) {
+    for (final connection in _open) {
+      count(connection.lastEnd);
+    }
+    _isCounting = false;
+    int ended(ConnectionEnd end) => _ended[end.index];
+    return StopCensus(
+      engine: 'io',
+      elapsed: elapsed,
+      isTimedOut: isTimedOut,
+      open: _openAtStop,
+      accepted: _accepted,
+      answered: ended(.answered),
+      refused: ended(.refused),
+      idleClosed: ended(.idleClosed),
+      gone: ended(.gone),
+      upgraded: ended(.upgraded),
+      droppedWaiting: ended(.droppedWaiting),
+      droppedUnread: ended(.droppedUnread),
+      droppedHandling: ended(.droppedHandling),
+      writeFailed: ended(.writeFailed),
+      unresolved: _openAtStop + _accepted - _ended.fold(0, (sum, n) => sum + n),
+    );
+  }
+}
+
+/// What is known here of the connections of a [ServerTransport] while the
+/// server stops: they are its own, and what it does not tell stays unknown.
+///
+/// An answer counts as it is given to the transport whole, if it is the last
+/// on its connection.
+@internal
+final class TransportEnds {
+  ServerTransportCounted? _counted;
+  bool _isCounting = false;
+  int? _open;
+  int _answered = 0;
+  int _refused = 0;
+  int _upgraded = 0;
+  int? _droppedHandling;
+  int? _unresolved;
+
+  /// The stop of [listener] begins, with so many [webSockets] open.
+  void begin(ServerTransportListener listener, {required int webSockets}) {
+    _isCounting = true;
+    _upgraded = webSockets;
+    if (listener is ServerTransportCounted) {
+      _counted = listener;
+      _open = listener.connections + webSockets;
+    }
+  }
+
+  /// The last request of a connection, [exchange], ended as [end].
+  void count(ServerTransportExchange exchange, ConnectionEnd end) {
+    if (!_isCounting || (_counted?.hasLeft(exchange) ?? false)) {
+      return;
+    }
+    switch (end) {
+      case .answered:
+        _answered++;
+      case .refused:
+        _refused++;
+      case .upgraded:
+        _upgraded++;
+      default:
+        break;
+    }
+  }
+
+  /// All that is open yet is about to be closed, with [inFlight] requests
+  /// that have not ended.
+  void cutOff({required int inFlight}) {
+    _isCounting = false;
+    if (_counted case final counted?) {
+      final unanswered = _droppedHandling = counted.unanswered;
+      _unresolved = max(0, counted.connections - unanswered);
+    } else if (inFlight == 0) {
+      _droppedHandling = 0;
+    }
+  }
+
+  /// The stop of [engine] has ended, after [elapsed].
+  StopCensus end({
+    required String engine,
+    required Duration elapsed,
+    required bool isTimedOut,
+  }) => StopCensus(
+    engine: engine,
+    elapsed: elapsed,
+    isTimedOut: isTimedOut,
+    open: _open,
+    answered: _answered,
+    refused: _refused,
+    upgraded: _upgraded,
+    droppedHandling: _droppedHandling,
+    unresolved: _unresolved,
+  );
+}

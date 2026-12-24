@@ -187,7 +187,7 @@ final class CoreTransport implements daravel.ServerTransport {
       NativeCore.instance == null ? missing(error: NativeCore.error) : null;
 }
 
-final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
+final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   _Server(this._core, this.address, this._onExchange, this._zone);
 
   final NativeCore _core;
@@ -307,6 +307,18 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
   }
 
   bool _released = false;
+
+  // The core may be the next server's by now.
+  @override
+  int get connections => _released ? 0 : _core.connections;
+
+  @override
+  int get unanswered =>
+      _open.values.where((exchange) => !exchange._isGone).length;
+
+  @override
+  bool hasLeft(daravel.ServerTransportExchange exchange) =>
+      exchange is _Exchange && exchange._isGone;
 
   @override
   Future<void> forceClose() async {

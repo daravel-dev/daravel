@@ -1,0 +1,336 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart' hide HttpException;
+import 'package:test/test.dart';
+
+/// [ServerEngine.stopCensus] on a [ServerTransport]: what it knows, and
+/// `unknown` for the rest.
+void main() {
+  late ServerEngine engine;
+  late MemoryHandler log;
+  late List<Completer<void>> held;
+  late _Transport transport;
+
+  setUp(() => held = []);
+
+  Future<void> serve({
+    bool isCounted = true,
+    Duration shutdownTimeout = const Duration(seconds: 5),
+    Duration drainDelay = Duration.zero,
+    int? maxInFlight,
+  }) async {
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withHttpEngine('counted', (_) => transport = _Transport(isCounted))
+        .withRouting(
+          apiPrefix: '',
+          api: (router) => router
+            ..get('/ping', (_) => 'pong')
+            ..get('/hold', (_) async {
+              final hold = Completer<void>();
+              held.add(hold);
+              await hold.future;
+              return 'held';
+            }),
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    engine = ServerEngine(
+      app,
+      ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        engine: 'counted',
+        shutdownTimeout: shutdownTimeout,
+        drainDelay: drainDelay,
+        drainGrace: Duration.zero,
+        maxInFlight: maxInFlight,
+      ),
+      kernel: app.kernel,
+      logger: Logger(handlers: [log = MemoryHandler()]),
+    );
+    await engine.start();
+    addTearDown(() => engine.stop(force: true));
+  }
+
+  /// Until the requests that have their answers have ended.
+  Future<void> idle() async {
+    while (engine.inFlight > 0) {
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
+  /// What the line of the stop says, but for the time it took.
+  Map<String, Object?> said(LogLevel level) {
+    final line = log.records.singleWhere(
+      (record) => record.context.containsKey('open'),
+    );
+    expect(line.context, engine.stopCensus!.toJson());
+    expect(line.level, level);
+    return {...line.context}..remove('elapsed_ms');
+  }
+
+  const unknown = {
+    'accepted': 'unknown',
+    'idle_closed': 'unknown',
+    'gone': 'unknown',
+    'dropped_waiting': 'unknown',
+    'dropped_unread': 'unknown',
+    'write_failed': 'unknown',
+  };
+
+  test('one that counts its connections: what was open, answered and '
+      'refused', () async {
+    await serve(drainDelay: const Duration(milliseconds: 300), maxInFlight: 1);
+    transport.connections = 4;
+    // Before the stop, and it keeps its connection: none of its ends.
+    await transport.ask('/ping');
+    await idle();
+    final slow = transport.ask('/hold');
+    final stopping = engine.stop();
+    expect((await transport.ask('/ping')).status, 503);
+    held.single.complete();
+    expect((await slow).status, 200);
+    await idle();
+    expect((await transport.ask('/ping')).status, 200);
+    transport.connections = 0;
+    await stopping;
+    expect(said(.info), {
+      ...unknown,
+      'engine': 'counted',
+      'timed_out': false,
+      'open': 4,
+      'answered': 2,
+      'refused': 1,
+      'upgraded': 0,
+      'dropped_handling': 0,
+      'unresolved': 0,
+    });
+  });
+
+  test('a client that left before its answer has none', () async {
+    await serve();
+    transport.connections = 1;
+    final slow = transport.ask('/hold', hasLeft: true);
+    final stopping = engine.stop();
+    held.single.complete();
+    await slow;
+    transport.connections = 0;
+    await stopping;
+    expect(engine.stopCensus!.answered, 0);
+  });
+
+  test('an answer that could not be written is none', () async {
+    await serve();
+    transport.connections = 1;
+    final slow = transport.ask('/hold', fails: true);
+    final stopping = engine.stop();
+    held.single.complete();
+    await slow;
+    transport.connections = 0;
+    await stopping;
+    expect(engine.stopCensus!.answered, 0);
+  });
+
+  for (final isForced in [true, false]) {
+    test('the requests that ${isForced ? 'a forced stop' : 'its time'} cut '
+        'off were dropped, and the other connections are unresolved', () async {
+      await serve(shutdownTimeout: const Duration(milliseconds: 200));
+      transport
+        ..connections = 3
+        ..closes = false;
+      final cut = [transport.ask('/hold'), transport.ask('/hold')];
+      await engine.stop(force: isForced);
+      expect(said(.warning), {
+        ...unknown,
+        'engine': 'counted',
+        'timed_out': !isForced,
+        'open': 3,
+        'answered': 0,
+        'refused': 0,
+        'upgraded': 0,
+        'dropped_handling': 2,
+        'unresolved': 1,
+      });
+      // They go on, and answer nobody: the census stays.
+      final before = engine.stopCensus!.toJson();
+      for (final hold in held) {
+        hold.complete();
+      }
+      await Future.wait(cut);
+      expect(engine.stopCensus!.toJson(), before);
+    });
+  }
+
+  test('one that does not count: unknown', () async {
+    await serve(isCounted: false);
+    final slow = transport.ask('/hold');
+    final stopping = engine.stop();
+    held.single.complete();
+    await slow;
+    await stopping;
+    expect(said(.info), {
+      ...unknown,
+      'engine': 'counted',
+      'timed_out': false,
+      'open': 'unknown',
+      'answered': 1,
+      'refused': 0,
+      'upgraded': 0,
+      // Nothing was in flight at the end.
+      'dropped_handling': 0,
+      'unresolved': 'unknown',
+    });
+  });
+
+  test('one that does not count, with a request cut off: a warning, for '
+      'nobody knows', () async {
+    await serve(isCounted: false);
+    final cut = transport.ask('/hold');
+    await engine.stop(force: true);
+    expect(
+      said(.warning),
+      allOf(
+        containsPair('dropped_handling', 'unknown'),
+        containsPair('unresolved', 'unknown'),
+      ),
+    );
+    held.single.complete();
+    await cut;
+  });
+}
+
+final class _Transport implements ServerTransport {
+  _Transport(this.isCounted);
+
+  final bool isCounted;
+  int connections = 0;
+
+  /// Whether its close ends once every request has its answer.
+  bool closes = true;
+  final Set<_Exchange> open = {};
+  late void Function(ServerTransportExchange exchange) _onExchange;
+
+  Future<ServerTransportResponse> ask(
+    String target, {
+    bool hasLeft = false,
+    bool fails = false,
+  }) {
+    final exchange = _Exchange(
+      this,
+      Uri.parse(target),
+      hasLeft: hasLeft,
+      fails: fails,
+    );
+    open.add(exchange);
+    _onExchange(exchange);
+    return exchange.answer.future;
+  }
+
+  @override
+  ServerTransportInfo get info => const ServerTransportInfo(
+    package: 'fake',
+    version: '1.0.0',
+    backend: 'none',
+    backendVersion: '0',
+    platform: 'test',
+  );
+
+  @override
+  Future<String?> unavailableReason() async => null;
+
+  @override
+  Future<ServerTransportListener> bind(
+    ServeOptions options,
+    void Function(ServerTransportExchange exchange) onExchange,
+  ) async {
+    _onExchange = onExchange;
+    return isCounted ? _CountedListener(this) : _Listener(this);
+  }
+}
+
+base class _Listener implements ServerTransportListener {
+  _Listener(this.transport);
+
+  final _Transport transport;
+
+  @override
+  InternetAddress get address => InternetAddress.loopbackIPv4;
+
+  @override
+  int get port => 4242;
+
+  @override
+  Future<void> close() => transport.closes
+      ? Future.wait([for (final one in transport.open) one.answer.future])
+      : Completer<void>().future;
+
+  @override
+  Future<void> forceClose() async {}
+}
+
+final class _CountedListener extends _Listener
+    implements ServerTransportCounted {
+  _CountedListener(super.transport);
+
+  @override
+  int get connections => transport.connections;
+
+  @override
+  int get unanswered => transport.open.length;
+
+  @override
+  bool hasLeft(ServerTransportExchange exchange) =>
+      (exchange as _Exchange).hasLeft;
+}
+
+final class _Exchange implements ServerTransportExchange {
+  _Exchange(
+    this.transport,
+    this.target, {
+    required this.hasLeft,
+    required this.fails,
+  });
+
+  final _Transport transport;
+  final bool hasLeft;
+  final bool fails;
+  final Completer<ServerTransportResponse> answer = Completer();
+
+  @override
+  String get method => 'GET';
+
+  @override
+  final Uri target;
+
+  @override
+  Headers get headers => Headers(const {'host': 'localhost'});
+
+  @override
+  String get remoteAddress => '127.0.0.1';
+
+  @override
+  String get protocolVersion => '1.1';
+
+  @override
+  List<int>? get body => null;
+
+  @override
+  Stream<List<int>>? get bodyStream => null;
+
+  @override
+  Future<void> respond(ServerTransportResponse response) async {
+    transport.open.remove(this);
+    answer.complete(response);
+    if (fails) {
+      throw const SocketException('peer gone');
+    }
+  }
+
+  @override
+  void abort() {}
+}

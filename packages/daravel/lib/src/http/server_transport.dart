@@ -167,6 +167,24 @@ abstract interface class ServerTransportListener {
   Future<void> forceClose();
 }
 
+/// A [ServerTransportListener] that knows its connections: what the engine
+/// asks as it stops, for [ServerEngine.stopCensus]. Without this it says
+/// `unknown` there.
+@experimental
+abstract interface class ServerTransportCounted
+    implements ServerTransportListener {
+  /// How many connections are open, the idle ones too; none that left HTTP
+  /// ([ServerTransportUpgradable.detach]), and none once it was closed.
+  int get connections;
+
+  /// How many of its requests have no whole answer yet, and a client that
+  /// waits for it.
+  int get unanswered;
+
+  /// Whether the client of [exchange] left before it had its answer.
+  bool hasLeft(ServerTransportExchange exchange);
+}
+
 /// One request a [ServerTransport] read, and the way back for its
 /// response.
 @experimental

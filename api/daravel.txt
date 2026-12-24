@@ -2461,6 +2461,7 @@ ctor ServerSizing.new(sizedFor:) optional int?
 ctor ServerSizing.new(sqlite:) optional bool = false
 ctor ServerSizing.new(value:) optional String = ''
 ctor ServerTransport.new generative
+ctor ServerTransportCounted.new generative
 ctor ServerTransportExchange.new generative
 ctor ServerTransportInfo.new const generative
 ctor ServerTransportInfo.new(backend:) required String
@@ -2613,6 +2614,24 @@ ctor StaticFiles.new(buildDirectory:) optional String = 'build'
 ctor StaticFiles.new(maxAge:) optional Duration = const Duration(minutes: 5)
 ctor StaticFiles.new(prefix:) optional String = '/assets'
 ctor StaticFiles.new(rescan:) optional bool = false
+ctor StopCensus.new const generative
+ctor StopCensus.new(accepted:) optional int?
+ctor StopCensus.new(answered:) optional int?
+ctor StopCensus.new(droppedHandling:) optional int?
+ctor StopCensus.new(droppedUnread:) optional int?
+ctor StopCensus.new(droppedWaiting:) optional int?
+ctor StopCensus.new(elapsed:) required Duration
+ctor StopCensus.new(engine:) required String
+ctor StopCensus.new(gone:) optional int?
+ctor StopCensus.new(idleClosed:) optional int?
+ctor StopCensus.new(isTimedOut:) required bool
+ctor StopCensus.new(open:) optional int?
+ctor StopCensus.new(refused:) optional int?
+ctor StopCensus.new(unresolved:) optional int?
+ctor StopCensus.new(upgraded:) optional int?
+ctor StopCensus.new(writeFailed:) optional int?
+ctor StopCensus.sum factory
+ctor StopCensus.sum(0) required Iterable<StopCensus>
 ctor Storage.new generative
 ctor StorageConfig.fromEnv factory
 ctor StorageConfig.fromEnv(0) required Env
@@ -3748,6 +3767,7 @@ lib daravel.dart ServeOptions
 lib daravel.dart ServerEngine
 lib daravel.dart ServerSizing
 lib daravel.dart ServerTransport
+lib daravel.dart ServerTransportCounted
 lib daravel.dart ServerTransportExchange
 lib daravel.dart ServerTransportInfo
 lib daravel.dart ServerTransportListener
@@ -3800,6 +3820,7 @@ lib daravel.dart StatefulGuard
 lib daravel.dart StaticAssets
 lib daravel.dart StaticFile
 lib daravel.dart StaticFiles
+lib daravel.dart StopCensus
 lib daravel.dart Storage
 lib daravel.dart StorageConfig
 lib daravel.dart StorageException
@@ -4519,6 +4540,7 @@ lib http.dart SecurityHeadersMiddleware
 lib http.dart ServeOptions
 lib http.dart ServerEngine
 lib http.dart ServerTransport
+lib http.dart ServerTransportCounted
 lib http.dart ServerTransportExchange
 lib http.dart ServerTransportInfo
 lib http.dart ServerTransportListener
@@ -4542,6 +4564,7 @@ lib http.dart SseStateChannel
 lib http.dart StaticAssets
 lib http.dart StaticFile
 lib http.dart StaticFiles
+lib http.dart StopCensus
 lib http.dart StrayRequestException
 lib http.dart StreamBody
 lib http.dart TerminableMiddleware
@@ -15481,6 +15504,7 @@ member ServerEngine.shedRequests getter -> int
 member ServerEngine.start method -> Future<void>
 member ServerEngine.stop method -> Future<void>
 member ServerEngine.stop(force:) optional bool = false
+member ServerEngine.stopCensus getter -> StopCensus?
 member ServerEngine.uncaughtErrors getter -> int
 member ServerEngine.unreadBodyDrainLimit field static const int
 member ServerEngine.unreadBodyDrainTimeout field static const Duration
@@ -15515,6 +15539,10 @@ member ServerTransport.bind(0) required ServeOptions
 member ServerTransport.bind(1) required void Function(ServerTransportExchange)
 member ServerTransport.info abstract getter -> ServerTransportInfo
 member ServerTransport.unavailableReason abstract method -> Future<String?>
+member ServerTransportCounted.connections abstract getter -> int
+member ServerTransportCounted.hasLeft abstract method -> bool
+member ServerTransportCounted.hasLeft(0) required ServerTransportExchange
+member ServerTransportCounted.unanswered abstract getter -> int
 member ServerTransportExchange.abort abstract method -> void
 member ServerTransportExchange.body abstract getter -> List<int>?
 member ServerTransportExchange.bodyStream abstract getter -> Stream<List<int>>?
@@ -15907,6 +15935,25 @@ member StaticFiles.versionLength field static const int
 member StaticFiles.viteUrl method -> String?
 member StaticFiles.viteUrl(0) required String
 member StaticFiles.writeManifest method -> String
+member StopCensus.accepted field final int?
+member StopCensus.answered field final int?
+member StopCensus.droppedHandling field final int?
+member StopCensus.droppedUnread field final int?
+member StopCensus.droppedWaiting field final int?
+member StopCensus.elapsed field final Duration
+member StopCensus.engine field final String
+member StopCensus.gone field final int?
+member StopCensus.hasLosses getter -> bool
+member StopCensus.idleClosed field final int?
+member StopCensus.isTimedOut field final bool
+member StopCensus.lost getter -> int
+member StopCensus.open field final int?
+member StopCensus.refused field final int?
+member StopCensus.summary getter -> String
+member StopCensus.toJson method -> Map<String, Object?>
+member StopCensus.unresolved field final int?
+member StopCensus.upgraded field final int?
+member StopCensus.writeFailed field final int?
 member Storage.delete static method -> Future<bool>
 member Storage.delete(0) required Object
 member Storage.disk static method -> Disk
@@ -18170,6 +18217,7 @@ type ServeOptions final class
 type ServerEngine final class
 type ServerSizing final class
 type ServerTransport abstract interface class [experimental]
+type ServerTransportCounted abstract interface class implements ServerTransportListener [experimental]
 type ServerTransportExchange abstract interface class [experimental]
 type ServerTransportInfo final class [experimental]
 type ServerTransportListener abstract interface class [experimental]
@@ -18223,6 +18271,7 @@ type StatementCache <T extends Object> final class
 type StaticAssets final class
 type StaticFile final class
 type StaticFiles final class
+type StopCensus final class
 type Storage abstract final class
 type StorageConfig final class implements ConfigSection
 type StorageException final class extends DaravelException
