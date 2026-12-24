@@ -425,6 +425,39 @@ void main() {
       );
     });
 
+    for (final (pathStyle, base) in [
+      (true, 'http://minio.test:9000/base/b/k'),
+      (false, 'http://b.minio.test:9000/base/k'),
+    ]) {
+      test('URLs leave out user info of AWS_ENDPOINT '
+          '(path style: $pathStyle)', () {
+        final disk = S3Disk.fromConfig(
+          's3',
+          S3Config(
+            accessKey: 'AKID',
+            secretKey: 'secret',
+            bucket: 'b',
+            endpoint: 'http://user:pass@minio.test:9000/base',
+            usePathStyleEndpoint: pathStyle,
+          ),
+        );
+        final expiration = DateTime.now().add(const Duration(minutes: 5));
+        expect(disk.url('k'), base);
+        expect(
+          disk.temporaryUrl('k', expiration: expiration),
+          startsWith('$base?X-Amz-'),
+        );
+        expect(
+          disk.temporaryUploadUrl('k', expiration: expiration).url,
+          startsWith('$base?X-Amz-'),
+        );
+        expect(
+          disk.temporaryUploadForm('k', expiration: expiration).url,
+          base.substring(0, base.length - (pathStyle ? 2 : 1)),
+        );
+      });
+    }
+
     test('a temporary URL downloads a private object', () async {
       await disk.put('private/report.pdf', 'secret report');
       final url = disk.temporaryUrl(

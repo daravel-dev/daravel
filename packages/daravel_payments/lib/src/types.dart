@@ -88,6 +88,7 @@ final class PaymentRequest {
     this.cancelUrl,
     this.methods = const [],
     this.metadata = const {},
+    this.idempotencyKey,
   });
 
   /// Your unique id of the order; the gateways key everything on it.
@@ -121,6 +122,26 @@ final class PaymentRequest {
 
   /// Your own data stored with the payment.
   final Map<String, Object?> metadata;
+
+  /// The same for every attempt that may make the same payment, for a
+  /// gateway that then makes it once (Stripe's `Idempotency-Key`).
+  /// `Payment.checkout` sets it, whatever is given here.
+  final String? idempotencyKey;
+
+  /// This request with [key] as its [idempotencyKey].
+  PaymentRequest withIdempotencyKey(String key) => PaymentRequest(
+    orderId: orderId,
+    amount: amount,
+    currency: currency,
+    items: items,
+    customer: customer,
+    description: description,
+    successUrl: successUrl,
+    cancelUrl: cancelUrl,
+    methods: methods,
+    metadata: metadata,
+    idempotencyKey: key,
+  );
 }
 
 /// A payment started at a gateway: where to send the customer.
@@ -177,6 +198,7 @@ final class PaymentEvent {
     this.currency,
     this.paymentType,
     this.reference,
+    this.checkoutReference,
     this.occurredAt,
     this.raw = const {},
   });
@@ -205,6 +227,14 @@ final class PaymentEvent {
 
   /// The gateway's reference.
   final String? reference;
+
+  /// The [PaymentCheckout.reference] of the payment this is about, from a
+  /// gateway that can have several payments for one order and names each the
+  /// same way in both places: Stripe's session, Xendit's invoice. Then
+  /// `PaymentManager.apply` tells the payment on record from another one of
+  /// the order. Null, as Midtrans has it (its checkout gives a Snap token,
+  /// its notification a transaction id): the order alone decides.
+  final String? checkoutReference;
 
   /// When it happened.
   final DateTime? occurredAt;
@@ -250,6 +280,32 @@ abstract interface class PaymentGateway {
   /// Verifies a webhook ([InvalidPaymentSignatureException] when it is
   /// not from the gateway) and reads it.
   Future<PaymentEvent> parseWebhook(Request request);
+}
+
+/// A [PaymentGateway] that can find a payment it made by the order, for one
+/// that would make a second payment when it is asked twice. Its events should
+/// carry [PaymentEvent.checkoutReference].
+abstract interface class PaymentLookup {
+  /// The payment of [request]'s order that is paid, else one for [request]
+  /// that can still be paid, else null. Asked before [PaymentGateway.create]
+  /// when an earlier attempt has no known end.
+  Future<PaymentFound?> findPayment(PaymentRequest request);
+}
+
+/// What a [PaymentLookup] found.
+final class PaymentFound {
+  /// A payment that the customer can still make, at [checkout].
+  const PaymentFound.open(PaymentCheckout this.checkout) : paid = null;
+
+  /// A payment that the customer has made: [paid] says so as a notification
+  /// does, with its amount. `Payment.checkout` applies it and makes no other.
+  const PaymentFound.paid(PaymentEvent this.paid) : checkout = null;
+
+  /// Where the customer pays, of one that is open.
+  final PaymentCheckout? checkout;
+
+  /// The event that marks the order paid, of one that is.
+  final PaymentEvent? paid;
 }
 
 /// Hex SHA-512 of [text].

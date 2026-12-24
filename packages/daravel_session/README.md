@@ -56,9 +56,14 @@ await session.invalidate();        // logout
 - `POST`, `PUT`, `PATCH` and `DELETE` need the token (`_token`,
   `X-CSRF-TOKEN` or `X-XSRF-TOKEN`); the `XSRF-TOKEN` cookie is set on every
   response; a mismatch is `419 CSRF token mismatch.`
+- Logins use the session guard, `auth.session<User>('web', provider)` in
+  `withAuth`, with Laravel's session keys and "remember me" cookies:
+  `guard.attempt(credentials, remember: true)`.
+- `.withSession(authenticateSessions: true)` ends a user's other sessions once
+  they have a new password, as Laravel's `AuthenticateSession` does. Without it
+  they go on; `dartisan install session` writes it.
 
 Guide: [Sessions, cookies and CSRF](https://daravel.dev/sessions.html).
-Not covered: the `cookie` driver, `ViewErrorBag`, session blocking and
-remember-me cookies. A polling route can take a read-only session instead
-of blocking: `.middleware(['session.read'])` loads the session and writes
-nothing back.
+Not covered: the `cookie` driver, `ViewErrorBag` and session blocking. A
+polling route can take a read-only session instead of blocking:
+`.middleware(['session.read'])` loads the session and writes nothing back.

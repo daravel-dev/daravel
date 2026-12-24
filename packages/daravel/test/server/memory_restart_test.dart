@@ -73,7 +73,7 @@ void main() {
           'SERVER_MEMORY_RESTART_PERCENT': '90',
         });
         final slow = get(port, '/slow');
-        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await until('the request', File('${directory.path}/slow').existsSync);
         memory.percent = 95;
         expect(await slow, (200, 'done'));
         expect(await code, MemoryThresholds.exitCode);
@@ -140,6 +140,7 @@ void main() {
       Duration minUptime = Duration.zero,
       Future<void> Function(_FakeChild child)? beforeListening,
       String executable = 'unused',
+      Duration readyTimeout = const Duration(seconds: 30),
     }) async {
       memory = FakeMemory(minUptime: minUptime)
         ..held = {}
@@ -153,6 +154,7 @@ void main() {
           host: '127.0.0.1',
           port: await freePort(),
           memory: const MemoryThresholds(restartPercent: 90),
+          readyTimeout: readyTimeout,
         ),
         processes: held.length,
         logger: Logger(handlers: [log]),
@@ -208,6 +210,83 @@ void main() {
       // Not crashes: five of them would stop the server.
       expect(supervisor.exitCode, 0);
       expect(log.records.where((r) => r.message.contains('exited')), isEmpty);
+    });
+
+    test('reads again only once the supervisor itself has seen the '
+        'replacement listen', () async {
+      await start(
+        [20, 50, 25],
+        beforeListening: (child) async {
+          if (child.pid == 1003) {
+            child.closesOnce = true;
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+          }
+        },
+      );
+      memory.percent = 95;
+      await until('the replacement', () => started.length == 4);
+      final reads = memory.reads;
+      await until('more readings', () => memory.reads > reads + 3);
+      memory.percent = 10;
+      expect(
+        log.records.where((r) => r.message.contains('no restart')),
+        isEmpty,
+      );
+    });
+
+    test('goes on reading when the replacement hangs, and takes no other away '
+        'until one listens', () async {
+      final hangs = Completer<void>();
+      final held = [20, 50, 25];
+      await start(
+        held,
+        readyTimeout: const Duration(milliseconds: 600),
+        beforeListening: (child) async {
+          if (child.pid >= 1003) {
+            await hangs.future;
+          }
+        },
+      );
+      memory.percent = 95;
+      await until('its end', () => started.length > 3 && started[3].exited);
+      expect(started[3].signals, [graceful]);
+      final reads = memory.reads;
+      await until('more readings', () => memory.reads > reads + 20);
+      await until(
+        'the next try',
+        () => started.length > 4 && started[4].signals.isNotEmpty,
+      );
+      // Once, and for this reason alone, though the server holds less than
+      // half of the memory whenever no process 1 runs.
+      expect(
+        log.records
+            .map((r) => r.message)
+            .where((message) => message.contains('no restart')),
+        [contains('no restart: process 1 exited and does not listen')],
+      );
+      // The memory falls meanwhile, and rises again.
+      memory.percent = 10;
+      await until(
+        'the all-clear',
+        () => log.records.any((r) => r.message.contains('back under')),
+      );
+      expect(started[0].signals.followedBy(started[2].signals), isEmpty);
+      // The next one that starts holds little.
+      held[1] = held[2] = 5;
+      hangs.complete();
+      // It may have been started before that already.
+      await until('process 1', () => started.last.listening);
+      memory.percent = 95;
+      await until('the next one', () => started[2].signals.isNotEmpty);
+      memory.percent = 10;
+      expect(started[2].signals, [graceful]);
+      expect(started[0].signals, isEmpty);
+      expect(supervisor.exitCode, 0);
+      // Each hang is told once.
+      expect(
+        log.records.where((r) => r.message.contains('did not listen')).length,
+        started.where((c) => c.index == 1 && c.signals.isNotEmpty).length - 1,
+      );
     });
 
     test('asks every process for a collection first', () async {
@@ -363,21 +442,41 @@ final class _FakeChild implements Process {
   /// Whether a signal only makes it drain, until [end].
   bool drains = false;
 
+  /// Whether its port closes for a moment after the first connection.
+  bool closesOnce = false;
+
   bool get exited => _exit.isCompleted;
+
+  bool get listening => _server != null;
 
   final List<ProcessSignal> signals = [];
   final List<String> input = [];
   final Completer<int> _exit = Completer<int>();
   final StreamController<List<int>> _stdin = StreamController();
   ServerSocket? _server;
+  bool _ending = false;
 
+  /// Listens on [port], unless it has ended: the one started after it may be
+  /// about to.
   Future<void> listen(int port) async {
+    if (_ending) {
+      return;
+    }
     final server = await ServerSocket.bind('127.0.0.1', port);
-    if (_exit.isCompleted) {
+    if (_ending) {
       await server.close();
       return;
     }
-    _server = server..listen((socket) => socket.destroy());
+    _server = server
+      ..listen((socket) async {
+        socket.destroy();
+        if (closesOnce) {
+          closesOnce = false;
+          await server.close();
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          await listen(port);
+        }
+      });
   }
 
   Future<void> close() async => _server?.close();
@@ -397,6 +496,7 @@ final class _FakeChild implements Process {
   void end() => unawaited(_end());
 
   Future<void> _end() async {
+    _ending = true;
     await close();
     await stdin.close();
     await _stdin.close();
@@ -429,6 +529,7 @@ ApplicationFactory _factory(String directory, Map<String, String> settings) =>
           apiPrefix: '',
           api: (router) => router
             ..get('/slow', (_) async {
+              File('$directory/slow').createSync();
               await Future<void>.delayed(const Duration(milliseconds: 900));
               return 'done';
             })

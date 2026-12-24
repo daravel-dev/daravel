@@ -302,7 +302,7 @@ Application buildApp({
       .withEnv({
         'APP_ENV': 'testing',
         'APP_URL': 'https://shop.example.com',
-        'APP_KEY': 'base64:${'A' * 43}=',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
         'DB_DATABASE': ':memory:',
         'MCP_STREAM_POLL': '20ms',
         ...env,

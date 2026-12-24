@@ -64,7 +64,7 @@ final class S3Client {
   /// The bucket.
   final String bucket;
 
-  /// The S3 endpoint.
+  /// The S3 endpoint, without user info.
   final Uri endpoint;
 
   /// `endpoint/bucket/key` rather than `bucket.endpoint/key`.
@@ -270,7 +270,8 @@ final class S3Client {
 
   /// [response]'s body, failing with [ConnectionException] when it goes
   /// quiet for [timeout] (a half-open connection would otherwise hold the
-  /// handler, and the socket, for ever) or is cut off. Cancelling a
+  /// handler, and the socket, for ever) or is cut off. Either ends the
+  /// stream, for a listener that goes on after an error too. Cancelling a
   /// response body's subscription destroys its socket, so an error here
   /// never returns the connection to the pool. The exception carries
   /// [method], the request's, and `mayHaveBeenSent`: an answer came.
@@ -281,15 +282,17 @@ final class S3Client {
   }) => response
       .timeout(
         timeout,
-        onTimeout: (sink) => sink.addError(
-          ConnectionException(
-            'S3 response body from ${_shown(target)} went quiet for '
-            '${_duration(timeout)}.',
-            isTimeout: true,
-            method: method,
-            mayHaveBeenSent: true,
-          ),
-        ),
+        onTimeout: (sink) => sink
+          ..addError(
+            ConnectionException(
+              'S3 response body from ${_shown(target)} went quiet for '
+              '${_duration(timeout)}.',
+              isTimeout: true,
+              method: method,
+              mayHaveBeenSent: true,
+            ),
+          )
+          ..close(),
       )
       .handleError(
         (Object error) => throw ConnectionException(
@@ -351,7 +354,7 @@ final class S3Client {
   Future<HttpClientResponse?> getObject(String key) async {
     final response = await open('GET', key, accept: const {200, 404});
     if (response.statusCode == 404) {
-      await response.drain<void>();
+      await _drain(response, uri(key), 'GET');
       return null;
     }
     return response;
@@ -564,18 +567,22 @@ final class S3Client {
 }
 
 /// The endpoint URL parsed, with malformed values reported through the
-/// shared URL redactor.
+/// shared URL redactor. User info is left out: requests are signed, so S3
+/// never got it, and the URLs made from the endpoint are given to clients.
 Uri _endpoint(String url) {
   try {
-    return Uri.parse(url);
+    final endpoint = Uri.parse(url);
+    return endpoint.userInfo.isEmpty
+        ? endpoint
+        : endpoint.replace(userInfo: '');
   } on FormatException {
     throw ConfigException('Malformed S3 endpoint: "${redactUrl(url)}".');
   }
 }
 
-/// [target] as an error message shows it: the user-info password and the
-/// values of sensitive query parameters (`X-Amz-Security-Token`,
-/// `X-Amz-Signature`, `token`, ...) masked.
+/// [target] as an error message shows it: the values of sensitive query
+/// parameters (`X-Amz-Security-Token`, `X-Amz-Signature`, `token`, ...)
+/// masked.
 String _shown(Uri target) => redactUrl('$target');
 
 /// [duration] for a message: milliseconds below a second, seconds

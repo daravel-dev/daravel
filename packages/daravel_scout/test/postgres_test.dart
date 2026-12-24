@@ -75,7 +75,7 @@ Future<Application> seed(String url, {required bool vector}) async {
     await Schema.create('scout_articles', (table) {
       table.id();
       table.string('title');
-      table.text('body');
+      table.text('body').nullable();
       if (vector) {
         table.vector('embedding', dimensions: 3).nullable();
       }
@@ -100,6 +100,29 @@ void main() {
       await app.run(() async {
         final found = await Scout.search(Article.definition, 'laravel').get();
         expect([for (final a in found) a.key], [1, 3]);
+      });
+    });
+
+    test('a jsonb column is searched too', () async {
+      final app = await seed(pg ?? pgvector!, vector: false);
+      await app.run(() async {
+        await DB.statement(
+          'ALTER TABLE scout_articles ALTER body TYPE jsonb '
+          'USING to_jsonb(body)',
+        );
+        final found = await Scout.search(Article.definition, 'laravel').get();
+        expect([for (final a in found) a.key], [1, 3]);
+      });
+    });
+
+    test('a row without the text ranks last, not first', () async {
+      final app = await seed(pg ?? pgvector!, vector: false);
+      await app.run(() async {
+        await DB.table('scout_articles').insert([
+          {'id': 5, 'title': 'About Laravel', 'body': null},
+        ]);
+        final found = await Scout.search(Article.definition, 'laravel').get();
+        expect([for (final a in found) a.key], [1, 3, 5]);
       });
     });
   }, skip: pg == null && pgvector == null ? 'needs DARAVEL_TEST_PG' : false);

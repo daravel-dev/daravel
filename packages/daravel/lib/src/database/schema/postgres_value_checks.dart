@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:math';
+
+import 'package:crypto/crypto.dart';
 
 import '../query_executor.dart';
 import 'blueprint.dart';
@@ -17,7 +20,8 @@ import 'blueprint.dart';
 ///
 /// A list the application added to such a column with a raw `ADD CHECK` and
 /// no name is the same to the last byte of the catalog, and goes as well:
-/// a list that goes without another in its place is told ([notices]).
+/// a list that goes without another in its place, or as a second one beside
+/// that of the column, is told ([notices]).
 final class PostgresValueChecks {
   /// The checks of the tables [grammar] writes for, over [_executor].
   PostgresValueChecks(this._executor, this.grammar);
@@ -29,7 +33,8 @@ final class PostgresValueChecks {
 
   /// What to tell the person who runs the migration once the statements of
   /// [plan] have run: a line for each list that was dropped with none in its
-  /// place, with the statement that puts it back.
+  /// place, or beside the one that was replaced, with the statement that puts
+  /// it back.
   final List<String> notices = [];
 
   /// The `ALTER TABLE` statements to run right after the columns of [plan]
@@ -41,9 +46,17 @@ final class PostgresValueChecks {
   /// before the change, while a column renamed by it still has the name its
   /// check was made from.
   Future<List<String>> plan(Blueprint blueprint) async {
-    final before = {for (final (from, to) in blueprint.renameColumns) to: from};
+    final before = <String, String>{};
+    for (final (from, to) in blueprint.renameColumns) {
+      // One after another: `from` may be a name this change gave itself.
+      before[to] = before.remove(from) ?? from;
+    }
+    before.removeWhere((to, from) => to == from);
     final table = grammar.wrap(blueprint.table);
     final statements = <String>[];
+    Set<String>? names;
+    Future<Set<String>> taken() async =>
+        names ??= await _names(blueprint.table);
     for (final column in blueprint.changedColumns) {
       final old = await _ours(
         blueprint.table,
@@ -52,18 +65,20 @@ final class PostgresValueChecks {
       final wanted = column.type == ColumnType.enumeration
           ? column.allowed
           : null;
-      if (before.containsKey(column.name) && old.isNotEmpty) {
+      // The names the database knew them by, for the one who reads.
+      final known = {for (final name in old.keys) name: name};
+      final renamedFrom = before[column.name];
+      if (renamedFrom != null && old.isNotEmpty) {
         // A renamed column keeps the check under its old name, by which no
         // later change would know it, nor this one when it is run again
         // after a later statement was refused.
-        final taken = await _names(blueprint.table);
         for (final name in [...old.keys]) {
           final next = automaticNames(
             blueprint.table,
             column.name,
-          ).firstWhere((name) => !taken.contains(name));
-          taken.add(next);
+          ).firstWhere((await taken()).add);
           old[next] = old.remove(name)!;
+          known[next] = known.remove(name)!;
           renames.add(
             'ALTER TABLE $table RENAME CONSTRAINT ${_quote(name)} '
             'TO ${_quote(next)}',
@@ -84,18 +99,25 @@ final class PostgresValueChecks {
       if (actions.isNotEmpty) {
         statements.add('ALTER TABLE $table ${actions.join(', ')}');
       }
-      if (wanted == null) {
-        for (final MapEntry(key: name, value: values) in old.entries) {
-          final check = _check(column.name, values);
-          // Not the automatic name, by which the next change would drop it.
-          final own = _quote('${blueprint.table}_${column.name}_values');
-          notices.add(
-            'PostgreSQL: change() of ${blueprint.table}.${column.name} dropped '
-            'the constraint ${_quote(name)}, $check. To keep it, put it back '
-            'in a new migration after this one, not in one that has run: '
-            'ALTER TABLE $table ADD CONSTRAINT $own $check;',
-          );
-        }
+      // The first is the one an `enumeration` came with, which the new list
+      // replaces; a further one was added by hand.
+      final gone = wanted == null
+          ? old.entries
+          : old.entries.skip(1).where((list) => !_same(list.value, wanted));
+      for (final MapEntry(key: name, value: values) in gone) {
+        final check = _check(column.name, values);
+        final own = ownNames(
+          blueprint.table,
+          column.name,
+        ).firstWhere((await taken()).add);
+        final from = renamedFrom == null ? '' : ' (renamed from $renamedFrom)';
+        notices.add(
+          'PostgreSQL: change() of ${blueprint.table}.${column.name}$from '
+          'dropped the constraint ${_quote(known[name]!)}, $check. To keep '
+          'it, put it back in a new migration after this one, not in one '
+          'that has run: '
+          'ALTER TABLE $table ADD CONSTRAINT ${_quote(own)} $check;',
+        );
       }
     }
     return statements;
@@ -154,6 +176,21 @@ final class PostgresValueChecks {
     for (var n = 0; n < 100; n++)
       _automaticName(table, column, n == 0 ? 'check' : 'check$n'),
   };
+
+  /// The names offered for a list that is put back: not an automatic one, by
+  /// which the next change would drop it again. One that PostgreSQL would cut
+  /// has a hash of the whole name, so that two columns with the same long
+  /// beginning do not get the same.
+  static Iterable<String> ownNames(String table, String column) sync* {
+    final hash = sha1.convert(utf8.encode('$table.$column')).toString();
+    for (var n = 0; ; n++) {
+      final label = n == 0 ? 'values' : 'values$n';
+      final name = '${table}_${column}_$label';
+      yield name.length <= 63
+          ? name
+          : _automaticName(table, column, '${hash.substring(0, 8)}_$label');
+    }
+  }
 
   static String _automaticName(String table, String column, String label) {
     // Names are ASCII here ([SchemaGrammar.wrap]): a character is a byte.

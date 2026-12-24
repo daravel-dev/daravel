@@ -1,11 +1,13 @@
 import '../database/orm/casts.dart' show formatPhpDate;
+import 'php_compare.dart';
 
 /// Laravel's `date_format` check (`ValidatesAttributes::validateDateFormat`,
 /// laravel/framework v8.83.27 to v13.38.0): [value] passes when PHP's
 /// `DateTime::createFromFormat('!' . $format, $value, UTC)` reads it and
-/// formatting the result with [format] gives [value] back exactly, so
-/// `2026-02-30` fails `Y-m-d` (it overflows to March) and `2026-1-5` fails
-/// `Y-m-d` but passes `Y-n-j`.
+/// formatting the result with [format] gives [value] back, so `2026-02-30`
+/// fails `Y-m-d` (it overflows to March) and `2026-1-5` fails `Y-m-d` but
+/// passes `Y-n-j`. As PHP's `==` does, two numbers are compared as numbers:
+/// `1700000000.5` passes `U.u`, and `5` passes `d`.
 ///
 /// The format tokens are PHP's `DateTimeImmutable::createFromFormat` ones:
 /// `d j D l S z F M m n Y y a A g G h H i s v u e T O P p U`, `\` escapes,
@@ -17,7 +19,8 @@ bool phpDateMatchesFormat(String value, String format) {
   if (parsed == null) {
     return false;
   }
-  return _format(parsed, format) == value;
+  final text = _format(parsed, format);
+  return text == value || PhpLooseString(text).equals(value);
 }
 
 final class _Parsed {
@@ -66,7 +69,8 @@ _Parsed? _parse(String value, String format) {
     if (j - i < min) {
       return null;
     }
-    final n = int.parse(value.substring(i, j));
+    // Null beyond 64 bits, which only `U` can reach: PHP refuses it too.
+    final n = int.tryParse(value.substring(i, j));
     i = j;
     return n;
   }
@@ -192,15 +196,26 @@ _Parsed? _parse(String value, String format) {
     if (p.hour < 1 || p.hour > 12) return null;
     p.hour = p.hour % 12 + (p.pm! ? 12 : 0);
   }
+  if (p.epoch case final epoch?) {
+    // A time beyond what a DateTime holds: refused, though PHP takes it.
+    if (epoch.abs() > _maxEpoch || (epoch + p.offset).abs() > _maxEpoch) {
+      return null;
+    }
+  }
   return p;
 }
+
+/// The most seconds from 1970 that are read: a [DateTime] ends at
+/// 8 640 000 000 000 (the year 275760), and formatting one also looks at
+/// the start of its year and the years beside it.
+const int _maxEpoch = 8600000000000;
 
 DateTime _wall(_Parsed p) {
   if (p.epoch case final epoch?) {
     return DateTime.fromMillisecondsSinceEpoch(
       epoch * 1000,
       isUtc: true,
-    ).add(Duration(seconds: p.offset));
+    ).add(Duration(seconds: p.offset, microseconds: p.microsecond));
   }
   if (p.dayOfYear case final day?) {
     return DateTime.utc(
@@ -241,7 +256,7 @@ String _format(_Parsed p, String format) {
     'e': p.zoneText ?? 'UTC',
     'T': p.zoneText ?? 'UTC',
     'Z': '${p.offset}',
-    'U': '${(wall.millisecondsSinceEpoch ~/ 1000) - p.offset}',
+    'U': '${(wall.millisecondsSinceEpoch / 1000).floor() - p.offset}',
   };
   final out = StringBuffer();
   for (var f = 0; f < format.length; f++) {

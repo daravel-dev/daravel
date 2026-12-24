@@ -43,8 +43,23 @@ abstract class Relation<R extends Model> {
   /// The related model's definition.
   ModelDefinition<R> get related => _related();
 
-  /// Query returning the related models of one [parent].
+  /// Query returning the related models of one [parent]. A parent without
+  /// a key (not saved yet, or the column is NULL) has none, whatever is
+  /// added to the query: not the rows whose own key is NULL.
   ModelQuery<R> queryFor(Model parent, DatabaseManager db);
+
+  /// [query] held to the rows whose [column] is [key], the parent's; to no
+  /// row when that is null. Then the condition is in the builder too, which
+  /// `query.builder` may run on its own, and an `orWhere` does not get out
+  /// of it.
+  static ModelQuery<T> _ofKey<T extends Model>(
+    ModelQuery<T> query,
+    String column,
+    Object? key,
+  ) => key == null
+      ? (query.whereIn(column, const <Object?>[])
+          ..holdOnly(() => InWhere(column, const [])))
+      : query.where(column, key);
 
   /// Loads the relation for many [parents] in one batched query and stores
   /// the result on each parent under [name].
@@ -255,6 +270,62 @@ abstract class Relation<R extends Model> {
   }
 }
 
+/// The keys of the parents an eager load reads rows for, and the form in
+/// which the key of a row is compared with them. A database finds `7` by the
+/// text `'7'` and the other way round, so both are one key here too, as in
+/// Laravel, whose PHP makes them one array key. Keys of the kind that all
+/// parents have are compared as they are.
+final class _MatchedKeys {
+  _MatchedKeys(List<Model> parents, String column) {
+    final found = <Object?>{};
+    for (final parent in parents) {
+      final key = parent.attributes[column];
+      if (key == null || !found.add(key)) {
+        continue;
+      }
+      switch (key) {
+        case num():
+          _numbers = true;
+        case String():
+          _texts = true;
+        default:
+          _others = true;
+      }
+    }
+    // One key of two kinds is asked for once, or two batches would each
+    // bring its rows.
+    values = _numbers && _texts || _others
+        ? [
+            ...{for (final key in found) of(key): key}.values,
+          ]
+        : [...found];
+  }
+
+  bool _numbers = false;
+  bool _texts = false;
+  bool _others = false;
+
+  /// Each key once.
+  late final List<Object?> values;
+
+  /// [key] as the others are compared with it.
+  Object? of(Object? key) => switch (key) {
+    null => null,
+    String() when _texts => key,
+    num() when _numbers && !_texts && !_others => key,
+    String() when !_others => _number(key) ?? key,
+    double() when key.isFinite && key == key.truncateToDouble() =>
+      '${key.toInt()}',
+    _ => '$key',
+  };
+
+  /// The whole number [text] is written as, if it is one.
+  static int? _number(String text) {
+    final number = int.tryParse(text);
+    return number != null && '$number' == text ? number : null;
+  }
+}
+
 /// `hasMany`: related rows carry `foreignKey` = parent `localKey`.
 class HasMany<R extends Model> extends Relation<R> {
   /// `hasMany`: the related rows whose [foreignKey] holds the parent's
@@ -296,8 +367,18 @@ class HasMany<R extends Model> extends Relation<R> {
   final String localKey;
 
   @override
-  ModelQuery<R> queryFor(Model parent, DatabaseManager db) =>
-      related.query(db: db).where(foreignKey, parent.attributes[localKey]);
+  ModelQuery<R> queryFor(Model parent, DatabaseManager db) => Relation._ofKey(
+    related.query(db: db),
+    foreignKey,
+    parent.attributes[localKey],
+  );
+
+  /// How many parents one eager load query reads the rows of.
+  int get _batchSize => 500;
+
+  /// The query an eager load reads the rows of the parents [keys] with.
+  ModelQuery<R> _batchQuery(List<Object?> keys, DatabaseManager db) =>
+      related.query(db: db).whereIn(foreignKey, keys);
 
   @override
   List<String> get matchColumns => [foreignKey];
@@ -311,11 +392,10 @@ class HasMany<R extends Model> extends Relation<R> {
     DatabaseManager db, [
     RelationConstraint? constraint,
   ]) async {
-    final keys = {for (final p in parents) p.attributes[localKey]}
-      ..remove(null);
+    final keys = _MatchedKeys(parents, localKey);
     final grouped = <Object?, List<R>>{};
-    for (final batch in Relation.chunk(keys.toList(), 500)) {
-      final query = related.query(db: db).whereIn(foreignKey, batch);
+    for (final batch in Relation.chunk(keys.values, _batchSize)) {
+      final query = _batchQuery(batch, db);
       constraint?.call(query as ModelQuery<Model>);
       for (final model in await query.getPerParent(
         partition: foreignKey,
@@ -323,14 +403,16 @@ class HasMany<R extends Model> extends Relation<R> {
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
       )) {
         grouped
-            .putIfAbsent(model.attributes[foreignKey], () => <R>[])
+            .putIfAbsent(keys.of(model.attributes[foreignKey]), () => <R>[])
             .add(model);
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        ModelCollection<R>(grouped[parent.attributes[localKey]] ?? <R>[]),
+        ModelCollection<R>(
+          grouped[keys.of(parent.attributes[localKey])] ?? <R>[],
+        ),
       );
     }
   }
@@ -380,8 +462,19 @@ final class HasOne<R extends Model> extends HasMany<R> {
   /// `oldestOfMany()`: the row with the smallest [column].
   HasOne<R> oldestOfMany([String column = 'id']) => ofMany(column, 'min');
 
-  /// `ofMany('score', 'max')`. Eager loading reads one row per parent, with a
-  /// correlated subquery. Rows with the same [column] go by the primary key.
+  /// `ofMany('score', 'max')`: of the parent's rows, the one with the
+  /// largest (`'min'`: smallest) [column]. Rows with the same value go by
+  /// the primary key, in the same direction; a row without a value (`NULL`)
+  /// is never picked.
+  ///
+  /// The relation holds that row only, as in Laravel: `relatedQuery` reads,
+  /// counts, updates and deletes it, `whereHas` and the aggregates see it,
+  /// and eager loading reads it for every parent in one query. It is picked
+  /// among the rows the related model's global scopes let through (so not
+  /// among soft deleted ones) before any other condition, which then filters
+  /// the picked row: `where('status', 'paid')` finds nothing when the picked
+  /// row is not paid. `withTrashed()` and `withoutGlobalScopes()` on the
+  /// query do not change the pick.
   HasOne<R> ofMany(String column, String aggregate) {
     if (aggregate != 'max' && aggregate != 'min') {
       throw ArgumentError.value(aggregate, 'aggregate', "'max' or 'min'");
@@ -391,39 +484,109 @@ final class HasOne<R extends Model> extends HasMany<R> {
     return this;
   }
 
-  void _order(ModelQuery<Model> query) {
+  /// The key of the picked one of [rows], all of one parent: one row, or
+  /// none.
+  ///
+  /// By an order and a limit rather than `MAX`, which PostgreSQL has for
+  /// neither `uuid` nor `boolean`. The scopes of [rows] are applied first:
+  /// they may select, order or limit, and here that does not count.
+  QueryBuilder _picked(ModelQuery<R> rows, String column) {
+    final table = rows.tableName;
     final direction = _ofAggregate == 'max' ? 'desc' : 'asc';
-    query
-      ..orderBy(_ofColumn!, direction)
-      ..orderBy(related.primaryKey, direction);
+    rows
+      ..whereNotNull('$table.$column')
+      ..orderBy('$table.$column', direction)
+      ..orderBy('$table.${related.primaryKey}', direction);
+    final picked = rows.prepared()
+      ..select(['$table.${related.primaryKey}'])
+      ..limit(1);
+    picked.ast
+      ..distinct = false
+      ..offset = null;
+    return picked;
   }
 
   @override
   ModelQuery<R> queryFor(Model parent, DatabaseManager db) {
     final query = super.queryFor(parent, db);
-    if (_ofColumn != null) {
-      _order(query as ModelQuery<Model>);
+    final column = _ofColumn;
+    if (column != null && parent.attributes[localKey] != null) {
+      final key = related.primaryKey;
+      // In a derived table: MySQL refuses a write that reads its own table
+      // in a subquery (error 1093), unless the rows are read first.
+      query.holdOnly(
+        () => BasicWhere(
+          '${query.tableName}.$key',
+          '=',
+          db
+              .table(related.table, connection: related.connection)
+              .fromSub(_picked(super.queryFor(parent, db), column), _pickAlias)
+              .select(['$_pickAlias.$key'])
+              .ast,
+        ),
+      );
     }
     return query;
   }
 
-  /// The rows holding the aggregate of their parent.
-  void _onlyAggregate(ModelQuery<Model> query, DatabaseManager db) {
-    final column = _ofColumn!;
-    final table = query.tableName;
-    final grammar = db.grammarFor(related.connection);
-    const alias = 'of_many';
-    final live = related.softDeletes
-        ? ' AND ${grammar.wrap('$alias.${related.deletedAt}')} IS NULL'
-        : '';
-    query.whereRaw(
-      '${grammar.wrap('$table.$column')} = (SELECT '
-      '${_ofAggregate.toUpperCase()}(${grammar.wrap('$alias.$column')}) '
-      'FROM ${grammar.wrap(table)} ${grammar.wrap(alias)} WHERE '
-      '${grammar.wrap('$alias.$foreignKey')} = '
-      '${grammar.wrap('$table.$foreignKey')}$live)',
-    );
-    _order(query);
+  static const String _pickAlias = '__daravel_one';
+
+  // The pick binds the keys once more: SQLite before 3.32 takes 999 values.
+  @override
+  int get _batchSize => _ofColumn == null ? super._batchSize : 250;
+
+  /// The picked row of each parent: the subquery runs once per foreign key
+  /// of the batch, which it reads from the related table under an alias. The
+  /// table keeps its name where the scopes apply, so a scope that writes
+  /// `orders.tenant_id` means the row it filters.
+  @override
+  ModelQuery<R> _batchQuery(List<Object?> keys, DatabaseManager db) {
+    final query = super._batchQuery(keys, db);
+    if (_ofColumn case final column?) {
+      query.holdOnly(() {
+        final rows = related.query(db: db);
+        final parents = '$_pickAlias.$foreignKey';
+        rows.whereColumn('${rows.tableName}.$foreignKey', '=', parents);
+        QueryBuilder table() =>
+            db.table(related.table, connection: related.connection);
+        final picked = table()
+          ..from(related.table, alias: _pickAlias)
+          ..selectSub(_picked(rows, column), 'picked')
+          ..whereIn(parents, keys)
+          ..groupBy([parents]);
+        // Its rows as a derived table: MariaDB 11.4 crashes on the subquery
+        // in the select list of an `IN` that is not one.
+        return InWhere(
+          '${query.tableName}.${related.primaryKey}',
+          const [],
+          subQuery: table().fromSub(picked, '${_pickAlias}_each').select([
+            'picked',
+          ]).ast,
+        );
+      });
+    }
+    return query;
+  }
+
+  @override
+  ModelQuery<R> existenceQuery(
+    ModelDefinition<Model> parent,
+    DatabaseManager db, {
+    required String parentTable,
+  }) {
+    ModelQuery<R> rows() =>
+        super.existenceQuery(parent, db, parentTable: parentTable);
+    final query = rows();
+    if (_ofColumn case final column?) {
+      query.holdOnly(
+        () => BasicWhere(
+          '${query.tableName}.${related.primaryKey}',
+          '=',
+          _picked(rows(), column).ast,
+        ),
+      );
+    }
+    return query;
   }
 
   @override
@@ -432,16 +595,7 @@ final class HasOne<R extends Model> extends HasMany<R> {
     DatabaseManager db, [
     RelationConstraint? constraint,
   ]) async {
-    await super.eagerLoad(
-      parents,
-      db,
-      _ofColumn == null
-          ? constraint
-          : (query) {
-              constraint?.call(query);
-              _onlyAggregate(query, db);
-            },
-    );
+    await super.eagerLoad(parents, db, constraint);
     for (final parent in parents) {
       final list = parent.relations[name] as List<Model>;
       parent.setRelation(name, list.isEmpty ? null : list.first);
@@ -496,8 +650,11 @@ final class BelongsTo<R extends Model> extends Relation<R> {
   }
 
   @override
-  ModelQuery<R> queryFor(Model parent, DatabaseManager db) =>
-      related.query(db: db).where(ownerKey, parent.attributes[foreignKey]);
+  ModelQuery<R> queryFor(Model parent, DatabaseManager db) => Relation._ofKey(
+    related.query(db: db),
+    ownerKey,
+    parent.attributes[foreignKey],
+  );
 
   @override
   List<String> get matchColumns => [ownerKey];
@@ -511,10 +668,9 @@ final class BelongsTo<R extends Model> extends Relation<R> {
     DatabaseManager db, [
     RelationConstraint? constraint,
   ]) async {
-    final keys = {for (final p in parents) p.attributes[foreignKey]}
-      ..remove(null);
+    final keys = _MatchedKeys(parents, foreignKey);
     final byKey = <Object?, R>{};
-    for (final batch in Relation.chunk(keys.toList(), 500)) {
+    for (final batch in Relation.chunk(keys.values, 500)) {
       final query = related.query(db: db).whereIn(ownerKey, batch);
       constraint?.call(query as ModelQuery<Model>);
       for (final model in await query.getPerParent(
@@ -522,13 +678,13 @@ final class BelongsTo<R extends Model> extends Relation<R> {
         key: '${query.tableName}.${related.primaryKey}',
         keep: (b) => Relation.keepColumns(b, query.tableName, matchColumns),
       )) {
-        byKey[model.attributes[ownerKey]] = model;
+        byKey[keys.of(model.attributes[ownerKey])] = model;
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        byKey[parent.attributes[foreignKey]] ?? _default?.call(parent),
+        byKey[keys.of(parent.attributes[foreignKey])] ?? _default?.call(parent),
       );
     }
   }
@@ -628,17 +784,23 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   ModelQuery<R> _scoped(ModelQuery<R> query, ModelDefinition<Model> parent) =>
       query;
 
-  /// The pivot rows of [parent].
+  /// The pivot rows of [parent]; none when it has no key.
   QueryBuilder _parentPivot(Model parent, DatabaseManager db) =>
-      _pivot(db).where(foreignPivotKey, parent.attributes[parentKey]);
+      switch (parent.attributes[parentKey]) {
+        null => _pivot(db).whereIn(foreignPivotKey, const <Object?>[]),
+        final key => _pivot(db).where(foreignPivotKey, key),
+      };
 
   /// Extra values written to new pivot rows of [parent].
   Map<String, Object?> _pivotValues(Model parent) => const {};
 
   @override
   ModelQuery<R> queryFor(Model parent, DatabaseManager db) => _scoped(
-    _base(db)
-        .where('$pivotTable.$foreignPivotKey', parent.attributes[parentKey]),
+    Relation._ofKey(
+      _base(db),
+      '$pivotTable.$foreignPivotKey',
+      parent.attributes[parentKey],
+    ),
     parent.modelDefinition,
   );
 
@@ -648,10 +810,9 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     DatabaseManager db, [
     RelationConstraint? constraint,
   ]) async {
-    final keys = {for (final p in parents) p.attributes[parentKey]}
-      ..remove(null);
+    final keys = _MatchedKeys(parents, parentKey);
     final grouped = <Object?, List<R>>{};
-    for (final batch in Relation.chunk(keys.toList(), 500)) {
+    for (final batch in Relation.chunk(keys.values, 500)) {
       final query = _scoped(
         _base(db).whereIn('$pivotTable.$foreignPivotKey', batch),
         parents.first.modelDefinition,
@@ -667,14 +828,16 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
         },
       )) {
         grouped
-            .putIfAbsent(model.pivot?[foreignPivotKey], () => <R>[])
+            .putIfAbsent(keys.of(model.pivot?[foreignPivotKey]), () => <R>[])
             .add(model);
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        ModelCollection<R>(grouped[parent.attributes[parentKey]] ?? <R>[]),
+        ModelCollection<R>(
+          grouped[keys.of(parent.attributes[parentKey])] ?? <R>[],
+        ),
       );
     }
   }
@@ -708,11 +871,23 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   QueryBuilder _pivot(DatabaseManager db) =>
       db.table(pivotTable, connection: related.connection);
 
-  static List<Object?> _ids(Object ids) => switch (ids) {
-    Model() => [ids.key],
-    List<Object?>() => [for (final id in ids) id is Model ? id.key : id],
-    _ => [ids],
+  List<Object?> _ids(Object ids) => switch (ids) {
+    List<Object?>() => [for (final id in ids) _id(id)],
+    _ => [_id(ids)],
   };
+
+  /// What the pivot holds for [id]: the [relatedKey] of a model, or the key
+  /// itself. A model read without that column has none to give.
+  Object? _id(Object? id) {
+    if (id is! Model) {
+      return id;
+    }
+    final key = id.attributes[relatedKey];
+    if (key == null && id.exists && !id.hasAttribute(relatedKey)) {
+      throw MissingAttributeException(relatedKey, id.table);
+    }
+    return key;
+  }
 
   /// Keys in the `IN` list of one detach statement, as the eager loads
   /// batch theirs ([Relation.chunk]).
@@ -779,9 +954,10 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     return deleted;
   }
 
-  /// Inserts pivot rows linking [parent] to [ids] (keys or models), with
-  /// the extra [pivot] columns. Many rows are inserted in batches the
-  /// database takes, together in one transaction.
+  /// Inserts pivot rows linking [parent] to [ids] (keys, or models, whose
+  /// [relatedKey] is written), with the extra [pivot] columns. Many rows
+  /// are inserted in batches the database takes, together in one
+  /// transaction.
   Future<void> attach(
     Model parent,
     DatabaseManager db,
@@ -888,13 +1064,13 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     return {'attached': changes.attach, 'detached': changes.detach};
   }
 
-  /// Updates the pivot row of [id].
+  /// Updates the pivot row of [id], a key or a model.
   Future<int> updateExistingPivot(
     Model parent,
     DatabaseManager db,
     Object id,
     Map<String, Object?> attributes,
-  ) => _parentPivot(parent, db).where(relatedPivotKey, id).update({
+  ) async => _parentPivot(parent, db).where(relatedPivotKey, _id(id)).update({
     ...attributes,
     if (withTimestamps) 'updated_at': formatNow(),
   });
@@ -961,9 +1137,11 @@ class HasManyThrough<R extends Model> extends Relation<R> {
   }
 
   @override
-  ModelQuery<R> queryFor(Model parent, DatabaseManager db) =>
-      _base(db)
-          .where('${through().table}.$firstKey', parent.attributes[localKey]);
+  ModelQuery<R> queryFor(Model parent, DatabaseManager db) => Relation._ofKey(
+    _base(db),
+    '${through().table}.$firstKey',
+    parent.attributes[localKey],
+  );
 
   @override
   Future<void> eagerLoad(
@@ -972,10 +1150,9 @@ class HasManyThrough<R extends Model> extends Relation<R> {
     RelationConstraint? constraint,
   ]) async {
     final throughTable = through().table;
-    final keys = {for (final p in parents) p.attributes[localKey]}
-      ..remove(null);
+    final keys = _MatchedKeys(parents, localKey);
     final grouped = <Object?, List<R>>{};
-    for (final batch in Relation.chunk(keys.toList(), 500)) {
+    for (final batch in Relation.chunk(keys.values, 500)) {
       final query = _base(db).whereIn('$throughTable.$firstKey', batch);
       constraint?.call(query as ModelQuery<Model>);
       for (final model in await query.getPerParent(
@@ -989,14 +1166,19 @@ class HasManyThrough<R extends Model> extends Relation<R> {
         },
       )) {
         grouped
-            .putIfAbsent(model.attributes[throughKeyAlias], () => <R>[])
+            .putIfAbsent(
+              keys.of(model.attributes[throughKeyAlias]),
+              () => <R>[],
+            )
             .add(model);
       }
     }
     for (final parent in parents) {
       parent.setRelation(
         name,
-        ModelCollection<R>(grouped[parent.attributes[localKey]] ?? <R>[]),
+        ModelCollection<R>(
+          grouped[keys.of(parent.attributes[localKey])] ?? <R>[],
+        ),
       );
     }
   }
@@ -1243,9 +1425,11 @@ final class MorphTo extends Relation<Model> {
       );
     }
     final definition = definitionFor('$type');
-    return definition
-        .query(db: db)
-        .where(_keyOf(definition), parent.attributes[foreignKey]);
+    return Relation._ofKey(
+      definition.query(db: db),
+      _keyOf(definition),
+      parent.attributes[foreignKey],
+    );
   }
 
   /// One query per stored type, as Laravel's `MorphTo` eager loads.

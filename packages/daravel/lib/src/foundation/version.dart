@@ -1,3 +1,3 @@
 /// The Daravel release (kept equal to every workspace `pubspec.yaml`
 /// version by `test/foundation/version_test.dart`).
-const String daravelVersion = '1.31.0';
+const String daravelVersion = '1.32.0';

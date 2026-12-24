@@ -69,6 +69,16 @@ void main() {
     File(p.join(dir.path, '.stop')).writeAsStringSync('');
     await sweeper;
     expect(errors, isEmpty, reason: '${errors.take(3)}');
+    expect(
+      [
+        for (final entity in dir.listSync())
+          // Windows takes its deletes in turn through this one, and keeps it.
+          if (p.basename(entity.path) != '.daravel-remove.lock')
+            p.basename(entity.path),
+      ],
+      ['.stop'],
+      reason: 'every session is gone, and no temporary file is left',
+    );
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('of two removes at once one alone is true', () async {

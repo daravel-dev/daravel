@@ -18,6 +18,7 @@ import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
 import 'model_definition.dart';
+import 'query_row.dart';
 import 'relations.dart';
 
 /// Model-aware query (Laravel's Eloquent `Builder`): wraps a [QueryBuilder]
@@ -50,6 +51,7 @@ final class ModelQuery<T extends Model> {
     _withoutTrashed = other._withoutTrashed;
     _withoutGlobalScopes = other._withoutGlobalScopes;
     _autoload = other._autoload;
+    _only = other._only;
     _withoutNamedScopes.addAll(other._withoutNamedScopes);
   }
 
@@ -73,6 +75,7 @@ final class ModelQuery<T extends Model> {
   bool _withoutTrashed = false;
   bool _withoutGlobalScopes = false;
   bool _autoload = false;
+  WhereClause Function()? _only;
   final Set<String> _withoutNamedScopes = <String>{};
 
   /// The database manager this query runs on.
@@ -1174,6 +1177,13 @@ final class ModelQuery<T extends Model> {
   // Execution
   // ---------------------------------------------------------------------------
 
+  /// Holds this query to the rows [condition] describes, whatever is added
+  /// to it: an `orWhere` does not get out of it, `withTrashed()` and
+  /// `withoutGlobalScopes()` do not drop it. The row a one-of-many relation
+  /// picked (`HasOne.ofMany`). [condition] is asked each time the query runs.
+  @internal
+  void holdOnly(WhereClause Function() condition) => _only = condition;
+
   /// The builder this query runs: a copy with the global scopes, the soft
   /// delete constraint and the `withCount` columns applied. The query itself
   /// is left as it is, so it can be extended and run again.
@@ -1211,6 +1221,9 @@ final class ModelQuery<T extends Model> {
           (!scoped._withTrashed && !scoped._withoutGlobalScopes)) {
         scoped._callScope(() => scoped.builder.whereNull(column));
       }
+    }
+    if (_only case final only?) {
+      scoped._callScope(() => scoped.builder.where(only()));
     }
     return scoped;
   }
@@ -1257,8 +1270,6 @@ final class ModelQuery<T extends Model> {
   /// The SQL this query runs, with `?` placeholders, for debugging.
   String toSql() => prepared().toSql();
 
-  T _hydrate(Map<String, Object?> row) => definition.hydrate(row, db: _db);
-
   Future<ModelCollection<T>> _hydrateAll(
     List<Map<String, Object?>> rows,
   ) async {
@@ -1283,7 +1294,15 @@ final class ModelQuery<T extends Model> {
       ];
     }
     final autoload = _autoload || Model.automaticallyEagerLoad;
-    final models = ModelCollection<T>([for (final row in rows) _hydrate(row)]);
+    makingModelsOfQueryRows = true;
+    final ModelCollection<T> models;
+    try {
+      models = ModelCollection<T>([
+        for (final row in rows) definition.hydrate(row, db: _db),
+      ]);
+    } finally {
+      makingModelsOfQueryRows = false;
+    }
     final allowed = Future<bool>.value(true);
     for (final model in models) {
       final fired = Model.fireRetrieved(model, allowed);
@@ -1362,7 +1381,7 @@ final class ModelQuery<T extends Model> {
   /// `withCount` values.
   Future<ModelCollection<T>> get() async {
     final scoped = _applyScopes();
-    return scoped._hydrateAll(await scoped._compiled().get());
+    return scoped._hydrateAll(await scoped._compiled().getOwned());
   }
 
   /// [get] for an eager-load batch of many parents. [keep] adds the
@@ -1403,7 +1422,7 @@ final class ModelQuery<T extends Model> {
         ..limit = null
         ..offset = null;
     }
-    return scoped._hydrateAll(await query.get());
+    return scoped._hydrateAll(await query.getOwned());
   }
 
   /// Selects every column of the table at most once in [ast], ahead of a
@@ -1448,7 +1467,7 @@ final class ModelQuery<T extends Model> {
   /// The first model, or null.
   Future<T?> first() async {
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().limit(1).get();
+    final rows = await scoped._compiled().limit(1).getOwned();
     if (rows.isEmpty) {
       return null;
     }
@@ -1463,7 +1482,7 @@ final class ModelQuery<T extends Model> {
   /// and `MultipleRecordsFoundException` with more.
   Future<T> sole() async {
     final scoped = _applyScopes();
-    final rows = await scoped._compiled().limit(2).get();
+    final rows = await scoped._compiled().limit(2).getOwned();
     if (rows.isEmpty) {
       throw ModelNotFoundException(definition.morphClass);
     }
@@ -1639,8 +1658,12 @@ final class ModelQuery<T extends Model> {
   }
 
   /// The models one at a time, read [size] rows per query.
-  Stream<T> lazy([int size = 500]) async* {
-    final scoped = _applyScopes();
+  Stream<T> lazy([int size = 500]) => _lazy(_applyScopes(), size);
+
+  static Stream<T> _lazy<T extends Model>(
+    ModelQuery<T> scoped,
+    int size,
+  ) async* {
     await for (final row in scoped._compiled().lazy(size)) {
       yield (await scoped._hydrateAll([row])).first;
     }
@@ -1667,9 +1690,13 @@ final class ModelQuery<T extends Model> {
   Future<T> firstOrCreate(
     Map<String, Object?> attributes, [
     Map<String, Object?> values = const {},
-  ]) async =>
-      await _copy().where(attributes).first() ??
-      await createOrFirst(attributes, values);
+  ]) async {
+    final query = _copy();
+    final key = {...attributes};
+    final rest = {...values};
+    return await query._copy().where(key).first() ??
+        await query.createOrFirst(key, rest);
+  }
 
   /// Creates the row; when a unique index already holds it (another
   /// request won the race), returns the row matching [attributes]
@@ -1681,6 +1708,8 @@ final class ModelQuery<T extends Model> {
     Map<String, Object?> values = const {},
   ]) async {
     final row = {...attributes, ...values};
+    final key = {...attributes};
+    final query = _copy();
     try {
       return _db.inTransactionOn(definition.connection)
           ? await _db.transaction(
@@ -1689,7 +1718,7 @@ final class ModelQuery<T extends Model> {
             )
           : await create(row);
     } on UniqueConstraintViolationException {
-      final existing = await _copy().where(attributes).first();
+      final existing = await query.where(key).first();
       if (existing == null) {
         rethrow;
       }
@@ -1703,8 +1732,8 @@ final class ModelQuery<T extends Model> {
     Map<String, Object?> attributes, [
     Map<String, Object?> values = const {},
   ]) async {
-    final existing = await _copy().where(attributes).first();
-    return existing ?? make({...attributes, ...values});
+    final row = {...attributes, ...values};
+    return await _copy().where(attributes).first() ?? make(row);
   }
 
   /// The row matching [attributes] updated with [values], or created with
@@ -1714,24 +1743,31 @@ final class ModelQuery<T extends Model> {
     Map<String, Object?> attributes,
     Map<String, Object?> values,
   ) async {
+    final changes = {...values};
     final model = await firstOrCreate(attributes, values);
     if (!model.wasRecentlyCreated) {
-      await model.update(values);
+      await model.update(changes);
     }
     return model;
   }
 
   /// Runs the definition's [ModelDefinition.bulkWriteGuards] for a bulk
   /// write of [kind] with [values]; one that throws stops the write.
-  Future<void> _guard(BulkWriteKind kind, Map<String, Object?> values) async {
+  /// Returns the query to write: this one as it is now, a copy, so what the
+  /// caller adds to it while the guards run is not part of the write.
+  Future<ModelQuery<T>> _guard(
+    BulkWriteKind kind,
+    Map<String, Object?> values,
+  ) async {
+    final query = ModelQuery<T>._copyOf(this);
     final guards = definition.bulkWriteGuards;
-    if (guards.isEmpty) {
-      return;
+    if (guards.isNotEmpty) {
+      final write = BulkWrite<Model>(kind, values, query);
+      for (final guard in guards) {
+        await guard(write);
+      }
     }
-    final write = BulkWrite<Model>(kind, values, this);
-    for (final guard in guards) {
-      await guard(write);
-    }
+    return query;
   }
 
   /// Bulk update (adds `updated_at`). The definition's
@@ -1746,8 +1782,8 @@ final class ModelQuery<T extends Model> {
       if (definition.timestamps && !values.containsKey(definition.updatedAt))
         definition.updatedAt: _stamp(definition.updatedAt),
     };
-    await _guard(BulkWriteKind.update, written);
-    return prepared().update(written);
+    final query = await _guard(BulkWriteKind.update, written);
+    return query.prepared().update(written);
   }
 
   /// Bulk delete (soft delete when configured), after the definition's
@@ -1759,11 +1795,11 @@ final class ModelQuery<T extends Model> {
         if (definition.timestamps)
           definition.updatedAt: _stamp(definition.updatedAt),
       };
-      await _guard(BulkWriteKind.delete, written);
-      return prepared().update(written);
+      final query = await _guard(BulkWriteKind.delete, written);
+      return query.prepared().update(written);
     }
-    await _guard(BulkWriteKind.delete, const {});
-    return prepared().delete();
+    final query = await _guard(BulkWriteKind.delete, const {});
+    return query.prepared().delete();
   }
 
   /// Deletes the matching rows for good, soft deleted ones included; after
@@ -1771,8 +1807,8 @@ final class ModelQuery<T extends Model> {
   /// in Laravel. The global scopes still apply (Laravel's builder
   /// `forceDelete` leaves them out). The query itself is left as it is.
   Future<int> forceDelete() async {
-    await _guard(BulkWriteKind.forceDelete, const {});
-    return ModelQuery<T>._copyOf(this).withTrashed().prepared().delete();
+    final query = await _guard(BulkWriteKind.forceDelete, const {});
+    return query.withTrashed().prepared().delete();
   }
 
   /// Restores the matching soft deleted models: only rows that are soft
@@ -1785,8 +1821,8 @@ final class ModelQuery<T extends Model> {
       if (definition.timestamps)
         definition.updatedAt: _stamp(definition.updatedAt),
     };
-    await _guard(BulkWriteKind.restore, written);
-    return ModelQuery<T>._copyOf(this).onlyTrashed().prepared().update(written);
+    final query = await _guard(BulkWriteKind.restore, written);
+    return query.onlyTrashed().prepared().update(written);
   }
 
   /// Adds [amount] to [column] of the matching rows, after the definition's
@@ -1795,19 +1831,19 @@ final class ModelQuery<T extends Model> {
   /// run and anything is sent.
   Future<int> increment(Object column, [num amount = 1]) async {
     _refuseGenerated(column, 'increment()');
-    await _guard(BulkWriteKind.increment, {
+    final query = await _guard(BulkWriteKind.increment, {
       QueryBuilder.columnName(column, 'column'): amount,
     });
-    return prepared().increment(column, amount);
+    return query.prepared().increment(column, amount);
   }
 
   /// Subtracts [amount] from [column] of the matching rows, as [increment].
   Future<int> decrement(Object column, [num amount = 1]) async {
     _refuseGenerated(column, 'decrement()');
-    await _guard(BulkWriteKind.decrement, {
+    final query = await _guard(BulkWriteKind.decrement, {
       QueryBuilder.columnName(column, 'column'): amount,
     });
-    return prepared().decrement(column, amount);
+    return query.prepared().decrement(column, amount);
   }
 
   void _refuseGenerated(Object column, String method) {
@@ -1816,6 +1852,9 @@ final class ModelQuery<T extends Model> {
     }
   }
 
+  /// A query with this one's conditions and settings alone, to add the
+  /// attributes of a row looked for to: conditions holding an `OR` are put
+  /// in parentheses, so the row has to meet them and the attributes.
   ModelQuery<T> _copy() {
     final copy = ModelQuery<T>(definition, db: _db)
       .._withTrashed = _withTrashed
@@ -1823,12 +1862,14 @@ final class ModelQuery<T extends Model> {
       .._withoutTrashed = _withoutTrashed
       .._withoutGlobalScopes = _withoutGlobalScopes
       .._autoload = _autoload
+      .._only = _only
       .._withoutNamedScopes.addAll(_withoutNamedScopes);
     final alias = _tableAlias;
     if (alias != null) {
       copy.aliasTable(alias);
     }
-    copy.builder.ast.wheres.addAll(builder.ast.wheres);
+    // A list of its own: the group would hold the caller's, which grows.
+    copy.builder.ast.wheres.addAll(_groupedForScope([...builder.ast.wheres]));
     return copy;
   }
 

@@ -250,10 +250,13 @@ class MySQLConnectionPool {
     int attempt = 0;
     while (true) {
       attempt++;
-      final pooled = await _getFreeConnection();
+      final pooled = _takeReadyConnection() ?? await _getFreeConnection();
       try {
         final result = await callback(pooled.connection);
-        await _releaseConnection(pooled);
+        final releasing = _releaseConnection(pooled);
+        if (releasing != null) {
+          await releasing;
+        }
         return result;
       } catch (e) {
         await _releaseConnection(pooled, hadError: true);
@@ -271,6 +274,25 @@ class MySQLConnectionPool {
     return withConnection((conn) {
       return conn.transactional(callback);
     });
+  }
+
+  /// The idle connection next in turn when it needs neither the `SELECT 1`
+  /// of [idleTestThreshold] nor replacing, taken without waiting; null
+  /// otherwise.
+  _PooledConnection? _takeReadyConnection() {
+    if (_idleConnections.isEmpty) {
+      return null;
+    }
+    final pooled = _idleConnections.first;
+    if (!pooled.connection.connected ||
+        _shouldRecycle(pooled) ||
+        pooled.idleAge >= idleTestThreshold) {
+      return null;
+    }
+    _idleConnections.removeAt(0);
+    _activeConnections.add(pooled);
+    pooled.markBorrowed();
+    return pooled;
   }
 
   Future<_PooledConnection> _getFreeConnection() async {
@@ -332,13 +354,22 @@ class MySQLConnectionPool {
       }
       _connecting.add(opening = conn);
       await conn.connect(timeoutMs: timeoutMs);
-      if (timeZone != null) {
-        await conn.execute('SET time_zone = :tz', {'tz': timeZone});
-      }
-      if (onConnectionOpen != null) {
-        await onConnectionOpen!(conn);
-      }
+      // Daravel: with a limit as well. A server that stops answering here
+      // would keep this place of the pool for ever.
+      await () async {
+        if (timeZone != null) {
+          await conn.execute('SET time_zone = :tz', {'tz': timeZone});
+        }
+        await onConnectionOpen?.call(conn);
+      }()
+          .timeout(Duration(milliseconds: timeoutMs), onTimeout: () {
+        conn.getSocket().destroy();
+        throw TimeoutException(
+            'The first statements of a new connection were not answered in time',
+            Duration(milliseconds: timeoutMs));
+      });
 
+      conn.openedInAutocommit = conn.autocommit;
       final pooled = _PooledConnection(conn)..markBorrowed();
       _activeConnections.add(pooled);
 
@@ -360,27 +391,46 @@ class MySQLConnectionPool {
     }
   }
 
-  Future<void> _releaseConnection(_PooledConnection pooled,
-      {bool hadError = false}) async {
+  /// Gives [pooled] back; null when that is done, else a future for the
+  /// checks after an error or for closing the connection.
+  Future<void>? _releaseConnection(_PooledConnection pooled,
+      {bool hadError = false}) {
     pooled.markReleased();
+
+    if (pooled.connection.closeOnRelease) {
+      return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
+    }
 
     if (hadError) {
       pooled.errorCount++;
+      return _releaseAfterError(pooled);
     }
+    return _returnConnection(pooled);
+  }
 
+  Future<void> _releaseAfterError(_PooledConnection pooled) async {
     // Still active (counted) while the SELECT 1 decides its fate.
-    if (hadError && !await _canReuseAfterError(pooled)) {
+    if (!await _canReuseAfterError(pooled)) {
       await _retireConnection(pooled);
       _wakeNextWaiter();
       return;
+    }
+    await _returnConnection(pooled);
+  }
+
+  Future<void>? _returnConnection(_PooledConnection pooled) {
+    // As the server's last answer said, which after an error is the one to
+    // the SELECT 1 above: the server rolls back when the connection ends.
+    // With autocommit off, the next one's first write would open one.
+    if (pooled.connection.openedInAutocommit &&
+        (pooled.connection.transactionOpen || !pooled.connection.autocommit)) {
+      return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
     _activeConnections.remove(pooled);
 
     if (_shouldRecycle(pooled)) {
-      await _retireConnection(pooled);
-      _wakeNextWaiter();
-      return;
+      return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 
     if (_waiters.isNotEmpty) {
@@ -388,10 +438,11 @@ class MySQLConnectionPool {
       pooled.markBorrowed();
       _activeConnections.add(pooled);
       waiter.complete(pooled);
-      return;
+      return null;
     }
 
     _idleConnections.add(pooled);
+    return null;
   }
 
   bool _shouldRetry(Object error, int attempt) {
@@ -478,13 +529,23 @@ class MySQLConnectionPool {
     _activeConnections.remove(pooled);
   }
 
+  /// Whether a task gets a connection without waiting: one is idle, or the
+  /// pool can open one more.
+  bool get _hasRoom =>
+      _idleConnections.isNotEmpty ||
+      allConnectionsQty + _pendingConnections < maxConnections;
+
+  /// Serves the first waiting task, if there is room for it. A connection
+  /// that closes can call this twice, and without room the second task would
+  /// queue again behind all the others. Whoever has the room calls this when
+  /// it is free again.
   void _wakeNextWaiter() {
     if (_waiters.isEmpty) {
       return;
     }
 
     unawaited(() async {
-      while (_waiters.isNotEmpty) {
+      while (_waiters.isNotEmpty && _hasRoom) {
         final waiter = _waiters.removeFirst();
         try {
           final pooled = await _getFreeConnection();

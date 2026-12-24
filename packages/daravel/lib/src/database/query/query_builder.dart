@@ -85,7 +85,8 @@ final class QueryBuilder {
     }
   }
 
-  /// Independent copy of this builder.
+  /// Independent copy of this builder. A subquery is copied when it is given
+  /// to a builder, so copies share it.
   QueryBuilder clone() =>
       QueryBuilder(_db, _ast.table, connection: _connection, ast: _ast.clone());
 
@@ -123,7 +124,7 @@ final class QueryBuilder {
     QueryBuilder query,
     String alias, {
     bool exists = false,
-  }) => addSelect([SubSelect(query._ast, alias, exists: exists)]);
+  }) => addSelect([SubSelect(query._ast.clone(), alias, exists: exists)]);
 
   /// Selects only distinct rows (`SELECT DISTINCT`).
   QueryBuilder distinct([bool value = true]) {
@@ -144,7 +145,7 @@ final class QueryBuilder {
   /// `DB.table('x').fromSub(DB.table('orders').select([...]), 'o')`.
   QueryBuilder fromSub(QueryBuilder sub, String alias) {
     _ast
-      ..fromSubQuery = sub._ast
+      ..fromSubQuery = sub._ast.clone()
       ..tableAlias = alias;
     return this;
   }
@@ -319,7 +320,9 @@ final class QueryBuilder {
     if (nested._ast.wheres.isEmpty) {
       return this;
     }
-    return _add(NestedWhere(nested._ast.wheres, not: not, boolean: boolean));
+    return _add(
+      NestedWhere([...nested._ast.wheres], not: not, boolean: boolean),
+    );
   }
 
   /// Compares two columns: `whereColumn('updated_at', '>', 'created_at')`.
@@ -350,7 +353,7 @@ final class QueryBuilder {
         InWhere(
           column,
           const [],
-          subQuery: values._ast,
+          subQuery: values._ast.clone(),
           not: not,
           boolean: boolean,
         ),
@@ -422,7 +425,7 @@ final class QueryBuilder {
     QueryBuilder sub, {
     bool not = false,
     String boolean = 'AND',
-  }) => _add(ExistsWhere(sub._ast, not: not, boolean: boolean));
+  }) => _add(ExistsWhere(sub._ast.clone(), not: not, boolean: boolean));
 
   /// `NOT EXISTS (subquery)`.
   QueryBuilder whereNotExists(QueryBuilder sub) => whereExists(sub, not: true);
@@ -878,7 +881,12 @@ final class QueryBuilder {
     JoinType type = .inner,
   }) {
     final clause =
-        JoinClause(type: type, table: alias, alias: alias, subQuery: sub._ast)
+        JoinClause(
+            type: type,
+            table: alias,
+            alias: alias,
+            subQuery: sub._ast.clone(),
+          )
           ..conditions.add(
             JoinCondition(
               first: first,
@@ -1102,7 +1110,7 @@ final class QueryBuilder {
 
   /// Appends `UNION` [other]; [all] keeps duplicates.
   QueryBuilder union(QueryBuilder other, {bool all = false}) {
-    _ast.unions.add(UnionClause(other._ast, all: all));
+    _ast.unions.add(UnionClause(other._ast.clone(), all: all));
     return this;
   }
 
@@ -1167,9 +1175,18 @@ final class QueryBuilder {
   // ---------------------------------------------------------------------------
 
   /// Runs the query and returns its rows as maps of column to value.
-  Future<List<Map<String, Object?>>> get() => _get(positional: false);
+  ///
+  /// This and every other read and write runs the query as it is when it is
+  /// called: what is added to the builder afterwards is for its next query.
+  Future<List<Map<String, Object?>>> get() => clone()._get();
 
-  Future<List<Map<String, Object?>>> _get({required bool positional}) async {
+  /// [get] of a builder that nobody else holds, such as the one a model
+  /// query has just made: without the copy.
+  @internal
+  Future<List<Map<String, Object?>>> getOwned() => _get();
+
+  /// [get] of a builder no caller holds.
+  Future<List<Map<String, Object?>>> _get({bool positional = false}) async {
     final executor = await _db.executor(_connection);
     // An eager load's limit per parent (ModelQuery.getPerParent).
     final grouped = _ast.groupLimit != null;
@@ -1287,7 +1304,7 @@ final class QueryBuilder {
 
   /// The first row, or null.
   Future<Map<String, Object?>?> first() async {
-    final rows = await clone().limit(1).get();
+    final rows = await clone().limit(1)._get();
     return rows.isEmpty ? null : rows.first;
   }
 
@@ -1302,7 +1319,7 @@ final class QueryBuilder {
 
   /// Exactly one row, else [RecordNotFoundException] / [MultipleRecordsFoundException].
   Future<Map<String, Object?>> sole() async {
-    final rows = await clone().limit(2).get();
+    final rows = await clone().limit(2)._get();
     if (rows.isEmpty) {
       throw const RecordNotFoundException();
     }
@@ -1336,7 +1353,7 @@ final class QueryBuilder {
   }
 
   Future<Object> _pluck(String column, String? key) async {
-    final rows = await clone().select([column, ?key]).get();
+    final rows = await clone().select([column, ?key])._get();
     final columnName = column.split(' as ').last.split('.').last;
     if (key == null) {
       return [for (final row in rows) row[columnName]];
@@ -1347,9 +1364,10 @@ final class QueryBuilder {
 
   /// Whether any row matches.
   Future<bool> exists() async {
+    final query = _ast.clone();
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileExists(_ast);
+        .compileExists(query);
     final rows = await executor.select(compiled.sql, compiled.bindings);
     final value = rows.first.values.first;
     return value == true || value == 1 || value == 't';
@@ -1452,6 +1470,8 @@ final class QueryBuilder {
 
   static final RegExp _asAlias = RegExp(r'\s+as\s+', caseSensitive: false);
 
+  static final RegExp _bareName = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+
   /// [aggregate] over the rows that [rows] returns, as a subquery.
   static QueryAst _over(QueryAst rows, AggregateClause aggregate) {
     var column = aggregate.column;
@@ -1464,7 +1484,10 @@ final class QueryBuilder {
         // The value of a JSON path has no name of its own to be read by.
         rows.columns.add('$column as aggregate_value');
         column = 'aggregate_value';
-      } else if (column is String && column != '*') {
+      } else if ((column is String && column != '*') ||
+          (column is RawExpression && _bareName.hasMatch(column.sql))) {
+        // Raw SQL other than a name has none to be read by: it reads the
+        // columns below. Laravel selects it as well, and fails.
         rows.columns.add(column);
       } else if (rows.joins.isNotEmpty && !rows.distinct) {
         // The alias may be in the table's name: `posts as p`.
@@ -1517,7 +1540,7 @@ final class QueryBuilder {
     String? path,
     String pageName = 'page',
     Map<String, String> query = const {},
-  }) => _page(page, perPage, path, pageName, query, positional: false);
+  }) => clone()._page(page, perPage, path, pageName, query, positional: false);
 
   /// A JSON response for a page of explicitly selected database columns.
   /// Like [select] followed by [paginate], on a copy of this query.
@@ -1629,7 +1652,7 @@ final class QueryBuilder {
     final rows = await clone()
         .offset(Pagination.offset(current, size))
         .limit(size + 1)
-        .get();
+        ._get();
     final hasMore = rows.length > size;
     return SimplePaginator(
       items: hasMore ? rows.sublist(0, size) : rows,
@@ -1698,13 +1721,24 @@ final class QueryBuilder {
     String? path,
     String cursorName = 'cursor',
     Map<String, String> query = const {},
-  }) async {
+  }) => _keyset()._cursorPage(perPage, cursor, path, cursorName, query);
+
+  Future<CursorPaginator<Map<String, Object?>>> _cursorPage(
+    int perPage,
+    Cursor? cursor,
+    String? path,
+    String cursorName,
+    Map<String, String> query,
+  ) async {
     final base = path ?? Pagination.resolvePath();
     final size = Pagination.pageSize(perPage);
-    if (_ast.orders.isEmpty ||
-        _ast.orders.any((o) => o.raw != null || o.column is! String)) {
-      throw StateError(
+    final expression = _ast.orders
+        .where((o) => o.raw != null || o.column is! String)
+        .firstOrNull;
+    if (_ast.orders.isEmpty || expression != null) {
+      throw CursorOrderError(
         'cursorPaginate() requires orderBy() on unique columns.',
+        expression,
       );
     }
     final columns = [for (final o in _ast.orders) o.column as String];
@@ -1736,7 +1770,7 @@ final class QueryBuilder {
     // page. Only the keys of the row are looked at, not what they hold.
     final keys = rows.isEmpty
         ? const <String>[]
-        : [for (final column in columns) _cursorKey(rows.first, column)];
+        : [for (final order in _ast.orders) _cursorKey(rows.first, order)];
     final forward = from?.pointsToNext ?? true;
     final hasMore = rows.length > size;
     if (hasMore) {
@@ -1770,7 +1804,7 @@ final class QueryBuilder {
     );
   }
 
-  /// The key of [row] that holds the ordered column [column]: that name,
+  /// The key of [row] that holds the ordered column of [order]: that name,
   /// or its part after the last dot (`posts.id` is read from `id`).
   ///
   /// A row without such a key gives no cursor, and is a [StateError]: the
@@ -1778,19 +1812,21 @@ final class QueryBuilder {
   /// in another case than the database returns it, or is a path into a
   /// JSON column. What the entry holds is not looked at: `null` and any
   /// other value are the row's value of the column.
-  static String _cursorKey(Map<String, Object?> row, String column) {
+  static String _cursorKey(Map<String, Object?> row, OrderClause order) {
+    final column = order.column as String;
     if (row.containsKey(column)) {
       return column;
     }
-    final name = column.split('.').last;
+    final name = _rowName(column);
     if (row.containsKey(name)) {
       return name;
     }
-    throw StateError(
+    throw CursorOrderError(
       'cursorPaginate() needs each ordered column in the rows under its own '
       'name, and [$column] is not one of their columns '
       '(${row.keys.join(', ')}). Select it, without an alias, and order by '
       'the name as the database returns it.',
+      order,
     );
   }
 
@@ -1803,7 +1839,7 @@ final class QueryBuilder {
   ) async {
     final q = clone();
     if (cursor == null) {
-      return q.limit(size + 1).get();
+      return q.limit(size + 1)._get();
     }
     final orders = [
       for (final o in _ast.orders)
@@ -1828,8 +1864,8 @@ final class QueryBuilder {
     // On PostgreSQL a refused statement aborts the transaction it is in:
     // inside one, the page is read in a savepoint.
     return dialect == SqlDialect.postgres && _db.inTransactionOn(_connection)
-        ? _db.transaction(q.get, connection: _connection)
-        : q.get();
+        ? _db.transaction(q._get, connection: _connection)
+        : q._get();
   }
 
   /// Laravel's cursor conditions (`paginateUsingCursor`) from the ordered
@@ -1882,9 +1918,10 @@ final class QueryBuilder {
     FutureOr<Object?> Function(List<Map<String, Object?>> rows, int page)
     callback,
   ) async {
+    final query = clone();
     var page = 1;
     while (true) {
-      final rows = await clone().forPage(page, size).get();
+      final rows = await query.clone().forPage(page, size)._get();
       if (rows.isEmpty) {
         return;
       }
@@ -1895,36 +1932,68 @@ final class QueryBuilder {
     }
   }
 
+  /// A copy to add page bounds to ([chunkById], [cursorPaginate]). A
+  /// condition holds for the first branch of a union only, so the rows of
+  /// one are read as a derived table, by the names they have there.
+  QueryBuilder _keyset() {
+    if (_ast.unions.isEmpty) {
+      return clone();
+    }
+    final rows = _ast.clone()
+      ..orders.clear()
+      ..limit = null
+      ..offset = null;
+    final over = QueryAst('union_rows')..fromSubQuery = rows;
+    for (final order in _ast.orders) {
+      final column = order.column;
+      over.orders.add(
+        order.raw == null && column is String
+            ? OrderClause(_rowName(column), order.direction)
+            : order,
+      );
+    }
+    return QueryBuilder(_db, over.table, connection: _connection, ast: over);
+  }
+
+  /// The name a row has [column] under: `id` of `posts.id`.
+  static String _rowName(String column) => column.split('.').last;
+
   /// Chunks by ascending [column] (stable while rows are inserted/deleted).
   Future<void> chunkById(
     int size,
     FutureOr<Object?> Function(List<Map<String, Object?>> rows) callback, {
     String column = 'id',
   }) async {
+    final query = _keyset();
+    final key = _rowName(column);
+    // Qualified, a join may need it; a union's rows have the name alone.
+    final by = _ast.unions.isEmpty ? column : key;
     Object? last;
     while (true) {
-      final q = clone().reorder(column).limit(size);
+      final q = query.clone().reorder(by).limit(size);
       if (last != null) {
         q
           .._nestWheresHoldingOr()
-          ..where(column, '>', last);
+          ..where(by, '>', last);
       }
-      final rows = await q.get();
+      final rows = await q._get();
       if (rows.isEmpty) {
         return;
       }
       if (await callback(rows) == false || rows.length < size) {
         return;
       }
-      last = rows.last[column.split('.').last];
+      last = rows.last[key];
     }
   }
 
   /// Streams rows lazily in chunks of [size].
-  Stream<Map<String, Object?>> lazy([int size = 500]) async* {
+  Stream<Map<String, Object?>> lazy([int size = 500]) => clone()._lazy(size);
+
+  Stream<Map<String, Object?>> _lazy(int size) async* {
     var page = 1;
     while (true) {
-      final rows = await clone().forPage(page, size).get();
+      final rows = await clone().forPage(page, size)._get();
       for (final row in rows) {
         yield row;
       }
@@ -1948,22 +2017,60 @@ final class QueryBuilder {
   // Writes
   // ---------------------------------------------------------------------------
 
+  /// Refuses [method], which writes the rows it is given, on a query that
+  /// holds a condition: nothing would come of it. What a model's scopes add
+  /// is not on this builder.
+  void _refuseConditions(String method) {
+    final held = switch (_ast) {
+      QueryAst(fromSubQuery: _?) => 'fromSub',
+      QueryAst(joins: [_, ...]) => 'join',
+      QueryAst(wheres: [_, ...]) => 'where',
+      QueryAst(havings: [_, ...]) => 'having',
+      QueryAst(unions: [_, ...]) => 'union',
+      QueryAst(limit: _?) => 'limit',
+      QueryAst(offset: _?) => 'offset',
+      _ => null,
+    };
+    if (held != null) {
+      throw UnsupportedError(
+        '$method() on [${_ast.table}] writes the rows it is given, whatever '
+        "the query's $held says. Put the value into the row, or use update().",
+      );
+    }
+  }
+
   /// Inserts one row (a map) or many (a list of maps) and returns the
   /// number of rows inserted.
+  ///
+  /// This, [insertOrIgnore], [insertGetId] and [upsert] write the rows they
+  /// are given. On a query with a condition ([where], [join], [having],
+  /// [limit], [offset], [union] or [fromSub]) they throw an
+  /// [UnsupportedError] before anything is written, where Laravel leaves the
+  /// condition out. The global scopes of a model are no such condition: they
+  /// hold for what is read, updated and deleted.
   Future<int> insert(Object rows) async {
+    _refuseConditions('insert');
+    return _insert(rows);
+  }
+
+  Future<int> _insert(Object rows) async {
+    final table = _ast.table;
     final list = _rows(rows);
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileInsert(_ast.table, list);
+        .compileInsert(table, list);
     return executor.execute(compiled.sql, compiled.bindings);
   }
 
   /// Inserts [rows], skipping those that break a unique constraint
   /// (`INSERT OR IGNORE`, `ON CONFLICT DO NOTHING`, `INSERT IGNORE`).
   Future<int> insertOrIgnore(Object rows) async {
+    _refuseConditions('insertOrIgnore');
+    final table = _ast.table;
+    final list = _rows(rows);
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileInsert(_ast.table, _rows(rows), ignore: true);
+        .compileInsert(table, list, ignore: true);
     return executor.execute(compiled.sql, compiled.bindings);
   }
 
@@ -1972,9 +2079,12 @@ final class QueryBuilder {
     Map<String, Object?> row, {
     String idColumn = 'id',
   }) async {
+    _refuseConditions('insertGetId');
+    final table = _ast.table;
+    final written = {...row};
     final executor = await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
-    final compiled = grammar.compileInsertGetId(_ast.table, row, idColumn);
+    final compiled = grammar.compileInsertGetId(table, written, idColumn);
     if (grammar.supportsReturning && executor.dialect == .postgres) {
       final rows = await executor.select(compiled.sql, compiled.bindings);
       return rows.first[idColumn];
@@ -1983,18 +2093,22 @@ final class QueryBuilder {
   }
 
   /// Insert or update on conflict of [uniqueBy]; [update] defaults to every
-  /// non-unique column.
+  /// non-unique column. A query with a condition is refused, as [insert].
   Future<int> upsert(
     Object rows,
     List<String> uniqueBy, [
     List<String>? update,
   ]) async {
+    _refuseConditions('upsert');
+    final table = _ast.table;
+    final keys = [...uniqueBy];
     final list = _rows(rows);
     final columns =
-        update ?? list.first.keys.where((k) => !uniqueBy.contains(k)).toList();
+        update?.toList() ??
+        list.first.keys.where((k) => !keys.contains(k)).toList();
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileUpsert(_ast.table, list, uniqueBy, columns);
+        .compileUpsert(table, list, keys, columns);
     return executor.execute(compiled.sql, compiled.bindings);
   }
 
@@ -2035,7 +2149,25 @@ final class QueryBuilder {
     final executor = await _db.executor(_connection);
     final grammar = QueryGrammar.forDialect(executor.dialect);
     // Compiled first: what it refuses is refused before a row is locked.
-    final write = compile(grammar, null);
+    var write = compile(grammar, null);
+    if (grammar.compileAddressColumns(query) case final columns?) {
+      final hidden = {
+        for (final row in await executor.select(columns.sql, columns.bindings))
+          row['name'],
+      };
+      if (hidden.contains(query.rowAddress)) {
+        query.rowAddress = const ['rowid', 'oid'].firstWhere(
+          (name) => !hidden.contains(name),
+          orElse: () => throw UnsupportedError(
+            'An update or delete with a limit, an offset or a join cannot tell '
+            'the rows of [${query.table}] apart, which has columns named '
+            '_rowid_, rowid and oid, and nothing was written. Write by its '
+            'key.',
+          ),
+        );
+        write = compile(grammar, null);
+      }
+    }
     final lock = grammar.compileWriteLock(query, delete: delete);
     if (lock == null) {
       return executor.execute(write.sql, write.bindings);
@@ -2058,19 +2190,24 @@ final class QueryBuilder {
       : '${_ast.tableName}.$column';
 
   /// Updates the row matching [attributes] with [values], or inserts both
-  /// when none matches.
+  /// when none matches. The row has to meet the query's own conditions too,
+  /// all of them when they hold an `OR`.
   Future<bool> updateOrInsert(
     Map<String, Object?> attributes, [
     Map<String, Object?> values = const {},
   ]) async {
-    final q = clone().where(attributes);
+    final q = clone()
+      .._nestWheresHoldingOr()
+      ..where(attributes);
+    final row = {...attributes, ...values};
+    final changes = {...values};
     if (await q.exists()) {
-      if (values.isNotEmpty) {
-        await q.update(values);
+      if (changes.isNotEmpty) {
+        await q.update(changes);
       }
       return true;
     }
-    await insert({...attributes, ...values});
+    await q._insert(row);
     return true;
   }
 
@@ -2124,9 +2261,10 @@ final class QueryBuilder {
 
   /// Empties the table (`DELETE FROM` on SQLite, `TRUNCATE` elsewhere).
   Future<void> truncate() async {
+    final table = _ast.table;
     final executor = await _db.executor(_connection);
     final compiled = QueryGrammar.forDialect(executor.dialect)
-        .compileTruncate(_ast.table);
+        .compileTruncate(table);
     await executor.execute(compiled.sql, compiled.bindings);
   }
 
@@ -2207,9 +2345,15 @@ final class QueryBuilder {
     return (operator, value);
   }
 
+  /// The rows given to an insert, copied: it waits for a connection before
+  /// it reads them.
   static List<Map<String, Object?>> _rows(Object rows) => switch (rows) {
-    Map<String, Object?>() => [rows],
-    List<Object?>() => [for (final row in rows) row! as Map<String, Object?>],
+    Map<String, Object?>() => [
+      {...rows},
+    ],
+    List<Object?>() => [
+      for (final row in rows) {...row! as Map<String, Object?>},
+    ],
     _ => throw ArgumentError.value(
       rows,
       'rows',

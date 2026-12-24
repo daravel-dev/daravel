@@ -153,6 +153,8 @@ then `jobs.assertPushed<PublishPost>()`.
 `assertJsonPath`, `assertJsonPathExists`, `assertJsonMissingPath`,
 `assertJsonCount` and `assertJsonStructure` take a dot-notation path: each
 segment is a key of an object or an index of a list (`data.items.0.id`).
+`assertJsonStructure` with a path fails when nothing is there, also for an
+empty structure.
 
 As in Laravel, `assertJsonPath(path, null)` also passes when nothing is
 at the path, so it does not notice a field the API stopped sending. To
@@ -210,7 +212,8 @@ final browser = TestClient(app).browser();
   response, keeping the cookies of every hop.
 - `withSession({'cart': [...]})` puts data into the session the `web`
   group starts. A browser client seeds its next request only, and the
-  session then lives on in the cookie; any other client seeds every request.
+  session then lives on in the cookie (a later `withSession` adds to it); any
+  other client seeds every request.
 - `withCookie(name, value)` / `withCookies` send cookies encrypted as
   `EncryptCookies` expects (Laravel's `CookieValuePrefix` with the
   application key); `withUnencryptedCookie` / `withUnencryptedCookies` send

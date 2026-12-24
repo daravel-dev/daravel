@@ -469,7 +469,9 @@ API, `Broadcast.send` or a whisper) reaches clients connected to any of
 them. On PostgreSQL the servers wake each other with `NOTIFY`; on MySQL and
 MariaDB they read every `REVERB_SCALING_POLL` (`100ms`) while frames flow, and
 back off to once a second while none do, so idle worker isolates do not
-query ten times a second each.
+query ten times a second each. The applications of `REVERB_APPS`, of the
+`reverb_apps` table and of `withBroadcasting(apps:)` are shared between the
+servers in the same way ([Several applications](#several-applications)).
 
 Presence members are shared too, unlike Reverb, whose `here` lists only
 the members on the same server: `here`, `member_added` (once per user,
@@ -480,6 +482,16 @@ heartbeat every ten seconds; the members of one silent for 30 seconds (it
 crashed) stop counting and are deleted a minute later, and a worker
 respawned under the same name deletes them as it starts. A connection that
 subscribes again to a channel it is on is still one member.
+
+A server that stops takes its members with it: it waits for its connections
+to close (`REVERB_DRAIN_SPREAD`) before it closes Redis or the database, so
+the clients on the other servers get `member_removed` for each. One that is
+killed, or whose Redis or database is down as it stops, cannot: its members
+stop counting after the 30 seconds above, and a client already on the channel
+shows them until it subscribes again. The wait ends 10 seconds before
+`SHUTDOWN_TIMEOUT` does, or at half of it when that is later, which leaves
+Redis and the database the time to close: keep `REVERB_DRAIN_SPREAD` well
+below that.
 
 With [daravel_redis](redis.md), `REVERB_SCALING_DRIVER=redis` shares the
 same things through Redis instead: frames over Pub/Sub, members and cache
@@ -493,7 +505,7 @@ client stays on the server its WebSocket reached.
 
 | Variable | Default | Purpose |
 | :-- | :-- | :-- |
-| `REVERB_ALLOWED_ORIGINS` | `*` | Comma-separated host patterns that may connect (`app.example.com,*.example.com`) |
+| `REVERB_ALLOWED_ORIGINS` | `*` | Comma-separated host patterns that may connect (`app.example.com,*.example.com`), in any case; one with a port (`app.example.com:8443`) allows that port only, one without allows every port |
 | `REVERB_APP_ACTIVITY_TIMEOUT` | `30` | Seconds of silence before a client pings; the server also pings |
 | `REVERB_APP_MAX_MESSAGE_SIZE` | `10000` | The largest message a client may send, in bytes |
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | How much may wait to be sent to one client; past it the client is closed with `4100` (over capacity) and reconnects after a backoff |
@@ -585,9 +597,12 @@ are whole numbers (`60`, or `60.0` as PHP writes a float), or their text
 (`"60"`); `max_message_size` and `activity_timeout` are at least 1;
 `max_connections` of 0 or less is no quota. `rate_limiting.enabled` is
 `true` or `false`, or what the environment's booleans accept (`1`, `0`,
-`"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`); when it is on,
-`max_attempts` and `decay_seconds` are at least 1. `encryption_master_key`
-is base64; the config check warns of one in `REVERB_APPS` that is not 32
+`"true"`, `"yes"`, `"on"`, `"false"`, `"no"`, `"off"`), and so is
+`terminate_on_limit`; when it is on, `max_attempts` and `decay_seconds` are
+at least 1. `rate_limiting` itself is an object, or none (left out, `null`,
+`false`, `0`, an empty text or `[]`): `true` or another number breaks the
+rules rather than leave the application without a limit. `encryption_master_key` is
+base64; the config check warns of one in `REVERB_APPS` that is not 32
 bytes (`openssl rand -base64 32`). Reading an entry of `REVERB_APPS` that
 breaks a rule stops the boot with a `ConfigException` naming it.
 
@@ -674,7 +689,11 @@ https only, read within 2 seconds, and shown as "Metrics unreachable"
 when it does not answer, without the URL or the token). The page
 updates over server-sent events (`GET /reverb/api/stream`, every second);
 `GET /reverb/api/stats` is what `reverb:stats --json` prints, and
-`GET /reverb/api/apps` lists the applications.
+`GET /reverb/api/apps` lists the applications that the WebSocket endpoint
+of this application serves, as the **Apps** tab does. Of a table it lists
+the first 500 rows, and says in `note` when there are more; a provider of
+your own
+(`"provider": "custom"`) finds applications but cannot list them.
 
 Outside `APP_ENV=local` (`testing` too), every route of the dashboard, the
 restart included, answers `403` unless `ReverbDashboard.auth` (per request,

@@ -64,7 +64,7 @@ Future<void> serveHeld(
     var app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv({
           'APP_ENV': 'local',
-          'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
           'CACHE_STORE': 'process',
           'QUEUE_CONNECTION': 'sync',
           'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',

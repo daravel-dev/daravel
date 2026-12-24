@@ -31,7 +31,8 @@ void main() {
   AppFactory appWith(Map<String, String> env) =>
       () => Application.configure(basePath: root.path).withEnv({
         'APP_ENV': 'local',
-        'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+        'APP_KEY':
+            'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
         'APP_PORT': '0',
         'DB_DATABASE': p.join(root.path, 'database.sqlite'),
         ...env,
@@ -170,7 +171,8 @@ void main() {
         () => DoctorCommand(() {
           final builder = Application.configure(basePath: root.path).withEnv({
             'APP_ENV': 'local',
-            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
             'APP_PORT': '0',
             'DB_DATABASE': p.join(root.path, 'database.sqlite'),
             ...env,
@@ -398,7 +400,8 @@ void main() {
         () => Application.configure(basePath: root.path)
             .withEnv({
               'APP_ENV': 'local',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_DATABASE': p.join(root.path, 'database.sqlite'),
               'APP_ISOLATES': '3',
@@ -584,7 +587,8 @@ void main() {
             return Application.configure(basePath: root.path)
                 .withEnv({
                   'APP_ENV': 'local',
-                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_KEY':
+                      'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
                   'APP_PORT': '0',
                   'DB_CONNECTION': 'pgsql',
                   'DB_HOST': '127.0.0.1',
@@ -694,7 +698,8 @@ void main() {
       () => Application.configure(basePath: root.path)
           .withEnv({
             'APP_ENV': 'local',
-            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
             'APP_PORT': '0',
             'DB_CONNECTION': 'main',
             ...env,
@@ -846,7 +851,8 @@ void main() {
           .withDatabaseDriver('mariadb', MySqlDriver.fromConfig)
           .withEnv({
             'APP_ENV': 'local',
-            'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
             'APP_PORT': '0',
             'DB_URL': url,
             'APP_ISOLATES': '2',
@@ -912,7 +918,8 @@ void main() {
             .withDatabaseDriver('mysql', MySqlDriver.fromConfig)
             .withEnv({
               'APP_ENV': 'local',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_CONNECTION': 'mysql',
               'DB_URL': '$url?timezone=${Uri.encodeQueryComponent(timeZone)}',
@@ -1238,7 +1245,8 @@ Future<void> main() async {
         () => Application.configure(basePath: root.path)
             .withEnv({
               'APP_ENV': production ? 'production' : 'local',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_DATABASE': p.join(root.path, 'database.sqlite'),
               ...env,
@@ -1449,6 +1457,8 @@ Future<void> main() async {
     final names = RegExp(r'between them: (.*?)\. Point them');
     final own = <String, CacheStore Function(Container c)>{
       'shared': (c) => DatabaseStore(c.make<DatabaseManager>()),
+      'of the machine': (_) => FileStore(p.join(root.path, 'own')),
+      'of each process': (c) => ProcessStore(c.make<CoordinatorChannel>()),
       'of each isolate': (_) => MemoryStore(),
     };
 
@@ -1459,7 +1469,8 @@ Future<void> main() async {
     }) => () {
       var builder = Application.configure(basePath: root.path).withEnv({
         'APP_ENV': 'local',
-        'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+        'APP_KEY':
+            'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
         'APP_PORT': '0',
         'DB_DATABASE': p.join(root.path, 'database.sqlite'),
         ...env,
@@ -1515,11 +1526,14 @@ Future<void> main() async {
           'APP_CLUSTERED=true with state other instances would not see: ',
         ),
       ]) {
-        for (final name in ['memory', 'array', 'process', 'file']) {
+        for (final name in ['memory', 'array', 'process', 'file', 'mine']) {
           for (final MapEntry(key: kind, value: make) in {
             'built in': null,
             ...own,
           }.entries) {
+            if (name == 'mine' && make == null) {
+              continue;
+            }
             for (final setting in [...shared.keys, 'idempotent']) {
               final env = {
                 ...mode,
@@ -1556,41 +1570,13 @@ Future<void> main() async {
       expect(wrong, isEmpty);
       expect(
         seen,
-        containsAll(['built in: true', 'built in: false', 'shared: false']),
-      );
-    });
-
-    test('a store of your own called file that each isolate keeps is noted, '
-        'as serve warns', () async {
-      Future<List<String>> noted(
-        CacheStore Function(Container c)? make, [
-        Map<String, String> env = const {},
-      ]) async => notices(
-        await inProject(
-          () => DoctorCommand(
-            app(
-              {'APP_PROCESSES': '2', ...shared, 'CACHE_STORE': 'file', ...env},
-              stores: {'file': ?make},
-            ),
-          ).diagnose(production: true),
-        ),
-      ).where((title) => title.startsWith('APP_PROCESSES=2')).toList();
-
-      expect(await noted(own['of each isolate']), [
-        'APP_PROCESSES=2 with a cache store of your own called file',
-      ]);
-      expect(await noted(own['shared']), isEmpty);
-      expect(await noted(null), isEmpty);
-      expect(
-        await noted(own['of each isolate'], {
-          'APP_PROCESSES_ALLOW_UNSHARED_STATE': 'true',
-        }),
-        isEmpty,
-      );
-      expect(
-        await noted(own['of each isolate'], {'CACHE_LIMITER': 'process'}),
-        isEmpty,
-        reason: 'serve refuses, and does not come to the warning',
+        containsAll([
+          'built in: true',
+          'built in: false',
+          'shared: false',
+          'of the machine: false',
+          'of each process: true',
+        ]),
       );
     });
 
@@ -1623,20 +1609,24 @@ Future<void> main() async {
       expect(check.detail, contains('Unknown embedded worker [nobody]'));
     });
 
-    test('a shared store of your own called memory keeps what a JWT guard '
-        'and an idempotent route need', () async {
-      for (final MapEntry(key: kind, value: make) in own.entries) {
+    test('a store of your own that outlives the process keeps what a JWT '
+        'guard and an idempotent route need, whatever its name', () async {
+      for (final (name, MapEntry(key: kind, value: make)) in [
+        for (final name in ['memory', 'mine'])
+          for (final entry in own.entries) (name, entry),
+      ]) {
         final checks = await inProject(
           () => DoctorCommand(
             () => Application.configure(basePath: root.path)
                 .withEnv({
                   'APP_ENV': 'production',
-                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_KEY':
+                      'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
                   'APP_PORT': '0',
                   'DB_DATABASE': p.join(root.path, 'database.sqlite'),
-                  'CACHE_STORE': 'memory',
+                  'CACHE_STORE': name,
                 })
-                .withCacheStore('memory', make)
+                .withCacheStore(name, make)
                 .withAuth(
                   (auth) => auth.jwt<DoctorUser>(
                     'jwt',
@@ -1655,9 +1645,9 @@ Future<void> main() async {
           titled(
             checks,
             CheckStatus.warning,
-          ).where((title) => title.contains('memory cache store')),
-          hasLength(kind == 'shared' ? 0 : 2),
-          reason: kind,
+          ).where((title) => title.contains('$name cache store')),
+          hasLength(kind.startsWith('of each') ? 2 : 0),
+          reason: '$name $kind',
         );
       }
     });
@@ -1859,12 +1849,56 @@ Future<void> main() async {
     );
   });
 
+  test('a default guard that nobody registered: a warning, and a note with '
+      '--production, which a container starts with', () async {
+    Future<List<DoctorCheck>> checks(
+      Map<String, String> env, {
+      bool production = false,
+      bool guard = true,
+    }) async {
+      final builder = Application.configure(basePath: root.path).withEnv({
+        'APP_ENV': 'production',
+        'APP_KEY':
+            'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
+        'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+        ...env,
+      });
+      if (guard) {
+        builder.withAuth(
+          (auth) => auth.viaRequest<DoctorUser>('web', (_) => null),
+        );
+      }
+      return [
+        for (final check in await inProject(
+          () => DoctorCommand(builder.create).diagnose(production: production),
+        ))
+          if (check.title.startsWith('The default auth guard')) check,
+      ];
+    }
+
+    final unset = (await checks(const {})).single;
+    expect(unset.status, CheckStatus.warning);
+    expect(unset.title, 'The default auth guard [token] is not registered');
+    expect(unset.detail, allOf(contains('AUTH_GUARD'), contains('web')));
+    expect(
+      (await checks(const {'AUTH_GUARD': 'wbe'})).single.title,
+      contains('[wbe]'),
+    );
+    expect(
+      (await checks(const {}, production: true)).single.status,
+      CheckStatus.notice,
+    );
+    expect(await checks(const {'AUTH_GUARD': 'web'}), isEmpty);
+    expect(await checks(const {}, guard: false), isEmpty);
+  });
+
   test('production: a JWT denylist in a volatile cache store warns', () async {
     AppFactory jwtApp(Map<String, String> env) =>
         () => Application.configure(basePath: root.path)
             .withEnv({
               'APP_ENV': 'production',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_DATABASE': p.join(root.path, 'database.sqlite'),
               ...env,
@@ -1912,7 +1946,8 @@ Future<void> main() async {
             () => Application.configure(basePath: root.path)
                 .withEnv({
                   'APP_ENV': 'production',
-                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+                  'APP_KEY':
+                      'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
                   'APP_PORT': '0',
                   'DB_DATABASE': p.join(root.path, 'database.sqlite'),
                   ...env,
@@ -1955,7 +1990,8 @@ Future<void> main() async {
         () => Application.configure(basePath: root.path)
             .withEnv({
               'APP_ENV': 'production',
-              'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
               'APP_PORT': '0',
               'DB_DATABASE': p.join(root.path, 'database.sqlite'),
               'CACHE_STORE': 'database',
@@ -2053,23 +2089,25 @@ Future<void> main() async {
     );
     // BodyLimitsMiddleware replaces the engine's JSON and form limits, and
     // is never above HTTP_MAX_BODY either.
-    Future<List<DoctorCheck>> withMiddleware(Map<String, String> env) =>
-        inProject(
-          () => DoctorCommand(
-            () => Application.configure(basePath: root.path)
-                .withEnv({
-                  'APP_ENV': 'local',
-                  'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
-                  'APP_PORT': '0',
-                  'DB_DATABASE': p.join(root.path, 'database.sqlite'),
-                  ...env,
-                })
-                .withMiddleware(
-                  (m) => m.use(const [BodyLimitsMiddleware(json: 5 << 20)]),
-                )
-                .create(),
-          ).diagnose(),
-        );
+    Future<List<DoctorCheck>> withMiddleware(
+      Map<String, String> env,
+    ) => inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': 'local',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
+              'APP_PORT': '0',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+              ...env,
+            })
+            .withMiddleware(
+              (m) => m.use(const [BodyLimitsMiddleware(json: 5 << 20)]),
+            )
+            .create(),
+      ).diagnose(),
+    );
     expect(limits(await withMiddleware(const {})), [
       'Body limits (BodyLimitsMiddleware): JSON 5 MiB, form 1 MiB, '
           'other 50 MiB',
@@ -2873,7 +2911,8 @@ Future<void> main() async {
     AppFactory appAt(String basePath, [Map<String, String> env = const {}]) =>
         () => Application.configure(basePath: basePath).withEnv({
           'APP_ENV': 'local',
-          'APP_KEY': 'base64:${base64.encode(List<int>.filled(32, 7))}',
+          'APP_KEY':
+              'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
           'APP_PORT': '0',
           'DB_DATABASE': p.join(root.path, 'database.sqlite'),
           ...env,

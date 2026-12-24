@@ -397,6 +397,25 @@ void paginationTotalTests(DatabaseOpener open) {
       expect(await query.sum('item_id'), 8);
       expect(await query.max('item_id'), 4);
       expect(await query.count('item_id'), 4);
+      expect(await query.sum(DB.raw('item_id')), 8);
+      // Any other SQL reads the columns of the query's own table.
+      expect(await query.sum(DB.raw('n * 2')), 28);
+      // A column of both tables is ambiguous, as it is by its name.
+      await expectLater(
+        query.sum(DB.raw('id')),
+        throwsA(isA<QueryException>()),
+      );
+    });
+
+    test('of a distinct query with HAVING and a limit', () async {
+      final query = items()
+          .distinct()
+          .groupBy(['id', 'kind'])
+          .havingRaw('count(*) > ?', [0])
+          .limit(3);
+      // The limit is of the distinct values.
+      expect(await query.count('kind'), 3);
+      expect(await query.count(DB.raw('kind')), 3);
     });
 
     test('with HAVING may read a JSON path that the query does not '

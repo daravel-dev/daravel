@@ -976,18 +976,19 @@ final class ProcessStore
       await _lock(LockMessage(LockOwner.op, name)) as String?;
 }
 
-/// JSON files under a directory (scope `cluster` on a shared disk, otherwise
-/// `process`). Writes go to a temp file then `rename` (atomic on POSIX and
-/// NTFS). `add`, `increment`, `decrement` and `touch` hold an OS lock per key,
-/// so one caller at a time reads and writes it, whichever isolate or process
-/// it is in. A lock is a file in `locks/`, taken and released under the same
-/// kind of mutex, so two of them never both hold it.
+/// JSON files under a directory, which the processes of the machine share
+/// ([MachineCacheStore]). Writes go to a temp file then `rename` (atomic on
+/// POSIX and NTFS). `add`, `increment`, `decrement` and `touch` hold an OS lock
+/// per key, so one caller at a time reads and writes it, whichever isolate or
+/// process it is in. A lock is a file in `locks/`, taken and released under the
+/// same kind of mutex, so two of them never both hold it.
 ///
 /// An expired entry is deleted when read, by [pruneExpired]
 /// (`dartisan cache:prune-expired`), and by a background prune that a write
 /// starts at most once per [pruneInterval]. [flush] keeps the locks.
 final class FileStore
     implements
+        MachineCacheStore,
         TouchableCacheStore,
         ReplacingCacheStore,
         LockFlushingCacheStore,
@@ -2279,15 +2280,6 @@ final class DatabaseStore
     return row;
   }
 
-  /// The value under [key], read with a lock: in a transaction, the row as it
-  /// is now and not as it was when the transaction began. `found`: whether
-  /// there is one that has not ended, also when its value is damaged.
-  @internal
-  Future<({bool found, Object? value})> getLocked(String key) async {
-    final row = await _row(key, lock: true);
-    return (found: row != null, value: _decode(row?['value']));
-  }
-
   /// A value this store wrote, or null. Laravel can share the table: its
   /// `serialize()` text and plain integers are misses here, not errors.
   static Object? _decode(Object? raw) {
@@ -2309,6 +2301,23 @@ final class DatabaseStore
 
   @override
   Future<Object?> get(String key) async => _decode((await _row(key))?['value']);
+
+  /// See [CacheRepository.getIntact].
+  @internal
+  Future<Object?> getIntact(
+    String key, {
+    Object? Function(String text)? foreign,
+    bool lock = false,
+  }) async {
+    final row = await _row(key, lock: lock);
+    if (row == null) {
+      return null;
+    }
+    final raw = row['value'];
+    return _decode(raw) ??
+        (raw is String ? foreign?.call(raw) : null) ??
+        (throw DamagedCacheEntryException('in the table [$table]'));
+  }
 
   @override
   Future<Map<String, Object?>> many(List<String> keys) async {
@@ -2361,6 +2370,7 @@ final class DatabaseStore
 
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
+    _checkKey(key, table);
     await db
         .table(table, connection: connection)
         .upsert(
@@ -2376,9 +2386,70 @@ final class DatabaseStore
 
   @override
   Future<void> putMany(Map<String, Object?> values, {Duration? ttl}) async {
+    // All of them or none: before the first is written.
+    for (final key in values.keys) {
+      _checkKey(key, table);
+    }
     for (final e in values.entries) {
       await put(e.key, e.value, ttl: ttl);
     }
+  }
+
+  /// Whether the `key` column takes [key] as it is. SQLite goes by no length;
+  /// PostgreSQL has no text with U+0000.
+  @internal
+  bool canHold(String key) => switch (db.dialectOf(connection)) {
+    .sqlite => true,
+    .postgres => key.runes.length <= _maxKeyLength && !key.contains('\u0000'),
+    _ => key.runes.length <= _maxKeyLength,
+  };
+
+  /// [put] that keeps the end of the row it finds when that is the later one,
+  /// for a [key] that [canHold] admits.
+  @internal
+  Future<void> putAtLeast(
+    String key,
+    Object? value, {
+    required Duration? ttl,
+  }) async {
+    final executor = await db.executor(connection);
+    final grammar = QueryGrammar.forDialect(executor.dialect);
+    final insert = grammar.compileUpsert(
+      table,
+      [
+        {'key': key, 'value': _encode(value), 'expiration': _expiration(ttl)},
+      ],
+      const ['key'],
+      const ['value'],
+    );
+    final end = grammar.wrap('expiration');
+    final later = executor.dialect == .sqlite ? 'MAX' : 'GREATEST';
+    await executor.execute(
+      '${insert.sql}, $end = $later(${grammar.wrap('$table.expiration')}, '
+      '${grammar.excludedValue('expiration')})',
+      insert.bindings,
+    );
+    await _lotteryPrune(table);
+  }
+
+  /// Whether there is a row that has not ended under one of [keys], whatever
+  /// its value: one that is damaged was written as well.
+  @internal
+  Future<bool> hasAny(List<String> keys) async {
+    // The question for a key that PostgreSQL cannot have is an error. One
+    // that is only long is asked for: the column may have been widened.
+    final possible = db.dialectOf(connection) == .postgres
+        ? [
+            for (final key in keys)
+              if (!key.contains('\u0000')) key,
+          ]
+        : keys;
+    return possible.isNotEmpty &&
+        await db
+            .table(table, connection: connection)
+            .whereIn('key', possible)
+            .where('expiration', '>', _now)
+            .exists();
   }
 
   @override
@@ -2480,9 +2551,9 @@ final class DatabaseStore
   }
 
   /// Refuses a [key] longer than the column of [into] holds: PostgreSQL
-  /// would refuse it with an error read as "taken" before, and MySQL's
-  /// `INSERT IGNORE` (`insertOrIgnore`) would cut it to 255 characters and
-  /// store it under another key.
+  /// would refuse it with an error read as "taken" before, and MySQL without
+  /// a strict mode, or with `INSERT IGNORE` (`insertOrIgnore`), would cut it
+  /// to 255 characters and store it under another key.
   static void _checkKey(String key, String into) {
     if (key.runes.length > _maxKeyLength) {
       throw ArgumentError.value(
@@ -2701,14 +2772,19 @@ final class DatabaseStore
     final oldValue = grammar.wrap('$table.value');
     final oldEnd = grammar.wrap('$table.expiration');
     final hits = 'CAST($oldValue AS $number)';
+    // SQLite casts any text (to 0, or its leading digits), where the others
+    // refuse the statement: what is no number starts over, as an ended row.
+    final ended = dialect == .sqlite
+        ? "($oldEnd <= ? OR $oldValue GLOB '*[^0-9-]*')"
+        : '$oldEnd <= ?';
     // MySQL assigns left to right: the value reads the old expiration
     // before the expiration is assigned, as in the other dialects.
     final sets =
-        "$v = CASE WHEN $oldEnd <= ? THEN '1' "
+        "$v = CASE WHEN $ended THEN '1' "
         'WHEN $hits < 0 THEN $oldValue '
         'WHEN $hits < ? THEN CAST($hits + 1 AS $text) '
         'ELSE CAST(-$hits AS $text) END, '
-        '$e = CASE WHEN $oldEnd <= ? THEN ? ELSE $oldEnd END';
+        '$e = CASE WHEN $ended THEN ? ELSE $oldEnd END';
     final insert = "INSERT INTO $t ($k, $v, $e) VALUES (?, '1', ?)";
     final upsert = dialect.isMySqlFamily
         ? '$insert ON DUPLICATE KEY UPDATE $sets'
@@ -2744,8 +2820,15 @@ final class DatabaseStore
     if (row == null) {
       return null;
     }
+    final hits = _counter(row['value']);
+    if (hits == null) {
+      if (db.dialectOf(connection) == .sqlite) {
+        return null; // The next hit starts over in the row: [hitWindow].
+      }
+      throw DamagedCacheEntryException('in the table [$table]');
+    }
     return (
-      hits: (int.tryParse('${row['value']}') ?? 0).abs(),
+      hits: hits.abs(),
       resetAt: _time((row['expiration']! as num).toInt()),
     );
   }

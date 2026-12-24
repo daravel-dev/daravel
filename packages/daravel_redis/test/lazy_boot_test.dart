@@ -111,4 +111,55 @@ void main() {
     await app.shutdown();
     expect(meanwhile.isClosed, isTrue);
   });
+
+  group('after the shutdown a Redis connection is refused, since nothing '
+      'would close it any more', () {
+    final refused = throwsA(
+      isA<StateError>().having(
+        (e) => e.message,
+        'message',
+        contains('the application has shut down'),
+      ),
+    );
+
+    test('for work that outlives the application', () async {
+      final (port, accepted) = await listen();
+      final app = redisApp(port);
+      await app.boot();
+      final manager = app.container.make<RedisManager>();
+      final before = manager.connection();
+      final shutDown = Completer<void>();
+      final work = app.run(() async {
+        await shutDown.future;
+        return Redis.get('k');
+      });
+      final outcome = expectLater(work, refused);
+      await app.shutdown();
+      expect(before.isClosed, isTrue);
+      shutDown.complete();
+      await outcome;
+      expect(() => manager.connection('cache'), refused);
+      expect(manager.clients, isEmpty);
+      expect(accepted, isEmpty);
+    });
+
+    test('also when Redis was not used before', () async {
+      final (port, accepted) = await listen();
+      final app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': ':memory:',
+            'REDIS_HOST': '127.0.0.1',
+            'REDIS_PORT': '$port',
+          })
+          .withLogLevel(LogLevel.critical)
+          .withRedis()
+          .create();
+      await app.boot();
+      expect(app.container.resolved<RedisManager>(), isNull);
+      await app.shutdown();
+      await expectLater(app.run(() async => Redis.get('k')), refused);
+      expect(accepted, isEmpty);
+    });
+  });
 }

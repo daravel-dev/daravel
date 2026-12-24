@@ -50,7 +50,11 @@ final class ConfigValidator {
   final List<ConfigCheck> _checks;
 
   /// The framework's built-in checks.
-  static final List<ConfigCheck> defaultChecks = [_debugInProduction, _appKey];
+  static final List<ConfigCheck> defaultChecks = [
+    _debugInProduction,
+    _appKey,
+    _previousKeys,
+  ];
 
   /// Runs every check and returns all issues (errors first).
   List<ConfigIssue> validate(Env env, ConfigRepository config) {
@@ -140,6 +144,21 @@ final class ConfigValidator {
           ),
         ];
       }
+      if (_isPlaceholder(bytes)) {
+        // A test suite writes such a key on purpose and serves nobody.
+        return [
+          ConfigIssue(
+            config.section<AppConfig>().isTesting
+                ? ConfigIssueLevel.warning
+                : ConfigIssueLevel.error,
+            'APP_KEY is one byte repeated 32 times, a placeholder and not a '
+            'secret; only APP_ENV=testing boots with it. If stored data was '
+            'encrypted with it, first copy it to APP_PREVIOUS_KEYS, until '
+            'that data is encrypted again. Then run `dartisan key:generate '
+            '--force`, which replaces it.',
+          ),
+        ];
+      }
     } on FormatException {
       return const [
         ConfigIssue(ConfigIssueLevel.error, 'APP_KEY is not valid base64.'),
@@ -147,4 +166,36 @@ final class ConfigValidator {
     }
     return const [];
   }
+
+  /// A warning, never an error: a previous key is what still decrypts the
+  /// data written with it.
+  static Iterable<ConfigIssue> _previousKeys(
+    Env env,
+    ConfigRepository config,
+  ) sync* {
+    final keys = (env.maybeString('APP_PREVIOUS_KEYS') ?? '').split(',');
+    for (final (index, key) in keys.indexed) {
+      // As `Encrypter.parseKey` reads it: the prefix may be left out.
+      final List<int> bytes;
+      try {
+        bytes = base64.decode(key.trim().replaceFirst('base64:', '').trim());
+      } on FormatException {
+        continue; // `Crypt` refuses it when it is used.
+      }
+      if (bytes.length == 32 && _isPlaceholder(bytes)) {
+        // The position as written, never the value.
+        yield ConfigIssue(
+          ConfigIssueLevel.warning,
+          'APP_PREVIOUS_KEYS: key ${index + 1} is one byte repeated 32 times, '
+          'a placeholder and not a secret. It still decrypts; encrypt the '
+          'data written with it again, then remove it.',
+        );
+      }
+    }
+  }
+
+  /// Whether [bytes] are one byte repeated, as in `base64:AAAA...A=`: a
+  /// random 32-byte key is that with odds of 2^-248.
+  static bool _isPlaceholder(List<int> bytes) =>
+      bytes.every((byte) => byte == bytes.first);
 }

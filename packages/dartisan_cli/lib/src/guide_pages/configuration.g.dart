@@ -24,6 +24,13 @@ a password such as `p$ss` reads the same in Laravel and Daravel.
 boot without serving, such as `migrate`, `db:seed` or `doctor`, still run
 and log a warning, and `key:generate` never boots the application.
 
+An `APP_KEY` that is one byte repeated 32 times (`base64:AAAA...A=`) is a
+placeholder, not a secret: nothing boots with it, whatever the environment,
+except with `APP_ENV=testing`, where it logs a warning. In
+`APP_PREVIOUS_KEYS` such a key logs a warning and still decrypts, so copy it
+there first if stored data was encrypted with it; then
+`dartisan key:generate --force` replaces it.
+
 ## Encrypted environment files
 
 `dartisan env:encrypt` writes `.env.encrypted` in the format of
@@ -122,10 +129,10 @@ frozen after boot.
 | `APP_ISOLATES` | `auto` | HTTP worker isolates; `auto` (or `auto:MAX`), and unset, for one per usable processor, held to memory, the VM, SQLite and state kept in each isolate (`CACHE_STORE=memory`, `QUEUE_CONNECTION=memory`, `PENNANT_STORE=array`, `SESSION_DRIVER=array`); a number fixes it, `1` for one ([Operations](operations.md#isolates)) |
 | `APP_PROCESSES` | `1` | Server processes on consecutive ports behind a proxy ([Deployment](deployment.md#several-processes)); needs shared stores or `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
 | `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Where `dartisan down` keeps maintenance mode: `file` (`storage/framework/down`) or `cache`, the `APP_MAINTENANCE_STORE` cache store that several servers share ([Deployment](deployment.md#several-servers)); unset or empty, the store is `CACHE_STORE` (Laravel's skeleton falls back to `database`). Another driver, or an unknown store with `cache`, fails the boot |
-| `APP_CLUSTERED` | unset | Several instances of the app serve together (replicas behind a load balancer). `true`: the server does not start while `CACHE_STORE`, `CACHE_LIMITER` or `QUEUE_UNIQUE_LOCK_STORE` is `memory`, `array`, `process` or `file` (one of your own under such a name counts only when the instances do not share it; `CACHE_LIMITER=process` is always the built-in store, and `CACHE_STORE=array` the `memory` store); unset: a production server with such a store logs one warning; `false`: no check (a Daravel addition; [Deployment](deployment.md#several-replicas)) |
+| `APP_CLUSTERED` | unset | Several instances of the app serve together (replicas behind a load balancer). `true`: the server does not start while `CACHE_STORE`, `CACHE_LIMITER` or `QUEUE_UNIQUE_LOCK_STORE` names a store that the instances do not share: `memory`, `array`, `process`, `file`, or one of your own whose scope is not `StateScope.cluster` (`CACHE_LIMITER=process` is always the built-in store, and `CACHE_STORE=array` the `memory` store); unset: a production server with such a store logs one warning; `false`: no check (a Daravel addition; [Deployment](deployment.md#several-replicas)) |
 | `APP_PROCESSES_ALLOW_UNSHARED_STATE` | `false` | `true` accepts state of their own in every process or instance, under `APP_PROCESSES` and `APP_CLUSTERED`, and silences the warning |
 | `FILESYSTEM_SHARED_DISKS` | unset | Local disks whose directory every instance mounts (comma-separated names), left out of the warning about disks on one machine under `APP_CLUSTERED` (a Daravel addition; [Deployment](deployment.md#several-replicas)) |
-| `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `file`, `120`, `<app>_session` | Sessions, encrypted cookies and CSRF, with `daravel_session` ([Sessions](sessions.md)) |
+| `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `database`, `120`, `<app>_session` | Where sessions are kept (`database` needs the `sessions` table), encrypted cookies and CSRF, with `daravel_session` ([Sessions](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | The Laravel major (8 to 13) whose error and validation bodies the app answers with ([Laravel coexistence](laravel-coexistence.md#older-laravel-versions)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql` or `mariadb` (a path in `DB_HOST` is a PostgreSQL Unix socket) |
 | `DB_URL` | | One URL instead of the keys above, as in Laravel 12: `postgres://user:pass@host:5432/app?sslmode=require`. Its parts replace the matching `DB_*` values; those it leaves out stay ([Database](database.md#database-urls)) |
@@ -142,8 +149,8 @@ frozen after boot.
 | `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL and MariaDB, as Laravel reads them. The session time zone is UTC since 1.28.0; set it for another zone, such as `SYSTEM` for the zone of the server's host (see [Database](database.md#session-time-zone)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | server's | MySQL and MariaDB session settings, as Laravel's `'strict'`, `'modes'` and `'isolation_level'` ([Database](database.md)) |
 | `DB_INIT_COMMANDS` | none | Statements separated by `;` that every new MySQL or MariaDB connection runs after the session settings, as Laravel's `PDO::MYSQL_ATTR_INIT_COMMAND` (`init_commands` in the connection options or `DB_URL`) ([Database](database.md)) |
-| `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, unset | Connection pool per isolate (unset with `APP_ISOLATES` auto or unset, or `auto`: sized for the isolates, [Operations](operations.md#database-connections)); TLS: `disable`, `require` (encrypted, not checked), `verify-full` ([Database](database.md#tls-to-the-database-server)) |
-| `DB_SSLROOTCERT` (MySQL also `MYSQL_ATTR_SSL_CA`) | | CA file that signed the database server certificate; on MySQL and MariaDB, given without `DB_SSLMODE` it means `verify-full` |
+| `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, no TLS | Connection pool per isolate (unset with `APP_ISOLATES` auto or unset, or `auto`: sized for the isolates, [Operations](operations.md#database-connections)); TLS: `disable`, `require` (encrypted, not checked), `verify-full` ([Database](database.md#tls-to-the-database-server)) |
+| `DB_SSLROOTCERT` (MySQL also `MYSQL_ATTR_SSL_CA`) | | CA file that signed the database server certificate. Given without `DB_SSLMODE` it means `verify-full`; `DB_SSLMODE=disable` keeps the connection without TLS |
 | `DB_MYSQL_SERVER_PUBLIC_KEY`, `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | none, unset | MySQL without TLS: a PEM file with the server's RSA public key for `caching_sha2_password`, as PDO's `MYSQL_ATTR_SERVER_PUBLIC_KEY`, and whether the key may be asked of the server instead (`false` never; unset: unless a key is pinned) ([Database](database.md#mysql-without-tls-the-servers-public-key)) |
 | `DB_SEARCH_PATH` (or `DB_SCHEMA`) | server's | PostgreSQL schemas of every connection (`billing, hr, public`), Laravel's `'search_path'` |
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Seconds a PostgreSQL or MySQL connection may take to open, and a statement to run (`0` for none; a stuck statement would otherwise hold its pooled connection for ever) |
@@ -162,7 +169,7 @@ frozen after boot.
 | `QUEUE_SIGNAL_STORE` | `file` with the database queue, else the lock store | Cache store of `queue:restart` and `queue:pause` signals; `database` reaches workers on every machine |
 | `HASH_DRIVER`, `BCRYPT_ROUNDS` | `bcrypt`, `12` | Password hashing (as Laravel) |
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | what the isolates the VM runs at a time leave, at most each HTTP isolate's share of the processors (2 with several, when that is less and the processors and the VM allow it) ([Deployment](deployment.md#isolates-that-run-at-the-same-time)), `1024`, `30s` | Hashes run at once (in warm isolates), hashes waiting, and how long one waits before a `503` ([Hashing](auth.md#hashing)) |
-| `LOG_LEVEL`, `LOG_STACK` | `debug` | Logging level and channels (`json` for production) |
+| `LOG_LEVEL`, `LOG_STACK` | `debug`, `console` | The lowest level written, and the channels, comma separated (`json` for production) |
 | `HTTP_ACCESS_LOG` | `true` | One `info` line per request (method, path, status, time); `false` when a proxy in front already logs requests. Console, JSON and daily file output never blocks a worker: past 8 MiB waiting, lines are dropped and counted (`log_lines_dropped_total`) |
 | `TRUSTED_PROXIES` | unset (none) | The proxies whose `X-Forwarded-*` headers are trusted: addresses and CIDR ranges, comma-separated, or `*` for every peer; mounts `TrustProxiesMiddleware`; a bad value stops the boot, since 1.30.0 ([Deployment](deployment.md#behind-a-load-balancer)) |
 | `TRUSTED_HEADERS` | all | The forwarded headers taken from a trusted proxy: `for`, `proto`, `host`, `port`, or `aws-elb` (`for,proto,port`), since 1.30.0 |
@@ -199,7 +206,8 @@ frozen after boot.
 otherwise be skipped. Under `APP_ENV=production` a missing `APP_KEY` is an
 error (the server does not start without one), `HASH_VERIFY=false`, `BCRYPT_ROUNDS` below 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` or `HTTP_MAX_FORM_BODY=0` (without `BodyLimitsMiddleware`) and `HTTP_JSON_MAX_DEPTH` at `0` or above 1 024 (a JSON body a few thousand levels deep can overflow the stack) are warnings, and a
 plain-`http` `APP_URL`, `HASH_DRIVER=pbkdf2` and secrets in a plain `.env`
-are notes. Tuning advice (one isolate on a machine with more cores,
+are notes. A default guard (`AUTH_GUARD`, `token` when unset) that `withAuth` does
+not register is a warning, and a note with `--production`. Tuning advice (one isolate on a machine with more cores,
 `LOG_LEVEL` below `warning`, a SQLite file shared by several isolates, the
 PostgreSQL pool against `max_connections`) is printed as `[note]` and never
 fails; so is a missing `.env` when `APP_ENV` comes from the OS environment,

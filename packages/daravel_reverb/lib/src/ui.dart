@@ -105,7 +105,7 @@ function stream(){stopLive();if(!window.EventSource){poll=setInterval(poll1,5000
 source=new EventSource(base+'/api/stream');source.addEventListener('update',e=>{const d=JSON.parse(e.data);render(d.stats,d.at);status('Live '+new Date().toLocaleTimeString());});
 source.onerror=()=>{if(source){source.close();source=null;}if(!poll){poll=setInterval(poll1,5000);poll1();}};}
 function stopLive(){if(source){source.close();source=null;}if(poll){clearInterval(poll);poll=null;}}
-async function showApps(){const box=document.getElementById('view-apps');box.replaceChildren();try{const d=await api('/apps');box.append(el('div','sub','Provider: '+d.provider));
+async function showApps(){const box=document.getElementById('view-apps');box.replaceChildren();try{const d=await api('/apps');box.append(el('div','sub','Provider: '+d.provider+(d.note?'. '+d.note:'')));
 table(box,[{label:'App',cell:x=>{const c=el('div');c.append(el('div','code',x.id));if(x.settings)c.append(el('div','sub','REVERB_APP_*'));if(x.refused)c.append(el('div','sub','Refused: '+x.refused));return c;}},{label:'Key',cell:x=>el('span','code',x.key)},
 {label:'Origins',cell:x=>{const c=el('div');for(const o of x.allowed_origins||[])c.append(el('span','tag',o));return c;}},{label:'Max connections',n:1,cell:x=>x.refused?'-':x.max_connections>0?fmt(x.max_connections):'none'},
 {label:'Max message',n:1,cell:x=>x.refused?'-':fmt(x.max_message_size)+' B'},{label:'Ping',n:1,cell:x=>x.refused?'-':x.activity_timeout+' s'},{label:'Rate limiting',cell:x=>x.refused?'-':x.rate_limiting?'on':'off'}],d.apps,'No application.');}catch(e){status('Could not load: '+e.message);}}

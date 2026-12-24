@@ -137,7 +137,7 @@ schema.toArray();
 `enumValues`.
 
 ## HTML
-<!-- sha256:96354170e966 -->
+<!-- sha256:8b43e82d872d -->
 
 `package:daravel/html.dart` membangun halaman dari fungsi Dart, bukan dari
 template Blade. Teks dan nilai atribut selalu di-escape; markup yang harus
@@ -168,7 +168,8 @@ helper untuk elemen umum (`div`, `span`, `p`, `h1`–`h3`, `a`,
 `link`, `br`, `hr`, …), `el(tag, ...)` untuk elemen lain, dan atribut dengan
 `true` menulis atribut tanpa nilai (`required`) serta `false`/`null`
 menghilangkannya. Setiap helper elemen menerima `id`, `classes`, dan
-`attributes`, dan `attributes` ditulis paling akhir, sehingga
+`attributes` dengan nama (`el()` menerimanya menurut urutan:
+`el('details', [...], null, null, {'open': true})`), dan `attributes` ditulis paling akhir, sehingga
 `link(rel: 'stylesheet', href: ..., attributes: {'integrity': ...})` atau
 `tbody(id: 'rows', [...])` tidak perlu `el()`. Import-nya terpisah karena
 nama seperti `a`, `p`, dan `text` akan bentrok dengan variabel biasa.
@@ -415,7 +416,7 @@ terlalu besar untuk ditahan, atau yang perlu mulai dibaca klien sebelum
 query halaman terakhir berjalan; gunakan paginasi bila memungkinkan.
 
 ## Server-sent events dan WebSocket
-<!-- sha256:143b9e453f2a -->
+<!-- sha256:7041f4dd8a27 -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -452,7 +453,9 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   tidak diantrekan tanpa batas: sumber dibaca secepat ia menghasilkan, dan
   begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client, stream
   diakhiri dengan `retry: 1000` alih-alih event penutupnya dan sumber
-  dibatalkan, sehingga `EventSource` tersambung ulang sedetik kemudian. Beri
+  dibatalkan, sehingga `EventSource` tersambung ulang sedetik kemudian. Satu
+  event yang lebih besar dari itu, atau beberapa yang dikirim sekaligus,
+  tetap sampai ke client yang membaca. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
 
@@ -614,7 +617,7 @@ Untuk client Laravel Echo, event dikirim melalui protokol Pusher
 ini.
 
 ### State channel
-<!-- sha256:a9dcc69500a6 -->
+<!-- sha256:5ffbf5160201 -->
 
 Tampilan live (leaderboard, dashboard, sesi permainan) punya state yang
 berubah sebagian demi sebagian. Menerbitkan seluruhnya ke setiap stream
@@ -694,7 +697,11 @@ void sessionRoutes(Router router) {
 
 Client yang berhenti membaca hanya memakan satu frame per nama event.
 Dengan `maxBufferedBytes` bawaan `Response.sse`, client itu diputus
-setelah 1 MiB dan keluar dari channel. Dengan `maxBufferedBytes: null`,
+setelah 1 MiB dan keluar dari channel. Kalau semua event sebuah channel
+bersama-sama bisa lebih besar dari itu, beri `maxBufferedBytes` yang lebih
+besar; kalau tidak, client di jaringan lambat diputus lagi setiap kali
+tersambung ulang, oleh state yang pertama ia terima.
+Dengan `maxBufferedBytes: null`,
 channel menyimpan frame terakhir setiap nama untuknya, dan client itu
 menerima state terkini saat membaca lagi, bukan setiap perubahan yang
 terlewat. Tidak ada heartbeat yang ditambahkan di belakangnya selama ia
@@ -861,6 +868,68 @@ Daftarkan renderer sendiri dengan `withExceptions((e) =>
 e.render<MyError>((error, request) => Response.json({...}, status: 409)))`.
 Renderer boleh `async`: renderer bisa menulis baris audit atau membaca
 terjemahan sebelum menjawab.
+
+### Halaman error buatan sendiri
+<!-- sha256:38fba71fbcd1 -->
+
+Renderer untuk `Object` menerima semua error, jadi renderer itu harus menentukan
+mana yang `503`:
+
+<!-- include: packages/daravel_session/test/error_page_outage_test.dart#error-page -->
+```dart
+// In withExceptions((e) { ... }) of bootstrap/app.dart
+e.render<Object>((error, request) {
+  // JSON for a client of the API, back to the form, or to the login page.
+  if (request.expectsJson ||
+      error is ValidationException ||
+      error is AuthenticationException) {
+    return null;
+  }
+  final (int status, Map<String, String> headers) = switch (error) {
+    HttpException() => (error.status, error.headers),
+    // Busy or gone, not broken.
+    PoolExhaustedException() ||
+    CacheUnreachableException() => (503, {'retry-after': '2'}),
+    _ => (500, {}),
+  };
+  // The store of the sessions may be what is down.
+  final session = request.sessionOrNull;
+  final notice = session == null || session.isUnavailable
+      ? null
+      : session.get<String>('notice');
+  return Response.html(
+    errorPage(status, notice),
+    status: status,
+    headers: headers,
+  );
+});
+```
+<!-- /include -->
+
+- **Halaman error harus bergantung pada lebih sedikit hal daripada halaman yang
+  digantikannya.** Selama Redis mati, session yang disimpan di sana tidak bisa
+  dibaca, dan membacanya melempar error. Layout yang menampilkan pesan flash
+  membaca session, jadi tanyakan `isUnavailable` lebih dulu
+  ([Saat penyimpanannya mati](sessions.md#saat-penyimpanannya-mati)).
+- **Teruskan `error.headers`.** Isinya `Retry-After` dari session atau denylist
+  yang mati, `Allow` dari `405`, dan apa yang diberikan ke `abort`. Pool database
+  yang penuh dan cache yang mati bukan `HttpException`: beri `503` dan
+  `Retry-After` sendiri.
+
+Bila renderer gagal, atau halaman yang direndernya, klien tetap mendapat jawaban
+untuk error semula: status dan header-nya, sebagai JSON atau, untuk browser,
+sebagai halaman HTML pendek yang hanya berisi statusnya (validasi yang gagal tetap
+JSON, dan tamu tetap dikirim ke halaman login). Error kedua juga
+dilaporkan dan dicatat di log (`The renderer of ... failed`, paling banyak sekali
+per detik), dan tidak muncul di jawaban mana pun. Laravel melakukan hal yang sama
+untuk view error-nya, kecuali dengan `APP_DEBUG=true`, saat yang ditampilkannya
+error kedua; di sana, apa yang dilempar callback `render` menggantikan error
+pertama.
+
+Renderer tetap boleh menjawab dengan error lain dengan melemparnya: `abort(404)`
+di renderer untuk exception Anda sendiri menjadi `404`. Itu berlaku untuk `abort`
+dengan status apa pun, untuk validasi yang gagal, dan untuk setiap `HttpException`
+di bawah 500.
 
 ### Halaman error debug
 <!-- sha256:aa6fa032fa26 -->

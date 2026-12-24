@@ -27,7 +27,7 @@ final class _Isolate implements Middleware {
   }
 }
 
-const _key = 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+const _key = 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=';
 
 /// Top-level, sendable to worker isolates: Pulse.auth set in createApp.
 Application supervisedPulse() {

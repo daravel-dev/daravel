@@ -146,7 +146,7 @@ atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
 database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
-<!-- sha256:eba5cf04220a -->
+<!-- sha256:0eedc3afac09 -->
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
@@ -163,10 +163,8 @@ Sebuah rilis sampai di pub.dev paket demi paket. Sebelum menulis apa pun,
 `upgrade` menanyakan ke pub.dev setiap paket yang akan dipindahkannya (dan
 `dartisan_cli`, kecuali dengan `--no-global`) pada versi target; bila ada
 yang belum tersedia, paket itu disebut dan tidak ada yang diubah, jadi coba
-lagi sebentar kemudian (atau ambil yang sudah ada di pub.dev, dalam batas
-constraint proyek, dengan `dart pub upgrade daravel`). Bila
-`dart pub upgrade` gagal, `pubspec.yaml` dan `pubspec.lock` dikembalikan
-seperti semula.
+lagi sebentar kemudian. Bila `dart pub upgrade` gagal, `pubspec.yaml` dan
+`pubspec.lock` dikembalikan seperti semula.
 
 ```bash
 dartisan upgrade --check        # versi terpasang dan terbaru, tidak ada yang berubah

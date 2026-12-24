@@ -149,21 +149,25 @@ void main() {
     );
   });
 
-  test('sqliteIsEnumCheck knows the list of an enum column only', () {
-    bool isEnum(String check) => sqliteIsEnumCheck(
-      SqliteTableSql.parse('CREATE TABLE t (s $check)')
-          .columns
-          .single
-          .clauses
-          .single,
-      's',
-    );
+  test('sqliteEnumCheck knows the list of an enum column only', () {
+    bool isEnum(String check, {String type = 'VARCHAR(255)'}) =>
+        sqliteEnumCheck(
+          SqliteTableSql.parse('CREATE TABLE t (s $type $check)')
+              .columns
+              .single,
+        ) !=
+        null;
     expect(isEnum("CHECK (\"s\" IN ('a', 'b'))"), isTrue);
-    expect(isEnum("CONSTRAINT x CHECK (s in ('a'))"), isTrue);
-    expect(isEnum("CHECK (s IN ('a') OR s IS NULL)"), isFalse);
+    expect(isEnum("check (\"s\" in ('a'))", type: 'varchar'), isTrue);
+    expect(isEnum("CHECK (\"s\" IN ('a'))", type: 'TEXT'), isFalse);
+    expect(isEnum("CHECK (\"s\" IN ('a'))", type: 'VARCHAR(20)'), isFalse);
+    expect(isEnum("CONSTRAINT x CHECK (\"s\" in ('a'))"), isFalse);
+    expect(isEnum("CHECK (s IN ('a', 'b'))"), isFalse);
+    expect(isEnum("CHECK (\"s\" IN ('a') OR s IS NULL)"), isFalse);
     expect(isEnum("CHECK (lower(s) IN ('a'))"), isFalse);
     expect(isEnum("CHECK (s NOT IN ('a'))"), isFalse);
     expect(isEnum('CHECK (s IN (1, x))'), isFalse);
+    expect(isEnum('CHECK ("s" IN (0, 1))'), isFalse);
     expect(isEnum('CHECK (s <> 1)'), isFalse);
   });
 

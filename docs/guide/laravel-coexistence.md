@@ -117,14 +117,16 @@ language. Daravel keeps the intent and changes the mechanism:
 
 **Cache values.** Both frameworks can use one `cache` table, but Laravel stores
 `serialize()` text and Daravel JSON. A value the other side wrote is a cache miss
-here, and with the same key each would overwrite the other's value. The locks of
-queued jobs (unique jobs, `WithoutOverlapping`, debounce) are cache entries too,
-under Laravel's own key names (`laravel_unique_job:<job>:<id>` after the prefix),
-and the two applications see each other's locks only with the same `CACHE_PREFIX`.
-So the prefix is a choice for now. Different prefixes keep the values apart, but
-the same unique job can then be pending in both applications at once. The same
-prefix shares the locks, and the two applications then overwrite each other's
-values under equal keys.
+here (under a key of the JWT denylist or of `.idempotent()`, which only Daravel
+writes, it refuses the request; the entry of maintenance mode is
+[read](deployment.md#several-servers)), and with the same key each would overwrite
+the other's value. The locks of queued jobs (unique jobs, `WithoutOverlapping`,
+debounce) are cache entries too, under Laravel's own key names
+(`laravel_unique_job:<job>:<id>` after the prefix), and the two applications see
+each other's locks only with the same `CACHE_PREFIX`. So the prefix is a choice
+for now. Different prefixes keep the values apart, but the same unique job can
+then be pending in both applications at once. The same prefix shares the locks,
+and the two applications then overwrite each other's values under equal keys.
 
 The lock keys after the prefix are Laravel's:
 `laravel_unique_job:<displayName>:<uniqueId>` for a unique job,

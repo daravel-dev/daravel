@@ -158,10 +158,9 @@ are.
 A release reaches pub.dev package by package. Before it writes anything,
 `upgrade` asks pub.dev for each package it would move (and `dartisan_cli`
 unless `--no-global`) at the target version; when one is not there yet, it
-names it and changes nothing, so try again a little later (or take what
-pub.dev has now, within the project's constraints, with
-`dart pub upgrade daravel`). When `dart pub upgrade` fails, `pubspec.yaml`
-and `pubspec.lock` are put back as they were.
+names it and changes nothing, so try again a little later. When
+`dart pub upgrade` fails, `pubspec.yaml` and `pubspec.lock` are put back as
+they were.
 
 ```bash
 dartisan upgrade --check        # installed and latest version, nothing changes

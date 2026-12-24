@@ -25,7 +25,7 @@ Future<Application> _booted(
   final builder = Application.configure(basePath: Directory.systemTemp.path)
       .withEnv({
         'APP_ENV': 'production',
-        'APP_KEY': 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
         'DB_CONNECTION': 'pgsql',
         'LOG_CHANNEL': 'null',
         ...env,
@@ -138,6 +138,8 @@ void main() {
     for (final env in [
       const {'SESSION_DRIVER': 'database'},
       const {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'database'},
+      // Its files are the machine's: the processes share them.
+      const {'SESSION_DRIVER': 'cache', 'SESSION_STORE': 'file'},
     ]) {
       final app = await _booted(env);
       expect(app.processLocalState(2), isEmpty, reason: '$env');

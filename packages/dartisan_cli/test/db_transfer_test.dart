@@ -595,6 +595,65 @@ void main() {
   );
 
   test(
+    'a transfer that fails leaves foreign key checks on (MySQL/MariaDB)',
+    () async {
+      final source = manager(
+        const ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+      );
+      addTearDown(source.closeAll);
+      for (final sql in [
+        'create table xfer_p (id integer primary key)',
+        'create table xfer_c (id integer primary key, p_id integer, a text)',
+        'insert into xfer_p values (1)',
+        'insert into xfer_c values (1, 1, null)',
+      ]) {
+        await source.statement(sql);
+      }
+      final target = manager(fromUrl('$myUrl?pool=1'));
+      Future<void> drop() async {
+        await target.statement('drop table if exists xfer_c');
+        await target.statement('drop table if exists xfer_p');
+      }
+
+      addTearDown(() async {
+        await drop();
+        await target.closeAll();
+      });
+      await drop();
+      await target.statement(
+        'create table xfer_p (id int primary key) engine=InnoDB',
+      );
+      await target.statement(
+        'create table xfer_c (id int primary key, p_id int, '
+        'a varchar(9) not null, constraint xfer_fk foreign key (p_id) '
+        'references xfer_p (id)) engine=InnoDB',
+      );
+      Future<void> transfer() => expectLater(
+        DatabaseTransfer(
+          source: source,
+          target: target,
+          migrations: const [],
+          migrate: false,
+        ).run(),
+        throwsA(isA<QueryException>()),
+      );
+      Future<void> refusesOrphans() => expectLater(
+        target.table('xfer_c').insert({'id': 5, 'p_id': 99, 'a': 'x'}),
+        throwsA(isA<QueryException>()),
+      );
+
+      await transfer();
+      await refusesOrphans();
+      // A caller that goes on in a transaction of its own.
+      await target.transaction(() async {
+        await transfer();
+        await refusesOrphans();
+      });
+    },
+    skip: myUrl == null || myUrl.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false,
+  );
+
+  test(
     'generated columns: the target computes its own (MySQL/MariaDB)',
     () async {
       final target = manager(fromUrl(myUrl!));

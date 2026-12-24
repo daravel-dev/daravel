@@ -10,12 +10,12 @@ Daravel dirancang dengan arsitektur **Secure-by-Default** dan prinsip *defense-i
 ---
 
 ## Standar Keamanan Bawaan (Secure by Default)
-<!-- sha256:d943b5fbf4dc -->
+<!-- sha256:766fad0e4f7b -->
 
 | # | Fitur Keamanan | Perilaku Bawaan | Komponen Penegak |
 | :-- | :-- | :-- | :-- |
 | 1 | **Production Debug Guard** | `APP_DEBUG=true` pada `APP_ENV=production` otomatis menghentikan server saat booting | `ConfigValidator` |
-| 2 | **Kekuatan Kunci Enkripsi** | `APP_KEY` wajib 32 byte (`base64:...`) untuk AES-256; kunci lemah langsung ditolak | `Encrypter` |
+| 2 | **Kekuatan Kunci Enkripsi** | `APP_KEY` wajib 32 byte (`base64:...`) untuk AES-256; kunci dengan panjang lain menghentikan boot. Begitu juga satu byte yang diulang 32 kali, yang hanya diterima `APP_ENV=testing`, dengan peringatan | `ConfigValidator`, `Encrypter` |
 | 3 | **CORS Lockdown** | Menolak seluruh origin liar secara default; wildcard `*` dengan kredensial ditolak keras | `CorsMiddleware` |
 | 4 | **Header Keamanan HTTP** | Memasang `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` (hanya untuk HTML), HSTS pada HTTPS, serta [Content-Security-Policy](#content-security-policy) dengan nonce per request bila dikonfigurasi | `SecurityHeadersMiddleware` |
 | 5 | **Isolasi Header Bersih (v1.4.1)** | Menghapus default header `dart:io` dan mengganti nilai per-request agar tidak terjadi akumulasi header berulang | `ServerEngine`, `Response` |
@@ -162,20 +162,20 @@ Class `Encrypter` di Daravel menggunakan skema **Encrypt-then-MAC** (`AES-256-CB
 * Mendukung rotasi kunci tanpa *downtime* melalui variabel `APP_PREVIOUS_KEYS`: kunci-kunci itu tetap mendekripsi dan memverifikasi signed URL, tetapi tidak pernah mengenkripsi atau menandatangani. Kunci-kunci itu tidak memverifikasi JWT: guard JWT hanya membaca `JWT_PREVIOUS_SECRETS`, sehingga kunci lama memverifikasi token hanya bila dicantumkan juga di sana ([Autentikasi](auth.md#merotasi-secret-hs256)).
 
 ### Dummy Hash Timing Equalizer
-<!-- sha256:6fe3e06c924d -->
-Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password. Pemeriksaan berjalan terhadap hash tersimpan akun bila akun punya hash yang bisa diperiksa, dan selain itu terhadap hash tiruan dengan driver dan cost yang dikonfigurasi. Biaya sebuah pemeriksaan mengikuti parameter hash yang diperiksa: akun yang hash tersimpannya dibuat dengan parameter lain daripada yang dikonfigurasi dijawab dalam waktu yang berbeda, sampai login yang berhasil meng-hash ulang password-nya. Provider yang bukan `ModelUserProvider` menentukan sendiri biaya pemeriksaannya.
+<!-- sha256:4480b8d4a59c -->
+Login yang gagal lewat `ModelUserProvider` memakan satu pemeriksaan password. Pemeriksaan berjalan terhadap hash tersimpan akun bila akun punya hash yang bisa diperiksa, dan selain itu terhadap hash tiruan dengan driver dan cost yang dikonfigurasi. Biaya sebuah pemeriksaan mengikuti parameter hash yang diperiksa: akun yang hash tersimpannya dibuat dengan parameter lain daripada yang dikonfigurasi dijawab dalam waktu yang berbeda, sampai login yang berhasil meng-hash ulang password-nya. Dengan provider lain, login yang tidak menemukan akun menjalankan pemeriksaan itu hanya bila dikirimi credential berupa string yang namanya mengandung `password`, di `HashManager` dari container; biaya pemeriksaan akun yang ditemukan ditentukan provider itu sendiri ([Autentikasi](auth.md#personal-access-token-sanctum)).
 
 ---
 
 ## Suite Pengujian Keamanan Terotomatisasi
-<!-- sha256:d0ed92943cf1 -->
+<!-- sha256:09ff1716a6c3 -->
 
 Suite pengujian regresi keamanan Daravel dieksekusi pada setiap commit dan telah meraih **kelulusan 100% pada 38 vektor uji standar industri (OWASP API Security Top 10 & CWE Top 25)**:
 
 * **SQL Injection**: Payload SQLi OWASP ditolak dengan aman oleh layer validasi `FormRequest` dan *parameter binding*.
 * **HTTP Parameter Pollution**: Parameter URL duplikat dan injeksi *null-byte* (`%00`) ditangani bersih tanpa crash.
 * **Verb Tampering**: Verba HTTP berisiko (`TRACE`, `TRACK`, `CONNECT`, `DEBUG`, `PURGE`) ditolak dengan status `405 Method Not Allowed`.
-* **JSON Bomb & ReDoS**: Kedalaman JSON dibatasi maksimal 64 tingkat, payload dibatasi 2 MB, dan regex divalidasi berskala linear $O(n)$.
+* **JSON Bomb & ReDoS**: Kedalaman JSON dibatasi maksimal 64 tingkat dengan `BodyLimitsMiddleware`, body JSON dan form dibatasi 1 MiB dan body lain 50 MiB, dan regex divalidasi berskala linear $O(n)$.
 * **Isolasi Konkurensi**: Request paralel simultan berjalan terisolasi penuh di dalam lingkup Dart `Zone` tanpa kebocoran state.
 
 Jalankan suite uji keamanan secara lokal:

@@ -19,6 +19,15 @@ final class _LosesWorker1 extends ServiceProvider {
   }
 }
 
+/// Holds the drain of its worker after the server has closed, until the
+/// worker is killed.
+final class _HangsInShutdown extends ServiceProvider {
+  @override
+  Future<void> shutdown(Container container) async {
+    while (true) {}
+  }
+}
+
 Application _app(
   List<ServiceProvider> providers, {
   ServerTransport transport = const _SharedTransport(),
@@ -33,6 +42,7 @@ Application _app(
 /// Top-level factories: sendable to worker isolates.
 Application losingApp() => _app([_LosesWorker1()]);
 Application steadyApp() => _app(const []);
+Application hangingShutdownApp() => _app([_HangsInShutdown()]);
 Application heldApp() =>
     _app(const [], transport: const _SharedTransport(held: true));
 
@@ -93,6 +103,8 @@ void main() {
   Future<(Supervisor, MemoryHandler)> start(
     ApplicationFactory factory, {
     required String engine,
+    bool Function()? collectAsOnWindows,
+    Duration shutdownTimeout = const Duration(seconds: 10),
   }) async {
     final log = MemoryHandler();
     final supervisor = Supervisor(
@@ -104,10 +116,15 @@ void main() {
         handleSignals: false,
         engine: engine,
         drainGrace: Duration.zero,
-        shutdownTimeout: const Duration(seconds: 10),
+        shutdownTimeout: shutdownTimeout,
       ),
       logger: Logger(handlers: [log]),
     );
+    if (collectAsOnWindows != null) {
+      supervisor
+        ..debugTreatAsWindows = true
+        ..debugCollect = collectAsOnWindows;
+    }
     addTearDown(supervisor.stop);
     await supervisor.start();
     return (supervisor, log);
@@ -126,6 +143,21 @@ void main() {
       contains(startsWith('Worker 1 ended without closing the shared engine')),
     );
     expect(messages(log), isNot(contains(contains('respawning'))));
+  });
+
+  test('on Windows no garbage is collected for a worker that closed its '
+      'transport and was killed afterwards', () async {
+    var collections = 0;
+    final (supervisor, _) = await start(
+      hangingShutdownApp,
+      engine: 'shared',
+      collectAsOnWindows: () => ++collections > 0,
+      shutdownTimeout: const Duration(seconds: 1),
+    );
+    final round = await supervisor.rollingRestart();
+    expect(round.summary, 'restarted 2 (2 killed)');
+    expect(supervisor.stopping, isFalse);
+    expect(collections, 0);
   });
 
   test('a worker whose transport failed to close counts as lost', () async {

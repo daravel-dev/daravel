@@ -1,5 +1,5 @@
 <!-- source: validation.md -->
-<!-- sha256:7931bff662ad -->
+<!-- sha256:4f136d7284f4 -->
 # Validasi
 
 Validasi request secara inline dengan string rule Laravel, atau dengan rule
@@ -30,10 +30,10 @@ nama yang sama, dan rangkaian memvalidasi, melaporkan, serta
 mendokumentasikan (OpenAPI) persis seperti string padanannya. String, objek
 rule, dan rangkaian bisa dicampur bebas dalam satu list.
 
-String rule di-parse saat route atau request didefinisikan, jadi salah ketik
-gagal saat boot atau di test pertama; `dartisan lint`
-(`invalid_validation_rule`) melaporkannya lebih awal beserta barisnya,
-termasuk argumen yang hilang seperti `max` tanpa nilai. Keduanya menyarankan
+String rule di-parse saat sebuah request divalidasi, seperti di Laravel. Karena
+itu salah ketik tidak ketahuan saat boot: setiap request yang sampai ke rule itu
+dijawab 500, di test maupun di produksi. `dartisan lint`
+(`invalid_validation_rule`) melaporkannya sebelum itu beserta barisnya, termasuk argumen yang hilang seperti `max` tanpa nilai. Keduanya menyarankan
 rule terdekat: `Unknown validation rule "emial" (did you mean "email"?)`.
 
 Kegagalan melempar `ValidationException`, yang dirender sebagai body 422
@@ -115,7 +115,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
-<!-- sha256:51601c4dd258 -->
+<!-- sha256:4206ce4810f9 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -130,6 +130,19 @@ yang berbeda dari pesan server.
   menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
   (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
+- Bila beberapa key mengenai satu field (`items.*.qty` dan `items.0.qty`),
+  rule-rulenya menjadi rule field itu bersama-sama, seperti di Laravel:
+  `numeric` pada yang satu membuat `max:5` pada yang lain membandingkan
+  angkanya.
+- `validated()` memberi apa yang disebut rule-nya. `array`, `list`, atau `map`
+  yang punya rule di bawahnya berisi key yang punya rule saja
+  (`'user': 'array', 'user.name': 'string'` memberi `user` dengan `name` saja);
+  tanpa rule di bawahnya, isinya utuh. Bila tidak satu pun key itu dikirim,
+  induknya juga tidak ada. `array:name,email` menyebut key-nya, dan induk tanpa
+  salah satu rule ini (`required` saja) diberikan utuh; `array` yang punya rule di
+  bawahnya tetap dipotong menjadi key itu, juga di dalam induk yang diberikan utuh.
+  `Validator.includeUnvalidatedArrayKeys()` di `boot` sebuah provider membuat
+  array seperti itu diberikan utuh.
 - `validated()` mempertahankan bentuk tiap tingkat seperti yang dikirim:
   objek JSON tetap map dengan key-nya (juga bila key-nya angka), list
   tetap list. Di bawah rule `array`, `list()` membaca map dengan key
@@ -138,7 +151,7 @@ yang berbeda dari pesan server.
   menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
-<!-- sha256:3f0571941f26 -->
+<!-- sha256:57f34bfd3f5d -->
 
 - **Perbandingan:** `gt`, `gte`, `lt`, dan `lte` menerima angka jika nilainya
   numerik, atau field lain dengan tipe yang sama. Angka dibandingkan sebagai
@@ -161,6 +174,12 @@ yang berbeda dari pesan server.
 - **Mengeluarkan field:** `exclude`, `exclude_if`, `exclude_unless`,
   `exclude_with`, `exclude_without`. Field dikeluarkan dari `validated()`, aturan
   sesudahnya berhenti, dan aturan berikutnya melihatnya sebagai tidak ada.
+  Begitu juga elemen sebuah list (`items.*` dengan `exclude_if`): elemen lain
+  mempertahankan indeksnya, dengan `null` di tempatnya. Field diperiksa menurut
+  urutan Anda menulisnya, jadi aturan exclude ditulis sebelum aturan yang hendak
+  dihentikannya. Laravel memeriksa key yang memuat `*` sesudah semua yang lain:
+  aturan `items.*` yang ditulis sebelum `items` berjalan terakhir di sana, dan
+  pertama di sini.
 - **Array:** `array` menerima array JSON maupun objek JSON, sama seperti
   `array` di Laravel yang menerima array PHP apa pun; `array:name,email` hanya
   mengizinkan key tersebut (key sebuah list adalah indeksnya). `list` hanya
@@ -442,7 +461,7 @@ menyebut nama request, dan rule yang gagal atau field yang salah tipe,
 tidak pernah nilai input-nya.
 
 ## Upload file
-<!-- sha256:f222e161cb2b -->
+<!-- sha256:2136f12e9a85 -->
 
 Body `multipart/form-data` di-parse saat datang: field menjadi input seperti
 form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
@@ -516,7 +535,9 @@ router.post('/avatar', (request) async {
   (sebagian build PHP menyebut dua yang terakhir CSV), dan `mimes:txt` saja
   menolak CSV, seperti di Laravel: `mimes:csv,txt` menerima keduanya.
 - Batas ukuran body dari `BodyLimitsMiddleware` (default 50 MiB) mencakup
-  upload; sebuah request juga menerima paling banyak 1 000 field dan 20 file.
+  upload; sebuah request juga menerima paling banyak 1 000 bagian, field dan file
+  dihitung bersama, dan 20 file di antaranya (`HTTP_MULTIPART_MAX_PARTS`,
+  `HTTP_MULTIPART_MAX_FILES`).
 
 Di test, kirim file dengan `client.post(uri, files: {...})` (atau
 `Request.fake(files: ...)`) dan buat file-nya dengan `UploadedFile.fake`:

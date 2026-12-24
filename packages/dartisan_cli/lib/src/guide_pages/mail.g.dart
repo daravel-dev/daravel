@@ -36,7 +36,10 @@ MAIL_FROM_NAME="${APP_NAME}"
   of each SMTP step (30s).
 
 SMTP is built in (pure Dart): EHLO, STARTTLS, `AUTH PLAIN`/`LOGIN`, one
-connection per message. For a provider's HTTP API, register a transport:
+connection per message. As in Laravel, it signs in only when the server
+offers `AUTH`; a server that offers none gets the message without a login,
+also with `MAIL_USERNAME` set, and one that needs it refuses the message.
+For a provider's HTTP API, register a transport:
 
 ```dart
 .withMailTransport('postmark', (config) => PostmarkTransport(apiKey))
@@ -98,7 +101,8 @@ Messages are standard MIME: text and HTML as `multipart/alternative`,
 quoted-printable bodies, base64 attachments, and RFC 2047 / 2231 encoding
 for non-ASCII subjects, names and file names. Bcc recipients receive the
 message without appearing in it. Subjects, names, addresses and headers
-that contain a line break are refused with an `ArgumentError`, because
+that contain a line break, and addresses with any control character, are
+refused with an `ArgumentError`, because
 user input in a header would otherwise let someone add recipients.
 
 ### Markdown mail and the theme
@@ -107,7 +111,12 @@ user input in a header would otherwise let someone add recipients.
 becomes the HTML part inside the mail theme (header with `APP_NAME`, a
 white card, the footer), and the text part unless `text:` is given.
 Laravel's components are written as in Blade, or with `mailButton` and
-`mailPanel`, which escape what they are given:
+`mailPanel`, which escape what they are given. In a `mailPanel` markdown
+still works (`**bold**`, links and images too), and HTML is shown as it is
+written; for HTML or a button in a panel, write the `<x-mail::panel>` tag as
+below and escape other people's text yourself. As in Laravel, a markdown link
+or image to `javascript:`, `vbscript:`, `file:` or `data:` (a PNG, GIF, JPEG or
+WebP image excepted) gets no address:
 
 ```dart
 @override

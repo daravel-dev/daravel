@@ -527,22 +527,27 @@ packages:
       },
     );
 
-    test('the dart pub upgrade daravel hint names the constraints', () async {
-      onPubDev = {};
-      final err = StringBuffer();
-      final code = await IOOverrides.runZoned(
-        () => run(['upgrade', '--no-global']),
-        stderr: () => _Capture(err),
-      );
-      expect(code, 1);
-      expect(
-        err.toString(),
-        contains(
-          '`dart pub upgrade daravel` takes what is there now, within the '
-          "project's constraints.",
-        ),
-      );
-    });
+    test(
+      'a release not complete yet: try later, not a part of it now',
+      () async {
+        // `dart pub upgrade daravel` moves the core alone, and a sibling left
+        // behind may not compile beside it.
+        onPubDev = {};
+        final err = StringBuffer();
+        final code = await IOOverrides.runZoned(
+          () => run(['upgrade', '--no-global']),
+          stderr: () => _Capture(err),
+        );
+        expect(code, 1);
+        expect(
+          err.toString(),
+          allOf(
+            contains('try again later. Nothing changed.'),
+            isNot(contains('pub upgrade')),
+          ),
+        );
+      },
+    );
 
     test('--to, --no-get and --no-global', () async {
       expect(

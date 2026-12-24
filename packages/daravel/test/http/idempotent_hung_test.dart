@@ -54,16 +54,27 @@ void main() {
   /// isolate up for longer than the lock lasts lets it expire: the middleware
   /// logs that, and a repeat may then run beside the handler, as it says. Such
   /// a scene proves nothing and is played again, five times at most: a lock
-  /// that is never extended still fails.
-  Future<void> whileLocked(Future<void> Function() scene) async {
+  /// that is never extended still fails. The repeat can take the expired lock
+  /// before the first request has noticed: the line gets a second to come.
+  /// The middleware logs nothing once the handler has ended: [lost] says then
+  /// whether the lock was gone when it was to be extended.
+  Future<void> whileLocked(
+    Future<void> Function() scene, {
+    bool Function()? lost,
+  }) async {
     for (var left = 4; ; left--) {
       try {
         return await scene();
       } on TestFailure {
-        final expired = log.records.any(
-          (record) => record.message.contains('request expired; a repeat'),
-        );
-        if (left == 0 || !expired) {
+        bool expired() =>
+            (lost?.call() ?? false) ||
+            log.records.any(
+              (record) => record.message.contains('request expired; a repeat'),
+            );
+        for (var turn = 0; turn < 50 && !expired(); turn++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        if (left == 0 || !expired()) {
           rethrow;
         }
         await app.shutdown();
@@ -103,9 +114,11 @@ void main() {
 
   group('a store whose writes hang without an error', () {
     late _HangingStore store;
+    void Function()? meanwhile;
 
     Future<void> boot(Duration lockFor) async {
       runs = 0;
+      meanwhile = null;
       store = _HangingStore();
       app = Application.configure(basePath: Directory.systemTemp.path)
           .withEnv(const {
@@ -117,7 +130,10 @@ void main() {
           .withRouting(
             apiPrefix: '',
             api: (r) => r
-                .post('/orders', (_) => Response.created({'order': ++runs}))
+                .post('/orders', (_) {
+                  meanwhile?.call();
+                  return Response.created({'order': ++runs});
+                })
                 .middleware([
                   IdempotentMiddleware(lockFor: lockFor, store: 'hanging'),
                 ]),
@@ -149,9 +165,9 @@ void main() {
         if (record.level == LogLevel.error) record.message,
     ];
 
-    for (final (name, damaged) in [
+    for (final (name, ended) in [
       ('a new record', false),
-      ('one in the place of a damaged one', true),
+      ('one in the place of an entry that ended meanwhile', true),
     ]) {
       test(
         '$name: the request gets its answer, the key stays taken, and the '
@@ -159,7 +175,7 @@ void main() {
         () => whileLocked(() async {
           await boot(const Duration(milliseconds: 500));
           store
-            ..damaged = damaged
+            ..ended = ended
             ..hangs = true;
           expect(await order().timeout(const Duration(seconds: 10)), (
             201,
@@ -178,9 +194,19 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 50));
           expect(await order(), (201, '{"order":1}', true));
           expect(runs, 1);
-        }),
+        }, lost: () => store.lockLost),
       );
     }
+
+    test('an entry that is damaged by the end of the run stays: it is of a '
+        'run too', () async {
+      await boot(const Duration(seconds: 2));
+      meanwhile = () => store.damaged = true;
+      expect(await order(), (201, '{"order":1}', false));
+      final (status, _, replayed) = await order();
+      expect((status, replayed, runs), (409, true, 1));
+      expect(errors(), isNot(contains(contains('could not be stored'))));
+    });
 
     test(
       'for longer than the tries last: the log says so, a repeat runs, and '
@@ -198,14 +224,14 @@ void main() {
         expect(errors().last, contains('a repeat of it runs again'));
         store.hangs = false;
         expect(await order(), (201, '{"order":2}', false));
-        // Its row is damaged now: a try that went on would replace it.
+        // Its entry has ended now: a try that went on would replace it.
         store
-          ..damaged = true
+          ..ended = true
           ..letGo();
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        store.damaged = false;
+        store.ended = false;
         expect(await order(), (201, '{"order":2}', true));
-      }),
+      }, lost: () => store.lockLost),
     );
   });
 }
@@ -218,9 +244,15 @@ final class _HangingStore
   bool hangs = false;
   Completer<void> _held = Completer<void>();
 
-  /// Whether each value reads as none, although it is there, until the next
-  /// [put].
+  /// Whether each value reads as none, although `add` finds it, until the
+  /// next [put].
+  bool ended = false;
+
+  /// Whether each value is there and cannot be read, until the next [put].
   bool damaged = false;
+
+  /// Whether a lock was gone when it was to be extended.
+  bool lockLost = false;
 
   void letGo() {
     _held.complete();
@@ -231,15 +263,18 @@ final class _HangingStore
   StateScope get scope => StateScope.cluster;
 
   @override
-  Future<Object?> getStrict(String key) async =>
-      damaged ? null : await _memory.get(key);
+  Future<Object?> getStrict(String key) async => damaged
+      ? throw const DamagedCacheEntryException('in a test')
+      : ended
+      ? null
+      : await _memory.get(key);
 
   @override
   Future<Object?> get(String key) => getStrict(key);
 
   @override
   Future<bool> add(String key, Object? value, {Duration? ttl}) async {
-    if (damaged) {
+    if (ended || damaged) {
       return false;
     }
     if (hangs) {
@@ -253,7 +288,7 @@ final class _HangingStore
     if (hangs) {
       await _held.future;
     }
-    damaged = false;
+    ended = damaged = false;
     await _memory.put(key, value, ttl: ttl);
   }
 
@@ -262,8 +297,11 @@ final class _HangingStore
       _memory.acquireLock(name, owner, ttl);
 
   @override
-  Future<bool> refreshLock(String name, String owner, Duration ttl) =>
-      _memory.refreshLock(name, owner, ttl);
+  Future<bool> refreshLock(String name, String owner, Duration ttl) async {
+    final extended = await _memory.refreshLock(name, owner, ttl);
+    lockLost |= !extended;
+    return extended;
+  }
 
   @override
   Future<bool> releaseLock(String name, String owner) =>

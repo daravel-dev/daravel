@@ -520,6 +520,8 @@ member RedisManager.close method -> Future<void>
 member RedisManager.config field final RedisConfig
 member RedisManager.connection method -> RedisClient
 member RedisManager.connection(0) optional String = 'default'
+member RedisManager.refuseConnections method -> void
+member RedisManager.refuseConnections(0) required String
 member RedisMessage.channel field final String
 member RedisMessage.pattern field final String?
 member RedisMessage.payload field final String
@@ -631,6 +633,7 @@ member RedisStore.decrement(1) optional int = 1
 member RedisStore.encode method -> String
 member RedisStore.encode(0) required Object?
 member RedisStore.flush method -> Future<void>
+member RedisStore.flushLocks method -> Future<void>
 member RedisStore.flushPrefix field final String
 member RedisStore.flushStaleTags method -> Future<int>
 member RedisStore.forceReleaseLock method -> Future<void>
@@ -801,6 +804,7 @@ member TieredStore.decrement method -> Future<int>
 member TieredStore.decrement(0) required String
 member TieredStore.decrement(1) optional int = 1
 member TieredStore.flush method -> Future<void>
+member TieredStore.flushLocks method -> Future<void>
 member TieredStore.forceReleaseLock method -> Future<void>
 member TieredStore.forceReleaseLock(0) required String
 member TieredStore.forever method -> Future<void>
@@ -808,6 +812,8 @@ member TieredStore.forever(0) required String
 member TieredStore.forever(1) required Object?
 member TieredStore.forget method -> Future<bool>
 member TieredStore.forget(0) required String
+member TieredStore.forgetCounter method -> Future<void>
+member TieredStore.forgetCounter(0) required String
 member TieredStore.get method -> Future<Object?>
 member TieredStore.get(0) required String
 member TieredStore.getStrict method -> Future<Object?>
@@ -928,7 +934,7 @@ type RedisQueueEngine enum
 type RedisScript final class
 type RedisSerializer enum
 type RedisStatsCommand final class extends DaravelCommand
-type RedisStore final class implements CachePrefixShaping, LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
+type RedisStore final class implements CachePrefixShaping, LockFlushingCacheStore, LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
 type RedisSubscription final class
 type RedisTaggedCacheStore final class implements LockRefreshingCacheStore, ReplacingCacheStore, StrictReadCacheStore, TaggedCacheStore
 type RedisThrottleBuilder final class
@@ -937,4 +943,4 @@ type RedisUndo typedef List<Object?> Function(Duration)
 type RespDecoder final class
 type RespError final class
 type RespPush final class
-type TieredStore final class implements LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore
+type TieredStore final class implements CounterForgettingCacheStore, LockFlushingCacheStore, LockRefreshingCacheStore, RateCounterStore, ReplacingCacheStore, StrictReadCacheStore, TaggableCacheStore, TouchableCacheStore, WindowCounterStore

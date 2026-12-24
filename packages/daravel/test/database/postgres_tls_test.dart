@@ -59,6 +59,29 @@ void main() {
     );
   });
 
+  test(
+    'DB_SSLROOTCERT without a mode connects, encrypted and checked',
+    () async {
+      expect(await encrypted(driver({'sslrootcert': ca})), isTrue);
+      final db = driver({'sslrootcert': ca}, host: '127.0.0.1');
+      addTearDown(db.close);
+      await expectLater(
+        db.connect(),
+        throwsA(
+          isA<Exception>().having(
+            (e) => '$e',
+            'message',
+            allOf(contains('DB_SSLROOTCERT'), contains('DB_SSLMODE=disable')),
+          ),
+        ),
+      );
+      expect(
+        await encrypted(driver({'sslmode': 'disable', 'sslrootcert': ca})),
+        isFalse,
+      );
+    },
+  );
+
   test('verify-full without the CA refuses the server', () async {
     final db = driver({'sslmode': 'verify-full'});
     addTearDown(db.close);

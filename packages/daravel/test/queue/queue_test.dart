@@ -174,7 +174,9 @@ final class SavedUnique extends Job {
 }
 
 final class Lingering extends Job {
-  const Lingering();
+  const Lingering({this.retryUntil});
+  @override
+  final Duration? retryUntil;
   @override
   String get jobName => 'lingering';
   @override
@@ -190,9 +192,84 @@ final class Lingering extends Job {
       Future<void>.delayed(const Duration(milliseconds: 150));
 }
 
+/// Outlives its timeout and a `retry_after` of a second, and counts how many
+/// of it run at once.
+final class Outlasting extends Job {
+  const Outlasting({this.failOnTimeout = false, this.maxExceptions});
+
+  factory Outlasting.fromJson(Map<String, Object?> json) => Outlasting(
+    failOnTimeout: json['fail']! as bool,
+    maxExceptions: json['exceptions'] as int?,
+  );
+
+  static int running = 0;
+  static int most = 0;
+
+  @override
+  String get jobName => 'outlasting';
+  @override
+  int get tries => 3;
+  @override
+  Duration get timeout => const Duration(milliseconds: 20);
+  @override
+  final bool failOnTimeout;
+  @override
+  final int? maxExceptions;
+  @override
+  Map<String, Object?> toJson() => {
+    'fail': failOnTimeout,
+    'exceptions': maxExceptions,
+  };
+  @override
+  Future<void> handle(JobContext ctx) async {
+    running++;
+    most = running > most ? running : most;
+    await Future<void>.delayed(const Duration(seconds: 4));
+    running--;
+  }
+}
+
+/// Queries once it is told to go on.
+final class Querying extends Job {
+  const Querying();
+  static Completer<void> started = Completer<void>();
+  static Completer<void> goOn = Completer<void>();
+  @override
+  String get jobName => 'querying';
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async {
+    started.complete();
+    await goOn.future;
+    await DB.table('jobs').get();
+  }
+}
+
+/// A queue that [releases] a job as the test says and cannot delete one.
+final class _ReleaseQueue implements QueueDriver {
+  _ReleaseQueue(this.releases);
+
+  final Future<void> Function() releases;
+
+  @override
+  String get name => 'releases';
+
+  @override
+  Future<void> release(QueuedJob job, Duration delay) => releases();
+
+  @override
+  Future<void> delete(QueuedJob job) async => throw StateError('read only');
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 final List<JobDefinition> definitions = [
   JobDefinition('greet', Greet.fromJson),
+  JobDefinition('querying', (_) => const Querying()),
   JobDefinition('lingering', (_) => const Lingering()),
+  JobDefinition('outlasting', Outlasting.fromJson),
   JobDefinition('saved', (j) => Saved(j['value']! as int)),
   JobDefinition('saved-failing', (_) => const SavedFailing()),
   JobDefinition('stale', (j) => Stale(drop: j['drop']! as bool)),
@@ -204,7 +281,10 @@ final List<JobDefinition> definitions = [
 void main() {
   Application? app;
 
-  Future<void> boot(String connection) async {
+  Future<void> boot(
+    String connection, {
+    Map<String, String> env = const {},
+  }) async {
     log.clear();
     app =
         Application.configure(
@@ -217,6 +297,7 @@ void main() {
               'APP_ENV': 'testing',
               'DB_DATABASE': ':memory:',
               'QUEUE_CONNECTION': connection,
+              ...env,
             })
             .withMigrations(const [CreateJobsTable(), CreateCacheTable()])
             .withJobs(definitions)
@@ -935,6 +1016,243 @@ void main() {
       });
     },
   );
+
+  // Attempt 1 still runs, and the job stays reserved: this worker must not
+  // take it again once retry_after is over.
+  for (final (what, job, trigger) in [
+    (
+      'counted (maxExceptions)',
+      const Outlasting(maxExceptions: 2),
+      "before insert on cache when new.key like '%job-exceptions%'",
+    ),
+    (
+      'released',
+      const Outlasting(),
+      'before update on jobs when new.reserved_at is null',
+    ),
+    (
+      'failed (failOnTimeout)',
+      const Outlasting(failOnTimeout: true),
+      'before insert on failed_jobs',
+    ),
+    (
+      'failed (maxExceptions)',
+      const Outlasting(maxExceptions: 1),
+      'before insert on failed_jobs',
+    ),
+  ]) {
+    test('a job past its timeout that cannot be $what stops the worker for a '
+        'restart too', () async {
+      await boot(
+        'database',
+        env: {'QUEUE_RETRY_AFTER': '1s', 'CACHE_STORE': 'database'},
+      );
+      await app!.run(() async {
+        Outlasting.running = Outlasting.most = 0;
+        // The rest of the store works: only this one write fails.
+        await DB.statement(
+          "create trigger no_store $trigger "
+          "begin select raise(abort, 'no store'); end",
+        );
+        await Queue.push(job);
+        final told = <String>[];
+        Queue.manager.processor
+          ..onHandlerLeft = () {
+            told.add('left');
+            return Duration.zero;
+          }
+          ..onStillReserved = () => told.add('reserved');
+        final code = await QueueWorker(Queue.manager).run(
+          const WorkerOptions(
+            sleep: Duration(milliseconds: 100),
+            maxTime: Duration(seconds: 3),
+          ),
+        );
+        expect(Outlasting.most, 1, reason: 'no try beside the first');
+        expect(code, 1, reason: 'a restart, as after a release');
+        expect(told.first, 'left', reason: 'a scheduler ends as well');
+        expect(told.last, 'reserved', reason: 'and at once');
+        final row = (await DB.table('jobs').get()).single;
+        expect(row['reserved_at'], isNotNull, reason: 'for another worker');
+      });
+    });
+  }
+
+  test('a job past its timeout that is in failed_jobs but still in its queue '
+      'counts as one that can run again', () async {
+    await boot('memory');
+    await app!.run(() async {
+      var told = 0;
+      final processor = Queue.manager.processor..onStillReserved = () => told++;
+      await Queue.push(const Outlasting(failOnTimeout: true));
+      final queued = await Queue.connection().pop('default');
+      final outcome = await processor.process(
+        _ReleaseQueue(() async {}),
+        queued!,
+      );
+      expect(outcome, JobOutcome.failed);
+      expect(await processor.failedJobs.all(), hasLength(1));
+      expect(processor.timedOutAndReleased, 1);
+      expect(told, 1);
+    });
+  });
+
+  test('a job on its last try that cannot be failed does not stop the worker: '
+      'it never runs again', () async {
+    await boot('database', env: {'QUEUE_RETRY_AFTER': '1s'});
+    await app!.run(() async {
+      Outlasting.running = Outlasting.most = 0;
+      await DB.statement(
+        'create trigger no_store before insert on failed_jobs '
+        "begin select raise(abort, 'no store'); end",
+      );
+      await Queue.push(const Outlasting());
+      var told = 0;
+      Queue.manager.processor.onStillReserved = () => told++;
+      final code = await QueueWorker(Queue.manager).run(
+        const WorkerOptions(
+          tries: 1,
+          sleep: Duration(milliseconds: 100),
+          maxTime: Duration(seconds: 3),
+        ),
+      );
+      expect(Outlasting.most, 1);
+      expect(code, 0);
+      expect(told, 0);
+      expect(await DB.table('jobs').count(), 1);
+    });
+  });
+
+  test('a job released with its handler still running waits for as long as its '
+      'process may go on; another failure waits as it did', () async {
+    await boot('database');
+    await app!.run(() async {
+      final processor = Queue.manager.processor
+        ..onHandlerLeft = () => const Duration(minutes: 2);
+      Future<int> wait() async {
+        final row = (await DB.table('jobs').get()).single;
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        return (row['available_at']! as int) - now;
+      }
+
+      await Queue.push(const Lingering());
+      await QueueWorker(Queue.manager).run(const WorkerOptions());
+      expect(processor.timedOutAndReleased, 1);
+      expect(await wait(), inInclusiveRange(110, 121));
+      await DB.table('jobs').delete();
+      // Its own backoff is longer.
+      await Queue.push(const Lingering());
+      await QueueWorker(Queue.manager)
+          .run(const WorkerOptions(backoff: [Duration(minutes: 5)]));
+      expect(await wait(), inInclusiveRange(290, 301));
+      await DB.table('jobs').delete();
+      // Its handler has ended.
+      await Queue.push(const Greet('flaky', failTimes: 1));
+      await QueueWorker(Queue.manager).run(const WorkerOptions(maxJobs: 1));
+      expect(await wait(), lessThanOrEqualTo(1));
+    });
+  });
+
+  for (final (window, outcome, error) in [
+    (90, JobOutcome.failed, 'MaxAttemptsExceededException'),
+    (300, JobOutcome.released, null),
+  ]) {
+    test('the wait for the process of a handler counts towards retryUntil: '
+        '${window}s, a job $outcome', () async {
+      await boot('database');
+      await app!.run(() async {
+        Clock.freeze();
+        addTearDown(Clock.restore);
+        final processor = Queue.manager.processor
+          ..onHandlerLeft = () => const Duration(minutes: 2);
+        Future<JobOutcome> next() async => processor.process(
+          Queue.connection(),
+          (await Queue.connection().pop('default'))!,
+        );
+
+        await Queue.push(Lingering(retryUntil: Duration(seconds: window)));
+        expect(await next(), JobOutcome.released);
+        Clock.travel(const Duration(minutes: 2));
+        expect(await next(), outcome);
+        final failed = await processor.failedJobs.all();
+        expect(
+          failed.map((job) => job.exception),
+          error == null ? isEmpty : [contains(error)],
+        );
+      });
+    });
+  }
+
+  for (final (how, release) in [
+    ('fails', () => Future<void>.error(StateError('no database'))),
+    ('is not answered', () => Completer<void>().future),
+  ]) {
+    test('when the release of a job whose handler still runs $how, its process '
+        'is told: the reservation does not outlast it', () async {
+      await boot('memory');
+      await app!.run(() async {
+        var told = 0;
+        final processor = Queue.manager.processor
+          ..onHandlerLeft = (() => const Duration(minutes: 2))
+          ..onStillReserved = () => told++;
+        await Queue.push(const Lingering());
+        final queued = await Queue.connection().pop('default');
+        await expectLater(
+          processor.process(_ReleaseQueue(release), queued!),
+          throwsA(anything),
+        );
+        expect(told, 1);
+      });
+    });
+  }
+
+  for (final tries in [1, 3]) {
+    test('a job whose application shuts down under it stays reserved: the '
+        'closed pools do not fail it (tries $tries)', () async {
+      final folder = await Directory.systemTemp.createTemp('daravel_queue_');
+      addTearDown(() async {
+        // Windows deletes no file that is open.
+        await app?.shutdown();
+        app = null;
+        await folder.delete(recursive: true);
+      });
+      final env = {'DB_DATABASE': '${folder.path}/db.sqlite'};
+      await boot('database', env: env);
+      Querying.started = Completer<void>();
+      Querying.goOn = Completer<void>();
+      final first = app!;
+      final worked = first.run(() async {
+        await Queue.push(const Querying());
+        final queued = await Queue.connection().pop('default');
+        return Queue.manager.processor.process(
+          Queue.connection(),
+          queued!,
+          tries: tries,
+        );
+      });
+      final outcome = expectLater(
+        worked,
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('the application has shut down'),
+          ),
+        ),
+      );
+      await Querying.started.future;
+      await first.shutdown();
+      Querying.goOn.complete();
+      await outcome;
+      await boot('database', env: env);
+      await app!.run(() async {
+        final row = (await DB.table('jobs').get()).single;
+        expect(row['reserved_at'], isNotNull);
+        expect(row['attempts'], 1);
+        expect(await Queue.manager.processor.failedJobs.all(), isEmpty);
+      });
+    });
+  }
 
   test('worker honours max-jobs, delay and restart signals', () async {
     await boot('memory');

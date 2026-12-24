@@ -63,6 +63,10 @@ void main() {
   /// Ports whose children do not listen.
   final silent = <int>{};
 
+  /// Ports that another program has: a child there exits when it comes to
+  /// listen, after its boot.
+  final doomed = <int>{};
+
   /// While set, a start of the first generation waits for it.
   Completer<void>? holdFirstGeneration;
 
@@ -79,6 +83,7 @@ void main() {
     ready.clear();
     hits.clear();
     silent.clear();
+    doomed.clear();
     endless.clear();
     guarded.clear();
     holdFirstGeneration = null;
@@ -109,6 +114,10 @@ void main() {
   Future<void> serve(_FakeChild child) async {
     final at = int.parse(child.environment['APP_PORT']!);
     if (silent.contains(at)) {
+      return;
+    }
+    if (doomed.contains(at)) {
+      Timer(const Duration(milliseconds: 300), () => child.exit(255));
       return;
     }
     final server = await HttpServer.bind('127.0.0.1', at, shared: true);
@@ -156,6 +165,7 @@ void main() {
     Stream<ProcessSignal> Function(ProcessSignal signal)? watchSignal,
     bool terminal = false,
     bool Function()? hasTerminal,
+    Duration Function()? elapsed,
   }) => ProcessSupervisor(
     executable: executable,
     arguments: const ['serve'],
@@ -171,6 +181,7 @@ void main() {
     handleSignals: watchSignal != null,
     watchSignal: watchSignal,
     hasTerminal: hasTerminal ?? () => terminal,
+    elapsed: elapsed,
     onSwap: onSwap,
     readinessPath: '/up/ready',
     nextExecutable: nextExecutable,
@@ -204,6 +215,7 @@ void main() {
     Stream<ProcessSignal> Function(ProcessSignal signal)? watchSignal,
     bool terminal = false,
     bool Function()? hasTerminal,
+    Duration Function()? elapsed,
   }) async {
     final manager = supervisor(
       readyTimeout: readyTimeout,
@@ -215,6 +227,7 @@ void main() {
       watchSignal: watchSignal,
       terminal: terminal,
       hasTerminal: hasTerminal,
+      elapsed: elapsed,
     );
     addTearDown(manager.stop);
     await manager.start();
@@ -281,8 +294,11 @@ void main() {
     final result = await manager.swap().timeout(const Duration(seconds: 20));
     expect(result, isA<SwapRolledBack>());
     expect((result as SwapRolledBack).reason, contains('${port + 2}'));
-    // Not the five seconds one answer may take.
-    expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
+    // Not the five seconds one answer may take. Windows takes two before.
+    expect(
+      watch.elapsed,
+      lessThan(Duration(seconds: Platform.isWindows ? 6 : 4)),
+    );
     expect(manager.generation, 0);
   });
 
@@ -314,14 +330,13 @@ void main() {
 
   test('a rollback tells what the readiness answered, not that the last try '
       'was cut short', () async {
-    // Windows does not refuse a connection to a port that nobody listens on
-    // yet: it tries again after 500 ms.
+    // Fewer rounds on Windows, each with more time (see [pumpUntil]).
     final manager = await started(
-      readyTimeout: Duration(milliseconds: Platform.isWindows ? 1500 : 300),
+      readyTimeout: Duration(milliseconds: Platform.isWindows ? 3000 : 300),
     );
     // Each round: refused at first, then an answer that the end of the time
     // cuts off.
-    for (var round = 0; round < 8; round++) {
+    for (var round = 0; round < (Platform.isWindows ? 3 : 8); round++) {
       ready[port + 2] = 401;
       hits.clear();
       final outcome = manager.swap();
@@ -330,7 +345,7 @@ void main() {
       final reason = (await outcome as SwapRolledBack).reason;
       expect(reason, contains('last: answered 401'));
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('a rollback lets a new process that listens finish its requests, '
       'and ends once it has', () async {
@@ -345,7 +360,6 @@ void main() {
     final outcome = manager.swap().whenComplete(() => over = true);
     await pumpUntil(
       () => children.length == 4 && children[2].signals.isNotEmpty,
-      timeout: 10,
     );
     expect(children[2].signals, [_stopSignal]);
     await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -414,11 +428,11 @@ void main() {
     );
     // One crash of the old generation: restarted, one below the limit.
     children[1].exit(1);
-    await pumpUntil(() => children.length == 3, timeout: 5);
+    await pumpUntil(() => children.length == 3);
     expect(await manager.swap(), isA<Swapped>());
     expect(children, hasLength(5), reason: 'the old ones exited on SIGTERM');
     children[4].exit(1);
-    await pumpUntil(() => children.length == 6, timeout: 5);
+    await pumpUntil(() => children.length == 6);
     expect(children[5].executable, 'release-2/server');
     expect(children[5].environment['APP_PORT'], '${port + 3}');
     expect(children[5].environment['DARAVEL_PROCESS_GENERATION'], '1');
@@ -498,13 +512,59 @@ void main() {
     // Its replacement is still booting when the other child crashes.
     silent.add(port);
     children[0].exit(255);
+    await pumpUntil(() => children.length == 3);
     await foreign(port);
-    await pumpUntil(() => children.length == 3, timeout: 10);
     children[1].exit(255);
     await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
     expect(log.hasLogged(LogLevel.error, 'serves on'), isFalse);
     await manager.done.timeout(const Duration(seconds: 20));
     expect(manager.exitCode, 1);
+  });
+
+  test(
+    'other programs on the ports of the children that exited stop the '
+    'server, however slow the boots are: none is taken for a child',
+    () async {
+      final log = MemoryHandler();
+      var minutes = 0;
+      final manager = await started(
+        maxCrashesPerMinute: 3,
+        logger: Logger(handlers: [log]),
+        // No two exits within a minute.
+        elapsed: () => Duration(minutes: minutes += 2),
+      );
+      for (final child in children.toList()) {
+        final at = int.parse(child.environment['APP_PORT']!);
+        doomed.add(at);
+        child.exit(255);
+        await child.exitCode;
+        await foreign(at);
+      }
+      await manager.done.timeout(const Duration(seconds: 15));
+      expect(manager.exitCode, 1);
+      expect(children, hasLength(2), reason: 'no port to start one on');
+      expect(
+        log.hasLogged(
+          LogLevel.error,
+          'could not be started: another program listens on port $port',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test('a child is started again once another program has left its '
+      'port', () async {
+    final manager = await started();
+    children[0].exit(255);
+    await children[0].exitCode;
+    final other = await foreign(port);
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(children, hasLength(2));
+    await other.close(force: true);
+    await pumpUntil(() => children.length == 3);
+    expect(children[2].environment['APP_PORT'], '$port');
+    expect(manager.exitCode, 0);
   });
 
   test('a child that is not ready, its store down, holds the server up in a '
@@ -530,7 +590,7 @@ void main() {
     );
     guarded.addAll([port, port + 1]);
     children[1].exit(255);
-    await pumpUntil(() => children.length == 3, timeout: 5);
+    await pumpUntil(() => children.length == 3);
     children[2].exit(255);
     await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
     expect(
@@ -749,21 +809,40 @@ void main() {
     expect(children.sublist(4).map((c) => c.signals), everyElement(isEmpty));
   });
 
-  test('a process started again that does not listen in time is killed, which '
-      'is one more crash; one that does is left alone', () async {
-    final log = MemoryHandler();
+  /// What a process that does not end on its own got: the stop signal, then
+  /// the kill.
+  final stoppedThenKilled = [
+    if (!Platform.isWindows) ProcessSignal.sigterm,
+    ProcessSignal.sigkill,
+  ];
+
+  /// Child 1 started again as `children[2]`, which hangs in its boot without
+  /// exiting, until it was told to stop.
+  Future<ProcessSupervisor> hanging({
+    required bool stubbornly,
+    Logger? logger,
+  }) async {
     final manager = await started(
       readyTimeout: const Duration(milliseconds: 600),
-      logger: Logger(handlers: [log]),
+      logger: logger,
     );
-    // Its boot hangs without exiting.
     silent.add(port + 1);
+    stubborn = stubbornly;
     children[1].exit(1);
     await pumpUntil(
-      () => children.length == 3 && children[2].exited,
-      timeout: 10,
+      () => children.length == 3 && children[2].signals.isNotEmpty,
     );
-    expect(children[2].signals, [ProcessSignal.sigkill]);
+    return manager;
+  }
+
+  test('a process started again that does not listen in time is told to stop, '
+      'which is one more crash; one that does is left alone', () async {
+    final log = MemoryHandler();
+    final manager = await hanging(
+      stubbornly: false,
+      logger: Logger(handlers: [log]),
+    );
+    expect(children[2].signals, [_stopSignal]);
     expect(
       log.hasLogged(
         LogLevel.error,
@@ -773,13 +852,80 @@ void main() {
       isTrue,
     );
     silent.clear();
-    await pumpUntil(() => children.length == 4, timeout: 10);
+    await pumpUntil(() => children.length == 4);
     expect(log.hasLogged(LogLevel.error, 'restarting in 2s'), isTrue);
     await Future<void>.delayed(const Duration(milliseconds: 1000));
     expect(children[3].signals, isEmpty);
     expect(children[0].signals, isEmpty);
     expect(manager.exitCode, 0);
   });
+
+  test(
+    'one that does not stop either is killed after the shutdown timeout, and '
+    'started again',
+    timeout: const Timeout(Duration(seconds: 60)),
+    () async {
+      await hanging(stubbornly: true);
+      expect(children[2].exited, Platform.isWindows);
+      await pumpUntil(() => children[2].exited);
+      expect(children[2].signals, stoppedThenKilled);
+      silent.clear();
+      await pumpUntil(() => children.length == 4);
+      expect(children[0].signals, isEmpty);
+    },
+  );
+
+  test(
+    'a swap takes over from one that was told to stop: it is not told twice, '
+    'and nothing of its generation starts again',
+    timeout: const Timeout(Duration(seconds: 60)),
+    () async {
+      final manager = await hanging(stubbornly: true);
+      stubborn = false;
+      expect(await manager.swap(), isA<Swapped>());
+      expect(children[2].exited, isTrue);
+      expect(children[2].signals, stoppedThenKilled);
+      expect(children[0].signals, [_stopSignal]);
+      // Longer than the pause before a restart.
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      expect(children, hasLength(5));
+      expect(children.sublist(3).map((c) => c.signals), everyElement(isEmpty));
+    },
+    skip: Platform.isWindows ? 'it is killed at once there' : false,
+  );
+
+  test(
+    'a stop does not tell it twice either, and kills it with the rest',
+    timeout: const Timeout(Duration(seconds: 60)),
+    () async {
+      final manager = await hanging(stubbornly: true);
+      await manager.stop();
+      expect(children[2].signals, stoppedThenKilled);
+      expect(children[0].signals, [_stopSignal]);
+      expect(children, hasLength(3));
+      expect(manager.exitCode, 0);
+    },
+    skip: Platform.isWindows ? 'it is killed at once there' : false,
+  );
+
+  test(
+    'an old child restarting while the swap takes over, whose boot hangs, is '
+    'killed after the shutdown timeout',
+    timeout: const Timeout(Duration(seconds: 60)),
+    () async {
+      final manager = await started();
+      final hold = holdFirstGeneration = Completer<void>();
+      children[0].exit(1);
+      await pumpUntil(() => held == 1);
+      expect(await manager.swap(), isA<Swapped>());
+      silent.add(port);
+      stubborn = true;
+      hold.complete();
+      await pumpUntil(() => children.length == 5);
+      await pumpUntil(() => children[4].exited);
+      expect(children[4].signals, stoppedThenKilled);
+    },
+  );
 
   test('an old child that crashed during a swap is not restarted once the '
       'new generation took over', () async {
@@ -811,7 +957,7 @@ void main() {
     expect(children.sublist(2, 4).map((c) => c.signals), everyElement(isEmpty));
     // The new child at that index is still the one restarted on a crash.
     children[2].exit(1);
-    await pumpUntil(() => children.length == 6, timeout: 5);
+    await pumpUntil(() => children.length == 6);
     expect(children[5].environment['APP_PORT'], '${port + 2}');
   });
 
@@ -930,7 +1076,7 @@ void main() {
         onSwap: outcomes.add,
       );
       hangup.add(ProcessSignal.sighup);
-      await pumpUntil(() => outcomes.length == 2, timeout: 5);
+      await pumpUntil(() => outcomes.length == 2);
       expect(outcomes.last, isA<Swapped>());
       expect(unknown.generation, 1);
       await hangup.close();
@@ -999,7 +1145,7 @@ void main() {
     expect(children[2].executable, resolved1);
     await current.update('${dir.path}/release-2');
     children[3].exit(1);
-    await pumpUntil(() => children.length == 5, timeout: 5);
+    await pumpUntil(() => children.length == 5);
     expect(children[4].executable, resolved1, reason: 'pinned to its release');
     expect(await manager.swap(), isA<Swapped>());
     expect(
@@ -1034,8 +1180,11 @@ void main() {
   });
 }
 
-Future<void> pumpUntil(bool Function() done, {int timeout = 3}) async {
-  final deadline = DateTime.now().add(Duration(seconds: timeout));
+/// Waits until [done]. Long enough for Windows, which does not refuse a
+/// connection to a port that nobody listens on but tries for 2 s: a swap
+/// looks at each of its two ports for a second before it starts anything.
+Future<void> pumpUntil(bool Function() done) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
   while (!done()) {
     if (DateTime.now().isAfter(deadline)) {
       fail('timed out waiting');

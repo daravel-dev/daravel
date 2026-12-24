@@ -30,6 +30,8 @@ import '../logging/logger.dart';
 /// One key runs the handler at most once, whatever it answers but a 4xx: a
 /// handler that failed may have written before it did, so its 5xx is kept
 /// and repeated as well. What failed before the handler gives the key back.
+/// A record that is damaged says that there was a run and no more: a repeat
+/// gets a 409 and does not run.
 ///
 /// The record is written after the handler, not in the transaction of its
 /// database writes: when the process dies between the two, the lock of the
@@ -148,10 +150,11 @@ final class IdempotentMiddleware implements Middleware {
   static void compareBody(Request request, Object body) =>
       request.attributes[_bodyAttribute] = body;
 
-  /// Stands for the record while [handle] asks, in a transaction around the
-  /// route, whether there is one, and is taken out again at once. A reader
-  /// takes it for no record, and [_write] replaces it. Servers of 1.32 know
-  /// it too.
+  /// Takes the place of a damaged record that has ended: nothing has run
+  /// under the key since. A
+  /// reader takes it for no record, and [_write] replaces it, so it never
+  /// stands for a run nor hides one. Not an empty text: a record that was
+  /// cut off can be that.
   static const String _ended = 'ended';
 
   @override
@@ -169,10 +172,8 @@ final class IdempotentMiddleware implements Middleware {
     final logger = container.tryMake<Logger>();
     // Past the copy each isolate may keep of the `process` store: a record
     // another isolate wrote must be seen at once.
-    final cache = container
-        .make<CacheManager>()
-        .store(store)
-        .withoutNearCache();
+    final named = container.make<CacheManager>().store(store);
+    final cache = named.withoutNearCache();
     final locks = cache.lockStore ?? cache.store;
     if (locks is! LockRefreshingCacheStore) {
       throw UnsupportedError(
@@ -214,9 +215,28 @@ final class IdempotentMiddleware implements Middleware {
     }
 
     // Strictly, both times: a store may take an error for a miss (Redis
-    // does), and here a miss runs the handler.
-    final known = await reach(() => cache.getStrict<String>(record));
-    if (known != null && known != _ended) {
+    // does), and here a miss runs the handler. What is there and is no
+    // record is `damage`: it was written after a run. `empty`: no row.
+    Future<({Map<String, Object?>? stored, String? damage, bool empty})> look({
+      bool lock = false,
+    }) => reach(() async {
+      final Object? value;
+      try {
+        value = await cache.getIntact(record, lock: lock);
+      } on DamagedCacheEntryException catch (error) {
+        return (stored: null, damage: '$error', empty: false);
+      }
+      final stored = _decode(value);
+      return (
+        stored: stored,
+        damage: value != null && value != _ended && stored == null
+            ? 'it is no record of an answer'
+            : null,
+        empty: value == null,
+      );
+    });
+
+    if ((await look()).stored case final known?) {
       return _replay(request, known, fingerprint);
     }
     // A name of its own: Redis keeps locks and values in one key space.
@@ -257,7 +277,7 @@ final class IdempotentMiddleware implements Middleware {
     try {
       // The holder before this one may have finished since the first look. A
       // read in a transaction may not see that; an insert does. It is taken
-      // out again at once, so that no row but an answer is ever left. Not
+      // out again at once: a server of 1.31 would read it as a record. Not
       // written as one that has ended instead: MySQL lets each prune wait
       // for such a row until this transaction is over.
       final free =
@@ -269,25 +289,54 @@ final class IdempotentMiddleware implements Middleware {
             }
             return free;
           });
-      String? finished;
-      if (!within) {
-        finished = await reach(() => cache.getStrict<String>(record));
-      } else if (!free) {
-        final (:found, :value) = await reach(() => cache.getLocked(record));
-        if (!found) {
-          // There is a record, and this transaction cannot see it (PostgreSQL
-          // at REPEATABLE READ). The next one does.
+      final (:stored, :damage, :empty) = free
+          ? (stored: null, damage: null, empty: true)
+          : await look(lock: within);
+      if (stored != null) {
+        return await _replay(request, stored, fingerprint);
+      }
+      if (within && !free && empty) {
+        // There is a record, and this transaction cannot see it (PostgreSQL
+        // at REPEATABLE READ). The next one does.
+        throw const HttpException(
+          503,
+          'Service Unavailable',
+          headers: {'retry-after': '1'},
+        );
+      }
+      if (damage != null) {
+        // A file that was cut off may not tell when it ends. `add` goes by
+        // its age then, and takes the place of one older than [ttl].
+        if (!await reach(() => cache.add(record, _ended, ttl: ttl))) {
+          // Another request may have run since the look.
+          if ((await look()).stored case final known?) {
+            return await _replay(request, known, fingerprint);
+          }
+          logger?.error(
+            'Idempotency: what was kept of a finished ${request.method} '
+            '${request.route?.path ?? request.path} cannot be read ($damage). '
+            'A repeat gets a 409 and does not run, until the entry ends. To '
+            'let it run, once you know that the first one did nothing, forget '
+            "'$record' in the cache store [${named.name}].",
+          );
+          throw const HttpException(
+            409,
+            'This Idempotency-Key was used before, and what was answered can '
+            'no longer be read. Find out whether the request was carried out '
+            'before you send it again with a new key.',
+            headers: {replayedHeader: 'true'},
+          );
+        }
+        // Not without the lock: another request may be running. [_ended]
+        // stays in each case. A delete that comes late would take the answer
+        // of the request that ran meanwhile.
+        if (!await reach(lock.refresh)) {
           throw const HttpException(
             503,
             'Service Unavailable',
             headers: {'retry-after': '1'},
           );
         }
-        // One that is damaged counts as outside a transaction.
-        finished = value is String ? value : null;
-      }
-      if (finished != null && finished != _ended) {
-        return await _replay(request, finished, fingerprint);
       }
       // After a slow read the lock may be gone all the same (the isolate
       // stood still, or the locks could not be reached). Nothing has run
@@ -551,8 +600,8 @@ final class IdempotentMiddleware implements Middleware {
   }
 
   /// Writes the record, unless a request that ran after this one lost its
-  /// lock was first. [_ended] is no record, and neither is a row whose value
-  /// is damaged: left there, it would let every repeat run the handler.
+  /// lock was first. [_ended] is no record, nor is an entry that has ended
+  /// since `add` found it.
   ///
   /// Fails after [lockFor]: a store that hangs says nothing, and the write
   /// has to be tried again. A database stops the statement then, and no
@@ -577,8 +626,13 @@ final class IdempotentMiddleware implements Middleware {
         return;
       }
       limit.throwIfCancelled();
-      final kept = await cache.getStrict<String>(record);
-      if (kept == null || kept == _ended) {
+      final Object? there;
+      try {
+        there = await cache.getIntact(record);
+      } on DamagedCacheEntryException {
+        return; // Of a run too.
+      }
+      if (there == null || there == _ended) {
         limit.throwIfCancelled();
         await cache.put(record, value, ttl: ttl);
       }
@@ -693,15 +747,28 @@ final class IdempotentMiddleware implements Middleware {
     });
   }
 
-  /// The answer of [record], for a [request] that is the same and is still
+  /// The record that [value] is, null when it is none (any more).
+  static Map<String, Object?>? _decode(Object? value) {
+    try {
+      return switch (value is String ? jsonDecode(value) : null) {
+        final Map<String, Object?> record
+            when record['f'] is String && record['s'] is int =>
+          record,
+        _ => null,
+      };
+    } on FormatException {
+      return null; // Not logged: it quotes the answer.
+    }
+  }
+
+  /// The answer of [stored], for a [request] that is the same and is still
   /// allowed. The middleware of the route have asked already, its form
   /// request has not: it runs with the validation, after this.
   static Future<Response> _replay(
     Request request,
-    String record,
+    Map<String, Object?> stored,
     String fingerprint,
   ) async {
-    final stored = jsonDecode(record) as Map<String, Object?>;
     if (stored['f'] != fingerprint) {
       throw const HttpException(
         422,

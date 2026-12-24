@@ -67,7 +67,8 @@ final class BroadcastApp {
   /// The secret that signs channel authorizations and HTTP API calls.
   final String secret;
 
-  /// Origin host patterns allowed to connect (`*` for any).
+  /// Origin host patterns allowed to connect (`*` for any), in any case; one
+  /// with a port (`app.example.com:8443`) allows that port only.
   final List<String> allowedOrigins;
 
   /// The most open connections across the server's isolates (`0` for no
@@ -143,11 +144,13 @@ final class SingleAppProvider implements BroadcastAppProvider {
 /// Several applications given in code: `withBroadcasting(apps:
 /// ListAppProvider([...]))`.
 final class ListAppProvider implements BroadcastAppProvider {
-  /// The provider of [apps]; keys and ids must be unique.
+  /// The provider of [apps]; throws an [ArgumentError] when two of them have
+  /// the same id or the same key.
   ListAppProvider(Iterable<BroadcastApp> apps)
     : _byKey = {for (final app in apps) app.key: app},
       _byId = {for (final app in apps) app.id: app} {
-    if (_byKey.length != _byId.length) {
+    final count = apps.length;
+    if (_byKey.length != count || _byId.length != count) {
       throw ArgumentError('Broadcast apps need unique ids and keys.');
     }
   }

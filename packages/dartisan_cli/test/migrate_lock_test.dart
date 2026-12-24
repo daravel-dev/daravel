@@ -19,18 +19,25 @@ void main() {
     Directory(p.join(root.path, 'bootstrap')).createSync();
   });
 
-  Application createApp(String wait) =>
-      Application.configure(basePath: root.path).withEnv({
-        'APP_ENV': 'testing',
-        'DB_DATABASE': p.join(root.path, 'database.sqlite'),
-        'DB_MIGRATION_LOCK_TIMEOUT': wait,
-      }).create();
+  Application createApp(String wait, [List<Migration> migrations = const []]) =>
+      Application.configure(basePath: root.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+            'DB_MIGRATION_LOCK_TIMEOUT': wait,
+          })
+          .withMigrations(migrations)
+          .create();
 
-  Future<(int, String, String)> run(String wait, List<String> args) async {
+  Future<(int, String, String)> run(
+    String wait,
+    List<String> args, [
+    List<Migration> migrations = const [],
+  ]) async {
     final out = _Lines();
     final err = _Lines();
     final code = await IOOverrides.runZoned<Future<int>>(
-      () => DartisanRunner(() => createApp(wait)).execute(args),
+      () => DartisanRunner(() => createApp(wait, migrations)).execute(args),
       getCurrentDirectory: () => root,
       stdout: () => out,
       stderr: () => err,
@@ -69,6 +76,45 @@ void main() {
       expect(quiet, isNot(contains('waiting for it to finish')));
     });
   }
+
+  test('migrate names a migration another process did meanwhile', () async {
+    final (code, out, _) = await run(
+      '10',
+      ['migrate'],
+      const [_RecordsNext(), _Never()],
+    );
+    expect(code, 0);
+    expect(out, contains('Skipped: b (another process has done it meanwhile)'));
+    expect(out, isNot(contains('Migrated: b')));
+  });
+}
+
+/// Records `b` as run, as a process that lost its lock does.
+final class _RecordsNext extends Migration {
+  const _RecordsNext();
+
+  @override
+  String get name => 'a';
+
+  @override
+  Future<void> up(SchemaBuilder schema) =>
+      DB.table('migrations').insert({'migration': 'b', 'batch': 1});
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
+}
+
+final class _Never extends Migration {
+  const _Never();
+
+  @override
+  String get name => 'b';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => throw StateError('ran twice');
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
 }
 
 /// Collects what a command writes.

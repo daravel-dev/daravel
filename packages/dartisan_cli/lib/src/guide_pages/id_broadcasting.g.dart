@@ -475,6 +475,9 @@ saling membangunkan dengan `NOTIFY`; di MySQL dan MariaDB server membaca
 setiap `REVERB_SCALING_POLL` (`100ms`) selama ada frame yang mengalir, dan
 melambat sampai sekali per detik saat tidak ada, sehingga isolate worker
 yang menganggur tidak melakukan query sepuluh kali per detik masing-masing.
+Aplikasi dari `REVERB_APPS`, dari tabel `reverb_apps`, dan dari
+`withBroadcasting(apps:)` dibagi antarserver dengan cara yang sama
+([Beberapa aplikasi](#beberapa-aplikasi)).
 
 Anggota presence juga dibagi, berbeda dengan Reverb yang `here`-nya hanya
 memuat anggota di server yang sama: `here`, `member_added` (sekali per
@@ -486,6 +489,17 @@ selama 30 detik (karena crash) tidak dihitung lagi dan dihapus semenit
 kemudian, dan worker yang dijalankan ulang dengan nama yang sama
 menghapusnya saat mulai. Koneksi yang subscribe lagi ke channel yang sudah
 diikutinya tetap dihitung satu anggota.
+
+Server yang berhenti membawa serta anggotanya: ia menunggu koneksinya
+tertutup (`REVERB_DRAIN_SPREAD`) sebelum menutup Redis atau database,
+sehingga client di server lain menerima `member_removed` untuk setiap anggota
+itu. Server yang dimatikan paksa, atau yang Redis atau database-nya sedang
+mati ketika ia berhenti, tidak bisa melakukannya: anggotanya tidak dihitung
+lagi setelah 30 detik di atas, dan client yang sudah berada di channel itu
+tetap menampilkannya sampai subscribe lagi. Penantian itu berakhir 10 detik
+sebelum `SHUTDOWN_TIMEOUT` habis, atau pada setengahnya bila itu lebih lama,
+supaya Redis dan database sempat ditutup: jaga `REVERB_DRAIN_SPREAD` jauh di
+bawah batas itu.
 
 Dengan [daravel_redis](redis.md), `REVERB_SCALING_DRIVER=redis` membagi
 hal yang sama lewat Redis: frame lewat Pub/Sub, anggota dan channel cache
@@ -499,7 +513,7 @@ client tetap di server yang dijangkau WebSocket-nya.
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
-| `REVERB_ALLOWED_ORIGINS` | `*` | Pola host yang boleh terhubung, dipisah koma (`app.example.com,*.example.com`) |
+| `REVERB_ALLOWED_ORIGINS` | `*` | Pola host yang boleh terhubung, dipisah koma (`app.example.com,*.example.com`), besar kecil huruf tidak berpengaruh; pola dengan port (`app.example.com:8443`) hanya mengizinkan port itu, pola tanpa port mengizinkan semua port |
 | `REVERB_APP_ACTIVITY_TIMEOUT` | `30` | Detik tanpa aktivitas sebelum client mengirim ping; server juga mengirim ping |
 | `REVERB_APP_MAX_MESSAGE_SIZE` | `10000` | Ukuran pesan terbesar yang boleh dikirim client, dalam byte |
 | `REVERB_MAX_BUFFERED_BYTES` | `1048576` | Berapa banyak yang boleh menunggu dikirim ke satu client; lewat dari itu client ditutup dengan `4100` (over capacity) dan tersambung ulang setelah backoff |
@@ -594,8 +608,11 @@ float), atau teksnya (`"60"`); `max_message_size` dan `activity_timeout`
 minimal 1; `max_connections` bernilai 0 atau kurang berarti tanpa kuota.
 `rate_limiting.enabled` bernilai `true` atau `false`, atau yang diterima
 boolean environment (`1`, `0`, `"true"`, `"yes"`, `"on"`, `"false"`, `"no"`,
-`"off"`); bila menyala, `max_attempts` dan `decay_seconds` di dalam
-`rate_limiting` minimal 1. `encryption_master_key` berupa base64;
+`"off"`), begitu pula `terminate_on_limit`; bila menyala, `max_attempts` dan
+`decay_seconds` di dalam `rate_limiting` minimal 1. `rate_limiting` sendiri
+berupa objek, atau tidak ada (tidak ditulis, `null`, `false`, `0`,
+teks kosong, atau `[]`): `true` atau angka lain melanggar aturan, bukannya membiarkan
+aplikasi itu tanpa batas laju. `encryption_master_key` berupa base64;
 pemeriksaan konfigurasi memperingatkan key di `REVERB_APPS` yang bukan 32
 byte (`openssl rand -base64 32`). Membaca entri `REVERB_APPS` yang melanggar
 aturan menghentikan boot dengan `ConfigException` yang menyebutkannya.
@@ -684,7 +701,12 @@ http atau https, dibaca dalam 2 detik, dan ditampilkan sebagai "Metrics
 unreachable" bila tidak menjawab, tanpa URL atau token).
 Halaman ini diperbarui lewat server-sent events (`GET /reverb/api/stream`,
 tiap detik); `GET /reverb/api/stats` sama dengan keluaran
-`reverb:stats --json`, dan `GET /reverb/api/apps` mendaftar aplikasinya.
+`reverb:stats --json`, dan `GET /reverb/api/apps` mendaftar aplikasi yang
+dilayani endpoint WebSocket aplikasi ini, sama seperti tab **Apps**.
+Dari sebuah tabel, yang didaftar adalah 500 baris pertama, dan `note`
+memberi tahu bila masih ada lagi; provider buatan sendiri
+(`"provider": "custom"`) bisa menemukan aplikasi, tetapi tidak bisa
+mendaftarnya.
 
 Di luar `APP_ENV=local` (termasuk `testing`), setiap route dashboard,
 termasuk restart, menjawab `403` kecuali `ReverbDashboard.auth` (per

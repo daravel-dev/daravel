@@ -291,6 +291,24 @@ void main() {
       expect(fake.recorded, hasLength(1), reason: 'still valid');
     });
 
+    test('credentials are held for the subjects used last', () {
+      const max = ServiceAccountCredentialsCache.maxCredentials;
+      final cache = ServiceAccountCredentialsCache(account);
+      ServiceAccountCredentials of(int user) =>
+          cache.of(scopes: const ['a', 'b'], subject: 'user$user@x.test');
+      final first = of(0);
+      final second = of(1);
+      for (var user = 2; user < max; user++) {
+        of(user);
+      }
+      expect(cache.size, max);
+      expect(of(0), same(first));
+      of(max);
+      expect(cache.size, max);
+      expect(of(0), same(first), reason: 'used after the second');
+      expect(of(1), isNot(same(second)), reason: 'unused for the longest');
+    });
+
     test('gets a token with the jwt-bearer grant', () async {
       final token = await account.token(scopes: [GoogleScopes.calendar]);
       expect(token.accessToken, 'ya29.service');
@@ -661,6 +679,26 @@ void main() {
       expect(body, {
         'start': {'dateTime': '2026-10-28T01:00:00.000Z'},
         'end': {'date': '2026-10-29'},
+      });
+    });
+
+    test('a time in a zone is an instant, in its own zone', () {
+      // 09:30 in Tokyo; the calendar's zone is an hour behind.
+      Clock.travelTo(DateTime.utc(2026, 10, 28, 0, 30));
+      addTearDown(Clock.restore);
+      final body = CalendarEvent(
+        start: EventTime(Clock.nowIn('Asia/Tokyo')),
+        end: EventTime(Clock.nowIn('Asia/Tokyo'), timeZone: 'Asia/Makassar'),
+      ).toJson('Asia/Makassar');
+      expect(body, {
+        'start': {
+          'dateTime': '2026-10-28T00:30:00.000Z',
+          'timeZone': 'Asia/Tokyo',
+        },
+        'end': {
+          'dateTime': '2026-10-28T00:30:00.000Z',
+          'timeZone': 'Asia/Makassar',
+        },
       });
     });
 

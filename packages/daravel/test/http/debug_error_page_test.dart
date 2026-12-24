@@ -8,6 +8,8 @@ import 'package:daravel/src/http/error_report.dart' show DebugQueryLog;
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// An error that names its own fix.
 final class _SelfHelping implements Exception, ProvidesSolution {
   @override
@@ -422,6 +424,25 @@ void main() {
           expect(page.body, isNot(contains(secret)), reason: path);
           expect(page.body, isNot(contains('secret-441')), reason: path);
           expect(page.body, isNot(contains('%74ok')), reason: path);
+          expect(page.body, contains('***'), reason: path);
+        }
+
+        // Written two ways at once, beside bytes that are no text, encoded
+        // twice (a URL inside the URL), and a wildcard's value split
+        // otherwise than the path.
+        for (final path in [
+          '/reset/tok!secret-441/3?ref=tok!secret-441-tok%21secret-441',
+          // The native engine refuses it: 400, before any page.
+          if (testEngine == 'io')
+            '/reset/tok!secret-441/3?ref=tok%21secret-441%FF',
+          '/reset/tok%2Fsecret-441/3?next=%2Fpair%2F7-tok%252Fsecret-441',
+          '/reset/tok%20secret-441/3?next=%2Fpair%3Fx%3Dtok%2Bsecret-441',
+          '/tree/a-secret//b-secret-441',
+          '/tree/a-secret%2Fmid-secret/b-secret-441',
+        ]) {
+          final page = await html(application, path);
+          expect(page.status, 500, reason: path);
+          expect(page.body, isNot(contains('secret-441')), reason: path);
           expect(page.body, contains('***'), reason: path);
         }
 

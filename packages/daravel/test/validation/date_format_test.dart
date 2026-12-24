@@ -35,6 +35,22 @@ void main() {
       expect(phpDateMatchesFormat('1793350800', 'U'), isTrue);
     });
 
+    test('a Unix time with its fraction, as PHP', () {
+      for (final (text, format) in [
+        ('1700000000.123456', 'U.u'),
+        ('123456.1700000000', 'u.U'),
+        ('1700000000.123', 'U.v'),
+        ('-1.500000', 'U.u'),
+        ('-5 007', 'U v'),
+      ]) {
+        expect(phpDateMatchesFormat(text, format), isTrue, reason: text);
+      }
+      expect(phpDateMatchesFormat('8640000000000.500000', 'U.u'), isFalse);
+      // `u` writes six digits; Laravel compares numbers as numbers.
+      expect(phpDateMatchesFormat('1700000000.12', 'U.u'), isTrue);
+      expect(phpDateMatchesFormat('1700000000.5', 'U.u'), isTrue);
+    });
+
     test('what PHP reads differently fails', () {
       // Overflow: Feb 30 becomes Mar 2, which formats differently.
       expect(phpDateMatchesFormat('2026-02-30', 'Y-m-d'), isFalse);
@@ -54,7 +70,35 @@ void main() {
     });
   });
 
+  test('a number of U that is no time fails, near the limits passes', () {
+    for (final text in [
+      '9223372036854775808', // beyond 64 bits
+      '9999999999999999999',
+      '-9999999999999999999',
+      '9223372036854775807',
+      '-9223372036854775807',
+      '10000000000000', // beyond what a DateTime holds
+      '-8640000000001',
+      '8640000000000',
+      '18446744073709552', // times 1000 it wraps round to a small number
+    ]) {
+      expect(phpDateMatchesFormat(text, 'U'), isFalse, reason: text);
+    }
+    for (final text in ['0', '-1', '8600000000000', '-8600000000000']) {
+      expect(phpDateMatchesFormat(text, 'U'), isTrue, reason: text);
+    }
+    // The zone counts too.
+    expect(phpDateMatchesFormat('8600000000000 +07:00', 'U P'), isFalse);
+  });
+
   group('the date_format rule', () {
+    test('a number that is no time is an error of the field', () async {
+      for (final text in ['9999999999999999999', '10000000000000']) {
+        expect(await errors(text, 'date_format:U'), contains('day'));
+        expect(await errors(text, 'date_format:U,Y-m-d'), contains('day'));
+      }
+    });
+
     test('passes, fails, and reads several formats', () async {
       expect(await errors('2026-10-30', 'date_format:Y-m-d'), isEmpty);
       expect(await errors('30/10/2026', 'date_format:Y-m-d,d/m/Y'), isEmpty);

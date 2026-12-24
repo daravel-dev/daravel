@@ -370,7 +370,7 @@ channel) are in `bench/laravel/env.sh`, which `compare.sh` and `public.sh`
 pass to every Laravel PHP container as environment variables, not read
 from an `.env` in the overlay: that file is git-ignored, so a fresh clone
 or worktree had none and Octane stopped on boot (`MissingAppKeyException`).
-The key is the benchmark's throwaway one, the same 32 bytes as Daravel's.
+The key is a throwaway one of the benchmark.
 `compare.sh` stops with the server's log when a server never answers
 `/up`. Besides port 18600, FrankenPHP takes its admin port, 2019 on the
 loopback address: a second FrankenPHP on the same machine makes Octane

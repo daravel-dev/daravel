@@ -90,6 +90,12 @@ final class _SolutionProvider<T extends Object> {
 /// 404 and 405 of a request no route answers: they name the nearest routes,
 /// or the methods and routes of the path, on the page for a browser and as
 /// `solutions` in the JSON.
+///
+/// A renderer that fails (the error page, or the layout it is in) does not
+/// change the answer: the client gets the default one to the first error, a
+/// browser as a short HTML page, and the second error is reported too. One
+/// that throws an [HttpException] on purpose (`abort(404)`) or a
+/// [ValidationException] has chosen another answer, and gets it.
 final class ExceptionHandler {
   /// Request attribute that makes [handle] rethrow instead of rendering
   /// (`withoutExceptionHandling()` in tests).
@@ -168,6 +174,38 @@ final class ExceptionHandler {
       Error.throwWithStackTrace(error, stackTrace);
     }
     await _report(error, stackTrace, request);
+    Object failure;
+    StackTrace trace;
+    try {
+      return await _render(error, stackTrace, request);
+    } catch (second, secondTrace) {
+      failure = second;
+      trace = secondTrace;
+    }
+    var known = identical(failure, error);
+    if (!known && _isAnswer(failure)) {
+      // Once: a page that fails for its own 404 as well is a page that
+      // fails.
+      try {
+        await _report(failure, trace, request);
+        known = true;
+        return await _render(failure, trace, request);
+      } catch (third, thirdTrace) {
+        known = known && identical(third, failure);
+        failure = third;
+        trace = thirdTrace;
+      }
+    }
+    await _reportRenderer(failure, trace, request, error: error, known: known);
+    return _fallback(error, stackTrace, request);
+  }
+
+  /// The answer of the first renderer that has one, else the default.
+  Future<Response> _render(
+    Object error,
+    StackTrace stackTrace,
+    Request request,
+  ) async {
     for (final renderer in _renderers) {
       final response = await renderer.tryRender(error, request);
       if (response != null) {
@@ -175,6 +213,80 @@ final class ExceptionHandler {
       }
     }
     return _defaultRender(error, stackTrace, request);
+  }
+
+  /// Whether a renderer threw [error] as its answer: what `abort` throws, a
+  /// 4xx, or a failed validation. The framework's own 5xx is an outage that
+  /// the page met (its session, an API behind a breaker).
+  static bool _isAnswer(Object error) =>
+      error is ValidationException ||
+      error is HttpException &&
+          (error.status < 500 || error.runtimeType == HttpException);
+
+  /// The default answer to [error] whose own renderer failed. A browser was
+  /// to get a page, so it gets one, with nothing of either error in it.
+  Response _fallback(Object error, StackTrace stackTrace, Request request) {
+    Response answer;
+    try {
+      answer = _defaultRender(error, stackTrace, request);
+    } on Object {
+      // The exception's own `render`, which failed before.
+      answer = _defaultRender(error, stackTrace, request, selfRender: false);
+    }
+    if (error is ValidationException ||
+        answer.status < 400 ||
+        !_wantsPage(request) ||
+        !(answer.headers['content-type'] ?? '').contains('json')) {
+      return answer;
+    }
+    final title = '${answer.status} ${reasonPhrases[answer.status] ?? 'Error'}';
+    return Response(
+      status: answer.status,
+      headers: answer.headers,
+      body: BytesBody(
+        utf8.encode(
+          '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
+          '<title>$title</title></head><body><h1>$title</h1></body></html>\n',
+        ),
+      ),
+    ).withHeader('content-type', 'text/html; charset=utf-8');
+  }
+
+  /// Reports [failure], which a renderer of [error] threw; the reporters
+  /// only when they do not know it yet. One that fails in turn is left at
+  /// that: the answer goes out.
+  Future<void> _reportRenderer(
+    Object failure,
+    StackTrace trace,
+    Request request, {
+    required Object error,
+    required bool known,
+  }) async {
+    try {
+      if (!_dontReport.any((predicate) => predicate(failure))) {
+        // Once a second: a broken page fails for every 404 there is.
+        if (_admit((failure.runtimeType, 'renderer')) case final suppressed?) {
+          _logger?.error(
+            'The renderer of ${error.runtimeType} failed while handling '
+            '${request.methodText} ${request.path}; the default answer was '
+            'sent',
+            error: failure,
+            stackTrace: trace,
+            context: <String, Object?>{
+              'request_id': request.id,
+              if (suppressed > 0) 'suppressed': suppressed,
+            },
+          );
+        }
+      }
+      if (!known) {
+        for (final reporter in _reporters) {
+          await reporter.tryReport(failure, trace, request);
+        }
+      }
+    } on Object {
+      // Said above.
+    }
   }
 
   Future<void> _report(
@@ -215,14 +327,11 @@ final class ExceptionHandler {
     // trace for each is work the worker does not have to spare.
     var suppressed = 0;
     if (_unavailableCause(error) case final cause?) {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final last = _logged[cause.runtimeType];
-      if (last != null && (now - last.ms).abs() < 1000) {
-        _logged[cause.runtimeType] = (ms: last.ms, since: last.since + 1);
+      final admitted = _admit(cause.runtimeType);
+      if (admitted == null) {
         return;
       }
-      _logged[cause.runtimeType] = (ms: now, since: 0);
-      suppressed = last?.since ?? 0;
+      suppressed = admitted;
     }
     _logger?.error(
       'Unhandled exception while handling ${request.methodText} '
@@ -236,9 +345,22 @@ final class ExceptionHandler {
     );
   }
 
-  /// When an error that means [unavailable] was last logged, and how many
-  /// came since, by its type.
-  final Map<Type, ({int ms, int since})> _logged = {};
+  /// When a kind of error that is logged once a second was logged last, and
+  /// how many came since.
+  final Map<Object, ({int ms, int since})> _logged = {};
+
+  /// Whether the error of [kind] is logged now: how many were not since the
+  /// last one, or null when that was less than a second ago.
+  int? _admit(Object kind) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _logged[kind];
+    if (last != null && (now - last.ms).abs() < 1000) {
+      _logged[kind] = (ms: last.ms, since: last.since + 1);
+      return null;
+    }
+    _logged[kind] = (ms: now, since: 0);
+    return last?.since ?? 0;
+  }
 
   /// The error that means [unavailable]: [error], or what a package's error
   /// or a 503 of the framework (a session, a denylist) is around.
@@ -259,15 +381,18 @@ final class ExceptionHandler {
   Response _defaultRender(
     Object error,
     StackTrace stackTrace,
-    Request request,
-  ) {
+    Request request, {
+    bool selfRender = true,
+  }) {
     if (error is ValidationException) {
       return Response.json(error.toJson(), status: 422);
     }
     final http = error is HttpException ? error : null;
     // Laravel's renderable exceptions: one that renders itself.
-    if (http?.render(request) case final response?) {
-      return response;
+    if (selfRender) {
+      if (http?.render(request) case final response?) {
+        return response;
+      }
     }
     final busy =
         _unavailableCause(error) != null ||

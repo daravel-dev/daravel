@@ -78,6 +78,8 @@ final class PostgresDriver
     this.securityContext,
   });
 
+  bool _caAlone = false;
+
   /// Receives each wait for a pooled connection (`db_pool_wait_seconds`),
   /// and makes [poolUsage] count the connections (#689);
   /// [PostgresDriver.fromConfig] sets the application's (`PoolWaitMetrics`,
@@ -168,6 +170,7 @@ final class PostgresDriver
         ),
       )
       .._warn = warn
+      .._caAlone = _checksForCaAlone(connection)
       ..poolWaits = Container.currentOrNull
           ?.tryMake<PoolWaitMetrics>()
           ?.forConnection(name);
@@ -179,12 +182,19 @@ final class PostgresDriver
   /// without the host name. Rather than check less than asked, or more
   /// (a host the certificate does not name would stop connecting), it is
   /// a [ConfigException] naming both ways out.
+  ///
+  /// A CA without a mode is [PostgresSslMode.verifyFull], as on MySQL: who
+  /// names one wants the server checked. `disable` said openly stays none,
+  /// and so does a Unix socket, which has no TLS.
   static ({PostgresSslMode mode, String? warning}) sslModeFor(
     ConnectionConfig connection,
   ) {
     final ssl = sslModeOf(connection.options['sslmode']);
-    if (ssl.mode == PostgresSslMode.require &&
-        _path(connection.options['sslrootcert']) != null) {
+    final hasCa = _path(connection.options['sslrootcert']) != null;
+    if (_checksForCaAlone(connection)) {
+      return (mode: PostgresSslMode.verifyFull, warning: null);
+    }
+    if (ssl.mode == PostgresSslMode.require && hasCa) {
       throw const ConfigException(
         'DB_SSLMODE=require with DB_SSLROOTCERT: libpq would check the server '
         'certificate against that CA, and this driver cannot check it '
@@ -193,6 +203,34 @@ final class PostgresDriver
       );
     }
     return ssl;
+  }
+
+  /// Whether the CA of [connection] is all that asks for TLS.
+  static bool _checksForCaAlone(ConnectionConfig connection) =>
+      _path(connection.options['sslrootcert']) != null &&
+      _path(connection.options['sslmode']) == null &&
+      !(connection.host ?? '').startsWith('/');
+
+  /// [error] of a connection that has TLS for its CA alone
+  /// ([_checksForCaAlone]), saying so when the TLS is what failed: until
+  /// 1.31 such a connection had none.
+  static Object _explained(Object error) {
+    const why =
+        ' TLS is on because DB_SSLROOTCERT is set without DB_SSLMODE, which '
+        'checks the server as verify-full. DB_SSLMODE=disable connects '
+        'without TLS.';
+    return switch (error) {
+      HandshakeException(:final message, :final osError) => HandshakeException(
+        '$message$why',
+        osError,
+      ),
+      pg.PgException(:final message, :final severity)
+          when error is pg.BadCertificateException ||
+              (error is! pg.ServerException &&
+                  message.contains('does not support SSL')) =>
+        pg.PgException('$message$why', severity: severity),
+      _ => error,
+    };
   }
 
   static String? _path(Object? value) {
@@ -252,7 +290,8 @@ final class PostgresDriver
   /// How `DB_SSLMODE` (any case, `-` or `_`) maps to a [PostgresSslMode],
   /// with libpq's names:
   ///
-  /// - unset, `disable`: no TLS.
+  /// - unset, `disable`: no TLS ([sslModeFor] reads unset with a CA as
+  ///   `verify-full`).
   /// - `require`: TLS without checking the certificate.
   /// - `verify-full` and `verify-ca`: TLS with the certificate and host
   ///   name checked. The `postgres` package has no chain-only check, so
@@ -704,12 +743,15 @@ final class PostgresDriver
           'PostgreSQL connection [$name]: Connection closed during connect().',
         );
       }
-    } catch (_) {
+    } catch (error, stack) {
       // A probe that fails after the connection opened (a query timeout on
       // an overloaded server) would leave a live backend in a pool nothing
       // references, and the manager connects again on the next query.
       await pool.close(force: true);
-      rethrow;
+      if (!_caAlone) {
+        rethrow;
+      }
+      Error.throwWithStackTrace(_explained(error), stack);
     } finally {
       if (identical(_opening, pool)) _opening = null;
     }
@@ -847,13 +889,15 @@ final class PostgresDriver
     // The simple protocol: no prepared statement for a pooler to lose.
     Future<pg.Result> run(String sql) =>
         connection.execute(sql, queryMode: pg.QueryMode.simple);
+    var inSchema = '';
     try {
       final taken = await AdvisoryLock.poll(
         () async {
           // Bounded: a pooler without a connection to give may answer
-          // after minutes, or never.
+          // after minutes, or never. Not by [connectTimeout], which may be
+          // off.
           await run('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY')
-              .timeout(wait + connectTimeout);
+              .timeout(wait + const Duration(seconds: 10));
           // The server's limits on a transaction that is long (since 17) or
           // idle, for this one: it is both by design. The second is not off
           // but longer than the keep-alive, for a host that vanished.
@@ -870,7 +914,8 @@ final class PostgresDriver
           final schema = await run(
             "SELECT coalesce(current_schema(), '')::text AS schema",
           );
-          final key = advisoryKey(name, '${schema.first.first}');
+          inSchema = '${schema.first.first}';
+          final key = advisoryKey(name, inSchema);
           final rows = await run(
             'SELECT pg_try_advisory_xact_lock($key)::int AS taken',
           );
@@ -895,6 +940,17 @@ final class PostgresDriver
       check: () async {
         await run('SELECT 1');
         return true;
+      },
+      // Of the transaction, so it ends with it, after the commit. Asked for,
+      // not waited for: see [AdvisoryLock.poll]. One at REPEATABLE READ takes
+      // its snapshot with this question: a commit between the two, some
+      // microseconds, it does not see.
+      join: (tx) async {
+        final key = advisoryKey('$name:work', inSchema);
+        final rows = await tx.select(
+          'SELECT pg_try_advisory_xact_lock($key)::int AS taken',
+        );
+        return rows.single['taken'] == 1;
       },
       release: () async {
         try {
@@ -949,7 +1005,8 @@ final class PostgresDriver
 
   /// [date] as PostgreSQL's text output for the type [oid] (what PDO gives
   /// Laravel): `2024-01-01`, `2024-01-01 10:00:00.5`, `...+00` for a
-  /// `timestamptz`, which the driver reads in UTC.
+  /// `timestamptz`, which the driver reads in UTC; `0044-03-15 BC` before the
+  /// year 1.
   @visibleForTesting
   static String dateText(DateTime date, int oid) {
     final utc = date.toUtc();
@@ -957,19 +1014,22 @@ final class PostgresDriver
     final isDate = oid == _PgExecutor._date;
     final isZoned = oid == _PgExecutor._timestamptz;
     final micros = utc.millisecond * 1000 + utc.microsecond;
-    if (year < 0 || year > 9999) {
-      // A year of five or six digits, or a negative one, as `padLeft` gives it.
+    if (year < 1 || year > 9999) {
+      // A year of five or six digits, or one before the year 1: PostgreSQL has
+      // no year 0, which is 1 BC.
+      final era = year < 1 ? ' BC' : '';
       String two(int value) => value.toString().padLeft(2, '0');
       final day =
-          '${year.toString().padLeft(4, '0')}-${two(utc.month)}-${two(utc.day)}';
+          '${(year < 1 ? 1 - year : year).toString().padLeft(4, '0')}-'
+          '${two(utc.month)}-${two(utc.day)}';
       if (isDate) {
-        return day;
+        return '$day$era';
       }
       final fraction = micros == 0
           ? ''
           : '.${micros.toString().padLeft(6, '0').replaceFirst(RegExp(r'0+$'), '')}';
       return '$day ${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}'
-          '$fraction${isZoned ? '+00' : ''}';
+          '$fraction${isZoned ? '+00' : ''}$era';
     }
     // The usual four-digit year: digits written into a template, as
     // [jsonDate] does.
@@ -1231,20 +1291,66 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
   static List<Object?> _normalize(List<Object?> bindings) => [
     for (final value in bindings)
       switch (value) {
-        DateTime() => value.toUtc(),
+        // As text: package:postgres puts quotes around a single date, which a
+        // date type reads past and a text column kept.
+        DateTime() => dateParameter(value),
         Enum() => value.name,
-        // package:postgres sends an untyped Infinity as the SQL literal
-        // `'infinity'`, quotes included, which PostgreSQL rejects; a typed
-        // float8 goes out in binary, where Infinity and NaN are plain values.
+        // A typed float8 goes out in binary, where Infinity and NaN are plain
+        // values; untyped, package:postgres sends them as text.
         double() when !value.isFinite => pg.TypedValue(pg.Type.double, value),
         // Only a Uint8List means bytes. Untyped, package:postgres sends it as
         // `\x...` text, which is a bytea only where the server infers one
         // from a column; typed, it goes out as a bytea everywhere. A plain
         // List<int> stays an array, for int[] columns and `= ANY(?)`.
         Uint8List() => pg.TypedValue(pg.Type.byteArray, value),
+        List<Object?>() => _utcDates(value) ?? value,
         _ => value,
       },
   ];
+
+  /// A list of dates as an array of what each would be alone, in UTC; null
+  /// when [list] is another one, or goes out like that by itself.
+  ///
+  /// `package:postgres` writes a local [DateTime] in a list with its wall
+  /// clock and offset, and a `timestamp` or `date` ignores the offset. It
+  /// refuses a list of another class, such as the [DatabaseDateTime]s of rows,
+  /// and one of several, such as `[date, 'infinity']` read from an array.
+  static List<Object?>? _utcDates(List<Object?> list) {
+    if (list is List<String?> || list is List<num?>) {
+      return null;
+    }
+    var dates = false;
+    var plain = true;
+    var texts = false;
+    for (final item in list) {
+      switch (item) {
+        case null:
+          break;
+        case DateTime():
+          dates = true;
+          plain &= item.isUtc && item.runtimeType == DateTime;
+        case final String text when isOutsideDateTime(text):
+          texts = true;
+        default:
+          return null;
+      }
+    }
+    if (!dates || plain && !texts) {
+      return null;
+    }
+    return [
+      for (final item in list)
+        if (item is! DateTime)
+          item
+        else if (texts)
+          dateParameter(item)
+        else
+          DateTime.fromMicrosecondsSinceEpoch(
+            item.microsecondsSinceEpoch,
+            isUtc: true,
+          ),
+    ];
+  }
 
   @override
   Future<List<Map<String, Object?>>> select(
@@ -1311,13 +1417,12 @@ final class _PgExecutor implements QueryExecutor, UnpreparedExecutor {
             date,
             PostgresDriver.dateText(date, value),
           );
-        // An infinite date, or a network type.
+        // A network type. A date that is no DateTime is a text already
+        // ([postgresTypes]).
         case final pg.UndecodedBytes raw:
-          map[key] = !raw.isBinary
-              ? raw.asString
-              : value == _date || value == _timestamp || value == _timestamptz
-              ? infinityText(raw.bytes)
-              : networkText(raw.bytes, value);
+          map[key] = raw.isBinary
+              ? networkText(raw.bytes, value)
+              : raw.asString;
       }
     }
   }

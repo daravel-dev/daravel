@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
@@ -208,6 +209,10 @@ final class Application {
   bool _booted = false;
   bool _draining = false;
   ServerEngine? _engine;
+
+  /// The shutdown timeout [serve] ran with: the release comes once [_engine]
+  /// is null again.
+  Duration? _servedTimeout;
 
   /// Channel to the process coordinator (`process`-scope rate limits, locks,
   /// cache). Set by the [Supervisor] before boot; in-process otherwise.
@@ -445,6 +450,26 @@ final class Application {
     }
   }
 
+  /// Whether the processes of this machine, or with [instances] every
+  /// instance, share the values of the cache store [name] (the default store
+  /// when null), and with [locks] its locks too, as the booted application
+  /// builds it; [unknown] when it cannot be built.
+  bool _storeIsShared(
+    String? name, {
+    required bool instances,
+    bool locks = false,
+    bool unknown = true,
+  }) {
+    try {
+      return container
+          .make<CacheManager>()
+          .store(name)
+          .isShared(instances: instances, locks: locks);
+    } on Object {
+      return unknown;
+    }
+  }
+
   /// The settings of [ApplicationBuilder.withIsolateState], asked with
   /// [env] before boot ([booted] false) or of the booted application, of
   /// either scope, and those the core tells of the session and MCP
@@ -459,7 +484,18 @@ final class Application {
       env,
       booted ? this : null,
       booted
-          ? (store, locks) => _bootedStoreScope(store, locks: locks)
+          ? (store, locks) =>
+                // Kept by no process for itself, and not by the cluster.
+                switch (_bootedStoreScope(store, locks: locks)) {
+                  StateScope.process
+                      when _storeIsShared(
+                        store,
+                        instances: false,
+                        locks: locks,
+                      ) =>
+                    null,
+                  final scope => scope,
+                }
           : (store, _) {
               try {
                 return _builtInStoreScope(
@@ -819,28 +855,30 @@ final class Application {
     ..._builder._configChecks,
   ]);
 
-  /// [QueueConfig.check], which knows the stores by their names. For a store
-  /// of [ApplicationBuilder.withCacheStore] with the name of a built-in one
-  /// it holds unless every server shares that store. Before the cache is
-  /// there to ask, [boot] says nothing yet and asks again at its end.
+  /// Warns when the database queue keeps unique-job locks where separate
+  /// `queue:work` processes cannot release them: in a store that not every
+  /// server shares, or that cannot be built. Of the booted application.
   Iterable<ConfigIssue> _checkQueueConfig(Env env, ConfigRepository config) {
-    final issues = QueueConfig.check(env, config);
-    final locks = config.section<QueueConfig>().uniqueLockStore;
-    if (issues.isNotEmpty && _isOwnStore(locks)) {
-      if (!container.bound<CacheManager>() ||
-          _bootedStoreScope(locks, locks: true) == StateScope.cluster) {
-        return const [];
-      }
+    final queue = config.section<QueueConfig>();
+    if (queue.defaultConnection != 'database' ||
+        _storeIsShared(
+          queue.uniqueLockStore,
+          instances: true,
+          locks: true,
+          unknown: false,
+        )) {
+      return const [];
     }
-    return issues;
-  }
-
-  /// Whether [name] names a store of [ApplicationBuilder.withCacheStore].
-  /// `array` is the `memory` store unless a store has that name.
-  bool _isOwnStore(String name) {
-    final stores = _builder._cacheStores;
-    return stores.containsKey(name) ||
-        name == CacheManager.arrayStore && stores.containsKey('memory');
+    return [
+      ConfigIssue(
+        ConfigIssueLevel.warning,
+        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore} with '
+        'QUEUE_CONNECTION=database: a `dartisan queue:work` process cannot '
+        'release unique-job locks taken by the server, so a unique job is not '
+        'dispatched again until its lock expires. Use the database store '
+        '(the default), or run the worker with `serve --embed-queue`.',
+      ),
+    ];
   }
 
   /// Stops serving to be started again (`reverb:restart`): the server
@@ -912,6 +950,24 @@ final class Application {
     }
   }
 
+  /// The shutdown timeout: [given] by the code, else `SHUTDOWN_TIMEOUT`.
+  Duration _shutdownTimeout(Duration? given) {
+    if (given != null) {
+      return given;
+    }
+    final unset = const ServeOptions().shutdownTimeout;
+    if (!_hasLogger) {
+      // The boot has not read the environment yet.
+      return unset;
+    }
+    try {
+      return env.duration('SHUTDOWN_TIMEOUT', unset);
+    } on Object {
+      // Refused by the server once it has booted.
+      return unset;
+    }
+  }
+
   /// What stops this application while it starts, on its own or under
   /// [serveWith] ([StartStop]); [given] is the shutdown timeout that the
   /// code set, which the environment does not change.
@@ -926,22 +982,7 @@ final class Application {
         shutdown().ignore();
       }
     },
-    within: () {
-      if (given != null) {
-        return given;
-      }
-      final unset = const ServeOptions().shutdownTimeout;
-      if (!_hasLogger) {
-        // The boot has not read the environment yet.
-        return unset;
-      }
-      try {
-        return env.duration('SHUTDOWN_TIMEOUT', unset);
-      } on Object {
-        // Refused by the server once it has booted.
-        return unset;
-      }
-    },
+    within: () => _shutdownTimeout(given),
     onOverdue: (within) async {
       if (_hasLogger) {
         logger.warning(
@@ -1076,7 +1117,13 @@ final class Application {
     exceptions.debug = appConfig.debug;
 
     final validator = ConfigValidator(
-      extraChecks: [AuthConfig.check, HashConfig.check, ...configChecks],
+      // That of the queue asks a store, which is there at the end.
+      extraChecks: [
+        AuthConfig.check,
+        HashConfig.check,
+        DatabaseConfig.check,
+        ..._builder._configChecks,
+      ],
     );
     for (final issue in validator.validateOrThrow(env, config)) {
       logger.warning('Config: ${issue.message}');
@@ -1088,13 +1135,13 @@ final class Application {
       onConfigWarning: (message) => logger.warning('Config: $message'),
       // A revoked JWT is refused on every isolate (and every machine with
       // a shared store), not only on the one that handled the logout.
-      // In memory (the `memory` or `process` store), the ids get a store of
+      // In a store of the isolate, or the `process` store, the ids get one of
       // their own on the coordinator: in the shared LRU cache, enough
       // application keys evicted them and revoked tokens came back (#169).
       jwtDenylist: CacheJwtDenylist(() {
         final cache = container.make<CacheManager>();
         final store = cache.store().store;
-        if (store is! MemoryStore && store is! ProcessStore) {
+        if (store is! ProcessStore && store.scope != StateScope.isolate) {
           return store;
         }
         final channel = container.make<CoordinatorChannel>();
@@ -1178,8 +1225,9 @@ final class Application {
     // (`coordinator_call_timeouts_total` counts them all).
     final limiterWarning = ThrottledReporter(
       (error, skipped) => logger.warning(
-        'Rate limiter could not count an attempt in its store (this server '
-        'counts it by itself, unless its limit fails closed): $error'
+        'Rate limiter could not count an attempt, or read or clear a count, '
+        'in its store (this server counts by itself meanwhile; a limit that '
+        'fails closed refuses): $error'
         '${skipped == 0 ? '' : ' ($skipped more since the last warning)'}',
       ),
     );
@@ -1257,7 +1305,14 @@ final class Application {
                   ),
                 ),
               };
-              unawaited(sent);
+              // Nobody waits for them, and the transaction goes on.
+              unawaited(
+                sent.catchError((Object error) {
+                  c.make<Logger>().warning(
+                    'A listener of a transaction event failed: $error',
+                  );
+                }),
+              );
             });
         if (config.section<AppConfig>().debug) {
           // The queries of each request, for the APP_DEBUG error page.
@@ -1371,7 +1426,9 @@ final class Application {
         BroadcastRelay? relay;
         final server = broadcasting.serverId ?? defaultBroadcastServerId();
         final driver = _builder._broadcastScaling[broadcasting.scalingDriver];
-        if (broadcasting.serves &&
+        final apps = _broadcastAppProvider();
+        final serves = broadcasting.serves || apps != null;
+        if (serves &&
             broadcasting.scaling &&
             broadcasting.scalingDriver != 'database') {
           if (driver == null) {
@@ -1382,7 +1439,7 @@ final class Application {
             );
           }
           (state: shared, relay: relay) = driver(c, broadcasting, server);
-        } else if (broadcasting.serves && broadcasting.scaling) {
+        } else if (serves && broadcasting.scaling) {
           // Several servers: channel state and frames in the database.
           final state = DatabaseChannelState(
             c.make<DatabaseManager>(),
@@ -1401,10 +1458,9 @@ final class Application {
                 c.make<Logger>().warning('Broadcast relay: $error'),
           );
         }
-        final apps = _broadcastAppProvider();
         return BroadcastManager(
           broadcasting,
-          server: broadcasting.serves || apps != null
+          server: serves
               ? PusherServer(
                   broadcasting,
                   c.make<Broadcaster>(),
@@ -1545,7 +1601,10 @@ final class Application {
       PreventRequestsDuringMaintenance.using(
         appConfig.maintenanceDriver == 'file'
             ? maintenanceMode
-            : _DeferredMaintenanceMode(() => maintenanceMode),
+            : _DeferredMaintenanceMode(
+                () => maintenanceMode,
+                () => container.make<Logger>(),
+              ),
         except: {
           if (health != null) ...{
             health,
@@ -1658,7 +1717,8 @@ final class Application {
         onSkippedPreviousKey: (position) => logger.warning(
           'Config: APP_PREVIOUS_KEYS: key $position is neither "base64:" '
           'with 32 bytes nor 32 bytes as written, or is mostly zero bytes, '
-          'so signed URLs do not accept it. Remove it, or correct it.',
+          'so signed URLs do not accept it. Correct it, or remove it once no '
+          'data encrypted with it is left.',
         ),
       );
       if (_allZeroBytes(appKey)) {
@@ -1817,9 +1877,14 @@ final class Application {
     );
 
     _checkMaintenanceStore(appConfig);
-    if (_isOwnStore(config.section<QueueConfig>().uniqueLockStore)) {
-      for (final issue in _checkQueueConfig(env, config)) {
-        logger.warning('Config: ${issue.message}');
+    for (final issue in _checkQueueConfig(env, config)) {
+      logger.warning('Config: ${issue.message}');
+    }
+    // Once, in the main isolate rather than in every worker. A test may
+    // register a guard for its own routes only.
+    if (!_supervised && !appConfig.isTesting) {
+      if (auth.missingDefaultGuard case (:final title, :final advice)?) {
+        logger.warning('Config: $title. $advice');
       }
     }
     _checkNotStopped();
@@ -1870,8 +1935,7 @@ final class Application {
         'is the default store, CACHE_STORE.',
       );
     }
-    if (!appConfig.isTesting &&
-        const {'memory', 'process', CacheManager.arrayStore}.contains(store)) {
+    if (!appConfig.isTesting && isVolatileStore(store)) {
       logger.warning(
         'Config: APP_MAINTENANCE_DRIVER=cache keeps maintenance mode in the '
         '[$store] cache store, which lives in this process (memory: in each '
@@ -2115,12 +2179,15 @@ final class Application {
         // then: callback may still change a web route, or register the
         // group.
         final first = router.routes.length;
-        final fallback = router.fallbackRoute;
+        final before = Set<RouteEntry>.identity()
+          ..addAll(router.fallbackRoutes);
         router.group(web);
-        final last = router.fallbackRoute;
         _webRoutes = (
           routes: router.routes.skip(first).toList(),
-          fallback: identical(last, fallback) ? null : last,
+          fallbacks: [
+            for (final route in router.fallbackRoutes)
+              if (!before.contains(route)) route,
+          ],
         );
       }
     }
@@ -2131,7 +2198,7 @@ final class Application {
 
   /// The routes `withRouting(web:)` registered when [_mountWebRoutes]
   /// decides whether they run the `web` group; `null` otherwise.
-  ({List<RouteEntry> routes, RouteEntry? fallback})? _webRoutes;
+  ({List<RouteEntry> routes, List<RouteEntry> fallbacks})? _webRoutes;
 
   /// Mounts the web routes in the `web` middleware group, unless one of
   /// them runs a middleware of the group itself: names `'web'`, a group
@@ -2155,12 +2222,11 @@ final class Application {
       _webRoutes = null;
       return;
     }
-    final fallback = pending.fallback;
+    final fallbacks = Set<RouteEntry>.identity()..addAll(router.fallbackRoutes);
     final mounted = <RouteEntry>[
       ...pending.routes,
-      // Only while it is still the fallback: then: may have replaced it.
-      if (fallback != null && identical(router.fallbackRoute, fallback))
-        fallback,
+      // Only while it is still a fallback: then: may have replaced it.
+      ...pending.fallbacks.where(fallbacks.contains),
     ];
     final web = Set<RouteEntry>.identity()..addAll(mounted);
     final order = router.compileOrder;
@@ -3125,7 +3191,6 @@ final class Application {
       };
       probe
         .._ensureProcessesShareState(processCount)
-        .._warnOfOwnFileStore(processCount)
         // Replicas of this supervisor, too: the file store, which its
         // processes share, is not shared with them.
         .._ensureClusterSharesState()
@@ -3682,6 +3747,7 @@ final class Application {
       final resolved = options ?? ServeOptions.fromEnv(env);
       _ensureServeable(resolved);
       final metrics = container.make<AppMetrics>();
+      _servedTimeout = resolved.shutdownTimeout;
       final serving = engine = _engine = ServerEngine(
         this,
         resolved,
@@ -3800,39 +3866,6 @@ final class Application {
     }
   }
 
-  /// Warns of a store of [ApplicationBuilder.withCacheStore] called `file`
-  /// that each isolate keeps for itself: [_ensureProcessesShareState] goes by
-  /// that name, which stands for a directory the processes share. A warning,
-  /// since such a server has always started. A store that says
-  /// [StateScope.process] is left alone: [FileStore] says so too, and so does
-  /// one of your own that writes to the disk.
-  void _warnOfOwnFileStore(int processes) {
-    if (ownFileStoreAdvice(processes) case final advice?) {
-      logger.warning(advice);
-    }
-  }
-
-  /// What [_warnOfOwnFileStore] logs, or null. For a server that
-  /// [_ensureProcessesShareState] lets start. For `dartisan doctor`.
-  @internal
-  String? ownFileStoreAdvice(int processes) {
-    if (env.boolean('APP_PROCESSES_ALLOW_UNSHARED_STATE') ||
-        !_isOwnStore('file') ||
-        !_bootedStoreIsIsolateLocal('file', locks: true)) {
-      return null;
-    }
-    final unshared = _unsharedStores(const {'file'});
-    return unshared.isEmpty
-        ? null
-        : 'APP_PROCESSES=$processes runs $processes separate processes, and '
-              'the application has a cache store of its own called file that '
-              'each isolate keeps for itself: ${unshared.join(', ')}. Point '
-              'them at database or redis (CACHE_STORE, CACHE_LIMITER, '
-              'QUEUE_UNIQUE_LOCK_STORE), or set '
-              'APP_PROCESSES_ALLOW_UNSHARED_STATE=true to accept per-process '
-              'caches, rate limits and locks.';
-  }
-
   /// What a server with [isolates] HTTP isolates is told of a cache store
   /// it counts on that keeps its state in each isolate, as the store's
   /// [StateScope] says (the `memory` and `array` stores, or one of
@@ -3853,23 +3886,16 @@ final class Application {
     }
     final cache = config.section<CacheConfig>();
     final manager = container.make<CacheManager>();
-    // Each store once, as its scope says; one that cannot be built is the
-    // configuration's to refuse, and says nothing here.
+    // Each name once, as the store's scope says; one that cannot be built
+    // says nothing here.
     final built = <String, CacheRepository?>{};
-    // `array` is the memory store unless a store has that name.
-    String resolved(String name) =>
-        name == CacheManager.arrayStore &&
-            !manager.storeNames.contains(CacheManager.arrayStore)
-        ? 'memory'
-        : name;
-    CacheRepository? repository(String name) =>
-        built.putIfAbsent(resolved(name), () {
-          try {
-            return manager.store(name);
-          } on Object {
-            return null;
-          }
-        });
+    CacheRepository? repository(String name) => built.putIfAbsent(name, () {
+      try {
+        return manager.store(name);
+      } on Object {
+        return null;
+      }
+    });
     StateScope? scope(String name, {bool locks = false}) {
       final found = repository(name);
       return (locks ? found?.lockStore ?? found?.store : found?.store)?.scope;
@@ -3966,48 +3992,47 @@ final class Application {
     }
   }
 
-  /// The stores `serveWith` refuses with `APP_PROCESSES` above 1, or with
-  /// [instances] under `APP_CLUSTERED=true`, as `NAME=store`. The scopes of
-  /// the built-in ones: `memory` (`array`) is the isolate's, `process` the
-  /// process's, and `file` the machine's, which its processes share and
-  /// other instances do not. `dartisan doctor` asks this too.
-  @internal
-  List<String> storesNotShared({required bool instances}) =>
-      _unsharedStores({'memory', 'process', if (instances) 'file'});
-
-  /// Whether [name] names a store of [ApplicationBuilder.withCacheStore]
-  /// that every server shares, whatever the built-in store of that name
-  /// does. `dartisan doctor` asks this too.
-  @internal
-  bool isOwnSharedStore(String name) =>
-      _isOwnStore(name) &&
-      _bootedStoreScope(name, locks: true) == StateScope.cluster;
-
   /// The settings among `CACHE_STORE`, `CACHE_LIMITER` and
-  /// `QUEUE_UNIQUE_LOCK_STORE` that name a store in [stores], as
-  /// `NAME=store`. An unset `CACHE_LIMITER` is the `process` store. With
-  /// them the stores routes name in `idempotent(store:)`. `array` is the
-  /// `memory` store. One of [ApplicationBuilder.withCacheStore] that took a
-  /// name of [stores] is left out when every server shares it.
-  List<String> _unsharedStores(Set<String> stores) {
-    final local = {...stores, CacheManager.arrayStore}
-      ..removeWhere(isOwnSharedStore);
+  /// `QUEUE_UNIQUE_LOCK_STORE`, and the `idempotent(store:)` of routes, whose
+  /// store `serveWith` refuses with `APP_PROCESSES` above 1, or with
+  /// [instances] under `APP_CLUSTERED=true`, as `NAME=store`: by the
+  /// [StateScope] of its values and locks, whatever its name. The processes
+  /// share a [MachineCacheStore] too, the instances do not.
+  /// A store that cannot be built is not named.
+  /// `dartisan doctor` asks this too.
+  @internal
+  List<String> storesNotShared({required bool instances}) {
+    bool unshared(String store, {bool locks = true}) =>
+        !_storeIsShared(store, instances: instances, locks: locks);
     final cache = config.section<CacheConfig>();
-    final queue = config.section<QueueConfig>();
+    final locks = config.section<QueueConfig>().uniqueLockStore;
+    final limiter = cache.limiter ?? 'process';
     return <String>[
-      if (local.contains(cache.defaultStore))
-        'CACHE_STORE=${cache.defaultStore}',
-      // `process` is the coordinator's, whatever store has that name.
-      if (cache.limiter == null ||
-          cache.limiter == 'process' ||
-          local.contains(cache.limiter))
-        'CACHE_LIMITER=${cache.limiter ?? 'process'}',
-      if (local.contains(queue.uniqueLockStore))
-        'QUEUE_UNIQUE_LOCK_STORE=${queue.uniqueLockStore}',
+      if (unshared(cache.defaultStore)) 'CACHE_STORE=${cache.defaultStore}',
+      // `process` is the coordinator's, whatever store has that name; a
+      // limiter counts in another without its locks.
+      if (limiter == 'process' || unshared(limiter, locks: false))
+        'CACHE_LIMITER=$limiter',
+      if (unshared(locks)) 'QUEUE_UNIQUE_LOCK_STORE=$locks',
       for (final store in _idempotencyStores(router.routes))
-        if (local.contains(store)) 'idempotent(store: $store)',
+        if (unshared(store)) 'idempotent(store: $store)',
     ];
   }
+
+  /// Whether the cache store [name] loses its values when the process ends,
+  /// as `dartisan doctor` asks. A store that cannot be built does not.
+  @internal
+  bool isVolatileStore(String name) => !_storeIsShared(name, instances: false);
+
+  /// For the `dartisan doctor` of 1.31, which calls it and whose constraint on
+  /// `daravel` admits this version: [isVolatileStore] is what asks.
+  @internal
+  bool isOwnSharedStore(String name) => !isVolatileStore(name);
+
+  /// For the `dartisan doctor` of 1.31, as [isOwnSharedStore]: nothing is left
+  /// to advise, since [storesNotShared] names such a store.
+  @internal
+  String? ownFileStoreAdvice(int processes) => null;
 
   /// `APP_CLUSTERED` (#734): several instances of this application serve
   /// together (replicas behind a load balancer), often each with
@@ -4293,8 +4318,14 @@ final class Application {
   /// database and the logger. The providers and the hooks of a phase go in
   /// reverse order, the last one added first.
   ///
+  /// A log handler may still write to the database when it closes: what is
+  /// opened for that is closed again, within the shutdown timeout
+  /// (`SHUTDOWN_TIMEOUT`). The database opens no connection afterwards: work
+  /// that still runs and asks for one gets a [StateError].
+  ///
   /// Each of these runs also when one before it fails. The first failure is
-  /// thrown once all have run, and any other is logged.
+  /// thrown once all have run, and any other is logged, or written to stderr
+  /// once the log has closed.
   ///
   /// An application is released once: calls at the same time or later get
   /// the result of that release. A call during [boot] ends it after the step
@@ -4352,10 +4383,16 @@ final class Application {
   /// release (serveWith limits what follows there).
   void Function(ServerEngine engine)? _onServed;
 
-  /// Tells this application its server has started to stop: marks it
-  /// draining, then calls what serveWith registered. For the server.
+  /// The shutdown timeout of the server that began to stop last, and what
+  /// runs since then.
+  (Duration, Stopwatch)? _serverStop;
+
+  /// Tells this application its server has started to stop, within
+  /// [timeout]: marks it draining, then calls what serveWith registered.
+  /// For the server.
   @internal
-  void serverStopping() {
+  void serverStopping(Duration timeout) {
+    _serverStop = (timeout, Stopwatch()..start());
     markDraining();
     _onServerStopping?.call();
   }
@@ -4439,6 +4476,7 @@ final class Application {
     final hooks = [..._builder._shutdownHooks.reversed];
     final clock = Stopwatch()..start();
     (Object, StackTrace)? first;
+    var logClosed = false;
     Future<void> step(String what, FutureOr<void> Function() body) async {
       _releasingStep = what;
       try {
@@ -4447,15 +4485,13 @@ final class Application {
           await done;
         } else {
           // At least a moment, also for the steps after a slow one.
-          final left = within - clock.elapsed;
-          const moment = Duration(milliseconds: 500);
-          await done.timeout(left > moment ? left : moment);
+          await done.timeout(_atLeastAMoment(within - clock.elapsed));
         }
       } on Object catch (error, stackTrace) {
         if (within == null && first == null) {
           first = (error, stackTrace);
         } else {
-          _reportReleaseFailure(what, error, stackTrace);
+          _reportReleaseFailure(what, error, stackTrace, logClosed: logClosed);
         }
       }
       _releasingStep = null;
@@ -4498,10 +4534,19 @@ final class Application {
     // Nothing sends any more: the clients close, those of the framework
     // before those of the packages, which some of them use (a broadcaster
     // on Redis).
-    await step(
-      'the broadcasting server',
-      () => container.resolved<BroadcastManager>()?.server?.close(),
-    );
+    await step('the broadcasting server', () {
+      // A server that stopped has told its connections to go. Nobody told
+      // those of one that still runs (an engine of the caller's own), so no
+      // wait for them.
+      final within = switch (_serverStop) {
+        (final timeout, final since) =>
+          _connectionsLeaveWithin(timeout) - since.elapsed,
+        null => Duration.zero,
+      };
+      return container.resolved<BroadcastManager>()?.server?.close(
+        within: within,
+      );
+    });
     await step(
       'the broadcaster',
       () => container.resolved<Broadcaster>()?.close(),
@@ -4538,25 +4583,75 @@ final class Application {
       () => container.resolved<DatabaseManager>()?.closeAll(),
     );
     Container.removeRoot(container);
-    // Last: it takes the failures of all the others.
-    await step('the logger', () => _hasLogger ? logger.close() : null);
+    // After the others, whose failures it takes; its own go to stderr. A
+    // handler may still write to the database, over a new connection.
+    await step('the logger', () {
+      logClosed = true;
+      return _hasLogger ? logger.close() : null;
+    });
+    await step('the database connections opened since', () async {
+      // Work that outlives the application (a job past its timeout) may
+      // still ask for one, also from a manager made only then: nothing
+      // would close it, and its socket would keep the process alive.
+      container.extend<DatabaseManager>(
+        (manager, _) => manager
+          ..refuseConnections('the application has shut down')
+          ..onCloseWarning = _writeToStderr,
+      );
+      // That work may also hold one it got meanwhile: a stop that waited for
+      // it is no failure.
+      final limit = _atLeastAMoment(_shutdownTimeout(_servedTimeout));
+      await container.resolved<DatabaseManager>()?.closeAll().timeout(
+        limit,
+        onTimeout: () => _writeToStderr(
+          'Shutdown: a database connection opened while the log closed is '
+          'still in use after ${limit.inMilliseconds / 1000}s; leaving it '
+          'behind.',
+        ),
+      );
+    });
     return first;
   }
 
-  void _reportReleaseFailure(String what, Object error, StackTrace stackTrace) {
+  /// What the connections of the broadcasting server have of the shutdown
+  /// [timeout] to leave their channels. The rest is for what is released
+  /// after them: a store that hangs keeps a leave waiting, and then its own
+  /// close, which a database is given [DatabaseManager.closeTimeout] for. A
+  /// worker still at it two seconds past [timeout] is killed. At least half
+  /// is theirs.
+  static Duration _connectionsLeaveWithin(Duration timeout) {
+    final half = timeout ~/ 2;
+    const rest = DatabaseManager.closeTimeout;
+    return rest < half ? timeout - rest : half;
+  }
+
+  /// [left], or a moment when there is less.
+  static Duration _atLeastAMoment(Duration left) {
+    const moment = Duration(milliseconds: 500);
+    return left > moment ? left : moment;
+  }
+
+  void _reportReleaseFailure(
+    String what,
+    Object error,
+    StackTrace stackTrace, {
+    required bool logClosed,
+  }) {
     final message = 'Shutdown: releasing $what failed';
     try {
-      if (_hasLogger) {
+      if (_hasLogger && !logClosed) {
         logger.error(message, error: error, stackTrace: stackTrace);
       } else {
-        // The boot failed before it read how to log.
-        stderr.writeln('$message: $error');
+        // The boot failed before it read how to log, or the log has closed.
+        _writeToStderr('$message: $error');
       }
     } on Object {
       // A log that fails, or an error that cannot say what it is, keeps
       // nothing from being released.
     }
   }
+
+  static void _writeToStderr(String message) => stderr.writeln(message);
 }
 
 /// When a hook of [ApplicationBuilder.withShutdown] runs, which says what it
@@ -5393,15 +5488,43 @@ final class _GateAbilities implements AbilityChecker {
 /// The application's maintenance driver, resolved at its first use: the
 /// middleware is built before providers run.
 final class _DeferredMaintenanceMode implements MaintenanceModeDriver {
-  _DeferredMaintenanceMode(this._resolve);
+  _DeferredMaintenanceMode(this._resolve, this._logger);
 
   final MaintenanceModeDriver Function() _resolve;
+  final Logger Function() _logger;
+
+  /// Whether the entry read last had no payload.
+  bool _unreadable = false;
 
   @override
   Future<bool> active() => _resolve().active();
 
   @override
-  Future<Map<String, Object?>?> read() => _resolve().read();
+  Future<Map<String, Object?>?> read() async {
+    final state = await _resolve().read();
+    // No payload that `dartisan down` writes is empty.
+    final unreadable = state != null && state.isEmpty;
+    if (unreadable && !_unreadable) {
+      _warn();
+    }
+    _unreadable = unreadable;
+    return state;
+  }
+
+  /// Said once: the health routes answer, so nothing else tells why the
+  /// site is down. A logger that fails is ignored: the state was read.
+  void _warn() {
+    try {
+      _logger().warning(
+        'Maintenance mode: the application is down by an entry that cannot '
+        'be read (cache key ${CacheBasedMaintenanceMode.laravelKey}). Its '
+        'options have no effect, the secret included. `dartisan up` removes '
+        'it.',
+      );
+    } on Object {
+      // Nowhere to report it.
+    }
+  }
 
   @override
   Future<void> activate(Map<String, Object?> payload) =>

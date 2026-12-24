@@ -31,9 +31,10 @@ Any `Rules.x()` starts a chain, each step adds the rule of the same name, and
 a chain validates, reports and documents (OpenAPI) exactly like the matching
 string. Strings, rule objects and chains mix freely in one list.
 
-Rule strings are parsed when the route or request is defined, so a typo fails
-at boot or in the first test; `dartisan lint` (`invalid_validation_rule`)
-reports it earlier, with the line, including a missing argument such as
+Rule strings are parsed when a request is validated, as in Laravel. A typo is
+therefore not found at boot: every request that reaches those rules is answered
+500, in a test or in production. `dartisan lint` (`invalid_validation_rule`)
+reports it before that, with the line, including a missing argument such as
 `max` without a value. Both suggest the nearest rule: `Unknown validation
 rule "emial" (did you mean "email"?)`.
 
@@ -124,6 +125,18 @@ message can name a field differently from the server's.
   `validated()` keeps it as sent. A custom message of the rule key
   (`items.*.role.in`) does not apply to a key that holds a dot, as in
   Laravel; one of the field (`items.a.b.role.in`) does.
+- When several keys reach one field (`items.*.qty` and `items.0.qty`), their
+  rules are the rules of that field together, as in Laravel: `numeric` under
+  one makes `max:5` under the other compare the number.
+- `validated()` gives what the rules name. An `array`, `list` or `map` with
+  rules below it comes with the keys that have rules
+  (`'user': 'array', 'user.name': 'string'` gives `user` with `name` alone);
+  with no rule below it, whole. When none of those keys was sent, the parent is
+  not there either. `array:name,email` names its keys, and a parent without one
+  of these rules (`required` alone) comes whole; an `array` with rules below it
+  is cut down to them also inside a parent that is given whole.
+  `Validator.includeUnvalidatedArrayKeys()` in the `boot` of a provider gives
+  such arrays whole.
 - `validated()` keeps each level as it was sent: a JSON object stays a map
   with its keys (also when they are numbers), a list stays a list. Under an
   `array` rule, `list()` reads a map keyed `"0"`, `"1"`, ... in order as a
@@ -150,7 +163,12 @@ message can name a field differently from the server's.
   `prohibits`.
 - **Leaving a field out:** `exclude`, `exclude_if`, `exclude_unless`,
   `exclude_with`, `exclude_without`. The field is left out of `validated()`, the
-  rules after it stop, and later rules see it as missing.
+  rules after it stop, and later rules see it as missing. So is an element of a
+  list (`items.*` with `exclude_if`): the others keep their index, with `null` in
+  its place. Fields are checked in the order you write them, so an exclude rule
+  belongs before the rules it should stop. Laravel checks the keys with a `*`
+  after all others: a rule for `items.*` written before `items` runs last there,
+  and first here.
 - **Arrays:** `array` accepts a JSON array or a JSON object, as Laravel's
   `array` accepts any PHP array; `array:name,email` allows only those keys (a
   list's keys are its indexes). `list` accepts only a JSON array and `map`
@@ -486,7 +504,9 @@ router.post('/avatar', (request) async {
   three lines (some PHP builds call the last two CSV), and `mimes:txt` alone
   refuses a CSV, as in Laravel: `mimes:csv,txt` takes both.
 - The body size limit of `BodyLimitsMiddleware` (50 MiB by default) covers
-  uploads; a request also accepts at most 1 000 fields and 20 files.
+  uploads; a request also accepts at most 1 000 parts, fields and files counted
+  together, and 20 files among them (`HTTP_MULTIPART_MAX_PARTS`,
+  `HTTP_MULTIPART_MAX_FILES`).
 
 In tests, send files with `client.post(uri, files: {...})` (or
 `Request.fake(files: ...)`) and build them with `UploadedFile.fake`:

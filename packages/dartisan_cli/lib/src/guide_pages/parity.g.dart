@@ -173,6 +173,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `csrf_token()` | `session.token` |  |
 | `$exceptions->dontFlash(['card.number'])` | `withSession(dontFlash: ['card.number'])` | Added to current_password, password and password_confirmation; dot notation as Arr::forget. Uploaded files are never flashed, at any depth (RedirectResponse::removeFilesFromInput); a list that loses one keeps the other indices, as a PHP array. |
 | `Auth::guard('web')->attempt($credentials) / login($user) / logout()` | `guard.attempt(credentials) / login(user) / logout()` | **async**; auth.session<User>('web', provider). The login_web_<sha1> key and, from Laravel 12, password_hash_web, so a login holds on both sides, with remember-me cookies. |
+| `$middleware->authenticateSessions() / 'auth.session'` | `withSession(authenticateSessions: true) / 'auth.session'` | A session ends once its user has another password. Compares every session guard with a user in the session (Laravel: the default guard), reads both forms of password_hash_<guard> and accepts APP_PREVIOUS_KEYS. |
+| `Auth::logoutOtherDevices($password)` | `await guard.logoutOtherDevices(password)` | **async**; Also gives the user a new remember token and this session a new id. |
 | `EncryptCookies middleware` | `EncryptCookiesMiddleware` | Crypt payload with CookieValuePrefix (hmac_sha1(name.'v2', key).'|'), so cookies are shared with the Laravel app. |
 | `VerifyCsrfToken ($except, X-CSRF-TOKEN, X-XSRF-TOKEN)` | `VerifyCsrfTokenMiddleware(except: [...])` | 419 CSRF token mismatch.; the XSRF-TOKEN cookie is set on every response. |
 | `SESSION_DRIVER=file\|database` | `SESSION_DRIVER=file\|database (array for tests)` | Laravel's sessions table (payload base64(serialize()) or base64(json_encode()), last_activity) and file format; extend() adds a driver. |
@@ -304,7 +306,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | :-- | :-- | :-- |
 | `Validator::make($data, $rules)` | `Validator(data, rules)` | A placeholder of a validation message is found in the text of its template only: a name, a custom attribute name or a value that holds text such as :max is shown as written, where Laravel replaces that text too (deliberate, see [Validation](validation.md#where-daravel-differs-from-laravel)). |
 | `'attributes' => ['email' => 'email address'] in lang/en/validation.php` | `withTranslations({'en': {'validation': {'attributes': {'email': 'email address'}}}})` | Read after the attributes: argument, in Laravel's order. What differs (keys with *, the fallback locale, names with upper case letters or of wildcard rules, lines that are not strings, JSON lines) is listed in the validation guide under Field names in messages. |
-| `'date_format:Y-m-d'` | `'date_format:Y-m-d' or Rules.dateFormat(['M d, Y'])` | createFromFormat('!' . $format) and the value must format back exactly, as Laravel. |
+| `'date_format:Y-m-d'` | `'date_format:Y-m-d' or Rules.dateFormat(['M d, Y'])` | createFromFormat('!' . $format) and the value must format back, as Laravel. |
 | `$validator->fails()` | `await validator.fails()` | **async** |
 | `$validator->validate()` | `await validator.validate()` | **async** |
 | `ValidationException` | `ValidationException` |  |
@@ -378,7 +380,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `User::find($id) / findOrFail($id)` | `await User.query().find(id) / findOrFail(id)` | **async**; throws `ModelNotFoundException` |
 | `->firstOrFail()` | `.firstOrFail()` | **async**; throws `ModelNotFoundException` |
 | `User::create($attributes)` | `await User.query().create(attributes)` | **async** |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | **async**; Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | **async**; Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. After an orWhere the query's conditions are grouped first, (a OR b) AND attributes, also in updateOrInsert; Laravel reads a OR (b AND attributes). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | **async**; In a savepoint inside a transaction. |
 | `catch (UniqueConstraintViolationException $e)` | `on UniqueConstraintViolationException catch (e)` | Extends QueryException (sql, bindings, connectionName, previous); the message keeps the ? placeholders. |
 | `->with(['posts'])` | `.with_(['posts'])` | `with` is a reserved word in Dart. |
@@ -424,6 +426,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `DB::unprepared($sql)` | `await DB.unprepared(sql)` | **async**; The only call that runs several statements; select, statement and insertGetId refuse a second one on every driver. Laravel on SQLite runs the first statement of a stack and drops the rest; Daravel refuses it. |
 | `DB::transaction(fn)` | `await DB.transaction(() async {...})` | **async** |
 | `DB::transactionLevel()` | `DB.transactionLevel() / DB.applicationTransactionLevel()` | Counts refreshDatabase's transaction, as Laravel's counts RefreshDatabase's. applicationTransactionLevel() and DB.inApplicationTransaction leave it out (a Daravel addition), for a guard that must hold in tests too. |
+| `DB::afterCommit(fn)` | `DB.afterCommit(fn)` | Runs once the outermost transaction of the default connection has committed, or at once outside one. A callback that throws does not stop the others; its error reaches the caller. |
 | `DB::afterRollBack(fn)` | `DB.afterRollback(fn)` | Runs when the active level rolls back and before a transaction(attempts:) retry; a released savepoint passes its callbacks to the level around it (Laravel drops them). |
 | `DB_CONNECTION=mysql / mariadb` | `withDatabaseDriver('mysql', MySqlDriver.fromConfig)` | package:daravel_mysql; registered by new projects. |
 | `DB::connection('legacy')->table('orders')` | `DB.table('orders', connection: 'legacy')` |  |
@@ -556,10 +559,10 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `JsonSchema::object([...])` | `JsonSchema.object({...})` |  |
 | `UserResource::collection($users)` | `JsonResource.collection(users, UserResource.new)` |  |
 | `->additional([...])` | `.additional({...})` |  |
-| `$this->when($cond, $value) / whenLoaded('posts')` | `when(cond, value) / whenLoaded('posts')` |  |
+| `$this->when($cond, $value) / whenLoaded('posts')` | `when(cond, () => value) / whenLoaded('posts')` |  |
 | `public function with($request)` | `Map<String, Object?> withMeta(Request? request)` | `with` is a reserved word in Dart. |
 | `Storage::disk('public')->put($path, $contents)` | `await Storage.disk('public').put(path, contents)` |  |
-| `Storage::copy($from, $to) / Storage::move($from, $to)` | `await Storage.disk().copy(from, to) / move(from, to)` | Onto the same normalised path, both do nothing once the file is found (Flysystem 3.36: ResolveIdenticalPathConflict::TRY, and its local adapter skips an identical copy), on every disk. A path naming the disk root (an empty one, '.', 'dir/..') is no file: exists is false, reads are not found, writes and URLs throw StorageException. |
+| `Storage::copy($from, $to) / Storage::move($from, $to)` | `await Storage.disk().copy(from, to) / move(from, to)` | Onto the same normalised path, both do nothing once the file is found (Flysystem 3.36: ResolveIdenticalPathConflict::TRY, and its local adapter skips an identical copy), on every disk. A path naming the disk root (an empty one, '.', 'dir/..') is no file: exists is false, reads are not found, writes and URLs throw StorageException. On Windows, a file on a local disk that somebody holds open can be neither moved nor replaced: move and put throw, and the files stay as they were. |
 | `Storage::url($path)` | `Storage.url(path)` |  |
 | `Storage read-through driver` | `ReadThroughDisk(primary: a, fallback: b)` |  |
 | `Cache::touch($key, $ttl)` | `Cache.touch(key, ttl)` |  |
@@ -682,6 +685,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `can` | `can` |
 | `signed` | `signed` |
 | `cache.headers` | `cache.headers` |
+| `auth.session` | `auth.session` |
 | `Laravel\Pennant\Middleware\EnsureFeaturesAreActive` | `feature` |
 
 ## Not available yet

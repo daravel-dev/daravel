@@ -25,6 +25,8 @@ import '../../daravel/test/database/cache_store_concurrency_test.dart';
 import '../../daravel/test/database/date_queries_and_guards_test.dart';
 import '../../daravel/test/database/datetime_precision_test.dart'
     show datetimePrecisionTests;
+import '../../daravel/test/database/eager_mixed_keys_test.dart'
+    show eagerKeyKindTests;
 import '../../daravel/test/database/expression_defaults_test.dart'
     show expressionDefaultTests;
 import '../../daravel/test/database/json_column_values_test.dart'
@@ -37,6 +39,7 @@ import '../../daravel/test/database/model_lost_updates_test.dart'
     show modelLostUpdateTests;
 import '../../daravel/test/database/model_uncast_timestamps_test.dart'
     show uncastTimestampTests;
+import '../../daravel/test/database/one_of_many_test.dart' show oneOfManyTests;
 import '../../daravel/test/database/orm_eager_limit_test.dart'
     show eagerLimitTests;
 import '../../daravel/test/database/or_where_variants_test.dart'
@@ -47,6 +50,8 @@ import '../../daravel/test/database/paginate_totals_test.dart'
     show paginationTotalTests;
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
+import '../../daravel/test/database/relation_without_key_test.dart'
+    show relationWithoutKeyTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
 import '../../daravel/test/database/transaction_cancel_test.dart'
@@ -94,7 +99,10 @@ void main() {
   group('lost updates (#851)', () => modelLostUpdateTests(open));
   group('timestamps without a cast', () => uncastTimestampTests(open));
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
+  group('eager loads by keys of two kinds', () => eagerKeyKindTests(open));
   group('writes keep to the query', () => limitedWriteTests(open));
+  group('one of many', () => oneOfManyTests(open));
+  group('a parent without a key', () => relationWithoutKeyTests(open));
   group(
     'self relations and aggregates',
     () => selfRelationAndAggregateTests(open),

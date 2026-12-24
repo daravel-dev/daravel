@@ -148,8 +148,10 @@ final class TieredStore
         ReplacingCacheStore,
         WindowCounterStore,
         RateCounterStore,
+        CounterForgettingCacheStore,
         TaggableCacheStore,
         LockRefreshingCacheStore,
+        LockFlushingCacheStore,
         StrictReadCacheStore {
   /// Redis behind a per-isolate copy invalidated through Redis.
   TieredStore(
@@ -369,6 +371,10 @@ final class TieredStore
     _invalidate(null);
   }
 
+  /// Releases every lock of [shared], where the locks are.
+  @override
+  Future<void> flushLocks() => shared.flushLocks();
+
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) =>
       shared.acquireLock(name, owner, ttl);
@@ -397,6 +403,9 @@ final class TieredStore
   @override
   Future<({int hits, DateTime resetAt})?> currentWindow(String key) =>
       shared.currentWindow(key);
+
+  @override
+  Future<void> forgetCounter(String key) => shared.forget(key);
 
   @override
   Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>

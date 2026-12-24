@@ -161,7 +161,8 @@ common elements (`div`, `span`, `p`, `h1`–`h3`, `a`, `ul`/`ol`/`li`, tables,
 `form`, `input`, `label`, `button`, `img`, `meta`, `link`, `br`, `hr`, …),
 `el(tag, ...)` for any other, and attributes where `true` writes a bare
 attribute (`required`) and `false`/`null` leave it out. Every element helper
-takes `id`, `classes` and `attributes`, and `attributes` is written last, so
+takes `id`, `classes` and `attributes` by name (`el()` takes them by position:
+`el('details', [...], null, null, {'open': true})`), and `attributes` is written last, so
 `link(rel: 'stylesheet', href: ..., attributes: {'integrity': ...})` or
 `tbody(id: 'rows', [...])` need no `el()`. It is a separate import because
 names such as `a`, `p` and `text` would clash with ordinary variables.
@@ -430,7 +431,8 @@ written against either backend works with both. On top of that:
   not queued for without limit: the source is read as fast as it produces,
   and once more than `maxBufferedBytes` (1 MiB) wait for the client, the
   stream ends with `retry: 1000` instead of its end event and the source is
-  cancelled, so `EventSource` reconnects a second later. Pass
+  cancelled, so `EventSource` reconnects a second later. One event larger
+  than that, or several sent at once, still reach a client that reads. Pass
   `maxBufferedBytes: null` to pause the source while the client is behind
   instead, for a generator that honours pause.
 
@@ -655,7 +657,10 @@ void sessionRoutes(Router router) {
 
 A client that stops reading costs one frame per event name. With
 `Response.sse`'s default `maxBufferedBytes`, it is cut off past 1 MiB and
-leaves the channel. With `maxBufferedBytes: null`, the channel holds the
+leaves the channel. When all the events of a channel together can be
+larger than that, set a larger `maxBufferedBytes`, or a client on a slow
+network is cut off again at every reconnect, by the state it gets first.
+With `maxBufferedBytes: null`, the channel holds the
 latest frame of each name for it, and it gets the current state when it
 reads on, not every change it missed. No heartbeat is added behind it
 while it is paused; one that fell due then goes out when it reads on, so
@@ -810,6 +815,62 @@ and 422 bodies are compact, so clients that compare bytes see the same body.
 Register custom renderers with `withExceptions((e) => e.render<MyError>((error,
 request) => Response.json({...}, status: 409)))`. A renderer may be
 `async`: it can write an audit row or read a translation before it answers.
+
+### An error page of your own
+
+A renderer for `Object` sees every error, so it has to say what is a `503`:
+
+<!-- include: packages/daravel_session/test/error_page_outage_test.dart#error-page -->
+```dart
+// In withExceptions((e) { ... }) of bootstrap/app.dart
+e.render<Object>((error, request) {
+  // JSON for a client of the API, back to the form, or to the login page.
+  if (request.expectsJson ||
+      error is ValidationException ||
+      error is AuthenticationException) {
+    return null;
+  }
+  final (int status, Map<String, String> headers) = switch (error) {
+    HttpException() => (error.status, error.headers),
+    // Busy or gone, not broken.
+    PoolExhaustedException() ||
+    CacheUnreachableException() => (503, {'retry-after': '2'}),
+    _ => (500, {}),
+  };
+  // The store of the sessions may be what is down.
+  final session = request.sessionOrNull;
+  final notice = session == null || session.isUnavailable
+      ? null
+      : session.get<String>('notice');
+  return Response.html(
+    errorPage(status, notice),
+    status: status,
+    headers: headers,
+  );
+});
+```
+<!-- /include -->
+
+- **The error page needs less than the pages it stands in for.** While Redis is
+  down, a session kept there cannot be read, and reading it throws. A layout that
+  shows a flash message reads it, so ask `isUnavailable` first
+  ([When the store is gone](sessions.md#when-the-store-is-gone)).
+- **Pass `error.headers` on.** They hold the `Retry-After` of a session or a
+  denylist that is down, the `Allow` of a `405` and what `abort` was given. A full
+  database pool and a cache that is down are no `HttpException`: give them `503`
+  and a `Retry-After` of your own.
+
+When a renderer fails, or the page it renders, the client still gets the answer to
+the error it was for: its status and its headers, as JSON or, for a browser, as a
+short HTML page with the status alone (a failed validation stays JSON, and a guest
+is still sent to the login page). The second error is reported and logged too
+(`The renderer of ... failed`, once a second at most), and is in no answer. Laravel
+does the same for its error views, except with `APP_DEBUG=true`, where it shows the
+second error; what a `render` callback throws there takes the place of the first.
+
+A renderer may still answer with another error by throwing it: `abort(404)` in the
+renderer of your own exception is a `404`. That holds for `abort` with any status,
+for a failed validation and for every `HttpException` below 500.
 
 ### The debug error page
 

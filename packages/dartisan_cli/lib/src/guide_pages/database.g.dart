@@ -73,6 +73,25 @@ it gets the value. Scope it to a transaction instead (`SET LOCAL` on
 PostgreSQL inside `DB.transaction`), or, on MySQL, set it on every
 connection with `DB_INIT_COMMANDS` or `onConnectionOpen`.
 
+MySQL and MariaDB have no `SET LOCAL` that ends with the transaction, and a
+rollback does not take a `SET` back. For what decides which writes the
+server checks (`foreign_key_checks`, `unique_checks`,
+`check_constraint_checks`, `sql_mode`) the driver does it: when a
+`DB.transaction` sets one, its connection is closed at the end, whether it
+commits, fails, times out or is cancelled, and the next query gets another
+one with the usual settings. A setting changed inside a stored procedure or
+by `PREPARE` and `EXECUTE` is not seen: put it back yourself.
+
+```dart
+await DB.transaction(() async {
+  await DB.statement('SET FOREIGN_KEY_CHECKS = 0');
+  await DB.table('categories').insert(rows); // Parents may come later.
+});
+```
+
+The server does not check afterwards what was written meanwhile, and a
+`SET` outside `DB.transaction` stays on its connection as before.
+
 ### Session time zone
 
 Daravel writes and reads every date as UTC. MySQL and MariaDB convert a
@@ -268,10 +287,11 @@ written.
 
 PostgreSQL's `infinity` and `-infinity`, in a `date`, `timestamp` or
 `timestamptz`, are not dates a `DateTime` can hold. A row gives them as text,
-`'infinity'`, as PDO does, also inside an array beside its `DateTime`s. A date
-cast throws a `FormatException` for them, as Carbon does in Laravel, and so
-does `toJson` of that model. For a column that holds them, leave the cast out,
-or say what they mean to the application:
+`'infinity'`, as PDO does, also inside an array beside its `DateTime`s. The
+same holds for a date past September 275760, where `DateTime` ends
+(`'5874897-01-01'`). A date cast throws a `FormatException` for them, as Carbon
+does in Laravel, and so does `toJson` of that model. For a column that holds
+them, leave the cast out, or say what they mean to the application:
 
 ```dart
 // Never ends: null.
@@ -280,6 +300,11 @@ or say what they mean to the application:
   set: Cast.dateTime.set,
 ),
 ```
+
+A `daterange`, `tsrange` or `tstzrange` with such a bound is the text of the
+whole range (`'[2024-01-01,infinity)'`), which can be written back as it is. Any
+other, also an open one (`[2024-01-01,)`), is a `DateRange` or `DateTimeRange`
+of `package:postgres`.
 
 ## Drivers and connections
 
@@ -385,7 +410,7 @@ MySQL/MariaDB, with libpq's names:
 | `disable` (MySQL: `DISABLED`) | no TLS | no TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, certificate not checked | TLS, certificate not checked, unless a CA is given |
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, certificate and host name checked (`verify-ca` too, with a warning at boot) | TLS, certificate and host name checked |
-| unset | no TLS | no TLS; with a CA, as `verify-full` |
+| unset | no TLS; with a CA, as `verify-full` | no TLS; with a CA, as `verify-full` |
 | `prefer`, `allow` | no TLS, with a warning at boot | as `require` |
 | another value | refused, naming the six modes (`required` used to mean no TLS): at boot for the default connection, at first use for another | in `DB_SSLMODE`, starting with `verify`: as `verify-full`; otherwise as `require`; both with a warning at boot. In `DB_URL`: refused |
 
@@ -403,8 +428,10 @@ PostgreSQL takes the CA that signed the server certificate from
 `DB_SSLROOTCERT` (`?sslrootcert=` in `DB_URL`), and a client certificate
 from `DB_SSLCERT` with its key in `DB_SSLKEY`, the names Laravel's
 `PostgresConnector` passes to libpq; a file that cannot be read fails the
-connection with an error that names the setting. `require` with `DB_SSLROOTCERT` is refused: libpq checks the chain for
-that pair (as `verify-ca`), and this driver cannot check it without the
+connection with an error that names the setting. A CA without `DB_SSLMODE`
+means the server is verified (`verify-full`); until 1.31 the connection
+then stayed without TLS. `require` with `DB_SSLROOTCERT` is refused: libpq
+checks the chain for that pair (as `verify-ca`), and this driver cannot check it without the
 host name. Use `verify-full` to check the certificate, or remove
 `DB_SSLROOTCERT` to encrypt without checking.
 
@@ -850,6 +877,33 @@ and a Daravel app can share one ledger. Commands: `migrate`,
 row, unless it overrides `bool get withinTransaction` with false
 (Laravel's `$withinTransaction`).
 
+On PostgreSQL and SQLite a migration that fails leaves nothing behind. MySQL
+and MariaDB commit at every `CREATE`, `ALTER`, `DROP` and `TRUNCATE`, and no
+transaction is open after it. A migration that fails later keeps the table and
+is not recorded, so the next `migrate` stops at a table that exists: undo that
+by hand, and put one change of the schema in a migration. The rows it wrote
+after the statement stay too, up to its next `DB.transaction`: that one opens
+the transaction again, and a failure takes back everything from there on. So
+write the rows that belong to a new table in a `DB.transaction`. A migration
+that only changes data rolls back as a whole there too, where Laravel, which
+opens no transaction for a migration on MySQL, keeps the first half.
+
+A `DB.transaction` that comes after one of these still fails with
+`SAVEPOINT ... does not exist` (1305), on MySQL and MariaDB: a script of
+`DB.unprepared`, a `CALL`, a `LOCK TABLES` or `FLUSH`, a `COMMIT` or `ROLLBACK`
+of your own, a `SET autocommit`, or a `CREATE`, `ALTER` or `DROP` that failed
+and whose error you caught; on MySQL also a `CREATE` or `DROP` of a trigger, a
+procedure, a function or an event. The error comes wherever Daravel cannot tell
+that such a statement, and nothing else, ended the transaction. For a
+script, a procedure or a trigger, give the migration
+`bool get withinTransaction => false`.
+
+Outside a migration, a body of `DB.transaction` that sends `COMMIT` or
+`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL and
+MariaDB. Its next statement fails and is not sent, unless it is
+`START TRANSACTION` or `BEGIN`. Return from the body to commit, and throw to
+roll back.
+
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
 database from beginning to end, so when two releases start at once, or every
@@ -884,7 +938,12 @@ several steps. Seeding (`--seed`) runs after the lock is released.
   that computes for five minutes without awaiting anything is silent too:
   the command then stops before the next migration.
 - When the lock's connection breaks during a migration, that migration
-  finishes and the command stops before the next one.
+  finishes and the command stops before the next one. Another release that
+  gets the lock meanwhile waits until the migration has finished, for
+  `DB_MIGRATION_LOCK_TIMEOUT` seconds at most, then leaves it out and prints
+  `Skipped:` with its name. This does not cover a migration whose
+  `withinTransaction` is false: the other release can start it a second time,
+  so write it in a way that bears that (`IF NOT EXISTS`).
 - PgBouncer in transaction mode is safe, because the lock belongs to a
   transaction and not to a session; its `idle_transaction_timeout`, when set,
   has to be longer than your migrations. Its pool needs two server
@@ -936,7 +995,11 @@ foreign keys and the columns of the indexes:
 - `change()` states the type, `nullable()`, the default and
   `autoIncrement` of a column again, as in Laravel. Its primary key,
   `UNIQUE`, foreign key, collation and `CHECK`s stay; only the list of an
-  `enumeration` is replaced.
+  `enumeration` is replaced. Daravel knows its own by the type
+  (`VARCHAR(255)`) and the form, `CHECK ("status" IN ('a', 'b'))` without a
+  name. When that list goes and none takes its place, `migrate` says so. A
+  list you write yourself is safe with a name:
+  `CONSTRAINT known_status CHECK (...)`.
 - `renameColumn` renames the column in indexes, triggers, views and the
   foreign keys of other tables. In a rebuild it needs SQLite 3.25.
 - `dropColumn` drops the indexes, `UNIQUE`s and foreign keys that have the
@@ -964,8 +1027,8 @@ migration dated before the change
 (`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
 or add it again in a new one after a change that has run. Editing a migration
 that production has run helps new databases only. When a list goes and none
-takes its place, `migrate` prints the constraint and the statement that puts
-it back. More in [Upgrading](upgrading.md#postgresql).
+takes its place, or a second list of the column goes with the one that is
+replaced, `migrate` prints the constraint and the statement that puts it back. More in [Upgrading](upgrading.md#postgresql).
 
 ### Generated columns
 
@@ -1340,10 +1403,15 @@ await DB.transaction(() async {
 ```
 <!-- /include -->
 
+A query runs as it is when you call it, and a subquery counts as it is when you
+give it to another query: what you add to either builder afterwards is for its
+next use.
+
 Transactions follow the zone: nested calls become savepoints, and
-after-commit callbacks (`App.make<DatabaseManager>().afterCommit(...)`, used
-by queued jobs and `Event.dispatchAfterCommit`) run only when the outer
-transaction commits.
+after-commit callbacks (`DB.afterCommit(callback)`, used by queued jobs and
+`Event.dispatchAfterCommit`) run only when the outer transaction commits, and
+at once outside a transaction. `DB.afterRollback(callback)` is the other way
+round: it undoes work outside the database when its level rolls back.
 
 `DB.transactionLevel()` says how many levels are open (Laravel's
 `DB::transactionLevel()`: 0 outside, 1 in a transaction, one more per
@@ -1382,14 +1450,15 @@ cannot, so three rules keep it safe:
   the open savepoint, runs the rollback callbacks and sends no job, because
   the nested work has no outcome yet.
 - The callbacks of a nested transaction (`DB.afterRollback`, and
-  `afterCommit` in a `refreshDatabase` test) run first: later queries and
-  nested transactions of the body around it wait until they have ended. So
-  do not wait in a callback, or in a transaction it starts, for work of that
-  body (a query, a `Cache.remember` it has begun, a nested transaction, a
-  server the test started that reads the database): each waits for the
-  other, until the `timeout:` of the transaction or for ever. `await` a
-  transaction that a callback starts, and do what needs the body after the
-  nested `DB.transaction` has returned.
+  `afterCommit` in a `refreshDatabase` test) run before the next nested
+  transaction of the same level starts. So do not wait in a callback for
+  that one, or for a query called after it: each waits for the other, until
+  the `timeout:` of the transaction around both or for ever. Do such work
+  after both have returned. Other queries of the level do not wait for
+  callbacks, only for transactions the callbacks have open. `await` a
+  transaction that a callback starts, and do not wait in it for work of the
+  transaction around it: once it has run no query for ten seconds while work
+  outside the callback waits for it, it rolls back with a `StateError`.
 
 A transaction holds its connection until it ends, so a body waiting on a
 slow external call can empty the pool. `DB.transaction(fn, timeout:
@@ -1582,15 +1651,32 @@ read when the order names one.
 Workers that claim rows with `where(...).limit(10).update(...)` at the same
 time take different rows. PostgreSQL needs two statements for a write with a
 limit, an offset or a join, in one transaction: the first locks the rows, the
-second writes them. Inside `DB.transaction` they run in a savepoint.
+second writes them. Inside `DB.transaction` they run in a savepoint. The lock
+needs `SELECT` on the table and `UPDATE` on at least one of its columns, for a
+`delete` too: a role that may only delete gets a `QueryException` (`permission
+denied`). With row level security, a limited `delete` passes over the rows that
+no policy lets the role update, without an error.
 
-Three things the query builder cannot see. A SQLite table that declares a
-column of its own named `_rowid_` hides the row's address: a limit or a join
-writes every row with the same value there. A PostgreSQL foreign table over a
+A SQLite table with columns of its own named `_rowid_`, `rowid` and `oid`, all
+three, hides the address of its rows: a limit or a join on it is an
+`UnsupportedError`.
+
+Two things the query builder cannot see. A PostgreSQL foreign table over a
 partitioned remote table has the same address for rows of different
 partitions. And a selected function that returns several rows (`unnest`) does
 not count: a limit counts the rows of the table. Write by key in these cases
 too.
+
+`insert`, `insertOrIgnore`, `insertGetId` and `upsert` write the rows you give
+them. A condition of the query has no say in it, so a query with a `where`,
+`join`, `having`, `limit`, `offset`, `union` or `fromSub` is refused with an
+`UnsupportedError`, where Laravel leaves the condition out. Put the value into
+the row, or use `update()`:
+
+```dart
+await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
+await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
+```
 
 ## Matching a pattern
 
@@ -1717,6 +1803,11 @@ A path holds plain keys and indexes (`items[0]->id`); anything else is an error,
 as an invalid column is. An update keeps the other keys and the JSON type of the
 value, also on a `NULL` column. A nested path needs its parent on PostgreSQL and
 MySQL, as in Laravel; SQLite creates it.
+
+`whereJsonContains` takes a value, a list whose every element must be there
+(`['admin', 'editor']`), or a map that must be part of the object
+(`{'address': {'city': 'Bandung'}}`), on SQLite too. A row whose column or path
+is `NULL` matches neither it nor its negation (`not: true`).
 
 A whole column takes a `Map` as JSON on every driver, in `insert`, `update`,
 `upsert` and bindings, so the same line stores the same thing on SQLite in
@@ -1846,17 +1937,25 @@ Nothing is bound in `DB.unprepared`, so never put input in its SQL;
 
 A transaction that a script or a procedure (`CALL`) starts must end in the
 same call; `DB.transaction` is the way to spread one over several. Outside
-`DB.transaction`, PostgreSQL rolls back one left open, and the call fails.
-MySQL and MariaDB roll it back only when a `DB.unprepared` script fails. A
-script that ends without its `COMMIT`, or a procedure that returns or fails
-before its own, leaves the transaction open on the pooled connection, for
-whichever query gets that connection next. On
-SQLite, which has one connection, it stays open for the queries that follow.
+`DB.transaction`, on PostgreSQL, MySQL and MariaDB, the call that leaves one
+open fails, and the transaction is rolled back: its connection is closed
+instead of going back to the pool. On MySQL and MariaDB a query that only
+turns autocommit off succeeds, but its connection is closed too, and the log
+says so once. The exception is a connection that opens with autocommit off,
+as `init_commands` can ask. SQLite has one connection, where the transaction
+stays open for the queries that follow.
 
 The placeholders of raw SQL with bindings (`?`, `:name`) are found by a
 scan that knows quotes but not MySQL's backslash escape (`'it\'s'`) or
 comments: in such SQL, write no literal with `\'` and no `:name` inside a
 comment, and pass values as bindings.
+
+On PostgreSQL `?` is also an operator of `jsonb`. Write it `??` in raw SQL, as
+with PDO in Laravel; `??|` and `??&` are `?|` and `?&`:
+
+```dart
+await DB.table('users').whereRaw("meta ?? 'admin' AND id = ?", [42]).get();
+```
 
 - MySQL and MariaDB check each new statement text sent without bindings
   with a prepare, closed at once, and remember the texts a connection
@@ -1951,8 +2050,9 @@ the objects: a model loaded outside counts as saved after the first attempt, so
 in the second its `save()` finds nothing to write and the transaction commits
 without the change, while `n = n + 1` is counted twice.
 
-On MySQL and MariaDB, a deadlock (and error 1020 on MariaDB 11.6 or newer, for a
-row changed since the transaction first read) undoes the whole transaction, so
+On MySQL and MariaDB, a deadlock (also error 1206, a full lock table, and error
+1020 on MariaDB 11.6 or newer, for a row changed since the transaction first
+read) undoes the whole transaction, so
 catch it around `DB.transaction`, not inside: after it, every later statement
 in the body fails, and so does the commit.
 
@@ -2154,7 +2254,16 @@ DB.listenTransactions((event) {
 
 The application also sends them as the events `TransactionBeginning`,
 `TransactionCommitted` and `TransactionRolledBack`, for `Event.listen`. A failing
-listener does not touch the transaction.
+listener does not touch the transaction; its error is logged as a warning. The
+callback of `DB.listenTransactions` runs in line: one that throws at the
+beginning rolls that transaction or savepoint back, and one that throws after
+the commit lets `DB.transaction` throw, with the rows committed.
+
+A listener that writes does so after the end of the outermost transaction
+(`depth` 1). An event with a higher `depth` comes while the transaction around
+it is still open and does not wait for an async listener: if the listener has a
+`DB.transaction` open when the body returns, that body rolls back, as for any
+[nested transaction left open](#querying).
 
 ## Dates in queries
 
@@ -2172,15 +2281,21 @@ date column. Laravel 11's shortcuts compare with the current time, read from
 
 Each has an `orWhere…` form, on `DB.table(...)` and on model queries.
 
-A `DateTime` bound to a query (in `where`, `insert`, `update` or raw SQL)
-is sent in UTC. On SQLite and MySQL it is written as Laravel's
+A `DateTime` bound to a query (in `where`, `insert`, `update` or raw SQL) is
+sent in UTC, and so is each one in a list for a PostgreSQL array. In a `date`
+column that is the day in UTC: on a machine east of UTC,
+`DateTime(2024, 1, 2)` is January 1st, so write a day as
+`DateTime.utc(2024, 1, 2)`. A PostgreSQL text column stores ISO 8601,
+`2024-07-01T17:30:00.000Z`.
+
+On SQLite and MySQL a `DateTime` is written as Laravel's
 `Grammar::getDateFormat()` writes it, `Y-m-d H:i:s` without fractions of a
 second, which is also what model casts and timestamps store: SQLite compares
 dates as text, so one format keeps `where('ends_at', '>=', now)` right.
 Daravel 1.26 and earlier bound ISO 8601 on SQLite
 (`2026-11-05T17:40:36.052371Z`), which sorts after any value of the same day.
-Such values still read back as dates; to make them compare correctly,
-rewrite them once per column:
+Such values still read back as dates; to make them compare correctly, rewrite
+them once per column:
 
 ```sql
 UPDATE attempts SET submitted_at = strftime('%Y-%m-%d %H:%M:%S', submitted_at)
@@ -2281,9 +2396,11 @@ only; MySQL and MariaDB lock every row they count, as in Laravel.
 
 `count()` and the other aggregates read a union, or a query with `having`,
 the same way: `sum('total')` adds up the `total` column of its rows, and
-its `limit` holds. Raw SQL (`sum(DB.raw('n * 2'))`) reads those rows too, and
-over a join without a `select()` they hold the columns of the query's own
-table alone: write `sum('item_id')`, or select what is summed. `distinct().count()` is the number of distinct rows.
+its `limit` holds. Raw SQL (`sum(DB.raw('n * 2'))`) reads those rows too.
+Over a join without a `select()` a column name, `sum('item_id')` or
+`sum(DB.raw('item_id'))`, may be one of any table, and must be in only one of
+them; other raw SQL finds the columns of the query's own table alone, so select
+what is summed. `distinct().count()` is the number of distinct rows.
 Laravel ignores the `distinct()` there and in the total of `paginate()`.
 After `groupBy()` alone, `count()` is the count of the first group, as in
 Laravel; the number of groups is `(await query.get()).length`, or the total

@@ -153,6 +153,211 @@ void main() {
       expect(watch.elapsedMilliseconds, lessThan(500));
     });
 
+    test('a file without entries is read in parts, up to the scan '
+        'limit', () async {
+      final file = write(
+        'plain.log',
+        [for (var i = 0; i < 60000; i++) 'plain line $i ${'x' * 40}\n'].join(),
+      );
+      final size = file.lengthSync();
+      expect(size, greaterThan(3 * ReverseLogReader.maxEntryBytes));
+      final reader = ReverseLogReader(file.path);
+      final first = await reader.page(
+        maxScanBytes: ReverseLogReader.maxEntryBytes,
+      );
+      expect(first.scannedBytes, lessThan(size ~/ 2));
+      expect(first.next, isNotNull);
+
+      final lines = <String>[];
+      int? before;
+      do {
+        final page = await reader.page(before: before, limit: 2);
+        for (final entry in page.entries) {
+          expect(
+            entry.raw.length,
+            lessThanOrEqualTo(ReverseLogReader.maxEntryBytes + 100),
+          );
+          lines.insertAll(0, entry.raw.split('\n'));
+        }
+        before = page.next;
+      } while (before != null);
+      expect(
+        [for (final line in lines) line.split(' ')[2]],
+        [for (var i = 0; i < 60000; i++) '$i'],
+        reason: 'every line once, in order',
+      );
+    });
+
+    test('a line longer than the scan limit is passed over, then shown cut '
+        'from its start', () async {
+      final file = write(
+        'long.log',
+        '${jsonLine(1)}\nSTART${'y' * (9 * 1024 * 1024)}\n${jsonLine(2)}\n',
+      );
+      final reader = ReverseLogReader(file.path);
+      final shown = <LogEntry>[];
+      var pages = 0;
+      int? before;
+      do {
+        final page = await reader.page(
+          before: before,
+          maxScanBytes: 5 * 1024 * 1024,
+        );
+        expect(page.scannedBytes, lessThan(6 * 1024 * 1024));
+        shown.addAll(page.entries);
+        before = page.next;
+        pages++;
+      } while (before != null);
+      expect(pages, 2);
+      expect(shown, hasLength(3));
+      expect(shown.first.message, 'message 2');
+      expect(shown[1].raw, startsWith('STARTyyy'));
+      expect(shown[1].raw, hasLength(ReverseLogReader.maxLineBytes));
+      expect(shown.last.message, 'message 1');
+    });
+
+    test('blank lines count towards the scan limit', () async {
+      final file = write('blank.log', '${jsonLine(1)}\n${'\n' * 100000}');
+      final reader = ReverseLogReader(file.path, blockSize: 1024);
+      final page = await reader.page(maxScanBytes: 10000);
+      expect(page.scannedBytes, lessThan(20000));
+      expect(page.entries, isEmpty);
+      final rest = await reader.page(before: page.next);
+      expect(rest.entries.single.message, 'message 1');
+    });
+
+    test('no line is lost where the scan limit falls', () async {
+      final file = write(
+        'lines.log',
+        [for (var i = 1; i <= 9; i++) '${jsonLine(i)}\r\n\r\n'].join(),
+      );
+      for (var block = 1; block < 90; block++) {
+        final reader = ReverseLogReader(file.path, blockSize: block);
+        final seen = <String>[];
+        int? before;
+        do {
+          final page = await reader.page(before: before, maxScanBytes: 40);
+          expect(page.next ?? 0, lessThan(before ?? file.lengthSync()));
+          seen.addAll(page.entries.map((entry) => entry.message));
+          before = page.next;
+        } while (before != null);
+        expect(seen, [
+          for (var i = 9; i >= 1; i--) 'message $i',
+        ], reason: 'block $block');
+      }
+    });
+
+    test('a stack trace over the scan limit stays with its entry', () async {
+      final file = write(
+        'laravel.log',
+        '[2026-10-28 08:00:01] local.ERROR: Boom\n'
+            '${[for (var i = 0; i < 500; i++) '#$i /app/a.php'].join('\n')}\n',
+      );
+      final page = await ReverseLogReader(
+        file.path,
+        blockSize: 256,
+      ).page(maxScanBytes: 1000);
+      expect(page.entries.single.level, 'error');
+      expect(page.entries.single.trace, endsWith('#499 /app/a.php'));
+      expect(page.next, isNull);
+    });
+
+    test('an offset within a line means the end of that line', () async {
+      final first = jsonLine(1);
+      final file = write('a.log', '$first\n${jsonLine(2)}\n${jsonLine(3)}\n');
+      final page = await ReverseLogReader(file.path)
+          .page(before: first.length + 20);
+      expect(
+        [for (final entry in page.entries) entry.message],
+        ['message 2', 'message 1'],
+      );
+    });
+
+    test(
+      'tail: ends when it is cancelled, in a file nobody writes to',
+      () async {
+        final file = write('idle.log', '');
+        await ReverseLogReader(file.path)
+            .tail(from: 0, interval: const Duration(milliseconds: 10))
+            .listen((_) {})
+            .cancel()
+            .timeout(const Duration(seconds: 10));
+        // Nothing opens it any more: a reader would hand on this line.
+        final subscription = ReverseLogReader(file.path)
+            .tail(from: 0, interval: const Duration(milliseconds: 10))
+            .listen((_) => fail('cancelled'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await subscription.cancel().timeout(const Duration(seconds: 10));
+        file.writeAsStringSync('${jsonLine(1)}\n');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      },
+    );
+
+    test('tail: a line that is written in parts comes once, whole', () async {
+      final file = write('parts.log', '');
+      final entries = StreamIterator(
+        ReverseLogReader(file.path)
+            .tail(from: 0, interval: const Duration(milliseconds: 10)),
+      );
+      final line = jsonLine(1);
+      final next = entries.moveNext();
+      file.writeAsStringSync(line.substring(0, 20), mode: FileMode.append);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      file.writeAsStringSync('${line.substring(20)}\n', mode: FileMode.append);
+      expect(await next, isTrue);
+      expect(entries.current.raw, line);
+      expect(entries.current.length, line.length + 1);
+      await entries.cancel();
+    });
+
+    test('tail: a line longer than one read is cut, and the next one '
+        'follows', () async {
+      final long = 'z' * (9 * 1024 * 1024);
+      final file = write('long.log', 'START$long\n${jsonLine(2)}\n');
+      final entries = await ReverseLogReader(file.path)
+          .tail(from: 0, interval: const Duration(milliseconds: 5))
+          .take(2)
+          .toList()
+          .timeout(const Duration(seconds: 20));
+      expect(entries.first.raw, startsWith('STARTzzz'));
+      expect(entries.first.raw, hasLength(ReverseLogReader.maxLineBytes));
+      expect(entries.first.length, file.lengthSync() - jsonLine(2).length - 1);
+      expect(entries.last.message, 'message 2');
+    });
+
+    test(
+      'tail: an offset within a line means the start of that line',
+      () async {
+        final first = jsonLine(1);
+        final file = write('a.log', '$first\n${jsonLine(2)}\n');
+        final entry = await ReverseLogReader(file.path)
+            .tail(
+              from: first.length + 20,
+              interval: const Duration(milliseconds: 5),
+            )
+            .first;
+        expect(entry.message, 'message 2');
+        expect(entry.offset, first.length + 1);
+      },
+    );
+
+    test('tail: lines without an entry come in parts', () async {
+      final file = write(
+        'plain.log',
+        [for (var i = 0; i < 40000; i++) 'plain line $i ${'x' * 40}\n'].join(),
+      );
+      final entries = await ReverseLogReader(file.path)
+          .tail(from: 0, interval: const Duration(milliseconds: 5))
+          .take(2)
+          .toList();
+      expect(entries.first.raw, startsWith('plain line 0 '));
+      expect(
+        entries.first.raw.length,
+        lessThanOrEqualTo(ReverseLogReader.maxEntryBytes + 100),
+      );
+      expect(entries.last.offset, entries.first.offset + entries.first.length);
+    });
+
     test('tail: appended entries, then a cleared file', () async {
       final file = write('daravel-2026-10-28.log', '${jsonLine(1)}\n');
       final entries = StreamIterator(
@@ -252,8 +457,216 @@ void main() {
         masker.text(
           'login password=hunter2&user=ana "token":"abc\\"d" Authorization: Bearer xyz',
         ),
-        'login password=********&user=ana "token":"********" Authorization: ******** xyz',
+        'login password=********&user=ana "token":"********" Authorization: ********',
       );
+    });
+
+    group('the text around a masked value stays:', () {
+      final masker = Masker(LogViewerConfig.defaultMaskKeys);
+      for (final (text, shown) in [
+        // Authorization.
+        (
+          'Authorization: Bearer abc.def-g failed for user 7',
+          'Authorization: ******** failed for user 7',
+        ),
+        (
+          'authorization: Basic YTpi== status=401',
+          'authorization: ******** status=401',
+        ),
+        (
+          'Proxy-Authorization: Custom abc123, x',
+          'Proxy-Authorization: ********, x',
+        ),
+        (
+          'Authorization: Digest username="a b", realm="x", uri=/y, '
+              'response="c, d"\nHost: h',
+          'Authorization: ********\nHost: h',
+        ),
+        (
+          'Authorization: AWS4-HMAC-SHA256 Credential=AK/2026/s3/aws4_request, '
+              'SignedHeaders=host;x-amz-date, Signature=fe5f\nHost: h',
+          'Authorization: ********\nHost: h',
+        ),
+        (
+          'Authorization: Bearer\r\n abc\r\nHost: h',
+          'Authorization: ********\r\nHost: h',
+        ),
+        (
+          'Authorization: Basic abc, Bearer def; x',
+          'Authorization: ********; x',
+        ),
+        (
+          '{authorization: Bearer abc, user: 7}',
+          '{authorization: ********, user: 7}',
+        ),
+        (
+          '{authorization: [Bearer abc, Basic d], id: 7}',
+          '{authorization: ********, id: 7}',
+        ),
+        ('access_token=Bearer abc next', 'access_token=******** next'),
+        ('token: expired yesterday', 'token: ******** yesterday'),
+        // Cookies.
+        ('Cookie: a=1; b=2; c="x y" from h', 'Cookie: ******** from h'),
+        (
+          'Set-Cookie: a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/, '
+              'b=2; HttpOnly\nHost: h',
+          'Set-Cookie: ********\nHost: h',
+        ),
+        ('cookie=abc&user=ana', 'cookie=********&user=ana'),
+        ('"cookie":true,"url":"/?a=1"', '"cookie":********,"url":"/?a=1"'),
+        // Quotes.
+        (
+          r'{\"password\":\"a \\\"b\\\" c\",\"id\":7}',
+          r'{\"password\":\"********\",\"id\":7}',
+        ),
+        (
+          r'{\\\"token\\\":\\\"a b\\\",\\\"id\\\":7}',
+          r'{\\\"token\\\":\\\"********\\\",\\\"id\\\":7}',
+        ),
+        (r'"password":"ends with \\","id":7', '"password":"********","id":7'),
+        ("password = 'it''s me' and", "password = '********' and"),
+        ('"password":"cut in the mid', '"password":"********'),
+        (
+          r'"body":"{\"password\":\"cut","id":"7"',
+          r'"body":"{\"password\":\"********\"","id":"7"',
+        ),
+        (
+          "['password' => 'a b', 'id' => 7]",
+          "['password' => '********', 'id' => 7]",
+        ),
+        // Lists, objects, forms.
+        ('"tokens":["a","b ]"],"id":7', '"tokens":********,"id":7'),
+        ('{secret: {a: b, c: [d]}, id: 7}', '{secret: ********, id: 7}'),
+        ('user[password]=a&id=7', 'user[password]=********&id=7'),
+        // Several lines.
+        ('"password": "line 1\nline 2", id', '"password": "********", id'),
+        (
+          'secret: -----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nx',
+          'secret: ********\nx',
+        ),
+        // URLs.
+        (
+          'open pgsql://app:p@ss@db/shop: refused',
+          'open pgsql://app:***@db/shop: refused',
+        ),
+        (
+          'GET https://h/x?token=a&page=2',
+          'GET https://h/x?token=********&page=2',
+        ),
+        // As PHP prints it.
+        (
+          '[authorization] => Array\n(\n  [0] => Bearer abc\n)\n[id] => 7',
+          '[authorization] => ********\n[id] => 7',
+        ),
+        (
+          '["password"]=>\n  string(7) "a b" ["id"]=> int(7)',
+          '["password"]=>\n  ******** ["id"]=> int(7)',
+        ),
+        ("{'tokens': ['a]b', 'c'], 'id': 7}", "{'tokens': ********, 'id': 7}"),
+        ("{tokens: [don't, b], id: 7}", '{tokens: ********, id: 7}'),
+        // A key without a value, then one with it.
+        ('Password:\nToken: abc x', 'Password:\n******** x'),
+        ('Cookie:\nAuthorization: Bearer abc', 'Cookie:\n********'),
+        ('[password] => \n[token] => abc\n)', '[password] => \n********\n)'),
+        (
+          '${[for (var i = 0; i < 9; i++) 'TOKEN_$i=\n'].join()}TOKEN_9="a b"\nC=1',
+          'TOKEN_0=\n********TOKEN_8=\n********\nC=1',
+        ),
+        (
+          r'password='
+              '\n'
+              r'$token = "a b"',
+          'password=\n********',
+        ),
+        ('A_TOKEN=\nB_TOKEN="a b"\nC=1', 'A_TOKEN=\n********\nC=1'),
+        ("'token' =>\n'secret' => 'a b', x", "'token' =>\n********, x"),
+        ('"password":"token","id":7', '"password":"********","id":7'),
+        ('cookies: 3, status=200', 'cookies: ********, status=200'),
+        ('Cookie: a="b; c=d\nsay "x"', 'Cookie: ********\nsay "x"'),
+        // Nothing to hide.
+        ('password=&user=ana', 'password=&user=ana'),
+        ('the token was refused', 'the token was refused'),
+        ('https://h/x?page=2', 'https://h/x?page=2'),
+      ]) {
+        test(jsonEncode(text), () => expect(masker.text(text), shown));
+      }
+    });
+
+    test('keys are compared without case, - and _, as LOG_REDACT does', () {
+      final masker = Masker(const ['api_key', 'user-id', '_']);
+      expect(
+        masker.json({
+          'X-Api-Key': 'a',
+          'apiKey': 'b',
+          'USER_ID': 7,
+          'api': 'c',
+          'my_id': 8,
+        }),
+        {
+          'X-Api-Key': Masker.mask,
+          'apiKey': Masker.mask,
+          'USER_ID': Masker.mask,
+          'api': 'c',
+          'my_id': 8,
+        },
+      );
+      expect(
+        masker.text('X-Api-Key: a, apiKey=b userId: 7 my_id: 8'),
+        'X-Api-Key: ********, apiKey=******** userId: ******** my_id: 8',
+      );
+    });
+
+    test('without keys to mask, a text stays as it is', () {
+      const text = 'password=a pgsql://u:p@h/db';
+      expect(Masker(const []).text(text), text);
+    });
+
+    test('a value over the lines of one Laravel entry', () {
+      final entry = LogEntry.parse(
+        '[2026-10-28 08:00:01] local.ERROR: {"password":"one\ntwo","id":7}\n'
+        '#0 {main}',
+        0,
+        1,
+      );
+      final shown = Masker(LogViewerConfig.defaultMaskKeys).entry(entry);
+      expect(shown['message'], '{"password":"********","id":7}');
+      expect(shown['trace'], '#0 {main}');
+      expect(shown['level'], 'error');
+    });
+
+    test('an error that is an object is shown as JSON, masked', () {
+      final entry = LogEntry.parse(
+        '{"level":"error","message":"m","error":{"password":"a b","code":7}}',
+        0,
+        1,
+      );
+      expect(
+        Masker(LogViewerConfig.defaultMaskKeys).entry(entry)['error'],
+        '{"password":"********","code":7}',
+      );
+    });
+
+    test('masking takes time linear in the text', () {
+      final masker = Masker(LogViewerConfig.defaultMaskKeys);
+      final watch = Stopwatch()..start();
+      for (final text in [
+        'a' * 4000000,
+        'password' * 50000,
+        'cookie=a="' * 400000,
+        'token=' * 200000,
+        'token:\n' * 200000,
+        'authorization:a="' * 250000,
+        'Cookie:a="b"' * 300000,
+        "token: ['a " * 40000,
+        'password: ' * 50000,
+        r'password=\"' * 50000,
+        'Authorization: Bearer ' * 25000,
+        'Cookie: a=1; ' * 35000,
+        "password='a\\' " * 35000,
+      ]) {
+        masker.text(text);
+      }
+      expect(watch.elapsed, lessThan(const Duration(seconds: 30)));
     });
   });
 
@@ -377,6 +790,75 @@ void main() {
       expect((await get('/log-viewer/api/entries?file=nope.log')).$1, 404);
     });
 
+    test('a search looks at what the page shows', () async {
+      app = await boot();
+      File(p.join(logs, 'a.log')).writeAsStringSync(
+        '${jsonLine(1, context: {'password': 'hunter2', 'user_id': 7, 'name': 'Zoë'})}\n'
+        '${jsonEncode({'level': 'info', 'message': 'sent Authorization: Bearer abcdef to "h"', 'extra': 'req-9'})}\n'
+        r'{"level":"info","message":"caf\u00e9 pgsql:\/\/app:s3cret@db","n":2}'
+        '\n[2026-10-28 08:00:01] local.ERROR: token=qwerty failed\n#0 {main}\n'
+        '{"level": "info", "message": {"order": 9, "token:zxcvb": 1}}\n'
+        '{"level":"info","message":"GET https://x/cb?secret%3Dasdfg 200"}\n',
+      );
+      Future<int> hits(String search) async {
+        final (status, _, body) = await get(
+          '/log-viewer/api/entries?file=a.log'
+          '&search=${Uri.encodeQueryComponent(search)}',
+        );
+        expect(status, 200);
+        return ((jsonDecode(body) as Map)['entries'] as List).length;
+      }
+
+      for (final shown in [
+        'message 1',
+        '"user_id":7',
+        '"user_id": 7',
+        'ZOË',
+        'Authorization: ****',
+        'to "h"',
+        'req-9',
+        'café',
+        'local.error: token=',
+        '#0 {main}',
+        '"level":"info","message":"sent',
+        '{"order":9',
+        'cb?secret=',
+      ]) {
+        expect(await hits(shown), 1, reason: shown);
+      }
+      expect(await hits('********'), 5);
+      for (final masked in [
+        'hunter2',
+        'hun',
+        'Bearer',
+        'abcdef',
+        's3cret',
+        'qwerty',
+        'zxcvb',
+        'asdfg',
+      ]) {
+        expect(await hits(masked), 0, reason: masked);
+      }
+    });
+
+    test('a live search looks at what the page shows', () async {
+      app = await boot();
+      File(p.join(logs, 'a.log')).writeAsStringSync(
+        '${jsonLine(1, context: {'password': 'needle'})}\n'
+        '${jsonLine(2, context: {'note': 'needle'})}\n',
+      );
+      final response = await app.handle(
+        Request.fake(
+          path: '/log-viewer/api/tail?file=a.log&from=0&search=needle',
+        ),
+      );
+      final data = await (response.body as StreamBody).stream
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .firstWhere((line) => line.startsWith('data: '));
+      expect(data, contains('message 2'));
+    });
+
     test('downloads, deletes, the live tail', () async {
       app = await boot(env: {'LOG_VIEWER_ALLOW_DELETE': 'true'});
       final file = File(p.join(logs, 'daravel-2026-10-28.log'))
@@ -436,7 +918,8 @@ void main() {
         app = await boot(
           env: {
             'APP_ENV': 'production',
-            'APP_KEY': 'base64:${base64Encode(List.filled(32, 7))}',
+            'APP_KEY':
+                'base64:${base64Encode(List.generate(32, (i) => i + 7))}',
             'LOG_VIEWER_ALLOW_DELETE': 'true',
           },
           middleware: middleware,
@@ -464,7 +947,7 @@ void main() {
       app = await boot(
         env: {
           'APP_ENV': 'production',
-          'APP_KEY': 'base64:${base64Encode(List.filled(32, 7))}',
+          'APP_KEY': 'base64:${base64Encode(List.generate(32, (i) => i + 7))}',
           'LOG_VIEWER_ALLOW_DOWNLOAD': 'false',
         },
         middleware: ['allow'],

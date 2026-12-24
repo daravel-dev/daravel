@@ -225,11 +225,16 @@ final class MemoryWatch {
       return 'the server started less than ${_probe.minUptime.inMinutes} '
           'minutes ago, so the limit looks too small for it';
     }
-    // Another program in the container, or a file system in memory.
-    if (_held() * 2 < use.used) {
-      return 'the server itself holds less than half of it';
+    // First what lasts: while a process of the server comes and goes, so does
+    // what the server holds.
+    final cannot = cannotRestart?.call();
+    if (cannot != null) {
+      return cannot;
     }
-    return cannotRestart?.call();
+    // Another program in the container, or a file system in memory.
+    return _held() * 2 < use.used
+        ? 'the server itself holds less than half of it'
+        : null;
   }
 
   int _held() => [
@@ -274,6 +279,19 @@ void collectGarbage() {
     // A VM that does not export it: the watch goes by what it reads.
   }
 }
+
+/// Runs [collectGarbage] and tells whether the VM collected: an object that
+/// nothing refers to is gone after it.
+@internal
+bool collectsGarbage() {
+  final garbage = _garbage();
+  collectGarbage();
+  return garbage.target == null;
+}
+
+/// In a function of its own, so that no variable still refers to the object.
+@pragma('vm:never-inline')
+WeakReference<Object> _garbage() => WeakReference(List<int>.filled(1, 0));
 
 final void Function() _notifyDestroyed = DynamicLibrary.process()
     .lookupFunction<Void Function(), void Function()>('Dart_NotifyDestroyed');

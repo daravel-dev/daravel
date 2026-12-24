@@ -86,7 +86,8 @@ void main() {
         ],
       );
       final end = DateTime.utc(2038, 1, 18).millisecondsSinceEpoch ~/ 1000;
-      expect(ends, hasLength(3));
+      // Two rows for each: under the id, and under its hash.
+      expect(ends, hasLength(6));
       expect(ends, everyElement(inInclusiveRange(end - 5, end + 5)));
     });
   }

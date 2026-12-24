@@ -70,8 +70,11 @@ menambahkan `token_prefix` Sanctum; `AUTH_TOKEN_EXPIRATION` (menit)
 menetapkan masa berlaku global. Token yang `expires_at`-nya `NULL` (atau
 `infinity` di PostgreSQL) tidak pernah kedaluwarsa; token yang
 `expires_at`-nya bukan tanggal dianggap kedaluwarsa. `tokenCan`,
-`revokeCurrent`, `revokeAll`, dan `sanctum:prune-expired` tersedia di
-`Auth.tokenGuard()`.
+`revokeCurrent`, `revokeAll`, dan `pruneExpired` tersedia di
+`Auth.tokenGuard()`. Perintah `sanctum:prune-expired` tidak ada: panggil
+`Auth.tokenGuard().pruneExpired(olderThan: const Duration(hours: 24))` dari
+jadwal, dengan `olderThan` sebagai pengganti `--hours`. Tanpa itu, semua token
+yang kedaluwarsa dihapus.
 
 Setiap guard menyimpan token yang dipakainya untuk mengautentikasi request,
 dan hanya menjawab dari token yang diautentikasinya sendiri.
@@ -158,7 +161,8 @@ guard.
 `Auth.jwtGuard().invalidate()` mencabut token sampai kedaluwarsa (ditambah
 leeway): denylist disimpan di cache store default, sehingga dengan
 `CACHE_STORE=database` (atau Redis) semua mesin menolak token itu. Bila
-cache store-nya ada di memori (`memory` atau `process`), id yang dicabut
+cache store-nya `process` atau yang disimpan di setiap isolate (`memory`, atau
+buatan sendiri yang scope-nya isolate), id yang dicabut
 mendapat store tersendiri di coordinator, sehingga semua worker isolate
 menolak token itu dan key yang di-cache aplikasi tidak dapat
 menggusurnya. Store itu menyimpan `JWT_DENYLIST_MAX_ENTRIES` id (100.000):
@@ -168,7 +172,14 @@ dari masa berlaku token dikali jumlah logout per detik, atau pakai
 `database` atau Redis. Id token tanpa `exp`, yang hanya lolos bila
 `JWT_REQUIRED_CLAIMS` tidak memuat `exp`, disimpan selamanya, jadi id
 semacam itu terus bertambah. Store `database` menyimpan id paling lama sampai
-18 Januari 2038, mendekati batas kolom `expiration`-nya.
+18 Januari 2038, mendekati batas kolom `expiration`-nya. Id dengan panjang dan
+karakter apa pun diterima, juga dari token yang ditandatangani penerbit lain:
+satu pencabutan adalah dua baris di tabel `cache`, satu di bawah hash id-nya,
+dan satu di bawah id itu sendiri untuk server rilis sebelumnya selama
+deployment. PostgreSQL, MySQL, dan MariaDB tidak bisa memuat baris kedua untuk
+id yang bersama prefix-nya (`CACHE_PREFIX` dan `jwt_denylist:`) lebih dari 255
+karakter: pencabutan seperti itu berlaku di semua server setelah tidak ada lagi
+server rilis sebelumnya.
 
 > **`dartisan cache:clear` dan `Cache.flush()` juga menghapus id yang sudah
 > dicabut** bila `CACHE_STORE` adalah `file`, `database`, `redis`, atau
@@ -192,12 +203,13 @@ nanti.
 
 Dengan `CACHE_STORE=file`, pencabutan sudah tersimpan di disk sebelum
 `invalidate()` selesai, sehingga listrik yang padam tepat setelah logout
-tidak membatalkannya (kecuali disk mengonfirmasi data yang belum ditulisnya).
-Id yang dicabut tetap dianggap dicabut walaupun filenya rusak: hanya logout
-yang menulis file itu, jadi token-nya dijawab `401`. File yang tidak bisa
-dibaca (karena izinnya) dijawab `503`, seperti di atas. Menghapus file itu,
-atau menjalankan `dartisan cache:clear`, berarti melupakan pencabutannya:
-lakukan hanya bila token-nya sudah kedaluwarsa.
+tidak membatalkannya (kecuali disk mengonfirmasi data yang belum
+ditulisnya). Id yang dicabut tetap dianggap dicabut walaupun filenya rusak,
+atau `value`-nya di tabel `cache` pada `CACHE_STORE=database`: hanya logout
+yang menulisnya, jadi token-nya dijawab `401`. File yang tidak bisa dibaca
+(karena izinnya) dijawab `503`, seperti di atas. Menghapus file itu, atau
+menjalankan `dartisan cache:clear`, berarti melupakan pencabutannya: lakukan
+hanya bila token-nya sudah kedaluwarsa.
 
 Panggil `invalidate()` sebelum pekerjaan yang lambat di route logout. Bila
 request mencapai batas waktunya sebelum pemanggilan itu, client menerima `503`
@@ -207,8 +219,8 @@ Di Linux, token EdDSA ditandatangani dan diverifikasi oleh `libcrypto` sistem
 (OpenSSL 3, `libcrypto.so.3`): token yang sama byte demi byte, sekitar dua
 puluh kali lebih cepat daripada implementasi Dart (sekitar 0,05 ms untuk
 menandatangani token dan 0,1 ms untuk memverifikasinya, bukan 2 ms). Jika library itu tidak ada (image container slim mungkin tidak
-menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`,
-implementasi Dart yang menandatangani dan memverifikasi.
+menyertakannya), di sistem lain, atau dengan `DARAVEL_NATIVE_CRYPT=false`
+di environment proses (tidak dibaca dari `.env`), implementasi Dart yang menandatangani dan memverifikasi.
 
 ### Register, login, dan logout dengan JWT
 
@@ -338,7 +350,7 @@ sistem yang menandatangani dan memverifikasi, sekitar tiga puluh kali lebih
 cepat daripada implementasi Dart (`pointycastle`): sekitar 0,15 ms, bukan
 6 ms, untuk memverifikasi token, begitu pula dengan kunci yang dibaca dari
 PEM, yang kunci publiknya diturunkan OpenSSL. Di tempat lain, atau dengan
-`DARAVEL_NATIVE_CRYPT=false`, implementasi Dart yang bekerja. Verifikasi
+`DARAVEL_NATIVE_CRYPT=false` di environment, implementasi Dart yang bekerja. Verifikasi
 memberi jawaban yang sama di kedua cara: untuk sedikit tanda tangan tidak
 sah yang dilaporkan OpenSSL sebagai error alih-alih penolakan (5 dari 262
 vektor Wycheproof), implementasi Dart yang menjawab. Tanda tangan ECDSA tidak
@@ -395,8 +407,8 @@ dicantumkan dalam bentuk `base64:`. Guard yang pindah dari `APP_KEY` ke
 `JWT_SECRET` miliknya sendiri mencantumkan `APP_KEY` itu dengan cara yang
 sama. Setelah token yang ditandatangani secret lama sudah kedaluwarsa
 (`JWT_TTL`), hapus secret itu: sejak saat itu token yang
-ditandatanganinya ditolak. Daftar ini tidak dibaca dengan
-`JWT_ALGO=EdDSA`.
+ditandatanganinya ditolak. Daftar ini hanya dibaca untuk HS256,
+tidak dengan `JWT_ALGO=EdDSA` atau `ES256`.
 
 Secret lama memverifikasi token apa pun `kid` di header-nya, sehingga
 `JWT_KID` boleh tetap, berganti, muncul, atau hilang saat rotasi: token
@@ -575,7 +587,8 @@ yang dijawab `503` dengan `Retry-After` 1 sampai 3 detik.
 Di Linux, bcrypt dijalankan oleh library C milik sistem (`crypt_rn` dari
 libxcrypt, implementasi yang juga dipakai PHP), sehingga biaya sebuah login
 sama dengan di Laravel; di sistem lain, atau dengan
-`DARAVEL_NATIVE_CRYPT=false`, implementasi Dart menghasilkan hash yang sama
+`DARAVEL_NATIVE_CRYPT=false` di environment proses (tidak dibaca dari `.env`),
+implementasi Dart menghasilkan hash yang sama
 sekitar 1,5 kali lebih lambat. Keduanya membaca hash `$2a$`, `$2b$`, dan
 `$2y$`, dan memakai 72 byte pertama sebuah password, seperti PHP.
 

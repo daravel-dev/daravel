@@ -7,6 +7,8 @@ import 'package:daravel_test/daravel_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 const String appKey = 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
 /// Wins every session lottery.
@@ -59,13 +61,23 @@ void main() {
           )
           .create();
 
+  // Deleted after the groups below have shut their application down.
+  final directories = <Directory>[];
+  tearDownAll(() async {
+    for (final directory in directories) {
+      await deleteTempDirectory(directory);
+    }
+  });
+  Directory directory() {
+    final made = Directory.systemTemp.createTempSync('session_gc_refresh_');
+    directories.add(made);
+    return made;
+  }
+
   final runs = <String, Application Function()>{
     'SQLite': () => build({
       'DB_CONNECTION': 'sqlite',
-      'DB_DATABASE': p.join(
-        Directory.systemTemp.createTempSync('session_gc_refresh_').path,
-        'db.sqlite',
-      ),
+      'DB_DATABASE': p.join(directory().path, 'db.sqlite'),
     }),
     if (pg != null && pg.isNotEmpty)
       'PostgreSQL': () => build({'DB_CONNECTION': 'pgsql', 'DB_URL': pg}),

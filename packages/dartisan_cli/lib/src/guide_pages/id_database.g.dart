@@ -77,6 +77,26 @@ meminjamnya mendapat nilai tersebut. Batasi ke transaksi (`SET LOCAL` di
 PostgreSQL di dalam `DB.transaction`), atau, di MySQL, pasang di setiap
 koneksi dengan `DB_INIT_COMMANDS` atau `onConnectionOpen`.
 
+MySQL dan MariaDB tidak punya `SET LOCAL` yang berakhir bersama transaksi,
+dan rollback tidak membatalkan sebuah `SET`. Untuk pengaturan yang
+menentukan penulisan mana yang diperiksa server (`foreign_key_checks`,
+`unique_checks`, `check_constraint_checks`, `sql_mode`), driver yang
+mengurusnya: jika sebuah `DB.transaction` mengubah salah satunya, koneksinya
+ditutup di akhir, baik transaksi itu commit, gagal, melewati timeout, maupun
+dibatalkan, dan query berikutnya mendapat koneksi lain dengan pengaturan
+biasa. Pengaturan yang diubah di dalam stored procedure atau lewat `PREPARE`
+dan `EXECUTE` tidak terlihat oleh driver: kembalikan sendiri.
+
+```dart
+await DB.transaction(() async {
+  await DB.statement('SET FOREIGN_KEY_CHECKS = 0');
+  await DB.table('categories').insert(rows); // Parents may come later.
+});
+```
+
+Server tidak memeriksa belakangan apa yang ditulis selama itu, dan `SET` di
+luar `DB.transaction` tetap menempel pada koneksinya seperti sebelumnya.
+
 ### Zona waktu session
 
 Daravel menulis dan membaca setiap tanggal sebagai UTC. MySQL dan MariaDB
@@ -280,10 +300,11 @@ ditulis.
 `infinity` dan `-infinity` PostgreSQL, di kolom `date`, `timestamp`, atau
 `timestamptz`, bukan tanggal yang bisa disimpan `DateTime`. Baris hasil query
 memberikannya sebagai teks, `'infinity'`, seperti PDO, juga di dalam array di
-samping `DateTime` lainnya. Cast tanggal melempar `FormatException` untuk nilai
-itu, seperti Carbon di Laravel, dan begitu juga `toJson` model tersebut. Untuk
-kolom yang berisi nilai itu, jangan pakai cast tanggal, atau tentukan artinya
-bagi aplikasi:
+samping `DateTime` lainnya. Hal yang sama berlaku untuk tanggal setelah
+September 275760, batas akhir `DateTime` (`'5874897-01-01'`). Cast tanggal
+melempar `FormatException` untuk nilai itu, seperti Carbon di Laravel, dan
+begitu juga `toJson` model tersebut. Untuk kolom yang berisi nilai itu, jangan
+pakai cast tanggal, atau tentukan artinya bagi aplikasi:
 
 ```dart
 // Tidak pernah berakhir: null.
@@ -292,6 +313,11 @@ bagi aplikasi:
   set: Cast.dateTime.set,
 ),
 ```
+
+`daterange`, `tsrange`, atau `tstzrange` dengan batas seperti itu dibaca sebagai
+teks seluruh range (`'[2024-01-01,infinity)'`), yang bisa ditulis kembali apa
+adanya. Range lainnya, juga yang terbuka (`[2024-01-01,)`), adalah `DateRange`
+atau `DateTimeRange` dari `package:postgres`.
 
 ## Driver dan koneksi
 
@@ -402,7 +428,7 @@ dan MySQL/MariaDB, dengan nama-nama libpq:
 | `disable` (MySQL: `DISABLED`) | tanpa TLS | tanpa TLS |
 | `require` (MySQL: `REQUIRED`, `PREFERRED`) | TLS, sertifikat tidak diperiksa | TLS, sertifikat tidak diperiksa, kecuali CA diberikan |
 | `verify-full`, `verify-ca` (MySQL: `VERIFY_IDENTITY`, `VERIFY_CA`) | TLS, sertifikat dan nama host diperiksa (`verify-ca` juga, dengan peringatan saat boot) | TLS, sertifikat dan nama host diperiksa |
-| tidak diisi | tanpa TLS | tanpa TLS; dengan CA, seperti `verify-full` |
+| tidak diisi | tanpa TLS; dengan CA, seperti `verify-full` | tanpa TLS; dengan CA, seperti `verify-full` |
 | `prefer`, `allow` | tanpa TLS, dengan peringatan saat boot | seperti `require` |
 | nilai lain | ditolak, dengan menyebut keenam mode (`required` dulu berarti tanpa TLS): saat boot untuk koneksi default, saat pertama dipakai untuk koneksi lain | di `DB_SSLMODE`, berawalan `verify`: seperti `verify-full`; selain itu seperti `require`; keduanya dengan peringatan saat boot. Di `DB_URL`: ditolak |
 
@@ -422,7 +448,9 @@ PostgreSQL mengambil CA yang menandatangani sertifikat server dari
 `DB_SSLROOTCERT` (`?sslrootcert=` di `DB_URL`), serta sertifikat client dari
 `DB_SSLCERT` dengan key-nya di `DB_SSLKEY`, nama yang diteruskan
 `PostgresConnector` Laravel ke libpq; file yang tidak bisa dibaca membuat
-koneksi gagal dengan error yang menyebut nama pengaturannya. `require`
+koneksi gagal dengan error yang menyebut nama pengaturannya. CA tanpa
+`DB_SSLMODE` berarti server diverifikasi (`verify-full`); sampai 1.31
+koneksinya saat itu tetap tanpa TLS. `require`
 bersama `DB_SSLROOTCERT` ditolak: libpq memeriksa rantai sertifikat untuk
 pasangan itu (seperti `verify-ca`), dan driver ini tidak bisa memeriksanya
 tanpa nama host. Pakai `verify-full` untuk memeriksa sertifikat, atau hapus
@@ -888,6 +916,35 @@ Laravel dan aplikasi Daravel bisa berbagi satu catatan. Command: `migrate`,
 `bool get withinTransaction` dengan false (`$withinTransaction` dari
 Laravel).
 
+Di PostgreSQL dan SQLite, migrasi yang gagal tidak meninggalkan apa pun. MySQL
+dan MariaDB melakukan commit pada setiap `CREATE`, `ALTER`, `DROP`, dan
+`TRUNCATE`, dan sesudahnya tidak ada transaksi yang terbuka. Migrasi yang gagal
+setelah itu meninggalkan tabelnya dan tidak tercatat, sehingga `migrate`
+berikutnya berhenti di tabel yang sudah ada: batalkan perubahan itu dengan
+tangan, dan isi setiap migrasi dengan satu perubahan skema saja. Baris yang
+ditulis setelah statement itu juga tetap ada, sampai `DB.transaction`
+berikutnya: transaksi dibuka kembali di sana, dan kegagalan membatalkan semua
+yang terjadi sejak titik itu. Jadi, tulis baris milik tabel baru di dalam
+`DB.transaction`. Migrasi yang hanya mengubah data tetap dibatalkan seluruhnya
+di sana, sedangkan Laravel, yang tidak membuka transaksi untuk migrasi di
+MySQL, menyimpan separuh pertamanya.
+
+`DB.transaction` masih gagal dengan `SAVEPOINT ... does not exist` (1305) di
+MySQL dan MariaDB bila didahului salah satu dari ini: skrip `DB.unprepared`,
+`CALL`, `LOCK TABLES` atau `FLUSH`, `COMMIT` atau `ROLLBACK` yang Anda tulis
+sendiri, `SET autocommit`, atau `CREATE`, `ALTER`, atau `DROP` yang gagal dan
+error-nya Anda tangkap; di MySQL juga `CREATE` atau `DROP` untuk trigger,
+procedure, function, atau event. Error itu muncul setiap kali Daravel tidak bisa
+memastikan bahwa hanya statement seperti itu yang mengakhiri transaksinya. Untuk
+skrip, procedure, atau trigger,
+beri migrasinya `bool get withinTransaction => false`.
+
+Di luar migrasi, isi `DB.transaction` yang mengirim `COMMIT` atau `ROLLBACK`
+sebagai SQL, juga di dalam skrip, sudah mengakhiri transaksinya di MySQL dan
+MariaDB. Statement berikutnya gagal dan tidak dikirim, kecuali bila itu
+`START TRANSACTION` atau `BEGIN`. Untuk commit, biarkan isinya selesai; untuk
+rollback, lempar exception.
+
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
 database dari awal sampai akhir. Jadi bila dua rilis mulai bersamaan, atau
@@ -924,7 +981,12 @@ beberapa langkah. Seeding (`--seed`) berjalan setelah lock dilepas.
   30 detik. Migrasi yang menghitung selama lima menit tanpa meng-await apa
   pun juga dianggap diam: command lalu berhenti sebelum migrasi berikutnya.
 - Bila koneksi lock putus di tengah migrasi, migrasi itu diselesaikan dan
-  command berhenti sebelum migrasi berikutnya.
+  command berhenti sebelum migrasi berikutnya. Rilis lain yang mendapat lock
+  itu sementara migrasi masih berjalan akan menunggu sampai selesai, paling
+  lama `DB_MIGRATION_LOCK_TIMEOUT` detik, lalu melewatinya dan mencetak
+  `Skipped:` beserta namanya. Ini tidak berlaku untuk migrasi dengan
+  `withinTransaction` false: rilis lain bisa menjalankannya untuk kedua
+  kalinya, jadi tulislah agar aman dijalankan dua kali (`IF NOT EXISTS`).
 - PgBouncer dalam mode transaction aman, karena lock-nya milik transaksi,
   bukan milik sesi; `idle_transaction_timeout`-nya, bila diisi, harus lebih
   lama dari migrasi Anda. Pool-nya perlu dua koneksi server untuk setiap
@@ -980,7 +1042,11 @@ primary key, foreign key, dan kolom-kolom di dalam index:
 - `change()` menyatakan ulang tipe, `nullable()`, default, dan
   `autoIncrement` sebuah kolom, seperti di Laravel. Primary key, `UNIQUE`,
   foreign key, collation, dan `CHECK` kolom itu tetap ada; hanya daftar
-  nilai `enumeration` yang diganti.
+  nilai `enumeration` yang diganti. Daravel mengenali daftarnya sendiri dari tipe
+  (`VARCHAR(255)`) dan bentuknya, `CHECK ("status" IN ('a', 'b'))` tanpa nama.
+  Bila daftar itu hilang tanpa pengganti, `migrate` memberitahukannya. Daftar yang
+  Anda tulis sendiri aman bila diberi nama:
+  `CONSTRAINT known_status CHECK (...)`.
 - `renameColumn` ikut mengganti nama kolom di index, trigger, view, dan
   foreign key tabel lain. Di dalam rebuild, ini butuh SQLite 3.25.
 - `dropColumn` menghapus index, `UNIQUE`, dan foreign key yang memuat kolom
@@ -1010,7 +1076,8 @@ perubahan itu
 (`ALTER TABLE posts RENAME CONSTRAINT posts_kind_check TO posts_kind_known`),
 atau tambahkan lagi di migration baru sesudah perubahan yang sudah
 dijalankan. Mengedit migration yang sudah dijalankan di production hanya
-membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, `migrate`
+membantu database baru. Bila sebuah daftar dihapus tanpa pengganti, atau daftar
+kedua pada kolom itu ikut terhapus bersama daftar yang diganti, `migrate`
 mencetak constraint itu beserta statement untuk mengembalikannya.
 Selengkapnya di [Upgrade](upgrading.md#postgresql).
 
@@ -1406,10 +1473,16 @@ await DB.transaction(() async {
 ```
 <!-- /include -->
 
+Query berjalan sebagaimana adanya saat Anda memanggilnya, dan subquery dihitung
+sebagaimana adanya saat Anda memberikannya ke query lain: apa yang ditambahkan ke
+kedua builder itu sesudahnya hanya berlaku untuk pemakaian berikutnya.
+
 Transaksi mengikuti zone: pemanggilan bersarang menjadi savepoint, dan
-callback after-commit (`App.make<DatabaseManager>().afterCommit(...)`, yang
-dipakai job di queue dan `Event.dispatchAfterCommit`) hanya berjalan saat
-transaksi terluar di-commit.
+callback after-commit (`DB.afterCommit(callback)`, yang dipakai job di queue
+dan `Event.dispatchAfterCommit`) hanya berjalan saat transaksi terluar
+di-commit, dan langsung berjalan di luar transaksi. `DB.afterRollback(callback)`
+adalah kebalikannya: membatalkan pekerjaan di luar database saat level-nya
+di-rollback.
 
 `DB.transactionLevel()` menyebutkan berapa level yang sedang terbuka
 (`DB::transactionLevel()` dari Laravel: 0 di luar, 1 di dalam transaksi,
@@ -1450,15 +1523,17 @@ yang tidak bisa dilakukan PHP, jadi tiga aturan menjaganya tetap aman:
   dan tidak mengirim job apa pun, karena pekerjaan bersarangnya belum punya
   hasil akhir.
 - Callback milik transaksi bersarang (`DB.afterRollback`, dan `afterCommit`
-  dalam test dengan `refreshDatabase`) berjalan lebih dulu: query dan
-  transaksi bersarang berikutnya dari body di sekitarnya menunggu sampai
-  callback itu selesai. Karena itu, di dalam callback, atau di dalam
-  transaksi yang dimulainya, jangan menunggu pekerjaan body tersebut (query,
-  `Cache.remember` yang sudah dimulainya, transaksi bersarang, atau server
-  yang dijalankan test dan membaca database): keduanya akan saling menunggu,
-  sampai `timeout:` transaksi atau selamanya. `await` transaksi yang dimulai
-  callback, dan kerjakan apa yang membutuhkan body itu setelah
-  `DB.transaction` bersarang selesai.
+  dalam test dengan `refreshDatabase`) berjalan sebelum transaksi bersarang
+  berikutnya di level yang sama dimulai. Karena itu, di dalam callback
+  jangan menunggu transaksi berikutnya itu, atau query yang dipanggil
+  setelahnya: keduanya akan saling menunggu, sampai `timeout:` transaksi di
+  sekitarnya atau selamanya. Kerjakan hal seperti itu setelah keduanya
+  selesai. Query lain di level itu tidak menunggu callback, hanya transaksi
+  yang sedang dibuka callback itu. `await` transaksi yang dimulai di dalam
+  callback, dan jangan menunggu pekerjaan transaksi di sekitarnya dari dalam
+  transaksi itu: bila sepuluh detik tidak menjalankan query sementara
+  pekerjaan di luar callback menunggunya, transaksi itu di-rollback dengan
+  `StateError`.
 
 Transaksi menahan koneksinya sampai selesai, sehingga body yang menunggu
 panggilan eksternal yang lambat bisa menghabiskan pool.
@@ -1662,15 +1737,32 @@ Beberapa worker yang mengambil baris dengan `where(...).limit(10).update(...)`
 pada saat yang sama mendapat baris yang berbeda. PostgreSQL memerlukan dua
 pernyataan untuk penulisan dengan limit, offset, atau join, dalam satu
 transaksi: yang pertama mengunci barisnya, yang kedua menulisnya. Di dalam
-`DB.transaction`, keduanya berjalan dalam sebuah savepoint.
+`DB.transaction`, keduanya berjalan dalam sebuah savepoint. Penguncian itu
+memerlukan `SELECT` pada tabelnya dan `UPDATE` pada paling sedikit satu kolomnya,
+juga untuk `delete`: role yang hanya boleh menghapus mendapat `QueryException`
+(`permission denied`). Dengan row level security, `delete` dengan limit melewati
+baris yang tidak boleh di-update role itu menurut policy mana pun, tanpa error.
 
-Tiga hal tidak terlihat oleh query builder. Tabel SQLite yang mendeklarasikan
-kolomnya sendiri bernama `_rowid_` menutupi alamat barisnya: limit atau join
-menulis semua baris yang nilainya sama di kolom itu. Foreign table PostgreSQL
+Tabel SQLite yang punya kolom sendiri bernama `_rowid_`, `rowid`, dan `oid`,
+ketiganya, menutupi alamat barisnya: limit atau join padanya menghasilkan
+`UnsupportedError`.
+
+Dua hal tidak terlihat oleh query builder. Foreign table PostgreSQL
 di atas tabel remote yang dipartisi punya alamat yang sama untuk baris dari
 partisi yang berbeda. Dan fungsi yang di-select dan mengembalikan beberapa
 baris (`unnest`) tidak dihitung: limit menghitung baris tabelnya. Dalam kasus
 ini pun, tulis barisnya menurut key.
+
+`insert`, `insertOrIgnore`, `insertGetId`, dan `upsert` menulis baris yang Anda
+berikan. Kondisi pada query-nya tidak ikut menentukan, jadi query yang punya
+`where`, `join`, `having`, `limit`, `offset`, `union`, atau `fromSub` ditolak
+dengan `UnsupportedError`, sedangkan Laravel mengabaikannya. Isikan nilainya ke
+barisnya, atau pakai `update()`:
+
+```dart
+await DB.table('items').upsert({'shop_id': 1, 'sku': 'a', 'stock': 3}, ['shop_id', 'sku']);
+await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
+```
 
 ## Mencocokkan pola
 
@@ -1801,6 +1893,12 @@ Path hanya berisi key dan indeks biasa (`items[0]->id`); selain itu adalah error
 sama seperti kolom yang tidak valid. Update mempertahankan key lain dan tipe JSON
 nilainya, juga pada kolom `NULL`. Path bersarang butuh induknya di PostgreSQL dan
 MySQL, sama seperti Laravel; SQLite membuatnya.
+
+`whereJsonContains` menerima sebuah nilai, list yang semua elemennya harus ada
+(`['admin', 'editor']`), atau map yang harus menjadi bagian dari objeknya
+(`{'address': {'city': 'Bandung'}}`), di SQLite juga. Baris yang kolom atau
+path-nya `NULL` tidak cocok dengan kondisi itu maupun kebalikannya
+(`not: true`).
 
 Satu kolom utuh menerima `Map` sebagai JSON di semua driver, pada `insert`,
 `update`, `upsert`, dan binding, sehingga baris yang sama menyimpan hal yang
@@ -1938,18 +2036,25 @@ tempat lain.
 
 Transaksi yang dimulai skrip atau procedure (`CALL`) harus berakhir di
 panggilan yang sama; untuk transaksi yang mencakup beberapa panggilan, pakai
-`DB.transaction`. Di luar `DB.transaction`, PostgreSQL me-rollback transaksi
-yang dibiarkan terbuka, dan panggilannya gagal. MySQL dan MariaDB
-me-rollback-nya hanya bila skrip `DB.unprepared` gagal. Skrip yang selesai
-tanpa `COMMIT`, atau procedure yang selesai atau gagal sebelum `COMMIT`-nya,
-membiarkan transaksinya terbuka di koneksi pool, untuk query mana pun yang
-mendapat koneksi itu berikutnya. Di SQLite, yang
-punya satu koneksi, transaksinya tetap terbuka untuk query berikutnya.
+`DB.transaction`. Di luar `DB.transaction`, di PostgreSQL, MySQL, dan
+MariaDB, panggilan yang membiarkan transaksi terbuka gagal, dan transaksinya
+di-rollback: koneksinya ditutup dan tidak kembali ke pool. Di MySQL dan
+MariaDB, query yang hanya mematikan autocommit berhasil, tetapi koneksinya
+juga ditutup, dan log menyebutnya satu kali. Kecualinya koneksi yang sejak
+dibuka autocommit-nya mati, misalnya lewat `init_commands`. SQLite punya satu
+koneksi, dan di sana transaksinya tetap terbuka untuk query berikutnya.
 
 Placeholder di SQL mentah yang memakai binding (`?`, `:name`) dicari dengan
 pemindaian yang mengenal tanda kutip, tetapi tidak mengenal escape backslash
 MySQL (`'it\'s'`) atau komentar: di SQL seperti itu, jangan menulis literal
 ber-`\'` atau `:name` di dalam komentar, dan kirim nilai sebagai binding.
+
+Di PostgreSQL `?` juga operator milik `jsonb`. Tulis sebagai `??` di SQL mentah,
+seperti dengan PDO di Laravel; `??|` dan `??&` adalah `?|` dan `?&`:
+
+```dart
+await DB.table('users').whereRaw("meta ?? 'admin' AND id = ?", [42]).get();
+```
 
 - MySQL dan MariaDB memeriksa setiap teks statement baru yang dikirim tanpa
   binding dengan sebuah prepare yang langsung ditutup, lalu mengingat teks
@@ -2050,8 +2155,9 @@ setelah percobaan pertama, sehingga pada percobaan kedua `save()` tidak menemuka
 apa pun untuk ditulis dan transaksi di-commit tanpa perubahan itu, sedangkan
 `n = n + 1` terhitung dua kali.
 
-Di MySQL dan MariaDB, deadlock (dan error 1020 di MariaDB 11.6 ke atas, saat baris
-sudah berubah sejak transaksi pertama kali membaca) membatalkan seluruh transaksi.
+Di MySQL dan MariaDB, deadlock (juga error 1206, tabel lock yang penuh, dan error
+1020 di MariaDB 11.6 ke atas, saat baris sudah berubah sejak transaksi pertama
+kali membaca) membatalkan seluruh transaksi.
 Karena itu, tangkap error-nya di luar `DB.transaction`, bukan di dalamnya: setelah
 error itu, semua statement berikutnya di dalam callback gagal, begitu juga
 commit-nya.
@@ -2267,7 +2373,18 @@ DB.listenTransactions((event) {
 
 Aplikasi juga mengirimnya sebagai event `TransactionBeginning`,
 `TransactionCommitted`, dan `TransactionRolledBack`, untuk `Event.listen`. Listener
-yang gagal tidak memengaruhi transaksi.
+yang gagal tidak memengaruhi transaksi; error-nya dicatat di log sebagai
+warning. Callback `DB.listenTransactions` berjalan langsung di tempat: yang
+melempar error saat transaksi atau savepoint dimulai membuatnya di-rollback, dan
+yang melempar error setelah commit membuat `DB.transaction` melempar error,
+sementara barisnya sudah ter-commit.
+
+Listener yang menulis ke database sebaiknya melakukannya setelah transaksi
+terluar berakhir (`depth` 1). Event dengan `depth` lebih tinggi datang saat
+transaksi di sekitarnya masih terbuka, dan transaksi itu tidak menunggu listener
+async: jika `DB.transaction` milik listener masih terbuka saat body selesai,
+body itu di-rollback, sama seperti
+[transaksi bersarang lain yang dibiarkan terbuka](#query).
 
 ## Tanggal dalam query
 
@@ -2288,10 +2405,16 @@ Masing-masing punya bentuk `orWhere…`, di `DB.table(...)` dan di query
 model.
 
 `DateTime` yang di-bind ke query (di `where`, `insert`, `update`, atau SQL
-mentah) dikirim dalam UTC. Di SQLite dan MySQL nilainya ditulis seperti
+mentah) dikirim dalam UTC, begitu juga setiap `DateTime` di dalam list untuk
+array PostgreSQL. Di kolom `date` yang tersimpan adalah harinya dalam UTC: di
+mesin sebelah timur UTC, `DateTime(2024, 1, 2)` menjadi 1 Januari, jadi tulis
+sebuah hari sebagai `DateTime.utc(2024, 1, 2)`. Kolom teks PostgreSQL
+menyimpan ISO 8601, `2024-07-01T17:30:00.000Z`.
+
+Di SQLite dan MySQL sebuah `DateTime` ditulis seperti
 `Grammar::getDateFormat()` dari Laravel menulisnya, `Y-m-d H:i:s` tanpa
-pecahan detik, sama dengan yang disimpan oleh cast model dan timestamp:
-SQLite membandingkan tanggal sebagai teks, sehingga satu format menjaga
+pecahan detik, sama dengan yang disimpan oleh cast model dan timestamp: SQLite
+membandingkan tanggal sebagai teks, sehingga satu format menjaga
 `where('ends_at', '>=', now)` tetap benar. Daravel 1.26 dan sebelumnya
 mem-bind ISO 8601 di SQLite (`2026-11-05T17:40:36.052371Z`), yang terurut
 setelah nilai mana pun di hari yang sama. Nilai seperti itu tetap terbaca
@@ -2403,10 +2526,11 @@ setiap baris yang dihitung, seperti di Laravel.
 `count()` dan agregat lainnya membaca union, atau query dengan `having`,
 dengan cara yang sama: `sum('total')` menjumlahkan kolom `total` dari
 baris-barisnya, dan `limit`-nya berlaku. SQL mentah (`sum(DB.raw('n * 2'))`)
-juga membaca baris-baris itu, dan pada join tanpa `select()` isinya hanya
-kolom dari tabel query itu sendiri: tulis `sum('item_id')`, atau pilih apa
-yang dijumlahkan. `distinct().count()` adalah jumlah
-baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
+juga membaca baris-baris itu. Pada join tanpa `select()`, nama kolom,
+`sum('item_id')` atau `sum(DB.raw('item_id'))`, boleh berasal dari tabel mana
+pun, asalkan hanya ada di satu tabel; SQL mentah lainnya hanya menemukan kolom
+dari tabel query itu sendiri, jadi pilih apa yang dijumlahkan.
+`distinct().count()` adalah jumlah baris yang berbeda. Laravel mengabaikan `distinct()` di sana dan di total
 `paginate()`. Setelah `groupBy()` saja, `count()` adalah hitungan grup
 pertama, seperti di Laravel; jumlah grupnya adalah
 `(await query.get()).length`, atau total sebuah halaman.

@@ -70,7 +70,15 @@ final class StripeGateway implements PaymentGateway {
       for (final MapEntry(:key, :value) in request.metadata.entries)
         'metadata[$key]': '$value',
     };
-    final response = await _http.post(
+    var http = _http;
+    if (request.idempotencyKey case final key?) {
+      // Stripe answers a repeated key with the session of the first request,
+      // and refuses one that comes with other fields: those are another
+      // session, so the fields are part of the key.
+      final fields = hmacSha256Hex(key, jsonEncode(form)).substring(0, 32);
+      http = http.withHeaders({'Idempotency-Key': '$key-$fields'});
+    }
+    final response = await http.post(
       '$baseUrl/v1/checkout/sessions',
       form: form,
     );
@@ -200,6 +208,7 @@ final class StripeGateway implements PaymentGateway {
           (session['payment_method_types'] as List<Object?>?)?.firstOrNull
               as String?,
       reference: session['id'] as String?,
+      checkoutReference: session['id'] as String?,
       raw: session,
     );
   }

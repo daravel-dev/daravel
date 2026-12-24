@@ -53,21 +53,7 @@ final class QueueWorkCommand extends DaravelCommand {
 
   @override
   Future<int> run() async {
-    int code;
-    try {
-      code = await _work();
-    } on Object catch (error) {
-      if (!_mustEnd) {
-        rethrow;
-      }
-      stderr.writeln('queue:work: $error');
-      code = 1;
-    }
-    if (_mustEnd) {
-      // At once, whatever the worker returned: the scheduler's next one would
-      // take the retry and run it beside the first handler.
-      await CommandRun.endScheduler();
-    }
+    final code = await _work();
     if (code == 1) {
       // A restart: the process manager must not wait for what the jobs left
       // running before it starts a fresh worker.
@@ -75,11 +61,6 @@ final class QueueWorkCommand extends DaravelCommand {
     }
     return code;
   }
-
-  /// Whether a job went back on its queue while its handler still runs.
-  bool _released = false;
-
-  bool get _mustEnd => _released && CommandRun.isScheduler;
 
   Future<int> _work() => withApp((app) async {
     final r = argResults!;
@@ -108,17 +89,42 @@ final class QueueWorkCommand extends DaravelCommand {
       stopWhenEmpty: r['stop-when-empty'] as bool || r['once'] as bool,
       memory: memory,
     );
+    // ignore: invalid_use_of_internal_member (a scheduled worker)
+    final scheduler = Scheduler.current;
+    // ignore: invalid_use_of_internal_member (a scheduled worker)
+    if (scheduler?.restarting ?? false) {
+      stdout.writeln('The scheduler ends for a restart; no job is taken.');
+      return 0;
+    }
     final manager = App.make<QueueManager>();
-    final released = manager.processor.timedOutAndReleased;
+    final processor = manager.processor;
     final worker = QueueWorker(manager, logger: app.logger);
+    void Function()? forget;
+    if (scheduler != null) {
+      processor
+        // ignore: invalid_use_of_internal_member (a scheduled worker)
+        ..onHandlerLeft = scheduler.restart
+        // ignore: invalid_use_of_internal_member (a scheduled worker)
+        ..onStillReserved = scheduler.restartNow;
+      // ignore: invalid_use_of_internal_member (a scheduled worker)
+      forget = scheduler.onRestart(worker.stop);
+    }
+    final before = processor.timedOutAndReleased;
     final stopWatching = watchStopSignals(worker.stop);
-    final code = await worker.run(options).whenComplete(stopWatching);
-    _released = manager.processor.timedOutAndReleased > released;
-    if (_released && !CommandRun.endsProcess) {
+    final int code;
+    try {
+      code = await worker.run(options).whenComplete(stopWatching);
+    } finally {
+      forget?.call();
+    }
+    if (processor.timedOutAndReleased > before &&
+        scheduler == null &&
+        !CommandRun.endsProcess) {
       app.logger.warning(
-        'queue:work released a job whose handler still runs in this process, '
-        'which goes on: the retry may run beside it. Run queue:work in a '
-        'process of its own when its jobs can time out.',
+        'A job of queue:work timed out and can run again, but its handler '
+        'still runs in this process, which goes on: the retry may run beside '
+        'it. Run queue:work in a process of its own when its jobs can time '
+        'out.',
       );
     }
     stdout.writeln('Processed ${worker.processed} job(s).');
@@ -622,16 +628,16 @@ final class ScheduleRunCommand extends DaravelCommand {
     final code = await withApp((app) async {
       // Each result as it comes: with sub-minute tasks the run lasts until
       // their last tick of the minute.
-      late final Scheduler scheduler;
-      scheduler = app.scheduler(
-        commandRunner: (command, args) => CommandRun.scheduled(
-          scheduler,
-          () => dartisan.runNamed(command, args),
-        ),
+      final scheduler = app.scheduler(
+        commandRunner: dartisan.runNamed,
         onResult: (result) => stdout.writeln(
           '${_timestamp(Clock.now())} Running [${result.task.name}] ... '
           '${_status(result)}',
         ),
+      );
+      _mayRestart(
+        scheduler,
+        'schedule:run ends with exit code 1, and the next one runs as usual',
       );
       // SIGTERM (and SIGINT) start nothing new and drain what runs, as
       // schedule:work does.
@@ -645,12 +651,16 @@ final class ScheduleRunCommand extends DaravelCommand {
         // never answers), and the background tasks before the application
         // shuts down.
         final abandoned = await scheduler.finish();
-        await CommandRun.unlessEnding();
-        if (abandoned > 0) {
+        // ignore: invalid_use_of_internal_member (schedule:run ends)
+        final restarting = scheduler.restarting;
+        if (abandoned > 0 || restarting) {
           // Tasks still running after the drain had their locks released:
           // end them with the process rather than let them run on
-          // unprotected, once the shutdown is done or [_cleanup] passed.
-          final code = (results?.any((r) => r.error != null) ?? true) ? 1 : 0;
+          // unprotected, once the shutdown is done or [_cleanup] passed. So
+          // does the handler of a job that waits for its end.
+          final failed = results?.any((r) => r.error != null) ?? true;
+          // A worker in the background has no result to tell it.
+          final code = failed || restarting ? 1 : 0;
           deadline = Timer(_cleanup, () => _exitProcess(code));
           return code;
         }
@@ -690,7 +700,18 @@ final class ScheduleRunCommand extends DaravelCommand {
 /// What the shutdown of `schedule:run` and `schedule:work` gets after a
 /// drain that gave up (overlap locks, the application's shutdown, the last
 /// output) before the process ends anyway.
-const Duration scheduleCleanup = Duration(seconds: 10);
+// ignore: invalid_use_of_internal_member (the scheduler's bound counts on it)
+const Duration scheduleCleanup = Scheduler.cleanupTimeout;
+
+/// Lets a worker of [scheduler] ask for a restart, which ends this process as
+/// [after] tells, when it was started for that scheduler; the command returns
+/// where a program or a test runs it.
+void _mayRestart(Scheduler scheduler, String after) {
+  if (CommandRun.endsProcess) {
+    // ignore: invalid_use_of_internal_member (this command ends the process)
+    scheduler.afterRestart = after;
+  }
+}
 
 /// `schedule:work` — runs the scheduler loop in the foreground.
 final class ScheduleWorkCommand extends DaravelCommand {
@@ -737,26 +758,32 @@ final class ScheduleWorkCommand extends DaravelCommand {
   Future<int> run() async {
     Timer? deadline;
     final code = await withApp((app) async {
-      late final Scheduler scheduler;
-      scheduler = app.scheduler(
-        commandRunner: (command, args) => CommandRun.scheduled(
-          scheduler,
-          () => dartisan.runNamed(command, args),
-        ),
+      final scheduler = app.scheduler(commandRunner: dartisan.runNamed);
+      _mayRestart(
+        scheduler,
+        'schedule:work ends with exit code 1, for its process manager to start '
+        'it again',
       );
-      final stopWatching = _watchSignals(() => scheduler.stop(drain: _drain));
+      var signalled = false;
+      final stopWatching = _watchSignals(() {
+        signalled = true;
+        scheduler.stop(drain: _drain);
+      });
       stdout.writeln(
         'Schedule worker started (${app.config.section<AppConfig>().env}).',
       );
       await scheduler.work().whenComplete(stopWatching);
-      await CommandRun.unlessEnding();
-      if (scheduler.abandonedTasks > 0) {
+      // ignore: invalid_use_of_internal_member (schedule:work ends)
+      final restarting = scheduler.restarting;
+      final code = restarting && !signalled ? 1 : 0;
+      if (scheduler.abandonedTasks > 0 || restarting) {
         // Tasks still running after the drain had their locks released:
         // end them with the process rather than let them run on
-        // unprotected, once the shutdown is done or [_cleanup] passed.
-        deadline = Timer(_cleanup, () => _exitProcess(0));
+        // unprotected, once the shutdown is done or [_cleanup] passed. So
+        // does the handler of a job that waits for its end.
+        deadline = Timer(_cleanup, () => _exitProcess(code));
       }
-      return 0;
+      return code;
     });
     if (deadline case final Timer timer) {
       await stdout.flush();
@@ -782,12 +809,12 @@ final class ScheduleInterruptCommand extends DaravelCommand {
   @override
   Future<int> run() => withApp((app) async {
     // The signal goes through the default cache store, which the scheduler
-    // must read from another process: a cluster-wide store, or the file
-    // store (its files are shared by the processes of a machine). A store
-    // in a process's memory never reaches the scheduler, whatever its name.
+    // must read from another process. A store in a process's memory never
+    // reaches the scheduler.
     final cache = App.make<CacheManager>();
     final store = cache.store();
-    if (store.scope != .cluster && store.store is! FileStore) {
+    // ignore: invalid_use_of_internal_member (the rule of the server)
+    if (!store.isShared(instances: false)) {
       stderr.writeln(
         'schedule:interrupt needs a cache store the scheduler shares: the '
         '[${cache.config.defaultStore}] store lives in each process. Set '

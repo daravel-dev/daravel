@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:meta/meta.dart';
 
 import '../query_executor.dart';
+import '../sql_bindings.dart';
 import 'group_limit.dart';
 import 'query_ast.dart';
 import 'sql_tokens.dart';
@@ -40,22 +41,52 @@ final class Compilation {
   }
 
   /// Inlines a raw expression, appending its bindings in order.
+  ///
+  /// Where placeholders are numbered (PostgreSQL), its `?` are written
+  /// `$n`, except in strings, quoted names and comments, and `??` is written
+  /// as the operator `?`, as [SqlBindings.expand] reads them.
   String raw(RawExpression expression) {
-    if (expression.bindings.isEmpty) {
-      return expression.sql;
+    final RawExpression(:sql, bindings: values) = expression;
+    if (grammar.parameter(1) != '?') {
+      return _numbered(sql, values);
     }
-    // Raw fragments use `?`; renumber for dialects with indexed placeholders.
+    // Sent as it is: the server finds its own `?`.
+    bindings.addAll(values.take('?'.allMatches(sql).length));
+    return sql;
+  }
+
+  String _numbered(String sql, List<Object?> values) {
+    if (!sql.contains('?')) {
+      return sql;
+    }
     final buffer = StringBuffer();
     var index = 0;
-    for (var i = 0; i < expression.sql.length; i++) {
-      final char = expression.sql[i];
-      if (char == '?' && index < expression.bindings.length) {
-        buffer.write(bind(expression.bindings[index++]));
+    var inText = false;
+    for (var i = 0; i < sql.length; i++) {
+      final end = SqlBindings.skipText(sql, i);
+      if (end > i) {
+        final text = sql.substring(i, end);
+        inText = inText || text.contains('?');
+        buffer.write(text);
+        i = end - 1;
+      } else if (sql[i] != '?') {
+        buffer.write(sql[i]);
+      } else if (sql.startsWith('?', i + 1)) {
+        buffer.write('?');
+        i++;
       } else {
-        buffer.write(char);
+        buffer.write(index < values.length ? bind(values[index++]) : '?');
       }
     }
-    return buffer.toString();
+    if (inText && index < values.length) {
+      throw ArgumentError.value(
+        sql,
+        'sql',
+        'It has $index placeholder(s) for ${values.length} binding(s): a ? '
+            'inside a string or a comment is text',
+      );
+    }
+    return '$buffer';
   }
 }
 
@@ -472,13 +503,16 @@ abstract class QueryGrammar {
 
   /// The expressions of a raw order, each with its direction (ascending
   /// when it has none) and its share of the bindings.
-  static List<(RawExpression, String)> _rawOrders(RawExpression raw) {
+  List<(RawExpression, String)> _rawOrders(RawExpression raw) {
+    final numbered = parameter(1) != '?';
     final orders = <(RawExpression, String)>[];
     var bound = 0;
     for (final part in Projection.parts(raw.sql)) {
       final match = _rawDirection.firstMatch(part.trim())!;
       final sql = match[1]!;
-      final count = '?'.allMatches(sql).length;
+      final count = numbered
+          ? SqlBindings.countNumbered(sql)
+          : '?'.allMatches(sql).length;
       final end = bound + count > raw.bindings.length
           ? raw.bindings.length
           : bound + count;
@@ -558,7 +592,11 @@ abstract class QueryGrammar {
     BasicWhere(:final column, :final operator, :final value, :final escaped) =>
       '${column is RawExpression ? c.raw(column) : wrap(column)} '
           '${SqlTokens.compiledOperator(operator)} '
-          '${value is RawExpression ? c.raw(value) : c.bind(_operand(column, value))}'
+          '${switch (value) {
+            final RawExpression raw => c.raw(raw),
+            final QueryAst query => _subSelect(query, false, c),
+            _ => c.bind(_operand(column, value)),
+          }}'
           "${escaped ? " ESCAPE '${BasicWhere.likeEscape}'" : ''}",
     ColumnWhere(:final first, :final operator, :final second) =>
       '${wrap(first)} ${SqlTokens.operator(operator)} ${wrap(second)}',
@@ -911,15 +949,39 @@ abstract class QueryGrammar {
       _aggregate.hasMatch(column.sql) &&
       !_subquery.hasMatch(column.sql);
 
-  static final RegExp _ordinal = RegExp(r'^\s*\d+\s*(\s\w.*)?$');
+  // A number alone is a position with a sign or in parentheses too, also
+  // written as `0x1`.
+  static final RegExp _ordinal = RegExp(
+    r'^[\s(+-]*(?:0x[0-9a-f_]+|[\d_]+)[\s)]*(?:(?<![\w.])\w.*)?$',
+    caseSensitive: false,
+    dotAll: true,
+  );
+
+  /// [sql] with a blank for each comment.
+  static String _withoutComments(String sql) {
+    if (!sql.contains('--') && !sql.contains('/*')) {
+      return sql;
+    }
+    final out = StringBuffer();
+    for (var i = 0; i < sql.length;) {
+      final end = SqlBindings.skipText(sql, i);
+      final comment = end > i && (sql[i] == '-' || sql[i] == '/');
+      final next = end > i ? end : i + 1;
+      out.write(comment ? ' ' : sql.substring(i, next));
+      i = next;
+    }
+    return '$out';
+  }
 
   /// Whether [order] is by a position in the select list (`1 desc`), which
   /// a write does not have.
   static bool _isOrdinal(OrderClause order) => switch (order) {
     OrderClause(:final raw?) => Projection.parts(
-      raw.sql,
+      _withoutComments(raw.sql),
     ).any(_ordinal.hasMatch),
-    OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(sql),
+    OrderClause(column: RawExpression(:final sql)) => _ordinal.hasMatch(
+      _withoutComments(sql),
+    ),
     _ => false,
   };
 
@@ -983,14 +1045,37 @@ abstract class QueryGrammar {
   }
 
   /// Where a row of [query]'s table is, which tells it from every other,
-  /// as Laravel's `rowid` and `ctid`. On SQLite `_rowid_`, as a table may
-  /// have a column named `rowid`; on PostgreSQL the `tableoid` too, as the
+  /// as Laravel's `rowid` and `ctid`. On SQLite [QueryAst.rowAddress], as a
+  /// table may have a column named `rowid`; on PostgreSQL the `tableoid` too, as the
   /// partitions of a table repeat each other's `ctid`.
   List<String> _address(QueryAst query) => [
     for (final column
-        in dialect == SqlDialect.sqlite ? ['_rowid_'] : ['tableoid', 'ctid'])
+        in dialect == SqlDialect.sqlite
+            ? [query.rowAddress]
+            : ['tableoid', 'ctid'])
       '${query.tableName}.$column',
   ];
+
+  /// On SQLite the query for the columns that hide the address of a row of
+  /// [query]'s table, when a write of [query] needs it: a column has the
+  /// name before the address does. Null for any other write.
+  @internal
+  CompiledQuery? compileAddressColumns(QueryAst query) {
+    if (dialect != SqlDialect.sqlite || !_narrowed(query)) {
+      return null;
+    }
+    final names = query.table
+        .split(RegExp(r'\s+as\s+', caseSensitive: false))
+        .first
+        .trim()
+        .split('.');
+    return CompiledQuery(
+      'SELECT lower(name) AS name FROM pragma_table_xinfo(?'
+      "${names.length > 1 ? ', ?' : ''}) "
+      "WHERE lower(name) IN ('_rowid_', 'rowid', 'oid')",
+      [names.last, if (names.length > 1) names.first],
+    );
+  }
 
   /// The name of the rows of [_picked].
   String get _pickedName => _quote('${GroupLimit.reservedPrefix}picked');
@@ -1149,7 +1234,64 @@ final class SqliteQueryGrammar extends QueryGrammar {
     if (kind == 'length') {
       return 'json_array_length(${wrap(column)}) $operator ${c.bind(value)}';
     }
-    return '${not ? 'NOT ' : ''}EXISTS (SELECT 1 FROM json_each(${wrap(column)}) WHERE json_each.value = ${c.bind(value)})';
+    // With its path, not through `json_extract`, which gives a string as
+    // bare text that is no JSON.
+    final (target, path) = column.contains('->')
+        ? _jsonParts(column)
+        : (wrap(column), const <String>[]);
+    final json = path.isEmpty
+        ? target
+        : "$target, '${QueryGrammar.jsonPath(path)}'";
+    final candidate = value is Map || value is List
+        ? jsonDecode(jsonEncode(value))
+        : value;
+    // NULL where there is nothing to look in, as PostgreSQL and MySQL
+    // answer: neither the condition nor its negation holds then.
+    return '${not ? 'NOT ' : ''}CASE WHEN ${wrap(column)} IS NOT NULL '
+        'THEN ${_contains(json, 'json_type($json)', candidate, 0, c)} END';
+  }
+
+  /// Whether the JSON at [json] (a value, or a document and a path) of the
+  /// JSON type [type] holds [candidate], as PostgreSQL's `@>` reads it: a
+  /// value among its elements, every element of a list, every key of a map
+  /// with what it holds. [depth] names the `json_each` of each level.
+  String _contains(
+    String json,
+    String type,
+    Object? candidate,
+    int depth,
+    Compilation c,
+  ) {
+    final each = '"__daravel_json_$depth"';
+    String any(String condition) =>
+        'EXISTS (SELECT 1 FROM json_each($json) AS $each WHERE $condition)';
+    String matches(Object? value) => switch (value) {
+      null => "$each.type = 'null'",
+      Map() ||
+      List() => _contains('$each.value', '$each.type', value, depth + 1, c),
+      // By type too: `json_each` gives true as 1, and a list as its text.
+      final bool flag => "$each.type = '$flag'",
+      num() =>
+        "$each.value = ${c.bind(value)} AND $each.type IN ('integer', 'real')",
+      String() => "$each.value = ${c.bind(value)} AND $each.type = 'text'",
+      _ => '$each.value = ${c.bind(value)}',
+    };
+    // A CASE, so that text which is no JSON of its own is never read as it.
+    String all(String expected, List<String> conditions) => conditions.isEmpty
+        ? "$type = '$expected'"
+        : "CASE WHEN $type = '$expected' "
+              'THEN ${conditions.join(' AND ')} ELSE 0 END';
+    return switch (candidate) {
+      final Map<Object?, Object?> map => all('object', [
+        for (final MapEntry(:key, :value) in map.entries)
+          any('$each.key = ${c.bind('$key')} AND ${matches(value)}'),
+      ]),
+      final List<Object?> list => all('array', [
+        for (final value in list) any(matches(value)),
+      ]),
+      // `json_each` lists the values of an object too, which holds none.
+      _ => "$type <> 'object' AND ${any(matches(candidate))}",
+    };
   }
 
   @override
@@ -1204,7 +1346,8 @@ final class PostgresQueryGrammar extends QueryGrammar {
   ) {
     var sql = "coalesce($column::jsonb, '{}'::jsonb)";
     for (final (path, value) in values) {
-      final keys = _keys(path).join(',');
+      // Quoted: a bare `null` in an array literal is NULL.
+      final keys = _keys(path).map((key) => '"$key"').join(',');
       sql = "jsonb_set($sql, '{$keys}', ${c.bind(jsonEncode(value))}::jsonb)";
     }
     return sql;

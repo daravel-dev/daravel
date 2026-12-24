@@ -26,6 +26,7 @@ ctor PaymentCustomer.new(name:) optional String?
 ctor PaymentCustomer.new(phone:) optional String?
 ctor PaymentEvent.new const generative
 ctor PaymentEvent.new(amount:) required num?
+ctor PaymentEvent.new(checkoutReference:) optional String?
 ctor PaymentEvent.new(currency:) optional String?
 ctor PaymentEvent.new(eventId:) required String
 ctor PaymentEvent.new(gateway:) required String
@@ -41,6 +42,10 @@ ctor PaymentExpired.new(1) required PaymentEvent
 ctor PaymentFailed.new const generative
 ctor PaymentFailed.new(0) required PaymentRecord
 ctor PaymentFailed.new(1) required PaymentEvent
+ctor PaymentFound.open const generative
+ctor PaymentFound.open(0) required PaymentCheckout
+ctor PaymentFound.paid const generative
+ctor PaymentFound.paid(0) required PaymentEvent
 ctor PaymentGateway.new generative
 ctor PaymentGatewayException.new const generative
 ctor PaymentGatewayException.new(0) required String
@@ -51,12 +56,16 @@ ctor PaymentItem.new(id:) optional String?
 ctor PaymentItem.new(name:) required String
 ctor PaymentItem.new(price:) required num
 ctor PaymentItem.new(quantity:) optional int = 1
+ctor PaymentLookup.new generative
 ctor PaymentManager.new generative
 ctor PaymentManager.new(0) required PaymentsConfig
 ctor PaymentManager.new(gateways:) optional Map<String, PaymentGateway>?
 ctor PaymentPaid.new const generative
 ctor PaymentPaid.new(0) required PaymentRecord
 ctor PaymentPaid.new(1) required PaymentEvent
+ctor PaymentPaidTwice.new const generative
+ctor PaymentPaidTwice.new(0) required PaymentRecord
+ctor PaymentPaidTwice.new(1) required PaymentEvent
 ctor PaymentRecord.fromRow factory
 ctor PaymentRecord.fromRow(0) required Map<String, Object?>
 ctor PaymentRecord.new const generative
@@ -69,6 +78,7 @@ ctor PaymentRecord.new(orderId:) required String
 ctor PaymentRecord.new(paidAt:) optional DateTime?
 ctor PaymentRecord.new(paymentType:) optional String?
 ctor PaymentRecord.new(reference:) optional String?
+ctor PaymentRecord.new(starting:) optional bool = false
 ctor PaymentRecord.new(status:) required PaymentStatus
 ctor PaymentRefunded.new const generative
 ctor PaymentRefunded.new(0) required PaymentRecord
@@ -79,6 +89,7 @@ ctor PaymentRequest.new(cancelUrl:) optional String?
 ctor PaymentRequest.new(currency:) optional String = 'IDR'
 ctor PaymentRequest.new(customer:) optional PaymentCustomer?
 ctor PaymentRequest.new(description:) optional String?
+ctor PaymentRequest.new(idempotencyKey:) optional String?
 ctor PaymentRequest.new(items:) optional List<PaymentItem> = const []
 ctor PaymentRequest.new(metadata:) optional Map<String, Object?> = const {}
 ctor PaymentRequest.new(methods:) optional List<String> = const []
@@ -118,12 +129,15 @@ lib daravel_payments.dart PaymentCustomer
 lib daravel_payments.dart PaymentEvent
 lib daravel_payments.dart PaymentExpired
 lib daravel_payments.dart PaymentFailed
+lib daravel_payments.dart PaymentFound
 lib daravel_payments.dart PaymentGateway
 lib daravel_payments.dart PaymentGatewayException
 lib daravel_payments.dart PaymentItem
+lib daravel_payments.dart PaymentLookup
 lib daravel_payments.dart PaymentManager
 lib daravel_payments.dart PaymentOutcome
 lib daravel_payments.dart PaymentPaid
+lib daravel_payments.dart PaymentPaidTwice
 lib daravel_payments.dart PaymentRecord
 lib daravel_payments.dart PaymentRefunded
 lib daravel_payments.dart PaymentRequest
@@ -210,6 +224,7 @@ member PaymentCustomer.email field final String?
 member PaymentCustomer.name field final String?
 member PaymentCustomer.phone field final String?
 member PaymentEvent.amount field final num?
+member PaymentEvent.checkoutReference field final String?
 member PaymentEvent.currency field final String?
 member PaymentEvent.eventId field final String
 member PaymentEvent.gateway field final String
@@ -223,6 +238,8 @@ member PaymentExpired.event field final PaymentEvent
 member PaymentExpired.payment field final PaymentRecord
 member PaymentFailed.event field final PaymentEvent
 member PaymentFailed.payment field final PaymentRecord
+member PaymentFound.checkout field final PaymentCheckout?
+member PaymentFound.paid field final PaymentEvent?
 member PaymentGateway.create abstract method -> Future<PaymentCheckout>
 member PaymentGateway.create(0) required PaymentRequest
 member PaymentGateway.name abstract getter -> String
@@ -237,6 +254,8 @@ member PaymentItem.id field final String?
 member PaymentItem.name field final String
 member PaymentItem.price field final num
 member PaymentItem.quantity field final int
+member PaymentLookup.findPayment abstract method -> Future<PaymentFound?>
+member PaymentLookup.findPayment(0) required PaymentRequest
 member PaymentManager.apply method -> Future<PaymentOutcome>
 member PaymentManager.apply(0) required PaymentEvent
 member PaymentManager.checkout method -> Future<PaymentCheckout>
@@ -255,9 +274,12 @@ member PaymentManager.handleWebhook(1) required Request
 member PaymentManager.installFake method -> FakePaymentGateway
 member PaymentManager.reconcile method -> Future<PaymentOutcome>
 member PaymentManager.reconcile(0) required String
+member PaymentManager.reconcile(gateway:) optional String?
 member PaymentManager.register method -> void
 member PaymentManager.register(0) required PaymentGateway
 member PaymentManager.removeFake method -> void
+member PaymentManager.starting method -> Future<List<PaymentRecord>>
+member PaymentManager.starting(olderThan:) optional Duration = const Duration(minutes: 15)
 member PaymentManager.transactionsTable field static const String
 member PaymentManager.webhookLogTable field static const String
 member PaymentOutcome.amountMismatch value
@@ -268,6 +290,8 @@ member PaymentOutcome.unchanged value
 member PaymentOutcome.unknownOrder value
 member PaymentPaid.event field final PaymentEvent
 member PaymentPaid.payment field final PaymentRecord
+member PaymentPaidTwice.event field final PaymentEvent
+member PaymentPaidTwice.payment field final PaymentRecord
 member PaymentRecord.amount field final num
 member PaymentRecord.currency field final String
 member PaymentRecord.gateway field final String
@@ -277,6 +301,7 @@ member PaymentRecord.orderId field final String
 member PaymentRecord.paidAt field final DateTime?
 member PaymentRecord.paymentType field final String?
 member PaymentRecord.reference field final String?
+member PaymentRecord.starting field final bool
 member PaymentRecord.status field final PaymentStatus
 member PaymentRecord.toJson method -> Map<String, Object?>
 member PaymentRefunded.event field final PaymentEvent
@@ -286,11 +311,14 @@ member PaymentRequest.cancelUrl field final String?
 member PaymentRequest.currency field final String
 member PaymentRequest.customer field final PaymentCustomer?
 member PaymentRequest.description field final String?
+member PaymentRequest.idempotencyKey field final String?
 member PaymentRequest.items field final List<PaymentItem>
 member PaymentRequest.metadata field final Map<String, Object?>
 member PaymentRequest.methods field final List<String>
 member PaymentRequest.orderId field final String
 member PaymentRequest.successUrl field final String?
+member PaymentRequest.withIdempotencyKey method -> PaymentRequest
+member PaymentRequest.withIdempotencyKey(0) required String
 member PaymentStatus.canMoveTo method -> bool
 member PaymentStatus.canMoveTo(0) required PaymentStatus
 member PaymentStatus.expired value
@@ -333,6 +361,8 @@ member XenditGateway.baseUrl field final String
 member XenditGateway.callbackToken field final String
 member XenditGateway.create method -> Future<PaymentCheckout>
 member XenditGateway.create(0) required PaymentRequest
+member XenditGateway.findPayment method -> Future<PaymentFound?>
+member XenditGateway.findPayment(0) required PaymentRequest
 member XenditGateway.mapStatus static method -> PaymentStatus?
 member XenditGateway.mapStatus(0) required String
 member XenditGateway.name field final String
@@ -367,12 +397,15 @@ type PaymentCustomer final class
 type PaymentEvent final class
 type PaymentExpired final class
 type PaymentFailed final class
+type PaymentFound final class
 type PaymentGateway abstract interface class
 type PaymentGatewayException final class extends DaravelException
 type PaymentItem final class
+type PaymentLookup abstract interface class
 type PaymentManager final class
 type PaymentOutcome enum
 type PaymentPaid final class
+type PaymentPaidTwice final class
 type PaymentRecord final class
 type PaymentRefunded final class
 type PaymentRequest final class
@@ -380,4 +413,4 @@ type PaymentStatus enum
 type PaymentsApplicationBuilder extension on ApplicationBuilder
 type PaymentsConfig final class implements ConfigSection
 type StripeGateway final class implements PaymentGateway
-type XenditGateway final class implements PaymentGateway
+type XenditGateway final class implements PaymentGateway, PaymentLookup

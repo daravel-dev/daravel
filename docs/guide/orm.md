@@ -85,7 +85,8 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 
 `dartisan model:sync` writes `static const List<String> generatedColumns`
 into the model from the table, and warns when the definition passes
-another list or none. Names compare in any letter case.
+another list or none. Names compare in any letter case, and a key with the
+table (`people.full_name`) or a JSON path (`meta->x`) names the column too.
 
 A generated column is never dirty: `isDirty`, `getDirty`, `getChanges` and
 `wasChanged` do not name it, and `replicate()` leaves it out. A value set
@@ -246,9 +247,15 @@ not by its key in the output (`blog_posts`). Eloquent's `setVisible`,
 `toJson` writes relation keys in snake_case, as Laravel: `tipeUjian` becomes
 `tipe_ujian`. `Model.snakeAttributes = false` at boot keeps the declared names
 for the whole application, and `snakeAttributes: false` on a
-`ModelDefinition` for one model. A PostgreSQL date column without a cast
-reaches JSON as PDO's text (`2024-01-02 10:20:30`); `created_at`,
-`updated_at`, `deleted_at` and cast columns are ISO-8601.
+`ModelDefinition` for one model. A date column without a cast reaches JSON
+as text, as PDO gives it (`2024-01-02 10:20:30`); cast columns and, on every
+database and without a cast, the `created_at`, `updated_at` and
+`deleted_at` the model writes are ISO-8601
+(`2024-01-02T10:20:30.000000Z`).
+
+A model that its own loaded relations lead back to (a post with its author, the
+author with its posts) is written there with its attributes and appends, without
+its relations, as in Laravel.
 
 ## Model registry
 
@@ -296,8 +303,9 @@ the names and the value's type checked by the compiler, and a getter and a
 loader per relation: `user.posts` (Laravel's `$user->posts`) is the loaded
 `ModelCollection<Post>`, and `user.loadPosts()` loads it. The strings stay
 accepted. Some methods take the relation's name only as a string:
-`related`, `relatedQuery`, `loadMissing`, `relationLoaded` and the pivot
-methods (`attach`, `sync`, `detach`, `toggle`, `syncWithoutDetaching`,
+`related`, `relatedQuery`, `loadMissing` and `relationLoaded` of a model,
+`withWhereHas`, `whereHasMorph` with its `orWhere*` and `whereDoesntHave*` forms,
+and the pivot methods (`attach`, `sync`, `detach`, `toggle`, `syncWithoutDetaching`,
 `updateExistingPivot`).
 
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->
@@ -320,6 +328,10 @@ await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
 <!-- /include -->
+
+`attach`, `detach`, `sync`, `toggle` and `updateExistingPivot` take keys or
+models. Of a model they use the column the pivot points at: the relation's
+`relatedKey`, `id` unless you name another.
 
 `load` and `loadMissing` load relations onto models you already have.
 `Model.preventLazyLoading` turns an unloaded relation into an error, which
@@ -569,8 +581,23 @@ as it was. As in Laravel, `attached` lists the ids in the order given and
 `detach` too.
 
 `withDefault` stands in for a missing owner when the relation is loaded, and it
-is not saved. `latestOfMany` reads one row per parent when eager loading, in one
-query, ignoring soft deleted rows; rows with the same value go by the primary key.
+is not saved.
+
+`latestOfMany`, `oldestOfMany` and `ofMany` pick one row of each parent, as
+Laravel's do, and the relation holds that row alone:
+
+- `relatedQuery` reads, counts, updates and deletes the picked row; `whereHas`,
+  `withCount` and `withSum` see only that row; eager loading reads the picked
+  row of every parent in one query.
+- The row is picked first, and your conditions filter it after that:
+  `user.relatedQuery<Order>('latestOrder').where('status', 'paid')` finds
+  nothing when the latest order is not paid. It does not find the latest paid
+  order.
+- Rows with the same value go by the primary key. A row without a value
+  (`NULL`) is never picked.
+- Rows hidden by a global scope of the related model, soft deleted ones
+  included, do not take part. `withTrashed()` and `withoutGlobalScopes()` on the
+  query do not change the pick.
 
 `updateQuietly` and `deleteQuietly` fire no events, as `saveQuietly`. A global
 scope in `namedGlobalScopes` comes off with `withoutGlobalScope('active')`, and
@@ -721,14 +748,18 @@ listed types, where Laravel reads the distinct types from the table.
   writes no accessor of that name. Relations and queries about the model
   (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
   Laravel.
+- A model read without its key (`select(['title'])`) can be read, not
+  written: `save()` with a change, `delete()`, `forceDelete()`, `restore()`,
+  `refresh()`, `fresh()` and `increment()` throw a `MissingAttributeException`
+  that names the column, also when a key is set on the model afterwards.
+  Laravel would write to the row of that key. Add the key to the `select`.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored` and the force-delete events; returning `false` from a `*ing`
   hook cancels the operation. On a model that exists, `model.increment()`
   and `decrement()` fire `updating` and `updated` (not `saving` and
   `saved`), as Laravel's do, and write the row by the key the model was
-  read or last saved with (its current key when it was read without one),
-  without global scopes; a model that does not exist is written by the
+  read or last saved with, without global scopes; a model that does not exist is written by the
   key it holds, without events, and one without a key throws a
   `StateError` (save it first) where Laravel would raise every row of the
   table.
@@ -751,6 +782,9 @@ listed types, where Laravel reads the distinct types from the table.
   written: hexadecimal, `NaN`, `1_000`, a no-break space around the digits,
   and text that only starts as a number (`"5abc"`, which PHP adds to with
   a warning).
+- A global scope limits what is read, updated and deleted, not what is
+  inserted or upserted through the builder (`Post.query().builder.upsert(...)`),
+  as in Laravel: give the column yourself.
 - A global scope limits which rows a bulk write of a model query touches
   (`update`, `increment`, `decrement`, `delete`, `forceDelete`, `restore`),
   not what it writes, and a bulk write fires no model events, as in
@@ -847,7 +881,7 @@ More of Laravel that this works with, and the API to look up on pub.dev.
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | `ModelRegistry` | No class discovery: the registry is explicit, like migrations and jobs. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | `Relation.morphClassOf` | The morph alias, else `ModelDefinition.morphClass` (`App\Models\User` by default). |
 | `->firstOrFail()` | `.firstOrFail()` | `ModelQuery.firstOrFail` |  |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Through createOrFirst, as Laravel 12: a concurrent create returns the winner's row. After an orWhere the query's conditions are grouped first, (a OR b) AND attributes, also in updateOrInsert; Laravel reads a OR (b AND attributes). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | `ModelQuery.createOrFirst` | In a savepoint inside a transaction. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | `ModelQuery.parseWith` | Keys the relation matches on are added when the selection leaves them out. |
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | `ModelQuery.orWhereDoesntHave` | Nested relations become nested EXISTS, as in Laravel. |

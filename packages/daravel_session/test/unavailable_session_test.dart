@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -57,6 +58,33 @@ void main() {
     session.previousUrl = '/wizard/2';
     expect(session.lostChanges(), isTrue);
     expect(session.lostChanges(visited: true), isFalse);
+  });
+
+  test('the password hash a session lacked is no change, any other one '
+      'is', () async {
+    const web = 'login_web_59ba36addc2b2f9401580f014c7f58ea4e30989d';
+    Future<bool> lost(
+      Map<String, Object?> held,
+      Map<String, Object?> put,
+    ) async {
+      final session = Session(name: 's', handler: _ReadOnce(held));
+      await session.start();
+      put.forEach(session.put);
+      await expectLater(session.save(), unavailable);
+      return session.lostChanges();
+    }
+
+    const hash = 'password_hash_web';
+    expect(await lost({web: 1}, {hash: 'a'}), isFalse);
+    expect(await lost({web: 1, hash: 'a'}, {hash: 'a'}), isFalse);
+    // Of a new password.
+    expect(await lost({web: 1, hash: 'a'}, {hash: 'b'}), isTrue);
+    expect(await lost({web: 1}, {hash: 'a', 'cart': 1}), isTrue);
+    // Of a login, of a guard nobody was logged in with, or no hash at all.
+    expect(await lost({}, {web: 1, hash: 'a'}), isTrue);
+    expect(await lost({}, {hash: 'a'}), isTrue);
+    expect(await lost({web: 1}, {'password_hash_admin': 'a'}), isTrue);
+    expect(await lost({web: 1}, {'password_hash': 'a'}), isTrue);
   });
 
   group('the cache driver', () {
@@ -462,8 +490,13 @@ final class _Gone implements SessionHandler {
 
 /// Gives a session and does not take it back.
 final class _ReadOnce implements SessionHandler {
+  _ReadOnce([this.held = const {'n': 1}]);
+
+  final Map<String, Object?> held;
+
   @override
-  Future<String?> read(String id) async => '{"_token":"${'t' * 40}","n":1}';
+  Future<String?> read(String id) async =>
+      jsonEncode({'_token': 't' * 40, ...held});
 
   @override
   Future<void> write(String id, String payload, {Request? request}) async =>

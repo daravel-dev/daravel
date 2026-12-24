@@ -21,7 +21,9 @@ void main() {
           'REVERB_APP_ID': '1',
           'REVERB_APP_KEY': 'key',
           'REVERB_APP_SECRET': 'secret',
-          'REVERB_ALLOWED_ORIGINS': 'app.test,*.app.test',
+          'REVERB_ALLOWED_ORIGINS':
+              'app.test,*.app.test,Shop.Test,port.test:8443,*.Port.test:443,'
+              '[::1]:3000',
         })
         .withBroadcasting()
         .create();
@@ -76,6 +78,34 @@ void main() {
         'code': 4009,
         'message': 'Origin not allowed',
       });
+    }
+  });
+
+  test('an allowed origin in capitals, or with a port', () async {
+    Future<bool> connects(String origin) async =>
+        (await firstFrame(origin))['event'] == 'pusher:connection_established';
+    for (final origin in [
+      'https://shop.test',
+      'https://SHOP.test:8080', // Without a port, a name allows any.
+      'https://port.test:8443',
+      'http://PORT.test:8443',
+      'https://a.port.test', // 443 is the port of https.
+      'https://a.port.test:443',
+      'http://[::1]:3000',
+    ]) {
+      expect(await connects(origin), isTrue, reason: origin);
+    }
+    for (final origin in [
+      'https://port.test',
+      'https://port.test:84430',
+      'https://port.test:8444',
+      'http://a.port.test',
+      'https://a.port.test:8443',
+      'https://xshop.test',
+      'http://[::1]:3001',
+      'http://[::2]:3000',
+    ]) {
+      expect(await connects(origin), isFalse, reason: origin);
     }
   });
 

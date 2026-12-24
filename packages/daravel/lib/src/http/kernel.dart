@@ -13,6 +13,7 @@ import '../routing/route_entry.dart';
 import '../routing/route_explanation.dart';
 import '../routing/route_suggestions.dart';
 import '../routing/router.dart';
+import '../server/ready_timeout.dart';
 import '../validation/form_request.dart';
 import 'body_limit_refusal.dart';
 import 'cancel_on_timeout.dart';
@@ -473,19 +474,28 @@ final class HttpKernel {
   }
 
   /// The parameters a request matched to [route] is bound with: the
-  /// captured [params] over the route's non-null default values.
+  /// captured [params], and the route's non-null default values. Bindings
+  /// are resolved in this order, and one may be looked up through the one
+  /// before it: a default of the path stands in its place there, and one
+  /// the path does not name (`/posts/{post}` with a default `blog`) first.
   static Map<String, String> _boundParameters(
     RouteEntry route,
     Map<String, String> params,
   ) {
     final defaults = route.defaultValues;
-    return defaults.isEmpty
-        ? params
-        : <String, String>{
-            for (final entry in defaults.entries)
-              if (entry.value != null) entry.key: '${entry.value}',
-            ...params,
-          };
+    if (defaults.isEmpty) {
+      return params;
+    }
+    final inPath = route.parameterNames;
+    return <String, String>{
+      for (final MapEntry(:key, :value) in defaults.entries)
+        if (value != null && !params.containsKey(key) && !inPath.contains(key))
+          key: '$value',
+      ...params,
+      for (final name in inPath)
+        if (defaults[name] case final value? when !params.containsKey(name))
+          name: '$value',
+    };
   }
 
   /// What the kernel answers a request no route matches, of [method]
@@ -526,7 +536,7 @@ final class HttpKernel {
     final candidates = match == null || match.value.isFallback
         ? router.candidates(upper, path, host: host)
         : const <RouteCandidate>[];
-    final fallbackRegistered = router.fallbackRoute != null;
+    final fallbackRegistered = router.hasFallbackOn(host);
     if (match == null) {
       return RouteExplanation(
         method: upper,
@@ -872,7 +882,7 @@ final class _Deadlines {
 
   static ServiceUnavailableHttpException _timedOut(Duration timeout) =>
       ServiceUnavailableHttpException(
-        'The request did not complete within ${timeout.inSeconds}s.',
+        'The request did not complete within ${readyTimeoutText(timeout)}.',
       );
 }
 

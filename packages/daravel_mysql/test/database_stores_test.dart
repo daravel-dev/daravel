@@ -11,10 +11,17 @@ import 'package:test/test.dart';
 // workspace.
 import '../../daravel/test/database/idempotent_database_test.dart'
     show idempotentDatabaseTests;
+import '../../daravel/test/database/jwt_denylist_database_test.dart'
+    show jwtDenylistDatabaseTests;
+import '../../daravel/test/database/maintenance_database_test.dart'
+    show maintenanceDatabaseTests;
 import '../../daravel/test/database/support/store_server.dart';
+import '../../daravel/test/queue/lost_release_database_test.dart'
+    show lostReleaseDatabaseTests;
 
-/// What keeps its state in the `cache` table: idempotent routes. On MySQL or
-/// MariaDB with `DARAVEL_TEST_MYSQL`.
+/// What keeps its state in the `cache` table: idempotent routes,
+/// revoked JWTs and maintenance mode; and a queue whose database goes away
+/// under a job. On MySQL or MariaDB with `DARAVEL_TEST_MYSQL`.
 void main() {
   final url = Platform.environment['DARAVEL_TEST_MYSQL'];
   if (url == null || url.isEmpty) {
@@ -30,4 +37,7 @@ void main() {
   );
 
   group('idempotent routes', () => idempotentDatabaseTests(server()));
+  group('JWT denylist', () => jwtDenylistDatabaseTests(server()));
+  group('maintenance mode', () => maintenanceDatabaseTests(server()));
+  group('a release that is lost', () => lostReleaseDatabaseTests(server()));
 }

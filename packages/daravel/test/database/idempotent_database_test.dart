@@ -343,6 +343,28 @@ void idempotentDatabaseTests(StoreServer server) {
     expect(repeat.headers.has('retry-after'), isFalse);
   });
 
+  for (final (name, damage) in [
+    ('cut off', (String value) => value.substring(0, 60)),
+    ('empty', (String _) => ''),
+    ("another program's", (String _) => 's:2:"hi";'),
+  ]) {
+    test('a row that is $name: a final 409, and no second run', () async {
+      final app = await boot();
+      expect((await send(app)).status, 201);
+      await app.run(() async {
+        final value = (await DB.table('cache').first())!['value']! as String;
+        await DB.table('cache').update({'value': damage(value)});
+      });
+      final repeat = await send(app);
+      expect((repeat.status, replayed(repeat), runs), (409, true, 1));
+      expect(repeat.headers.has('retry-after'), isFalse);
+      // It ends as any other, and the key is free then.
+      await app.run(() => DB.table('cache').update({'expiration': 1}));
+      expect(((await send(app)).status, runs), (201, 2));
+      await expectReplay(app, run: 2);
+    });
+  }
+
   group('in a transaction around the route', () {
     setUp(() => around = (route) => DB.transaction(route));
 
@@ -471,8 +493,8 @@ void idempotentDatabaseTests(StoreServer server) {
       });
     }
 
-    test('the mark that stands for a record is gone before the handler '
-        'runs', () async {
+    test('nothing but the answer is ever in the table: a process that dies '
+        'leaves no row that a server of 1.31 would read', () async {
       final app = await boot();
       late int rows;
       answer = () async {
@@ -483,86 +505,18 @@ void idempotentDatabaseTests(StoreServer server) {
       await expectReplay(app);
     });
 
-    // To the server, a process that dies is a connection that ends.
-    test('nor is it left when the connection ends before it is taken out '
-        'again', () async {
-      final proxy = await server.proxy();
-      final apps = [await boot(proxy: proxy), await boot()];
-      final seen = <String>[];
-      final stop = await apps.first.run(
-        () async => DB.listen((query) {
-          if (RegExp(r'\bcache\b').hasMatch(query.sql)) {
-            seen.add(query.sql.split(' ').first.toLowerCase());
-            if (seen.last == 'insert') {
-              proxy.away();
-            }
-          }
+    test('the mark of a damaged row that ended is no answer: the next one '
+        'runs', () async {
+      final app = await boot();
+      expect((await send(app)).status, 201);
+      await app.run(
+        () => DB.table('cache').update({
+          'value': jsonEncode({'v': 'ended'}),
         }),
       );
-      addTearDown(stop);
-      expect(((await send(apps.first)).status, runs), (503, 0));
-      expect(seen, ['select', 'insert']);
-      expect(await apps.last.run(() => DB.table('cache').count()), 0);
-      expect((await send(apps.last)).status, 201);
-      await expectReplay(apps.last);
+      expect(((await send(app)).status, runs), (201, 2));
+      await expectReplay(app, run: 2);
     });
-
-    test('the mark that stands for a record is none: the next one runs, and '
-        'its answer is kept', () async {
-      final app = await boot();
-      for (final (key, transaction) in [('key-1', true), ('key-2', false)]) {
-        around = (route) => transaction ? DB.transaction(route) : route();
-        final before = runs;
-        expect((await send(app, key: key)).status, 201);
-        await app.run(
-          () => DB.table('cache').update({
-            'value': jsonEncode({'v': 'ended'}),
-          }),
-        );
-        expect((await send(app, key: key)).status, 201);
-        expect(runs, before + 2);
-        expect(replayed(await send(app, key: key)), isTrue);
-        expect(runs, before + 2);
-      }
-    });
-
-    for (final (where, transaction) in [
-      ('in a transaction', true),
-      ('without one', false),
-    ]) {
-      Future<Application> answered() async {
-        final app = await boot();
-        around = (route) => transaction ? DB.transaction(route) : route();
-        expect((await send(app)).status, 201);
-        return app;
-      }
-
-      test('a row that is cut off is no record, and the next answer takes its '
-          'place, $where', () async {
-        final app = await answered();
-        await app.run(() => DB.table('cache').update({'value': '{"v'}));
-        final second = await send(app);
-        expect((second.status, replayed(second), runs), (201, false, 2));
-        await expectReplay(app, run: 2);
-        expect(await app.run(() => DB.table('cache_locks').count()), 0);
-      });
-
-      test('a record that is there by the end of the handler stays, '
-          '$where', () async {
-        final app = await answered();
-        final record = await app.run(() => DB.table('cache').first());
-        await app.run(() => DB.table('cache').update({'value': '{"v'}));
-        // As of a request that ran beside this one.
-        answer = () async {
-          await DB.table('cache').update({'value': record!['value']});
-          return Response.created({'run': runs});
-        };
-        expect(((await send(app)).status, runs), (201, 2));
-        final repeat = await send(app);
-        expect((replayed(repeat), runs), (true, 2));
-        expect(jsonDecode(await repeat.bodyText()), {'run': 1});
-      });
-    }
 
     // Two connections that wait for each other. PostgreSQL ends the one that
     // finds out, MySQL and MariaDB the one that wrote less.

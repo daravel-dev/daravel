@@ -27,6 +27,8 @@ void main() {
               ...env,
             })
             .withMigrations(const [CreateUsers(), CreateCacheTable()])
+            .withCacheStore('mine', (_) => _OwnStore(StateScope.isolate))
+            .withCacheStore('disk', (_) => _OwnStore(StateScope.process))
             .withAuth(
               (auth) => auth.jwt<TestUser>(
                 'jwt',
@@ -58,30 +60,33 @@ void main() {
     });
   });
 
-  test(
-    'a token revoked on one isolate is refused on the others',
-    tags: 'security',
-    () async {
-      final channel = LocalCoordinatorChannel(createStandardCoordinator());
-      final first = await worker(channel);
-      final second = await worker(channel);
-      await first.run(() => App.make<Migrator>().run());
+  // `mine` is a store of the application that each isolate keeps.
+  for (final store in ['process', 'memory', 'mine']) {
+    test(
+      'a token revoked on one isolate is refused on the others ($store)',
+      tags: 'security',
+      () async {
+        final channel = LocalCoordinatorChannel(createStandardCoordinator());
+        final first = await worker(channel, env: {'CACHE_STORE': store});
+        final second = await worker(channel, env: {'CACHE_STORE': store});
+        await first.run(() => App.make<Migrator>().run());
 
-      final token = await first.run(() async {
-        final user = await TestUser.definition.query().create({
-          'name': 'Ana',
-          'email': 'ana@x.io',
-          'password': 'x',
+        final token = await first.run(() async {
+          final user = await TestUser.definition.query().create({
+            'name': 'Ana',
+            'email': 'ana@x.io',
+            'password': 'x',
+          });
+          return Auth.jwtGuard().issue(user);
         });
-        return Auth.jwtGuard().issue(user);
-      });
-      expect(await accepted(second, token), isTrue);
+        expect(await accepted(second, token), isTrue);
 
-      await first.run(() => Auth.jwtGuard().invalidate(token));
-      expect(await accepted(first, token), isFalse);
-      expect(await accepted(second, token), isFalse);
-    },
-  );
+        await first.run(() => Auth.jwtGuard().invalidate(token));
+        expect(await accepted(first, token), isFalse);
+        expect(await accepted(second, token), isFalse);
+      },
+    );
+  }
 
   test(
     'a revoked token stays refused through the leeway after it expires',
@@ -105,6 +110,30 @@ void main() {
       // Five minutes and ten seconds: past `exp`, inside the 30 s leeway.
       Clock.travelTo(start.add(const Duration(minutes: 5, seconds: 10)));
       expect(await accepted(app, token), isFalse);
+    },
+  );
+
+  test(
+    'a store of the application that says it is the process\'s keeps the '
+    'revoked ids itself',
+    tags: 'security',
+    () async {
+      final app = await worker(
+        LocalCoordinatorChannel(createStandardCoordinator()),
+        env: {'CACHE_STORE': 'disk'},
+      );
+      await app.run(() async {
+        await App.make<Migrator>().run();
+        final user = await TestUser.definition.query().create({
+          'name': 'Cy',
+          'email': 'cy@x.io',
+          'password': 'x',
+        });
+        final token = await Auth.jwtGuard().issue(user);
+        await Auth.jwtGuard().invalidate(token);
+        final store = Cache.store('disk').store as _OwnStore;
+        expect(store.writes, 1);
+      });
     },
   );
 
@@ -143,6 +172,41 @@ void main() {
       },
     );
   }
+
+  test(
+    'an id of any length is revoked in the cache table, and not for '
+    'less than it was',
+    tags: 'security',
+    () async {
+      final app = await worker(
+        LocalCoordinatorChannel(createStandardCoordinator()),
+        env: {'CACHE_STORE': 'database'},
+      );
+      await app.run(() => App.make<Migrator>().run());
+      final start = DateTime.now().toUtc();
+      Clock.fake(start);
+      addTearDown(Clock.restore);
+      await app.run(() async {
+        final list = Auth.jwtGuard().denylist!;
+        final long = 'https://id.example/${'x' * 300}';
+        for (final jti in [long, 'Short']) {
+          await list.add(jti, start.add(const Duration(hours: 1)));
+          await list.add(jti, start.add(const Duration(minutes: 1)));
+        }
+        expect(await list.contains('${long}y'), isFalse);
+        // Where 1.31 looks for them, since SQLite goes by no length.
+        for (final jti in [long, 'Short', 'a\u0000b']) {
+          await list.add(jti, start.add(const Duration(hours: 1)));
+          expect(await Cache.has('jwt_denylist:$jti'), isTrue, reason: jti);
+        }
+        Clock.travelTo(start.add(const Duration(minutes: 59)));
+        expect(await list.contains(long), isTrue);
+        expect(await list.contains('Short'), isTrue);
+        Clock.travelTo(start.add(const Duration(minutes: 61)));
+        expect(await list.contains(long), isFalse);
+      });
+    },
+  );
 
   test('the end written to the cache table fits its 32-bit column', () async {
     final app = await worker(
@@ -268,4 +332,27 @@ final class _Told implements JwtDenylist {
 
   @override
   Future<bool> contains(String jti) async => told.containsKey(jti);
+}
+
+/// A store of another class than those of the framework.
+final class _OwnStore implements CacheStore {
+  _OwnStore(this.scope);
+
+  final MemoryStore _inner = MemoryStore();
+  int writes = 0;
+
+  @override
+  final StateScope scope;
+
+  @override
+  Future<Object?> get(String key) => _inner.get(key);
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) {
+    writes++;
+    return _inner.put(key, value, ttl: ttl);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

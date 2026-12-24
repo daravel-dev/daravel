@@ -23,6 +23,7 @@ void main() {
   tearDown(expectWebSocketCountsReleased);
 
   group('sqlite file', scalingTests);
+  group('an application of a provider', () => scalingTests(provider: true));
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url != null && url.isNotEmpty) {
     group('pgsql', () => scalingTests(databaseUrl: url), tags: 'integration');
@@ -31,11 +32,14 @@ void main() {
 
 /// Also run on MySQL and MariaDB by daravel_mysql/test/orm_matrix_test.dart
 /// ([configure] registers its driver), and through Redis by
-/// daravel_redis/test/scaling_test.dart ([env] picks the driver).
+/// daravel_redis/test/scaling_test.dart ([env] picks the driver). With
+/// [provider] the application comes from `withBroadcasting(apps:)` alone,
+/// without `REVERB_APP_*`.
 void scalingTests({
   String? databaseUrl,
   ApplicationBuilder Function(ApplicationBuilder builder)? configure,
   Map<String, String> env = const {},
+  bool provider = false,
 }) {
   late Directory dir;
   final servers = <(Application, ServerEngine)>[];
@@ -49,15 +53,23 @@ void scalingTests({
             'DB_DATABASE': '${dir.path}/shared.sqlite'
           else
             'DB_URL': databaseUrl,
-          'REVERB_APP_ID': appId,
-          'REVERB_APP_KEY': appKey,
-          'REVERB_APP_SECRET': appSecret,
+          if (!provider) ...{
+            'REVERB_APP_ID': appId,
+            'REVERB_APP_KEY': appKey,
+            'REVERB_APP_SECRET': appSecret,
+          },
           'REVERB_SCALING_ENABLED': 'true',
           'REVERB_SCALING_POLL': '20ms',
           'REVERB_SERVER_ID': id,
           ...env,
         })
-        .withBroadcasting()
+        .withBroadcasting(
+          apps: provider
+              ? ListAppProvider([
+                  BroadcastApp(id: appId, key: appKey, secret: appSecret),
+                ])
+              : null,
+        )
         .create();
     await app.boot();
     final engine = ServerEngine(
@@ -66,7 +78,7 @@ void scalingTests({
         host: '127.0.0.1',
         port: 0,
         handleSignals: false,
-        shutdownTimeout: Duration(seconds: 5),
+        shutdownTimeout: Duration(seconds: 15),
       ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
@@ -252,6 +264,42 @@ void scalingTests({
     expect(removed['event'], 'pusher_internal:member_removed');
     expect(jsonDecode(removed['data']! as String), {'user_id': '2'});
     await teo.close();
+  });
+
+  test('a server that stops leaves with its presence members: the clients '
+      'of the others are told, and the shared list is right', () async {
+    final watcher = await connect(0);
+    await joinPresence(watcher, 'presence-room', 0, 'watcher');
+    for (var i = 1; i <= 8; i++) {
+      await joinPresence(await connect(1), 'presence-room', i, 'm$i');
+      expect((await watcher.next())['event'], 'pusher_internal:member_added');
+    }
+
+    // The sockets close at random moments of REVERB_DRAIN_SPREAD (2 s), the
+    // clients of the shared state only after the last of them.
+    final (app, engine) = servers.removeLast();
+    await engine.stop();
+    await app.shutdown();
+
+    final left = <Object?>{};
+    for (var i = 1; i <= 8; i++) {
+      final frame = await watcher.next();
+      expect(frame['event'], 'pusher_internal:member_removed');
+      left.add((jsonDecode(frame['data']! as String) as Map)['user_id']);
+    }
+    expect(left, {for (var i = 1; i <= 8; i++) '$i'});
+    final (status, body) = await api(
+      0,
+      'GET',
+      '/apps/$appId/channels/presence-room/users',
+    );
+    expect(status, 200, reason: body);
+    expect(jsonDecode(body), {
+      'users': [
+        {'id': '0'},
+      ],
+    });
+    await watcher.close();
   });
 
   test('a cache channel\'s last event reaches a late subscriber of the '

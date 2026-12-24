@@ -275,10 +275,9 @@ final class EventDispatcher {
       }
       await listener.invoke(event);
     }
-    for (final entry in _queued.entries) {
-      if (!entry.value.matches(event)) {
-        continue;
-      }
+    // A copy, as above: a listener may come or go while a job is pushed.
+    final queued = _queued.entries.where((e) => e.value.matches(event));
+    for (final entry in queued.toList()) {
       final pusher = queuePusher;
       if (pusher == null) {
         throw StateError(

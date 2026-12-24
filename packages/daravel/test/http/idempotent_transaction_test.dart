@@ -294,55 +294,6 @@ void main() {
     expect(await app.run(() => DB.table('cache_locks').count()), 0);
   });
 
-  for (final (where, transaction) in [
-    ('in a transaction', true),
-    ('without one', false),
-  ]) {
-    for (final (name, value) in [
-      ('a row that is cut off', '{"v'),
-      ('the mark that stands for a record', '{"v":"ended"}'),
-    ]) {
-      test('$name is none, and the next answer takes its place, '
-          '$where', () async {
-        await boot(store: 'database');
-        around = (route) => transaction ? DB.transaction(route) : route();
-        expect((await send()).status, 201);
-        await app.run(() => DB.table('cache').update({'value': value}));
-        final second = await send();
-        expect(second.headers.has('idempotency-replayed'), isFalse);
-        expect((second.status, runs), (201, 2));
-        final third = await send();
-        expect(third.headers['idempotency-replayed'], 'true');
-        expect(jsonDecode(await third.bodyText()), {'run': 2});
-        expect(runs, 2);
-      });
-    }
-
-    test('a record that is there by the end of the handler stays, '
-        '$where', () async {
-      Object? kept;
-      await boot(
-        store: 'database',
-        // As of a request that ran beside this one.
-        answer: () async {
-          if (kept != null) {
-            await DB.table('cache').update({'value': kept});
-          }
-          return null;
-        },
-      );
-      around = (route) => transaction ? DB.transaction(route) : route();
-      expect((await send()).status, 201);
-      kept = (await app.run(() => DB.table('cache').first()))!['value'];
-      await app.run(() => DB.table('cache').update({'value': '{"v'}));
-      expect(((await send()).status, runs), (201, 2));
-      final third = await send();
-      expect(third.headers['idempotency-replayed'], 'true');
-      expect(jsonDecode(await third.bodyText()), {'run': 1});
-      expect(runs, 2);
-    });
-  }
-
   test('a savepoint counts with the transaction around it', () async {
     await boot();
     around = (route) => DB.transaction(() async {

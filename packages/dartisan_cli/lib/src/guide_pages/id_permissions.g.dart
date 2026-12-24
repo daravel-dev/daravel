@@ -297,7 +297,10 @@ barisnya).
 - `assignRole`, `givePermissionTo`, beserta pencabutan dan sync-nya hanya
   mengubah pemberian di team saat ini, yaitu team yang berlaku saat
   dipanggil; tanpa team yang ditetapkan, semuanya melempar error, dan
-  pengecekan tidak menemukan apa pun. Begitu pula `Role.findOrCreate`.
+  pengecekan tidak menemukan apa pun.
+- `Role.findOrCreate` mencari dari, dan membuat di, team yang berlaku saat
+  dipanggil. Tanpa team yang ditetapkan, method ini tidak melempar error: role
+  global yang dicari atau dibuat, dan setiap team bisa memberikannya.
 - Sebuah pengecekan (`hasRole`, `hasAllPermissions`, gate) melihat di team
   yang berlaku saat dipanggil, untuk semua yang dibacanya: team yang
   ditetapkan selagi berjalan tidak mengubahnya. Untuk gate, itu saat

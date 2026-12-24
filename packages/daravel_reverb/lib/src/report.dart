@@ -41,7 +41,9 @@ final class ReverbReport {
       final labels = {
         for (final l in label.allMatches(match[2] ?? '')) l[1]!: l[2]!,
       };
-      final number = double.tryParse(match[3]!) ?? 0;
+      // `NaN` and `+Inf` are Prometheus values, but no number of clients.
+      final parsed = double.tryParse(match[3]!) ?? 0;
+      final number = parsed.isFinite ? parsed : 0.0;
       final value = number.round();
       final app = labels['app'] ?? '';
       switch (name) {
@@ -59,7 +61,7 @@ final class ReverbReport {
         case 'reverb_fanout_seconds_bucket':
           final le = labels['le'];
           final bound = le == '+Inf' ? double.infinity : double.tryParse('$le');
-          if (bound != null) {
+          if (bound != null && bound >= 0) {
             final series = buckets.putIfAbsent(app, () => {});
             series[bound] = (series[bound] ?? 0) + number;
           }
@@ -83,14 +85,15 @@ final class ReverbReport {
   }
 
   /// p50 and p95 in milliseconds from cumulative histogram buckets: the
-  /// upper bound of the bucket each falls in (null with no observation).
+  /// upper bound of the bucket each falls in (null with no observation, or
+  /// no finite bound to name).
   static ({double p50, double p95, int count})? _quantiles(
     Map<double, double> series,
   ) {
     final bounds = series.keys.toList()..sort();
     final total =
         series[double.infinity] ?? (bounds.isEmpty ? 0 : series[bounds.last]!);
-    if (total <= 0) {
+    if (total <= 0 || bounds.first.isInfinite) {
       return null;
     }
     double at(double q) {

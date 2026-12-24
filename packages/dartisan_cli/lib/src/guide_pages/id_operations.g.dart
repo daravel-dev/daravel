@@ -453,7 +453,11 @@ query itu selesai.
 Handler yang menjawab tepat waktu bisa meninggalkan pekerjaan yang tidak
 ditunggunya. Yang dimulai pekerjaan itu setelah jawaban tidak lagi dibatasi
 waktu request, tetapi query atau request `Http` yang sudah berjalan tetap
-memakai sisa waktu request-nya. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
+memakai sisa waktu request-nya. Untuk query yang dimulai handler tepat sebelum
+menjawab, hal itu bergantung pada database: PostgreSQL menerimanya sesudah
+jawaban, dan query itu berjalan sampai selesai; di MySQL dan MariaDB query itu bisa
+sudah terkirim sebelum jawaban, dan `enforce` lalu menghentikannya pada timeout
+request. Mulai pekerjaan seperti itu di `request.defer`, job antrean, atau
 `CancellationToken.uncancellable`.
 
 Warning kedua kemudian hanya muncul untuk pekerjaan yang masih berjalan satu
@@ -539,7 +543,11 @@ Dengan `APP_PROCESSES`, batas itu milik semua proses bersama-sama.
 Supervisor-nya yang memantau, dan alih-alih mengakhiri server ia melakukan
 drain pada proses yang memegang memori terbanyak lalu menjalankannya lagi,
 sementara yang lain tetap melayani; proses berikutnya baru menyusul setelah
-proses itu menerima koneksi lagi dan memori masih terlalu tinggi.
+proses itu menerima koneksi lagi dan memori masih terlalu tinggi. Bila
+boot-nya macet, proses itu dihentikan dan dicoba lagi
+([Deployment](deployment.md#beberapa-proses)); memori tetap dipantau, tetapi
+tidak ada proses lain yang diambil sampai proses itu menerima koneksi, dan hal
+itu dicatat satu kali di log sebagai `no restart`.
 `SERVER_MEMORY_FAIL_READINESS` tidak berpengaruh di sana. Dengan
 `APP_ISOLATES`, semua isolate berbagi satu heap, jadi seluruh proses yang
 restart.

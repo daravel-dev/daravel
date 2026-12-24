@@ -474,6 +474,84 @@ void limitedWriteTests(DatabaseOpener open) {
     expect(await ids(), [3, 4, 5, 6]);
   });
 
+  test('a model query too, whatever is added before it runs', () async {
+    // Each write is called, then the same query is narrowed or widened.
+    Future<void> check(
+      Future<int> Function(ModelQuery<LwPost> query) write,
+      Future<List<Object?>> Function() written,
+    ) async {
+      final query = models().where('id', 1);
+      final running = write(query);
+      query.orWhere('id', 2);
+      expect(await running, 1);
+      expect(await written(), [1]);
+    }
+
+    await check((q) => q.update({'views': 1}), viewed);
+    await check((q) => q.increment('views'), viewed);
+    await check((q) => q.decrement('version', 1), viewed);
+    Future<List<Object?>> trashed() => ids((q) => q.whereNotNull('deleted_at'));
+    await check((q) => q.delete(), trashed);
+    await posts().where('id', 2).update({'deleted_at': '2026-01-01 00:00:00'});
+    await check(
+      (q) => q.restore(),
+      () => ids((q) => q.whereNull('deleted_at').where('id', '<', 3)),
+    );
+    await check(
+      (q) => q.forceDelete(),
+      () async => [
+        for (final id in [1, 2])
+          if (!(await ids()).contains(id)) id,
+      ],
+    );
+  });
+
+  group('find or write after an orWhere() goes by the whole condition', () {
+    test('as it was when called', () async {
+      // `views > 100`, added after the call, would find no row.
+      Future<Object?> later(
+        Future<LwPost> Function(ModelQuery<LwPost> query) run,
+      ) async {
+        final query = models().where('id', 1).orWhere('id', 2);
+        final running = run(query);
+        query.where('views', '>', 100);
+        return (await running).attributes['id'];
+      }
+
+      const named = {'name': 'p2'};
+      expect(await later((q) => q.firstOrNew(named)), 2);
+      expect(await later((q) => q.firstOrCreate(named, {'user_id': 1})), 2);
+      expect(await later((q) => q.updateOrCreate(named, {'views': 0})), 2);
+      expect(await ids(), [1, 2, 3, 4, 5, 6]);
+    });
+
+    test('updateOrInsert()', () async {
+      // Of posts 1 and 2 the one named p2; as `1 OR (2 AND p2)` it was both.
+      await posts()
+          .where('id', 1)
+          .orWhere('id', 2)
+          .updateOrInsert({'name': 'p2'}, {'views': 7});
+      expect(await viewed(), [2]);
+      // None of them is named p3, so it is a new row.
+      await posts()
+          .where('id', 1)
+          .orWhere('id', 2)
+          .updateOrInsert({'name': 'p3', 'user_id': 1}, {'views': 8, 'id': 7});
+      expect(await viewed(), [2, 7]);
+    });
+
+    test('firstOrNew(), firstOrCreate() and updateOrCreate()', () async {
+      ModelQuery<LwPost> two() => models().where('id', 1).orWhere('id', 2);
+      final found = await two().firstOrCreate({'name': 'p2'}, {'user_id': 1});
+      expect(found.getAttr<int>('id'), 2);
+      expect((await two().firstOrNew({'name': 'p3'})).exists, isFalse);
+      final written = await two().updateOrCreate({'name': 'p2'}, {'views': 9});
+      expect(written.getAttr<int>('id'), 2);
+      expect(await viewed(), [2]);
+      expect(await ids(), [1, 2, 3, 4, 5, 6]);
+    });
+  });
+
   test('writes at once inside one transaction all count', () async {
     await db.transaction(() async {
       QueryBuilder one() => posts().where('id', 1);
@@ -520,6 +598,19 @@ void limitedWriteTests(DatabaseOpener open) {
         'the number of a selected column',
         () => posts().select(['name']).orderByRaw('id, 1 desc').limit(1),
       ),
+      for (final order in [
+        '1 /* the name */ desc',
+        '/* the name */1',
+        '-- the name\n 1',
+        '1--',
+        '(1) desc',
+        '( /* , */ 1 )',
+        if (db.dialectOf() == SqlDialect.sqlite) ...['+1', '0x1 desc'],
+      ])
+        (
+          'the number of a selected column',
+          () => posts().select(['name']).orderByRaw(order).limit(1),
+        ),
       (
         'an order by a selected alias',
         () => posts().selectRaw('count(*) as n').orderBy('n').limit(1),
@@ -926,6 +1017,59 @@ void main() {
       expect(await db.table('odd').pluck('id'), [2, 3]);
     });
 
+    test('a table with a column of its own named _rowid_', () async {
+      await db.statement(
+        'CREATE TABLE odd2 (id INTEGER PRIMARY KEY, "_ROWID_" INTEGER, '
+        'rowid INTEGER)',
+      );
+      await db.statement('CREATE TABLE other (odd_id INTEGER)');
+      await db.table('other').insert({'odd_id': 3});
+      await db.table('odd2').insert([
+        for (var id = 1; id <= 4; id++) {'id': id, '_ROWID_': 7, 'rowid': 7},
+      ]);
+      expect(await db.table('odd2').where('id', 1).limit(1).delete(), 1);
+      expect(
+        await db.table('main.odd2 as o').orderByDesc('o.id').limit(1).delete(),
+        1,
+      );
+      expect(
+        await db
+            .table('odd2')
+            .join('other', 'other.odd_id', '=', 'odd2.id')
+            .update({'rowid': 8}),
+        1,
+      );
+      expect(await db.table('odd2').orderBy('id').get(), [
+        {'id': 2, '_ROWID_': 7, 'rowid': 7},
+        {'id': 3, '_ROWID_': 7, 'rowid': 8},
+      ]);
+    });
+
+    test('a table with columns of all three names refuses it', () async {
+      await db.statement(
+        'CREATE TABLE full (id INTEGER PRIMARY KEY, _rowid_, rowid, oid)',
+      );
+      await db.table('full').insert([
+        {'id': 1, '_rowid_': 7},
+        {'id': 2, '_rowid_': 7},
+      ]);
+      await expectLater(
+        db.table('full').orderBy('id').limit(1).delete(),
+        throwsA(
+          isA<UnsupportedError>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('columns named _rowid_, rowid and oid'),
+              contains('nothing was written'),
+            ),
+          ),
+        ),
+      );
+      expect(await db.table('full').count(), 2);
+      expect(await db.table('full').where('id', 1).delete(), 1);
+    });
+
     test('a table WITHOUT ROWID refuses it, and nothing is written', () async {
       await db.statement(
         'CREATE TABLE bare (id INTEGER PRIMARY KEY) WITHOUT ROWID',
@@ -962,6 +1106,33 @@ void main() {
 
   final url = Platform.environment['DARAVEL_TEST_PG'];
   if (url != null && url.isNotEmpty) {
+    test(
+      'postgres: in an aborted transaction it fails as a query does',
+      () async {
+        final db = postgresFromUrl(url);
+        addTearDown(db.closeAll);
+        final failures = <Object>[];
+        await expectLater(
+          db.transaction(() async {
+            for (final run in [
+              () => db.select('SELECT 1/0'),
+              () => db.table('pg_class').limit(1).update({'relname': 'x'}),
+            ]) {
+              try {
+                await run();
+              } on Object catch (error) {
+                failures.add(error);
+              }
+            }
+          }),
+          throwsA(anything),
+        );
+        expect(failures, everyElement(isA<QueryException>()));
+        expect((failures[1] as QueryException).sql, startsWith('SAVEPOINT'));
+      },
+      tags: 'integration',
+    );
+
     test('postgres: a partitioned table, whose partitions repeat a ctid, and '
         'a table of a schema', () async {
       final db = postgresFromUrl(url);

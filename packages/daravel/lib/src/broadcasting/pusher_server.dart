@@ -149,8 +149,44 @@ final class PusherServer {
     });
   }
 
+  /// The connections being served, each until it has left its channels.
+  final Set<Future<void>> _serving = {};
+
+  /// Completes once a connection could not leave a channel, its retry
+  /// neither, while a [close] waits. One for every [close].
+  Completer<void>? _leaveFailed;
+
+  /// How long the retry of a leave has while a [close] waits: a state that
+  /// answers does so sooner, and one that hangs would hold the stop for
+  /// another of its timeouts.
+  static const Duration _retryWithin = Duration(milliseconds: 250);
+
+  void _endWait() {
+    if (_leaveFailed case final failed? when !failed.isCompleted) {
+      failed.complete();
+    }
+  }
+
   /// Stops relaying (application shutdown).
-  Future<void> close() async => relay?.close();
+  ///
+  /// It tells no connection to go. With [within], the connections still open
+  /// have that long to leave their channels first, for which the others get
+  /// `member_removed`: for a server that has told each to go, before what
+  /// holds the channels' state closes (Redis, the database, a worker's
+  /// channel to the coordinator). In a server that keeps the state itself
+  /// there is nobody left to tell, and no wait. The wait also ends once a
+  /// connection could not leave and its retry failed or hangs: with a Redis
+  /// that is down nobody can. Without [within] nobody is waited for.
+  Future<void> close({Duration within = Duration.zero}) async {
+    if (within > Duration.zero &&
+        (relay != null || _coordinator.isRemote) &&
+        _serving.isNotEmpty) {
+      final failed = _leaveFailed ??= Completer<void>();
+      await Future.any([Future.wait(_serving), failed.future])
+          .timeout(within, onTimeout: () => null);
+    }
+    await relay?.close();
+  }
 
   /// The close code of a client too slow to read what it is sent (Pusher's
   /// 4100, "over capacity": reconnect after a backoff).
@@ -261,6 +297,21 @@ final class PusherServer {
 
   /// Serves one client connection until it closes.
   Future<void> connect(WebSocket socket, Request request, String appKey) async {
+    final ended = Completer<void>();
+    _serving.add(ended.future);
+    try {
+      await _connect(socket, request, appKey);
+    } finally {
+      _serving.remove(ended.future);
+      ended.complete();
+    }
+  }
+
+  Future<void> _connect(
+    WebSocket socket,
+    Request request,
+    String appKey,
+  ) async {
     final BroadcastApp? app;
     try {
       app = await apps.byKey(appKey);
@@ -373,16 +424,13 @@ final class PusherServer {
       await for (final message in socket) {
         try {
           await connection.receive(message);
-        } on Object catch (error) {
-          // The coordinator (or the scaling store) failed: the client
+        } on Object {
+          // The coordinator or the scaling store failed: the client
           // reconnects, rather than staying with a read loop that is gone.
-          // 4100 (back off) when it is overloaded, 4200 otherwise.
-          final code = error is CoordinatorException ? 4100 : 4200;
-          final reason = code == 4100
-              ? 'Over capacity'
-              : 'Generic reconnect immediately';
-          connection._error(code, reason);
-          await socket.close(code, reason);
+          // 4100, after a backoff: at once (4200), every client would come
+          // back to a store that is down.
+          connection._error(4100, 'Over capacity');
+          await socket.close(4100, 'Over capacity');
           break;
         }
       }
@@ -401,13 +449,28 @@ final class PusherServer {
     if (app.allowedOrigins.contains('*')) {
       return true;
     }
-    final host = origin == null ? null : Uri.tryParse(origin)?.host;
-    if (host == null || host.isEmpty) {
+    final uri = origin == null ? null : Uri.tryParse(origin);
+    if (uri == null || uri.host.isEmpty) {
       return false;
     }
-    // Linear: the host comes from the handshake's Origin header.
-    return app.allowedOrigins.any((pattern) => globMatches(pattern, host));
+    return app.allowedOrigins.any((pattern) {
+      final withPort = _originPort.firstMatch(pattern);
+      if (withPort != null && int.parse(withPort[3]!) != uri.port) {
+        return false;
+      }
+      // Linear: the host comes from the handshake's Origin header.
+      return globMatches(
+        withPort == null ? pattern : withPort[1] ?? withPort[2]!,
+        uri.host,
+        caseSensitive: false,
+      );
+    });
   }
+
+  /// An allowed origin with a port: `app.example.com:8443`, `[::1]:3000`.
+  static final RegExp _originPort = RegExp(
+    r'^(?:\[([^\]]*)\]|([^:]*)):([0-9]{1,5})$',
+  );
 
   static String _error(int code, String message) => jsonEncode({
     'event': 'pusher:error',
@@ -706,6 +769,9 @@ final class _Connection {
   /// went out; sent after it, as Pusher clients expect.
   final Map<String, List<_Frame>> _early = {};
 
+  /// Channels unsubscribed whose leave has not succeeded.
+  final Set<String> _leaving = {};
+
   /// The members of each presence channel this connection was told about:
   /// its `subscription_succeeded` snapshot, then `member_added` and
   /// `member_removed`. Across servers a member event can arrive after the
@@ -985,14 +1051,7 @@ final class _Connection {
           await created.cancel();
           await _leave(channel);
         } on Object {
-          try {
-            await _leave(channel);
-          } on Object catch (error) {
-            _server.onError?.call(
-              'Connection $id could not leave $channel',
-              error,
-            );
-          }
+          await _leaveAgain(channel);
         }
       }
       rethrow;
@@ -1072,7 +1131,11 @@ final class _Connection {
     }
     await subscription.cancel();
     _server.observer.unsubscribed(_app.id, channel);
+    // Until it is done: a leave that fails ends the connection, and [close]
+    // tries it again.
+    _leaving.add(channel);
     await _leave(channel);
+    _leaving.remove(channel);
   }
 
   /// Leaves [channel] in the shared state, then tells the others when the
@@ -1093,6 +1156,21 @@ final class _Connection {
         id,
         internal: true,
       );
+    }
+  }
+
+  /// Tries once more to leave [channel], after a [_leave] that failed. A
+  /// second failure is reported, and ends the wait of [PusherServer.close],
+  /// as does a retry that hangs.
+  Future<void> _leaveAgain(String channel) async {
+    final hangs = Timer(PusherServer._retryWithin, _server._endWait);
+    try {
+      await _leave(channel);
+    } on Object catch (error) {
+      _server.onError?.call('Connection $id could not leave $channel', error);
+      _server._endWait();
+    } finally {
+      hangs.cancel();
     }
   }
 
@@ -1141,18 +1219,15 @@ final class _Connection {
   /// coordinator timed out) is tried once more and then reported, and
   /// never keeps the other channels subscribed.
   Future<void> close() async {
-    for (final channel in [..._subscriptions.keys]) {
+    for (final channel in {..._leaving, ..._subscriptions.keys}) {
       try {
-        await _unsubscribe(channel);
-      } on Object {
-        try {
+        if (_subscriptions.containsKey(channel)) {
+          await _unsubscribe(channel);
+        } else {
           await _leave(channel);
-        } on Object catch (error) {
-          _server.onError?.call(
-            'Connection $id could not leave $channel',
-            error,
-          );
         }
+      } on Object {
+        await _leaveAgain(channel);
       }
     }
   }

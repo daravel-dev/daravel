@@ -3,7 +3,7 @@
 # Konfigurasi
 
 ## File environment
-<!-- sha256:a6b4338b8157 -->
+<!-- sha256:230081959cc5 -->
 
 Konfigurasi berasal dari environment, dibaca dengan urutan ini (yang
 belakangan menang):
@@ -25,6 +25,13 @@ default-nya `production`. Dengan `APP_ENV=production`, server (`serve`,
 melayani request, seperti `migrate`, `db:seed` atau `doctor`, tetap
 berjalan dan mencatat peringatan, dan `key:generate` tidak pernah
 mem-boot aplikasi.
+
+`APP_KEY` yang berisi satu byte diulang 32 kali (`base64:AAAA...A=`) adalah
+placeholder, bukan rahasia: aplikasi tidak mau boot dengannya di environment
+mana pun, kecuali dengan `APP_ENV=testing`, yang hanya mencatat peringatan.
+Di `APP_PREVIOUS_KEYS`, kunci seperti itu mencatat peringatan dan tetap
+mendekripsi, jadi salin dulu ke sana bila ada data tersimpan yang dienkripsi
+dengannya; setelah itu `dartisan key:generate --force` menggantinya.
 
 ## File environment terenkripsi
 <!-- sha256:be901498c420 -->
@@ -117,7 +124,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:21d9b632c7a3 -->
+<!-- sha256:64c86ce56632 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -130,10 +137,10 @@ setelah boot.
 | `APP_ISOLATES` | `auto` | Worker isolate HTTP; `auto` (atau `auto:MAX`), juga bila tidak diisi, untuk satu per prosesor yang boleh dipakai, ditahan oleh memori, VM, SQLite, dan state yang disimpan di setiap isolate (`CACHE_STORE=memory`, `QUEUE_CONNECTION=memory`, `PENNANT_STORE=array`, `SESSION_DRIVER=array`); angka menetapkannya, `1` untuk satu ([Operasional](operations.md#isolate)) |
 | `APP_PROCESSES` | `1` | Proses server di port berurutan di belakang proxy ([Deployment](deployment.md#beberapa-proses)); butuh penyimpanan bersama atau `APP_PROCESSES_ALLOW_UNSHARED_STATE` |
 | `APP_MAINTENANCE_DRIVER`, `APP_MAINTENANCE_STORE` | `file`, `CACHE_STORE` | Tempat `dartisan down` menyimpan mode maintenance: `file` (`storage/framework/down`) atau `cache`, cache store `APP_MAINTENANCE_STORE` yang dipakai bersama oleh beberapa server ([Deployment](deployment.md#beberapa-server)); bila tidak diisi atau kosong, store-nya `CACHE_STORE` (skeleton Laravel memakai `database`). Driver lain, atau store yang tidak dikenal dengan `cache`, menggagalkan boot |
-| `APP_CLUSTERED` | tidak diset | Beberapa instance aplikasi melayani bersama (replika di belakang load balancer). `true`: server tidak mau start selama `CACHE_STORE`, `CACHE_LIMITER`, atau `QUEUE_UNIQUE_LOCK_STORE` bernilai `memory`, `array`, `process`, atau `file` (penyimpanan buatan sendiri dengan nama itu hanya dihitung bila tidak dipakai bersama oleh semua instance; `CACHE_LIMITER=process` selalu berarti penyimpanan bawaan, dan `CACHE_STORE=array` penyimpanan `memory`); tidak diset: server production dengan penyimpanan seperti itu mencatat satu peringatan; `false`: tanpa pemeriksaan (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
+| `APP_CLUSTERED` | tidak diset | Beberapa instance aplikasi melayani bersama (replika di belakang load balancer). `true`: server tidak mau start selama `CACHE_STORE`, `CACHE_LIMITER`, atau `QUEUE_UNIQUE_LOCK_STORE` menunjuk ke penyimpanan yang tidak dipakai bersama oleh semua instance: `memory`, `array`, `process`, `file`, atau buatan sendiri yang scope-nya bukan `StateScope.cluster` (`CACHE_LIMITER=process` selalu berarti penyimpanan bawaan, dan `CACHE_STORE=array` penyimpanan `memory`); tidak diset: server production dengan penyimpanan seperti itu mencatat satu peringatan; `false`: tanpa pemeriksaan (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
 | `APP_PROCESSES_ALLOW_UNSHARED_STATE` | `false` | `true` menerima state milik sendiri di setiap proses atau instance, di bawah `APP_PROCESSES` dan `APP_CLUSTERED`, dan membungkam peringatannya |
 | `FILESYSTEM_SHARED_DISKS` | tidak diset | Disk lokal yang direktorinya di-mount setiap instance (nama dipisah koma), dikecualikan dari peringatan tentang disk di satu mesin di bawah `APP_CLUSTERED` (tambahan Daravel; [Deployment](deployment.md#beberapa-replika)) |
-| `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `file`, `120`, `<app>_session` | Session, cookie terenkripsi, dan CSRF, dengan `daravel_session` ([Session](sessions.md)) |
+| `SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_COOKIE` | `database`, `120`, `<app>_session` | Tempat session disimpan (`database` memerlukan tabel `sessions`), cookie terenkripsi, dan CSRF, dengan `daravel_session` ([Session](sessions.md)) |
 | `COMPAT_LARAVEL_VERSION` | `12` | Versi mayor Laravel (8 sampai 13) yang body error dan validasinya dipakai aplikasi ([Koeksistensi dengan Laravel](laravel-coexistence.md#versi-laravel-yang-lebih-lama)) |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `sqlite` | `sqlite`, `pgsql`, `mysql`, atau `mariadb` (path di `DB_HOST` berarti Unix socket PostgreSQL) |
 | `DB_URL` | | Satu URL sebagai pengganti key di atas, seperti di Laravel 12: `postgres://user:pass@host:5432/app?sslmode=require`. Bagian-bagiannya menggantikan nilai `DB_*` yang sesuai; yang tidak disebut tetap ([Database](database.md#url-database)) |
@@ -150,8 +157,8 @@ setelah boot.
 | `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel. Zona waktu session adalah UTC sejak 1.28.0; set untuk memakai zona lain, misalnya `SYSTEM` untuk zona host server (lihat [Database](database.md#zona-waktu-session)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | dari server | Pengaturan session MySQL dan MariaDB, seperti `'strict'`, `'modes'`, dan `'isolation_level'` di Laravel ([Database](database.md)) |
 | `DB_INIT_COMMANDS` | tidak ada | Statement yang dipisahkan `;` yang dijalankan setiap koneksi MySQL atau MariaDB baru setelah pengaturan session, seperti `PDO::MYSQL_ATTR_INIT_COMMAND` di Laravel (`init_commands` di options koneksi atau `DB_URL`) ([Database](database.md)) |
-| `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tidak diisi | Pool koneksi per isolate (kosong dengan `APP_ISOLATES` auto atau tidak diisi, atau `auto`: disesuaikan untuk isolate, [Operasional](operations.md#koneksi-database)); TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
-| `DB_SSLROOTCERT` (MySQL juga `MYSQL_ATTR_SSL_CA`) | | Berkas CA yang menandatangani sertifikat server database; di MySQL dan MariaDB, bila diisi tanpa `DB_SSLMODE`, berarti `verify-full` |
+| `DB_POOL_SIZE`, `DB_SSLMODE` | `10`, tanpa TLS | Pool koneksi per isolate (kosong dengan `APP_ISOLATES` auto atau tidak diisi, atau `auto`: disesuaikan untuk isolate, [Operasional](operations.md#koneksi-database)); TLS: `disable`, `require` (terenkripsi, tidak diperiksa), `verify-full` ([Database](database.md#tls-ke-server-database)) |
+| `DB_SSLROOTCERT` (MySQL juga `MYSQL_ATTR_SSL_CA`) | | Berkas CA yang menandatangani sertifikat server database. Bila diisi tanpa `DB_SSLMODE`, artinya `verify-full`; dengan `DB_SSLMODE=disable` koneksinya tetap tanpa TLS |
 | `DB_MYSQL_SERVER_PUBLIC_KEY`, `DB_MYSQL_PUBLIC_KEY_RETRIEVAL` | tidak ada, tidak diisi | MySQL tanpa TLS: berkas PEM berisi RSA public key server untuk `caching_sha2_password`, seperti `MYSQL_ATTR_SERVER_PUBLIC_KEY` di PDO, dan apakah key boleh diminta dari server sebagai gantinya (`false` tidak pernah; tidak diisi: kecuali ada key yang di-pin) ([Database](database.md#mysql-tanpa-tls-public-key-server)) |
 | `DB_SEARCH_PATH` (atau `DB_SCHEMA`) | dari server | Schema PostgreSQL pada setiap koneksi (`billing, hr, public`), `'search_path'` dari Laravel |
 | `DB_CONNECT_TIMEOUT`, `DB_QUERY_TIMEOUT` | `10`, `30` | Detik yang boleh dipakai koneksi PostgreSQL atau MySQL untuk terbuka, dan sebuah statement untuk berjalan (`0` untuk tanpa batas; statement yang macet akan menahan koneksi pool-nya selamanya) |
@@ -170,7 +177,7 @@ setelah boot.
 | `QUEUE_SIGNAL_STORE` | `file` dengan queue database, selain itu lock store | Cache store untuk sinyal `queue:restart` dan `queue:pause`; `database` menjangkau worker di semua mesin |
 | `HASH_DRIVER`, `BCRYPT_ROUNDS` | `bcrypt`, `12` | Hashing password (seperti Laravel) |
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | sisa dari isolate yang dijalankan VM pada saat yang sama, paling banyak bagian prosesor setiap isolate HTTP (2 bila ada beberapa, bagian itu lebih kecil, dan prosesor serta VM memungkinkan) ([Deployment](deployment.md#isolate-yang-berjalan-pada-saat-yang-sama)), `1024`, `30s` | Hash yang berjalan bersamaan (di isolate hangat), hash yang menunggu, dan berapa lama satu hash menunggu sebelum `503` ([Hashing](auth.md#hashing)) |
-| `LOG_LEVEL`, `LOG_STACK` | `debug` | Level log dan channel (`json` untuk produksi) |
+| `LOG_LEVEL`, `LOG_STACK` | `debug`, `console` | Level terendah yang ditulis, dan channel, dipisah koma (`json` untuk produksi) |
 | `HTTP_ACCESS_LOG` | `true` | Satu baris `info` per request (method, path, status, waktu); `false` bila proxy di depan sudah mencatat request. Output log console, JSON, dan file harian tidak pernah memblokir worker: lewat dari 8 MiB yang menunggu, baris dibuang dan dihitung (`log_lines_dropped_total`) |
 | `TRUSTED_PROXIES` | tidak diisi (tidak ada) | Proxy yang header `X-Forwarded-*`-nya dipercaya: alamat dan rentang CIDR, dipisah koma, atau `*` untuk semua peer; memasang `TrustProxiesMiddleware`; nilai yang salah menghentikan boot, sejak 1.30.0 ([Deployment](deployment.md#di-belakang-load-balancer)) |
 | `TRUSTED_HEADERS` | semua | Header forwarded yang diambil dari proxy tepercaya: `for`, `proto`, `host`, `port`, atau `aws-elb` (`for,proto,port`), sejak 1.30.0 |
@@ -207,7 +214,9 @@ mewajibkan `APP_ENV=production`, karena pemeriksaan yang hanya berlaku di
 sana akan terlewati tanpanya. Dengan `APP_ENV=production`, `APP_KEY` yang
 kosong adalah error (server tidak mau start tanpanya), `HASH_VERIFY=false`, `BCRYPT_ROUNDS` di bawah 10, `HTTP_MAX_BODY=0`, `HTTP_MAX_JSON_BODY=0` atau `HTTP_MAX_FORM_BODY=0` (tanpa `BodyLimitsMiddleware`) dan `HTTP_JSON_MAX_DEPTH` bernilai `0` atau di atas 1 024 (body JSON sedalam beberapa ribu tingkat bisa membuat stack meluap)
 adalah peringatan, sedangkan `APP_URL` yang masih `http`,
-`HASH_DRIVER=pbkdf2` dan rahasia di `.env` polos adalah catatan. Saran
+`HASH_DRIVER=pbkdf2` dan rahasia di `.env` polos adalah catatan. Guard default
+(`AUTH_GUARD`, `token` bila tidak diisi) yang tidak didaftarkan `withAuth` adalah
+peringatan, dan catatan dengan `--production`. Saran
 tuning (satu isolate di mesin dengan core lebih banyak, `LOG_LEVEL` di bawah
 `warning`, file SQLite yang dipakai bersama beberapa isolate, pool PostgreSQL
 dibandingkan `max_connections`) dicetak sebagai `[note]` dan tidak pernah

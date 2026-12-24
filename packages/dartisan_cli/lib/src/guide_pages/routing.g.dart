@@ -7,7 +7,7 @@ const String pageRouting = r'''# Routing
 Routes are registered in `routes/api.dart` (mounted under `/api`) and
 `routes/web.dart`. A handler receives the `Request` and returns a value:
 a `Response`, a resource, a model, a map or list (JSON), a string (text) or
-`null` (204).
+`null` (200 with an empty body, as in Laravel; `Response.noContent()` answers 204).
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#routing -->
 ```dart
@@ -91,7 +91,11 @@ outside a request.
   `show`, `update` (PUT and PATCH) and `destroy` as `photos/{photo}`, named
   `photos.index` and so on, exactly like Laravel.
 - `router.url('posts.show', params: {'post': 1})` builds URLs from names;
-  signed URLs are available for the `signed` middleware.
+  signed URLs are available for the `signed` middleware. A required parameter
+  that is missing or empty is an `ArgumentError`, as in Laravel, and so is a
+  `.` or `..` segment, which a browser resolves to another path. The empty
+  segments of a wildcard's value are left out: `/a//b` for `/files/{path*}`
+  gives `/files/a/b`.
 - `dart run bin/dartisan.dart route:list` prints the table, and
   `route:explain GET /posts/42` why one request matches, misses or runs its
   middleware ([Explaining a request](#explaining-a-request)).
@@ -374,7 +378,21 @@ coordinator does not answer in time (an overloaded process, say), it is each
 isolate. Each process has a coordinator of its own: with `APP_PROCESSES=4`
 the limit of 5 is up to 20 per minute on that server during the outage. A
 warning is logged, at most once a second, with the number of those
-it skipped. The shared counts go on where they were once the store is back.
+it skipped. The shared counts go on where they were once the store is back. A
+single counter that is no number (another program wrote under its key) is
+counted on the server in the same way until its entry ends, also for
+`limiter.tooManyAttempts` and `limiter.availableIn`; on SQLite the next attempt
+starts it over. During an outage those two read what the server has counted by
+itself, so a login that asks before it counts is stopped as well.
+`limiter.clear` clears that count; the one in the store stays until its window
+ends.
+
+Inside a `DB.transaction` on the connection of `CACHE_LIMITER=database` the
+limiter, `attempt` too, throws an error that ends the transaction instead: on
+PostgreSQL every error of a query, since it refuses each query after one, and on
+the others a deadlock, a lock timeout or an error at which SQLite rolls back.
+`attempts:` then starts the transaction again where that can help. Ask the
+limiter before the transaction and call `clear` after it.
 
 A limit that must hold over all servers whatever happens can fail closed:
 while its store cannot count, every request gets the `429` with
@@ -389,7 +407,10 @@ limiter.define(
 
 `ThrottleMiddleware(failClosed: true)` does the same for every limit of one
 middleware, and `ProcessRateLimitStore(failClosed: true)` for the whole
-store.
+store. With such a store `limiter.tooManyAttempts`, `limiter.availableIn` and
+`limiter.clear` throw during an outage. They do not know the `failsClosed()` of
+a limit: `limiter.attempt(..., failClosed: true)` refuses for one that is
+counted by hand.
 
 A key often holds what the client sent (`Limit.by('$email|${request.ip}')`),
 so its length is the client's choice, and the limiter never stores it as it
@@ -438,6 +459,7 @@ Laravel has no such option in its core. The header follows the IETF draft
 | the same key after the handler answered below 400 and something after it failed (a middleware, the save of the session, the timeout of the route) | the answer of the handler |
 | the same key after a transaction that a middleware opened around the route rolled back | runs again |
 | the cache store cannot be reached, was too slow to keep the key locked, or lost the transaction around the route before the handler began | `503` with `Retry-After`; the handler does not run |
+| the same key, when what was kept of its answer is damaged | `409` with `Idempotency-Replayed: true` and without `Retry-After`; the handler does not run |
 
 **Who asks.** An answer belongs to one route, method, host and user, so a key
 another user happens to send, or guesses, never shows it. The user is the
@@ -563,10 +585,9 @@ pushes out the answers of others. Put `throttle` on a route that guests may
 call; it runs first, so what it refuses keeps nothing. `dartisan doctor`
 names the routes in production that have neither `throttle` nor `auth`.
 
-**When the store fails.** A record that cannot be read is a `503`, never a
+**When the store fails.** A store that cannot be read is a `503`, never a
 second run, also when only the values of Redis are gone and its locks still
-work. The stores of the framework report such an error; only a row of the
-`database` store whose value is damaged counts as no record. A store of your own
+work. The stores of the framework report such an error. A store of your own
 whose `get` takes an error for a missing key must implement
 `StrictReadCacheStore`: without it the middleware cannot see the failure, and
 a repeat runs the handler again.
@@ -590,6 +611,21 @@ for longer than those tries last; or the lock did not survive the outage (it
 was longer than `lockFor:`, or the store restarted empty) and the repeat comes
 before the first try that succeeds: within a second, or, when a try still
 hangs on the old connection, once the timeout above has ended it.
+
+**A damaged record.** A power failure can leave a file of the `file` store cut
+off, and another program can overwrite a row or a Redis key. Such a record
+still says that the key was used, but not what was answered. The server
+cannot know whether the order was made, so a repeat gets a final `409` and
+does not run. The client must find out before it sends the order again with a
+new key: look the order up, or ask a person. The key is free again when its
+`ttl:` ends (a Redis key that another program wrote without an end stays until
+you forget it). The log has an error for each such repeat, with the route, the
+store and the name of the entry, without the key and the answer. If you know
+that the first request did nothing, forget that entry, and the same key runs:
+
+```dart
+await Cache.store('redis').forget('idempotency:5f0c…');
+```
 
 **It is not exactly-once.** This protects against a request that is repeated.
 The answer is stored after the handler, not in the transaction of its
@@ -672,9 +708,18 @@ router.get('/health', health).domain('api.example.com');
 
 A parameter is one label and lands in `request.routeParams` before the path's,
 so a bound `{tenant}` scopes the models after it. Routes with a domain are tried
-first, and the host is matched without its port or case. `router.url()` answers
-an absolute URL on that host, with the scheme of the base URL. Behind a proxy,
-`TrustProxies` decides which host counts.
+first, and the host is matched without its port or case. An IPv6 address matches
+no domain. Behind a proxy, `TrustProxies` decides which host counts.
+
+`router.url()` answers an absolute URL on that host, with the scheme of the base
+URL. A host parameter has to be one the route answers: 1 to 63 letters, digits,
+`-` and `_`, without a dot, that satisfy its `where`. Any other is an
+`ArgumentError`, for `router.signedUrl()` too. Write an international name in
+its ASCII form (`xn--bcher-kva`). A parameter at the end of the domain may carry
+a port, as in `localhost:8000` for `{host}`.
+
+A `router.fallback()` in a group with a domain answers on the hosts of that
+domain only, and there before the one without a domain.
 
 ## Signed URLs
 
@@ -703,6 +748,12 @@ Laravel signs. Laravel's default, absolute signatures cover the scheme and
 host and do not verify here; nor does a URL of a route with a domain, whose
 host Daravel signs in a form of its own.
 
+A signed URL holds for the path and query it was made for: of a route with a
+domain on that host only, of one without on every host. A path that begins with `//` is not one of
+them: it is neither signed nor accepted on a route without a domain. In
+`query:`, `signature` and `expires` are reserved, as in Laravel. Add a
+`#fragment` to the signed URL: a browser does not send it.
+
 After a key rotation, a URL signed with a key of `APP_PREVIOUS_KEYS` still
 verifies while that key is listed (and until the URL expires, if it has an
 expiry); new URLs are signed with `APP_KEY`. Listing an old key there
@@ -713,8 +764,9 @@ bytes remain once its trailing zero bytes are removed: HMAC pads a key with
 zero bytes, so an all-zero placeholder is the empty key, which anybody has.
 Any other non-blank entry is skipped, and boot logs a warning that names its
 position in the list, not its value; a blank entry is skipped silently.
-An `APP_KEY` that is all zero bytes verifies no signed URL, not even the
-ones the application signs, and boot logs a warning.
+An `APP_KEY` that is all zero bytes boots only with `APP_ENV=testing`; there
+it verifies no signed URL, not even the ones the application signs, and boot
+logs a warning.
 
 Daravel 1.28 and earlier keyed the HMAC with the bytes a `base64:` key
 decodes to. Those URLs still verify, under `APP_KEY` and under each

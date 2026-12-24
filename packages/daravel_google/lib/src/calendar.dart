@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:daravel/daravel.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import 'client.dart';
 import 'credentials.dart';
@@ -19,9 +20,11 @@ enum SendUpdates {
 
 /// The start or end of an event: a time, or a whole day.
 final class EventTime {
-  /// At [dateTime]. A UTC [dateTime] is an instant; any other is a wall
-  /// clock time in [timeZone] (an IANA name such as `Asia/Makassar`), or
-  /// in the calendar client's time zone when [timeZone] is null.
+  /// At [dateTime]. A UTC [dateTime] is an instant, and so is one in a zone
+  /// (`Clock.nowIn`, a `TZDateTime`), whose zone the event gets when
+  /// [timeZone] is null. Any other is a wall clock time in [timeZone] (an
+  /// IANA name such as `Asia/Makassar`), or in the calendar client's time
+  /// zone when [timeZone] is null.
   const EventTime(this.dateTime, {this.timeZone}) : allDay = false;
 
   /// The whole day of [date] (its year, month and day).
@@ -63,6 +66,12 @@ final class EventTime {
     }
     if (d.isUtc) {
       return {'dateTime': d.toIso8601String(), 'timeZone': ?timeZone};
+    }
+    if (d is tz.TZDateTime) {
+      return {
+        'dateTime': d.toUtc().toIso8601String(),
+        'timeZone': timeZone ?? d.location.name,
+      };
     }
     return {
       'dateTime': '${date}T${two(d.hour)}:${two(d.minute)}:${two(d.second)}',

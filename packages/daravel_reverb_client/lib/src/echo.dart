@@ -164,19 +164,24 @@ final class Echo {
   }
 
   /// Closes the connection for good; channels are kept, for [connect].
+  ///
+  /// The client is [EchoConnectionState.disconnected] at once, and the
+  /// future ends when the WebSocket is closed: a [connect] in between opens
+  /// a connection that this call leaves alone.
   Future<void> disconnect() async {
     _closing = true;
     _reconnectTimer?.cancel();
     _stopTimers();
     final socket = _socket;
     _socket = null;
+    final subscription = _subscription;
+    _subscription = null;
     final socketId = _socketId;
     _socketId = null;
     _release(socketId);
-    await _subscription?.cancel();
-    _subscription = null;
-    await socket?.sink.close(1000);
     _setState(EchoConnectionState.disconnected);
+    await subscription?.cancel();
+    await socket?.sink.close(1000);
   }
 
   /// A public channel ([name] as it is: `orders`, `cache-prices`).
@@ -335,6 +340,10 @@ final class Echo {
       unawaited(previous.sink.close(1000));
     }
     _setState(EchoConnectionState.connecting);
+    // A listener may have called [disconnect], and [connect] after it.
+    if (_state != EchoConnectionState.connecting || _socket != null) {
+      return;
+    }
     final WebSocketChannel socket;
     try {
       socket = _connector(uri);
@@ -769,14 +778,18 @@ final class EchoEncryptedChannel extends EchoPrivateChannel {
     }
     // Checked again for an authorizer of the application's own; the
     // built-in ones checked it with the HTTP status.
+    final socketId = _echo.socketId!;
     final answer = checkedAuthorization(
       name,
-      await authorizer.authorize(_echo.socketId!, name),
+      await authorizer.authorize(socketId, name),
       0,
     );
     // A key that is not 32 bytes is refused there, before subscribing: it
-    // used to subscribe, and every event failed to open.
-    _key = base64.decode(answer['shared_secret']! as String);
+    // used to subscribe, and every event failed to open. An answer for an
+    // earlier connection must not replace the key of the current one.
+    if (_echo.socketId == socketId) {
+      _key = base64.decode(answer['shared_secret']! as String);
+    }
     return {'auth': answer['auth']};
   }
 

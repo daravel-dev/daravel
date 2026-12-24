@@ -1,23 +1,593 @@
 <!-- source: upgrading.md -->
-<!-- sha256:371151b00307 -->
-# Upgrade ke 1.31
+<!-- sha256:9cb8c6d30dfd -->
+# Upgrade ke 1.32
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.30.x dan akan pindah
-ke 1.31. Isinya apa yang harus Anda kerjakan, dimulai dari perubahan yang
-mengenai paling banyak aplikasi. Setiap butir menyebutkan cara mengetahui
-apakah butir itu berlaku untuk Anda, apa yang berubah, dan jalan
-kembalinya. Ini bukan daftar lengkap: daftar lengkapnya ada di
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.31.x dan akan pindah
+ke 1.32. Semua perubahan yang tidak kompatibel di 1.32 disebutkan di sini.
+Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
+hanya bila Anda memakai apa yang disebutnya. Daftar lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.31 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.30. Aplikasi
-yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah
-lebih dulu.
+1.32 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.31. Aplikasi yang
+masih di 1.30 mengerjakan [Upgrade ke 1.31](#upgrade-ke-131) di bawah lebih
+dulu, dan yang masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130)
+sebelum itu.
+
+Bila pindah dari 1.29 langsung ke 1.32, periksa ini lebih dulu. Semuanya sampai ke
+server tanpa perubahan pada kode atau pengaturannya:
+
+| Periksa | Karena | Sejak |
+| :-- | :-- | :-- |
+| `APP_ISOLATES` | bila tidak diisi, server menjalankan satu isolate per prosesor, dan semua yang berjalan di proses web berjalan satu kali di masing-masing ([di bawah](#1-app_isolates-dan-cache_store-punya-default-baru)) | 1.30 |
+| `TRUSTED_PROXIES` | framework membacanya sendiri ([di bawah](#3-requestip-di-balik-proxy)) | 1.30 |
+| Halaman error Anda | halaman itu juga menjawab selama Redis mati ([di bawah](#yang-gagal-saat-berjalan)) | 1.31 |
+| `APP_KEY` | satu byte berulang menghentikan start ([di bawah](#app_key-berisi-satu-byte-berulang-tidak-bisa-boot)) | 1.32 |
+| `DB_SSLROOTCERT` | tanpa `DB_SSLMODE`, artinya kini `verify-full` ([di bawah](#yang-bisa-menghentikan-start)) | 1.32 |
 
 Pencariannya memakai `git grep`, yang bekerja sama di semua shell dan
 membaca file yang dilacak git. Bila pencarian tidak menemukan apa-apa,
 butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
 
-## Sebelum deploy
-<!-- sha256:e44e2f0d26e5 -->
+## Yang bisa menghentikan start
+<!-- sha256:3e2f8e2f14c7 -->
+
+- **Ganti `APP_KEY` yang berisi satu byte berulang**, seperti
+  `base64:AAAA...A=`, di setiap environment
+  ([di bawah](#app_key-berisi-satu-byte-berulang-tidak-bisa-boot)).
+- **PostgreSQL: periksa `DB_SSLROOTCERT` tanpa `DB_SSLMODE`**, juga
+  `?sslrootcert=` tanpa `sslmode` di URL. Artinya kini `verify-full`; dulu
+  koneksinya tanpa TLS. Bila gagal, server tidak memakai TLS, atau sertifikatnya
+  bukan dari CA itu atau tidak menyebut `DB_HOST`. Perbaiki, atau pertahankan
+  keadaan lama dengan `DB_SSLMODE=disable`
+  ([Database](database.md#tls-ke-server-database)).
+- **MySQL dan MariaDB: cari `MYSQL_ATTR_SSL_CA` di samping `DB_SSLROOTCERT=` yang
+  kosong** tanpa `DB_SSLMODE`. CA itu kini berlaku: koneksi memakai TLS dan
+  memeriksa sertifikat serta nama host. Untuk server tanpa TLS, hapus variabel itu
+  atau isi `DB_SSLMODE=disable`.
+- **Bagikan state store cache buatan sendiri**, dengan `APP_PROCESSES` di atas 1
+  atau `APP_CLUSTERED=true` (`git grep -nE "withCacheStore|extend\("`). Server
+  tidak mau start bila `CACHE_STORE`, `CACHE_LIMITER`, `QUEUE_UNIQUE_LOCK_STORE`,
+  atau `idempotent(store:)` menyebut store yang nilai atau lock-nya tidak dibagi
+  antarproses. Pakai `database` atau `redis`, atau terima keadaan itu dengan
+  `APP_PROCESSES_ALLOW_UNSHARED_STATE=true`. Store yang menulis ke disk juga
+  mengimplementasikan `MachineCacheStore`; itu cukup untuk `APP_PROCESSES`, tetapi
+  tidak untuk `APP_CLUSTERED`. `dartisan doctor` gagal karenanya sebelum deploy
+  ([Beberapa proses](deployment.md#beberapa-proses)).
+- **Ganti nama session guard yang memuat titik**, seperti `my.app`
+  ([di bawah](#nama-session-guard-tidak-boleh-memuat-titik)).
+- **Hapus `.env.encrypted` yang kosong atau hanya berisi komentar**, juga
+  `.env.<APP_ENV>.encrypted`. Bila kunci dekripsinya diisi, aplikasi tidak bisa
+  boot.
+- **Reverb: tulis `rate_limiting` sebagai objek**,
+  `{"enabled": true, "max_attempts": 60}`, atau hilangkan. Periksa `REVERB_APPS`
+  dan tabel `reverb_apps`. Nilai lain, seperti `true` atau `60`, dulu berarti tanpa
+  batas; kini nilai itu menghentikan boot, atau klien dari baris itu ditutup dengan
+  `4100`. `"terminate_on_limit": "true"` atau `1` kini berlaku, dan menutup klien
+  yang melewati batas.
+- **Sebutkan setiap aplikasi satu kali saja di `ListAppProvider`**
+  (`git grep -n ListAppProvider`): dua aplikasi dengan id atau key yang sama
+  menghentikan boot.
+- **Reverb di beberapa server: jalankan `dartisan migrate`.** Dengan
+  `REVERB_SCALING_ENABLED=true`, aplikasi yang hanya berasal dari `REVERB_APPS`,
+  `reverb_apps`, atau `withBroadcasting(apps:)` kini juga memerlukan tabel dari
+  `CreateBroadcastingTables`, atau driver yang disebut `REVERB_SCALING_DRIVER`.
+  Tanpa itu server tetap start, tetapi `Broadcast.send` melempar error, dan klien
+  yang subscribe ditutup dengan `4100`.
+- **Hapus `QueueConfig.check`** (`git grep -n "QueueConfig.check"`): method itu
+  sudah tidak ada, dan server melakukan pemeriksaannya sendiri.
+- **Dengan `APP_PROCESSES` di atas 1, biarkan systemd atau restart policy
+  menjalankan server lagi**: server berhenti dengan exit code 1 bila tidak satu
+  pun prosesnya melayani dan lima start berturut-turut gagal.
+- **Izinkan `postgres: ^3.8.0`** bila `pubspec.yaml` Anda sendiri menyebut package
+  itu (`git grep -n "postgres:" -- "*pubspec.yaml"`). `daravel` kini memerlukannya,
+  dan tanpa itu `dart pub upgrade` tidak menemukan solusi.
+
+## Yang gagal saat berjalan
+<!-- sha256:97d1f0601354 -->
+
+- **Apakah halaman error atau layout-nya membaca session?** Cari di tempat view dan
+  `withExceptions` Anda berada:
+  `git grep -nE "sessionOrNull|request\.session|Session\.current" -- lib bootstrap`.
+  Layout yang menampilkan pesan flash membacanya. Bila session disimpan di Redis
+  atau di store cache, pembacaan itu melempar error selama store-nya mati, sehingga
+  halaman error-nya ikut gagal. 1.31 lalu menjawab JSON `500` polos, atau error
+  kedua; 1.32 mengirim status dan `Retry-After` dari error pertama, tetapi bukan
+  halaman Anda. Agar
+  halaman itu tampil, tanyakan `session.isUnavailable` sebelum membaca
+  ([Halaman error buatan sendiri](responses.md#halaman-error-buatan-sendiri)).
+- **Apakah ada renderer yang menjawab dengan melempar, atau yang memakai database
+  atau Redis?** Apa yang dilempar `e.render<MyError>(...)` kini dianggap renderer
+  yang gagal, dan jawabannya adalah jawaban `MyError` sendiri, `500`. Dulu error
+  kedua bisa dijawab: `throw const ServiceUnavailableHttpException()`, exception
+  yang punya renderer sendiri, atau pool yang habis, yang menghasilkan `503`. Untuk
+  menjawab lain, kembalikan response, atau panggil `abort(503)`. Renderer yang
+  memanggil `abort`, atau melempar `HttpException` di bawah 500 atau validasi yang
+  gagal, tetap menjawab dengannya seperti semula, satu kali: bila renderer untuk
+  error itu juga melempar, yang dijawab adalah error pertama.
+- **Cari `is not registered` di log atau di `dartisan doctor`.** `AUTH_GUARD` yang
+  tidak diisi berarti `token`. Bila Anda hanya mendaftarkan guard lain, misalnya
+  `web`, maka `Gate`, dashboard, dan rate limit menganggap user yang sudah login
+  sebagai tamu: `403` tanpa alasan. Itu bukan hal baru, tetapi kini diberitahukan,
+  sekali setiap kali server atau perintah `dartisan` mem-boot aplikasi. Isi
+  `AUTH_GUARD=web`, atau guard yang disebut route Anda. `doctor --production` mencetaknya
+  sebagai catatan dan tidak gagal.
+- **Jangan memakai `DB`, model, atau `Redis` sesudah `app.shutdown()`**
+  (`git grep -n "shutdown()" -- test`): hasilnya `StateError`, sebelumnya koneksi
+  baru dibuka. Di test, jalankan query lebih dulu. Hook `withShutdown` yang memakai
+  Redis tempatnya di `ShutdownPhase.flush`, nilai bawaannya; log handler yang
+  menulis ke Redis memerlukan hook seperti itu untuk baris-baris terakhirnya.
+- **Panggil `Payment.checkout` sesudah transaksi, bukan di dalamnya**
+  (`git grep -n "Payment.checkout"`): di dalamnya, di koneksi mana pun, hasilnya
+  `StateError` sebelum gateway dihubungi. Pindahkan ke sesudah
+  `await DB.transaction(...)`, atau ke `DB.afterCommit`
+  ([Pembayaran](payments.md#menerima-pembayaran)).
+- **Jadwalkan `payment:check --starting` setiap jam** bila Anda memanggil
+  `Payment.checkout`:
+  `schedule.command('payment:check', ['--starting']).hourly()`. Checkout yang
+  gateway-nya tidak menjawab meninggalkan baris `pending`, yang oleh perintah ini
+  diperbarui atau diakhiri. Perintah itu memerlukan `...paymentCommands`, dari
+  `package:daravel_payments/commands.dart`, di `bootstrap/commands.dart`
+  ([Rekonsiliasi](payments.md#rekonsiliasi)).
+- **Periksa nilai yang Anda jadikan URL**
+  (`git grep -nE "signedUrl\(|routeUrl\(|\.url\(|Routes\."`). Yang berikut kini
+  `ArgumentError`; dulu URL-nya menuju route lain atau tidak menuju apa pun:
+  - teks kosong untuk parameter wajib, atau `.` atau `..`;
+  - untuk parameter domain (`{tenant}.example.com`), apa pun selain 1 sampai 63
+    huruf, angka, `-`, dan `_`, atau nilai yang tidak diizinkan `where`-nya. Nama
+    internasional ditulis sebagai `xn--…`;
+  - `signature` atau `expires` di `query:` milik `signedUrl`. Untuk link yang
+    punya masa berlaku, pakai `expires:`.
+- **Kirim ulang signed link yang path-nya diawali `//`**: link itu tidak lolos
+  lagi. `signedUrl` membuatnya untuk route seperti `/{path*}` dengan nilai yang
+  diawali `/`.
+- **Daftarkan `router.fallback()` juga di luar group domain**
+  (`git grep -n "fallback("`) bila harus menjawab di semua host, misalnya untuk
+  health check lewat alamat IP. Di dalam group dengan `domain`, fallback kini hanya
+  menjawab di host domain itu.
+- **SMTP: periksa port dan scheme server yang meminta login.** Login hanya dikirim
+  bila server menawarkan `AUTH`, dengan TLS sesudah `STARTTLS`. Server yang meminta
+  login tanpa menawarkannya kini menolak pesan, sering dengan `530`.
+- **Lengkapi `HttpClient` yang Anda tulis sendiri** untuk
+  `HttpClientFactory(clientFactory:)`, misalnya di test: request-nya memerlukan
+  setter `followRedirects` dan `headers.set`, response-nya `isRedirect`. Tanpa itu
+  setiap request berakhir dengan `NoSuchMethodError`, karena `Http` kini mengikuti
+  redirect sendiri.
+- **Await setiap `Queue.dispatch` untuk unique job di dalam transaksi.** Bila
+  store lock mati, transaksi kini di-rollback juga ketika dispatch itu tidak
+  di-await. Untuk commit tanpa job itu, tulis `Queue.dispatch(job).ignore()`.
+- **Jangan memulai transaksi di listener database**
+  (`git grep -nE "DB\.(listen|whenQueryingForLongerThan)|Transaction(Beginning|Committed|RolledBack)"`)
+  kecuali transaksi itu sudah selesai saat body di sekelilingnya kembali: body itu
+  kini selalu di-rollback.
+- **Jangan melakukan panggilan lambat di dalam transaksi yang dimulai
+  `DB.afterRollback`** (`git grep -n "afterRollback"`): sesudah sepuluh detik tanpa
+  query, transaksi itu di-rollback bila ada pekerjaan lain yang menunggunya. Await
+  transaksi bersarang sebelum query yang memerlukan hasil callback-nya.
+- **MySQL dan MariaDB: pakai `DB.transaction`** sebagai ganti
+  `START TRANSACTION`, `BEGIN`, atau `SET autocommit = 0` dalam panggilan
+  tersendiri
+  (`git grep -niE "start transaction|begin['; ]|autocommit|call " -- '*.dart'`
+  menemukan lebih dari ini). Panggilan yang meninggalkan transaksi terbuka, juga
+  sebuah procedure, menjadi `QueryException` dan di-rollback. `autocommit` tidak
+  lagi berlaku untuk query berikutnya, dan itu tidak menimbulkan error: setiap
+  query melakukan commit sendiri.
+- **MySQL dan MariaDB dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: jangan
+  meninggalkan query di dalam handler.** Query yang dimulai handler dan tidak
+  ditunggu sebelum menjawab kini bisa dihentikan pada timeout request; dulu berjalan
+  sampai selesai. Lint `unawaited_futures` menemukan yang ada di handler `async`.
+  Await query itu, atau mulai di `request.defer`, job antrean, atau
+  `CancellationToken.uncancellable`
+  ([Operasional](operations.md#request-yang-melewati-timeout)).
+- **PostgreSQL: migration yang diawali `SET TRANSACTION`**
+  (`git grep -ni "set transaction"`) gagal, karena `migrate` lebih dulu meminta
+  lock-nya di transaksi yang sama. Beri migration itu
+  `bool get withinTransaction => false` dan buka transaksinya di dalamnya.
+- **PostgreSQL: baca tanggal mulai tahun 275760 sebagai teks.** Cast tanggal
+  melempar `FormatException` untuknya; dulu hasilnya null.
+- **PostgreSQL: bind kata-kata untuk `tsquery` sebagai teks.** `DateTime` yang
+  di-bind di sana dulu dibaca sebagai kata dalam tanda kutip, dan kini ditolak.
+- **Dengan `CACHE_LIMITER=database`, panggil `RateLimiter.attempt` sebelum
+  transaksi, bukan di dalamnya** (`git grep -niE "limiter.*\.attempt\("`). Di dalam
+  `DB.transaction` di koneksi yang sama, `attempt` kini melempar error database yang
+  mengakhiri transaksi itu, juga dengan `failClosed: true`: di PostgreSQL setiap
+  error query, di database lain misalnya deadlock. Dulu limiter menghitung sendiri
+  ([Rate limiting](routing.md#rate-limiting)).
+- **`CACHE_STORE=database`: cari kunci cache yang bisa lebih panjang dari 255
+  karakter**, termasuk `CACHE_PREFIX`, misalnya kunci yang dibuat dari URL.
+  `Cache.put`, `remember`, dan `forever` kini melempar `ArgumentError` untuk
+  kunci seperti itu, seperti `add` sejak dulu. SQLite selama ini menyimpannya;
+  database lain menolak atau memotongnya. Pakai hash-nya sebagai kunci.
+- **`Cache.flushLocks()` di store dari package lain** menjadi `UnsupportedError`
+  bila store itu tidak memiliki `LockFlushingCacheStore`. Dulu tidak ada lock yang
+  dilepas.
+- **`daravel_mysql` dengan mode timeout `client`: tangkap
+  `StatementTimeoutException`** (`git grep -n MySQLClientException`). Itulah
+  `previous` dari `QueryException` sekarang, seperti di mode yang lain.
+- **Test: `assertJsonStructure(structure, path)`** gagal bila tidak ada apa pun di
+  `path`, juga untuk struktur kosong.
+- **Sebutkan kolom untuk agregat mentah** pada query dengan `having`: bersama
+  join, `sum(DB.raw('id'))` ditolak sebagai ambigu bila dua tabel memiliki kolom
+  itu. Sebutkan yang dimaksud dengan `select(['orders.id'])`. Dengan `distinct()`,
+  yang dibaca kini nilai kolom yang berbeda-beda, bukan nilai dari barisnya.
+- **Teobiefy: biarkan `encryptResponse` memutuskan berdasarkan route**, bukan
+  dari apa yang diatur handler: fungsi itu kini juga ditanya sebelum handler.
+  Request tulis yang body-nya bukan objek dan membawa `X-Session-Id` yang tidak
+  dikenal kini mendapat `409` sebelum handler, juga bila jawabannya tidak memuat
+  apa pun untuk dienkripsi. Klien yang melakukan handshake saat mendapat `409`
+  tidak perlu diubah.
+- **Bersama Laravel, cari entri maintenance lama sebelum upgrade** bila keduanya
+  menyimpan maintenance mode di satu tabel `cache`
+  (`APP_MAINTENANCE_DRIVER=cache`, `CACHE_PREFIX` yang sama): Daravel kini ikut
+  down saat Laravel down. Bila Laravel dulu dibiarkan down seterusnya, hapus
+  baris dengan key `<CACHE_PREFIX>illuminate:foundation:down`, atau jalankan
+  `dartisan up` sesudah upgrade
+  ([Beberapa server](deployment.md#beberapa-server)).
+- **Tambahkan `RestartSec=2` ke unit systemd Anda** untuk `queue:work` dan
+  `schedule:work`. Worker dengan job yang melewati timeout kini berhenti di
+  lebih banyak keadaan, dan dengan nilai bawaan systemd, setelah berhenti lima
+  kali dalam 10 detik worker tidak dijalankan lagi.
+- **Insert dan upsert lewat query tanpa kondisi**
+  (`git grep -nE "\.(insert|insertOrIgnore|insertGetId|upsert)\("`, lalu cari
+  `where`, join, atau limit di depannya, juga builder sebuah relasi). Keempatnya
+  melempar `UnsupportedError`; dulu kondisinya diabaikan. Isikan nilainya ke
+  barisnya, atau pakai `update()`.
+- **Baca model beserta key-nya bila hendak menulisnya**
+  (`git grep -n "select(\["`). `save()` yang membawa perubahan, `delete()`,
+  `forceDelete()`, `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar
+  `MissingAttributeException` bila `select`-nya tidak memuat key. Dulu tidak ada
+  baris yang tersentuh, atau baris milik key yang Anda isikan ke model itu.
+
+## Yang memberi hasil lain, tanpa error
+<!-- sha256:029ba8ad25a6 -->
+
+- **JSON model di SQLite, MySQL, dan MariaDB: timestamp-nya berformat ISO 8601**,
+  juga tanpa cast. Bila ada klien yang membaca `2024-01-02 10:20:30`, ubah klien
+  itu, atau beri kolomnya `Cast.dateTimeFormat('Y-m-d H:i:s')`.
+- **`validated()`: sebutkan setiap key array yang Anda baca**
+  (`git grep -nE "['|](array|list|map)\b|Rules\.(array|list|map)\("`). `array`, `list`,
+  atau `map` yang punya rule di bawahnya kini berisi key yang punya rule saja,
+  seperti di Laravel sejak versi 9: `'user': 'array', 'user.name': 'string'` memberi
+  `user` dengan `name` saja. Untuk mendapat array yang utuh, panggil
+  `Validator.includeUnvalidatedArrayKeys()` di `boot` sebuah provider. Bila tidak
+  satu pun key yang disebut itu dikirim, induknya juga tidak ada, dan
+  `data.map('user')` melempar error: beri `required` pada salah satu key-nya, atau
+  periksa `data.has('user')` dulu.
+- **Validasi menolak beberapa nilai yang dulu lolos**: tanggal yang tidak ada
+  (`2025-02-29`), angka yang melewati batas hanya pada digit yang tidak dimuat
+  sebuah double (`1.0000000000000001` dengan `max:1`), dan, bila beberapa key
+  mengenai satu field (`items.*.qty` dan `items.0.qty`), apa yang ditolak
+  rule-rulenya bersama-sama: `numeric` pada satu key kini berlaku untuk `max:5` pada
+  key yang lain.
+- **`relatedKey` yang bukan primary key: periksa tabel pivotnya**
+  (`git grep -n "relatedKey:"`). `attach`, `detach`, `sync`, dan `toggle` mengambil
+  kolom itu dari model yang Anda berikan, seperti di Laravel; dulu yang diambil
+  primary key-nya. Baris yang dulu dipasang lewat model berisi primary key:
+  perbaiki.
+- **Selesaikan subquery sebelum memberikannya ke query lain**
+  (`whereIn`, `whereExists`, `joinSub`, `fromSub`, `selectSub`, `union`). Kondisi
+  yang ditambahkan sesudahnya tidak lagi sampai ke query luarnya, begitu juga yang
+  ditambahkan ke builder sesudah `get()`, `insert()`, atau `lazy()`-nya dipanggil.
+- **`relatedQuery` pada model tanpa key tidak menemukan apa pun**
+  (`git grep -n "relatedQuery"`). Dulu yang ditemukan adalah baris yang foreign
+  key-nya `NULL`. Untuk mendaftarnya, minta langsung:
+  `Category.query().whereNull('parent_id')`.
+- **Periksa `firstOrCreate` sesudah `orWhere`**, juga `firstOrNew`,
+  `createOrFirst`, `updateOrCreate`, dan `updateOrInsert`
+  (`git grep -nE "(updateOrInsert|firstOrNew|firstOrCreate|createOrFirst|updateOrCreate)\("`).
+  Yang dicari kini baris yang memenuhi kondisi query dan atributnya; dulu cukup baris
+  yang memenuhi kondisi pertama saja. Untuk mempertahankannya, cari barisnya dengan
+  `first()` dan tulis sendiri.
+- **SQLite: `whereJsonContains` membandingkan seperti database lain**
+  (`git grep -n "whereJsonContains("`). Nilai biasa dicari di dalam list, atau sebagai
+  seluruh nilai JSON, tidak lagi di antara nilai sebuah objek, dan `1` bukan `true`.
+  Sebutkan key-nya: `where('settings->theme', 'dark')`. Dengan `not: true`, baris yang
+  kolom atau path-nya `NULL` tidak disertakan: untuk menyertakannya, gabungkan dalam
+  satu grup dengan `orWhereNull`.
+- **`Cache.flush()` dan `cache:clear` mempertahankan lock** bila lock dan nilai
+  berada di satu database Redis. Untuk melepasnya, pakai `Cache.flushLocks()` atau
+  `cache:clear --locks`.
+- **`mailPanel` menampilkan HTML sebagai teks**, juga `mailButton` di dalamnya
+  (`git grep -n "mailPanel("`). Tulis `<x-mail::panel>…</x-mail::panel>` di
+  sekelilingnya.
+- **`daravel_teorion`: sebutkan setiap kolom yang boleh dibaca klien** di
+  `allowedWithColumns`. `?withs[]=author` kini hanya mengembalikan kolom yang
+  disebut untuk `author`; tanpa entri, semuanya dikembalikan seperti sebelumnya.
+  Tulis nama kolomnya saja: relasi yang entrinya hanya berisi nama seperti
+  `users.name` tidak dimuat, dan ditolak di mode strict.
+- **Log viewer mencari di entri seperti yang ditampilkan**, di halaman dan di
+  `/log-viewer/api/entries` dan `/api/tail`. Nilai yang disamarkan tidak lagi
+  ditemukan.
+- **`latestOfMany`, `oldestOfMany`, dan `ofMany` berisi satu baris di setiap
+  query**, juga di `delete()`
+  ([di bawah](#latestofmany-berisi-satu-baris-di-setiap-query)).
+- **PostgreSQL: perbaiki tanggal yang tersimpan** di array dan kolom teks
+  ([di bawah](#postgresql-tanggal-di-array-dan-di-kolom-teks)), dan tulis sebuah
+  hari di dalam list sebagai `DateTime.utc(2024, 7, 2)`.
+- **PostgreSQL: periksa kode yang membaca nilai mentah**
+  (`git grep -nE "UndecodedBytes|'-\.[0-9]"`). Range dengan batas `infinity` atau
+  `-infinity` kini berupa teksnya, `[2024-01-01,infinity)`; `numeric[]` berupa list
+  teks, `oid` dan `regclass` berupa `int`. Semuanya bukan lagi `UndecodedBytes`.
+  `numeric` terbaca `-0.50`, bukan `-.50`.
+- **Periksa tanggal yang Anda hitung di sebuah zona**
+  (`git grep -nE "nowIn\(|TZDateTime"`). `startOfDay`, `endOfMonth`, `addMonths`,
+  dan sejenisnya kini dihitung di zona tanggal itu, jadi total untuk "hari ini"
+  bisa mencakup jam yang lain. Hapus koreksi buatan sendiri yang menggeser hasilnya
+  sebesar offset. Kolom `Cast.date` menyimpan hari dalam UTC, yang untuk
+  `Clock.nowIn('Asia/Jakarta').startOfDay` adalah hari sebelumnya: pakai
+  `Cast.dateIn('Asia/Jakarta')`. Di `daravel_google`, `EventTime` di zona selain
+  zona kalendernya kini menjadi saat yang disebutnya.
+- **Tolak sendiri saat store rate limit mati**, bila selama ini Anda mengandalkan
+  exception untuk itu (`git grep -nE "tooManyAttempts|availableIn|\.remaining\("`).
+  Selama store mati, semuanya kini membaca hitungan server itu sendiri, kecuali
+  sesudah error yang mengakhiri transaksi tempatnya dipanggil. Untuk
+  menolak, pakai `attempt` dengan `failClosed: true`, atau limit dengan
+  `failsClosed()` ([Rate limiting](routing.md#rate-limiting)).
+- **`COMPAT_LARAVEL_VERSION` 8 sampai 11: password lama tidak berlaku lagi**
+  ([di bawah](#bersama-laravel-8-sampai-11-password-lama-tidak-berlaku-lagi)).
+- **`Process.run`, `pipe`, dan `pool`: arahkan output proses yang tetap berjalan di
+  latar belakang ke file** (`git grep -nE "Process\.(run|pipe|pool)"`). Ketiganya
+  kembali satu detik sesudah perintah selesai dan output-nya diam, dan tidak membaca
+  lebih jauh.
+- **`Str.trimChars`: sebutkan setiap karakter** (`git grep -n "trimChars("`).
+  `'0-9'` berarti tiga karakter `0`, `-`, dan `9`, seperti `trim` di PHP, bukan
+  semua angka.
+- **S3: isi `AWS_URL`** bila `AWS_ENDPOINT` memuat user dan password dan URL publik
+  Anda memerlukannya. URL yang dibuat disk tidak lagi membawanya.
+- **Migration yang menulis nama migration lain ke tabel `migrations`**: migration
+  lain itu kini dilewati bila gilirannya datang kemudian di run yang sama.
+- **`daravel_reverb_client`: `connectionState` menjadi `disconnected` begitu
+  `disconnect()` dipanggil**, bukan saat WebSocket sudah tertutup.
+
+## Nama baru
+<!-- sha256:e38228c11f77 -->
+
+Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
+`dart analyze` melaporkan bentrok:
+
+- `package:daravel`: `CounterForgettingCacheStore`, `CursorOrderError`, dan
+  `MachineCacheStore`
+- `package:daravel_payments`: `PaymentFound`, `PaymentLookup`, dan
+  `PaymentPaidTwice`
+- `package:daravel_session`: `AuthenticateSessionMiddleware`
+- `package:daravel_teorion`: `CursorPaginationException`
+
+`withSession()` juga mendaftarkan alias middleware `auth.session`. Bila Anda punya
+alias dengan nama itu (`git grep -n "auth\.session'"`), daftarkan sesudah
+`withSession()`, atau beri nama lain.
+
+## Bersama Laravel 8 sampai 11: password lama tidak berlaku lagi
+<!-- sha256:052fed0e359c -->
+
+Berlaku untuk Anda hanya bila `COMPAT_LARAVEL_VERSION` bernilai 8, 9, 10, atau
+11 (`git grep -n COMPAT_LARAVEL_VERSION`; periksa juga `.env`, yang tidak dilacak
+git). Mulai 12, nilai bawaannya, keduanya sudah berlaku.
+
+- Remember cookie yang dibuat dengan password lama tidak me-login siapa pun. User
+  yang mencentang "remember me" di dua perangkat lalu mengganti password di salah
+  satunya mendapat halaman login di perangkat lain begitu session-nya habis.
+- Login menyimpan `password_hash_<guard>` di session, seperti
+  `AuthenticateSession` di Laravel 8 sampai 11. Bila aplikasi Laravel yang memakai
+  session yang sama menjalankan middleware itu dan password sudah berganti sejak
+  login, session berakhir pada request pertamanya. Sebelumnya user tetap login.
+
+Tidak ada pengaturan untuk kembali ke perilaku lama.
+
+## Password baru bisa me-logout perangkat lain milik user
+<!-- sha256:e680c3fa1ef2 -->
+
+Berlaku untuk Anda bila user login dengan session, dan tidak mengubah apa pun
+sebelum Anda mengaktifkannya. Saat ini password baru tidak mengakhiri session mana
+pun: siapa pun yang memegangnya tetap login sampai logout atau masa berlakunya
+habis. Untuk mengakhirinya, seperti `AuthenticateSession` milik Laravel:
+
+```dart
+.withSession(authenticateSessions: true)
+```
+
+Sebelum mengaktifkannya:
+
+- Setiap request web dengan session yang login lalu membaca user-nya. Selama data
+  user tidak bisa dibaca, jawabannya `503`.
+- Route yang menyimpan password baru harus menyimpan user dari `guard.user()`; bila
+  tidak, perangkat yang memanggilnya ikut logout
+  ([Setelah password diganti](sessions.md#setelah-password-diganti)).
+- Hapus `auth.session` dari route web yang menyebutnya sendiri: group `web`
+  sudah memuatnya.
+- Aplikasi Laravel yang berbagi session juga memerlukan
+  `$middleware->authenticateSessions()`. Atur `COMPAT_LARAVEL_VERSION` di sini ke
+  versinya, dan ke 11 bila itu 12 sebelum 12.45.
+
+User yang mengganti password sejak login terakhirnya lalu perlu login sekali lagi.
+Jalan kembalinya: hapus lagi argumen itu.
+
+Dengan atau tanpa argumen itu, remember cookie yang dibuat dengan key yang kini ada
+di `APP_PREVIOUS_KEYS` tetap bisa me-login user-nya. Untuk mengakhiri semuanya,
+hapus key lama dari daftar itu.
+
+## Nama session guard tidak boleh memuat titik
+<!-- sha256:23d12f58350d -->
+
+Berlaku untuk Anda hanya bila `withAuth` mendaftarkan session guard dengan titik
+di namanya, seperti `my.app`:
+`git grep -nE "\.session(<.*>)?\(|SessionGuard(<.*>)?\("` menemukannya. Boot
+berhenti dengan `ConfigException` yang menyebut nama guard itu.
+
+Beri nama tanpa titik, serentak di semua tempat. `git grep -nF "my.app"`
+menemukan tempatnya; periksa juga `.env`:
+
+- `withAuth`, `AUTH_GUARD`, `ACTIVITY_LOGGER_AUTH_GUARD`.
+- Middleware yang menerima nama guard: `auth:`, `role:`, `permission:`,
+  `role_or_permission:`.
+- `Auth.guard(...)`, `auth.shouldUse(...)`, dan setiap argumen `guard:`, juga di
+  dalam test.
+- Aplikasi Laravel yang berbagi session. Dengan spatie/laravel-permission, kolom
+  `guard_name` di sana juga memuat nama itu. `PERMISSION_GUARD` di sini mengikuti
+  isi kolom tersebut, bukan nama di `withAuth`.
+
+User guard itu perlu login sekali lagi, termasuk yang memakai "remember me". Jalan
+kembali ke 1.31 adalah nama lama.
+
+## `APP_KEY` berisi satu byte berulang tidak bisa boot
+<!-- sha256:5d44add051e9 -->
+
+Berlaku untuk Anda hanya bila `APP_KEY` adalah placeholder: satu byte yang
+diulang 32 kali. Dalam base64, kunci seperti itu tampak sebagai empat karakter
+yang sama berulang-ulang, seperti `base64:AAAAAAAA...` atau
+`base64:BwcHBwcH...`. Periksa kunci di setiap environment: di `.env`, di
+pengaturan container, dan di CI. Boot kini berhenti dengan `ConfigException`,
+juga untuk `migrate` dan perintah lain. Hanya `APP_ENV=testing` yang tetap boot
+dengannya dan mencatat peringatan. Kerjakan berurutan:
+
+1. Bila ada data tersimpan yang dienkripsi dengan placeholder (`Crypt`, cast
+   terenkripsi), salin placeholder itu dari `APP_KEY` ke `APP_PREVIOUS_KEYS`
+   sebelum Anda menggantinya. Di sana kunci itu tetap mendekripsi, dan setiap boot
+   mencatat peringatan. Enkripsi ulang data itu, lalu hapus kuncinya. Bila tidak
+   ada, jangan cantumkan: selama kunci itu tercantum, cookie yang dibuat dengannya
+   tetap berlaku, dan siapa pun bisa membuatnya dengan kunci yang bukan rahasia.
+2. Pasang kunci baru: `dartisan key:generate --force`, karena placeholder dihitung
+   sebagai kunci yang sudah diisi, atau `dartisan key:generate --show` untuk kunci
+   yang tidak disimpan di `.env`. Aplikasi Laravel yang berbagi kunci itu juga
+   perlu memakai kunci baru.
+3. Beri kunci lain, langsung di kodenya, pada test yang boot dengan `APP_ENV` lain
+   atau tanpa `APP_ENV`: `dartisan key:generate --show` mencetak satu kunci.
+
+User dari guard JWT yang menandatangani dengan `APP_KEY` login sekali lagi, apa
+pun isi `APP_PREVIOUS_KEYS`. Tanpa kunci lama di daftar itu, user dengan session
+juga login sekali lagi, dan signed URL yang sudah terkirim tidak berlaku lagi.
+
+Tidak ada pengaturan untuk kembali ke perilaku lama.
+
+## PostgreSQL: tanggal di array dan di kolom teks
+<!-- sha256:6d63c0d80712 -->
+
+Menyangkut Anda bila aplikasi mengikat `DateTime` ke kolom `text` atau
+`varchar`, atau list-nya ke `timestamp[]`, `text[]`, atau `varchar[]`. Catatan
+upgrade di changelog menjelaskan cara mendaftar kolom-kolomnya dan apa isi
+masing-masing. Perbaiki baris lama selagi aplikasi dihentikan, sebelum versi
+baru dijalankan, semua tabel dan kolom dalam satu transaksi:
+
+```sql
+BEGIN;
+CREATE TABLE dates_corrected_132 AS SELECT now() AS corrected_at;
+UPDATE shifts SET starts = ARRAY(
+  SELECT d AT TIME ZONE 'Europe/Berlin' AT TIME ZONE 'UTC'
+  FROM unnest(starts) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(starts) = 1;
+UPDATE shifts SET notes = ARRAY(
+  SELECT CASE
+    WHEN d ~ '^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d$'
+    THEN to_char(d::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+      || substring(d FROM '\.\d+') || 'Z'
+    ELSE d END
+  FROM unnest(notes) WITH ORDINALITY AS u(d, n) ORDER BY n)
+WHERE array_ndims(notes) = 1
+  AND notes::text ~ 'T\d\d:\d\d:\d\d\.\d{3,6}[+-]\d\d:\d\d';
+UPDATE shifts SET note = btrim(note::text, '''')
+WHERE note::text ~
+  '^''\d{4,6}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3,6}Z( BC)?''$';
+COMMIT;
+```
+
+- `UPDATE` yang pertama harus mengubah sebuah baris satu kali saja, dan tidak
+  boleh mengenai baris yang ditulis versi baru: keduanya akan membuat waktunya
+  bergeser. Karena itu script ini diawali dengan membuat tabelnya sendiri. Bila
+  script dijalankan lagi, tabel itu sudah ada, sehingga script gagal dan tidak
+  mengubah apa pun. Hapus tabel itu setelah upgrade selesai.
+- `starts` adalah `timestamp[]` dari proses yang tidak berjalan di UTC: ganti
+  `Europe/Berlin` dengan zona proses itu, dan ulangi statement-nya untuk setiap
+  kolom seperti itu. Lewati untuk proses di UTC, dan kecualikan baris yang
+  list-nya memang sudah UTC. Nilai lama tidak menunjukkan bagaimana ia ditulis:
+  bandingkan sebuah baris dengan waktu yang Anda ketahui, misalnya
+  `created_at`-nya. Jam yang terjadi dua kali di musim gugur dianggap sebagai yang
+  kedua, karena nilai lama tidak membedakan keduanya.
+- `notes` adalah `text[]` atau `varchar[]`, `note` kolom teks: juga satu
+  statement untuk setiap kolom. Tanggal dikenali dari bentuk yang ditulis versi
+  lama. Di dalam list bentuk itu adalah ISO 8601 dengan offset, jadi teks Anda
+  sendiri yang bentuknya persis sama ikut menjadi waktu yang sama dalam UTC.
+  Tahun sebelum 1000 atau sesudah 9999 di dalam list dibiarkan apa adanya.
+- `date[]` tetap menyimpan harinya. Tanggal yang dimasukkan SQL Anda sendiri ke
+  JSON atau ke teks yang lebih panjang (`jsonb_build_object('at', ?::text)`)
+  tetap bertanda kutip: perbaiki di tempatnya.
+
+## `latestOfMany` berisi satu baris, di setiap query
+<!-- sha256:4cbb399d57a7 -->
+
+Berlaku untuk Anda bila sebuah model punya relasi seperti itu:
+`git grep -nE "(latest|oldest)OfMany|\.ofMany\("`.
+
+Eager loading selalu memberi satu baris. Query relasinya tidak: query itu
+membaca, mengubah dan menghapus semua baris milik parent, secara berurutan.
+Sekarang isinya hanya baris terpilih, seperti di Laravel, begitu juga `whereHas`,
+`withCount` dan agregat lain:
+
+- `user.relatedQuery<Order>('latestOrder').delete()` menghapus satu order;
+  sebelumnya semuanya terhapus.
+- Kondisi yang Anda tambahkan menyaring baris terpilih. `.where('status', 'paid')`
+  tidak menemukan apa pun bila order terakhir belum dibayar; sebelumnya `first()`
+  memberi order terakhir yang sudah dibayar. Untuk hasil yang sama, pakai relasi
+  `HasMany`:
+  `user.relatedQuery<Order>('orders').where('status', 'paid').orderBy('id', 'desc').first()`.
+
+Lihat [Tambahan untuk relasi](orm.md#tambahan-untuk-relasi).
+
+## Kembali ke 1.31
+<!-- sha256:627a6a532b24 -->
+
+Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru,
+seperti `authenticateSessions:`, tidak bisa dikompilasi dengan 1.31.
+
+- **Di server**, arahkan `current` ke rilis sebelumnya, lalu restart server,
+  worker, dan scheduler ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)).
+- **Di project**, kembalikan revisi sebelum upgrade beserta `pubspec.yaml` dan
+  `pubspec.lock`-nya, lalu jalankan `dart pub get --enforce-lockfile`. Bundle yang
+  dibangun dengan 1.32 tidak boleh di-deploy lagi: build ulang.
+
+1.32 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback.
+Session, remember cookie, job di antrean, nilai di tabel cache, signed link, dan
+maintenance mode yang disimpan di file (`APP_MAINTENANCE_DRIVER=file`, nilai
+bawaannya) yang dibuat 1.32 tetap berfungsi dengan 1.31. Yang berikut tidak kembali
+dengan sendirinya:
+
+- **`.env`.** Bila Anda sudah memasang `APP_KEY` baru, pertahankan, beserta
+  `APP_PREVIOUS_KEYS`: bila key lama dikembalikan, siapa pun yang login sejak itu
+  harus login sekali lagi. Session guard yang namanya Anda ganti juga mendapat nama
+  lamanya kembali di sana.
+- **Pembayaran.** Jalankan `dartisan payment:check --starting` sebelum kembali;
+  perintah ini memeriksa pembayaran yang dimulai lebih dari 15 menit lalu. 1.31 tidak
+  melanjutkan pembayaran yang dimulai 1.32: `Payment.checkout` kedua untuk order itu
+  menghubungi gateway, lalu gagal dengan `UniqueConstraintViolationException`. Hapus
+  perintah itu dari crontab, karena 1.31 tidak mengenal `--starting`.
+- **Tanggal PostgreSQL.** 1.31 kembali menulisnya dalam bentuk lama, jadi
+  `where('note', date)` tidak menemukan baris yang diperbaiki script atau ditulis
+  1.32. Saat Anda upgrade lagi, perbaiki hanya baris yang ditulis 1.31 sejak itu:
+  statement untuk `timestamp[]` akan menggeser baris lainnya untuk kedua kali.
+- **JSON model.** Timestamp-nya kembali menjadi `2024-01-02 10:20:30` di SQLite,
+  MySQL, dan MariaDB. Buat klien Anda bisa membaca kedua bentuk sebelum upgrade.
+
+Selama server dari kedua versi berjalan, seperti pada rolling deploy:
+
+- **Aktifkan `authenticateSessions` setelah semuanya berjalan di 1.32.** Bila tidak,
+  password yang diganti di server 1.31 juga mengakhiri session user di perangkat itu
+  sendiri, pada request berikutnya ke server 1.32.
+- **Jangan biarkan keduanya menulis tanggal PostgreSQL** di array atau kolom teks:
+  masing-masing hanya menemukan teks yang ditulisnya sendiri. Hentikan aplikasi untuk
+  upgrade itu.
+- **Redis, dengan lock dan nilai di satu database:** `Cache.flush()` di server 1.31
+  juga melepas lock milik 1.32, dan 1.31 tidak melepas lock yang diambil 1.32 untuk
+  owner berupa angka atau JSON. Lock itu berakhir saat waktunya habis.
+
+## Upgrade ke 1.31
+<!-- sha256:d7767e6a6632 -->
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.30.x, baik berhenti di
+1.31 maupun lanjut ke 1.32. Isinya apa yang harus Anda kerjakan, dimulai dari
+perubahan yang mengenai paling banyak aplikasi. Setiap butir menyebutkan cara
+mengetahui apakah butir itu berlaku untuk Anda, apa yang berubah, dan jalan
+kembalinya; nomor butir di dalamnya adalah nomornya sendiri. Aplikasi yang
+masih di 1.29 mengerjakan [Upgrade ke 1.30](#upgrade-ke-130) di bawah lebih
+dulu.
+
+### Sebelum deploy 1.31
+<!-- sha256:2ffee49dd1b9 -->
 
 1. Baca [Menulis dengan limit, offset, atau
    join](#menulis-dengan-limit-offset-atau-join). Sampai sekarang penulisan
@@ -39,7 +609,7 @@ butir itu tidak berlaku untuk Anda, kecuali disebutkan lain.
    dart test
    ```
 
-5. Telusuri daftar periksa. Butir-butir berikut sampai ke server produksi
+5. Telusuri butir bernomor di bawah. Butir-butir berikut sampai ke server produksi
    tanpa perubahan pada kode Anda:
    - `migrate` memegang lock di koneksi databasenya sendiri (butir 1).
    - Model memberikan salinan list, map, dan byte miliknya, dan nilai yang
@@ -84,8 +654,8 @@ git, lalu `dart pub get`. Jangan menulis `^1.30.0` untuk itu, karena
 constraint tersebut juga mengizinkan 1.31. 1.31 tidak membawa migration
 sendiri. Bila Anda memakai unique job, baca butir 5 sebelum kembali.
 
-## Menulis dengan limit, offset, atau join
-<!-- sha256:51ce30d6ec0e -->
+### Menulis dengan limit, offset, atau join
+<!-- sha256:624a47dd1419 -->
 
 Yang terdampak: kode yang memanggil `update`, `increment`, `decrement`, atau
 `delete` pada query dengan limit, offset, atau join, baik di `DB.table(...)`,
@@ -133,8 +703,8 @@ Tidak ada pengaturan yang mengembalikan pernyataan SQL yang lama. Daftar
 lengkapnya ada di [Mengubah atau menghapus sebagian
 baris](database.md#mengubah-atau-menghapus-sebagian-baris).
 
-## Periksa policy Anda
-<!-- sha256:3211568e73c2 -->
+### Periksa policy Anda
+<!-- sha256:a4881b48fdfc -->
 
 Yang terdampak: aplikasi dengan policy yang ditulis `dartisan make:policy
 --model` sebelum 1.31, juga lewat `make:model --policy` atau `--all`. Policy
@@ -165,8 +735,8 @@ diketahui:
   user, juga di 1.31. Tidak ada route proyek baru yang menanyakannya; route
   yang Anda tambahkan mungkin menanyakannya.
 
-## Saat Redis mati
-<!-- sha256:c6e1b8af13f4 -->
+### Saat Redis mati
+<!-- sha256:1650d1618128 -->
 
 Yang terdampak: aplikasi dengan `daravel_redis`, dan setiap alert, dashboard,
 atau klien yang menghitung jawaban `500`. Selama Redis tidak bisa dihubungi,
@@ -187,6 +757,13 @@ replica, atau cluster-nya mati), aplikasi menjawab seperti ini:
 | datang saat situs sedang `down`, yang disimpan dengan `APP_MAINTENANCE_DRIVER=cache` | dilayani, seolah situsnya aktif | halaman maintenance; server yang start selama gangguan menjawab `503` di semua route, juga bila situsnya aktif |
 | `/up/ready`, Redis hanya untuk cache atau antrean | `503` di semua instance | `200` dengan `"status": "degraded"`, setelah Redis pernah tercapai sejak start |
 | `/up/ready`, session atau denylist JWT ada di Redis | `503` | sama |
+
+`503` di tabel ini adalah jawaban bawaan. Renderer Anda sendiri didahulukan: dengan
+`e.render<Object>` yang menjawab `500` untuk semua yang tidak dikenalnya,
+`Cache.put` tanpa Redis dan pool yang habis tetap `500`
+(`git grep -nE "render<(Object|Exception|HttpException)>"`).
+[Halaman error buatan sendiri](responses.md#halaman-error-buatan-sendiri)
+menunjukkan renderer yang membedakannya.
 
 Pool database yang habis (`PoolExhaustedException`) kini juga `503` dengan
 `Retry-After`, yang sebelumnya `500`, dengan atau tanpa Redis. Dashboard,
@@ -248,11 +825,9 @@ Jalan kembalinya, di tempat Anda membutuhkannya:
 })
 ```
 
-## Daftar periksa
-<!-- sha256:0dad67f14b6b -->
 
 ### 1. `migrate` memegang lock database
-<!-- sha256:a0fba8393eeb -->
+<!-- sha256:fa9c1e53d031 -->
 
 Yang terdampak: setiap aplikasi yang menjalankan migration. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` sekarang memegang
@@ -267,7 +842,8 @@ perlu dimigrasi. Yang perlu diperhatikan:
   `DB_POOL_SIZE`. User database yang dibatasi pada satu koneksi tidak bisa
   menjalankan migration.
 - **PgBouncer** harus memberi dua koneksi server untuk setiap rilis yang
-  bermigrasi, dan satu untuk setiap rilis yang menunggu. Dengan
+  bermigrasi, dan satu untuk setiap rilis yang menunggu (dua dalam mode
+  session). Dengan
   `default_pool_size=1`, `migrate` gagal dengan `MigrationLockException` yang
   menyebutkan sebabnya.
 - **SQLite** mendapat file kosong di sebelah database,
@@ -805,8 +1381,8 @@ ganti nama milik Anda.
 - `package:daravel_test`: `RedisOutage`, `Storm`, dan `TestRedis`
 - `package:dartisan_cli`: `ApiBreakingCommand` dan `CheckCommand`
 
-## Yang juga perlu diketahui
-<!-- sha256:699b9f90e43f -->
+### Yang juga perlu diketahui untuk 1.31
+<!-- sha256:69b9d052610d -->
 
 - `Retry-After` dari request yang ditolak (load shedding, antrean hashing atau
   konversi yang penuh) bernilai 1, 2, atau 3 detik, yang sebelumnya selalu 1.
@@ -856,8 +1432,8 @@ ganti nama milik Anda.
 - `DB.transaction` menunggu lock dari unique job yang di-push body-nya tanpa
   `await`, dan di-rollback bila store lock-nya tidak menjawab dalam 10 detik.
 
-## Yang baru
-<!-- sha256:10a6b9709a30 -->
+### Yang baru di 1.31
+<!-- sha256:a588f96adcb8 -->
 
 - `router.post('/orders', orders.store).idempotent()`: request yang dikirim
   lagi dengan `Idempotency-Key` yang sama mendapat jawaban pertama, dan
@@ -892,10 +1468,10 @@ ganti nama milik Anda.
   [batasannya](deployment.md#engine-http-native-eksperimental).
 
 ## Upgrade ke 1.30
-<!-- sha256:ba6175cb1b2f -->
+<!-- sha256:bdc67ae8748a -->
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.29.x, baik berhenti di
-1.30 maupun lanjut ke 1.31. Isinya perubahan 1.30 yang paling mungkin
+1.30 maupun lanjut. Isinya perubahan 1.30 yang paling mungkin
 menghentikan aplikasi seperti itu atau mengubah perilakunya, dari yang
 paling berat, beserta apa yang perlu dilakukan untuk masing-masing; nomor
 butir di dalamnya adalah nomornya sendiri. Baca butir 1 sampai 5 bagian ini
@@ -904,8 +1480,18 @@ pada kode Anda, dan dengan sebagian pengaturan pada dua butir berikutnya
 server tidak lagi bisa start. Aplikasi yang masih di 1.28 mengerjakan
 [Upgrade ke 1.29](#upgrade-ke-129) di bawah lebih dulu.
 
+`dartisan upgrade` memindahkan semua package Daravel. Bila Anda hanya
+memindahkan sebagian, dari 1.29.2 atau yang lebih lama: upgrade
+`daravel_mysql` bersama `daravel`, juga bila Anda tidak memakai MySQL, karena
+`dartisan_cli` membutuhkannya. `daravel_mysql` 1.29.2 dan yang lebih lama
+tidak bisa dikompilasi di samping `daravel` 1.30 atau yang lebih baru:
+
+```bash
+dart pub upgrade daravel daravel_mysql
+```
+
 ### Sebelum deploy 1.30
-<!-- sha256:e0cfcf82c55b -->
+<!-- sha256:6c66766871c9 -->
 
 Perubahan perilaku default berikut sampai ke server produksi tanpa
 perubahan pada kode Anda. Periksa masing-masing sebelum deploy pertama;
@@ -914,6 +1500,13 @@ nomornya merujuk ke butir di bawah.
 - Server tanpa `APP_ISOLATES` menjalankan satu isolate HTTP untuk setiap
   prosesor yang boleh dipakainya, yang sebelumnya hanya satu, dan cache
   tanpa `CACHE_STORE` dipakai bersama oleh isolate-isolate itu (butir 1).
+- **Mesin buatan Anda di proses web lalu berjalan beberapa kali sekaligus**: bot,
+  poller, consumer antrean, atau timer yang dimulai provider atau `createApp`. Empat
+  isolate berarti empat mesin, dan masing-masing mengerjakan tugasnya, memasang
+  order, atau mengirim pesannya. Isi `APP_ISOLATES=1` sebelum deploy, di environment
+  yang benar-benar dibaca server, bukan hanya di `.env.example`
+  (`git grep -nE "Timer\.periodic|Isolate\.(run|spawn)|runDetached|\.listen\(" -- lib bootstrap bin`
+  menemukan sebagian besarnya; butir 1).
 - Tamu yang meminta halaman di balik `auth` dikirim ke route bernama
   `login`, kecuali request-nya menyatakan mengharapkan JSON (butir 2).
 - `request.ip` di balik proxy bisa berupa alamat lain, dan
@@ -936,7 +1529,7 @@ nomornya merujuk ke butir di bawah.
   ([Yang juga perlu diketahui](#yang-juga-perlu-diketahui-untuk-130)).
 
 ### 1. `APP_ISOLATES` dan `CACHE_STORE` punya default baru
-<!-- sha256:b9a51c0fd297 -->
+<!-- sha256:0a7d388e71e3 -->
 
 Yang terdampak: server yang tidak mengatur `APP_ISOLATES`, dan setiap
 aplikasi yang tidak mengatur `CACHE_STORE`. Selama ini `dartisan new`
@@ -970,9 +1563,12 @@ isolate perlu memeriksa:
 - Batas request milik server sendiri dihitung per isolate:
   `HTTP_MAX_IN_FLIGHT=40` menerima 280 request dengan tujuh isolate. Rate
   limit tetap dihitung bersama.
-- State milik Anda sendiri (static, singleton, timer yang dimulai provider)
-  ada satu di setiap isolate. Pakai scheduler, embedded worker, atau cache
-  untuk apa yang harus ada atau berjalan sekali saja.
+- State milik Anda sendiri (static, singleton) ada satu di setiap isolate, dan apa
+  yang dimulai provider (timer, poller, bot) berjalan satu kali di masing-masing:
+  dengan `APP_ISOLATES` tidak diisi, sampai delapan kali, yang sebelumnya sekali.
+  Pertahankan `APP_ISOLATES=1`, atau pindahkan ke perintah yang berjalan sebagai
+  layanan sendiri, ke scheduler, atau ke embedded worker, sebelum Anda mengizinkan
+  lebih banyak.
 - Saat start: aplikasi di-boot sekali di isolate utama, lalu di semua worker
   HTTP bersamaan, jadi apa yang dilakukan provider saat boot terjadi sebanyak
   itu. Worker HTTP yang belum siap dalam 30 detik menggagalkan start: pindahkan
@@ -1038,7 +1634,7 @@ pertahankan `401` untuk API:
 request.
 
 ### 3. `request.ip` di balik proxy
-<!-- sha256:7ab5ad395b24 -->
+<!-- sha256:057ef69838b1 -->
 
 Yang terdampak: aplikasi di balik reverse proxy atau load balancer. Rate
 limit, log, dan daftar alamat yang diizinkan mengikuti `request.ip`.
@@ -1050,6 +1646,12 @@ limit, log, dan daftar alamat yang diizinkan mengikuti `request.ip`.
   nilai yang bukan alamat, rentang, atau `*` menghentikan boot. Aplikasi
   yang memasang `TrustProxiesMiddleware` sendiri di stack global tetap
   memakai miliknya.
+- **Hapus middleware buatan Anda yang membungkus `TrustProxiesMiddleware`**
+  (`git grep -n "TrustProxiesMiddleware"`), atau isi `TRUSTED_HEADERS` dengan
+  header yang sama seperti milik Anda. Bila `TRUSTED_PROXIES` diisi, framework
+  tidak melihat yang berada di dalam class lain, jadi keduanya berjalan, dan milik
+  framework menerima setiap header di `TRUSTED_HEADERS`: keempatnya (`for`,
+  `proto`, `host`, `port`) bila tidak diisi, termasuk yang tidak dipakai milik Anda.
 - Dengan `*` atau `trustAll: true`, hanya proxy yang terhubung langsung ke
   aplikasi yang dipercaya, seperti di Laravel (sejak 1.29.2). Di balik dua
   proxy, `request.ip` lalu berisi alamat proxy yang terluar: sebutkan
@@ -2064,7 +2666,7 @@ statement kedua. Lihat
 [Satu statement per panggilan, dan skrip](database.md#satu-statement-per-panggilan-dan-skrip).
 
 ### 5. Dashboard tertutup di luar `APP_ENV=local`
-<!-- sha256:9b9fe284aac0 -->
+<!-- sha256:73ac40fa06a2 -->
 
 Pulse (`daravel_pulse`) dan log viewer (`daravel_log_viewer`) menjawab `403`
 di setiap environment selain `local`, termasuk `testing`, sampai sebuah gate
@@ -2081,7 +2683,10 @@ berjalan seperti sebelumnya.
 
 Definisikan gate yang diminta paketnya, misalnya
 `gate.define('viewLogViewer', (user, args) => user is User && user.isAdmin)`,
-atau pasang callback di dalam `createApp` untuk aplikasi tanpa session. Test
+atau pasang callback di dalam `createApp` untuk aplikasi tanpa session. Gate itu
+ditanya tentang user dari guard default, `AUTH_GUARD`, yang bernilai `token` bila
+tidak diisi. Aplikasi yang hanya mendaftarkan `web` mengisi `AUTH_GUARD=web`; tanpa
+itu administrator yang sudah login pun mendapat `403`. Test
 yang membuka dashboard memasang callback (`Pulse.auth((request) => true)`)
 dan menghapusnya di `tearDown` (`Pulse.auth(null)`). Lihat "Siapa yang boleh
 melihat" untuk [Pulse](pulse.md#siapa-yang-boleh-melihat) dan

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../routing/route_entry.dart';
 import '../../routing/router.dart';
+import '../../server/ready_timeout.dart';
 import '../http_exceptions.dart';
 import '../middleware.dart';
 import '../request.dart';
@@ -118,7 +119,7 @@ final class MethodOverrideMiddleware implements Middleware {
               onTimeout: () {
                 final error = ServiceUnavailableHttpException(
                   'The request did not complete within '
-                  '${timeout.inSeconds}s.',
+                  '${readyTimeoutText(timeout)}.',
                 );
                 request.abortBodyRead(error);
                 throw error;

@@ -91,7 +91,8 @@ final copy = await Person.create(ada.toMap()..remove('id'));
 `dartisan model:sync` menulis `static const List<String> generatedColumns`
 ke model dari tabelnya, dan memberi peringatan bila definisinya memberi
 daftar lain atau tidak memberi sama sekali. Nama dibandingkan tanpa
-membedakan huruf besar dan kecil.
+membedakan huruf besar dan kecil, dan key dengan nama tabelnya
+(`people.full_name`) atau path JSON (`meta->x`) juga menyebut kolom itu.
 
 Kolom generated tidak pernah dirty: `isDirty`, `getDirty`, `getChanges` dan
 `wasChanged` tidak menyebutnya, dan `replicate()` tidak menyalinnya. Nilai
@@ -259,9 +260,15 @@ dan `makeVisible` tersedia pada `ModelCollection`, `append` tidak.
 `toJson` menulis key relasi dalam snake_case seperti Laravel: `tipeUjian`
 menjadi `tipe_ujian`. `Model.snakeAttributes = false` saat boot mempertahankan
 nama yang dideklarasikan untuk seluruh aplikasi, dan `snakeAttributes: false`
-pada `ModelDefinition` untuk satu model. Kolom tanggal PostgreSQL tanpa cast
-masuk ke JSON sebagai teks PDO (`2024-01-02 10:20:30`); `created_at`,
-`updated_at`, `deleted_at`, dan kolom yang di-cast memakai ISO-8601.
+pada `ModelDefinition` untuk satu model. Kolom tanggal tanpa cast masuk ke
+JSON sebagai teks, seperti yang diberikan PDO (`2024-01-02 10:20:30`); kolom
+yang di-cast serta `created_at`, `updated_at`, dan `deleted_at` yang ditulis
+model, di setiap database dan tanpa cast, memakai ISO-8601
+(`2024-01-02T10:20:30.000000Z`).
+
+Model yang ditemui lagi lewat relasinya sendiri yang sudah dimuat (post dengan
+author-nya, author dengan post-nya) ditulis di sana dengan atribut dan
+append-nya, tanpa relasinya, seperti di Laravel.
 
 ## Registry model
 
@@ -312,7 +319,8 @@ loader per relasi: `user.posts` (`$user->posts` di Laravel) adalah
 `ModelCollection<Post>` yang sudah dimuat, dan `user.loadPosts()`
 memuatnya. String tetap diterima. Beberapa method hanya menerima nama
 relasi sebagai string: `related`, `relatedQuery`, `loadMissing`,
-`relationLoaded`, dan method pivot (`attach`, `sync`, `detach`, `toggle`,
+dan `relationLoaded` pada model, `withWhereHas`, `whereHasMorph` beserta bentuk
+`orWhere*` dan `whereDoesntHave*`-nya, dan method pivot (`attach`, `sync`, `detach`, `toggle`,
 `syncWithoutDetaching`, `updateExistingPivot`).
 
 <!-- include: packages/daravel/test/docs/database_examples_test.dart#orm-relations -->
@@ -335,6 +343,10 @@ await user.sync('roles', [2, 3]);
 await user.detach('roles', [3]);
 ```
 <!-- /include -->
+
+`attach`, `detach`, `sync`, `toggle`, dan `updateExistingPivot` menerima key atau
+model. Dari sebuah model diambil kolom yang ditunjuk pivot: `relatedKey` milik
+relasinya, yaitu `id` kecuali Anda menyebut yang lain.
 
 `load` dan `loadMissing` memuat relasi ke model yang sudah Anda punya.
 `Model.preventLazyLoading` mengubah relasi yang belum dimuat menjadi error,
@@ -595,9 +607,23 @@ Baris dalam jumlah banyak ditulis bertahap sesuai batas database, juga untuk
 `attach` dan `detach`.
 
 `withDefault` menggantikan owner yang tidak ada saat relasi dimuat, dan tidak
-disimpan. `latestOfMany` membaca satu baris per parent saat eager loading, dalam
-satu query, tanpa baris soft delete; baris dengan nilai sama diurutkan menurut
-primary key.
+disimpan.
+
+`latestOfMany`, `oldestOfMany` dan `ofMany` memilih satu baris dari tiap parent,
+seperti di Laravel, dan relasinya hanya berisi baris itu:
+
+- `relatedQuery` membaca, menghitung, mengubah dan menghapus baris terpilih;
+  `whereHas`, `withCount` dan `withSum` hanya melihat baris itu; eager loading
+  membaca baris terpilih dari semua parent dalam satu query.
+- Baris dipilih lebih dulu, baru kondisi Anda menyaringnya:
+  `user.relatedQuery<Order>('latestOrder').where('status', 'paid')` tidak
+  menemukan apa pun bila order terakhir belum dibayar. Query itu tidak mencari
+  order terakhir yang sudah dibayar.
+- Baris dengan nilai sama diurutkan menurut primary key. Baris tanpa nilai
+  (`NULL`) tidak pernah dipilih.
+- Baris yang disembunyikan global scope model terkait, termasuk baris soft
+  delete, tidak ikut dipilih. `withTrashed()` dan `withoutGlobalScopes()` pada
+  query tidak mengubah pilihan itu.
 
 `updateQuietly` dan `deleteQuietly` tidak memicu event, sama seperti
 `saveQuietly`. Global scope di `namedGlobalScopes` dilepas dengan
@@ -760,14 +786,20 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `model:sync` tidak menulis accessor dengan nama itu. Relasi dan query
   tentang model (`media()`, `activities()`, `hasMany`) membaca dengan key
   yang dipegangnya sekarang, seperti di Laravel.
+- Model yang dibaca tanpa key-nya (`select(['title'])`) bisa dibaca, tidak bisa
+  ditulis: `save()` yang membawa perubahan, `delete()`, `forceDelete()`,
+  `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar
+  `MissingAttributeException` yang menyebut kolomnya, juga bila key baru diisikan
+  ke model itu sesudahnya. Laravel akan menulis ke baris milik key itu. Tambahkan
+  key-nya ke `select`.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
   `restored`, dan event force-delete; mengembalikan `false` dari hook
   `*ing` membatalkan operasinya. Pada model yang sudah ada,
   `model.increment()` dan `decrement()` memicu `updating` dan `updated`
   (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
-  berdasarkan key saat model dibaca atau terakhir disimpan (key yang
-  sekarang bila model dibaca tanpa key), tanpa global scope; model yang
+  berdasarkan key saat model dibaca atau terakhir disimpan, tanpa global
+  scope; model yang
   belum ada ditulis berdasarkan key yang dipegangnya, tanpa event, dan
   model tanpa key melempar `StateError` (simpan dulu) di mana Laravel akan
   menaikkan setiap baris tabelnya.
@@ -791,6 +823,9 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   melempar `ArgumentError` sebelum apa pun ditulis: heksadesimal, `NaN`,
   `1_000`, spasi no-break di sekitar digit, dan teks yang hanya diawali
   angka (`"5abc"`, yang di PHP ditambah dengan peringatan).
+- Global scope membatasi apa yang dibaca, diperbarui, dan dihapus, bukan apa
+  yang di-insert atau di-upsert lewat builder
+  (`Post.query().builder.upsert(...)`), seperti di Laravel: isi sendiri kolomnya.
 - Global scope membatasi baris mana yang disentuh penulisan massal dari
   query model (`update`, `increment`, `decrement`, `delete`,
   `forceDelete`, `restore`), bukan apa yang ditulisnya, dan penulisan
@@ -895,7 +930,7 @@ Bagian lain dari Laravel yang ikut didukung, beserta API yang bisa dicari di pub
 | `php artisan model:show User` | `dartisan model:show User (models listed in bootstrap/models.dart)` | `ModelRegistry` | Tanpa penemuan class: registry-nya eksplisit, seperti migration dan job. |
 | `$model->getMorphClass()` | `Relation.morphClassOf(User.definition)` | `Relation.morphClassOf` | Alias morph, atau `ModelDefinition.morphClass` (`App\Models\User` secara default). |
 | `->firstOrFail()` | `.firstOrFail()` | `ModelQuery.firstOrFail` |  |
-| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Lewat createOrFirst, seperti Laravel 12: create yang bersamaan mengembalikan baris pemenangnya. |
+| `User::firstOrCreate / updateOrCreate` | `firstOrCreate / updateOrCreate` | `ModelQuery.updateOrCreate` | Lewat createOrFirst, seperti Laravel 12: create yang bersamaan mengembalikan baris pemenangnya. Setelah orWhere, kondisi query dikelompokkan dulu, (a OR b) AND atribut, juga di updateOrInsert; Laravel membacanya a OR (b AND atribut). |
 | `User::createOrFirst($attributes, $values)` | `await User.query().createOrFirst(attributes, values)` | `ModelQuery.createOrFirst` | Di dalam savepoint bila di dalam transaksi. |
 | `->with('user:id,name')` | `.with_('user:id,name')` | `ModelQuery.parseWith` | Kolom kunci yang dipakai relasi ditambahkan bila tidak ikut dipilih. |
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | `ModelQuery.orWhereDoesntHave` | Relasi bertingkat menjadi EXISTS bertingkat, seperti di Laravel. |

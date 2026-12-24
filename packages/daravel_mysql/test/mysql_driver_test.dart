@@ -219,6 +219,19 @@ void main() {
       expect(driver.sslCa, '/etc/ssl/db-ca.pem');
     });
 
+    test('a CA in a URL without sslmode verifies; sslmode=disable is none', () {
+      MySqlDriver of(String url) =>
+          MySqlDriver.fromConfig('mysql', ConnectionConfig.fromUrl(url));
+      final driver = of('mysql://app@h/shop?sslrootcert=/ca.pem');
+      expect(driver.secure, isTrue);
+      expect(driver.verifyServerCertificate, isTrue);
+      expect(
+        of('mysql://app@h/shop?sslrootcert=/ca.pem&sslmode=disable').secure,
+        isFalse,
+      );
+      expect(of('mysql://app@h/shop').secure, isFalse);
+    });
+
     test('the constructor verifies by default, as mysql_dart 4', () {
       final driver = MySqlDriver(host: 'h', database: 'd', secure: true);
       expect(driver.verifyServerCertificate, isTrue);
@@ -241,6 +254,16 @@ void main() {
           mysql({'DB_SSLROOTCERT': '/b.pem', 'MYSQL_ATTR_SSL_CA': '/a.pem'})
               .options['sslrootcert'],
           '/b.pem',
+        );
+        // `DB_SSLROOTCERT=` names no file.
+        final empty = mysql({
+          'DB_SSLROOTCERT': '',
+          'MYSQL_ATTR_SSL_CA': '/a.pem',
+        });
+        expect(empty.options['sslrootcert'], '/a.pem');
+        expect(
+          MySqlDriver.fromConfig('mysql', empty).verifyServerCertificate,
+          isTrue,
         );
         expect(mysql({}).options['sslmode'], isNull);
       },
@@ -389,7 +412,7 @@ void main() {
       'of the query or of a write', () {
     final driver = MySqlDriver(host: 'x', database: 'y');
     // Truncated incorrect value, incorrect value, cannot convert string.
-    for (final code in [1292, 1525, 3854]) {
+    for (final code in [1292, 1525, 3854, 3988]) {
       expect(
         driver.isRefusedValue(MySQLServerException('refused', code)),
         isTrue,

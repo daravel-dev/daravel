@@ -13,7 +13,7 @@ import 'webhook_checks.dart';
 /// This is Xendit's Invoice API (`POST /v2/invoices`), which Xendit
 /// calls legacy next to its Payment Sessions; it remains the payment link
 /// most Xendit merchants use.
-final class XenditGateway implements PaymentGateway {
+final class XenditGateway implements PaymentGateway, PaymentLookup {
   /// Xendit invoices, with the secret key from `XENDIT_SECRET_KEY`; an
   /// empty or blank key or callback token is an [ArgumentError].
   XenditGateway({
@@ -89,6 +89,59 @@ final class XenditGateway implements PaymentGateway {
     );
   }
 
+  /// Xendit makes an invoice for every request, also for an external id it
+  /// has one for. One that is paid counts whatever its amount: the amount is
+  /// compared when it is applied. A refund leaves an invoice paid.
+  @override
+  Future<PaymentFound?> findPayment(PaymentRequest request) async {
+    final response = await _http.get(
+      '$baseUrl/v2/invoices',
+      query: {'external_id': request.orderId},
+    );
+    if (!response.successful) {
+      throw PaymentGatewayException(
+        'Xendit did not say whether it has the invoice (${response.status}).',
+        status: response.status,
+        body: response.body,
+      );
+    }
+    final currency = request.currency.toUpperCase();
+    final invoices = [
+      for (final invoice in jsonDecode(response.body) as List<Object?>)
+        if (invoice case final Map<String, Object?> own
+            when own['external_id'] == request.orderId)
+          own,
+    ];
+    for (final invoice in invoices) {
+      if (mapStatus('${invoice['status']}') == PaymentStatus.paid) {
+        return PaymentFound.paid(_event(invoice, prefix: 'status:'));
+      }
+    }
+    for (final invoice in invoices) {
+      if (invoice
+          case {
+            'id': final String id,
+            'invoice_url': final String url,
+            'status': 'PENDING',
+            'amount': final num amount,
+          }
+          when (invoice['currency'] ?? currency) == currency &&
+              toMinorUnits(amount, currency) ==
+                  toMinorUnits(request.amount, currency)) {
+        return PaymentFound.open(
+          PaymentCheckout(
+            gateway: name,
+            orderId: request.orderId,
+            reference: id,
+            redirectUrl: url,
+            raw: invoice,
+          ),
+        );
+      }
+    }
+    return null;
+  }
+
   @override
   Future<PaymentEvent> status(String orderId, {String? reference}) async {
     final response = reference != null
@@ -158,6 +211,7 @@ final class XenditGateway implements PaymentGateway {
       paymentType:
           (invoice['payment_channel'] ?? invoice['payment_method']) as String?,
       reference: invoice['id'] as String?,
+      checkoutReference: invoice['id'] as String?,
       occurredAt: paidAt == null ? null : DateTime.tryParse(paidAt),
       raw: invoice,
     );

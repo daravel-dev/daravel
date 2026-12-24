@@ -116,6 +116,28 @@ realtime_slow_clients_total{transport="sse"} 9
     expect(ReverbReport.parse('').fanout, isEmpty);
   });
 
+  test('ReverbReport: a value that is no finite number counts as 0, a '
+      'histogram without a finite bucket is left out', () {
+    final report = ReverbReport.parse('''
+reverb_connections{app="42"} NaN
+reverb_connections{app="7"} +Inf
+reverb_connections{app="8"} 1e400
+reverb_connections{app="9"} 3
+reverb_fanout_seconds_bucket{app="42",le="+Inf"} 1
+reverb_fanout_seconds_bucket{app="7",le="NaN"} 1
+reverb_fanout_seconds_bucket{app="9",le="0.001"} NaN
+reverb_fanout_seconds_bucket{app="9",le="0.005"} 1
+reverb_fanout_seconds_bucket{app="9",le="+Inf"} 1
+''');
+    expect(report.apps, ['42', '7', '8', '9']);
+    expect(report.connectionsOf('42'), 0);
+    expect(report.connectionsOf('7'), 0);
+    expect(report.connectionsOf('8'), 0);
+    expect(report.connectionsOf('9'), 3);
+    expect(report.fanout.keys, ['9']);
+    expect(report.fanout['9']!.p50, 5.0);
+  });
+
   test('ReverbReport reads the reverb series of /metrics', () {
     final report = ReverbReport.parse(sample);
     expect(report.apps, ['42', '7']);

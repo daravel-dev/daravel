@@ -38,11 +38,14 @@ a turn: an `increment` or a `touch` at the same moment can write the value
 it had read over theirs.
 `increment` on the `database` store counts only a whole number
 (digits, or a whole number stored as one) and otherwise leaves the value
-alone and throws, where Laravel's answers `false`; the `memory` and `file`
-stores count anything else as 0, as Laravel's array and file stores do.
+alone and throws, where Laravel's answers `false`; the `memory`, `process`
+and `file` stores cut a fraction off (3.7 counts as 3) and count a value that is
+no number as 0. That includes the string `'5'`, which Laravel's array and file
+stores count as 5.
 The `database` store's `key` and lock `owner` columns hold 255 characters:
-`acquireLock`, `add` and `increment` refuse a longer key with an
-`ArgumentError`, other writes fail with a `QueryException`. Cache values
+a longer key, `CACHE_PREFIX` included, is refused with an `ArgumentError`
+by every write but `touch` and `replace`, which find nothing under it (use a hash of
+a long one). Cache values
 are not shared between Laravel and Daravel (each serializes its own way):
 give each its own `CACHE_PREFIX` on a shared table.
 On the `process` store, a lock the coordinator granted after its answer
@@ -115,7 +118,8 @@ key runs. When that refresh fails, the error is logged (the caller already
 has its value) and the key is not refreshed again for 5 seconds, so a
 failing loader does not run on every request; once the stale window is
 over, or with nothing stored, the value is computed inline and its error
-reaches the caller.
+reaches the caller. A refresh that never ends keeps the next one from its key
+for 15 minutes.
 `Cache.remember` lets one caller compute a missing value: concurrent
 misses in one isolate share that computation, and callers elsewhere poll
 for the value (every 10 ms at first, up to every 100 ms) until it is
@@ -201,7 +205,12 @@ throws an `UnsupportedError`.
 `Cache.flush()` and `dartisan cache:clear` remove the values but keep the
 locks, as Laravel's array and database stores do, so a clear in production
 does not hand a held lock to a second holder; `Cache.flushLocks()` and
-`cache:clear --locks` release them. The `database` and `file` stores delete
+`cache:clear --locks` release them. That holds for every store, `redis` and
+`tiered` too, also when locks and values share one Redis database
+([Redis](redis.md)). With a store of another package that does not
+implement `LockFlushingCacheStore`, `flushLocks` throws an
+`UnsupportedError` and `cache:clear --locks` clears nothing and exits with
+1. The `database` and `file` stores delete
 an expired entry when it is read; keys written once and rarely read again
 (rate-limit windows, revoked token ids) are deleted by `dartisan
 cache:prune-expired [store]` (schedule it hourly), by a lottery on 2 in 100
@@ -307,7 +316,11 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   `token.remaining` is the time left, for a client with a timeout of its own.
   `WithoutOverlapping` keeps its lock until `expiresAfter`. A worker whose job
   timed out and was released stops with exit code 1, so the process manager
-  starts a fresh one. A worker that ends for any other reason (`--max-time`,
+  starts a fresh one. It does so too when the queue's store is down and the
+  job can be neither released nor failed: the job stays reserved
+  until `retry_after`, and runs again then if it has tries left. The process
+  manager also sets the wait between two starts (see the units in
+  [Deployment](deployment.md)). A worker that ends for any other reason (`--max-time`,
   a stop signal) does not wait for such a handler either: once its
   application has shut down, the process ends, with whatever the handler
   still did. The same goes for any command whose jobs ran past their
@@ -439,6 +452,14 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   microtask, after the setters chained on it), as Laravel pushes a
   `PendingDispatch` when it goes out of scope. Awaiting it gives the job id
   or the error of the push; a failed push that nothing awaits is logged.
+  In a `DB.transaction` whose commit the job waits for, it then also rolls the
+  transaction back with that error when the unique lock could not be taken, as
+  the exception of the dispatch does in Laravel: otherwise the change would
+  commit and its job would be missing. To commit without the job, say so:
+  `Queue.dispatch(job).ignore()`, or a `catchError` of your own. A `then` or
+  `whenComplete` on the dispatch counts as handled too, so await it. A push that
+  fails after the commit cannot undo it: `DB.transaction` throws its error, and
+  the event `JobPushFailedAfterCommit` is sent.
 
 An idle worker waits up to `--sleep` (3 seconds, as Laravel's) between
 empty polls, but a push wakes it at once: on PostgreSQL the database queue
@@ -526,6 +547,13 @@ on):
   a debounced job must be safe to run twice. While that store is down, its jobs
   wait between tries as those of `WithoutOverlapping` do, and one on its last
   try runs, replaced or not: with `tries: 1`, the default, that is at once.
+  On MariaDB 11.6 or newer, with the locks in the `cache` table, a debounced
+  dispatch that does not wait for the commit (`beforeCommit()`,
+  `QUEUE_AFTER_COMMIT=false`) can undo the transaction it is in: when that has
+  read before, and the same job was dispatched elsewhere since, the server
+  refuses with error 1020. Let the dispatch wait for the commit, as it does by
+  default, give the transaction `attempts:`, or put the locks on Redis
+  (`QUEUE_UNIQUE_LOCK_STORE`).
 
 ### Pruning failed jobs and batches
 
@@ -851,13 +879,31 @@ runs take turns on that runner. Give it as a factory
 (`DartisanRunner(createApp, commands: [ReportsCommand.new])`) for its runs
 to overlap.
 
-Run `queue:work` as a process of its own when its jobs can time out: when a
-scheduled one releases a job whose handler still runs, it ends the process of
-`schedule:work` or `schedule:run` at once with exit code 1, other tasks
-included, and the embedded scheduler (`serve --embed-scheduler`) only logs a
-warning, because the retry may then run beside the first handler. The
-overlap locks (`withoutOverlapping`) of the tasks that ended that way are
-released first.
+Run `queue:work` as a process of its own when its jobs can time out. Dart
+cannot stop a handler that ran past its timeout, only the end of its process or
+isolate does, and a scheduled worker shares that with the scheduler. When it has
+to release such a job, the scheduler ends too, so that the next try does not
+run beside the first:
+
+- The other tasks of the minute under way still run, for up to 30 seconds after
+  it. No new minute begins, and no scheduled worker takes another job.
+- Then `schedule:work` ends with exit code 1, for its process manager to start
+  it again, and so does `schedule:run`, as soon as its tasks are done. The
+  embedded scheduler (`serve --embed-scheduler`) is started again by the server,
+  which serves on.
+- The job waits two minutes for its next try, or its backoff when that is
+  longer. By then the first handler has ended, so a worker in another process
+  does not run beside it either. The wait counts towards `retryUntil`: a job
+  whose `retryUntil` passes meanwhile fails with `MaxAttemptsExceededException`
+  without another try. Leave more than two minutes after the timeout there, or
+  use `tries`.
+
+One warning in the log says so. A task that runs longer than those 30 seconds is
+cut off, as on `SIGTERM`. When the queue does not take the job back (its store is
+down), nothing would hold it for two minutes: the scheduler then ends at once,
+the embedded one too, and a second warning says so. Tasks under way are cut off,
+and one started again within the minute runs the tasks of that minute again when
+it cannot read which have begun.
 
 In a test, freeze the clock: with `Clock.fake(...)` and no `clock:` given to
 the `Scheduler`, `run()` travels the frozen time from tick to tick instead of

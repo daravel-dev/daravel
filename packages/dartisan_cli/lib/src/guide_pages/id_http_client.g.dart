@@ -36,6 +36,10 @@ Future<Object?> createCharge(String apiKey) async {
   batas), `withoutRedirecting()` (redirect dikembalikan sebagai respons;
   secara default sampai lima redirect diikuti, ke host mana pun: milik
   `get` dan `head`, serta `303` dari `post`, dengan `GET`).
+- Bila redirect menuju origin lain, `Authorization` dan `Cookie` tidak ikut
+  dikirim. Header lainnya tetap ikut, seperti di Laravel, termasuk yang berisi
+  rahasia seperti `X-Api-Key`: kirim request semacam itu dengan
+  `withoutRedirecting()`. Body request tidak pernah diteruskan.
 - Sebuah request ikut dengan pekerjaan yang mengirimnya: bila job melewati
   `timeout`-nya, atau request HTTP melewati timeout-nya dengan
   `HTTP_CANCEL_ON_TIMEOUT=enforce` ([Operasional](operations.md)), koneksinya
@@ -72,7 +76,9 @@ Future<Object?> createCharge(String apiKey) async {
   RFC 9110): mengirim `POST` atau `PATCH` lagi dapat menjalankannya dua kali.
   Jawaban 429 atau 5xx bukan kegagalan koneksi, sehingga
   `retryOnConnectionOr5xx` mengulangnya untuk setiap method; memilih predikat
-  itu berarti memilih mengulang `POST` yang dijawab 5xx.
+  itu berarti memilih mengulang `POST` yang dijawab 5xx. `POST` yang sudah
+  dijawab `303` tidak pernah dikirim lagi, juga bila `GET` setelahnya gagal:
+  Anda menerima error atau respons itu.
   `honorRetryAfter: true` menunggu sesuai `Retry-After` dari respons `429`
   atau `503`, paling lama `maxRetryAfter` (10 detik):
 
@@ -308,7 +314,9 @@ kosong.
 `Http.fake` membaca setiap bagian request multipart ke `request.parts`
 (`ClientPart`: `name`, `filename`, `contentType`, `bytes`, `text`).
 `request.hasFile(name, contents:, filename:)` bekerja seperti `hasFile`
-di Laravel, dan `request.data()` memberi nilai setiap field teks:
+di Laravel: semua bagian diperiksa, jadi field teks dengan nama itu juga dihitung
+kecuali `filename:` diberikan. `request.data()` memberi nilai setiap field teks,
+dan setiap file sebagai `ClientPart`-nya:
 
 ```dart
 http.assertSent(

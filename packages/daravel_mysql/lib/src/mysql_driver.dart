@@ -489,9 +489,9 @@ final class MySqlDriver
   final StatementTimeoutMode statementTimeoutMode;
 
   /// Told what the driver warns about: once when server-side timeouts fall
-  /// back to the client, and when the pool opens with a session that is
-  /// not at UTC although `DB_TIMEZONE` is not set ([sessionOffsetWarning]);
-  /// stderr when null.
+  /// back to the client, when the pool opens with a session that is not at
+  /// UTC although `DB_TIMEZONE` is not set ([sessionOffsetWarning]), and when
+  /// a query turned autocommit off; stderr when null.
   final void Function(String message)? onWarning;
 
   /// Added to [queryTimeout] for the client backstop of server mode.
@@ -521,6 +521,7 @@ final class MySqlDriver
   /// False once the server refused the session timeout variable.
   bool _serverTimeouts = true;
   bool _warned = false;
+  bool _warnedOfAutocommit = false;
 
   /// The server's `VERSION()`, read once by the first connection that
   /// needs it (strict sql_mode, the session timeout, MariaDB detection).
@@ -1177,7 +1178,9 @@ final class MySqlDriver
   /// "Incorrect %s value: '%s'": a text that is no date for a date column)
   /// and MySQL's `ER_CANNOT_CONVERT_STRING` (3854, "Cannot convert string
   /// '%s' from %s to %s": a text the column's character set does not
-  /// hold).
+  /// hold) and `ER_IMPOSSIBLE_STRING_CONVERSION` (3988, "Conversion from
+  /// collation %s into %s impossible for parameter": a text beyond latin1,
+  /// such as an emoji, for a number column).
   ///
   /// The other codes of [isDataException] are not here: 1264, 1366 and 1406
   /// name a column and a row, so a row being written, and 1690 names an
@@ -1187,7 +1190,7 @@ final class MySqlDriver
   @override
   bool isRefusedValue(Object error) =>
       error is MySQLServerException &&
-      const {1292, 1525, 3854}.contains(error.errorCode);
+      const {1292, 1525, 3854, 3988}.contains(error.errorCode);
 
   /// The server's error number of [error] as text (`1525`), or null when it
   /// is not an error of the server.
@@ -1277,9 +1280,9 @@ final class MySqlDriver
     required Duration wait,
     void Function()? onWait,
   }) async {
-    final lockName =
-        "CONCAT('daravel:${AdvisoryLock.checkedName(name)}:', "
-        'LEFT(SHA1(DATABASE()), 32))';
+    String named(String name) =>
+        "CONCAT('daravel:$name:', LEFT(SHA1(DATABASE()), 32))";
+    final lockName = named(AdvisoryLock.checkedName(name));
     final connection = await my.MySQLConnection.createConnection(
       host: host,
       port: port,
@@ -1337,8 +1340,47 @@ final class MySqlDriver
     }
     return AdvisoryLock(
       check: () => isOne('IS_USED_LOCK($lockName) = CONNECTION_ID()'),
+      join: (tx) async {
+        // As text: the migration may move its session to another database.
+        final work =
+            (await tx.select('SELECT ${named('$name+')} AS name'))
+                    .single['name']!
+                as String;
+        final rows = await tx.select("SELECT GET_LOCK('$work', 0) AS taken");
+        if ('${rows.single['taken']}' != '1') {
+          return false;
+        }
+        _joined = work;
+        return true;
+      },
       release: end,
     );
+  }
+
+  /// The lock [AdvisoryLock.join] took on the session of a transaction that
+  /// is under way: unlike a row lock it outlives the implicit commits of DDL,
+  /// and the transaction's end too, so [transaction] gives it back.
+  String? _joined;
+
+  /// Gives [_joined] back when it is [connection]'s.
+  Future<void> _leave(my.MySQLConnection connection) async {
+    final lock = _joined;
+    if (lock == null) {
+      return;
+    }
+    try {
+      final result = await connection.execute(
+        "SELECT RELEASE_LOCK('$lock') AS answer",
+      );
+      // 0 when another session has it: this was another transaction, and the
+      // one that took it is still under way. Null when nobody has.
+      if ('${result.rows.first.colByName('answer')}' != '0') {
+        _joined = null;
+      }
+    } on Object {
+      // Broken or busy: its session ends, and the lock with it if it had it.
+      connection.getSocket().destroy();
+    }
   }
 
   /// Warns when the session of the pool just opened is not at UTC although
@@ -1468,6 +1510,7 @@ final class MySqlDriver
     Future<T> Function(my.MySQLConnection connection) body, {
     String sql = '',
     List<Object?> bindings = const [],
+    bool ownTransaction = false,
   }) async {
     final pool = _session;
     final token = CancellationToken.current;
@@ -1478,25 +1521,10 @@ final class MySqlDriver
       final watch = Stopwatch()..start();
       var acquired = false;
       var abandoned = false;
+      var leftOpen = false;
       final result = Completer<T>();
-      final timer = Timer(connectTimeout, () {
-        if (acquired || result.isCompleted) {
-          return;
-        }
-        abandoned = true;
-        ended?.call(connected: false);
-        result.completeError(
-          PoolExhaustedException(
-            name,
-            watch.elapsed,
-            sql: sql,
-            bindings: bindings,
-          ),
-          StackTrace.current,
-        );
-      });
       final work = Future<Object?>.sync(
-        () => pool.withConnection<Object?>((connection) {
+        () => pool.withConnection<Object?>((connection) async {
           if (abandoned) {
             return null;
           }
@@ -1514,21 +1542,62 @@ final class MySqlDriver
             return null;
           }
           _lent++;
-          final Future<T> done;
-          if (metrics == null) {
-            done = Future<T>.sync(() => body(connection));
-          } else {
-            done = Future<T>.sync(() => body(connection))
-                .whenComplete(() => _countStatements(connection));
+          try {
+            return await body(connection);
+          } finally {
+            try {
+              if (metrics != null) {
+                _countStatements(connection);
+              }
+            } finally {
+              _lent--;
+              // What the pool closes the connection for.
+              if (connection.openedInAutocommit) {
+                if (connection.transactionOpen) {
+                  // Not after the COMMIT of DB.transaction: that work is done.
+                  leftOpen = !ownTransaction;
+                } else if (!connection.autocommit) {
+                  _warnOfAutocommit();
+                }
+              }
+            }
           }
-          return done.whenComplete(() => _lent--);
         }),
       );
+      if (acquired && !result.isCompleted) {
+        // An idle connection, taken at once: there is no wait to bound.
+        final value = await work as T;
+        if (leftOpen) {
+          throw _leftOpen;
+        }
+        return value;
+      }
+      final timer = Timer(connectTimeout, () {
+        if (acquired || result.isCompleted) {
+          return;
+        }
+        abandoned = true;
+        ended?.call(connected: false);
+        result.completeError(
+          PoolExhaustedException(
+            name,
+            watch.elapsed,
+            sql: sql,
+            bindings: bindings,
+          ),
+          StackTrace.current,
+        );
+      });
       unawaited(
         work.then(
           (value) {
             timer.cancel();
-            if (!result.isCompleted) {
+            if (result.isCompleted) {
+              return;
+            }
+            if (leftOpen) {
+              result.completeError(_leftOpen, StackTrace.current);
+            } else {
               result.complete(value as T);
             }
           },
@@ -1545,6 +1614,30 @@ final class MySqlDriver
     } finally {
       _inFlight--;
     }
+  }
+
+  /// The error of a call that left a transaction open: what it did not
+  /// commit is rolled back.
+  MySQLClientException get _leftOpen => MySQLClientException(
+    'A statement on MySQL connection [$name] left a transaction open outside '
+    'DB.transaction: its connection was closed, which rolls back what the '
+    'call had not committed. Use DB.transaction, or end the transaction in '
+    'the same call.',
+  );
+
+  /// Says once that a query left autocommit off. No error: what it wrote may
+  /// be committed.
+  void _warnOfAutocommit() {
+    if (_warnedOfAutocommit) {
+      return;
+    }
+    _warnedOfAutocommit = true;
+    final void Function(String) warn = onWarning ?? stderr.writeln;
+    warn(
+      'MySQL connection [$name]: a query turned autocommit off. Its connection '
+      'was closed, so the next query is in autocommit again. Use '
+      'DB.transaction, or init_commands for every connection.',
+    );
   }
 
   /// What each connection's counts were when last added to [metrics].
@@ -1639,11 +1732,17 @@ final class MySqlDriver
 
   @override
   Future<T> transaction<T>(Future<T> Function(QueryExecutor tx) body) =>
-      _withConnection(
-        (connection) => connection.transactional<T>(
-          (tx) => body(_executor(tx, inTransaction: true)),
-        ),
-      );
+      _withConnection((connection) async {
+        try {
+          return await connection.transactional<T>(
+            (tx) => body(_executor(tx, inTransaction: true)),
+          );
+        } finally {
+          if (_joined != null) {
+            await _leave(connection);
+          }
+        }
+      }, ownTransaction: true);
 
   _MySqlExecutor _executor(
     my.MySQLConnection connection, {
@@ -1674,7 +1773,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     required this.mayKill,
     this.serverSide = false,
     this.inTransaction = false,
-  });
+  }) : _told = _connection.transactionOpen;
 
   final my.MySQLConnection _connection;
 
@@ -1783,6 +1882,26 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
             (colon + 1 == sql.length || sql.codeUnitAt(colon + 1) != 0x3d);
     }
   }
+
+  /// The session settings that say what the server checks of a write.
+  static final RegExp _checks = RegExp(
+    r'\b(?:foreign_key_checks|unique_checks|check_constraint_checks|sql_mode)\b',
+    caseSensitive: false,
+  );
+
+  /// Whether [sql], a text [changesSplitting] or a [script], names one of
+  /// [_checks]. In a transaction its connection is then not lent again: a
+  /// `ROLLBACK` does not take a `SET` back, and after a deadlock, a timeout
+  /// or a cancel the body cannot either, so the writes of the next user
+  /// would go unchecked. Reading one in a script costs a connection, no
+  /// more. MariaDB's `SET STATEMENT ... FOR` ends with its statement.
+  static bool _setsChecks(String sql, {required bool script}) =>
+      _checks.hasMatch(sql) && (script || !_setStatement.hasMatch(sql));
+
+  static final RegExp _setStatement = RegExp(
+    r'^\s*SET\s+STATEMENT\s',
+    caseSensitive: false,
+  );
 
   /// Words that cannot be a label, unquoted: the common statements, where
   /// a hint after the first word is usual. Each was refused as one
@@ -2042,6 +2161,7 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     String sql,
     List<Object?> bindings, {
     bool checked = true,
+    bool own = false,
   }) async {
     // The server reads a NUL as the end of the text: SELECT 1 followed by
     // a NUL and junk answered as SELECT 1, and two INSERTs split by a NUL
@@ -2052,8 +2172,15 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
         'MySQL refused SQL holding a NUL character.',
       );
     }
+    if (inTransaction && !own) {
+      _note(sql, script: !checked);
+    }
     final seen = _single[_connection] ??= _SingleStatements();
     final changes = !checked || changesSplitting(sql);
+    if (inTransaction && changes && _setsChecks(sql, script: !checked)) {
+      // Before it is sent: a cancel may come before its answer.
+      _connection.closeOnRelease = true;
+    }
     // What was checked holds for this statement only when none that waits
     // for its turn can change that: else it is looked up in its own turn.
     if (!changes &&
@@ -2088,9 +2215,17 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
     final timeout = _queryTimeout;
     final limited = _limit() != null;
     if (!limited && timeout == null) {
-      return _connection.execute(sql, mysqlBindings(bindings), false, null);
+      return _connection.execute(
+        sql,
+        mysqlBindings(bindings),
+        false,
+        null,
+        true,
+      );
     }
     Future<my.IResultSet> running;
+    // Whether the work's limit, not [timeout], bounds the statement.
+    var ofWork = false;
     // Always with [mayKill], also for the connection's own timeout: `execute`
     // would send its KILL to whichever server answers.
     if (limited || !serverSide) {
@@ -2102,11 +2237,22 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
       running = _connection.executeWithin(
         sql,
         mysqlBindings(bindings),
-        () => _limit() ?? timeout,
+        () {
+          final left = _limit();
+          ofWork = left != null;
+          return left ?? timeout;
+        },
         mayKill,
+        numbers: true,
       );
     } else {
-      running = _connection.execute(sql, mysqlBindings(bindings), false, null);
+      running = _connection.execute(
+        sql,
+        mysqlBindings(bindings),
+        false,
+        null,
+        true,
+      );
     }
     if (!limited && serverSide && !inTransaction) {
       final limit = timeout! + MySqlDriver.backstopGrace;
@@ -2137,6 +2283,11 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
         );
       }
       rethrow;
+    } on MySQLTimeoutException catch (error) {
+      if (ofWork) {
+        rethrow;
+      }
+      throw StatementTimeoutException(error.message, timeout: timeout);
     }
   }
 
@@ -2185,8 +2336,10 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   }
 
   /// How the text of [column] is read, or `null` to keep it as it comes
-  /// (strings, decimals, JSON, bytes). Both protocols deliver these types as
-  /// text: `mysql_dart` formats binary-protocol numbers and dates too.
+  /// (strings, decimals, JSON, bytes). Both protocols deliver dates and times
+  /// as text; [_run] asks for numbers as numbers, and those that do not come
+  /// so (TINYINT(1), an integer that may not fit an `int`, a FLOAT or DOUBLE
+  /// of the text protocol) are read here.
   static _Reader? _reader(my.ResultSetColumn column) =>
       switch (column.type.intVal) {
         // TINYINT(1) is a boolean to mysql_dart; Laravel reads 0/1.
@@ -2272,8 +2425,145 @@ final class _MySqlExecutor implements QueryExecutor, UnpreparedExecutor {
   }
 
   @override
-  Future<int> execute(String sql, [List<Object?> bindings = const []]) async =>
-      (await _run(sql, bindings)).affectedRows.toInt();
+  Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
+    if (inTransaction && bindings.isEmpty && sql.length <= 48) {
+      if (_nested.firstMatch(sql) case final match?) {
+        return _connection.inOneTurn(
+          () => _executeNested(sql, match[1]!, match[2]!),
+        );
+      }
+    }
+    final locks = _locks;
+    final result = await _run(sql, bindings);
+    if (locks > _unlocked && _unlocksTables(sql)) {
+      _unlocked = locks;
+    }
+    return result.affectedRows.toInt();
+  }
+
+  /// The three statements of a nested `DatabaseManager.transaction`, whole.
+  static final RegExp _nested = RegExp(
+    r'^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) (daravel_sp_\d+)$',
+  );
+
+  /// Whether the server has said that this transaction, which has just begun,
+  /// is open: a proxy that does not pass that on says nothing by its silence.
+  final bool _told;
+
+  /// The savepoints the server took inside a transaction.
+  final Set<String> _savepoints = <String>{};
+
+  /// Those that went when a statement such as `CREATE` committed.
+  final Set<String> _committed = <String>{};
+
+  /// How many statements may have locked tables, and how many of them came
+  /// before the last `UNLOCK TABLES`.
+  int _locks = 0;
+  int _unlocked = 0;
+
+  /// Whether a statement ran that may have ended the transaction in another
+  /// way ([_note]).
+  bool _unknown = false;
+
+  /// Statements that lock no tables and end a transaction, if at all, by the
+  /// commit of a change of the schema.
+  static const Set<String> _ordinary = {
+    'select', 'insert', 'update', 'delete', 'replace', 'with', 'create', //
+    'alter', 'drop', 'truncate', 'rename', 'analyze', 'optimize', 'set', //
+    'show', 'describe', 'desc', 'explain', 'use', 'do', 'savepoint', 'release',
+  };
+
+  /// Remembers of [sql], a statement of the application in a transaction,
+  /// what the server's answers do not tell apart from the commit of a
+  /// `CREATE`. What cannot be read (a script, a procedure, a conditional
+  /// comment) counts as anything.
+  void _note(String sql, {required bool script}) {
+    final start = _skipIgnored(sql, 0);
+    final first = _word(sql, start);
+    if (script || _hasConditional(sql, 0, start)) {
+      _unknown = true;
+    } else if (sql.startsWith('(', start)) {
+      // Only a query starts so, as the union of the query builder does.
+    } else if (first.word == 'lock' || first.word == 'flush') {
+      _locks++;
+    } else if (first.word == 'set') {
+      // MariaDB's SET STATEMENT … FOR runs another statement. With autocommit
+      // off a transaction is open again after any other, also after an error
+      // that ended the one before.
+      final next = _skipIgnored(sql, first.end);
+      if (_hasConditional(sql, first.end, next) ||
+          _word(sql, next).word == 'statement' ||
+          sql.toLowerCase().contains('autocommit')) {
+        _unknown = true;
+      }
+    } else if (first.word != 'unlock' && !_ordinary.contains(first.word)) {
+      _unknown = true;
+    }
+  }
+
+  static bool _unlocksTables(String sql) {
+    final start = _skipIgnored(sql, 0);
+    final first = _word(sql, start);
+    final next = _skipIgnored(sql, first.end);
+    return first.word == 'unlock' &&
+        !_hasConditional(sql, 0, next) &&
+        _word(sql, next).word.startsWith('table');
+  }
+
+  /// Runs [sql], the [verb] of the nested transaction whose savepoint is
+  /// [name].
+  ///
+  /// `CREATE`, `ALTER`, `DROP` and the like commit, and every savepoint goes
+  /// with it. The server then takes a `SAVEPOINT` and forgets it at once, runs
+  /// what follows on its own, and refuses the `RELEASE` (1305). So a nested
+  /// transaction opens the outer one again first, whose `COMMIT` or
+  /// `ROLLBACK` is still to come; and one that has committed that way has
+  /// nothing left to release. Its `ROLLBACK TO` is sent and fails: that can no
+  /// longer be done.
+  ///
+  /// Only where it is known that such a statement committed. Else all three
+  /// are sent and the 1305 tells the application: the server may have rolled
+  /// back at an error, or `START TRANSACTION` would unlock tables. With
+  /// autocommit off there is always a transaction to have savepoints in.
+  Future<int> _executeNested(String sql, String verb, String name) async {
+    Future<int> send(String sql) async =>
+        (await _run(sql, const [], own: true)).affectedRows.toInt();
+    final known = _told && _locks == _unlocked && !_unknown;
+    final committed =
+        known &&
+        _connection.autocommit &&
+        !_connection.transactionOpen &&
+        !_connection.transactionInDoubt;
+    if (committed) {
+      _committed.addAll(_savepoints);
+      _savepoints.clear();
+    }
+    switch (verb) {
+      case 'SAVEPOINT':
+        if (committed) {
+          await send('START TRANSACTION');
+        }
+        final done = await send(sql);
+        _committed.remove(name);
+        if (_connection.transactionOpen) {
+          _savepoints.add(name);
+        }
+        return done;
+      case 'RELEASE SAVEPOINT' when known && _committed.contains(name):
+        if (_connection.transactionInDoubt) {
+          // Something failed since, and only an answer without an error says
+          // whether the transaction opened after the commit is still there.
+          await send('DO 0');
+        }
+        if (_connection.transactionInDoubt) {
+          return send(sql);
+        }
+        _committed.remove(name);
+        return 0;
+      default:
+        return send(sql);
+    }
+  }
 
   @override
   Future<Object?> insertGetId(
@@ -2301,17 +2591,18 @@ enum StatementTimeoutMode {
 }
 
 /// A statement stopped for running past `DB_QUERY_TIMEOUT`: by the server
-/// ([code] 3024 on MySQL, 1969 on MariaDB) or by the client backstop
-/// ([code] null, the connection closed). It reaches the application as the
+/// ([code] 3024 on MySQL, 1969 on MariaDB), by the client in
+/// [StatementTimeoutMode.client] or by the client backstop, which closes the
+/// connection ([code] null for both). It reaches the application as the
 /// [QueryException.previous] of the failed query, and is never retried.
 final class StatementTimeoutException implements Exception {
   /// A statement that ran past [timeout].
   const StatementTimeoutException(this.message, {this.code, this.timeout});
 
-  /// What the server (or the backstop) said.
+  /// What the server (or the client) said.
   final String message;
 
-  /// The server's error code, or null for the client backstop.
+  /// The server's error code, or null when the client stopped it.
   final int? code;
 
   /// The configured `DB_QUERY_TIMEOUT`.

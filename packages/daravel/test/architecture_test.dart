@@ -405,7 +405,7 @@ void main() {
 /// above). None of them reads an attribute or a rule key, except where it
 /// says so.
 const Map<String, (int, String)> _knownDotReaders = {
-  'dns.dart: split on dots': (3, 'the labels of a host name'),
+  'dns.dart: split on dots': (2, 'the labels of a host name'),
   'dns_wire.dart: split on dots': (1, 'the labels of a host name'),
   'rules.dart: split on dots': (
     1,
@@ -417,9 +417,10 @@ const Map<String, (int, String)> _knownDotReaders = {
         '`unique` ignores, the denominator of a `dimensions` ratio',
   ),
   'rules.dart: int.parse': (
-    2,
-    'the exponent of a decimal string the decimal pattern matched, the '
-        'count of a relative date of `after` (`+1 day`)',
+    3,
+    'the fields of a date that `DateTime.tryParse` read, the exponent of a '
+        'decimal string the decimal pattern matched, the count of a relative '
+        'date of `after` (`+1 day`)',
   ),
   'rules.dart: num.tryParse': (
     5,
@@ -434,9 +435,10 @@ const Map<String, (int, String)> _knownDotReaders = {
     'the exponent of a double written as an exponential',
   ),
   'php_date_format.dart: int.parse': (
-    3,
-    'the digits of a date and the hours and minutes of a time zone offset',
+    2,
+    'the hours and minutes of a time zone offset',
   ),
+  'php_date_format.dart: int.tryParse': (1, 'the digits of a date'),
   'php_email_filter.dart: int.parse': (
     1,
     'an octet of an IPv4 address literal',
@@ -537,6 +539,11 @@ const Map<String, (int, String)> _knownLongLived = {
         'started once the server listens (Application.startLiveDoctor)',
   ),
   'observability/metrics.dart': (1, 'the metrics publisher, at boot'),
+  'process/process.dart': (
+    1,
+    'the output of one command, for the caller that waits for it; both '
+        'reads are cancelled when it returns',
+  ),
   'queue/drivers.dart': (1, 'LISTEN of the worker loop that waits'),
   'queue/queue_manager.dart': (
     1,
@@ -577,6 +584,9 @@ const Map<String, String> _knownFutureFields = {
   'broadcasting/cluster.dart:_loop':
       'the relay loop, awaited only by close() at shutdown',
   'broadcasting/cluster.dart:_wake': 'wakes the relay loop; one owner',
+  'broadcasting/pusher_server.dart:_leaveFailed': 'completed with no error',
+  'broadcasting/pusher_server.dart:_serving':
+      'each completed with no error, in the finally of its connection',
   'cache/cache.dart:_turn':
       'completed with no error, by a joined caller in its finally',
   'cache/stores.dart:_lastRun':
@@ -590,7 +600,9 @@ const Map<String, String> _knownFutureFields = {
   'concurrency/compute_pool.dart:_stopped': 'completed with no error',
   'database/database_manager.dart:_done': 'completed with no error',
   'database/database_manager.dart:_waiting': 'completed with no error',
+  'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
+  'database/database_manager.dart:rollbacks': 'completed with no error',
   'database/orm/model.dart:_allowed':
       'completed with a value; kept only during one synchronous call',
   'database/orm/model.dart:future': 'per object, one owner',
@@ -651,6 +663,7 @@ const Map<String, String> _knownFutureFields = {
   'schedule/schedule.dart:done':
       'a sub-minute tick of the scheduler (_Tick), one owner; completed '
       'with no error',
+  'schedule/schedule.dart:_cutOff': 'completed with no error',
   'schedule/schedule.dart:_sleepers': 'completed with no error, by stop()',
   'schedule/schedule.dart:_writes':
       'the notes of one minute run, awaited by it alone; _write catches every '
