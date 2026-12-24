@@ -1020,6 +1020,9 @@ final class DatabaseManager {
   /// (or waits for its turn) rolls back too and throws a [StateError] that
   /// names the savepoint, because the nested work has no outcome yet.
   ///
+  /// To roll back, throw. A [body] that sent a `ROLLBACK` as SQL and returns
+  /// gets a [StateError] that names the statement, and is not run again.
+  ///
   /// With a [timeout], a body still running when it passes is given up: its
   /// transaction (or savepoint) rolls back, the connection goes back to the
   /// pool, the call throws [TransactionTimeoutException] (not retried), and
@@ -1121,6 +1124,7 @@ final class DatabaseManager {
             // Its work is there already, or may be: also when its body caught
             // the error that said so.
             !hasEnded &&
+            attemptScope?.traffic.rollback == null &&
             !(attemptScope?.traffic.apart.isUnknown ?? false) &&
             !isAfterCommit(error);
         if (!(attemptScope?.isAllOpen ?? true)) {
@@ -1493,6 +1497,17 @@ final class DatabaseManager {
       );
       scope.close(error);
       throw error;
+    }
+    if (scope._parent == null) {
+      if (scope.traffic.rollback case final statement?) {
+        final error = StateError(
+          'The transaction was rolled back by its own body, which sent '
+          '$statement as SQL. Throw in the body of DB.transaction to roll '
+          'back, and return from it to commit.',
+        );
+        scope.close(error);
+        throw error;
+      }
     }
     // In the same turn as the check: late work must not open one now.
     scope.close();
@@ -3298,8 +3313,9 @@ final class _TransactionScope implements GivenUpLevel {
   Future<R> send<R>(
     String sql,
     List<Object?> bindings,
-    Future<R> Function() run,
-  ) async {
+    Future<R> Function() run, {
+    bool isScript = false,
+  }) async {
     _ensureTakes(sql);
     _statements++;
     try {
@@ -3324,7 +3340,12 @@ final class _TransactionScope implements GivenUpLevel {
       }
       traffic.begin();
       try {
-        return await asLevel(run);
+        final result = await asLevel(run);
+        traffic.noteEnd(sql, connection, isScript: isScript);
+        return result;
+      } catch (_) {
+        traffic.noteEnd(sql, connection, isScript: isScript, hasFailed: true);
+        rethrow;
       } finally {
         traffic.end();
       }
@@ -3523,6 +3544,36 @@ final class _Traffic {
 
   void noteWrite(String sql, SqlDialect dialect) =>
       hasWritten = hasWritten || DatabaseManager._writes(sql, dialect);
+
+  /// The `ROLLBACK` by which its body ended the transaction, as SQL of its own;
+  /// null when nothing did, or something else before it.
+  String? get rollback => _end?.rollback;
+  TransactionEnd? _end;
+
+  /// Notes that [sql] ran on [connection], or that it failed there, if it is
+  /// the first to end the transaction. A migration may do that, as a dump with
+  /// its own `COMMIT` does.
+  void noteEnd(
+    String sql,
+    QueryExecutor connection, {
+    required bool isScript,
+    bool hasFailed = false,
+  }) {
+    if (_end != null) {
+      return;
+    }
+    final end = SqlEffect.firstEnd(sql, connection.dialect, isScript: isScript);
+    if (end == null || Zone.current[#daravelMigration] != null) {
+      return;
+    }
+    // Of a script that failed only its first statement is known to have run.
+    if (!hasFailed && end.isCertain ||
+        (!hasFailed || end.isFirst) &&
+            connection is OpenTransaction &&
+            (connection as OpenTransaction).hasEnded) {
+      _end = end;
+    }
+  }
 
   /// The savepoints that roll back, until their callbacks have run.
   final Set<Completer<void>> rollbacks = {};
@@ -3723,6 +3774,7 @@ final class _ScopedExecutor implements ColumnSelect, UnpreparedExecutor {
     sql,
     const <Object?>[],
     () => UnpreparedExecutor.run(_scope.connection, sql),
+    isScript: true,
   );
 }
 

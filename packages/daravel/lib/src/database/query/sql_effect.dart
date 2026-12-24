@@ -146,6 +146,74 @@ abstract final class SqlEffect {
     return effects.reduce((a, b) => a.index > b.index ? a : b);
   }
 
+  /// The first statement of [sql] that ends the transaction it is sent in, or
+  /// may; null when none does. With [isScript] the text may hold several.
+  static TransactionEnd? firstEnd(
+    String sql,
+    SqlDialect dialect, {
+    required bool isScript,
+  }) {
+    if (_plainWord(sql) != null && (!isScript || !sql.contains(';'))) {
+      return null; // Nearly all, and some are long.
+    }
+    final (statements, :isCertain) = _read(sql, dialect);
+    TransactionEnd? possible;
+    for (final (i, words)
+        in (isScript ? statements : statements.take(1)).indexed) {
+      final isRead = isCertain || i + 1 < statements.length;
+      final [first, ...rest] = [for (final word in words) word.text];
+      if (first == 'rollback' || first == 'abort') {
+        if (_effectOf(words, sql, dialect, isCertain: isRead) !=
+            TransactionEffect.none) {
+          return TransactionEnd(
+            rollback: [
+              first,
+              ...rest.takeWhile(_ofRollback.contains),
+            ].join(' ').toUpperCase(),
+            isCertain: isRead,
+            isFirst: i == 0,
+          );
+        }
+        continue;
+      }
+      // What follows is the body of what it makes, or of a block.
+      final holdsOthers =
+          (first == 'create' || first == 'alter') &&
+              rest.any(_withBody.contains) ||
+          first == 'begin' && rest.firstOrNull == 'not';
+      if (!holdsOthers &&
+          (first == 'commit' ||
+              first == 'end' ||
+              dialect.isMySqlFamily &&
+                  (first == 'begin' ||
+                      first == 'start' && rest.firstOrNull == 'transaction' ||
+                      _changingSchema.contains(first) &&
+                          !rest.contains('temporary')))) {
+        return TransactionEnd(isCertain: isRead, isFirst: i == 0);
+      }
+      if (_effectOf(words, sql, dialect, isCertain: isRead) !=
+          TransactionEffect.none) {
+        possible ??= TransactionEnd(isCertain: false, isFirst: i == 0);
+      }
+      if (holdsOthers) {
+        break;
+      }
+    }
+    return possible;
+  }
+
+  static const Set<String> _ofRollback = {
+    'work', 'transaction', 'and', 'no', 'chain', 'release', //
+  };
+
+  static const Set<String> _withBody = {
+    'procedure', 'function', 'trigger', 'event', 'package', //
+  };
+
+  static const Set<String> _changingSchema = {
+    'create', 'alter', 'drop', 'truncate', 'rename', //
+  };
+
   /// The first word of [sql] when it is one of [_onRows], with nothing but
   /// spaces before it and one after it. Asked for each statement of a
   /// transaction, so without a regular expression; null says nothing.
@@ -521,4 +589,23 @@ final class _Word {
 
   final String text;
   final bool isCalled;
+}
+
+/// A statement that ends the transaction it is sent in ([SqlEffect.firstEnd]).
+final class TransactionEnd {
+  /// One that rolls back is named by [rollback].
+  const TransactionEnd({
+    required this.isCertain,
+    required this.isFirst,
+    this.rollback,
+  });
+
+  /// The words of a `ROLLBACK`, in capitals; null for what commits.
+  final String? rollback;
+
+  /// Whether the transaction has ended for certain once the text has run.
+  final bool isCertain;
+
+  /// Whether no other statement stands before it.
+  final bool isFirst;
 }

@@ -52,7 +52,7 @@ void main() {
             await second.statement('CREATE TABLE busy (id INTEGER)');
             fail('expected SQLITE_BUSY');
           } on QueryException catch (error) {
-            await db.statement('ROLLBACK');
+            await db.statement('RELEASE SAVEPOINT daravel_sp_2');
             throw PulseTransactionEndedException(['main'], error);
           }
         });

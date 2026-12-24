@@ -218,6 +218,234 @@ void unknownOutcomeTests(
     expect(await count('desk'), 1);
   });
 
+  group('a body that rolls its transaction back with SQL is no success:', () {
+    Matcher saying(String statement) => throwsA(
+      isA<StateError>().having(
+        (error) => error.message,
+        'message',
+        allOf(contains('sent $statement as SQL'), contains('Throw in the')),
+      ),
+    );
+
+    /// A transaction with [work] behind an insert, tried up to three times.
+    Future<void> refused(
+      Future<void> Function() work,
+      String statement, {
+      int charges = 0,
+    }) async {
+      final app = await boot();
+      final heard = <String>[];
+      final events = <TransactionEvent>[];
+      await app.run(() async {
+        DB.manager.listenTransactions(events.add);
+        await expectLater(
+          DB.transaction(() async {
+            runs++;
+            await DB.afterCommit(() => heard.add('commit'));
+            DB.afterRollback(() => heard.add('rollback'));
+            await insert('desk');
+            await work();
+          }, attempts: 3),
+          saying(statement),
+        );
+      });
+      expect(runs, 1);
+      expect(heard, ['rollback']);
+      expect(events.last, isA<DbTransactionRolledBack>());
+      expect(await count('desk'), 0);
+      expect(await count('charge'), charges);
+      // The next to use the connection has a clean one.
+      await app.run(() => DB.transaction(() => insert('stool')));
+      expect(await count('stool'), 1);
+    }
+
+    for (final (text, statement) in [
+      ('ROLLBACK', 'ROLLBACK'),
+      ('  /* it */ rollback work;', 'ROLLBACK WORK'),
+      ('ROLLBACK; SELECT 1', 'ROLLBACK'),
+      ('SELECT 1; ROLLBACK', 'ROLLBACK'),
+      if (isPostgres) ...[('ABORT', 'ABORT'), ('ROLLBACK; BEGIN', 'ROLLBACK')],
+      ('ROLLBACK AND CHAIN', 'ROLLBACK AND CHAIN'),
+    ]) {
+      test(text, () => refused(() => DB.unprepared(text), statement));
+    }
+
+    test('as one statement', () {
+      return refused(() => DB.statement('ROLLBACK'), 'ROLLBACK');
+    });
+
+    test('and what it writes after AND CHAIN goes too', () {
+      return refused(() async {
+        await DB.unprepared('ROLLBACK AND CHAIN');
+        await insert('charge');
+      }, 'ROLLBACK AND CHAIN');
+    });
+
+    test('nobody waits for it', () {
+      return refused(
+        () async => unawaited(DB.unprepared('ROLLBACK')),
+        'ROLLBACK',
+      );
+    });
+
+    test('in one inside another, which goes on', () async {
+      final app = await boot();
+      await app.run(
+        () => DB.transaction(() async {
+          await insert('desk');
+          await expectLater(
+            DB.transaction(() async {
+              await insert('charge', 'other');
+              await DB.manager.statement('ROLLBACK', const [], 'other');
+            }, connection: 'other'),
+            saying('ROLLBACK'),
+          );
+        }),
+      );
+      expect(await count('desk'), 1);
+      expect(await count('charge'), 0);
+    });
+
+    if (!isPostgres) {
+      test('and what it writes after a START TRANSACTION goes too', () {
+        return refused(() async {
+          await DB.unprepared('ROLLBACK');
+          await DB.unprepared('START TRANSACTION');
+          await insert('charge');
+        }, 'ROLLBACK');
+      });
+    }
+
+    test('a script that fails after it, which the body catches', () {
+      return refused(() async {
+        await expectLater(
+          DB.unprepared('ROLLBACK; SELECT * FROM missing'),
+          throwsA(isA<QueryException>()),
+        );
+      }, 'ROLLBACK');
+    });
+
+    test('nor is it tried again for a deadlock after it', () async {
+      final app = await boot();
+      await app.run(
+        () => expectLater(
+          DB.transaction(() async {
+            runs++;
+            await insert('desk');
+            await DB.unprepared('ROLLBACK AND CHAIN');
+            await deadlock();
+          }, attempts: 3),
+          throwsA(isA<QueryException>()),
+        ),
+      );
+      expect(runs, 1);
+    });
+  });
+
+  group('no end of the transaction is', () {
+    for (final (name, work) in <(String, Future<void> Function())>[
+      (
+        'a ROLLBACK TO a savepoint of its own',
+        () async {
+          await DB.unprepared('SAVEPOINT mine');
+          await insert('charge');
+          await DB.unprepared('ROLLBACK TO SAVEPOINT mine');
+        },
+      ),
+      (
+        'one in a script',
+        () => DB.unprepared(
+          "SAVEPOINT mine; INSERT INTO orders (item) VALUES ('charge'); "
+          'ROLLBACK TO mine; SELECT 1',
+        ),
+      ),
+      ('the word in a text', () async => DB.select("SELECT '; ROLLBACK' AS a")),
+      (
+        'a savepoint that fails, which the body catches',
+        () async {
+          try {
+            await DB.transaction(() async {
+              await insert('charge');
+              throw Busy();
+            });
+          } on Busy {
+            // The body goes on.
+          }
+        },
+      ),
+    ]) {
+      test(name, () async {
+        final app = await boot();
+        var committed = 0;
+        await app.run(
+          () => DB.transaction(() async {
+            await DB.afterCommit(() => committed++);
+            await insert('desk');
+            await work();
+          }),
+        );
+        expect(committed, 1);
+        expect(await count('desk'), 1);
+        expect(await count('charge'), 0);
+      });
+    }
+
+    test('a script that fails before its ROLLBACK', () async {
+      final app = await boot();
+      await app.run(
+        () => DB.transaction(() async {
+          await insert('desk');
+          await DB.unprepared('SAVEPOINT mine');
+          await expectLater(
+            DB.unprepared('SELECT * FROM missing; ROLLBACK'),
+            throwsA(isA<QueryException>()),
+          );
+          await DB.unprepared('ROLLBACK TO SAVEPOINT mine');
+        }),
+      );
+      expect(await count('desk'), 1);
+    });
+  });
+
+  test('a migration may roll back what it runs in, and goes on', () async {
+    final app = await boot();
+    await app.run(() async {
+      final schema = SchemaBuilder(await DB.manager.executor());
+      await schema.dropIfExists('migrations');
+      addTearDown(
+        () => app.run(() async {
+          await SchemaBuilder(await DB.manager.executor())
+              .dropIfExists('migrations');
+        }),
+      );
+      final ran = await Migrator(DB.manager, [
+        _Migration(() async {
+          await insert('desk');
+          await DB.unprepared('ROLLBACK AND CHAIN');
+          await insert('chair');
+        }),
+      ]).run();
+      expect(ran, ['a_migration']);
+      expect(await DB.table('migrations').count(), 1);
+    });
+    expect(await count('desk'), 0);
+    expect(await count('chair'), 1);
+  });
+
+  test('a body that has committed before its ROLLBACK is as it was', () async {
+    final app = await boot();
+    await app.run(
+      () => DB.transaction(() async {
+        await insert('desk');
+        await DB.unprepared('COMMIT AND CHAIN');
+        await insert('charge');
+        await DB.unprepared('ROLLBACK');
+      }),
+    );
+    expect(await count('desk'), 1);
+    expect(await count('charge'), 0);
+  });
+
   for (final verb in ['ROLLBACK TO', 'RELEASE']) {
     test('a savepoint that goes with a $verb one around it is an error, and '
         'none of its callbacks after a commit run', () async {
@@ -644,4 +872,19 @@ void unknownOutcomeTests(
     expect(runs, 2);
     expect(await count('desk'), 1);
   });
+}
+
+final class _Migration extends Migration {
+  const _Migration(this._up);
+
+  final Future<void> Function() _up;
+
+  @override
+  String get name => 'a_migration';
+
+  @override
+  Future<void> up(SchemaBuilder schema) => _up();
+
+  @override
+  Future<void> down(SchemaBuilder schema) async {}
 }

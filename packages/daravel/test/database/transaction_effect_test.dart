@@ -205,6 +205,95 @@ void main() {
     ]);
   });
 
+  group('the first end of a transaction', () {
+    /// As `ROLLBACK first`, `end`, `end?` for one that is not certain.
+    String? of(String sql, SqlDialect dialect, {bool isScript = true}) {
+      final end = SqlEffect.firstEnd(sql, dialect, isScript: isScript);
+      return end == null
+          ? null
+          : '${end.rollback ?? 'end'}${end.isCertain ? '' : '?'}'
+                '${end.isFirst ? ' first' : ''}';
+    }
+
+    void check(Map<String, String?> texts, List<SqlDialect> dialects) {
+      for (final dialect in dialects) {
+        for (final MapEntry(key: sql, value: end) in texts.entries) {
+          expect(of(sql, dialect), end, reason: '$dialect: $sql');
+        }
+      }
+    }
+
+    test('on every server', () {
+      check({
+        '': null,
+        '-- ROLLBACK': null,
+        'SELECT 1': null,
+        "INSERT INTO a VALUES ('; ROLLBACK')": null,
+        'SAVEPOINT a; ROLLBACK TO a; ROLLBACK WORK TO SAVEPOINT a': null,
+        'ROLLBACK': 'ROLLBACK first',
+        ' /* it */ rollback\nwork;': 'ROLLBACK WORK first',
+        'SELECT 1; Rollback': 'ROLLBACK',
+        'ROLLBACK TO a; ROLLBACK AND NO CHAIN': 'ROLLBACK AND NO CHAIN',
+        'ROLLBACK AND CHAIN; COMMIT': 'ROLLBACK AND CHAIN first',
+        'COMMIT; ROLLBACK': 'end first',
+        'SELECT 1; END': 'end',
+        // Nothing of a text goes into an error.
+        "ROLLBACK 'secret' word": 'ROLLBACK first',
+      }, SqlDialect.values);
+    });
+
+    test('of one statement only that counts', () {
+      expect(of('SELECT 1; ROLLBACK', my, isScript: false), isNull);
+      expect(of('ROLLBACK; x', my, isScript: false), 'ROLLBACK first');
+    });
+
+    test('where the text cannot be read to its end', () {
+      check({
+        'ROLLBACK /*! TO a */': 'ROLLBACK? first',
+        'ROLLBACK; /*! x */': 'ROLLBACK? first',
+        'ROLLBACK; SELECT 1 /*! x */': 'ROLLBACK first',
+      }, SqlDialect.values);
+    });
+
+    test('PostgreSQL and SQLite', () {
+      check(
+        {
+          'CREATE TABLE a (id INT); ROLLBACK': 'ROLLBACK',
+          'BEGIN; ROLLBACK': 'ROLLBACK',
+          'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END': null,
+        },
+        [pg, SqlDialect.sqlite],
+      );
+      check(
+        {
+          'ABORT': 'ABORT first',
+          "PREPARE TRANSACTION 'a'": 'end? first',
+          r'DO $$ BEGIN ROLLBACK; END $$': null,
+        },
+        [pg],
+      );
+    });
+
+    test('MySQL and MariaDB', () {
+      check(
+        {
+          'START TRANSACTION': 'end first',
+          'BEGIN': 'end first',
+          'DROP TABLE a; ROLLBACK': 'end first',
+          'CREATE TEMPORARY TABLE a (id INT)': 'end? first',
+          'CREATE TEMPORARY TABLE a (id INT); ROLLBACK': 'ROLLBACK',
+          'SET autocommit = 1': 'end? first',
+          'CALL work()': 'end? first',
+          // The body of what it makes, which does not run.
+          'CREATE PROCEDURE a() BEGIN DELETE FROM b; ROLLBACK; END':
+              'end? first',
+          'BEGIN NOT ATOMIC DELETE FROM b; ROLLBACK; END': 'end? first',
+        },
+        [my, SqlDialect.mariadb],
+      );
+    });
+  });
+
   test('a function of a schema is not the one of the server', () {
     for (final dialect in [pg, my]) {
       expect(SqlEffect.onlyReads('SELECT count(1)', dialect), isTrue);

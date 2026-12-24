@@ -105,6 +105,12 @@ void main() {
             await db.statement('COMMIT');
             await add(1);
           },
+          () async {
+            await create('ic_rows');
+            await add(2);
+            await db.unprepared('TRUNCATE ic_rows; ROLLBACK');
+            await add(1);
+          },
         ]) {
           expect(await migrate(up), ['create_ic_rows']);
           expect(await rows(), [1]);
@@ -395,6 +401,39 @@ void main() {
         });
         expect(await rows(), [1, 2]);
       });
+    });
+
+    test('a ROLLBACK after what commits by itself takes nothing back, and '
+        'one after a temporary table does', () async {
+      await create('ic_rows');
+      await db.transaction(() async {
+        await add(1);
+        await db.unprepared('CREATE TABLE ic_more (n INT); ROLLBACK');
+      });
+      expect(await rows(), [1]);
+      for (final script in [true, false]) {
+        await expectLater(
+          db.transaction(() async {
+            await add(2);
+            const temporary = 'CREATE TEMPORARY TABLE ic_new (n INT)';
+            if (script) {
+              await db.unprepared('$temporary; ROLLBACK');
+            } else {
+              await db.statement(temporary);
+              await db.statement('ROLLBACK');
+            }
+          }),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('sent ROLLBACK as SQL'),
+            ),
+          ),
+        );
+        await db.statement('DROP TEMPORARY TABLE IF EXISTS ic_new');
+        expect(await rows(), [1]);
+      }
     });
 
     test('a ROLLBACK of the application is no such statement', () async {
