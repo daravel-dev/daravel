@@ -15,8 +15,9 @@ import 'support/given_up.dart';
 /// Short reads that share a connection (`DB_MYSQL_SHARED_READS`) on a real
 /// server, with more of them at once than connections. Every read asks for a
 /// value of its own and looks at what it got. Runs when `DARAVEL_TEST_MYSQL`
-/// is set; `DARAVEL_SHARED_SECONDS=900` makes the random part longer, and
-/// `DARAVEL_SHARED_SEED` repeats one.
+/// is set (one test needs `DARAVEL_TEST_MYSQL_ROOT` too, where the server
+/// writes a binary log); `DARAVEL_SHARED_SECONDS=900` makes the random part
+/// longer, and `DARAVEL_SHARED_SEED` repeats one.
 void main() {
   final environment = Platform.environment;
   final url = environment['DARAVEL_TEST_MYSQL'];
@@ -258,6 +259,23 @@ void main() {
 
   test('nobody waits long for a read that is slow this time: it is undone, and '
       'runs once more, alone', () async {
+    // MySQL writes a binary log by default, and then lets only an
+    // administrator make a function, or everybody after this.
+    if (environment['DARAVEL_TEST_MYSQL_ROOT'] case final root?
+        when root.isNotEmpty) {
+      final [name, word] = Uri.parse(root).userInfo.split(':');
+      final driver = MySqlDriver(
+        host: uri.host,
+        port: uri.port,
+        database: uri.path.substring(1),
+        username: name,
+        password: Uri.decodeComponent(word),
+        allowPublicKeyRetrieval: true,
+      );
+      await driver.connect();
+      await driver.unprepared('SET GLOBAL log_bin_trust_function_creators = 1');
+      await driver.close();
+    }
     for (final sql in [
       'DROP VIEW IF EXISTS ${table}_naps',
       'DROP FUNCTION IF EXISTS ${table}_nap',
