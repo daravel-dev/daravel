@@ -169,6 +169,15 @@ Three runs each on native that measured the capacity a minute before the storm:
 (56, 77 and 70 %). The capacity itself moved by a quarter between two runs, so
 on this machine these say neither that 80 % holds nor that it does not.
 
+After the third look at the door (c6ce96b90), two pairs for each engine with
+71d6b4167 in turns, siblings and load as above: native 2,843 and 3,189/s good, p99
+834 and 947 ms, against 2,966 and 2,902/s, 833 and 840 ms; `dart:io` 2,565 and
+2,492/s, 890 and 892 ms, against 2,594 and 2,375/s, 947 and 924 ms. Twelve stops at
+5,000/s cut 27 connections, 39 with 71d6b4167.
+
+What a refusal costs late in a stop, compiled, 3,000 clients that say `Connection:
+close`: 87 to 99 µs through `dart:io`'s parser, 56 to 65 µs unread.
+
 ### Scene 3
 
 2,000 arrivals a second for 40 s, the fault from second 10 to 30. "Answers"

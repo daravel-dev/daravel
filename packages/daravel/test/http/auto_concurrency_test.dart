@@ -458,6 +458,40 @@ void main() {
     },
   );
 
+  test('what HTTP_MAX_IN_FLIGHT refuses is no storm: who waits for a turn '
+      'stays in line', () async {
+    await serve(
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        concurrency: HandlerConcurrency.auto(),
+        maxQueueDelay: Duration(milliseconds: 100),
+        maxInFlight: 50,
+      ),
+    );
+    await closeLimit();
+    // Six at work, that ask no database, and all others in line.
+    final held = [for (var n = 0; n < 50; n++) get('/hold/r$n')];
+    await waitFor(() => engine.inFlight == 50);
+    expect(engine.waitingRequests, greaterThan(30));
+    await Future<void>.delayed(const Duration(milliseconds: 110));
+    Future<int> refused() async {
+      final answer = await get('/hold/no');
+      await answer.drain<void>();
+      return answer.statusCode;
+    }
+
+    expect(
+      {
+        ...await Future.wait([for (var n = 0; n < 150; n++) refused()]),
+      },
+      {503},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await finish(held); // Each with 200.
+  });
+
   test('the limit does not go up while nobody is in line', () async {
     await serve(auto);
     await closeLimit();

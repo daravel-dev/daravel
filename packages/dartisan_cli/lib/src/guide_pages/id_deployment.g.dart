@@ -1089,8 +1089,8 @@ mengurangi jatah tadi satu tempat, sampai antrean tidak lebih panjang daripada
 yang dibolehkan batas. Begitu jatahnya habis, request yang sudah menunggu
 gilirannya satu setengah kali `HTTP_MAX_QUEUE_DELAY` juga mendapat `503`.
 Handler-nya belum berjalan. Sebelum itu, siapa pun yang sudah mengantre tetap
-di sana, dan semua ini berakhir bersama antreannya, begitu ada handler yang
-kosong.
+di sana, dan semua ini berakhir bersama antreannya, begitu tidak ada lagi yang
+mengantre.
 
 ### Pool yang tidak memberi koneksi sama sekali
 

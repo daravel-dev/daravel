@@ -100,6 +100,9 @@ final class HandlerGate {
 
   void _leaveLine({required bool hasTurn}) {
     _line.removeFirst().turn.complete(hasTurn);
+    if (_line.isEmpty) {
+      door?.emptied();
+    }
     _tell(-1);
   }
 
