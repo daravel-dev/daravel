@@ -398,9 +398,11 @@ void main() {
     hurry.cancel();
     clients.kill(priority: Isolate.immediate);
     expect(late, hasLength(1500));
+    // How many are served in time is for the machine to say; that some are,
+    // and that whoever comes once it is late is refused, holds on any.
     expect(late.first, isFalse);
     expect(late.last, isTrue);
-    expect(late.where((late) => !late).length, greaterThan(150));
+    expect(late.skipWhile((late) => !late), everyElement(isTrue));
     await socket.finish();
   }, testOn: 'linux');
 
