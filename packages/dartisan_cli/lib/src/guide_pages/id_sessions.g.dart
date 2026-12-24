@@ -225,22 +225,25 @@ Dua hal tetap berjalan:
   session bisa dibaca lagi. Tidak ada yang ditulis, dan cookie-nya tetap
   seperti semula.
 - Login membuat session baru dengan id baru, begitu penyimpanan menerimanya
-  (bila tidak, jawabannya `503`). Session yang lama tidak disentuh dan tetap
-  berlaku sampai masa berlakunya habis; isinya, seperti keranjang atau user
-  milik guard lain, tidak ikut ke session baru. Form login di belakang `csrf`
-  tetap dijawab `503`.
+  (bila tidak, jawabannya error, untuk `POST` sebuah `500`). Session yang lama
+  tidak disentuh dan tetap berlaku sampai masa berlakunya habis; isinya, seperti
+  keranjang atau user milik guard lain, tidak ikut ke session baru. Form login di
+  belakang `csrf` tetap dijawab `503`.
 
 Logout dijawab `503`, karena session-nya tidak bisa diakhiri.
 
 Bila penyimpanannya hilang di antara pembacaan dan penyimpanan session di
 akhir request, route-nya sudah berjalan. Request yang mengubah session-nya
-(login, keranjang, pesan flash) lalu dijawab `503` tanpa cookie, karena
+(login, keranjang, pesan flash) lalu dijawab dengan error tanpa cookie, karena
 perubahannya hilang sedangkan jawaban route mengatakan sebaliknya; apa yang
-dikerjakan route di tempat lain, di database, tetap tersimpan. Pengunjung
-baru, yang session-nya belum pernah tersimpan, juga dijawab `503`. Request
-yang tidak mengubah session-nya mendapat jawabannya, dan sebuah peringatan
-dicatat di log. Pada penyimpanan yang tidak menerima penulisan (replica
-Redis), inilah yang dialami setiap request.
+dikerjakan route di tempat lain, di database, tetap tersimpan. Begitu juga
+pengunjung baru, yang session-nya belum pernah tersimpan. Error itu `503` untuk
+`GET`, `HEAD`, atau `OPTIONS`, dan `500` tanpa `Retry-After` untuk method lain:
+klien yang mengirim ulang pesanannya akan membuatnya tersimpan dua kali. Ini
+berlaku juga untuk cache store buatan Anda sendiri, dan driver `database`
+memberi status yang sama. Request yang tidak mengubah session-nya mendapat
+jawabannya, dan sebuah peringatan dicatat di log. Pada penyimpanan yang tidak
+menerima penulisan (replica Redis), inilah yang dialami setiap request.
 
 Di belakang load balancer, semua ini tidak tercapai selama `/up/ready`
 gagal: dengan session di Redis, server keluar dari rotasi saat Redis mati

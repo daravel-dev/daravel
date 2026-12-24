@@ -206,7 +206,7 @@ Two things work all the same:
 - A visitor with a valid remember cookie is known by it, until the session can
   be read again. Nothing is written, and the cookies stay as they are.
 - A login makes a new session with a new id, once the store takes it (else it
-  is a `503`). The old one is not touched and stays valid until its lifetime
+  is an error, for a `POST` a `500`). The old one is not touched and stays valid until its lifetime
   is over; what it held, a cart or the user of another guard, is not in the
   new one. A login form behind `csrf` still gets the `503`.
 
@@ -214,12 +214,15 @@ A logout gets the `503`, since the session cannot be ended.
 
 When the store is lost between the read and the save at the end of the
 request, the route has run. A request that changed its session (a login, a
-cart, a flashed message) then gets `503` without a cookie, since the change
-is lost and the route's answer says otherwise; what the route did elsewhere,
-in the database, stays done. So does a new visitor, whose session was never
-stored. A request that left its session as it was gets its answer, and a
-warning is logged. Behind a store that takes no writes (a Redis replica),
-this is what every request sees.
+cart, a flashed message) then gets an error without a cookie, since the
+change is lost and the route's answer says otherwise; what the route did
+elsewhere, in the database, stays done. So does a new visitor, whose session
+was never stored. The error is a `503` for a `GET`, `HEAD` or `OPTIONS`, and a
+`500` without `Retry-After` for any other method: a client that sent the
+order again would have it saved twice. That holds for a cache store of your
+own too, and the `database` driver gives the same statuses. A request that
+left its session as it was gets its answer, and a warning is logged. Behind a
+store that takes no writes (a Redis replica), this is what every request sees.
 
 Behind a load balancer, none of this is reached while `/up/ready` fails:
 with sessions in Redis, a server leaves the rotation when Redis is down

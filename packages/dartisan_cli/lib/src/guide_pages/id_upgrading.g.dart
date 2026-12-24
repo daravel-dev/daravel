@@ -90,6 +90,10 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
 - **Apakah halaman error Anda menentukan status dari jenis errornya?** Ambil status dan
   header-nya dari `e.statusOf(error, request)`
   ([Halaman error buatan sendiri](responses.md#halaman-error-buatan-sendiri)).
+- **`POST` yang session-nya tidak bisa disimpan menghasilkan `500` tanpa
+  `Retry-After`, juga dengan session di Redis atau cache store.** Dulu `503`, dan
+  klien yang mengulangnya menulis dua kali apa yang sudah disimpan route. `GET`
+  tetap `503` ([Session](sessions.md#saat-penyimpanannya-mati)).
 - **Akhiri transaksi dengan return atau throw, bukan dengan `COMMIT` atau `ROLLBACK`
   sebagai SQL** (`git grep -nE "'(COMMIT|ROLLBACK)"`). Di PostgreSQL, statement
   berikutnya di body itu gagal, begitu juga transaksinya. Migration tetap berjalan

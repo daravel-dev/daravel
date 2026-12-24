@@ -86,6 +86,10 @@ them.
 - **Does your error page set the status by the type of the error?** Take it, and the
   headers, from `e.statusOf(error, request)`
   ([An error page of your own](responses.md#an-error-page-of-your-own)).
+- **A `POST` whose session cannot be saved is a `500` without `Retry-After`, with
+  sessions in Redis or a cache store too.** It was a `503`, and a client that
+  repeated it wrote twice what the route had saved. A `GET` stays a `503`
+  ([Sessions](sessions.md#when-the-store-is-gone)).
 - **End a transaction by returning or throwing, not with `COMMIT` or `ROLLBACK`
   as SQL** (`git grep -nE "'(COMMIT|ROLLBACK)"`). On PostgreSQL the later
   statements of that body fail, and so does the transaction. A migration goes on

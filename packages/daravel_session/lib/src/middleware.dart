@@ -157,6 +157,7 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
       if (session.lostChanges(visited: visited)) {
         // A login, a cart, a flashed message is gone: the answer the route
         // made says otherwise.
+        _hasRun(request);
         rethrow;
       }
       _served(
@@ -165,11 +166,7 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
         error,
       );
     } on QueryException {
-      // The route has run, and what it wrote is saved: a 503 would have the
-      // client send the request again.
-      if (!const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
-        request.attributes[ExceptionHandler.hasRunAttribute] = true;
-      }
+      _hasRun(request);
       rethrow;
     }
     // The session ended while this request ran: its cookies are of no use,
@@ -224,6 +221,14 @@ final class StartSessionMiddleware implements RunsBeforeBindings {
     return kept.length == lines.length
         ? response
         : response.withHeaderList('set-cookie', kept);
+  }
+
+  /// The route of [request] has run, and what it wrote is saved: a `503`
+  /// would have the client send the request again.
+  static void _hasRun(Request request) {
+    if (!const {'GET', 'HEAD', 'OPTIONS'}.contains(request.method)) {
+      request.attributes[ExceptionHandler.hasRunAttribute] = true;
+    }
   }
 
   static void _served(Request request, String how, Object error) =>

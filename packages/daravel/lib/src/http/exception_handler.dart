@@ -122,8 +122,8 @@ final class ExceptionHandler {
   static const String rethrowAttribute = 'daravel.rethrow_exceptions';
 
   /// Request attribute that says, when true, that the route has run and may
-  /// have written: an outage met since then is a `500` that does not ask the
-  /// client to send the request again.
+  /// have written: an outage met since then, or a `503` thrown since then, is
+  /// a `500` that does not ask the client to send the request again.
   static const String hasRunAttribute = 'daravel.has_run';
 
   /// A handler reporting to the given logger.
@@ -485,7 +485,9 @@ final class ExceptionHandler {
     // The application may have caught the error that said so, or show it as one
     // of its own.
     final apart = SavedApart.of(Scope.current);
-    return isUnavailable && request.attributes[hasRunAttribute] == true ||
+    // Also a bare 503: a store of the application's own fails with an error
+    // that nobody has registered as an outage.
+    return request.attributes[hasRunAttribute] == true ||
         DatabaseManager.isAfterCommit(error) ||
         (apart?.isUnknown ?? false) ||
         (apart?.isLate ?? false);
