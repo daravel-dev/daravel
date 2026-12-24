@@ -503,7 +503,8 @@ class MySQLConnectionPool {
       {bool hadError = false}) {
     pooled.markReleased();
 
-    if (pooled.connection.closeOnRelease) {
+    // Daravel: also one that was closed in use, or the next that waits gets it.
+    if (pooled.connection.closeOnRelease || !pooled.connection.connected) {
       return _retireConnection(pooled).whenComplete(_wakeNextWaiter);
     }
 

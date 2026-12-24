@@ -58,6 +58,9 @@ final class FakeMySql {
   /// The values that are answered once with the error of a killed statement.
   final Set<int?> fails = {};
 
+  /// That error: most servers give 1317, some another one for a sort.
+  (int, String) killError = (1317, 'Query execution was interrupted');
+
   /// How many connections were opened.
   int connections = 0;
 
@@ -252,7 +255,7 @@ final class _Session {
           await _fake.before(value);
           _socket.add(
             _fake.fails.remove(value)
-                ? MySqlReply.error(1317, 'Query execution was interrupted')
+                ? MySqlReply.error(_fake.killError.$1, _fake.killError.$2)
                 : _fake.answer(
                     value,
                     value == null ? MySqlReply.ok() : MySqlReply.row([value]),
