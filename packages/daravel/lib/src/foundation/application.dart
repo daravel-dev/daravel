@@ -984,20 +984,34 @@ final class Application {
       }
     },
     within: () => _shutdownTimeout(given),
-    onOverdue: (within) async {
-      if (_hasLogger) {
-        logger.warning(
-          'The start did not end within the ${within.inMilliseconds / 1000}s '
-          'of SHUTDOWN_TIMEOUT after it was asked to stop; the process exits '
-          'without releasing the rest.',
-        );
-        await logger.close().timeout(
-          const Duration(seconds: 1),
-          onTimeout: () {},
-        );
-      }
-    },
+    onOverdue: _reportOverdue,
   );
+
+  /// Says that the stop of a start took longer than [within], and gives the
+  /// log a second to write what it holds; the process exits then.
+  Future<void> _reportOverdue(Duration within) async {
+    if (!_hasLogger) {
+      return;
+    }
+    final message =
+        'The start did not end within the ${within.inMilliseconds / 1000}s '
+        'of SHUTDOWN_TIMEOUT after it was asked to stop; the process exits '
+        'without releasing the rest.';
+    const limit = Duration(seconds: 1);
+    if (_logClosing case final closing?) {
+      // The release has come as far as the log, which takes nothing more,
+      // and reports how that ends.
+      _writeToStderr(message);
+      await closing.done.timeout(limit, onTimeout: () {});
+      return;
+    }
+    logger.warning(message);
+    try {
+      await _closeLog().timeout(limit, onTimeout: () {});
+    } on Object catch (error, stackTrace) {
+      _reportReleaseFailure('the logger', error, stackTrace, logClosed: true);
+    }
+  }
 
   /// Called with the error of a start that failed (the boot, or [serve]
   /// before it served), before what the start opened is released: a worker
@@ -4502,6 +4516,18 @@ final class Application {
   /// fails: the first failure of a step is its value.
   Future<(Object, StackTrace)?>? _releasing;
 
+  /// The close of the log, once it has begun.
+  SharedResult<void>? _logClosing;
+
+  /// Closes the log for the release, or for a start that is overdue
+  /// ([_reportOverdue]), whichever comes first: a handler is not closed a
+  /// second time while it still closes. Bound to this container, since
+  /// before the boot has ended it is no root, and the facades in a handler
+  /// would find another application, or none.
+  Future<void> _closeLog() => (_logClosing ??= SharedResult<void>(
+    () => container.runBound(logger.close),
+  )).value;
+
   /// What the release is waiting for, null when for nothing.
   String? _releasingStep;
 
@@ -4664,7 +4690,7 @@ final class Application {
     // handler may still write to the database, over a new connection.
     await step('the logger', () {
       logClosed = true;
-      return _hasLogger ? logger.close() : null;
+      return _hasLogger ? _closeLog() : null;
     });
     await step('the database connections opened since', () async {
       // Work that outlives the application (a job past its timeout) may

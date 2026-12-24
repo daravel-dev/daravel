@@ -678,6 +678,10 @@ const Map<String, String> _knownFutureFields = {
       'the server socket, one owner (stop, HttpServer.close); never fails',
   'http/graceful_server_socket.dart:_finishing':
       'the server socket, one owner (stop, HttpServer.close); never fails',
+  'http/graceful_server_socket.dart:_isFull':
+      'completed with no error; awaited by the stop of the socket only',
+  'http/handler_gate.dart:turn':
+      'one request in line for its handler; completed with no error',
   'http/kernel.dart:result': 'per request, one zone',
   'http/server_transport.dart:written':
       'has its value from the start, of the root zone',
@@ -694,8 +698,6 @@ const Map<String, String> _knownFutureFields = {
   'http/server_engine.dart:_grace':
       'completed with no error; awaited by the drain of stop() only',
   'http/server_engine.dart:_arrival': 'completed with no error',
-  'http/server_engine.dart:turn':
-      'one request in line for its handler; completed with no error',
   'logging/logger.dart:_idle': 'completed with no error',
   'mail/smtp.dart:_waiting': 'per connection, one owner',
   'queue/drivers.dart:_waiting': 'completed with no error',

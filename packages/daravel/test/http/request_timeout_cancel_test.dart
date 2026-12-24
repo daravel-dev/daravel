@@ -49,6 +49,23 @@ final class _Audit implements TerminableMiddleware {
       _note('audit ${response.status}');
 }
 
+/// A query that its driver stops the moment the time of its work is up.
+final class _StoppedAtTimeout implements QueryExecutor {
+  @override
+  Future<List<Map<String, Object?>>> select(
+    String sql, [
+    List<Object?> bindings = const [],
+  ]) async {
+    while (CancellationToken.current!.remaining! > Duration.zero) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    throw const FormatException('canceling statement due to user request');
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 /// What the slow part of every route waits for. Released only at the end of
 /// a test: what happens before that happened without it.
 late Completer<void> _hold;
@@ -273,6 +290,32 @@ void main() {
     expect(late_, everyElement(cancelled));
     expect(begun, [isA<DbTransactionCommitted>()], reason: 'the other one');
     expect(await notes(), isEmpty);
+  });
+
+  test('a query that the driver stops at the timeout, before the request is '
+      'looked at, is what it waited for', () async {
+    app = await boot((router) {
+      // Timeouts from 2 seconds on share a timer. This one sets it out of step.
+      router
+          .get('/other', (_) => _hold.future)
+          .timeout(const Duration(seconds: 9));
+      router
+          .get(
+            '/query',
+            (_) => QueryExceptionExecutor(
+              _StoppedAtTimeout(),
+              'fake',
+              null,
+            ).select('SELECT 1'),
+          )
+          .timeout(const Duration(seconds: 2));
+    });
+    final other = get('/other');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect((await get('/query')).status, 503);
+    expect([timeouts('query'), timeouts('handler')], [1, 0]);
+    _hold.complete();
+    await other;
   });
 
   test('a handler that cancels its own work has not timed out', () async {

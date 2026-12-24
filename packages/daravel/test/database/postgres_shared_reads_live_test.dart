@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/postgres/pg_client.dart';
@@ -538,6 +539,53 @@ void main() {
     });
     expect(await driver.select(locked, [0]), isEmpty);
     expect(await many(driver, 20), everyElement(true));
+  });
+
+  test('Nobody waits long behind a read that is slow this time: it is undone, '
+      'and runs once more on a connection of its own', () async {
+    await admin.unprepared(
+      'CREATE TABLE ${table}_ran (id bigint); '
+      'CREATE FUNCTION ${table}_nap(id bigint) RETURNS bigint '
+      'LANGUAGE plpgsql AS \$\$ BEGIN '
+      'IF id = 0 THEN INSERT INTO ${table}_ran VALUES (id); '
+      'PERFORM pg_sleep(1.5); END IF; RETURN id; END \$\$; '
+      'CREATE VIEW ${table}_naps AS SELECT id, ${table}_nap(id) AS slept '
+      'FROM (SELECT 0::bigint AS id UNION ALL SELECT id FROM $table) AS a;',
+    );
+    addTearDown(
+      () => admin.unprepared(
+        'DROP VIEW ${table}_naps; DROP FUNCTION ${table}_nap(bigint); '
+        'DROP TABLE ${table}_ran;',
+      ),
+    );
+    const sql = 'SELECT slept FROM ${table}_naps WHERE id = \$1';
+    final driver = await open(pool: 2)
+      ..poolWaits = (_) {};
+    Future<int> nap(int id) async {
+      final watch = Stopwatch()..start();
+      expect((await driver.select(sql, [id])).single['slept'], id);
+      return watch.elapsedMilliseconds;
+    }
+
+    while (driver.poolUsage()!.readsSentAgain == 0) {
+      // Known as short, and long enough ago.
+      await nap(1);
+      final first = [for (var i = 1; i <= 2; i++) nap(i)];
+      final slow = nap(0);
+      final waits = await Future.wait([
+        ...first,
+        for (var i = 1; i <= 7; i++) nap(i),
+      ]);
+      expect(await slow, greaterThan(1400));
+      expect(waits.reduce(max), lessThan(1000));
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      expect(
+        (await admin.select('SELECT count(*) AS n FROM ${table}_ran')).single,
+        {'n': 1},
+        reason: 'what the first run wrote is undone',
+      );
+      await admin.unprepared('TRUNCATE ${table}_ran');
+    }
   });
 
   test('A big answer that nobody looks at holds up no other read', () async {

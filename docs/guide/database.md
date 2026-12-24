@@ -989,8 +989,15 @@ When every connection of the pool is taken, a query waits until one is free.
 With `DB_PGSQL_SHARED_READS=8` a short read does not wait for that: up to eight
 of them use one connection. Those that come while the server is at work go out
 together in one write, and each still gets its own answer or its own error.
-It is off by default, and saves CPU and time only when many short reads come at
-once:
+
+With the [native engine](deployment.md#native-http-engine-experimental)
+(`DARAVEL_ENGINE=native`) `8` is the default, in every process with that
+setting, queue workers too. A number of your own wins, and `0` gives each query
+a connection to itself. That also holds for a connection you make yourself with
+`ConnectionConfig.fromUrl`, unless its URL has a number of its own
+(`?shared_reads=0`). With `dart:io` it is off until you set a number.
+`dartisan doctor` says which it is for the default connection. It saves CPU and time only when many short
+reads come at once:
 
 | Your application | `DB_PGSQL_SHARED_READS=8` |
 |---|---|
@@ -1012,9 +1019,9 @@ it runs alone. Row-level security with
 
 Daravel reads only the text of the query. It does not see a function behind a
 view, an operator, a cast or `row.function`, nor that `lower(id)` is one of your
-own when you have made a `lower(integer)` beside the one of PostgreSQL. Leave
-the setting off when your queries reach a function of your own in one of these
-ways that writes, takes a lock or changes a setting (a `VOLATILE` one).
+own when you have made a `lower(integer)` beside the one of PostgreSQL. Set
+`DB_PGSQL_SHARED_READS=0` when your queries reach a function of your own in one
+of these ways that writes, takes a lock or changes a setting (a `VOLATILE` one).
 
 What it costs is that a connection in trouble has more than one read on it:
 
@@ -1033,8 +1040,13 @@ and you get the error. With the setting off, no read is ever sent again.
 
 Two more things to know:
 
-- A read may wait for the ones before it. If one of them turns out slow, such as
-  behind a lock, those sent with it wait too.
+- A read that was short before can be slow this time, for another value or
+  behind a lock. After 50 ms, when another connection gets on, those behind it
+  stop waiting: what was not sent goes elsewhere, and the slow one is cancelled
+  and runs once more, alone. PostgreSQL undoes what a cancelled query did. The
+  slow read comes that much later, its log says
+  `canceling statement due to user request`, and
+  `db_pool_reads_sent_again_total` counts it.
 - A read that passes its deadline is cancelled on the server only when it is
   alone. Otherwise its caller gets the error at the deadline, the answer is
   dropped, and the server finishes the query.
@@ -1050,9 +1062,10 @@ MySQL and MariaDB have a setting of their own, which works differently:
 
 With `DB_MYSQL_SHARED_READS=8`, short reads that wait for a connection go out
 together: the read that gets one takes up to seven others along, in one write.
-Their results are given out when all the answers are there. It is off by
-default, and helps only when more short reads come at once than the pool has
-connections. While a connection is free, nothing changes. In our test with 64
+Their results are given out when all the answers are there. As on PostgreSQL,
+`8` is the default with `DARAVEL_ENGINE=native`, a number of your own wins, and
+with `dart:io` it is off. It helps only when more short reads come at once than
+the pool has connections. While a connection is free, nothing changes. In our test with 64
 requests at once, a pool of 10 and MySQL 8.4, an isolate used 27 to 31 % less
 CPU for one record with its author and served 37 to 48 % more requests, and 12
 to 15 % less for a page of 50 with 13 to 18 % more. The slowest 1 % came no
@@ -1065,23 +1078,28 @@ server needs more than half a millisecond for it. It must have bindings too,
 and its statement must already be prepared on that connection: an application
 with more distinct statements than `DB_STATEMENT_CACHE_SIZE` gains less. All
 others run as if the setting were off. Daravel does not see a function behind a
-view: leave the setting off when your queries reach one of your own that
+view: set `DB_MYSQL_SHARED_READS=0` when your queries reach one of your own that
 writes, takes a lock or changes a setting.
 
 What it costs:
 
-- A connection that is lost fails every read on it, up to eight, and Daravel
-  sends none of them again. So does a restart or a failover of the server.
+- A connection that is lost fails every read on it, up to eight instead of
+  one, and Daravel sends none of them again: MySQL does not say what it had
+  begun. So does a restart or a failover of the server.
 - A migration that changes the columns of a table on a live server can fail
   the reads that are on their way, once for each connection and up to eight
   each time. The connection is closed, and the next read opens another.
-- A short read waits for the slowest one that was sent with it, and the next
-  ones wait too.
-- A database server that has no CPU to spare gets slower with it: leave it off
-  there. In our test on a server with two busy cores, beside five queries of
-  2 ms at a time, the slowest 5 % of the short reads came after 13 to 15 ms
-  instead of 6, and 12 % fewer were served. With cores to spare the slowest 5 %
-  came no later than without the setting.
+- A short read waits for the slowest one that was sent with it. After 50 ms,
+  when another connection gets on, Daravel stops that one with `KILL QUERY`,
+  which undoes it (not in a MyISAM table), and it runs once more, alone.
+  `db_pool_reads_sent_again_total` counts it.
+- A database server that has no CPU to spare can get slower with it. In one
+  test of an application on a server with two busy cores, beside five queries
+  of 2 ms at a time, the slowest 5 % of the short reads came after 13 to 15 ms
+  instead of 6, and 12 % fewer were served. In a later one, of the driver alone
+  under the same load, the slowest 5 % came at most 7 % later, and 13 to 60 %
+  more were served. Measure it with yours, and set `0` if it loses. With cores
+  to spare the slowest 5 % came no later than without the setting.
 - A read that passes its deadline is stopped on the server only when it is
   alone. Otherwise its caller gets the error at the deadline, and the server
   finishes the query.
@@ -1092,12 +1110,15 @@ It needs MySQL or MariaDB itself at the other end:
 |---|---|
 | ProxySQL, MaxScale | refused: they do not answer several commands in one write in order |
 | Amazon Aurora | refused: not tried |
-| Amazon RDS Proxy | not tried; leave the setting off |
+| Amazon RDS Proxy | not tried; set `DB_MYSQL_SHARED_READS=0` |
 
-Daravel checks this on each new connection. If the first one does not pass, the
-connection fails with a `ConfigException` that names the reason. If a later one
-does not, after a failover for example, a warning is logged and each query has
-a connection to itself from then on.
+Daravel checks this on each new connection. If the first one does not pass and
+you have set a number, the connection fails with a `ConfigException` that names
+the reason. If a later one does not, after a failover for example, a warning is
+logged and each query has a connection to itself from then on; no query fails
+for the check. The default of
+the native engine gives way without an error or a warning; ProxySQL notes one
+`Unexpected packet from client` in its log for each pool that opens.
 
 ### How PostgreSQL may ask for the password
 
@@ -1192,10 +1213,12 @@ script, a procedure or a trigger, give the migration
 `bool get withinTransaction => false`.
 
 Outside a migration, a body of `DB.transaction` that sends `COMMIT` or
-`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL and
-MariaDB. Its next statement fails and is not sent, unless it is
-`START TRANSACTION` or `BEGIN`. Return from the body to commit, and throw to
-roll back.
+`ROLLBACK` as SQL, also in a script, has ended its transaction on MySQL,
+MariaDB and PostgreSQL. Its next statement fails and is not sent, unless it is
+`START TRANSACTION` or `BEGIN` on MySQL and MariaDB. On PostgreSQL only the
+same script can begin another (`COMMIT; BEGIN`), and without one the
+`DB.transaction` fails too. Return from the body to commit, and throw to roll
+back.
 
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the

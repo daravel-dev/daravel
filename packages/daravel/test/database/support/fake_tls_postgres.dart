@@ -5,6 +5,21 @@ import 'dart:typed_data';
 
 import 'fake_postgres.dart';
 
+/// Holds up those that ask for TLS until [goOn].
+final class FakeTlsGate {
+  final Completer<void> _open = Completer<void>();
+
+  /// How many wait, or have waited.
+  int waiting = 0;
+
+  Future<void> _pass() {
+    waiting++;
+    return _open.future;
+  }
+
+  void goOn() => _open.complete();
+}
+
 /// A [FakePostgres] behind TLS, with the network between them and the client in
 /// the hands of the test: what the server says can be held up, and the
 /// connection be reset or closed at any moment.
@@ -13,8 +28,13 @@ final class FakeTlsPostgres {
 
   static Future<FakeTlsPostgres> start({
     required FutureOr<void> Function(FakeSession session, String last) onBatch,
+    FutureOr<void> Function(Uint8List request)? onCancel,
   }) async {
-    final behind = await FakePostgres.start(onBatch: onBatch, tls: _identity());
+    final behind = await FakePostgres.start(
+      onBatch: onBatch,
+      onCancel: onCancel,
+      tls: _identity(),
+    );
     final fake = FakeTlsPostgres._(
       await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
       behind,
@@ -37,6 +57,9 @@ final class FakeTlsPostgres {
 
   /// How many bytes of the server wait here, since [hold].
   int get held => _held.length;
+
+  /// Who asks for TLS from now on waits here for the answer.
+  FakeTlsGate? gate;
 
   /// Passes nothing on from the server until [reset].
   void hold() => _holds = true;
@@ -69,6 +92,7 @@ final class FakeTlsPostgres {
             onError: (_) {},
           );
           tunnel = opened;
+          await gate?._pass();
           client.add([0x53]);
         }());
       }

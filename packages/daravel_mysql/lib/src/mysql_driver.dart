@@ -138,93 +138,101 @@ final class MySqlDriver
       warn('[$name] $warning');
     }
     return MySqlDriver(
-      name: name,
-      dialect: connection.driver == 'mariadb'
-          ? SqlDialect.mariadb
-          : SqlDialect.mysql,
-      host: connection.host ?? '127.0.0.1',
-      port: connection.port ?? 3306,
-      database: connection.database,
-      username: connection.username,
-      password: connection.password,
-      maxConnections:
-          DatabaseConfig.poolSizeOption(
-            connection.options['pool'],
-            connection: name,
-          ) ??
-          10,
-      secure: ssl.secure,
-      verifyServerCertificate: ssl.verify,
-      sslCa: ca,
-      serverPublicKey: DatabaseConfig.serverPublicKeyOption(
-        connection.options['server_public_key'],
-        connection: name,
-      ),
-      allowPublicKeyRetrieval: DatabaseConfig.publicKeyRetrievalOption(
-        connection.options['public_key_retrieval'],
-        connection: name,
-      ),
-      onWarning: onWarning,
-      collation:
-          (connection.options['collation'] as String?) ?? 'utf8mb4_unicode_ci',
-      timeZone: timeZoneOption(connection.options['timezone']),
-      connectTimeout:
-          PostgresDriver.timeoutOption(
-            connection.options['connect_timeout'],
-            const Duration(seconds: 10),
-          ) ??
-          PostgresDriver.noTimeout,
-      queryTimeout: PostgresDriver.timeoutOption(
-        connection.options['query_timeout'],
-        const Duration(seconds: 30),
-      ),
-      strict: switch (connection.options['strict']) {
-        final bool value => value,
-        'true' || '1' => true,
-        'false' || '0' => false,
-        _ => null,
-      },
-      modes: switch (connection.options['modes']) {
-        final List<Object?> list => [for (final m in list) '$m'],
-        final String text when text.trim().isNotEmpty => [
-          for (final m in text.split(',')) m.trim(),
-        ],
-        _ => null,
-      },
-      isolationLevel: connection.options['isolation_level'] as String?,
-      initCommands: switch (connection.options['init_commands']) {
-        null => const [],
-        // A list as given, so that a statement may hold a `;`.
-        final List<Object?> list => [
-          for (final command in list)
-            if ('${command ?? ''}'.trim() case final sql when sql.isNotEmpty)
-              sql,
-        ],
-        final Object text => [
-          for (final command in '$text'.split(';'))
-            if (command.trim() case final sql when sql.isNotEmpty) sql,
-        ],
-      },
-      idleTransactionTimeout: PostgresDriver.idleTransactionTimeoutOption(
-        connection.options['idle_transaction_timeout'],
-      ),
-      statementTimeoutMode:
-          switch (connection.options['statement_timeout_mode']) {
-            'client' => StatementTimeoutMode.client,
-            _ => StatementTimeoutMode.server,
-          },
-      statementCacheSize:
-          DatabaseConfig.statementCacheSizeOption(
-            connection.options['statement_cache_size'],
-            connection: name,
-          ) ??
-          defaultStatementCacheSize,
-      sharedReads: DatabaseConfig.mysqlSharedReadsOption(
-        connection.options['shared_reads'],
-        connection: name,
-      ),
-      metrics: Container.currentOrNull?.tryMake<AppMetrics>()?.registry,
-    );
+        name: name,
+        dialect: connection.driver == 'mariadb'
+            ? SqlDialect.mariadb
+            : SqlDialect.mysql,
+        host: connection.host ?? '127.0.0.1',
+        port: connection.port ?? 3306,
+        database: connection.database,
+        username: connection.username,
+        password: connection.password,
+        maxConnections:
+            DatabaseConfig.poolSizeOption(
+              connection.options['pool'],
+              connection: name,
+            ) ??
+            10,
+        secure: ssl.secure,
+        verifyServerCertificate: ssl.verify,
+        sslCa: ca,
+        serverPublicKey: DatabaseConfig.serverPublicKeyOption(
+          connection.options['server_public_key'],
+          connection: name,
+        ),
+        allowPublicKeyRetrieval: DatabaseConfig.publicKeyRetrievalOption(
+          connection.options['public_key_retrieval'],
+          connection: name,
+        ),
+        onWarning: onWarning,
+        collation:
+            (connection.options['collation'] as String?) ??
+            'utf8mb4_unicode_ci',
+        timeZone: timeZoneOption(connection.options['timezone']),
+        connectTimeout:
+            PostgresDriver.timeoutOption(
+              connection.options['connect_timeout'],
+              const Duration(seconds: 10),
+            ) ??
+            PostgresDriver.noTimeout,
+        queryTimeout: PostgresDriver.timeoutOption(
+          connection.options['query_timeout'],
+          const Duration(seconds: 30),
+        ),
+        strict: switch (connection.options['strict']) {
+          final bool value => value,
+          'true' || '1' => true,
+          'false' || '0' => false,
+          _ => null,
+        },
+        modes: switch (connection.options['modes']) {
+          final List<Object?> list => [for (final m in list) '$m'],
+          final String text when text.trim().isNotEmpty => [
+            for (final m in text.split(',')) m.trim(),
+          ],
+          _ => null,
+        },
+        isolationLevel: connection.options['isolation_level'] as String?,
+        initCommands: switch (connection.options['init_commands']) {
+          null => const [],
+          // A list as given, so that a statement may hold a `;`.
+          final List<Object?> list => [
+            for (final command in list)
+              if ('${command ?? ''}'.trim() case final sql when sql.isNotEmpty)
+                sql,
+          ],
+          final Object text => [
+            for (final command in '$text'.split(';'))
+              if (command.trim() case final sql when sql.isNotEmpty) sql,
+          ],
+        },
+        idleTransactionTimeout: PostgresDriver.idleTransactionTimeoutOption(
+          connection.options['idle_transaction_timeout'],
+        ),
+        statementTimeoutMode:
+            switch (connection.options['statement_timeout_mode']) {
+              'client' => StatementTimeoutMode.client,
+              _ => StatementTimeoutMode.server,
+            },
+        statementCacheSize:
+            DatabaseConfig.statementCacheSizeOption(
+              connection.options['statement_cache_size'],
+              connection: name,
+            ) ??
+            defaultStatementCacheSize,
+        sharedReads: DatabaseConfig.mysqlSharedReadsOption(
+          connection.options['shared_reads'],
+          connection: name,
+          orElse: DatabaseConfig.defaultSharedReads(
+            Container.currentOrNull?.tryMake<Env>(),
+            setting: 'DB_MYSQL_SHARED_READS',
+          ),
+        ),
+        metrics: Container.currentOrNull?.tryMake<AppMetrics>()?.registry,
+      )
+      .._sharesByDefault = '${connection.options['shared_reads'] ?? ''}'
+          .trim()
+          .isEmpty;
   }
 
   /// The prepared statements each pooled connection keeps
@@ -253,8 +261,10 @@ final class MySqlDriver
   /// (`DB_MYSQL_SHARED_READS`), when every connection of the pool is taken.
   /// Less than 2, the default, gives each query a connection to itself.
   ///
-  /// All of them get their results when the last has answered, and all fail
-  /// when the connection is lost: none is sent again. Shared is only what
+  /// All of them get their results when the last has answered. One that takes
+  /// over 50 milliseconds while another connection gets on is stopped, which
+  /// undoes it, and runs once more, alone. All fail when the connection is
+  /// lost: then none is sent again. Shared is only what
   /// looks harmless: one plain `SELECT` with bindings outside a transaction,
   /// without a lock, a variable or a comment, and with no call but of
   /// well-known functions, that was short the last time it ran and is prepared
@@ -263,7 +273,8 @@ final class MySqlDriver
   /// Not for a server behind a proxy: an answer of MySQL does not say what it
   /// answers, so nobody but the server may answer. ProxySQL, MaxScale and
   /// Aurora are found when the pool opens, and [connect] throws a
-  /// [ConfigException].
+  /// [ConfigException]; there [fromConfig] shares none when it is only the
+  /// default of the native engine ([DatabaseConfig.defaultSharedReads]).
   final int sharedReads;
 
   /// Where the pool counts its prepares, per connection [name] (`connection`
@@ -868,10 +879,14 @@ final class MySqlDriver
   bool get _mayShare => sharedReads > 1 && !_isSharingRefused;
   bool _isSharingRefused = false;
 
+  /// Whether nobody asked for it: then a server where it cannot be is no
+  /// fault of the configuration.
+  bool _sharesByDefault = false;
+
   /// Whether what answers on [connection] is MySQL or MariaDB itself, which
   /// answers one after the other. When it is not, the first connection fails
   /// with a [ConfigException]; a later one, after a failover, ends the sharing
-  /// with a warning.
+  /// with a warning. When it is only the default, it ends without a word.
   Future<void> _checkSharing(my.MySQLConnection connection) async {
     var isAurora = false;
     try {
@@ -883,9 +898,12 @@ final class MySqlDriver
     final String fault;
     if (isAurora) {
       fault = 'the server is Aurora, where this was not tried';
-    } else if (!await connection.answersInOrder(
-      connectTimeout < _orderLimit * 2 ? connectTimeout ~/ 2 : _orderLimit,
-    )) {
+    } else if (!await connection.answersInOrder(switch (_sharesByDefault
+        ? const Duration(seconds: 1)
+        : _orderLimit) {
+      final limit when connectTimeout < limit * 2 => connectTimeout ~/ 2,
+      final limit => limit,
+    })) {
       fault =
           'three commands in one write did not get their answers in order, '
           'which happens behind ProxySQL and MaxScale';
@@ -895,7 +913,9 @@ final class MySqlDriver
     final setting =
         'DB_MYSQL_SHARED_READS=$sharedReads cannot be used with MySQL '
         'connection [$name]: $fault.';
-    if (_pool == null) {
+    if (_sharesByDefault) {
+      _isSharingRefused = true;
+    } else if (_pool == null) {
       throw ConfigException('$setting Remove the setting.');
     }
     if (_mayShare) {
@@ -904,7 +924,8 @@ final class MySqlDriver
       warn('$setting Each query has a connection to itself from now on.');
     }
     if (!connection.connected) {
-      throw const MySQLClientException('Connection closed');
+      // The question ended it. Whoever needs it did not ask that.
+      throw const OpenAnotherException();
     }
   }
 
@@ -1625,6 +1646,7 @@ final class MySqlDriver
       inUse: pool.activeConnectionsQty,
       idle: pool.idleConnectionsQty,
       waiting: _inFlight - _lent,
+      readsSentAgain: sharedReads > 1 ? _sentAgain : null,
     );
   }
 
@@ -1660,6 +1682,7 @@ final class MySqlDriver
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     await pool.close();
+    _looks.stop();
     if (_waits.isEmpty) {
       _waitTimer?.cancel();
       _waitTimer = null;
@@ -1837,7 +1860,7 @@ final class MySqlDriver
           ? _sharedRead(sql, bindings, read.history, asColumns: asColumns)
           : null;
       var waited = Duration.zero;
-      final lent = await _whenFree(
+      var lent = await _whenFree(
         pool,
         sql,
         bindings,
@@ -1845,16 +1868,31 @@ final class MySqlDriver
         (time) => waited = time,
       );
       if (shared != null && (lent == null || _goTogether(pool, lent, shared))) {
-        final result = await shared.answer.future;
-        final rows = _MySqlExecutor._rowsOf(
-          _columns,
+        if (await shared.answer.future case final result?) {
+          final rows = _MySqlExecutor._rowsOf(
+            _columns,
+            sql,
+            shared.read.rows!.known,
+            result,
+            binary: true,
+          );
+          queryWaited?.call(waited);
+          return rows as T;
+        }
+        // Stopped for the others, and so undone.
+        lent = await _whenFree(
+          pool,
           sql,
-          shared.read.rows!.known,
-          result,
-          binary: true,
+          bindings,
+          null,
+          (time) => waited += time,
         );
-        queryWaited?.call(waited);
-        return rows as T;
+        try {
+          shared.checkTime(queryTimeout);
+        } catch (_) {
+          await pool.giveBack(lent!);
+          rethrow;
+        }
       }
       isLent = true;
       final connection = lent!.connection;
@@ -1865,7 +1903,11 @@ final class MySqlDriver
         try {
           value = read == null
               ? await body(connection)
-              : await _timed(connection, read.history, body);
+              : await _timed(
+                  connection,
+                  read.history,
+                  shared == null ? body : (c) => shared.within(this, c, body),
+                );
         } finally {
           leftOpen = _used(connection, ownTransaction: ownTransaction);
         }
@@ -2080,10 +2122,18 @@ final class MySqlDriver
         read.answer.completeError(read.tooLate(queryTimeout));
       };
     }
+    final sent = _SentReads(batch, reads, executor.mayKill);
     void ended([Object? error, StackTrace? stackTrace]) {
+      _sent.remove(sent);
       _lent -= reads.length - late;
       _used(connection, ownTransaction: false);
-      final back = pool.giveBack(lent, hadError: error != null);
+      // A KILL that is on its way must not hit the next one.
+      final back = switch (sent.stopping) {
+        null => pool.giveBack(lent, hadError: error != null),
+        final stopping => stopping.then(
+          (_) => pool.giveBack(lent, hadError: error != null),
+        ),
+      };
       if (back == null) {
         _inFlight--;
       } else {
@@ -2091,13 +2141,88 @@ final class MySqlDriver
       }
       for (final (i, read) in reads.indexed) {
         if (!read.isLate) {
-          _finish(read, error, stackTrace, isFirst: i == 0);
+          _finish(
+            read,
+            error,
+            stackTrace,
+            isFirst: i == 0,
+            isStopped: sent.isStopped,
+          );
         }
       }
     }
 
     batch.send(grace: backstopGrace).then((_) => ended(), onError: ended);
+    sent.uses = _uses;
+    _sent.add(sent);
+    _looks.by(pgNow() + PgReadHistory.longPatience);
     return true;
+  }
+
+  /// The batches under way, and when they are looked at.
+  final Set<_SentReads> _sent = {};
+  late final PgAlarm _looks = PgAlarm(_lookAtSent);
+
+  /// How many uses of a connection have ended.
+  int _uses = 0;
+
+  /// How many reads were stopped for others, and ran once more.
+  int _sentAgain = 0;
+
+  /// Sees to it that nobody waits long for one slow read of a batch while a
+  /// connection would be free for it: the server is asked to stop that read,
+  /// which undoes it, and it runs once more, alone.
+  int _lookAtSent(int now) {
+    final pool = _pool;
+    var next = never;
+    for (final sent in _sent.toList()) {
+      final batch = sent.batch;
+      final turn = batch.turn;
+      if (pool == null || sent.stopping != null || turn >= batch.length) {
+        continue; // The answer to its PING is on its way.
+      }
+      final history = sent.reads[turn].history;
+      final left =
+          batch.turnBegan +
+          history.patience +
+          _roundTrip.time -
+          my.ReadBatch.now;
+      if (left > 0) {
+        next = min(next, now + left);
+      } else if (sent.suspect != turn) {
+        // Perhaps this process was held up, and its answer is there unread.
+        sent
+          ..suspect = turn
+          ..uses = _uses;
+        next = min(next, now + 1000);
+      } else if (!pool.hasRoom && _uses == sent.uses) {
+        // No other gets on either: the server is slow, not this read.
+        next = min(next, now + PgReadHistory.longPatience);
+      } else if (sent.stopped != turn) {
+        history.wasLong(my.ReadBatch.now);
+        sent
+          ..stopped = turn
+          ..stopping = _stop(sent);
+      } else {
+        // Its last answer is still to come, and then the next one's turn.
+        next = min(next, now + PgReadHistory.doubtfulTime);
+      }
+    }
+    return next;
+  }
+
+  Future<void> _stop(_SentReads sent) async {
+    try {
+      final stop = sent.batch.stop(sent.mayKill);
+      sent.isStopped = true;
+      await stop.timeout(_orderLimit);
+    } on TimeoutException {
+      // It may still come.
+      sent.batch.close();
+    } finally {
+      sent.stopping = null;
+      _looks.by(pgNow()); // The next one may take as long.
+    }
   }
 
   /// Gives [shared] its answer, or [lost], the error of all its batch.
@@ -2106,6 +2231,7 @@ final class MySqlDriver
     Object? lost,
     StackTrace? stackTrace, {
     required bool isFirst,
+    required bool isStopped,
   }) {
     if (lost != null) {
       shared.answer.completeError(lost, stackTrace);
@@ -2114,6 +2240,11 @@ final class MySqlDriver
     final read = shared.read;
     final time = read.ended - read.begun - (isFirst ? _roundTrip.time : 0);
     if (read.error case final error?) {
+      if (isStopped && error.errorCode == _interrupted) {
+        _sentAgain++;
+        shared.answer.complete(null);
+        return;
+      }
       if (isTimeoutCode(error.errorCode)) {
         shared.history.wasLong(read.ended);
       }
@@ -2139,6 +2270,9 @@ final class MySqlDriver
     shared.answer.complete(read.result);
   }
 
+  /// `ER_QUERY_INTERRUPTED`: the statement was stopped by a `KILL QUERY`.
+  static const int _interrupted = 1317;
+
   /// Forgets those at the front that do not wait any more.
   void _dropReaders() {
     while (_readers.isNotEmpty && _readers.first.wait.isOver) {
@@ -2150,6 +2284,7 @@ final class MySqlDriver
   /// which the pool closes the connection.
   bool _used(my.MySQLConnection connection, {required bool ownTransaction}) {
     _lent--;
+    _uses++;
     if (metrics != null) {
       _countStatements(connection);
     }
@@ -2448,6 +2583,10 @@ final class MySqlDriver
         }
       }, ownTransaction: true);
 
+  /// The time of a read that has used some of it already, while its executor
+  /// is made ([_SharedRead.within]).
+  Duration? _timeLeft;
+
   /// The columns of the statements run last.
   final StatementCache<my.ResultColumns> _columns = StatementCache();
 
@@ -2456,7 +2595,7 @@ final class MySqlDriver
     bool inTransaction = false,
   }) => _MySqlExecutor(
     connection,
-    queryTimeout,
+    _timeLeft ?? queryTimeout,
     dialect,
     _columns,
     mayKill: (killer, threadId) => _mayKill(connection, killer, threadId),
@@ -2542,6 +2681,9 @@ final class _ReadHistory {
 
   bool get isShort => _runs.isShort && _shortest! <= maxShortest;
 
+  /// How long others wait for it ([PgReadHistory.patience]).
+  int get patience => _runs.patience;
+
   /// As [PgReadHistory.ran]; [isFirst] when no other read was sent before it
   /// in the same write. The time of the others can be too short: answers that
   /// came while this process was busy are read at once.
@@ -2561,6 +2703,27 @@ final class _ReadHistory {
   void wasLong(int now) => _runs.wasLong(now);
 }
 
+/// Reads that went out together, and whether one of them takes long.
+final class _SentReads {
+  _SentReads(this.batch, this.reads, this.mayKill);
+
+  final my.ReadBatch batch;
+  final List<_SharedRead> reads;
+  final my.MayKill mayKill;
+
+  /// [MySqlDriver._uses] when it was looked at.
+  int uses = 0;
+
+  /// The place of the one that took long at the last look, and of the last one
+  /// that the server was asked to stop, once at most.
+  int suspect = -1;
+  int stopped = -1;
+
+  /// While it is asked, and whether it ever was.
+  Future<void>? stopping;
+  bool isStopped = false;
+}
+
 /// A read that waits for a connection, or for others to take it along.
 final class _SharedRead {
   _SharedRead(this.read, this.history) {
@@ -2577,7 +2740,9 @@ final class _SharedRead {
   /// Ends the wait: it goes along with another, or fails.
   late final void Function(Object? error, StackTrace? stackTrace) joins;
 
-  final Completer<my.IResultSet> answer = Completer<my.IResultSet>();
+  /// Null when it was stopped for the others of its batch, and undone.
+  final Completer<my.IResultSet?> answer = Completer<my.IResultSet?>();
+  final Stopwatch _since = Stopwatch();
 
   /// Whether its caller has been told that it took too long.
   bool isLate = false;
@@ -2590,6 +2755,7 @@ final class _SharedRead {
       // It is sent from the zone of another read, and has waited.
       TransactionLevel.throwIfGivenUp();
       _limit = _StatementLimit(executor);
+      _since.start();
       final time = _limit.atTurn();
       read
         ..limit = time == null || _limit.ofWork || !executor.serverSide
@@ -2599,6 +2765,30 @@ final class _SharedRead {
         ..more = _limit.more;
     });
     return batch.add(read);
+  }
+
+  /// Throws when nothing is left of [timeout] since it was sent.
+  void checkTime(Duration? timeout) {
+    if (timeout != null && _since.elapsed >= timeout) {
+      throw tooLate(timeout);
+    }
+  }
+
+  /// [body] on [connection], in what is left of its time.
+  Future<T> within<T>(
+    MySqlDriver driver,
+    my.MySQLConnection connection,
+    Future<T> Function(my.MySQLConnection connection) body,
+  ) {
+    final timeout = driver.queryTimeout;
+    if (timeout != null && _since.isRunning) {
+      driver._timeLeft = timeout - _since.elapsed;
+    }
+    try {
+      return body(connection);
+    } finally {
+      driver._timeLeft = null;
+    }
   }
 
   /// The error of its caller when its time is up.

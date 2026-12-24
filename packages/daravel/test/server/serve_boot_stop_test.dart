@@ -96,6 +96,92 @@ void stopWhileBooting(
     },
   );
 
+  // The log closes last, once the time is over, while the boot still runs.
+  for (final (then, said) in [
+    ('works', null),
+    ('fails', 'the log handler failed'),
+    ('fails elsewhere', 'the work of the handler failed'),
+    ('strays', 'nothing waits for this'),
+    ('strays and hangs', 'nothing waits for this'),
+    ('hangs', null),
+  ]) {
+    for (final by in ['serveWith', 'alone']) {
+      test(
+        'a boot longer than SHUTDOWN_TIMEOUT ends with 0 and writes the log, '
+        'with a handler that $then ($by)',
+        timeout: const Timeout(Duration(minutes: 6)),
+        () async {
+          final server = await start({
+            'BOOT_SERVE': by,
+            'BOOT_TAKES': 'forever',
+            'BOOT_LOG': then,
+            'SHUTDOWN_TIMEOUT': '1s',
+          });
+          await server.seen('booting main');
+          server.process.kill(ProcessSignal.sigterm);
+          expect(await server.exit(), 0, reason: server.log);
+          final kept = server.output.where((l) => l.startsWith('kept for'));
+          expect(kept, [
+            allOf(
+              startsWith('kept for Boot stop: '),
+              contains('Received SIGTERM while starting'),
+              contains('did not end within'),
+            ),
+          ], reason: server.log);
+          expect(server.log, isNot(contains('Unhandled exception')));
+          if (said != null) {
+            expect(server.log, contains(said));
+          }
+        },
+      );
+    }
+  }
+
+  for (final (then, said) in [
+    ('works late', 'written late'),
+    ('fails late', 'the log handler failed late'),
+  ]) {
+    test(
+      'a log that is closing when SHUTDOWN_TIMEOUT is over has a second more, '
+      'with a handler that $then',
+      timeout: const Timeout(Duration(minutes: 6)),
+      () async {
+        final server = await start({
+          'BOOT_TAKES': '500',
+          'BOOT_LOG': then,
+          'SHUTDOWN_TIMEOUT': '3s',
+        });
+        await server.seen('booting main');
+        server.process.kill(ProcessSignal.sigterm);
+        expect(await server.exit(), 0, reason: server.log);
+        expect(server.log, contains('did not end within'));
+        expect(server.log, contains(said));
+        expect(server.log, isNot(contains('Unhandled exception')));
+      },
+    );
+  }
+
+  test(
+    'a log that is closing when SHUTDOWN_TIMEOUT is over is not closed twice',
+    timeout: const Timeout(Duration(minutes: 6)),
+    () async {
+      final server = await start(const {
+        'BOOT_TAKES': '500',
+        'BOOT_LOG': 'hangs',
+        'SHUTDOWN_TIMEOUT': '3s',
+      });
+      await server.seen('booting main');
+      server.process.kill(ProcessSignal.sigterm);
+      expect(await server.exit(), 0, reason: server.log);
+      expect(server.output, contains('down main'), reason: server.log);
+      final kept = server.output.where((l) => l.startsWith('kept for'));
+      expect(kept, hasLength(1), reason: server.log);
+      expect(server.log, contains('did not end within'), reason: server.log);
+      expect(server.log, isNot(contains('While the process exits')));
+      expect(server.log, isNot(contains('Unhandled exception')));
+    },
+  );
+
   test(
     'a timer that a provider left does not keep the process running after a '
     'stop during the boot',

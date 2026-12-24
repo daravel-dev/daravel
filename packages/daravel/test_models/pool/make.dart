@@ -101,7 +101,10 @@ const Map<String, (String, String)> faults = {
 ''',
   ),
   // Those of the review: a read joins behind one that is being cancelled.
-  'joins-cancelled': ('          line.connection.takesReads &&\n', ''),
+  'joins-cancelled': (
+    '          line.connection.takesReads &&\n          _isUsable(',
+    '          _isUsable(',
+  ),
   // The driver closes again, with force, when the first close takes long.
   'second-close': (
     '    _isClosing = true;\n    _alarm.stop();\n',
