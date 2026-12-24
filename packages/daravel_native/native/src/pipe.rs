@@ -133,7 +133,8 @@ impl Pipe {
     /// Whether what the peer said last goes to Dart also while it pauses: it
     /// is gone, and the error that says so must not come before. A client
     /// that left HTTP has no such right. What the system holds of it would be
-    /// ours, for as many as care to come and go.
+    /// ours, for as many as care to come and go. Of one that Dart connected to,
+    /// it is no more than the system holds for one socket.
     fn has_last_words(&self) -> bool {
         self.broken && !self.adopted
     }
@@ -400,6 +401,13 @@ impl Pipes {
     pub fn pause(&mut self, id: u64, how: u32, cx: &mut Cx) {
         if let Some((k, p)) = self.find(id) {
             p.deaf |= how == 2;
+            // What it said last waits its turn, and nobody wants it: its turn
+            // was to tell of its end, and no event will.
+            if p.deaf && p.broken {
+                let error = p.sock.take_error().ok().flatten();
+                let refusal = p.refusal();
+                return self.lost(k, ENDED, error.map_or(refusal, |e| code(&e)), cx);
+            }
             p.paused = how != 0 && !p.has_last_words() || p.deaf;
             if !p.paused && std::mem::take(&mut p.unread) {
                 cx.queue.push(p.lane(), Self::token(k).0);

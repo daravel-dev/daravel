@@ -633,6 +633,47 @@ void contract(Connect connect, {bool isUnix = false}) {
     });
   });
 
+  test('a write that fails ends the socket, and what is unread goes', () async {
+    final (socket, peer) = await rawPair();
+    final heard = Heard(socket);
+    await heard.says('write');
+    socket.readEventsEnabled = false;
+    peer.write(Uint8List(1000));
+    await peer.close();
+    await settle();
+    // The system may take the first, and refuse it later.
+    socket.write([1]);
+    expect(socket.read(100), hasLength(100));
+    await settle();
+    expect(socket.write([1]), 0);
+    await heard.says('done');
+    expect(heard.once, ['write', 'error', 'closed', 'done']);
+    expect(socket.read(), isNull);
+  });
+
+  test('both sides ended, and the peer leaves without what waited for it: an '
+      'error, whoever read first', () async {
+    final (socket, peer) = await rawPair();
+    final heard = Heard(socket);
+    await heard.says('write');
+    while (socket.write(Uint8List(1 << 20)) > 0) {
+      await settle();
+    }
+    socket.readEventsEnabled = false;
+    peer
+      ..write(Uint8List(1000))
+      ..shutdown(SocketDirection.send);
+    await settle();
+    socket.shutdown(SocketDirection.send);
+    await settle();
+    await peer.close();
+    await settle();
+    socket.readEventsEnabled = true;
+    await heard.says('done');
+    // dart:io says so before what is unread, which is lost then.
+    expect(heard.once.skip(heard.once.length - 3), ['error', 'closed', 'done']);
+  });
+
   group('read', () {
     test('with a length: an event for as long as there is more', () async {
       final (socket, peer) = await pair();
