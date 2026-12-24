@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:daravel/src/http/accept_queue.dart';
 import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:daravel/src/http/open_files.dart';
 import 'package:test/test.dart';
@@ -139,8 +140,7 @@ void main() {
         socket.port,
       ));
       await ports.first;
-      // Nothing is accepted meanwhile.
-      sleep(const Duration(milliseconds: 600));
+      _untilTheyWait(socket, 200);
       final all = taken.length + 200;
       var held = 0;
       while (taken.length < all) {
@@ -203,7 +203,7 @@ void main() {
       socket.port,
     ));
     await ports.first;
-    sleep(const Duration(milliseconds: 900));
+    _untilTheyWait(socket, 1500);
     while (socket.accepted - accepted.length < 50) {
       await Future<void>.delayed(Duration.zero);
     }
@@ -232,7 +232,7 @@ void main() {
       socket.port,
     ));
     await ports.first;
-    sleep(const Duration(milliseconds: 900));
+    _untilTheyWait(socket, 1500);
     Future<void>? forced;
     await socket.stopAccepting(
       room: () {
@@ -298,7 +298,7 @@ void main() {
       socket.port,
     ));
     await ports.first;
-    sleep(const Duration(milliseconds: 900));
+    _untilTheyWait(socket, 1500);
     var looks = 0;
     await socket.stopAccepting(
       room: () {
@@ -371,7 +371,7 @@ void main() {
       socket.port,
     ));
     await ports.first;
-    sleep(const Duration(milliseconds: 900));
+    _untilTheyWait(socket, 1500);
     final hurry = Timer.periodic(
       const Duration(milliseconds: 5),
       (_) => socket.isHurried = true,
@@ -443,7 +443,9 @@ void main() {
       [for (final socket in sockets) socket.port],
     ));
     await ports.first;
-    sleep(const Duration(milliseconds: 900));
+    for (final socket in sockets) {
+      _untilTheyWait(socket, 100);
+    }
     // Of 64 that are free half is kept, and each looks before any other took
     // one of them.
     await Future.wait([
@@ -466,6 +468,122 @@ void main() {
     expect(watch.elapsedMilliseconds, lessThan(1000));
     await socket.finish();
   });
+
+  test('on a machine that is late with every timer the last call ends as well '
+      'once nobody waits', () async {
+    for (final queue in [null, () => null]) {
+      final socket = await GracefulServerSocket.bind('127.0.0.1', 0);
+      socket.listen((connection) => connection.destroy());
+      final watch = Stopwatch()..start();
+      await onSlowClock(
+        () => socket.stopAccepting(queue: queue, isWindows: false),
+      );
+      expect(watch.elapsedMilliseconds, lessThan(1000));
+      await socket.finish();
+    }
+  });
+
+  // What a system reports late, or a few at a time, is played here: how many
+  // come at once, how far apart, and what is said of those who wait.
+  for (final (name, each, apart, queue) in [
+    (
+      'who is reported one at a time is taken in where nothing tells how many '
+          'wait',
+      1,
+      1,
+      (int left) => null,
+    ),
+    (
+      'who is reported after some time is taken in where the system says that '
+          'they wait',
+      1,
+      8,
+      (int left) => left,
+    ),
+  ]) {
+    test(name, () async {
+      final slow = SlowToClose()..closed.complete();
+      final socket = await slow.boundBy(
+        () => GracefulServerSocket.bind('127.0.0.1', 0),
+      );
+      final taken = <Socket>[];
+      socket.listen(taken.add);
+      var left = 60;
+      final reports = Timer.periodic(Duration(milliseconds: apart), (timer) {
+        for (var n = 0; n < each && left > 0; n++) {
+          left--;
+          slow.connections.add(_Connection());
+        }
+      });
+      final watch = Stopwatch()..start();
+      await socket.stopAccepting(
+        room: () => 60000,
+        queue: () => queue(left),
+        isWindows: false,
+      );
+      reports.cancel();
+      expect(taken, hasLength(60));
+      expect(watch.elapsedMilliseconds, lessThan(1500));
+      await socket.finish();
+    });
+  }
+
+  test('while others come all the time the last call ends as soon as nobody '
+      'waits', () async {
+    final slow = SlowToClose()..closed.complete();
+    final socket = await slow.boundBy(
+      () => GracefulServerSocket.bind('127.0.0.1', 0),
+    );
+    socket.listen((connection) => connection.destroy());
+    final storm = Timer.periodic(const Duration(milliseconds: 1), (_) {
+      for (var n = 0; n < 20; n++) {
+        slow.connections.add(_Connection());
+      }
+    });
+    var looks = 0;
+    final watch = Stopwatch()..start();
+    await socket.stopAccepting(
+      room: () => 60000,
+      queue: () => ++looks % 10 == 0 ? 0 : 3,
+      isWindows: false,
+    );
+    storm.cancel();
+    expect(looks, 10);
+    expect(watch.elapsedMilliseconds, lessThan(1500));
+    await socket.finish();
+  });
+
+  test(
+    'Linux says how many wait to be accepted, on each kind of address',
+    () async {
+      for (final (address, to) in [
+        (InternetAddress.loopbackIPv4, InternetAddress.loopbackIPv4),
+        (InternetAddress.anyIPv4, InternetAddress.loopbackIPv4),
+        (InternetAddress.loopbackIPv6, InternetAddress.loopbackIPv6),
+        (InternetAddress.anyIPv6, InternetAddress.loopbackIPv4),
+      ]) {
+        // Many of them, so that this one is not among the first of the table.
+        final others = [
+          for (var n = 0; n < 40; n++) await ServerSocket.bind(address, 0),
+        ];
+        final socket = await ServerSocket.bind(address, 0);
+        final queue = AcceptQueue(socket.address, socket.port);
+        expect(queue.length(), 0, reason: '$address');
+        final clients = [
+          for (var n = 0; n < 20; n++) await Socket.connect(to, socket.port),
+        ];
+        expect(queue.length(), 20, reason: '$address');
+        for (final end in clients) {
+          end.destroy();
+        }
+        for (final each in [socket, ...others]) {
+          await each.close();
+        }
+        expect(queue.length(), isNull, reason: '$address');
+      }
+    },
+    testOn: 'linux',
+  );
 
   test('and it takes in who waits', () async {
     await onSlowClock(
@@ -514,7 +632,7 @@ void main() {
       socket.port,
     ));
     await ports.first;
-    sleep(const Duration(milliseconds: 900));
+    _untilTheyWait(socket, 1500);
     // Late after a second and a half: the fourth portion would not be done.
     await socket.stopAccepting(
       within: const Duration(seconds: 2),
@@ -580,6 +698,19 @@ void main() {
       end.destroy();
     }
   });
+}
+
+/// Does nothing else until [count] wait to be accepted by [socket]: nothing
+/// is accepted meanwhile. How long they take to connect is the machine's.
+void _untilTheyWait(GracefulServerSocket socket, int count) {
+  final queue = AcceptQueue(socket.address, socket.port);
+  final watch = Stopwatch()..start();
+  while (queue.length()! < count) {
+    if (watch.elapsed > const Duration(seconds: 20)) {
+      fail('${queue.length()} of $count have connected');
+    }
+    sleep(const Duration(milliseconds: 5));
+  }
 }
 
 /// Binds, tells its port, and does nothing else for ten seconds.
@@ -673,8 +804,7 @@ Future<void> _lastCall(
     socket.port,
   ));
   await ports.first;
-  // Nothing is accepted meanwhile.
-  sleep(const Duration(milliseconds: 900));
+  _untilTheyWait(socket, 1500);
   final turns = Timer.periodic(Duration.zero, (_) {
     others++;
     sinceLast = 0;

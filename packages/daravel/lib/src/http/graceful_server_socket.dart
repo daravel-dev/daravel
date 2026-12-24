@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
+import 'accept_queue.dart';
 import 'open_files.dart';
 import 'server_engine.dart';
 
@@ -234,14 +235,20 @@ final class GracefulServerSocket extends StreamView<Socket>
   Future<void> stopAccepting({
     Duration within = const Duration(seconds: 4),
     int? Function()? room,
+    @visibleForTesting int? Function()? queue,
     @visibleForTesting bool? isWindows,
   }) {
     _isWindows = isWindows ?? Platform.isWindows;
+    _queue =
+        queue ?? (_isWindows ? () => null : AcceptQueue(address, port).length);
     return _stopping ??= _stopAccepting(within, room ?? OpenFiles().room);
   }
 
   /// Whether [_takeIn] goes by what `dart:io` does on Windows.
   bool _isWindows = Platform.isWindows;
+
+  /// How many wait to be accepted ([AcceptQueue]).
+  late int? Function() _queue;
 
   /// Whether there is no time left to serve those of the last call that are
   /// handed on now, and they are better refused: once three quarters of what
@@ -330,39 +337,66 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// Accepts until nobody waits, or [atMost] has passed, or there is no room
   /// for more, or somebody else closes the listeners.
   ///
-  /// Nothing tells how many wait. But `dart:io` reports connections as they
-  /// come, up to [_reported] to each of the [listeners] that the isolate
-  /// has not accepted. So where fewer came in a [_turn], nobody was left:
-  /// if the turn was on time. The thread that reports them runs the timers
-  /// as well, and one that is late was late with both. [_turns] in a row,
-  /// since it reports a few sockets at a time, in turn. A turn is short, so
-  /// that those who come meanwhile are fewer still: up to 16,000 a second.
+  /// Linux tells how many wait ([_queue]), and is asked every [_turns] turns.
+  /// To ask can take milliseconds, in which others connect: when somebody came
+  /// lately, one more turn is for those.
   ///
-  /// On Windows no turn is on time: a timer fires with a tick of the system's
-  /// clock, 16 ms or 32 for the one that was asked for. It need not be, since
-  /// a timer fires there only when no connection is left to report. And
-  /// `dart:io` has [_acceptedAhead] connections accepted by the system before
-  /// the isolate asks: while somebody waits, as many come in a turn.
+  /// Where nothing tells, it ends after [_turns] in a row in which nobody
+  /// came. `dart:io` reports a waiting connection each time that it looks for
+  /// what there is, and it looks between the start of a timer and its end: so
+  /// where none came in a [_turn] none waited. This holds on a machine that is
+  /// late as well, for the order counts and not the clock. (Unless another
+  /// isolate on the same port was told and has not accepted it: there Linux is
+  /// asked.)
+  ///
+  /// On Windows a turn takes a tick of the system's clock, 16 ms or 32, in
+  /// which somebody comes to every busy server. But a timer fires there only
+  /// when no connection is left to report. And `dart:io` has [_acceptedAhead]
+  /// connections accepted by the system before the isolate asks: while
+  /// somebody waits, as many come in a turn.
   Future<void> _takeIn(Duration atMost) async {
     final watch = Stopwatch()..start();
-    final reported = _isWindows ? _acceptedAhead : _reported;
-    for (var short = 0; short < _turns && watch.elapsed < atMost;) {
+    final nobody = _isWindows ? _acceptedAhead : 1;
+    // Turns in a row in which nobody came, and in which few did.
+    var quiet = 0;
+    var calm = 0;
+    var tells = false;
+    var isLast = false;
+    for (var turns = 1; watch.elapsed < atMost; turns++) {
       final before = _accepted;
-      final began = watch.elapsed;
       await Future.any([Future<void>.delayed(_turn), _isFull.future]);
-      if (_closing != null || _isFull.isCompleted) {
+      if (isLast || _closing != null || _isFull.isCompleted) {
         return;
       }
-      final tells = _isWindows || watch.elapsed - began < _late;
-      short = tells && _accepted - before < reported ? short + 1 : 0;
+      final came = _accepted - before;
+      quiet = came < nobody ? quiet + 1 : 0;
+      calm = came < _reported ? calm + 1 : 0;
+      if (quiet < _turns && turns % _turns != 0) {
+        continue;
+      }
+      final waiting = _queue();
+      if (waiting == null) {
+        if (quiet >= _turns) {
+          return;
+        }
+      } else if (waiting > 0) {
+        tells = true;
+        quiet = 0;
+      } else if (quiet >= _turns) {
+        return;
+      } else {
+        // Some systems that call themselves Linux (gVisor) say 0 whatever
+        // waits: one that has told of nobody yet is believed when few come.
+        isLast = tells || calm >= _turns;
+      }
     }
   }
 
   static const Duration _turn = Duration(milliseconds: 1);
   static const int _turns = 4;
 
-  /// A timer of 1 ms fires within the next one, too.
-  static const Duration _late = Duration(milliseconds: 3);
+  /// How many connections `dart:io` reports to all of the [listeners] of an
+  /// isolate before it has accepted one.
   static const int _reported = 16;
 
   /// `kMinIssuedAccepts` in the SDK's `eventhandler_win.h`.
