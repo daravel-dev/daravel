@@ -19,6 +19,7 @@ import 'pg_alarm.dart';
 import 'pg_auth.dart';
 import 'pg_client.dart';
 import 'pg_errors.dart';
+import 'pg_kept_types.dart';
 import 'pg_login.dart';
 import 'pg_session_state.dart';
 import 'pg_shared_reads.dart';
@@ -211,6 +212,10 @@ abstract final class _Call<T> {
   bool get bound => _is(_bound);
   set bound(bool value) => _set(_bound, value);
 
+  /// Whether what the server describes now is the statement, which it does
+  /// before it binds one that it prepares by name: only its [types] count.
+  bool get isStatementDescribed => named && parses && !bound;
+
   /// Whether the server has said which columns it gives.
   bool get described => _is(_described);
   set described(bool value) => _set(_described, value);
@@ -224,6 +229,9 @@ abstract final class _Call<T> {
   int generation = 0;
 
   Object? error;
+
+  /// The types of its parameters, when it was prepared by name for this call.
+  List<int>? types;
   PgColumns? columns;
   List<Map<String, Object?>>? rows;
 
@@ -817,16 +825,22 @@ final class PgWireConnection implements PgConnection {
         if (_expected(call).paying.isEmpty) {
           call!.parsed = true;
         }
-      case 0x33 || 0x74: // 3, t: closed, its parameters
+      case 0x33: // 3, CloseComplete
         _expected(call);
+      case 0x74: // t, ParameterDescription
+        _expected(call).types = _typesAt(start, end);
       case 0x54: // T, RowDescription
-        _expected(call)
-          ..columns = _described(call!, start, end)
-          ..described = true;
+        if (!_expected(call).isStatementDescribed) {
+          call!
+            ..columns = _described(call, start, end)
+            ..described = true;
+        }
       case 0x6E: // n, NoData
-        _expected(call)
-          ..columns = null
-          ..described = true;
+        if (!_expected(call).isStatementDescribed) {
+          call!
+            ..columns = null
+            ..described = true;
+        }
       case 0x43: // C, CommandComplete
         _commandComplete(_expected(call), start, end);
       case 0x49: // I, EmptyQueryResponse
@@ -871,6 +885,20 @@ final class PgWireConnection implements PgConnection {
 
   static _Call<Object?> _expected(_Call<Object?>? call) =>
       call ?? (throw const FormatException('A reply to no statement.'));
+
+  /// Reads a ParameterDescription.
+  List<int> _typesAt(int start, int end) {
+    if (end - start < 2 || end - start != 2 + 4 * _data.getUint16(start)) {
+      throw const FormatException(
+        'Parameters that are not as many as it says.',
+      );
+    }
+    final types = List<int>.filled(_data.getUint16(start), 0);
+    for (var i = 0; i < types.length; i++) {
+      types[i] = _data.getUint32(start + 2 + 4 * i);
+    }
+    return types;
+  }
 
   PgColumns _described(_Call<Object?> call, int start, int end) {
     final known = call.statement.columns;
@@ -1094,6 +1122,10 @@ final class PgWireConnection implements PgConnection {
         kept.generation = -1;
       }
     }
+    if (call.transaction case final transaction?
+        when !transaction.mayRename && call.statement.mayRename) {
+      transaction.mayRename = true;
+    }
     _session.commandComplete(tag, call.statement.hints);
   }
 
@@ -1130,8 +1162,10 @@ final class PgWireConnection implements PgConnection {
         // that was there before is known, unless a read sent after it has
         // closed it meanwhile.
         if (!call.reused) {
+          call.statement.types = call.types;
           _prepared[call.statement.sql] = _Kept(
             call.statement.name,
+            call.types ?? const <int>[],
             call.columns,
             call.generation,
           );
@@ -1612,7 +1646,8 @@ final class PgWireConnection implements PgConnection {
         kept == null &&
         _prepared.length + _preparing.length >= _settings.keptStatements &&
         !_preparing.contains(statement.sql);
-    final keeps = _keeps(call, parameters) && !(isFull && _prepared.isEmpty);
+    final keeps =
+        _keeps(call, parameters, kept) && !(isFull && _prepared.isEmpty);
     for (final name in _leftOver) {
       // Its own is closed below.
       if (!keeps || name != statement.name) {
@@ -1662,6 +1697,7 @@ final class PgWireConnection implements PgConnection {
       _pay(writer, owed);
       writer
         ..parse(statement.name, statement.text, parameters)
+        ..describeStatement(statement.nameText)
         ..bind(statement.nameText, parameters);
       // Both are closed. This one is known again with its answer: until then no
       // read behind it may take it for one that is there.
@@ -1717,22 +1753,32 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  /// Whether the statement of [call] is prepared by name: one that comes
-  /// again and again, on a connection that has its backend to itself.
-  bool _keeps(_Call<Object?> call, List<Object?> parameters) {
+  /// Whether the statement of [call] is prepared by name, or runs as the one
+  /// that was, [kept]: one that comes again and again, on a connection that has
+  /// its backend to itself, with values that lose nothing by it ([pgMayKeep]).
+  bool _keeps(_Call<Object?> call, List<Object?> parameters, _Kept? kept) {
     if (!keepsStatements || call.asks) {
       return false;
     }
     final statement = call.statement;
-    if (call.transaction != null && statement.hasStar) {
+    if (call.transaction case final transaction?) {
       // When a table has changed, the statement that finds out fails. Alone it
-      // is run again; inside a transaction it would end that.
-      return false;
+      // is run again; inside a transaction it would end that. And where a name
+      // may stand for another table, that is so each time.
+      if (statement.hasStar || transaction.mayRename) {
+        return false;
+      }
     }
     if (statement.uses < _usesBefore) {
       statement.uses++;
       return false;
     }
+    final types = kept?.types ?? statement.types;
+    if (types != null) {
+      return pgMayKeep(types, parameters);
+    }
+    // The server tells them as it prepares it for this very run, which takes
+    // the columns as they are.
     for (final value in parameters) {
       if (PgWriter.isTyped(value)) {
         return false;
@@ -2082,7 +2128,8 @@ final class PgWireConnection implements PgConnection {
   }
 
   /// Holds the message [type] against what [call], whose turn it is, has asked
-  /// for: closed statements, ParseComplete, BindComplete, its columns, its rows,
+  /// for: closed statements, ParseComplete, the parameters and columns of one
+  /// that is kept from now on, BindComplete, its columns, its rows,
   /// that it is done, its portal closed, or an error at any of these, and one
   /// ReadyForQuery. Were the answers ever one off, somebody would get the rows of
   /// somebody else. So the first message out of place ends the connection.
@@ -2094,8 +2141,8 @@ final class PgWireConnection implements PgConnection {
   /// two do. Were three answers in a row lost, it would not show.
   static void _follow(_Call<Object?> call, int type) {
     final step = call.step;
-    const parsed = 1, bound = 2, described = 3, ran = 4, done = 5;
-    const failed = 6;
+    const parsed = 1, typed = 2, shown = 3, bound = 4, described = 5;
+    const ran = 6, done = 7, failed = 8;
     final isRunning = step == (call.parses ? described : bound);
     if (type == 0x33 && step == 0 && call.closes > 0) {
       call.closes--;
@@ -2103,7 +2150,18 @@ final class PgWireConnection implements PgConnection {
     }
     call.step = switch (type) {
       0x31 when step == 0 && call.closes == 0 && call.parses => parsed,
-      0x32 when call.closes == 0 && step == (call.parses ? parsed : 0) => bound,
+      // One that it keeps from now on, it describes before it binds.
+      0x74 when step == parsed && call.named => typed,
+      0x54 || 0x6E when step == typed => shown,
+      0x32
+          when call.closes == 0 &&
+              step ==
+                  (!call.parses
+                      ? 0
+                      : call.named
+                      ? shown
+                      : parsed) =>
+        bound,
       0x54 || 0x6E when step == bound && call.parses => described,
       0x44 when isRunning => step,
       0x43 || 0x49 when isRunning => ran,
@@ -2698,6 +2756,10 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   /// Whether BEGIN was sent.
   bool begun = false;
 
+  /// Whether a name may stand for another table in it than outside, since a
+  /// `SET LOCAL search_path` for one: then it keeps and uses nothing by name.
+  bool mayRename = false;
+
   /// Whether its body is a migration's: one whose script ends the transaction,
   /// as a dump with a COMMIT in it does, goes on, or it would have run and not
   /// be recorded.
@@ -2831,12 +2893,14 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   }) => _connection._script(sql, timeout, this, work: work);
 }
 
-/// A statement that the server keeps for a connection: its name there, its
-/// columns, and the [PgStatements.generation] in which it was prepared.
+/// A statement that the server keeps for a connection: its name there, the
+/// types of its parameters, its columns, and the [PgStatements.generation] in
+/// which it was prepared.
 final class _Kept {
-  _Kept(this.name, this.columns, this.generation);
+  _Kept(this.name, this.types, this.columns, this.generation);
 
   final String name;
+  final List<int> types;
   final PgColumns? columns;
   int generation;
 }

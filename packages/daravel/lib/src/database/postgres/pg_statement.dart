@@ -10,6 +10,7 @@ import '../query_executor.dart' show SqlDialect;
 import '../result_buffer.dart';
 import '../row_buffer.dart';
 import '../statement_cache.dart';
+import 'pg_kept_types.dart';
 import 'pg_session_state.dart';
 import 'pg_shared_reads.dart';
 
@@ -171,6 +172,14 @@ final class PgStatement {
 
   /// What its runs were like, kept only while reads share connections.
   final PgReadHistory history = PgReadHistory();
+
+  /// The types its parameters had when a connection prepared it by name the
+  /// last time; null as long as none has. For [pgMayKeep], so that the next
+  /// connection does not prepare one that will not do.
+  List<int>? types;
+
+  /// Whether a transaction keeps nothing after it ([pgMayRename]).
+  late final bool mayRename = pgMayRename(sql);
 
   /// The columns it gave the last time: the same object while the server
   /// describes them the same.

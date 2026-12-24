@@ -1035,13 +1035,54 @@ perlu Anda pikirkan:
 - **Migrasi yang mengubah tabel selagi aplikasi berjalan.** Query pertama
   yang menemui perubahan itu di-prepare lagi lalu dijawab. Di dalam
   transaksi hal itu tidak mungkin, jadi query dengan `*` (kebanyakan query ORM
-  memilikinya) tidak dijalankan dengan nama di sana. Kolom yang berubah
-  *tipe* masih bisa menggagalkan satu transaksi per koneksi, dengan `0A000`
-  atau error tentang tipenya; transaksi berikutnya berjalan.
+  memilikinya) tidak dijalankan dengan nama di sana. Bila *tipe* sebuah kolom
+  berubah, transaksi yang membaca kolom itu dengan namanya, atau
+  membandingkannya dengan nilai bertipe lama, masih bisa gagal satu kali di
+  setiap isolate, dengan `0A000` atau error kelas `42`; transaksi berikutnya
+  berjalan. Nilai yang Anda tulis disimpan sesuai tipe kolom saat itu
+  ([di bawah](#apa-yang-disimpan-koneksi)).
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** Koneksi me-prepare lagi.
-- **`search_path` atau role yang lain, tabel sementara.** Statement yang
-  disimpan membaca tabel yang ditunjuk namanya saat itu, sama seperti statement
-  baru.
+- **Tabel sementara.** Statement yang disimpan membaca tabel yang ditunjuk
+  namanya saat itu, sama seperti statement baru.
+- **`search_path`, role, atau zona waktu yang lain.** Skema milik tenant lain
+  bisa punya tipe yang berbeda. Karena itu sisa transaksi tidak menjalankan
+  apa pun dengan nama setelah `SET LOCAL search_path`, `SET LOCAL ROLE`,
+  `SET LOCAL TIME ZONE`, `set_config` untuk salah satunya, blok `DO`, `CALL`,
+  atau `SELECT` dengan fungsi yang tidak dikenal Daravel, misalnya
+  `SELECT use_tenant('a')`. Pengaturan yang tidak ada hubungannya dengan nama
+  (`SET LOCAL statement_timeout`, `set_config('app.tenant_id', …)`) tidak
+  mengubah apa pun. Yang tidak terlihat: trigger, atau fungsi di dalam `UPDATE`
+  atau di balik view, yang mengganti `search_path`. Isi
+  `DB_STATEMENT_CACHE_SIZE=0` bila Anda memakainya.
+
+#### Apa yang disimpan koneksi
+
+PostgreSQL menentukan tipe setiap parameter saat me-prepare statement, lalu
+memegangnya terus. Teks yang dikirim untuk kolom `integer` yang sejak itu
+dijadikan `varchar` oleh migrasi akan kehilangan nol di depannya. Karena itu
+statement hanya dijalankan dengan nama bila nilainya diteruskan apa adanya oleh
+tipe itu, menjadi apa pun kolomnya nanti:
+
+| Kolom | Dengan nama untuk |
+|---|---|
+| `bigint`, `integer`, `smallint`, `numeric` | `int` |
+| `text`, `varchar` | `String`, `int` |
+| `json` | `String` |
+| `boolean` | `bool` |
+| `timestamp`, `timestamptz` | `DateTime`, atau teks seperti `2026-01-02 15:30:00` |
+| `date` | teks seperti `2026-01-02` |
+| `uuid` | teks huruf kecil, lengkap dengan tanda hubungnya |
+
+Pasangan lain di-parse setiap kali, seperti sebelum 1.33: teks untuk angka
+(`'5'`, `'9.99'`), `double`, `DateTime` untuk `date`, teks dengan offset untuk
+timestamp, `jsonb`, `char(n)`, `time`, `bytea`, enum PostgreSQL, array. Yang
+bertambah hanya waktu server, hasilnya tetap benar. Satu nilai seperti itu sudah
+cukup untuk seluruh statement; `null` cocok di mana saja. Jadi, berikan id
+sebagai `int`.
+
+Tersisa satu kasus: kolom `text` yang menjadi `citext` tetap dibandingkan dengan
+membedakan huruf besar dan kecil sampai koneksinya baru. Jalankan ulang aplikasi
+setelah migrasi seperti itu.
 
 PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
 setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang
@@ -1489,7 +1530,8 @@ Selengkapnya di [Upgrade](upgrading.md#postgresql).
 Migrasi yang berjalan selagi aplikasi melayani request: di PostgreSQL, kolom
 yang ditambahkan atau dihapus tidak mengganggu statement yang disimpan
 koneksinya ([Client PostgreSQL](#client-postgresql)). Kolom yang berubah tipe
-bisa menggagalkan satu transaksi per koneksi. Bila itu tidak boleh terjadi,
+bisa menggagalkan satu transaksi di setiap isolate; tidak ada nilai yang tersimpan
+salah. Bila itu tidak boleh terjadi,
 tambahkan kolom dengan tipe baru, isi, biarkan aplikasi memakainya, lalu hapus
 kolom lama di deploy berikutnya; atau jalankan dengan
 `DB_STATEMENT_CACHE_SIZE=0` selama perubahan itu.

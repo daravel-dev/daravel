@@ -154,8 +154,9 @@ them.
   of the call of `DB.transaction`, since `BEGIN` goes out with that statement. Read
   the time first where the start matters.
 - **PostgreSQL: set `DB_STATEMENT_CACHE_SIZE=0` while you change the type of a
-  column** of a running application. Each connection can otherwise fail one
-  transaction, because it keeps statements made for the old type.
+  column** of a running application. Each isolate can otherwise fail one
+  transaction that reads the column, because its connections keep statements made
+  for the old type. The values you write are stored as the column is now.
 - **Register `DB.listen` before the first query.** A query on an open connection is
   sent before the call returns, so a listener added right after it does not hear it.
 - **`required_if` and `required_unless` read the text `'false'` of a `boolean` field

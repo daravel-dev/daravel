@@ -2208,14 +2208,15 @@ final class _Server {
       if (!sql.startsWith(r'SELECT $1::int8')) {
         final isFirst = sql == 'SELECT 1';
         session.send([
-          for (final (type, _) in messages)
+          for (final (type, body) in messages)
             if (type == 'P')
               ...Reply.message('1')
             else if (type == 'B')
               ...Reply.message('2')
-            else if (type == 'D')
-              ...Reply.message('n')
-            else if (type == 'E')
+            else if (type == 'D') ...[
+              if (body.first == 0x53) ...Reply.parameters(const []),
+              ...Reply.message('n'),
+            ] else if (type == 'E')
               ...Reply.done(isFirst ? 'SELECT 1' : sql.split(' ').first),
           ...Reply.message('3'),
           ...Reply.ready(
@@ -2263,12 +2264,16 @@ final class _Server {
           await Future<void>.delayed(time);
         }
         final right = [
-          for (final (type, _) in messages)
+          for (final (type, body) in messages)
             ...switch (type) {
               'C' => Reply.message('3'),
               'P' => Reply.message('1'),
               'B' => Reply.message('2'),
-              'D' => Reply.columns({'n': 20}),
+              // Of a statement: what its parameters are goes first.
+              'D' => [
+                if (body.first == 0x53) ...Reply.parameters([20]),
+                ...Reply.columns({'n': 20}),
+              ],
               'E' => [
                 ...Reply.row([Reply.int64(value)]),
                 ...Reply.done('SELECT 1'),

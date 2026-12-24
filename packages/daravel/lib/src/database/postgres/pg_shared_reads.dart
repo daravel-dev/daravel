@@ -482,6 +482,9 @@ const Set<String> _types = {
   'smallint', 'text', 'time', 'timestamp', 'timestamptz', 'uuid', 'varchar',
 };
 
+/// Whether [name], in small letters, is one of [_functions].
+bool isPlainFunction(String name) => _functions.contains(name);
+
 /// Functions of PostgreSQL that only compute, and quickly; the first line is of
 /// those that are words of SQL, whose name no other function can have.
 const Set<String> _functions = {

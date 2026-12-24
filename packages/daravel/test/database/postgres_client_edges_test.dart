@@ -124,6 +124,12 @@ void main() {
         '${row['statement']}': row['at'],
     };
 
+    /// How often the server has planned those (PostgreSQL 14 counts them).
+    Future<Object?> uses(QueryExecutor on) async => (await on.select(
+      'SELECT sum(generic_plans + custom_plans)::int AS n FROM '
+      "pg_prepared_statements WHERE statement = '$items'",
+    )).single['n'];
+
     Future<void> keep(QueryExecutor on, [String sql = items]) async {
       for (var i = 0; i < 4; i++) {
         await on.select(sql);
@@ -140,37 +146,41 @@ void main() {
         "SELECT set_config('search_path', 'edges_two', true)",
       ),
     ]) {
-      test('reads the table of the search path that $how gives, though it is '
-          'the same statement', () async {
+      test('is not run where $how gives another search path: the table there '
+          'may have other types', () async {
         await keep(driver);
         await driver.transaction((tx) async {
           expect(await tx.select(items), inOne);
-          final before = await prepared(tx);
+          final before = {...await prepared(tx), 'uses': await uses(tx)};
           await tx.select(change);
           expect(await tx.select(items), [
             {'name': 'edges_two'},
           ]);
-          // The server has parsed it again: the client has not.
+          // It is still there for later; what ran was sent as text.
           expect((await prepared(tx))[items], before[items]);
+          expect(await uses(tx), before['uses']);
         });
         expect(await driver.select(items), inOne);
       });
     }
 
-    test('reads the table of the role that SET ROLE gives', () async {
+    test('is not run for the role that SET ROLE gives', () async {
+      final driver = await open(searchPath: [r'$user', 'edges_one']);
+      await keep(driver);
       await driver.transaction((tx) async {
-        await tx.execute(r'SET LOCAL search_path = "$user", edges_one');
-        await keep(tx);
         expect(await tx.select(items), inOne);
-        final before = await prepared(tx);
+        final before = await uses(tx);
         await tx.execute('SET LOCAL ROLE edges_role');
         expect(await tx.select(items), [
           {'name': 'edges_role'},
         ]);
-        expect((await prepared(tx))[items], before[items]);
         await tx.execute('RESET ROLE');
         expect(await tx.select(items), inOne);
+        expect(await uses(tx), before);
       });
+      final before = await uses(driver);
+      expect(await driver.select(items), inOne);
+      expect(await uses(driver), isNot(before));
     });
 
     test('is there still after DISCARD PLANS', () async {
@@ -261,8 +271,8 @@ void main() {
       expect((await prepared(driver))[byNumber], before[byNumber]);
     });
 
-    test('that refused a value because its table has changed is prepared '
-        'again, and the value is taken', () async {
+    test('of a table that has changed takes a value that it could not have '
+        'taken before', () async {
       const insert = r'INSERT INTO edges_items (n) VALUES ($1)';
       await driver.execute('ALTER TABLE edges_items ADD COLUMN n int');
       for (var i = 0; i < 4; i++) {
@@ -274,10 +284,18 @@ void main() {
       await other.execute(
         'ALTER TABLE edges_one.edges_items ALTER COLUMN n TYPE text',
       );
-      expect(await driver.execute(insert, ['four']), 1);
+      // A text never ran by the name of a statement for an int. The numbers
+      // go on: they are the same texts.
+      expect(await driver.execute(insert, ['04']), 1);
       expect(await driver.execute(insert, ['five']), 1);
-      final after = (await prepared(driver))[insert];
-      expect(after, allOf(isNotNull, isNot(before[insert])));
+      expect(await driver.execute(insert, [6]), 1);
+      expect((await prepared(driver))[insert], before[insert]);
+      expect(
+        await driver.select('SELECT n FROM edges_items ORDER BY n'),
+        containsAll([
+          for (final n in ['04', 'five', '6']) {'n': n},
+        ]),
+      );
     });
 
     test('is kept, by every connection, when a privilege is missing', () async {

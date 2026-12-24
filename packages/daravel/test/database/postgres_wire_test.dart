@@ -825,7 +825,7 @@ void main() {
       for (var i = 0; i < 3; i++) {
         isTheReply(await connection.select('select', const []));
       }
-      expect(batches.last, 'CPBDECS');
+      expect(batches.last, 'CPDBDECS');
       batches.clear();
       return (connection, batches);
     }
@@ -834,7 +834,7 @@ void main() {
       test('that is stale ($code) is prepared and run again', () async {
         final (connection, batches) = await failing(code);
         isTheReply(await connection.select('select', const []));
-        expect(batches, ['BECS', 'CPBDECS']);
+        expect(batches, ['BECS', 'CPDBDECS']);
       });
     }
 
@@ -865,7 +865,7 @@ void main() {
         hold.complete();
         if (mustDo) {
           isTheReply(await given as List<Map<String, Object?>>);
-          expect(batches, ['BECS', 'CPBDECS']);
+          expect(batches, ['BECS', 'CPDBDECS']);
         } else {
           await expectLater(given, throwsA(isA<TransactionTimeoutException>()));
           expect(batches, ['BECS']);
@@ -880,7 +880,7 @@ void main() {
       isTheReply(await connection.select('select', const []));
       expect(batches, ['BECS', 'PBDECS']);
       isTheReply(await connection.select('select', const []));
-      expect(batches.last, 'CPBDECS');
+      expect(batches.last, 'CPDBDECS');
     });
 
     for (final code in ['57014', '40P01', '55P03', '22012', '42501']) {

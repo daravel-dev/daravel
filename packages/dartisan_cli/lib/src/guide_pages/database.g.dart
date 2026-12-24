@@ -985,12 +985,50 @@ then parsed as it comes, as before 1.33. You need not think of these cases:
 - **A migration that changes a table while the application runs.** The
   first query that meets the change is prepared again and answered. Inside a
   transaction that is impossible, so a `*` query (most ORM queries have
-  one) is not run by name there. A column that changes its *type* can still fail
-  one transaction for each connection, with `0A000` or an error about the
-  type; the next one works.
+  one) is not run by name there. When a column changes its *type*, a
+  transaction that reads it by name, or compares it with a value of the old
+  type, can still fail once in each isolate, with `0A000` or an error of
+  class `42`; the next one works. The values you write are stored as the
+  column is now ([below](#what-a-connection-keeps)).
 - **`DISCARD ALL`, `DEALLOCATE ALL`.** The connection prepares again.
-- **Another `search_path` or role, a temporary table.** A kept statement
-  reads the table that its name stands for now, as a new one would.
+- **A temporary table.** A kept statement reads the table that its name stands
+  for now, as a new one would.
+- **Another `search_path`, role or time zone.** The schema of another tenant may
+  have other types. So the rest of a transaction runs nothing by name after
+  `SET LOCAL search_path`, `SET LOCAL ROLE`, `SET LOCAL TIME ZONE`, a
+  `set_config` of one of these, a `DO` block, a `CALL`, or a `SELECT` with a
+  function that Daravel does not know, such as `SELECT use_tenant('a')`. A
+  setting that has nothing to do with names (`SET LOCAL statement_timeout`,
+  `set_config('app.tenant_id', …)`) changes nothing. Not seen is a trigger, or
+  a function inside an `UPDATE` or behind a view, that changes the
+  `search_path`: set `DB_STATEMENT_CACHE_SIZE=0` when you have one.
+
+#### What a connection keeps
+
+PostgreSQL decides on the type of each parameter when it prepares a statement,
+and holds on to it. A text sent for an `integer` column that a migration has made
+a `varchar` since would lose its leading zero on the way. So a statement runs by
+name only with values that the type gives on as they came, whatever becomes of
+the column:
+
+| Column | By name with |
+|---|---|
+| `bigint`, `integer`, `smallint`, `numeric` | an `int` |
+| `text`, `varchar` | a `String`, an `int` |
+| `json` | a `String` |
+| `boolean` | a `bool` |
+| `timestamp`, `timestamptz` | a `DateTime`, or a text such as `2026-01-02 15:30:00` |
+| `date` | a text such as `2026-01-02` |
+| `uuid` | a text in small letters, with its dashes |
+
+Every other pair is parsed each time, as before 1.33: a text for a number (`'5'`,
+`'9.99'`), a `double`, a `DateTime` for a `date`, a text with an offset for a
+timestamp, `jsonb`, `char(n)`, `time`, `bytea`, an enum of PostgreSQL, an array.
+That costs the server time, not correctness. One value of such a kind is enough
+for the whole statement; `null` fits everywhere. So give an id as an `int`.
+
+One case is left: a `text` column that becomes `citext` is compared by its case
+until the connections are new. Restart the application after such a migration.
 
 By itself PostgreSQL goes over to one plan for all values (a *generic plan*)
 once a kept statement has run five times, and with a value that is rare in
@@ -1404,7 +1442,8 @@ replaced, `migrate` prints the constraint and the statement that puts it back. M
 A migration that runs while the application serves requests: on PostgreSQL a
 new or dropped column does not disturb the statements its connections keep
 ([The PostgreSQL client](#the-postgresql-client)). A column that changes its
-type can fail one transaction for each connection. When that must not happen,
+type can fail one transaction in each isolate; no value is stored wrongly. When
+that must not happen,
 add a column of the new type, fill it, let the application use it, and drop
 the old one in a later deploy; or run with `DB_STATEMENT_CACHE_SIZE=0` during
 the change.

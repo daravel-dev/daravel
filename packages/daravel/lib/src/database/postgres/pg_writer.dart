@@ -238,6 +238,15 @@ final class PgWriter {
     ...[0x44, 0, 0, 0, 6, 0x50, 0],
   ]);
 
+  /// Describe, for the prepared statement with the name [name] and its zero:
+  /// the types of its parameters, then its columns, always as if in text.
+  void describeStatement(Uint8List name) {
+    final at = _begin(0x44);
+    _bytes[_at++] = 0x53;
+    _raw(name);
+    _end(at);
+  }
+
   /// Execute, every row, then Close of the portal: inside a transaction it
   /// would keep its snapshot and memory until the next statement.
   void execute() => _raw(_execute);

@@ -55,6 +55,12 @@ abstract final class Reply {
     ],
   ]);
 
+  /// The types of the parameters of a statement.
+  static Uint8List parameters(List<int> types) => message('t', [
+    ...int16(types.length),
+    for (final type in types) ...int32(type),
+  ]);
+
   static Uint8List row(List<List<int>?> values) => message('D', [
     ...int16(values.length),
     for (final value in values)
