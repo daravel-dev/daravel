@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:postgres/postgres.dart' show ServerException;
 import 'package:test/test.dart';
 
 /// What a kept statement does when the types of its columns are others by now:
@@ -290,6 +291,111 @@ void main() {
     }
     expect(results.values.take(14), everyElement(isTrue), reason: '$results');
     expect(results.values.skip(14), everyElement(isFalse), reason: '$results');
+  });
+
+  group('After another process has made a column wider, one transaction fails '
+      'at most', () {
+    const sql = r'SELECT id, v FROM items WHERE v >= $1 ORDER BY id';
+    const rows = [
+      {'id': 1, 'v': 'a'},
+    ];
+
+    /// The SQLSTATE of a transaction that runs [text], or null.
+    Future<String?> failure(
+      PostgresDriver app, [
+      String text = sql,
+      List<Object?> values = const ['a'],
+    ]) async {
+      try {
+        final found = await app.transaction((tx) => tx.select(text, values));
+        expect(found, rows);
+        return null;
+      } on ServerException catch (error) {
+        return error.code;
+      }
+    }
+
+    for (final (pool, shared) in [(1, 0), (1, 8), (3, 0), (3, 8)]) {
+      for (final before in [false, true]) {
+        test('pool $pool, shared reads $shared'
+            '${before ? ', after one that is wrong in itself' : ''}', () async {
+          final app = await open(pool: pool, sharedReads: shared);
+          await other.unprepared(
+            "CREATE TABLE items (id int, v varchar(5), t time); "
+            "INSERT INTO items VALUES (1, 'a');",
+          );
+          for (final type in ['varchar(40)', 'text', 'varchar(20)']) {
+            // Every connection keeps it.
+            for (var i = 0; i < 5; i++) {
+              await Future.wait([
+                for (var n = 0; n < pool; n++)
+                  app.transaction((tx) async {
+                    await tx.select(sql, ['a']);
+                    await tx.select('SELECT pg_sleep(0.02)');
+                  }),
+              ]);
+              await Future.wait([
+                for (var n = 0; n < 4; n++) app.select(sql, ['a']),
+              ]);
+            }
+            await other.unprepared('ALTER TABLE items ALTER v TYPE $type');
+            if (before) {
+              const wrong = r"SELECT id FROM items WHERE t ->> 'b' = $1";
+              expect(await failure(app, wrong), '42883');
+            }
+            expect(await failure(app), '0A000', reason: type);
+            // On every connection.
+            for (var i = 0; i < 3; i++) {
+              expect(
+                await Future.wait([
+                  for (var n = 0; n < pool; n++) failure(app),
+                ]),
+                everyElement(isNull),
+                reason: type,
+              );
+            }
+          }
+        });
+      }
+    }
+
+    test('of those that run at the same moment each', () async {
+      final app = await open(pool: 3);
+      await other.unprepared(
+        'CREATE TABLE items (id int, v varchar(5)); '
+        "INSERT INTO items VALUES (1, 'a');",
+      );
+      // All three have begun before the first of them reads.
+      Future<List<String?>> together() async {
+        var begun = 0;
+        final all = Completer<void>();
+        return Future.wait([
+          for (var n = 0; n < 3; n++)
+            Future(() async {
+              try {
+                await app.transaction((tx) async {
+                  await tx.select('SELECT 1 AS one');
+                  if (++begun == 3) {
+                    all.complete();
+                  }
+                  await all.future;
+                  expect(await tx.select(sql, ['a']), rows);
+                });
+                return null;
+              } on ServerException catch (error) {
+                return error.code;
+              }
+            }),
+        ]);
+      }
+
+      for (var i = 0; i < 5; i++) {
+        expect(await together(), everyElement(isNull));
+      }
+      await other.unprepared('ALTER TABLE items ALTER v TYPE text');
+      expect(await together(), contains('0A000'));
+      expect(await together(), everyElement(isNull));
+    });
   });
 
   group('A date the server reads from a word', () {
