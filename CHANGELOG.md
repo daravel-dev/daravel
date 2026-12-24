@@ -13,6 +13,12 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## Unreleased
 
+These are the changes since 1.32.1. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project, or name `^1.33.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.33 requires Dart 3.14 or later, as 1.32 does.
+
+A request and a query cost less CPU without a change to the application, and PostgreSQL has a client of Daravel's own. A singleton that takes something of one request is refused, and `dartisan doctor` names each. `DB.transaction` rolls back when a query it did not wait for fails, and a request that meets a database that is gone is answered `503`, no longer `500`. New: `UnknownCommitException`, `DB_REQUIRE_AUTH`, `DB_SOCKET` for MySQL and MariaDB, short reads that share a connection, and, experimental, a native core of Daravel's own for `DARAVEL_ENGINE=native`.
+
+Before upgrading an application, read [Upgrading to 1.33](docs/guide/upgrading.md#upgrading-to-133): it has the steps, and names every breaking change in the order to look at them.
+
 ### Added
 
 ### Changed
