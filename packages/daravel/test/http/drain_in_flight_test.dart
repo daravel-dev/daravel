@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:daravel/daravel.dart' hide HttpException;
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
 import 'support/slow_to_close.dart';
 
 /// The drain waits for the requests in flight, up to `shutdownTimeout`:
@@ -318,9 +319,14 @@ void main() {
 
   test('a listener that closes slowly holds up neither a stop beyond its '
       'timeout nor one that is forced', () async {
+    if (dartIoOnly('the native engines listen by themselves') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
     for (final forced in [false, true]) {
       final app = build();
       await app.boot();
+      addTearDown(app.shutdown);
       final slow = SlowToClose();
       final engine = ServerEngine(
         app,
@@ -344,7 +350,6 @@ void main() {
       await stopping;
       expect(watch.elapsedMilliseconds, lessThan(forced ? 5000 : 1200));
       slow.closed.complete();
-      await app.shutdown();
     }
   });
 
