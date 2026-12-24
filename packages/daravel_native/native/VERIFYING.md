@@ -56,6 +56,7 @@ PostgreSQL, records of all sizes around the edge of the room there is.
 ```sh
 cd model
 cargo run --release -- all 7 4    # scene, depth, threads
+KQUEUE=1 cargo run --release -- all 7 4    # the same on the poll of macOS
 ./broken.sh                       # and that it finds what it is for
 ```
 
@@ -88,7 +89,11 @@ Some scenes are small enough to be run to the end. The others go to a depth.
 `build.rs` lists the repairs that `broken.sh` takes out, and all are faults
 that the core had, or would have without that line.
 
-Not in it: Windows and macOS, bodies in chunks, `100 Continue`, heads
+With `KQUEUE=1` the poll tells of what there is to read and of the room to
+write in an event each, with the listener between the two, as a kqueue may. That
+is from reading mio and the manual, not seen on macOS.
+
+Not in it: Windows, the rest of macOS, bodies in chunks, `100 Continue`, heads
 that come in pieces and their time, a part of an answer that is neither the
 first nor the last, the word that all of an answer is sent (`FLUSHED`), a socket
 that Dart reads no more and whose own side it ends then, the helper thread

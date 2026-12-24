@@ -11,8 +11,11 @@ for pair in place:two-sockets unread:one-client ended:one-client pause:one-socke
   idle-place:limit unserved:limit unserved-unread:limit left:limit reset:limit no-room:full \
   local-end:local local-left:local local-room:local \
   along:told tell-closed:told end-again:told-far words:words words:local deaf:words deaf:local \
-  joined:one-client short-http:one-client short-pipe:one-socket short-pipe:local; do
+  joined:one-client short-http:one-client short-pipe:one-socket short-pipe:local \
+  behind:two-clients; do
   name=${pair%:*}
+  # What only a kqueue brings about.
+  if [ "$name" = behind ]; then export KQUEUE=1; fi
   # Through cargo, wherever it builds. A run that fails for another reason, or
   # does not start, has found nothing.
   BREAK=$name cargo build --release --locked --quiet

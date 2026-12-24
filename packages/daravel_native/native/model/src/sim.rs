@@ -6,6 +6,9 @@
 //! for now, once for each time something changes; a write that did not fit
 //! wakes when there is room; what came before a reset can still be read, then
 //! the error comes once, then the end.
+//!
+//! With `KQUEUE=1` the poll tells as that of macOS does: of what there is to
+//! read and of the room to write in an event each, and others come between.
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -204,15 +207,15 @@ pub mod mio {
     pub mod event {
         use super::Token;
 
-        /// With the bits of epoll, read as mio reads them.
+        /// As mio reads the bits of epoll, or the filter and flags of kqueue.
         #[derive(Default)]
         pub struct Event {
             pub token: usize,
             pub input: bool,
             pub output: bool,
             pub error: bool,
-            pub hup: bool,
-            pub rdhup: bool,
+            pub read_closed: bool,
+            pub write_closed: bool,
         }
         impl Event {
             pub fn token(&self) -> Token {
@@ -228,10 +231,10 @@ pub mod mio {
                 self.error
             }
             pub fn is_read_closed(&self) -> bool {
-                self.hup || self.input && self.rdhup
+                self.read_closed
             }
             pub fn is_write_closed(&self) -> bool {
-                self.hup || self.output && self.error || self.error && !self.input
+                self.write_closed
             }
         }
     }
@@ -258,28 +261,49 @@ pub mod mio {
         pub fn poll(&mut self, events: &mut Events, _: Option<super::time::Duration>) -> io::Result<()> {
             events.0.clear();
             super::with(|w| {
+                let mut listener = None;
                 if std::mem::take(&mut w.listener_ready)
                     && let Some(token) = w.listener
                     && !w.waiting.is_empty()
                 {
-                    events.0.push(event::Event { token, input: true, ..Default::default() });
+                    listener = Some(event::Event { token, input: true, ..Default::default() });
                 }
+                let kqueue = std::env::var_os("KQUEUE").is_some();
+                if !kqueue {
+                    events.0.extend(listener.take());
+                }
+                let mut rooms = Vec::new();
                 for id in std::mem::take(&mut w.ready) {
                     let Some(s) = w.socks.get(&id) else { continue };
                     let Some(token) = s.token else { continue };
-                    let both = s.fin && (s.shut || s.local);
-                    let e = event::Event {
-                        token,
-                        input: !s.inbox.is_empty() || s.fin || s.reset,
-                        output: s.watched && (s.reset || s.stage == super::Stage::Up && s.room > 0),
-                        error: s.reset && !s.error_told,
-                        hup: s.reset || both,
-                        rdhup: s.fin || s.reset,
-                    };
-                    if e.input || e.output || e.hup {
-                        events.0.push(e);
+                    let input = !s.inbox.is_empty() || s.fin || s.reset;
+                    let output = s.watched && (s.reset || s.stage == super::Stage::Up && s.room > 0);
+                    let error = s.reset && !s.error_told;
+                    if kqueue {
+                        let all = event::Event { token, error, ..Default::default() };
+                        if input {
+                            events.0.push(event::Event { input, read_closed: s.fin || s.reset, ..all });
+                        }
+                        if output {
+                            let write_closed = s.reset || s.shut || s.local && s.fin;
+                            rooms.push(event::Event { token, output, error, write_closed, ..Default::default() });
+                        }
+                        continue;
+                    }
+                    let hup = s.reset || s.fin && (s.shut || s.local);
+                    if input || output || hup {
+                        events.0.push(event::Event {
+                            token,
+                            input,
+                            output,
+                            error,
+                            read_closed: hup || input && s.fin,
+                            write_closed: hup || output && error || error && !input,
+                        });
                     }
                 }
+                events.0.extend(listener);
+                events.0.extend(rooms);
             });
             Ok(())
         }
