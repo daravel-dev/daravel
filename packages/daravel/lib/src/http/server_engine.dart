@@ -1841,8 +1841,12 @@ final class ServerEngine {
   /// at most.
   void _countShed(String method, String path) {
     _shed++;
-    if (_gate case final gate?) {
-      gate.refused(heldUs: _heldUs(gate));
+    // Not when only [ServeOptions.maxInFlight] refuses it.
+    final most = options.maxInFlight;
+    if (most == null ||
+        _inFlight < most ||
+        _lineWaitUs() > (options.maxQueueDelay?.inMicroseconds ?? 0)) {
+      _gate?.refused();
     }
     onShed?.call();
     final now = DateTime.now().millisecondsSinceEpoch;

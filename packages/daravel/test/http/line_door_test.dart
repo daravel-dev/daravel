@@ -341,21 +341,6 @@ void main() {
     expect(worker.refused, 100);
   });
 
-  test('refusals for something else are no storm for a line that the server '
-      'itself makes either', () async {
-    final worker = _Worker(limitMs: 30, most: 8);
-    worker
-      ..come(100)
-      ..come(1);
-    for (final ms in [31, 32]) {
-      await worker.until(ms.toDouble());
-      // HTTP_MAX_IN_FLIGHT refuses it, and nobody would wait for the pool.
-      worker.gate.refused(heldUs: 0);
-    }
-    await worker.until(200);
-    expect(worker.served, 2);
-  });
-
   test('a line that has ended takes with it what others were refused for: who '
       'comes next stays', () async {
     final worker = _Worker(limitMs: 30)..come(31.5);
