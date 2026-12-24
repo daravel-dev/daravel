@@ -573,6 +573,7 @@ void main() {
       int slow = 1,
       Duration queryTimeout = const Duration(seconds: 5),
       Duration connectTimeout = const Duration(seconds: 5),
+      Map<int, CancellationToken> works = const {},
     }) async {
       final server = _Server();
       final driver = await open(
@@ -584,7 +585,10 @@ void main() {
       server.hold();
       final heads = [for (var i = 0; i < pool; i++) ask(driver, i)];
       await until(() => server.asked.length == pool);
-      final batch = [for (var i = 0; i < 3 * pool; i++) ask(driver, 10 + i)];
+      final batch = [
+        for (var i = 0; i < 3 * pool; i++)
+          works[10 + i]?.run(() => ask(driver, 10 + i)) ?? ask(driver, 10 + i),
+      ];
       server.release();
       await all(heads);
       await until(() => server.asked.length == 4 * pool);
@@ -910,6 +914,135 @@ void main() {
         isA<pg.ServerException>().having((e) => e.code, 'code', '57014'),
       ]);
       expect(server.asked, hasLength(9), reason: 'no third time');
+    });
+
+    test(
+      'and is past its time again, on a server that does not cancel it: it '
+      'keeps its place until its connection is closed, and no longer',
+      () async {
+        final (server, driver, batch) = await run(
+          queryTimeout: const Duration(milliseconds: 400),
+          connectTimeout: const Duration(milliseconds: 400),
+        );
+        await until(() => server.asked.length == 9);
+        server.heedsCancel = false;
+        final first = all([batch.first]);
+        expect(await all(batch.skip(1)), [11, 12, 13, 14, 15]);
+        await until(() => server.cancels == 2);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(driver.poolUsage()!.inUse, 1);
+        expect(await first, [isA<TimeoutException>()]);
+        await until(() => driver.poolUsage()!.inUse == 0);
+        server.open(answerHeld: false);
+        // Each has a connection of its own, so both places are there.
+        final end = Completer<void>();
+        final alone = [
+          for (var i = 0; i < 2; i++) driver.transaction((_) => end.future),
+        ];
+        await until(() => driver.poolUsage()!.inUse == 2);
+        end.complete();
+        await Future.wait(alone);
+        expect(driver.poolUsage()!.inUse, 0);
+        expect(server.sessions, 3);
+      },
+    );
+
+    test('and runs again behind another whose own cancel then fails is not '
+        'told of that', () async {
+      CancellationToken work(int time) =>
+          CancellationToken()..expireIn(Duration(milliseconds: time), 'work');
+      final (server, _, batch) = await run(
+        slow: 2,
+        connectTimeout: const Duration(milliseconds: 300),
+        works: {10: work(600), 12: work(4000)},
+      );
+      server.hitsBoth();
+      await until(() => server.asked.length == 9);
+      expect(server.asked.last, 10);
+      final passedOn = server.passesOn = Completer<void>();
+      server.heedsCancel = false;
+      // The first has no time left, and its answer comes all the same.
+      await until(() => server.cancels == 2);
+      server.holdOnly({12});
+      expect(await batch[0], 10);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      server.open();
+      expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+      passedOn.complete();
+    });
+
+    test('and waits behind another to run again has no more time than its '
+        'work', () async {
+      final watch = Stopwatch()..start();
+      final (server, driver, batch) = await run(
+        slow: 2,
+        works: {
+          12: CancellationToken()
+            ..expireIn(const Duration(milliseconds: 500), 'work'),
+        },
+      );
+      server.hitsBoth();
+      expect(await all([batch[2]]), [isA<TimeoutException>()]);
+      expect(watch.elapsedMilliseconds, inInclusiveRange(450, 1500));
+      expect(server.asked.where((n) => n == 12), hasLength(1));
+      server.open();
+      expect(await batch[0], 10);
+      await until(() => driver.poolUsage()!.inUse == 0);
+    });
+
+    test('and runs again long after a cancel that the server never passed on '
+        'is not told of that one either', () async {
+      final (server, _, batch) = await run(
+        slow: 2,
+        connectTimeout: const Duration(milliseconds: 100),
+      );
+      server.hitsBoth();
+      final passedOn = server.passesOn = Completer<void>();
+      await until(() => server.asked.length == 9);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      server.holdOnly({12});
+      await until(() => server.asked.length == 10);
+      server.cancelHeld();
+      await until(() => server.asked.length == 11);
+      server.open();
+      expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+      passedOn.complete();
+    });
+
+    test('and has no time left for it is told so at its time, and not once the '
+        'cancel was passed on', () async {
+      final (server, _, batch) = await run(
+        queryTimeout: const Duration(milliseconds: 130),
+      );
+      server
+        ..passesOn = Completer<void>()
+        ..cancelTakes = const Duration(milliseconds: 45);
+      expect(await all([batch.first]), [isA<TimeoutException>()]);
+      server.passesOn!.complete();
+    });
+
+    test('and is stopped by the server itself each time, while the cancel may '
+        'still come: that is its answer after the third', () async {
+      final (server, _, batch) = await run();
+      server.passesOn = Completer<void>();
+      await until(() => server.asked.length == 9);
+      server
+        ..answers[10] = ((right) => [
+          for (final message in _split(right).takeWhile((m) => m[0] != 0x44))
+            ...message,
+          ...Reply.error('57014', 'canceling statement due to its timeout'),
+          ...Reply.ready(),
+        ])
+        ..open();
+      expect(await all([batch.first]), [
+        isA<pg.ServerException>().having(
+          (e) => e.message,
+          'message',
+          contains('due to its timeout'),
+        ),
+      ]);
+      expect(server.asked.where((n) => n == 10), hasLength(3));
+      server.passesOn!.complete();
     });
 
     test('and is hit by the cancel once more, which came late: nobody is told '
@@ -1830,7 +1963,7 @@ final class _Server {
   /// How long a session takes for each answer, by its number.
   Duration Function(int session)? takes;
 
-  /// While it is not completed, a cancel that was obeyed does not end its own
+  /// While it is not completed, a cancel does not end its own
   /// connection: whoever sent it does not know that it was passed on.
   Completer<void>? passesOn;
 
@@ -1839,6 +1972,14 @@ final class _Server {
 
   /// Whether a cancel hits all that wait, and not only the first.
   bool cancelsAll = false;
+
+  /// A cancel hits all that wait, and each hears of it by itself, the first
+  /// one first: so that one also runs again before the next.
+  void hitsBoth() {
+    cancelsAll = true;
+    cancelTakes = const Duration(milliseconds: 25);
+    takes = (_) => cancelTakes;
+  }
 
   /// Answers other than the right one, by the value.
   final Map<int, List<int> Function(List<int> right)> answers = {};
@@ -1947,10 +2088,9 @@ final class _Server {
     final tags = Expando<Uint8List>();
     Future<void> onCancel(Uint8List request) async {
       cancels++;
-      if (!heedsCancel) {
-        return;
+      if (heedsCancel) {
+        _cancel(_open[ByteData.sublistView(request).getInt32(12)]);
       }
-      _cancel(_open[ByteData.sublistView(request).getInt32(12)]);
       await passesOn?.future;
     }
 

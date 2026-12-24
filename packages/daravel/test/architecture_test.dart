@@ -629,6 +629,8 @@ const Map<String, String> _knownFutureFields = {
   'database/database_manager.dart:free': 'completed with no error',
   'database/database_manager.dart:last': 'a chain that never fails',
   'database/database_manager.dart:rollbacks': 'completed with no error',
+  'database/postgres/pg_connection.dart:_blocked':
+      'never fails (it is _cancelling, and what comes after it)',
   'database/postgres/pg_connection.dart:_cancelling':
       'never fails (it closes the connection instead)',
   'database/postgres/pg_connection.dart:_closed': 'completed with no error',
@@ -680,6 +682,7 @@ const Map<String, String> _knownFutureFields = {
       'the server socket, one owner (stop, HttpServer.close); never fails',
   'http/graceful_server_socket.dart:_finishing':
       'the server socket, one owner (stop, HttpServer.close); never fails',
+  'http/graceful_server_socket.dart:_isFinishing': 'completed with no error',
   'http/graceful_server_socket.dart:_isFull':
       'completed with no error; awaited by the stop of the socket only',
   'http/handler_gate.dart:turn':
@@ -697,6 +700,7 @@ const Map<String, String> _knownFutureFields = {
   'http/server_engine.dart:_closed': 'completed with no error',
   'http/server_engine.dart:_idle':
       'completed with no error; awaited by the drain of stop() only',
+  'http/server_engine.dart:_force': 'completed with no error',
   'http/server_engine.dart:_grace':
       'completed with no error; awaited by the drain of stop() only',
   'http/server_engine.dart:_arrival': 'completed with no error',
