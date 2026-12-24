@@ -3,9 +3,13 @@ build/
 coverage/
 .dart_tool/
 # Import Daravel's tests by relative path.
+test/core/json_cells_test.dart
+test/core_websocket_suite_test.dart
 test/daravel_http_suite_test.dart
 test/native_lifecycle_test.dart
+test/native_stop_test.dart
 test/native_swap_test.dart
+test/native_workers_test.dart
 test/fixtures/
 # Checks of the core for those who work on it.
 native/model/
