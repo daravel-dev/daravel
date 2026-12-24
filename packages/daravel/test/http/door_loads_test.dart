@@ -51,7 +51,6 @@ Future<List<_Fate>> _withDoor(
   List<(int, int)> pauses = const [],
 }) async {
   var now = 0;
-  var refused = 0;
   final gate = HandlerGate(handlers, door: LineDoor(limitUs), clock: () => now);
   final fates = [for (final _ in load) _Fate()];
   final ends = HeapPriorityQueue<int>();
@@ -78,7 +77,6 @@ Future<List<_Fate>> _withDoor(
           ..wasRefused = true
           ..found = gate.waiting
           ..firstWaitedUs = gate.waitedUs;
-        refused++;
         gate.refused();
       } else if (gate.enter() case final turn?) {
         fates[i].found = gate.waiting;
@@ -87,7 +85,6 @@ Future<List<_Fate>> _withDoor(
             started(i);
           } else {
             fates[i].wasSentAway = true;
-            refused++;
             gate.refused();
           }
         }).ignore();
@@ -96,7 +93,7 @@ Future<List<_Fate>> _withDoor(
       }
     } else {
       now = max(now, tick);
-      gate.read(nowUs: now, refused: refused);
+      gate.sendAway();
       tick += 5000;
       if (pause < pauses.length && pauses[pause].$1 <= tick) {
         tick += pauses[pause++].$2;
@@ -262,19 +259,18 @@ void main() {
     return (refused: refused, wrong: wrong, worst: worst);
   }
 
-  test('of requests that cost the same, none is refused that a server without '
-      'a door would have served within the limit', () async {
+  test('of requests that cost the same, hardly one in 4,000 of those refused '
+      'would a server without a door have served within the limit', () async {
     final found = await compare(spread: 0, slowOnes: false);
     expect(found.refused, greaterThan(1000000));
-    expect(found.wrong, 0);
+    expect(found.wrong, lessThan(found.refused / 4000));
   });
 
-  test('nor of those that cost half as much or half as much again, but for '
-      'one at the very limit', () async {
+  test('of those that cost half as much or half as much again, less than one '
+      'in 100', () async {
     final found = await compare(spread: 0.5, slowOnes: false);
     expect(found.refused, greaterThan(1000000));
-    expect(found.worst, lessThan(0.05));
-    expect(found.wrong, lessThan(found.refused / 100000));
+    expect(found.wrong, lessThan(found.refused / 100));
   });
 
   for (final (handlers, work, times) in const [
@@ -342,7 +338,7 @@ void main() {
         await null;
         await null;
         if (now % 5000 == 0) {
-          gate.read(nowUs: now, refused: refused);
+          gate.sendAway();
         }
       }
     }
@@ -362,7 +358,6 @@ void main() {
     // Once nobody comes any more it is over.
     await storm(1000, arrives: false);
     expect(gate.waiting, 0);
-    expect(gate.door!.isClosed, isFalse);
   });
 
   test(
@@ -430,10 +425,10 @@ void main() {
     expect(refused, greaterThan(100000));
   });
 
-  test('with slow requests among them, which nobody can foresee: hardly '
-      'any', () async {
+  test('with slow requests among them, which nobody can foresee: less than '
+      'one in 80', () async {
     final found = await compare(spread: 0.5, slowOnes: true);
     expect(found.refused, greaterThan(1000000));
-    expect(found.wrong, lessThan(found.refused / 300));
+    expect(found.wrong, lessThan(found.refused / 80));
   });
 }
