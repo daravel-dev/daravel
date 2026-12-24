@@ -21,6 +21,20 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ### Fixed
 
+## 1.33.1
+
+### Fixed
+
+- PostgreSQL: a `DB.transaction` inside another fails again when its savepoint is gone, because SQL of the application had ended the transaction and begun another, or had gone back to or released an older savepoint. Its caller was told success, also when its rows were not saved, and its `DB.afterCommit` callbacks ran. Since 1.33.0; `DB_PGSQL_CLIENT=package` was not affected.
+- PostgreSQL: a transaction whose connection was closed before its `COMMIT` was sent, since the cancel of a statement before it did not get through, fails with that reason and not with an `UnknownCommitException`: nothing of it was saved. Since 1.33.0; `DB_PGSQL_CLIENT=package` was not affected.
+- A request that waited for a handler (`HTTP_MAX_CONCURRENCY`) when the server was stopped with force, or when `SHUTDOWN_TIMEOUT` was over, is not started any more. Its connection was closed, and its handler ran all the same once the one before it had ended: whoever sent it again had it done twice. Since 1.29.0.
+- `dart:io`: a stop on a machine under heavy load answers all of the thousands that had connected. The refusals waited for their turn in a line, and the last of it was reset when `SHUTDOWN_TIMEOUT` was over: with 30 busy processes for each core some hundred of 2,500 clients heard nothing. Where the time is too short even for the refusals, that still happens, and the stop ends in time.
+- `dart:io`: `SHUTDOWN_TIMEOUT` ends a stop also while the requests that arrived leave no turn to its timer, whenever their connections were made. In a test with 300 open connections whose requests came during the stop, one of 600 ms took 3.3 seconds.
+
+### Changed
+
+- `dart:io`: of the connections a server takes in when it stops, it serves the oldest as long as it keeps up and for half of the time that is left at most. Once it had to refuse a request for `HTTP_MAX_QUEUE_DELAY`, or that half is over, or the refusals need all the time there is (reckoned from what it cost to accept the connections), all others get their `503` with `Retry-After` at once. It went on for three quarters of the time and refused who was left in portions, and served and refused by turns while it was behind. In a storm more get a `503` than before, and the stop ends sooner; a burst it can serve is served whole on a busier machine than before.
+
 ## 1.33.0
 
 These are the changes since 1.32.1. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project, or name `^1.33.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.33 requires Dart 3.14 or later, as 1.32 does.

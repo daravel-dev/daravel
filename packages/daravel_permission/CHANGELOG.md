@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.33.1
+
+- Version aligned with Daravel 1.33.1; see the [changelog](https://github.com/daravel-dev/daravel/blob/v1.33.1/CHANGELOG.md#1331).
+
 ## 1.33.0
 
 - Version aligned with Daravel 1.33.0; see the [changelog](https://github.com/daravel-dev/daravel/blob/v1.33.0/CHANGELOG.md#1330).
