@@ -319,4 +319,30 @@ void main() {
       }
     });
   });
+
+  test('A statement is read again after sql_mode has changed', () async {
+    final db = driver();
+    await db.connect();
+    const text = "SELECT 'a' || ? AS v";
+    Future<Object?> value(QueryExecutor on) async =>
+        (await on.select(text, ['1'])).single['v'];
+
+    final mode = (await db.select('SELECT @@sql_mode AS m')).single['m'];
+    for (final set in [
+      "SET SESSION sql_mode = 'PIPES_AS_CONCAT'",
+      "set @@session.sql_mode='PIPES_AS_CONCAT'",
+      "SET time_zone = '+00:00', SQL_MODE = 'PIPES_AS_CONCAT'",
+    ]) {
+      expect(await value(db), 1, reason: 'before $set');
+      await db.unprepared(set);
+      expect(await value(db), 'a1', reason: set);
+      await db.unprepared("SET SESSION sql_mode = '$mode'");
+      expect(await value(db), 1, reason: 'after $set');
+      await db.transaction((tx) async {
+        expect(await value(tx), 1);
+        await UnpreparedExecutor.run(tx, set);
+        expect(await value(tx), 'a1', reason: 'in a transaction, $set');
+      });
+    }
+  });
 }

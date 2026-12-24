@@ -1287,7 +1287,7 @@ class MySQLConnection {
     try {
       if (params == null || params is List && params.isEmpty) {
         if (_autoPreparedStmtCache.isNotEmpty &&
-            (_changesSchema(query) || _mayChangeDatabase(query))) {
+            (_changesSchema(query) || _mayChangeMeaning(query))) {
           return null;
         }
         stmt = null;
@@ -1517,7 +1517,7 @@ class MySQLConnection {
     }
 
     if (_autoPreparedStmtCache.isNotEmpty &&
-        (_changesSchema(query) || _mayChangeDatabase(query))) {
+        (_changesSchema(query) || _mayChangeMeaning(query))) {
       _invalidateAutoPreparedStmts();
     }
 
@@ -2238,20 +2238,24 @@ class MySQLConnection {
       };
 
   /// `USE` as a word that is not part of an index hint, and MariaDB's
-  /// `EXECUTE`, whose text was given before.
-  static final _otherDatabase = RegExp(
-      r'(?<![a-z_$])(?:use(?!\s+(?:index|key)\b)|execute)(?![a-z0-9_$])',
+  /// `EXECUTE`, whose text was given before; or `sql_mode`.
+  static final _otherMeaning = RegExp(
+      r'(?<![a-z_$])(?:use(?!\s+(?:index|key)\b)|execute|sql_mode)'
+      r'(?![a-z0-9_$])',
       caseSensitive: false);
 
-  /// Daravel: whether [query], a text that is sent as it is, may choose
-  /// another database for the connection. A prepared statement belongs to
-  /// the database it was prepared in: the server keeps reading that one's
-  /// tables, so after `USE` each is prepared again. A `use` in a string or
-  /// a comment counts too: that costs a prepare, no more.
+  /// Daravel: whether [query], a text that is sent as it is, may change what
+  /// a prepared statement means.
+  ///
+  /// It belongs to the database it was prepared in: the server keeps reading
+  /// that one's tables, so after `USE` each is prepared again. And the server
+  /// reads its text by the `sql_mode` of that moment (`PIPES_AS_CONCAT`,
+  /// `ANSI_QUOTES`). Either word in a string or a comment counts too: that
+  /// costs a prepare, no more.
   ///
   /// The usual statements hold a `USE` only behind a `;`, so the others are
   /// the only ones read by the expression without one.
-  static bool _mayChangeDatabase(String query) {
+  static bool _mayChangeMeaning(String query) {
     if (query.length < 4) {
       return false;
     }
@@ -2262,7 +2266,7 @@ class MySQLConnection {
       0x69 || 0x77 || 0x64 => true, // insert, with, delete
       _ => false,
     };
-    return (!alone || query.contains(';')) && _otherDatabase.hasMatch(query);
+    return (!alone || query.contains(';')) && _otherMeaning.hasMatch(query);
   }
 
   void _invalidateAutoPreparedStmts() {
