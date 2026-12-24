@@ -208,7 +208,8 @@ final class PostgresDriver
   /// [PostgresClient.daravel] shares. A read then waits for those before it on
   /// its connection, 50 milliseconds at most behind a slow one while statements
   /// on another end sooner: that one is cancelled, which undoes it, and runs
-  /// once more after them, alone. A connection that is lost without a word fails all of them.
+  /// once more after them, alone. A connection that is lost without a word
+  /// fails all of them.
   ///
   /// Shared is only what looks harmless: one plain `SELECT` outside a
   /// transaction, without a lock and with no call but of well-known functions
