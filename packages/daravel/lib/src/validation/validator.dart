@@ -632,7 +632,7 @@ final class Validator {
   }) {
     final _Planned(:path, rules: ruleList, :patterns) = planned;
     final ValidationContext(:present, :value, :numeric) = context;
-    final isEmptyString = value is String && value.trim().isEmpty;
+    final isEmptyString = value is String && isBlank(value);
 
     for (var i = from; i < ruleList.length; i++) {
       final rule = ruleList[i];
