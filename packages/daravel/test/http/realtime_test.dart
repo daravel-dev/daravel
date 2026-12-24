@@ -387,7 +387,8 @@ void main() {
       final slow = app.container.make<SlowClients>();
       final event = 'x' * 16384;
       // The source keeps being read; what the client does not take is
-      // counted, and past 64 KiB the stream ends and the source goes.
+      // counted, and when it stays past 64 KiB, or comes to four times
+      // that, the stream ends and the source goes.
       for (var i = 0; i < 20000 && !cancelled.isCompleted; i++) {
         source.add(event);
         await Future<void>.delayed(Duration.zero);
@@ -419,12 +420,10 @@ void main() {
       expect(cancelled.isCompleted, isFalse);
       await source.close();
       expect(await readToEnd(chunks), 'event: update\ndata: </stream>\n\n');
-      // Windows tells of a write later than the one turn that the stream
-      // waits, so several events at once still end it there.
-    }, testOn: '!windows');
+    });
 
-    test('a source that never lets the event loop turn is held at the limit '
-        'while a client is behind', () async {
+    test('a source that never lets the event loop turn is held at four times '
+        'the limit while a client is behind', () async {
       var made = 0;
       Stream<Object?> endless() async* {
         while (made < 100000) {
@@ -439,7 +438,7 @@ void main() {
         maxBufferedBytes: 10000,
       ).listen((_) {})..pause();
       await pumpEventQueue();
-      expect(made, lessThan(20));
+      expect(made, lessThan(45));
       await body.cancel();
 
       // Nor does it take a burst of one turn.
@@ -455,7 +454,7 @@ void main() {
         taken++;
         burst.add('x' * 1000);
       }
-      expect(taken, lessThan(20));
+      expect(taken, lessThan(45));
       await stalled.cancel();
       await burst.close();
     });

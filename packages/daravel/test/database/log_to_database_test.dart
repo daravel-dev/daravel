@@ -11,6 +11,8 @@ import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// `DARAVEL_TEST_PG=postgres://daravel:secret@127.0.0.1:5432/daravel_test`;
 /// SQLite alone without it.
 final String? _url = Platform.environment['DARAVEL_TEST_PG'];
@@ -32,7 +34,7 @@ void _tests({required bool postgres}) {
 
   setUp(() async {
     final dir = Directory.systemTemp.createTempSync('daravel_log_to_database');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(dir));
     env = postgres
         ? {'DB_CONNECTION': 'pgsql', 'DB_URL': _url!}
         : {

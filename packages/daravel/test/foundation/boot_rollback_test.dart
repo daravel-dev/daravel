@@ -7,6 +7,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// What happened, in order.
 final List<String> trace = [];
 
@@ -745,7 +747,7 @@ void main() {
     /// Runs [body], and gives what it wrote to stderr.
     Future<String> onStderr(Future<void> Function() body) async {
       final dir = Directory.systemTemp.createTempSync('daravel_stderr');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDirectory(dir));
       final file = File('${dir.path}/err');
       final sink = file.openWrite();
       await IOOverrides.runZoned(body, stderr: () => _Stderr(sink));

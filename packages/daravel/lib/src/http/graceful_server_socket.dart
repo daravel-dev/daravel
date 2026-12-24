@@ -236,8 +236,9 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   /// Whether there is no time left to serve those of the last call that are
   /// handed on now, and they are better refused: once three quarters of what
-  /// there was when it ended have gone by. The last quarter is for the
-  /// answers, to them and to those before them.
+  /// there was when it ended have gone by, or will have when those before them
+  /// are served. The last quarter is for the answers, to them and to those
+  /// before them.
   bool get isLate => _isLate;
   bool _isLate = false;
 
@@ -247,20 +248,22 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// Completes when no more can be taken in on the last call.
   final Completer<void> _isFull = Completer<void>();
 
+  /// Completes with [finish]: nothing of [stopAccepting] is waited for then.
+  final Completer<void> _isFinishing = Completer<void>();
+
   late int? Function() _room;
 
   /// How many may wait until the files are looked at again.
   int _roomUntil = 0;
 
   /// A sixteenth of the room at a time, for the other workers take from it as
-  /// well, and at the same moment; what is left once that is little is not
-  /// worth a look for each.
+  /// well, and at the same moment: up to 16 of them never take more than there
+  /// is. What is left once that is less than one is not taken.
   void _lookForRoom() {
     final room = _room() ?? mostWaiting - _waiting.length;
     _roomUntil = math.min(
       mostTakenIn,
-      _waiting.length +
-          (room < 32 ? 0 : math.min(math.max(room ~/ 16, 16), 512)),
+      _waiting.length + math.min(room ~/ 16, 512),
     );
   }
 
@@ -274,26 +277,32 @@ final class GracefulServerSocket extends StreamView<Socket>
     _room = room;
     _lookForRoom();
     _isLastCall = true;
-    final half = within ~/ 2;
-    await _takeIn(half < lastCall ? half : lastCall);
+    if (_waiting.length < _roomUntil) {
+      final half = within ~/ 2;
+      await _takeIn(half < lastCall ? half : lastCall);
+    }
     final left = within - watch.elapsed;
-    await _closeListeners().timeout(
-      left.isNegative ? Duration.zero : left,
-      onTimeout: () {},
-    );
+    await Future.any([_closeListeners(), _isFinishing.future])
+        .timeout(left.isNegative ? Duration.zero : left, onTimeout: () {});
     _isLastCall = false;
     // A few at a time, so that what else there is to do is done as well: the
     // answers to those before them, and the timers of the stop.
     final ended = watch.elapsed;
     final late = ended + (within - ended) * 0.75;
+    var before = ended;
+    var turn = Duration.zero;
     while (_waiting.isNotEmpty) {
-      _isLate = watch.elapsed > late;
-      if (watch.elapsed >= within) {
+      // Those served now may take as long as those before them did.
+      final now = watch.elapsed;
+      turn = now - before;
+      before = now;
+      _isLate = _isLate || now + turn > late;
+      if (now >= within) {
         _letGo();
         break;
       }
       // To refuse one takes a fraction of what it takes to serve it.
-      final most = _isHurried ? 8 * portion : portion;
+      final most = _isLate || _isHurried ? 8 * portion : portion;
       for (var n = 0; n < most && _waiting.isNotEmpty; n++) {
         _connections.add(_waiting.removeFirst());
       }
@@ -374,6 +383,7 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   Future<void> _finish() async {
     _accepting = false;
+    _isFinishing.complete();
     _portion?.cancel();
     _letGo(); // The server closes them unread anyway.
     await _closeListeners();

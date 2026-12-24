@@ -117,7 +117,11 @@ void main() {
 
   test('a declared body far above the limit is never buffered', () async {
     // The default limit (HTTP_MAX_BODY unset: 50 MiB).
-    final engine = await serve(env: Env.fromMap(const {}));
+    // No load shedding, the default of production: it answers 503 when this
+    // isolate stood still for a while.
+    final engine = await serve(
+      env: Env.fromMap(const {'HTTP_MAX_QUEUE_DELAY': 'off'}),
+    );
     // Refused from the Content-Length check before reading, and answered
     // at once (#144): the client still holds the socket and has sent 16
     // of the 60 MiB it declared. The server closes the connection after

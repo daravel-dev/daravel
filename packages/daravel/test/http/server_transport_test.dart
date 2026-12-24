@@ -889,6 +889,18 @@ void main() {
       expect(fake.listener.forced, isTrue);
     });
 
+    test('a transport whose forced close hangs is given up, and counts as '
+        'held', () async {
+      final transport = _FakeTransport('fake-stuck')..forceCloseHangs = true;
+      final (engine, fake) = await serve(
+        transport: transport,
+        engine: 'fake-stuck',
+      );
+      await engine.stop(force: true).timeout(const Duration(seconds: 10));
+      expect(fake.listener.forced, isTrue);
+      expect(engine.transportHeld, isTrue);
+    });
+
     test('the shutdown timeout bounds the wait for requests', () async {
       final transport = _FakeTransport('fake-hang')..closeHangs = true;
       final (engine, fake) = await serve(
@@ -923,6 +935,7 @@ final class _FakeTransport implements ServerTransport {
   final Object? bindError;
   final String? note;
   bool closeHangs = false;
+  bool forceCloseHangs = false;
 
   /// Whether the listener's close waits for the exchanges handed over, as
   /// a real one does.
@@ -973,6 +986,7 @@ final class _FakeTransport implements ServerTransport {
           : closeUntilAnswered
           ? Future.wait(_answers)
           : Future<void>.value(),
+      forceCloseHangs: forceCloseHangs,
     );
   }
 
@@ -985,7 +999,9 @@ final class _FakeTransport implements ServerTransport {
 }
 
 final class _FakeListener implements ServerTransportListener {
-  _FakeListener({required this.closing});
+  _FakeListener({required this.closing, required this.forceCloseHangs});
+
+  final bool forceCloseHangs;
 
   final Future<void> Function() closing;
   bool closed = false;
@@ -1004,7 +1020,12 @@ final class _FakeListener implements ServerTransportListener {
   }
 
   @override
-  Future<void> forceClose() async => forced = true;
+  Future<void> forceClose() async {
+    forced = true;
+    if (forceCloseHangs) {
+      await Completer<void>().future;
+    }
+  }
 }
 
 final class _FakeExchange implements ServerTransportExchange {

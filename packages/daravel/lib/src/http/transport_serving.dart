@@ -126,7 +126,9 @@ extension _TransportServing on ServerEngine {
       );
     } finally {
       try {
-        await listener.forceClose();
+        // Also at the end of the shutdown timeout: what it holds is released
+        // only then. One that hangs is given up.
+        await listener.forceClose().timeout(ServerEngine.mostForClosing);
       } catch (error, stackTrace) {
         _transportHeld = true;
         logger.error(

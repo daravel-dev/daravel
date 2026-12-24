@@ -7,6 +7,15 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
+/// How long work that goes on after its response may take to show what it
+/// must not do: nothing tells when it has ended, and Windows is slower.
+final _lateWork = Duration(milliseconds: Platform.isWindows ? 500 : 50);
+
+/// How long a logout may go on after the `503` of its request.
+const _logoutLimit = Duration(seconds: 10);
+
 /// A session that ended while another request ran with it: the slower one
 /// must not bring it back, and what worked for parallel requests before
 /// still does. In every driver, and with a handler of the application's own;
@@ -52,7 +61,7 @@ void main() {
         gates = {};
         entered = {};
         final base = Directory.systemTemp.createTempSync('daravel_ended');
-        addTearDown(() => base.deleteSync(recursive: true));
+        addTearDown(() => deleteTempDirectory(base));
         final started = app = _app(base.path, {...env, ...more}, (gate) async {
           entered[gate]?.complete();
           await gates[gate]?.future;
@@ -319,7 +328,7 @@ void main() {
             await Future<void>.delayed(const Duration(milliseconds: 350));
             await get('/logout', jar);
             final late = await finish();
-            await Future<void>.delayed(const Duration(milliseconds: 50));
+            await Future<void>.delayed(_lateWork);
 
             expect(late.status, 503, reason: work);
             expect(late.headers.all('set-cookie'), isEmpty, reason: work);
@@ -336,7 +345,7 @@ void main() {
           final finish = await slow('/timed?gate=a&work=logout', jar);
           await Future<void>.delayed(const Duration(milliseconds: 350));
           final late = await finish();
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await Future<void>.delayed(_lateWork);
 
           expect(late.status, 503);
           expect(await body('/who', jar), 'web 1');
@@ -353,8 +362,14 @@ void main() {
           final finish = await slow('/logout-timed?gate=token', jar);
           await Future<void>.delayed(const Duration(milliseconds: 350));
           expect((await finish()).status, 503);
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-          expect(await body('/who', stolen), 'guest');
+          // The logout still runs. Each look is with the cookie from before.
+          final waited = Stopwatch()..start();
+          var who = await body('/who', stolen.copy());
+          while (who != 'guest' && waited.elapsed < _logoutLimit) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            who = await body('/who', stolen.copy());
+          }
+          expect(who, 'guest');
         });
       }
 

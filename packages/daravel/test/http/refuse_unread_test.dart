@@ -272,6 +272,45 @@ void main() {
     expect(handed, 10);
   });
 
+  test('a request that ends its connection is refused without dart:io where '
+      'the refusal ends it as well: while the server stops', () async {
+    final server = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(server.close);
+    var isStopping = false;
+    var handed = 0;
+    server.listen((connection) {
+      // Closed with its connection.
+      // ignore: close_sinks
+      final socket = RequestFramingSocket(
+        connection,
+        refusal: (_) => utf8.encode('no'),
+        closes: () => isStopping,
+      );
+      socket.listen((_) {
+        handed++;
+        socket.add(utf8.encode('read'));
+        socket.close().ignore();
+      });
+    });
+    Future<String> ask(String head) async {
+      final one = await Socket.connect('127.0.0.1', server.port);
+      addTearDown(one.destroy);
+      one.write('$head\r\n\r\n');
+      return latin1.decode(await one.expand((bytes) => bytes).toList());
+    }
+
+    for (final head in [
+      'GET / HTTP/1.1\r\nHost: a\r\nConnection: close',
+      'GET / HTTP/1.0\r\nHost: a', // As nginx asks, unless told otherwise.
+    ]) {
+      isStopping = false;
+      expect(await ask(head), 'read');
+      isStopping = true;
+      expect(await ask(head), 'no');
+    }
+    expect(handed, 2);
+  });
+
   test('two requests at once cost the connection the cheap refusal only until '
       'the next that dart:io serves', () async {
     var isRefusing = false;

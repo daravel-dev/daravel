@@ -78,6 +78,7 @@ finish what they began, and once with peers that do nothing more. Then:
   what it did not take;
 - what a peer that Dart connected to said last comes before the error that it is
   gone, also while Dart pauses;
+- when Dart reads no more of a socket, it still hears that the peer is gone;
 - when Dart has asked whether all is sent (`WRITTEN`) and nothing waits, it is
   told, not before and once; and a side that Dart ended ends for the peer, after
   what waited;
@@ -90,10 +91,11 @@ that the core had, or would have without that line.
 Not in it: Windows and macOS, bodies in chunks, `100 Continue`, heads
 that come in pieces and their time, a part of an answer that is neither the
 first nor the last, the word that all of an answer is sent (`FLUSHED`), a socket
-that Dart pauses for good, the helper thread (Loom, below), failures of the
-system such as no more descriptors, a TCP peer that closes both ways at once, a
-poll that tells of room only when there is a good part of it, and more events in
-one poll in another order than they came. The flags of its poll are those we saw on Linux 6.8.
+that Dart reads no more and whose own side it ends then, the helper thread
+(Loom, below), failures of the system such as no more descriptors, a TCP peer
+that closes both ways at once, a poll that tells of room only when there is a
+good part of it, and more events in one poll in another order than they came.
+The flags of its poll are those we saw on Linux 6.8.
 
 ## Loom: the two threads of `ffi.rs`
 

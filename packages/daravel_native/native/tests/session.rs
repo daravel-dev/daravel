@@ -2323,6 +2323,29 @@ mod local {
         }
     }
 
+    /// Dart ends its reading while what a peer that is gone said last waits its
+    /// turn: nothing comes any more that could say so.
+    #[test]
+    fn a_socket_that_reads_no_more_hears_that_the_peer_is_gone() {
+        let mut lab = Lab::new();
+        for has_read in [true, false] {
+            let (mut peer, _place) = opened(&mut lab, if has_read { "deaf" } else { "deaf-not" });
+            peer.set_nonblocking(true).unwrap();
+            lab.say.extend(write(9, &[1; 300_000]));
+            lab.turn();
+            // More than one go takes.
+            peer.write_all(&[2; 150_000]).unwrap();
+            while has_read && peer.read(&mut [0; 65536]).is_ok() {}
+            drop(peer);
+            let first = lab.turn();
+            assert!(first.iter().all(|s| s.kind == 5), "the end waits");
+            lab.say.extend(numbered(8, 9, 2, None));
+            let said = all(&mut lab);
+            assert_eq!(said, [(6, if has_read { 32 } else { 104 }, vec![])]);
+            assert_eq!(lab.core.sockets(false), 0);
+        }
+    }
+
     #[test]
     fn a_pause_does_not_hide_that_the_peer_left() {
         let mut lab = Lab::new();

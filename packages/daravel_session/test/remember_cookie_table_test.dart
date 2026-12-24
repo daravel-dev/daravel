@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// One browser with a remember cookie, and with or without a session, over
 /// two and three requests: every kind of route, with the password changed on
 /// another device before, during or between them, and with the sessions or
@@ -130,7 +132,7 @@ final class _World {
 
   static Future<_World> start(String compat) async {
     final base = Directory.systemTemp.createTempSync('daravel_remember_table');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final gate = _Gate();
     final users = _Users(gate);
     final sessions = _Sessions();

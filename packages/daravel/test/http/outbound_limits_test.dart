@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/temp_directory.dart';
+
 /// A raw TCP server that reads a request head and then does what [answer]
 /// says with the socket. [closed] completes for each connection when the
 /// client closes or resets it: what a test checks to see that nothing is
@@ -202,7 +204,7 @@ void main() {
           socket.write('HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\n');
         });
         final dir = Directory.systemTemp.createTempSync('daravel_head_');
-        addTearDown(() => dir.deleteSync(recursive: true));
+        addTearDown(() => deleteTempDirectory(dir));
         final file = File('${dir.path}/probe');
         final kept = await factory
             .request()

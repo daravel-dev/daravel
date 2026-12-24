@@ -7,6 +7,7 @@ import 'package:dartisan_cli/dartisan_cli.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/compiled_program.dart';
 import '../../daravel/test/support/temp_directory.dart';
 
 final class Stamp implements Middleware {
@@ -131,6 +132,19 @@ Future<(int, String, String)> explain(
 }
 
 void main() {
+  // Compiled once: each run from source took a compilation, which on a busy
+  // machine alone may take a minute.
+  late Directory programs;
+  late String detached;
+  setUpAll(() async {
+    programs = await Directory.systemTemp.createTemp('route_explain_');
+    detached = await compileProgram(
+      p.join('test', 'fixtures', 'route_explain_detached.dart'),
+      programs,
+    );
+  });
+  tearDownAll(() => deleteTempDirectory(programs));
+
   test('the public command is registered on the runner', () {
     expect(
       DartisanRunner(explainedApp).commands['route:explain'],
@@ -175,7 +189,7 @@ void main() {
     for (final json in [true, false]) {
       final file = '${dir.path}/report-$json';
       final result = await Process.run(Platform.resolvedExecutable, [
-        'test/fixtures/route_explain_detached.dart',
+        detached,
         'route:explain',
         'GET',
         '/ready',
@@ -302,7 +316,7 @@ void main() {
         'not with the 1 of a miss', () async {
       final missing = p.join(dir.path, 'no-such-directory', 'report');
       final result = await Process.run(Platform.resolvedExecutable, [
-        'test/fixtures/route_explain_detached.dart',
+        detached,
         'route:explain',
         'GET',
         '/ready',

@@ -975,7 +975,9 @@ final class Application {
   StartStop _startStop({Duration? given}) => StartStop(
     stop: (why) {
       if (_hasLogger) {
-        logger.info('$why, stopping...');
+        // Bound, as each line of the log here: until the boot has ended this
+        // container is no root for the facades in a handler.
+        container.runBound(() => logger.info('$why, stopping...'));
       }
       // Booted and not serving yet: the start sees that it was asked, and
       // releases in its own order.
@@ -1005,8 +1007,8 @@ final class Application {
       await closing.done.timeout(limit, onTimeout: () {});
       return;
     }
-    logger.warning(message);
     try {
+      container.runBound(() => logger.warning(message));
       await _closeLog().timeout(limit, onTimeout: () {});
     } on Object catch (error, stackTrace) {
       _reportReleaseFailure('the logger', error, stackTrace, logClosed: true);
@@ -3536,8 +3538,8 @@ final class Application {
       starting.onParentGone = () async {
         probe.logger.warning('Parent process is gone; stopping.');
         // One SHUTDOWN_TIMEOUT for all of it: the server and the workers,
-        // then what serveWith releases; exit at its end in any case, so
-        // an orphan never lingers.
+        // then what serveWith releases. The process exits at its end in any
+        // case, so an orphan never lingers.
         final clock = Stopwatch()..start();
         Duration left() {
           final rest = options.shutdownTimeout - clock.elapsed;
@@ -3549,7 +3551,6 @@ final class Application {
           stopEmbedded(),
         ]).timeout(left(), onTimeout: () => const <void>[]);
         await released.future.timeout(left(), onTimeout: () {});
-        exit(0);
       };
       if (options.isolates <= 1) {
         probeShutDown = Future<void>.value();
@@ -4546,11 +4547,14 @@ final class Application {
             ? 'its process still runs: something of the application (a '
                   'timer, a listener, an open connection) keeps it'
             : 'it is still releasing $step';
-        logger.error(
-          'The server has stopped, but ${limit.inSeconds} s later $held. '
-          'The process ends now.',
-        );
-        await logger.close();
+        // Bound: after the release this container is no root.
+        await container.runBound(() {
+          logger.error(
+            'The server has stopped, but ${limit.inSeconds} s later $held. '
+            'The process ends now.',
+          );
+          return logger.close();
+        });
       }).catchError(
         (Object error, StackTrace stackTrace) => logger.error(
           'The time the process has to end is not limited',

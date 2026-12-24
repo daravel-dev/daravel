@@ -71,6 +71,9 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ("end-again", "pipe", "if p.shut && !std::mem::replace(&mut p.told, true) {", "if p.shut {"),
     // The last words of a peer that left while Dart paused.
     ("words", "pipe", "self.broken && !self.adopted", "false"),
+    // Found by review: Dart reads no more while those words wait their turn, and
+    // never hears that the peer is gone.
+    ("deaf", "pipe", "if p.deaf && p.broken {", "if false {"),
     // One time for what a client sends and for what it takes.
     (
         "times",

@@ -7,6 +7,9 @@ import 'dart:io';
 import 'package:daravel/daravel.dart' hide HttpException;
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+import 'support/slow_to_close.dart';
+
 /// The drain waits for the requests in flight, up to `shutdownTimeout`:
 /// `HttpServer.close` ends with the listener, not with the connections whose
 /// requests are still being handled, so [ServerEngine.stop] waits itself.
@@ -312,6 +315,42 @@ void main() {
     await draining.timeout(const Duration(seconds: 5));
     expect(await outcome, closedByServer);
     expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
+  });
+
+  test('a listener that closes slowly holds up neither a stop beyond its '
+      'timeout nor one that is forced', () async {
+    if (dartIoOnly('the native engines listen by themselves') case final why?) {
+      markTestSkipped(why);
+      return;
+    }
+    for (final forced in [false, true]) {
+      final app = build();
+      await app.boot();
+      addTearDown(app.shutdown);
+      final slow = SlowToClose();
+      final engine = ServerEngine(
+        app,
+        ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          handleSignals: false,
+          shutdownTimeout: Duration(milliseconds: forced ? 20000 : 300),
+          shared: false, // One listener.
+        ),
+        kernel: app.kernel,
+        logger: Logger(minimumLevel: LogLevel.critical),
+      );
+      await slow.boundBy(engine.start);
+      final watch = Stopwatch()..start();
+      final stopping = engine.stop();
+      if (forced) {
+        await waitFor(() => slow.isClosing);
+        await engine.stop(force: true);
+      }
+      await stopping;
+      expect(watch.elapsedMilliseconds, lessThan(forced ? 5000 : 1200));
+      slow.closed.complete();
+    }
   });
 
   test('stop(force: true) asked within the drain grace ends the '
