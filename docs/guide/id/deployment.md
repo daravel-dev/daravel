@@ -1332,8 +1332,8 @@ bertahan di sana.
 <!-- sha256:ddc9f31d6f5f -->
 
 Diukur dengan `relic`. Waktu CPU proses server per request, untuk build AOT
-yang sama di kedua engine. Halamannya adalah timeline sebuah aplikasi contoh (Eloquent dengan
-relasi, JSON); baris terakhir adalah route yang hanya mengembalikan body
+yang sama di kedua engine. Halamannya adalah timeline sebuah aplikasi contoh
+(Eloquent dengan relasi, JSON); baris terakhir adalah route yang hanya mengembalikan body
 JSON pendek. Kolom `dart:io` berisi median, kolom lainnya berisi median
 selisih tiap pasangan beserta interval 95%-nya. "A/A" adalah `dart:io` yang
 diukur terhadap dirinya sendiri, jadi kolom itu menunjukkan besarnya noise:
@@ -1357,8 +1357,9 @@ mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 ### Perbedaan dengan dart:io
 <!-- sha256:afb2cea33c99 -->
 
-Ini daftar untuk `relic`; daftar untuk core ada [di
-bawah](#core-milik-daravel-sendiri). Aplikasi yang sama memberi respons yang sama di kedua engine, dan yang
+Ini daftar untuk `relic`; daftar untuk core ada
+[di bawah](#core-milik-daravel-sendiri). Aplikasi yang sama memberi respons yang
+sama di kedua engine, dan yang
 dikerjakan Daravel di sekitar sebuah request berlaku di keduanya: pembatalan
 pekerjaannya saat timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), route idempoten,
 batas memori, dan pertukaran lewat `SIGHUP` pada `APP_PROCESSES` (dengan satu
