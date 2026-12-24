@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -12,6 +13,7 @@ import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' as pg;
 import 'package:test/test.dart';
 
+import '../support/writes_in_parts.dart';
 import 'support/fake_postgres.dart';
 
 /// Daravel's own PostgreSQL connection against a server that a test writes:
@@ -105,6 +107,36 @@ void main() {
       'at': null,
     });
   }
+
+  test('Statements larger than a socket takes in one write arrive whole, and '
+      'in their order', () async {
+    final sockets = <WritesInParts>[];
+    ClientSockets.use((host, port, {timeout}) async {
+      final socket = await RawSocket.connect(host, port, timeout: timeout);
+      sockets.add(WritesInParts(socket));
+      return sockets.last;
+    });
+    addTearDown(() => ClientSockets.use(null));
+    final sessions = <FakeSession>{};
+    final (connection, _) = await open((session, _) {
+      sessions.add(session);
+      session.send(reply);
+    });
+    final values = [for (final c in 'abcd'.split('')) c * 700000];
+    final answers = await Future.wait([
+      for (final value in values) connection.select('select', [value]),
+    ]);
+    answers.forEach(isTheReply);
+    final bound = [
+      for (final (type, body) in sessions.single.messages)
+        if (type == 'B') latin1.decode(body),
+    ];
+    expect(bound, hasLength(values.length));
+    for (final (i, value) in values.indexed) {
+      expect(bound[i].contains(value), isTrue, reason: 'statement $i');
+    }
+    expect(sockets.single.cut, greaterThan(20));
+  });
 
   test(
     'The plain socket comes from ClientSockets, one with TLS does not',

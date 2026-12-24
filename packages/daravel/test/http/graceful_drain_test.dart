@@ -112,6 +112,12 @@ Future<void> _ask(({SendPort to, int port, String path, int count}) ask) async {
   );
 }
 
+/// How many connect before the server accepts any: no more than the queue of
+/// every system holds. Linux takes 4096 of them, Windows shortens the queue
+/// without a word and refuses who comes then: such a client tries again for
+/// two seconds, and may find the port closed.
+int waiting(int onLinux) => Platform.isLinux ? onLinux : 120;
+
 Application drainApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -122,7 +128,9 @@ Application drainApp() =>
             ..get('/ping', (_) => 'pong')
             // Half a second for a hundred of them, whatever else waits.
             ..get('/busy', (_) {
-              sleep(const Duration(milliseconds: 5));
+              // Worked and not slept: on Windows a sleep of 5 ms takes 16.
+              final watch = Stopwatch()..start();
+              while (watch.elapsedMilliseconds < 5) {}
               return 'busy';
             })
             ..get('/slow', (_) async {
@@ -415,7 +423,7 @@ void main() {
         to: ports.sendPort,
         port: engine.port!,
         path: '/ping',
-        count: 400,
+        count: waiting(400),
       ));
       addTearDown(() {
         clients.kill(priority: Isolate.immediate);
@@ -429,7 +437,7 @@ void main() {
       await said.moveNext();
       await stopping;
       final answers = said.current as List<String>;
-      expect(answers, hasLength(400));
+      expect(answers, hasLength(waiting(400)));
       expect(answers.where((a) => !a.contains('200 OK')), isEmpty);
       expect(
         answers.every((a) => a.toLowerCase().contains('connection: close')),
@@ -497,7 +505,7 @@ void main() {
         to: ports.sendPort,
         port: engine.port!,
         path: '/busy',
-        count: 200,
+        count: waiting(200),
       ));
       addTearDown(() {
         clients.kill(priority: Isolate.immediate);
@@ -506,11 +514,14 @@ void main() {
       final said = StreamIterator(ports);
       await said.moveNext();
       sleep(const Duration(milliseconds: 250));
-      // A second of work.
+      // A second of work, or 600 ms.
       await engine.stop();
       await said.moveNext();
       final answers = said.current as List<String>;
-      expect(answers.where((a) => a.contains('200 OK')), hasLength(200));
+      expect(
+        answers.where((a) => a.contains('200 OK')),
+        hasLength(waiting(200)),
+      );
     });
 
     test('a refusal while it stops ends its connection: what the client sent '
@@ -549,15 +560,16 @@ void main() {
         markTestSkipped(why);
         return;
       }
-      final (_, engine) = await serving(
-        shutdownTimeout: const Duration(seconds: 1),
-      );
+      // A fifth of the work there is.
+      final count = waiting(500);
+      final timeout = Duration(milliseconds: 2 * count);
+      final (_, engine) = await serving(shutdownTimeout: timeout);
       final ports = ReceivePort();
       final clients = await Isolate.spawn(_ask, (
         to: ports.sendPort,
         port: engine.port!,
         path: '/busy',
-        count: 500,
+        count: count,
       ));
       addTearDown(() {
         clients.kill(priority: Isolate.immediate);
@@ -568,8 +580,7 @@ void main() {
       sleep(const Duration(milliseconds: 800));
       final watch = Stopwatch()..start();
       await engine.stop();
-      // Two and a half seconds of work.
-      expect(watch.elapsedMilliseconds, lessThan(1500));
+      expect(watch.elapsedMilliseconds, lessThan(timeout.inMilliseconds + 500));
       await said.moveNext();
       final answers = said.current as List<String>;
       expect(answers.where((a) => a.contains('200 OK')), isNotEmpty);

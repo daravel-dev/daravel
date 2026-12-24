@@ -352,12 +352,14 @@ void main() {
         expect(clients.map((c) => c.socket.closeCode).toSet(), {
           WebSocketStatus.goingAway,
         });
-        // The shutdown has a few timers of its own, all longer than the
-        // spread or none at all.
+        // The shutdown has a few timers of its own. Those of 1 ms are the
+        // turns in which it takes in who still waits: more of them the more
+        // often the machine is late with one.
+        const turn = Duration(milliseconds: 1);
         const spread = Duration(seconds: 2);
         final closes = [
           for (final delay in delays)
-            if (delay > Duration.zero && delay < spread) delay,
+            if (delay > turn && delay < spread) delay,
         ];
         expect(closes, hasLength(inInclusiveRange(190, 220)));
         // Random moments all over the two seconds: some of 200 in each eighth.

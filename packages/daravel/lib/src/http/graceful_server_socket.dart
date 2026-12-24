@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:meta/meta.dart';
+
 import 'open_files.dart';
 import 'server_engine.dart';
 
@@ -232,7 +234,14 @@ final class GracefulServerSocket extends StreamView<Socket>
   Future<void> stopAccepting({
     Duration within = const Duration(seconds: 4),
     int? Function()? room,
-  }) => _stopping ??= _stopAccepting(within, room ?? OpenFiles().room);
+    @visibleForTesting bool? isWindows,
+  }) {
+    _isWindows = isWindows ?? Platform.isWindows;
+    return _stopping ??= _stopAccepting(within, room ?? OpenFiles().room);
+  }
+
+  /// Whether [_takeIn] goes by what `dart:io` does on Windows.
+  bool _isWindows = Platform.isWindows;
 
   /// Whether there is no time left to serve those of the last call that are
   /// handed on now, and they are better refused: once three quarters of what
@@ -328,8 +337,15 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// as well, and one that is late was late with both. [_turns] in a row,
   /// since it reports a few sockets at a time, in turn. A turn is short, so
   /// that those who come meanwhile are fewer still: up to 16,000 a second.
+  ///
+  /// On Windows no turn is on time: a timer fires with a tick of the system's
+  /// clock, 16 ms or 32 for the one that was asked for. It need not be, since
+  /// a timer fires there only when no connection is left to report. And
+  /// `dart:io` has [_acceptedAhead] connections accepted by the system before
+  /// the isolate asks: while somebody waits, as many come in a turn.
   Future<void> _takeIn(Duration atMost) async {
     final watch = Stopwatch()..start();
+    final reported = _isWindows ? _acceptedAhead : _reported;
     for (var short = 0; short < _turns && watch.elapsed < atMost;) {
       final before = _accepted;
       final began = watch.elapsed;
@@ -337,8 +353,8 @@ final class GracefulServerSocket extends StreamView<Socket>
       if (_closing != null || _isFull.isCompleted) {
         return;
       }
-      final onTime = watch.elapsed - began < _late;
-      short = onTime && _accepted - before < _reported ? short + 1 : 0;
+      final tells = _isWindows || watch.elapsed - began < _late;
+      short = tells && _accepted - before < reported ? short + 1 : 0;
     }
   }
 
@@ -348,6 +364,9 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// A timer of 1 ms fires within the next one, too.
   static const Duration _late = Duration(milliseconds: 3);
   static const int _reported = 16;
+
+  /// `kMinIssuedAccepts` in the SDK's `eventhandler_win.h`.
+  static const int _acceptedAhead = 5;
 
   Future<void> _closeListeners() {
     return _closing ??=

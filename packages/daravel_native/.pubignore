@@ -4,6 +4,7 @@ coverage/
 .dart_tool/
 # Import Daravel's tests by relative path.
 test/core/json_cells_test.dart
+test/core/stream_socket_test.dart
 test/core_websocket_suite_test.dart
 test/daravel_http_suite_test.dart
 test/native_lifecycle_test.dart

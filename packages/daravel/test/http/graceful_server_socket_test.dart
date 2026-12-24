@@ -8,6 +8,7 @@ import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:daravel/src/http/open_files.dart';
 import 'package:test/test.dart';
 
+import 'support/slow_clock.dart';
 import 'support/slow_to_close.dart';
 
 void main() {
@@ -456,6 +457,27 @@ void main() {
     }
   }, testOn: 'linux');
 
+  test('on Windows, where a timer of 1 ms takes a tick of its clock or two, '
+      'the last call ends as well once nobody waits', () async {
+    final socket = await GracefulServerSocket.bind('127.0.0.1', 0);
+    socket.listen((connection) => connection.destroy());
+    final watch = Stopwatch()..start();
+    await onSlowClock(() => socket.stopAccepting(isWindows: true));
+    expect(watch.elapsedMilliseconds, lessThan(1000));
+    await socket.finish();
+  });
+
+  test('and it takes in who waits', () async {
+    await onSlowClock(
+      () => _lastCall(
+        (taken) => 60000 - taken,
+        least: 1500,
+        most: 1500,
+        isWindows: true,
+      ),
+    );
+  }, testOn: 'linux');
+
   test('with no file left it takes nobody in', () async {
     final slow = SlowToClose()..closed.complete();
     final socket = await slow.boundBy(
@@ -634,6 +656,7 @@ Future<void> _lastCall(
   int? Function(int taken) room, {
   required int least,
   required int most,
+  bool? isWindows,
 }) async {
   final socket = await GracefulServerSocket.bind('127.0.0.1', 0, shared: true);
   final taken = <Socket>[];
@@ -656,7 +679,10 @@ Future<void> _lastCall(
     others++;
     sinceLast = 0;
   });
-  await socket.stopAccepting(room: () => room(socket.accepted));
+  await socket.stopAccepting(
+    room: () => room(socket.accepted),
+    isWindows: isWindows,
+  );
   turns.cancel();
   clients.kill(priority: Isolate.immediate);
   expect(socket.accepted, inInclusiveRange(least, most));

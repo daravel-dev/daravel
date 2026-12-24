@@ -1120,7 +1120,8 @@ dan tidak menolak siapa pun karenanya.
 
 Server menerima sampai 4096 koneksi mendahului yang dibacanya (`backlog`
 port-nya; Linux membatasinya pada `net.core.somaxconn`, 4096 sejak Linux 5.4
-dan 128 sebelumnya: naikkan di sana). Itu cukup agar penolakan sampai ke semua
+dan 128 sebelumnya: naikkan di sana; Windows memendekkannya tanpa memberi tahu
+menjadi berapa, dan menolak yang datang saat antreannya penuh). Itu cukup agar penolakan sampai ke semua
 klien dalam badai lima kali kemampuan dua core. Yang tidak bisa dilakukannya
 untuk Anda:
 

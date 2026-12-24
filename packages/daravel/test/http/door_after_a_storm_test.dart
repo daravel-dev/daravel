@@ -10,7 +10,11 @@ void main() {
   late ServerEngine engine;
   late HttpClient client;
 
+  /// What a request for `/held` waits for.
+  late Completer<void> held;
+
   Future<void> serve(Duration maxQueueDelay) async {
+    held = Completer<void>();
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
         .withLogLevel(LogLevel.critical)
@@ -22,6 +26,10 @@ void main() {
               if (ms > 0) {
                 await Future<void>.delayed(Duration(milliseconds: ms));
               }
+              return 'done';
+            });
+            router.get('/held', (_) async {
+              await held.future;
               return 'done';
             });
           },
@@ -37,7 +45,9 @@ void main() {
         handleSignals: false,
         maxQueueDelay: maxQueueDelay,
         maxConcurrency: 1,
-        drainDelay: const Duration(seconds: 3),
+        // Longer than what is asked during a stop takes: on Windows a timer of
+        // 1 ms takes 16 or 32, and one request comes after the other.
+        drainDelay: const Duration(seconds: 12),
       ),
       kernel: app.kernel,
       logger: Logger(minimumLevel: LogLevel.critical),
@@ -48,13 +58,25 @@ void main() {
     addTearDown(() => client.close(force: true));
   }
 
-  Future<int> get(int ms) async {
+  Future<int> ask(String path) async {
     final request = await client.getUrl(
-      Uri.parse('http://127.0.0.1:${engine.port}/wait/$ms'),
+      Uri.parse('http://127.0.0.1:${engine.port}$path'),
     );
     final response = await request.close();
     await response.drain<void>();
     return response.statusCode;
+  }
+
+  Future<int> get(int ms) => ask('/wait/$ms');
+
+  Future<void> inFlight(int count) async {
+    final clock = Stopwatch()..start();
+    while (engine.inFlight != count) {
+      if (clock.elapsed > const Duration(seconds: 10)) {
+        fail('${engine.inFlight} in flight, not $count');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
   }
 
   Future<void> quiet() async {
@@ -66,12 +88,16 @@ void main() {
   test('a slow request with others behind it: whoever comes to a free handler '
       'afterwards is served', () async {
     await serve(const Duration(milliseconds: 30));
-    final first = [get(200)];
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    // Held until the 503 is there: a handler that took 200 ms was free again
+    // by then on a busy machine, and the request was served.
+    final first = [ask('/held')];
+    await inFlight(1);
     first.addAll([get(0), get(0)]);
+    await inFlight(3);
     await Future<void>.delayed(const Duration(milliseconds: 100));
     // The first in line has waited longer than the limit.
     expect(await get(0), 503);
+    held.complete();
     expect(await Future.wait(first), [200, 200, 200]);
     await quiet();
     final answers = <int>[];
