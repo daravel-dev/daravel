@@ -236,8 +236,9 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   /// Whether there is no time left to serve those of the last call that are
   /// handed on now, and they are better refused: once three quarters of what
-  /// there was when it ended have gone by. The last quarter is for the
-  /// answers, to them and to those before them.
+  /// there was when it ended have gone by, or will have when those before them
+  /// are served. The last quarter is for the answers, to them and to those
+  /// before them.
   bool get isLate => _isLate;
   bool _isLate = false;
 
@@ -286,14 +287,20 @@ final class GracefulServerSocket extends StreamView<Socket>
     // answers to those before them, and the timers of the stop.
     final ended = watch.elapsed;
     final late = ended + (within - ended) * 0.75;
+    var before = ended;
+    var turn = Duration.zero;
     while (_waiting.isNotEmpty) {
-      _isLate = watch.elapsed > late;
-      if (watch.elapsed >= within) {
+      // Those served now may take as long as those before them did.
+      final now = watch.elapsed;
+      turn = now - before;
+      before = now;
+      _isLate = _isLate || now + turn > late;
+      if (now >= within) {
         _letGo();
         break;
       }
       // To refuse one takes a fraction of what it takes to serve it.
-      final most = _isHurried ? 8 * portion : portion;
+      final most = _isLate || _isHurried ? 8 * portion : portion;
       for (var n = 0; n < most && _waiting.isNotEmpty; n++) {
         _connections.add(_waiting.removeFirst());
       }

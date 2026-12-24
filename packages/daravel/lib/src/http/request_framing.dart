@@ -118,8 +118,12 @@ final class RequestFraming {
   bool get _isBetween => _mode == _Mode.requestLine && !_heldCr;
 
   /// [take], and whether [chunk] is one whole request, no more and no less,
-  /// that a server may answer without reading on ([isWhole]).
-  ({Uint8List? handed, bool isWhole}) takeWhole(Uint8List chunk) {
+  /// that a server may answer without reading on ([isWhole]): one that is
+  /// [_plain], or any when the answer [closes] the connection.
+  ({Uint8List? handed, bool isWhole}) takeWhole(
+    Uint8List chunk, {
+    bool closes = false,
+  }) {
     final between = _isBetween;
     final before = _whole;
     final handed = take(chunk);
@@ -129,7 +133,7 @@ final class RequestFraming {
           between &&
           _isBetween &&
           _whole == before + 1 &&
-          _wasPlain &&
+          (closes || _wasPlain) &&
           identical(handed, chunk),
     );
   }
@@ -1061,7 +1065,11 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
               return;
             }
             final isAnswered = _isAnswered;
-            final (:handed, :isWhole) = _framing.takeWhole(bytes);
+            final closes = _closes?.call() ?? false;
+            final (:handed, :isWhole) = _framing.takeWhole(
+              bytes,
+              closes: closes,
+            );
             if (isWhole) {
               if (isAnswered && _mayRefuse) {
                 if (refusal(bytes) case final answer?) {
@@ -1070,7 +1078,7 @@ final class RequestFramingSocket extends Stream<Uint8List> implements Socket {
                   // Client gone.
                   _inner.done.ignore();
                   _inner.add(answer);
-                  if (_closes?.call() ?? false) {
+                  if (closes) {
                     _isRefusedForGood = true;
                     close().ignore();
                   }

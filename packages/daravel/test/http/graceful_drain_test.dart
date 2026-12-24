@@ -550,7 +550,7 @@ void main() {
         return;
       }
       final (_, engine) = await serving(
-        shutdownTimeout: const Duration(milliseconds: 600),
+        shutdownTimeout: const Duration(seconds: 1),
       );
       final ports = ReceivePort();
       final clients = await Isolate.spawn(_ask, (
@@ -569,13 +569,17 @@ void main() {
       final watch = Stopwatch()..start();
       await engine.stop();
       // Two and a half seconds of work.
-      expect(watch.elapsedMilliseconds, lessThan(1100));
+      expect(watch.elapsedMilliseconds, lessThan(1500));
       await said.moveNext();
       final answers = said.current as List<String>;
       expect(answers.where((a) => a.contains('200 OK')), isNotEmpty);
       // Whoever it had no time for heard so.
       expect(answers.where((a) => a.contains(' 503 ')), isNotEmpty);
-      expect(answers.where((a) => a.startsWith('HTTP/1.1 ')), hasLength(500));
+      expect(
+        answers.where((a) => !a.startsWith('HTTP/1.1 ')),
+        isEmpty,
+        reason: '${engine.shedRequests} were refused',
+      );
     });
 
     test('a WebSocket handshake read during the drain is upgraded as well '

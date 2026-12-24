@@ -386,6 +386,42 @@ void main() {
     await socket.finish();
   }, testOn: 'linux');
 
+  test('who is handed on is late already when it would be by the time those '
+      'before it are served', () async {
+    final socket = await GracefulServerSocket.bind(
+      '127.0.0.1',
+      0,
+      shared: true,
+    );
+    var served = 0;
+    var refused = 0;
+    socket.listen((connection) {
+      if (socket.isLate) {
+        refused++;
+      } else {
+        served++;
+        sleep(const Duration(milliseconds: 25)); // 400 ms for a portion.
+      }
+      connection.destroy();
+    });
+    final ports = ReceivePort();
+    final clients = await Isolate.spawn(_connectMany, (
+      ports.sendPort,
+      socket.port,
+    ));
+    await ports.first;
+    sleep(const Duration(milliseconds: 900));
+    // Late after a second and a half: the fourth portion would not be done.
+    await socket.stopAccepting(
+      within: const Duration(seconds: 2),
+      room: () => 60000,
+    );
+    clients.kill(priority: Isolate.immediate);
+    expect(served, inInclusiveRange(1, 3 * GracefulServerSocket.portion));
+    expect(served + refused, 1500);
+    await socket.finish();
+  }, testOn: 'linux');
+
   test('says how many files there is room for: less than are free, and less '
       'with each that is open', () async {
     // The other tests in this process open and close files as well: it takes
