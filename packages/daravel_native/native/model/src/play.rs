@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::batch::SCRATCH;
 use crate::core::{BROKEN, Core};
-use crate::http::Limits;
+use crate::http::{End, Limits};
 use crate::sim::{self, Stage};
 
 /// `usize` is a peer, in the order they came, or a request, by its place
@@ -371,6 +371,8 @@ struct Peer {
     shut: bool,
     /// When Dart closed it.
     closed: Option<u64>,
+    /// An answer said that it was the last.
+    is_last: bool,
 }
 
 impl Hash for Peer {
@@ -379,7 +381,7 @@ impl Hash for Peer {
         // Longer ago than any time there is makes no difference.
         let ago = [self.idle, self.stall, self.body].map(|t| (now - t).min(1_000_000));
         let flags = [self.is_client, self.fin, self.reset, self.connected, self.opened, self.ended];
-        let more = [self.gone, self.paused, self.deaf, self.let_go, self.silent, self.local, self.shut];
+        let more = [self.gone, self.paused, self.deaf, self.let_go, self.silent, self.local, self.shut, self.is_last];
         (self.sock, self.id, &self.sent, self.seen, self.sends, self.asked, self.owes, self.said, self.writes).hash(to);
         // Later than the time it has then makes no difference.
         let closed = self.closed.map(|t| (now - t).min(LINGER));
@@ -594,6 +596,36 @@ impl Play {
 
     /// And whether anybody was cut before its time.
     pub fn step(&mut self, m: Move) -> Is {
+        let is_there = |p: &Peer| p.is_client && p.id == 0 && sim::with(|w| w.socks.contains_key(&p.sock));
+        let there: Vec<_> = self.peers.iter().map(is_there).collect();
+        let was = self.core.census();
+        self.go(m)?;
+        // What Dart hears of the connections when it stops: each has one end,
+        // and none that the client knows better.
+        let is = self.core.census();
+        let open = self.core.open_connections() as u64;
+        if is[0] != open + is[1..].iter().sum::<u64>() {
+            return Err(format!("{open} are open, and these are the others: {is:?}"));
+        }
+        let closed = |p: &(&Peer, bool)| p.1 && !is_there(p.0);
+        let closed: Vec<_> = self.peers.iter().zip(there).filter(closed).map(|p| p.0).collect();
+        let of = |end: &[End], fits: fn(&Peer) -> bool| {
+            let n: u64 = end.iter().map(|e| is[*e as usize] - was[*e as usize]).sum();
+            match n as usize > closed.iter().filter(|p| fits(p)).count() {
+                true => Err(format!("{n} ended as {end:?}, and not so many did")),
+                false => Ok(()),
+            }
+        };
+        let left = |p: &Peer| p.fin || p.reset;
+        of(&[End::NeverUsed], |p| p.sent.is_empty())?;
+        of(&[End::Idle], |p| !p.sent.is_empty() && p.seen == p.sent.len())?;
+        of(&[End::Gone], left)?;
+        of(&[End::Answered], |p| p.is_last || p.fin || p.reset || p.seen == p.sent.len())?;
+        of(&[End::Unread], |p| p.seen < p.sent.len())?;
+        of(&[End::NeverUsed, End::Idle, End::Gone], |p| p.fin || p.reset || p.seen == p.sent.len())
+    }
+
+    fn go(&mut self, m: Move) -> Is {
         let before: Vec<_> = self.peers.iter().map(|p| self.core.waits_to_send(p.sock)).collect();
         let full = |r: &Asked| (r.peer, r.waiting >= WINDOW);
         let full: Vec<_> = self.asked.iter().map(full).collect();
@@ -727,6 +759,7 @@ impl Play {
                 (r.begun, r.in_time) = (true, self.core.holds(r.id));
                 let p = &mut self.peers[r.peer];
                 p.let_go |= r.streams;
+                p.is_last |= r.streams || self.stopped;
                 p.said += LONG * r.in_time as usize;
                 let id = r.id;
                 return self.say(answer(id, 2 | 4, LONG));
@@ -847,6 +880,7 @@ impl Play {
         let p = &mut self.peers[r.peer];
         // The connection ends with the answer when its body has not.
         p.let_go |= r.streams;
+        p.is_last |= r.streams || self.stopped;
         p.said += gets;
         self.say(answer(r.id, 0, n))
     }
@@ -915,7 +949,8 @@ impl Play {
                         || number == 400 && p.fin && p.owes > 0) =>
                 {
                     r.streams = false;
-                    p.let_go = true;
+                    // Any answer from now on says that it is the last.
+                    (p.let_go, p.is_last) = (true, true);
                 }
                 2 if !r.streams || number > 1 => return Err(format!("a body with {number}, streams: {}", r.streams)),
                 2 => {
@@ -1209,6 +1244,7 @@ impl Peer {
             asks: None,
             shut: false,
             closed: None,
+            is_last: false,
         }
     }
 

@@ -1,7 +1,7 @@
 //! A client that sends anything over a real connection, cut anywhere, to a
 //! core whose Dart side answers in every way there is: no panic, whole
 //! records only, each request settled once, and nothing said of a request
-//! that is settled.
+//! that is settled. And whoever was accepted is open, or has one end.
 #![no_main]
 use daravel_native::core::{BROKEN, Core};
 use daravel_native::http::Limits;
@@ -91,6 +91,8 @@ fuzz_target!(|b: &[u8]| {
             }
             let n = l.core.turn(&std::mem::take(&mut say), &mut to, Duration::from_micros(200));
             assert!(n != BROKEN && n >= 0);
+            let census = l.core.census();
+            assert_eq!(census[0], l.core.open_connections() as u64 + census[1..].iter().sum::<u64>());
             let mut at = 0;
             while at < n as usize {
                 let word = |i: usize| u32::from_le_bytes(to[at + i..at + i + 4].try_into().unwrap());

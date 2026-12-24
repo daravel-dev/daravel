@@ -86,7 +86,10 @@ finish what they began, and once with peers that do nothing more. Then:
 - when Dart has asked whether all is sent (`WRITTEN`) and nothing waits, it is
   told, not before and once; and a side that Dart ended ends for the peer, after
   what waited;
-- each slot is free or used, once, and only who has one waits in the queue.
+- each slot is free or used, once, and only who has one waits in the queue;
+- who was accepted is open or has one end in the census that Dart reads when it
+  stops, and nobody is said to have never asked, to have waited for its next
+  request, to have left or to be answered who has not, or had more to say.
 
 Some scenes are small enough to be run to the end. The others go to a depth.
 `build.rs` lists the repairs that `broken.sh` takes out, and all are faults
@@ -97,14 +100,14 @@ write in an event each, with the listener between the two, as a kqueue may, and
 says that a side is closed also when the core has closed it itself. That
 is from reading mio, the manual and the source of XNU, not seen on macOS.
 
-Not in it: Windows, the rest of macOS, bodies in chunks, `100 Continue`, heads
-that come in pieces and their time, a part of an answer that is neither the
-first nor the last, the word that all of an answer is sent (`FLUSHED`), a socket
-that Dart reads no more and whose own side it ends then, the helper thread
-(Loom, below), failures of the system such as no more descriptors, a TCP peer
-that closes both ways at once, a poll that tells of room only when there is a
-good part of it, and more events in one poll in another order than they came.
-The flags of its poll are those we saw on Linux 6.8.
+Not in it: Windows, the rest of macOS, the end that Dart forces, bodies in
+chunks, `100 Continue`, heads that come in pieces and their time, a part of an
+answer that is neither the first nor the last, the word that all of an answer is
+sent (`FLUSHED`), a socket that Dart reads no more and whose own side it ends
+then, the helper thread (Loom, below), failures of the system such as no more
+descriptors, a TCP peer that closes both ways at once, a poll that tells of room
+only when there is a good part of it, and more events in one poll in another
+order than they came. The flags of its poll are those we saw on Linux 6.8.
 
 ## Loom: the two threads of `ffi.rs`
 

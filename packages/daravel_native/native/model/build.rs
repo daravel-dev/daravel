@@ -167,6 +167,18 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
         "",
     ),
     ("body", "http", "if *waiting < WINDOW && !c.expects {", "if false && *waiting < WINDOW && !c.expects {"),
+    // The ends that are counted: one with a request behind an answer that did
+    // not say it was the last, read before the stop and after it, and one that
+    // left HTTP. (That the core looks before it closes shows only at a forced
+    // end, which is for `tests/session.rs`.)
+    (
+        "census-ahead",
+        "http",
+        "if matches!(&c.rx, Rx::Busy(ahead) if c.keep_alive && !ahead.is_empty()) {",
+        "if false {",
+    ),
+    ("census-behind", "http", "if c.keep_alive && c.id == 0 {", "if false {"),
+    ("census-upgraded", "http", "        self.census[End::Upgraded as usize] += 1;\n", ""),
 ];
 
 fn main() {

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use daravel_native::batch::{BACKLOG, SCRATCH, TURN};
 use daravel_native::core::{BROKEN, Core};
-use daravel_native::http::Limits;
+use daravel_native::http::{End, Limits};
 
 fn record(op: u32, body: &[u8]) -> Vec<u8> {
     let mut r = op.to_le_bytes().to_vec();
@@ -54,6 +54,8 @@ struct Lab {
     room: usize,
     /// Bytes that waited for Dart at the end of the last turn.
     held: usize,
+    /// Connections that went with a core that failed.
+    lost: u64,
 }
 
 impl Lab {
@@ -76,7 +78,7 @@ impl Lab {
         };
         change(&mut limits);
         let port = core.listen(([127, 0, 0, 1], 0).into(), false, limits).unwrap();
-        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into(), room: 1 << 20, held: 0 }
+        Lab { core, say: Vec::new(), addr: ([127, 0, 0, 1], port).into(), room: 1 << 20, held: 0, lost: 0 }
     }
 
     fn client(&self) -> TcpStream {
@@ -90,6 +92,10 @@ impl Lab {
         let n = self.core.turn(&std::mem::take(&mut self.say), &mut to, Duration::from_millis(2));
         assert_ne!(n, BROKEN);
         assert!(n >= 0);
+        // Whatever a test does: who was accepted is open, or has one end.
+        let census = self.core.census();
+        let is = self.core.open_connections() as u64 + census[1..].iter().sum::<u64>();
+        assert_eq!(census[0], is + self.lost, "{census:?}");
         self.held = self.core.backlog() + n as usize;
         let (mut at, mut all) = (0, Vec::new());
         let u32_at = |i: usize| u32::from_le_bytes(to[i..i + 4].try_into().unwrap());
@@ -121,6 +127,14 @@ impl Lab {
         }
         assert_eq!(at, n as usize);
         all
+    }
+
+    fn until_open(&mut self, count: usize) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while self.core.open_connections() != count {
+            assert!(Instant::now() < end, "{} are open", self.core.open_connections());
+            self.turn();
+        }
     }
 
     /// Turns until something of `kind` comes.
@@ -158,6 +172,167 @@ impl Lab {
     fn rest(&mut self, c: &mut TcpStream) -> String {
         self.read(c, |_| false)
     }
+
+    /// Turns until all have gone, or Dart ends the server, and how they ended:
+    /// those ends that there were.
+    fn ends(&mut self, forced: bool) -> Vec<(End, u64)> {
+        if forced {
+            self.say.extend(record(12, b""));
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        self.turn();
+        while self.core.open_connections() > 0 {
+            assert!(Instant::now() < end, "{} stay", self.core.open_connections());
+            self.turn();
+        }
+        use End::*;
+        let all = [Answered, Refused, Idle, NeverUsed, Gone, Upgraded, Unread, Handling, Unwritten];
+        let census = self.core.census();
+        assert_eq!(census.len(), all.len() + 1);
+        all.into_iter().map(|e| (e, census[e as usize])).filter(|e| e.1 > 0).collect()
+    }
+}
+
+/// Closes with a reset.
+fn reset(c: TcpStream) {
+    let c = socket2::Socket::from(c);
+    c.set_linger(Some(Duration::ZERO)).unwrap();
+}
+
+#[test]
+fn a_clean_stop_loses_nobody() {
+    let mut lab = Lab::new();
+    let (mut idle, mut busy, mut refused, unused) = (lab.client(), lab.client(), lab.client(), lab.client());
+    idle.write_all(GET).unwrap();
+    let a = lab.until(1);
+    lab.say.extend(answer(a.id, 0, 1, b"a"));
+    lab.read(&mut idle, |b| b.ends_with(b"a"));
+    busy.write_all(GET).unwrap();
+    let b = lab.until(1);
+    refused.write_all(GET).unwrap();
+    let c = lab.until(1);
+    lab.say.extend(record(4, b""));
+    lab.say.extend(answer(b.id, 0, 1, b"b"));
+    lab.say.extend(answer(c.id, 8, 1, b"c"));
+    for (c, last) in [(&mut busy, "b"), (&mut refused, "c")] {
+        assert!(lab.rest(c).ends_with(last));
+    }
+    drop((busy, refused));
+    let ends = lab.ends(false);
+    assert_eq!(ends, [(End::Answered, 1), (End::Refused, 1), (End::Idle, 1), (End::NeverUsed, 1)]);
+    drop((idle, unused));
+}
+
+#[test]
+fn what_a_forced_end_cuts_off() {
+    let mut lab = Lab::new();
+    let (mut handling, mut writing, mut half, unused) = (lab.client(), lab.client(), lab.client(), lab.client());
+    writing.write_all(GET).unwrap();
+    let a = lab.until(1);
+    lab.say.extend(answer(a.id, 2 | 4, 0, b""));
+    handling.write_all(GET).unwrap();
+    lab.until(1);
+    half.write_all(b"GET / HT").unwrap();
+    lab.until_open(4);
+    // Nobody has read these: the core looks as it closes them.
+    let (mut fresh, mut again) = (lab.client(), lab.client());
+    again.write_all(GET).unwrap();
+    let b = lab.until(1);
+    lab.say.extend(answer(b.id, 0, 1, b"b"));
+    lab.read(&mut again, |b| b.ends_with(b"b"));
+    fresh.write_all(GET).unwrap();
+    again.write_all(GET).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let ends = lab.ends(true);
+    assert_eq!(ends, [(End::NeverUsed, 1), (End::Unread, 3), (End::Handling, 1), (End::Unwritten, 1)]);
+    drop((handling, writing, half, unused));
+}
+
+#[test]
+fn clients_that_leave_are_gone_but_for_who_was_being_answered() {
+    let mut lab = Lab::new();
+    let (unused, mut idle, mut half, mut asked) = (lab.client(), lab.client(), lab.client(), lab.client());
+    let mut writing = lab.client();
+    idle.write_all(GET).unwrap();
+    let a = lab.until(1);
+    lab.say.extend(answer(a.id, 0, 1, b"a"));
+    lab.read(&mut idle, |b| b.ends_with(b"a"));
+    half.write_all(b"GET / HT").unwrap();
+    writing.write_all(GET).unwrap();
+    let b = lab.until(1);
+    // More than the system takes.
+    lab.say.extend(answer(b.id, 0, 64 << 20, &vec![b'b'; 64 << 20]));
+    asked.write_all(GET).unwrap();
+    lab.until(1);
+    drop((unused, idle, half));
+    reset(asked);
+    reset(writing);
+    assert_eq!(lab.ends(false), [(End::Gone, 4), (End::Unwritten, 1)]);
+}
+
+#[test]
+fn an_answer_that_dart_gives_up() {
+    let mut lab = Lab::new();
+    for begins in [false, true] {
+        let mut c = lab.client();
+        c.write_all(GET).unwrap();
+        let a = lab.until(1);
+        if begins {
+            lab.say.extend(answer(a.id, 2 | 4, 0, b""));
+        }
+        lab.say.extend(record(3, &a.id.to_le_bytes()));
+        lab.rest(&mut c);
+    }
+    assert_eq!(lab.ends(false), [(End::Handling, 1), (End::Unwritten, 1)]);
+}
+
+#[test]
+fn a_request_behind_an_answer_that_was_not_said_to_be_the_last_is_unread() {
+    let mut lab = Lab::new();
+    for (close, end) in [(0, End::Unread), (1, End::Answered)] {
+        let mut c = lab.client();
+        c.write_all(&[GET, GET].concat()).unwrap();
+        let a = lab.until(1);
+        let before = lab.core.census()[end as usize];
+        // The answer goes out before the stop, and the next request stays.
+        lab.say.extend(answer(a.id, close, 1, b"a"));
+        if close == 0 {
+            lab.say.extend(record(4, b""));
+        }
+        assert!(lab.rest(&mut c).ends_with('a'));
+        drop(c);
+        lab.ends(false);
+        assert_eq!(lab.core.census()[end as usize], before + 1, "{end:?}");
+        lab = Lab::new();
+    }
+}
+
+#[test]
+fn what_the_core_refuses_itself_is_answered() {
+    let mut lab = Lab::new();
+    let (mut bad, mut late, unused) = (lab.client(), lab.client(), lab.client());
+    bad.write_all(b"GET / HTTP/1.1\r\nHost: a\r\nno field\r\n\r\n").unwrap();
+    late.write_all(b"GET / HT").unwrap();
+    assert!(lab.rest(&mut bad).starts_with("HTTP/1.1 400 "));
+    assert!(lab.rest(&mut late).starts_with("HTTP/1.1 408 "));
+    drop((bad, late));
+    // The time of an idle one is over, too.
+    assert_eq!(lab.ends(false), [(End::Answered, 2), (End::NeverUsed, 1)]);
+    drop(unused);
+}
+
+#[test]
+fn who_leaves_http_is_upgraded_and_a_core_that_failed_has_no_end_for_the_others() {
+    let mut lab = Lab::new();
+    let (mut c, _other) = (lab.client(), lab.client());
+    c.write_all(GET).unwrap();
+    let a = lab.until(1);
+    lab.say.extend(record(13, &[&a.id.to_le_bytes()[..], &7u64.to_le_bytes(), &[0; 8]].concat()));
+    lab.until_open(1);
+    let before = lab.core.census();
+    assert_eq!((before[0], before[End::Upgraded as usize]), (2, 1));
+    lab.core.reset();
+    assert_eq!((lab.core.census(), lab.core.open_connections()), (before, 0));
 }
 
 #[test]
@@ -352,6 +527,7 @@ fn a_reset_core_is_as_new() {
     assert_eq!((n, lab.core.open_connections()), (BROKEN, 0));
     assert!(matches!(c.read(&mut [0; 10]), Ok(0) | Err(_)));
     assert!(TcpStream::connect(lab.addr).is_err());
+    lab.lost = 1;
     assert!(lab.turn().is_empty());
 }
 
