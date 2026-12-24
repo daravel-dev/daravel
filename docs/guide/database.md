@@ -2517,7 +2517,7 @@ attempts it waits a random 2 to 250 ms, holding no connection, so isolates that
 collided do not collide again. A frozen test clock retries at once.
 
 The callback does not run again when its work may be there already: after a
-`COMMIT` in it, or on MySQL and MariaDB a change of the schema; after a write
+`COMMIT` or `ROLLBACK` in it, or on MySQL and MariaDB a change of the schema; after a write
 or a `COMMIT` in it whose answer was lost, on any connection, also when the
 callback caught that error; and when the error is one of work after a commit.
 A `CALL` does not count, so a procedure that commits must not be in a

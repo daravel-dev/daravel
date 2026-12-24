@@ -9,7 +9,7 @@
 - The same error at the same place is logged up to five times a second with its stack trace; beyond that it is one line a second that counts the others as `suppressed` and has the stack trace once a minute. Every request that failed had a line with a stack trace: a database that was down for 20 seconds wrote 204 to 256 MB of log at 2,000 requests a second. Reporters (`e.report`) still hear of each.
 - The one line a second of an outage (a full pool, a cache or a database that is gone) has the stack trace once a minute while the outage lasts, not in each line, and there is one for each database connection.
 
-- `DB.transaction(attempts:)` does not run its body again when its work may be saved already: after a `COMMIT` in it (on MySQL and MariaDB also a change of the schema), after a write or a `COMMIT` in it whose answer was lost, on any connection and also when the body caught the error, and for an error of work after a commit.
+- `DB.transaction(attempts:)` does not run its body again when its work may be saved already: after a `COMMIT` or `ROLLBACK` that it sent as SQL (on MySQL and MariaDB also a change of the schema), after a write or a `COMMIT` in it whose answer was lost, on any connection and also when the body caught the error, and for an error of work after a commit.
 - `.idempotent()`: the rollback of a transaction that a middleware opened around the route gives the key back only when nothing was saved on another connection. Otherwise a repeat gets a `409` and the handler does not run again; `attempts:` of that transaction still run it again.
 
 ### Upgrade notes

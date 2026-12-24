@@ -2687,7 +2687,7 @@ sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
 
 ## Mengulang transaksi
-<!-- sha256:2bc98b8f05f2 -->
+<!-- sha256:7716b0f0cb08 -->
 
 ```dart
 await DB.transaction(() async {
@@ -2704,7 +2704,7 @@ yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.
 
 Callback tidak dijalankan lagi bila hasil kerjanya mungkin sudah ada: setelah
-`COMMIT` di dalamnya, atau di MySQL dan MariaDB perubahan skema; setelah
+`COMMIT` atau `ROLLBACK` di dalamnya, atau di MySQL dan MariaDB perubahan skema; setelah
 penulisan atau `COMMIT` di dalamnya yang jawabannya hilang, di koneksi mana
 pun, juga bila callback menangkap error itu; dan bila error-nya berasal dari
 pekerjaan setelah commit. `CALL` tidak dihitung, jadi procedure yang

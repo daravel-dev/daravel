@@ -93,7 +93,8 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
 - **Akhiri transaksi dengan return atau throw, bukan dengan `COMMIT` atau `ROLLBACK`
   sebagai SQL** (`git grep -nE "'(COMMIT|ROLLBACK)"`). Di PostgreSQL, statement
   berikutnya di body itu gagal, begitu juga transaksinya. Migration tetap berjalan
-  seperti semula.
+  seperti semula. Di PostgreSQL, MySQL, dan MariaDB, `attempts:` tidak lagi
+  mengulang body seperti itu, juga tidak karena deadlock sesudah `ROLLBACK`.
 - **`chunkById`: ikutkan kolomnya di select** (`git grep -n "chunkById("`), atau
   sebutkan namanya dengan `alias:`. Tanpa itu, pemanggilannya menjadi `StateError`
   sesudah halaman pertama, juga bila hanya ada satu halaman.
