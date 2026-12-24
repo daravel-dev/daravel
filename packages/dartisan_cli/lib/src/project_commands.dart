@@ -579,8 +579,8 @@ Future<DoctorCheck?> unixSocketCheck(
   return DoctorCheck(
     CheckStatus.notice,
     'The database is on this machine, and is reached over TCP',
-    '$setting connects over its Unix socket instead, which saves about four '
-        'fifths of what the system does for a short statement. '
+    '$setting connects over its Unix socket instead, which takes less CPU: 5 '
+        'to 10 % of a request with a few short statements. '
         '${isPostgres && hasUrl ? 'Take the host out of DB_URL, where it wins (postgres://user:password@/database). ' : ''}'
         '${hasTls ? 'It needs no TLS: take ${hasUrl ? 'DB_SSLMODE or the sslmode' : 'DB_SSLMODE'} out with it. ' : ''}'
         'Look whose socket it is if several run here. '

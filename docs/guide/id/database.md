@@ -423,14 +423,14 @@ Seperti di Laravel, `DB_URL` berlaku untuk setiap koneksi bawaan, dan
 `DB_CONNECTION` memilih mana yang dipakai.
 
 ### Database di mesin yang sama
-<!-- sha256:cfd157cd6422 -->
+<!-- sha256:c14194d87c01 -->
 
 Server database yang berada satu mesin dengan aplikasi bisa dihubungi lewat
 Unix socket-nya, dan itu lebih ringan daripada TCP ke `127.0.0.1`: tidak ada
-paket yang dibuat lalu dibongkar lagi. Untuk satu `INSERT` pendek, yang hilang
-sekitar empat perlima dari pekerjaan sistem operasi untuk mengirimnya.
-Pekerjaan database dan Daravel sendiri tetap sama, jadi penghematan per request
-lebih kecil dari itu.
+paket yang dibuat lalu dibongkar lagi. Pekerjaan database dan Daravel sendiri
+tetap sama. Dalam pengukuran kami, request dengan satu sampai tiga statement
+pendek memakai CPU aplikasi 5 sampai 10 % lebih sedikit, baik di PostgreSQL
+maupun MySQL.
 
 ```dotenv
 # PostgreSQL: direktori socket-nya, atau file di dalamnya
