@@ -1103,6 +1103,11 @@ body and header limits and the access log stay Daravel's. `dart:io` stays the
 default, and the engine may change in a minor release while it is
 experimental.
 
+One setting is enough: `DARAVEL_ENGINE=native`. From 1.33 the native library
+is [Daravel's own core](#daravels-own-core) where a build has it, and
+`relic_native` elsewhere. **No library of the core has been released yet**, so
+until a version of `daravel_native` comes with one, it is `relic_native`.
+
 **Run it only behind a reverse proxy that frames request bodies again** (nginx
 with `proxy_request_buffering on`, its default; Caddy; HAProxy), never with
 clients connecting to it directly. The native library's request framing
@@ -1137,10 +1142,13 @@ pool is taken ([Database](database.md#short-reads-that-share-a-connection)).
 Any other value, and `native` in an application without
 `withNativeEngine()`, stops the start with an error that names the valid ones.
 The server's first line says which one serves: `Daravel server listening on
-http://0.0.0.0:8000 (native engine, experimental)`. Build with `dart build
+http://0.0.0.0:8000 (native engine, experimental)`. As long as
+`HTTP_NATIVE_BACKEND` is not set, the next line says which library the engine
+took, and why. Build with `dart build
 cli` (`dartisan build`) or run with `dart run`; `dart compile exe` refuses
-packages with build hooks, and this one has one. The server serves with
-`dart:io`, after one warning that says why, when:
+packages with build hooks, and this one has one. Where `relic_native` is the
+library, the server serves with `dart:io`, after one warning that says why,
+when:
 
 - the platform has no library: there is one for Linux (glibc 2.28 or newer),
   macOS and Windows, each on x64 and arm64. Alpine (musl) and an older glibc
@@ -1189,21 +1197,21 @@ one, the server stays down.
 
 | Variable | Default | |
 |---|---|---|
-| `HTTP_NATIVE_BACKEND` | `relic` | The native library: `relic` is `relic_native`; `core` is [Daravel's own](#daravels-own-core). |
+| `HTTP_NATIVE_BACKEND` | not set | The native library: `core` is [Daravel's own](#daravels-own-core), `relic` is `relic_native`. Not set, it is `core` where the build has its library, and `relic` elsewhere. |
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | For `relic` only. Takes request bodies in chunked transfer coding. Off, such a request is answered `411 Length Required` and its connection closed. Turn it on only behind a proxy that frames request bodies again (above), never with direct client access. |
 | `HTTP_NATIVE_INLINE_BODY` | `1048576` | The largest request body read before the request reaches the route (never more than `HTTP_MAX_BODY`); `0` streams every body to the route. `core` reads ahead only what arrives with the head, and streams the rest of a body. |
-| `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once; `0` sets no cap. |
+| `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | The most connections the engine keeps open at once: with `relic` in the whole process, with `core` in each isolate of `APP_ISOLATES`. `0` sets no cap. |
 | `HTTP_NATIVE_SEND_TIMEOUT` | `60` | For `core` only. How long, in seconds, a client may take nothing of its answer before it is disconnected. `0` = no limit. |
 
-Not served on this engine yet:
+Not served with `relic`:
 
-- WebSockets: a WebSocket handshake is answered `501`, with one warning.
+- WebSockets (the core serves them): a WebSocket handshake is answered `501`, with one warning.
   Serve WebSocket routes (`router.ws`) with `DARAVEL_ENGINE=io`.
   `dartisan reverb:start` serves with `dart:io` whatever `DARAVEL_ENGINE`
   says.
 - `ServerEngine.acceptedConnections` stays 0.
 
-The native library writes lines of its own to stderr, as plain text and not
+The library of `relic` writes lines of its own to stderr, as plain text and not
 through Daravel's log: `warning(zio): unexpected error: .PIPE (32) - please
 file a bug report: ...` for some of the clients that break off their
 connection. They are no fault of the application, and no setting turns them
@@ -1222,7 +1230,7 @@ it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
 
 ### What it saves
 
-The CPU time of the server process per request, for the same AOT build on
+Measured with `relic`. The CPU time of the server process per request, for the same AOT build on
 both engines. The page is the timeline of a sample application (Eloquent
 with relations, JSON); the last row is a route that only returns a short
 JSON body. The `dart:io` column is the median, the others are the median
@@ -1247,6 +1255,7 @@ not measured.
 
 ### What differs from dart:io
 
+This is the list for `relic`; that of the core is [below](#daravels-own-core).
 The same application gives the same responses on both engines, and what
 Daravel does around a request holds on both: cancelling its work at the
 timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), idempotent routes, the memory
@@ -1381,17 +1390,31 @@ and probes of both engines found them:
 
 ### Daravel's own core
 
-`HTTP_NATIVE_BACKEND=core` serves with a native core that Daravel writes
-itself, in place of `relic_native` (`HTTP_NATIVE_BACKEND=relic`, the default).
-It reads and writes HTTP/1.1 and carries the plain TCP connections of the
-MySQL, MariaDB, PostgreSQL and Redis clients on the same event loop, on Linux
-also those to a database over its
-[Unix socket](database.md#a-database-on-the-same-machine). Connections with TLS
-stay with `dart:io`. WebSockets work on it.
+The core is a native library that Daravel writes itself. It reads and writes
+HTTP/1.1 and carries the plain TCP connections of the MySQL, MariaDB,
+PostgreSQL and Redis clients on the same event loop, on Linux also those to a
+database over its [Unix socket](database.md#a-database-on-the-same-machine).
+Connections with TLS stay with `dart:io`. WebSockets work on it.
 
-It is experimental, like the engine, and a build has its library only when the
-application asks for it, in the `pubspec.yaml` of the application (in a pub
-workspace, in that of its root: `dart` reads the setting nowhere else):
+It is experimental, like the engine: little used so far, and what it answers
+may change in a minor release. `HTTP_NATIVE_BACKEND=relic` and a restart go
+back to `relic_native`, `DARAVEL_ENGINE=io` to `dart:io`, both without a new
+build.
+
+`dart build cli` and `dart run` fetch the released library of the platform
+once, from Daravel's releases on GitHub, through the proxy that `HTTPS_PROXY`
+names if there is one, and keep it for the builds after it. A file with
+another SHA-256 than the one in the package stops the build. A fetch that
+fails is a warning: the build goes on without the library, the server runs on
+`relic_native`, and the next build tries again. Where every fetch waits for a
+network that does not answer (5 seconds for the connection), `core: false`
+ends that. **No library has been released yet**: until a version of
+`daravel_native` comes with one, nothing is fetched. They will be for Linux
+with glibc 2.28 or newer and for macOS, on x64 and arm64; elsewhere, on
+Windows for example, `relic_native` serves.
+
+The `pubspec.yaml` of the application (in a pub workspace, that of its root:
+`dart` reads the setting nowhere else) can say otherwise:
 
 ```yaml
 # pubspec.yaml
@@ -1401,29 +1424,24 @@ hooks:
       core: true
 ```
 
-`dart build cli` and `dart run` then fetch the released library of the platform
-once, from Daravel's releases on GitHub, through the proxy that `HTTPS_PROXY`
-names if there is one. A file with another SHA-256 than the one in the package
-stops the build. So does a failed fetch; `core: false` builds without the
-library. **No library has been released yet**: until a version of
-`daravel_native` comes with one, `core: true` adds nothing. They will be for
-Linux with glibc 2.28 or newer and for macOS, on x64 and arm64.
-`core_lib: path/to/libdaravel_native.so` in the same place, instead of `core`,
-takes a library you built yourself from `packages/daravel_native/native`, and
-checks nothing.
+| | |
+|---|---|
+| not set | Fetches the library; a build that cannot goes on without it. |
+| `core: true` | The same, but a fetch that fails stops the build: for a CI that must not ship a server without the core. |
+| `core: false` | Fetches nothing. The build has no library of the core. |
+| `core_lib: path/to/libdaravel_native.so` | Takes a library you built yourself from `packages/daravel_native/native`, and checks nothing. |
 
-A server without the library warns once and serves with `dart:io`. The warning,
-and `dartisan doctor`, say whether the platform has no released library or the
-build did not ask for it.
+A server without the library runs on `relic_native`, and says at its start why.
+With `HTTP_NATIVE_BACKEND=core` it warns once and serves with `dart:io`
+instead. `dartisan doctor` says the same before.
 
-The sections above describe `relic`. The core is closer to `dart:io`:
-`Expect`, request bodies, unusual methods and the `HTTP_MAX_*` limits behave
-as there, and like `dart:io` it refuses a trailer after a chunked body and an
+The core is closer to `dart:io` than `relic` is: `Expect`, request bodies,
+unusual methods and the `HTTP_MAX_*` limits behave as there, and like `dart:io` it refuses a trailer after a chunked body and an
 empty line before a request. `HTTP_NATIVE_CHUNKED_BODIES` does not apply to
 it: it takes a chunked body as `dart:io` does. A worker isolate that is lost
 is replaced as there: its connections close, and the others serve on, on the
-same port. `HTTP_NATIVE_MAX_CONNECTIONS` counts WebSockets too. What it does
-otherwise, on purpose:
+same port. `HTTP_NATIVE_MAX_CONNECTIONS` counts WebSockets too, and each
+isolate for itself. What it does otherwise, on purpose:
 
 - **It refuses more requests.** `400`, and the connection closes, where
   `dart:io` serves the request: no `Host` field on HTTP/1.1; a field continued

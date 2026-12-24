@@ -1,5 +1,5 @@
 <!-- source: README.md -->
-<!-- sha256:047eb7710528 -->
+<!-- sha256:7d0a3b28f0a5 -->
 <img src="https://raw.githubusercontent.com/daravel-dev/daravel/main/docs/brand/png/daravel-icon-128.png" alt="Daravel" width="64" align="right">
 
 # daravel_native
@@ -50,14 +50,13 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
   tetapi tanpa AES-NI, set `DARAVEL_ENGINE=io`.
 - `DARAVEL_ENGINE` dengan nama selain `io`, `native`, atau yang
   didaftarkan aplikasi sendiri menghentikan start dengan error.
-- Route WebSocket dijawab 501 di engine ini: layani dengan
-  `DARAVEL_ENGINE=io`. `dartisan reverb:start` melayani dengan `dart:io`,
+- Route WebSocket dijawab 501 di `relic_native`: layani dengan
+  `DARAVEL_ENGINE=io`, atau di core milik Daravel sendiri (di bawah). `dartisan reverb:start` melayani dengan `dart:io`,
   apa pun isi `DARAVEL_ENGINE`.
 - Dengan beberapa isolate, worker yang hilang (misalnya karena
   `OutOfMemoryError`) mengakhiri server dengan exit code 1, bukan diganti:
-  library itu akan terus memberinya koneksi. (Dengan
-  `HTTP_NATIVE_BACKEND=core` hanya worker itu yang diganti, seperti di
-  `dart:io`.) Jalankan server di bawah
+  library itu akan terus memberinya koneksi. (Di core milik Daravel sendiri
+  hanya worker itu yang diganti, seperti di `dart:io`.) Jalankan server di bawah
   sesuatu yang menyalakannya lagi setelah gagal (`Restart=on-failure` di
   systemd, `--restart unless-stopped` di Docker).
 
@@ -67,20 +66,25 @@ setelan `HTTP_NATIVE_*` ada di panduan:
 <https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#engine-http-native-eksperimental>.
 
 ## Isi package ini dan lisensinya
-<!-- sha256:111beded3252 -->
+<!-- sha256:36be7bd76a14 -->
 
-daravel_native berlisensi MIT, seperti bagian Daravel lainnya. Library yang
-dipakainya secara bawaan berasal dari
-[`relic_native`](https://pub.dev/packages/relic_native) (BSD-3-Clause),
-bagian dari Relic milik Serverpod; `HTTP_NATIVE_BACKEND=core` memakai library
-buatan Daravel sendiri, di
-[`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
-Yang ini juga eksperimental, dan baru masuk ke build kalau ada `core: true` di
-bawah `hooks: user_defines: daravel_native:` di `pubspec.yaml` milik aplikasi
-(dalam workspace, di `pubspec.yaml` root-nya). Library-nya belum ada yang
-dirilis, jadi untuk saat ini setelan itu tidak menambahkan apa pun;
-selengkapnya ada di
-[panduan](https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#core-milik-daravel-sendiri).
+daravel_native berlisensi MIT, seperti bagian Daravel lainnya. Engine ini
+berjalan di salah satu dari dua library, dan server menyebut yang dipakainya
+saat start:
+
+- **Core milik Daravel sendiri**, ditulis dengan Rust, di
+  [`native/`](https://github.com/daravel-dev/daravel/tree/main/packages/daravel_native/native).
+  Build mengambil library rilis untuk platformnya satu kali dan memeriksa
+  SHA-256-nya; `core: false` di bawah `hooks: user_defines: daravel_native:` di
+  `pubspec.yaml` milik aplikasi (dalam workspace, di `pubspec.yaml` root-nya)
+  tidak mengambil apa pun. Core ini eksperimental. Library-nya belum ada yang
+  dirilis, jadi untuk saat ini library yang satunya yang melayani; selengkapnya
+  ada di
+  [panduan](https://github.com/daravel-dev/daravel/blob/main/docs/guide/id/deployment.md#core-milik-daravel-sendiri).
+- Library milik [`relic_native`](https://pub.dev/packages/relic_native)
+  (BSD-3-Clause), bagian dari Relic milik Serverpod, bila build-nya tidak punya
+  library core, atau dengan `HTTP_NATIVE_BACKEND=relic`.
+
 Nama package dan setelannya mengikuti perannya, jadi tetap sama apa pun
 library-nya. Ini
 package Daravel yang independen,

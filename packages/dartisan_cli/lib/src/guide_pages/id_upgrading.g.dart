@@ -167,6 +167,24 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   view, operator, atau cast di query Anda memanggil function buatan sendiri yang
   menulis, mengambil lock, atau mengubah pengaturan
   ([Database](database.md#query-baca-pendek-yang-berbagi-koneksi)).
+- **`DARAVEL_ENGINE=native` berjalan di core milik Daravel sendiri bila build-nya
+  punya library itu**, tidak lagi di `relic_native`. Build mengambil library tersebut
+  bila sudah dirilis untuk platformnya. `HTTP_NATIVE_BACKEND=relic` mengembalikannya
+  tanpa build baru; `core: false` di bawah `hooks: user_defines: daravel_native:` di
+  `pubspec.yaml` tidak mengambil apa pun. Di core ini:
+  - `HTTP_NATIVE_MAX_CONNECTIONS` dihitung per isolate, tidak lagi untuk seluruh
+    proses: bagi nilainya dengan `APP_ISOLATES`;
+  - body request yang chunked dilayani, juga dengan
+    `HTTP_NATIVE_CHUNKED_BODIES=false`, dan yang memakai trailer mendapat `400`;
+  - request yang target-nya URL utuh dengan host yang bukan `Host` mendapat `400`;
+  - klien yang tidak mengambil apa pun dari jawabannya selama 60 detik diputus
+    (`HTTP_NATIVE_SEND_TIMEOUT`);
+  - body sampai ke route saat masih dikirim, jadi upload yang lambat ikut dihitung di
+    `HTTP_MAX_IN_FLIGHT`;
+  - WebSocket berjalan, dan worker yang hilang diganti sendirian.
+
+  Daftar lengkapnya ada di
+  [Core milik Daravel sendiri](deployment.md#core-milik-daravel-sendiri).
 
 ## Nama baru
 

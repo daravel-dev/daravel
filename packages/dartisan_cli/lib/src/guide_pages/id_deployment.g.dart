@@ -1176,6 +1176,12 @@ request, batas body dan header, serta access log tetap milik Daravel.
 `dart:io` tetap menjadi bawaan, dan engine ini bisa berubah di rilis minor
 selama masih eksperimental.
 
+Satu setelan sudah cukup: `DARAVEL_ENGINE=native`. Mulai 1.33 library native-nya
+adalah [core milik Daravel sendiri](#core-milik-daravel-sendiri) bila build-nya
+punya library itu, dan `relic_native` selain itu. **Belum ada library core yang
+dirilis**, jadi sampai ada versi `daravel_native` yang membawanya, yang dipakai
+adalah `relic_native`.
+
 **Jalankan engine ini hanya di belakang reverse proxy yang membingkai ulang
 body request** (nginx dengan `proxy_request_buffering on`, nilai bawaannya;
 Caddy; HAProxy), jangan pernah dengan klien yang terhubung langsung.
@@ -1212,11 +1218,13 @@ database saat semua koneksi di pool terpakai
 ([Database](database.md#query-baca-pendek-yang-berbagi-koneksi)). Nilai lain, dan `native` di aplikasi yang tidak memanggil
 `withNativeEngine()`, menghentikan start dengan error yang menyebut nilai yang
 sah. Baris pertama server menyebut engine yang melayani: `Daravel server
-listening on http://0.0.0.0:8000 (native engine, experimental)`. Build dengan
+listening on http://0.0.0.0:8000 (native engine, experimental)`. Selama
+`HTTP_NATIVE_BACKEND` tidak diisi, baris berikutnya menyebut library yang
+dipakai engine itu dan alasannya. Build dengan
 `dart build cli` (`dartisan build`) atau jalankan dengan `dart run`; `dart
 compile exe` menolak package yang punya build hook, dan package ini punya.
-Server melayani dengan `dart:io`, setelah satu peringatan yang menyebut
-alasannya, jika:
+Bila library-nya `relic_native`, server melayani dengan `dart:io`, setelah satu
+peringatan yang menyebut alasannya, jika:
 
 - platformnya tidak punya library: yang tersedia adalah untuk Linux (glibc
   2.28 atau lebih baru), macOS, dan Windows, masing-masing di x64 dan arm64.
@@ -1268,21 +1276,21 @@ itu, server tetap mati.
 
 | Variabel | Bawaan | |
 |---|---|---|
-| `HTTP_NATIVE_BACKEND` | `relic` | Library native-nya: `relic` adalah `relic_native`; `core` adalah [milik Daravel sendiri](#core-milik-daravel-sendiri). |
+| `HTTP_NATIVE_BACKEND` | tidak diisi | Library native-nya: `core` adalah [milik Daravel sendiri](#core-milik-daravel-sendiri), `relic` adalah `relic_native`. Bila tidak diisi, yang dipakai adalah `core` kalau build-nya punya library itu, dan `relic` selain itu. |
 | `HTTP_NATIVE_CHUNKED_BODIES` | `false` | Hanya untuk `relic`. Menerima body request dengan transfer coding chunked. Jika mati, request seperti itu dijawab `411 Length Required` dan koneksinya ditutup. Nyalakan hanya di belakang proxy yang membingkai ulang body request (di atas), jangan pernah dengan akses klien langsung. |
 | `HTTP_NATIVE_INLINE_BODY` | `1048576` | Body request terbesar yang dibaca sebelum request sampai ke route (tidak pernah lebih dari `HTTP_MAX_BODY`); `0` mengalirkan setiap body ke route. `core` hanya membaca lebih dulu apa yang tiba bersama head-nya, dan mengalirkan sisa body-nya. |
-| `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | Jumlah koneksi terbanyak yang dibuka engine ini sekaligus; `0` berarti tanpa batas. |
+| `HTTP_NATIVE_MAX_CONNECTIONS` | `0` | Jumlah koneksi terbanyak yang dibuka engine ini sekaligus: dengan `relic` untuk seluruh proses, dengan `core` untuk tiap isolate dari `APP_ISOLATES`. `0` berarti tanpa batas. |
 | `HTTP_NATIVE_SEND_TIMEOUT` | `60` | Hanya untuk `core`. Berapa lama, dalam detik, klien boleh tidak mengambil apa pun dari jawabannya sebelum diputus. `0` = tanpa batas. |
 
-Belum dilayani oleh engine ini:
+Tidak dilayani dengan `relic`:
 
-- WebSocket: handshake WebSocket dijawab `501`, dengan satu peringatan.
+- WebSocket (core melayaninya): handshake WebSocket dijawab `501`, dengan satu peringatan.
   Layani route WebSocket (`router.ws`) dengan `DARAVEL_ENGINE=io`.
   `dartisan reverb:start` melayani dengan `dart:io`, apa pun isi
   `DARAVEL_ENGINE`.
 - `ServerEngine.acceptedConnections` tetap 0.
 
-Library native itu menulis barisnya sendiri ke stderr, sebagai teks biasa dan
+Library `relic` menulis barisnya sendiri ke stderr, sebagai teks biasa dan
 tidak lewat log Daravel: `warning(zio): unexpected error: .PIPE (32) - please
 file a bug report: ...` untuk sebagian klien yang memutus koneksinya. Baris
 itu bukan kesalahan aplikasi, dan tidak ada setting yang mematikannya. Dalam
@@ -1302,8 +1310,8 @@ bertahan di sana.
 
 ### Yang dihemat
 
-Waktu CPU proses server per request, untuk build AOT yang sama di kedua
-engine. Halamannya adalah timeline sebuah aplikasi contoh (Eloquent dengan
+Diukur dengan `relic`. Waktu CPU proses server per request, untuk build AOT
+yang sama di kedua engine. Halamannya adalah timeline sebuah aplikasi contoh (Eloquent dengan
 relasi, JSON); baris terakhir adalah route yang hanya mengembalikan body
 JSON pendek. Kolom `dart:io` berisi median, kolom lainnya berisi median
 selisih tiap pasangan beserta interval 95%-nya. "A/A" adalah `dart:io` yang
@@ -1327,7 +1335,8 @@ mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 
 ### Perbedaan dengan dart:io
 
-Aplikasi yang sama memberi respons yang sama di kedua engine, dan yang
+Ini daftar untuk `relic`; daftar untuk core ada [di
+bawah](#core-milik-daravel-sendiri). Aplikasi yang sama memberi respons yang sama di kedua engine, dan yang
 dikerjakan Daravel di sekitar sebuah request berlaku di keduanya: pembatalan
 pekerjaannya saat timeout (`HTTP_CANCEL_ON_TIMEOUT=enforce`), route idempoten,
 batas memori, dan pertukaran lewat `SIGHUP` pada `APP_PROCESSES` (dengan satu
@@ -1470,18 +1479,32 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
 
 ### Core milik Daravel sendiri
 
-`HTTP_NATIVE_BACKEND=core` melayani dengan core native yang ditulis Daravel
-sendiri, menggantikan `relic_native` (`HTTP_NATIVE_BACKEND=relic`, bawaan).
-Core ini membaca dan menulis HTTP/1.1, dan membawa koneksi TCP biasa milik
-klien MySQL, MariaDB, PostgreSQL, dan Redis di event loop yang sama; di Linux
-juga koneksi ke database lewat
-[Unix socket](database.md#database-di-mesin-yang-sama)-nya. Koneksi dengan TLS
-tetap di `dart:io`. WebSocket berjalan di atasnya.
+Core ini adalah library native yang ditulis Daravel sendiri. Ia membaca dan
+menulis HTTP/1.1, dan membawa koneksi TCP biasa milik klien MySQL, MariaDB,
+PostgreSQL, dan Redis di event loop yang sama; di Linux juga koneksi ke
+database lewat [Unix socket](database.md#database-di-mesin-yang-sama)-nya.
+Koneksi dengan TLS tetap di `dart:io`. WebSocket berjalan di atasnya.
 
-Core ini eksperimental, sama seperti engine-nya, dan library-nya baru masuk ke
-build kalau aplikasi memintanya, di `pubspec.yaml` milik aplikasi (dalam pub
-workspace, di `pubspec.yaml` root-nya: `dart` tidak membaca setelan ini di
-tempat lain):
+Core ini eksperimental, sama seperti engine-nya: pemakaiannya masih sedikit, dan
+jawabannya bisa berubah di rilis minor. `HTTP_NATIVE_BACKEND=relic` lalu restart
+mengembalikan `relic_native`, `DARAVEL_ENGINE=io` mengembalikan `dart:io`,
+keduanya tanpa build baru.
+
+`dart build cli` dan `dart run` mengambil library rilis untuk platform tersebut
+satu kali, dari rilis Daravel di GitHub, lewat proxy yang disebut `HTTPS_PROXY`
+kalau ada, lalu menyimpannya untuk build berikutnya. File dengan SHA-256 yang
+berbeda dari yang tercatat di package menghentikan build. Pengambilan yang gagal
+hanya memberi peringatan: build berlanjut tanpa library itu, server berjalan di
+`relic_native`, dan build berikutnya mencoba lagi. Kalau setiap pengambilan
+menunggu jaringan yang tidak menjawab (5 detik untuk koneksinya), `core: false`
+menghentikannya. **Belum
+ada library yang dirilis**: sampai ada versi `daravel_native` yang membawanya,
+tidak ada yang diambil. Library itu nantinya tersedia untuk Linux dengan glibc
+2.28 atau yang lebih baru dan untuk macOS, di x64 dan arm64; di tempat lain,
+misalnya di Windows, `relic_native` yang melayani.
+
+`pubspec.yaml` milik aplikasi (dalam pub workspace, `pubspec.yaml` root-nya:
+`dart` tidak membaca setelan ini di tempat lain) bisa menentukan lain:
 
 ```yaml
 # pubspec.yaml
@@ -1491,30 +1514,26 @@ hooks:
       core: true
 ```
 
-Setelah itu `dart build cli` dan `dart run` mengambil library rilis untuk
-platform tersebut satu kali, dari rilis Daravel di GitHub, lewat proxy yang
-disebut `HTTPS_PROXY` kalau ada. File dengan SHA-256 yang berbeda dari yang
-tercatat di package menghentikan build. Pengambilan yang gagal juga
-menghentikannya; dengan `core: false` build berjalan tanpa library itu.
-**Belum ada library yang dirilis**: sampai ada versi `daravel_native` yang
-membawanya, `core: true` tidak menambahkan apa pun. Library itu nantinya
-tersedia untuk Linux dengan glibc 2.28 atau yang lebih baru dan untuk macOS, di
-x64 dan arm64. `core_lib: path/to/libdaravel_native.so` di tempat yang sama,
-sebagai ganti `core`, memakai library yang Anda build sendiri dari
-`packages/daravel_native/native`, tanpa pemeriksaan apa pun.
+| | |
+|---|---|
+| tidak diisi | Mengambil library itu; build yang tidak bisa mengambilnya berlanjut tanpanya. |
+| `core: true` | Sama, tetapi pengambilan yang gagal menghentikan build: untuk CI yang tidak boleh merilis server tanpa core ini. |
+| `core: false` | Tidak mengambil apa pun. Build-nya tidak punya library core. |
+| `core_lib: path/to/libdaravel_native.so` | Memakai library yang Anda build sendiri dari `packages/daravel_native/native`, tanpa pemeriksaan apa pun. |
 
-Server tanpa library itu memberi satu peringatan lalu melayani dengan
-`dart:io`. Peringatan itu, juga `dartisan doctor`, menyebutkan apakah
-platformnya memang belum punya library rilis atau build-nya tidak memintanya.
+Server tanpa library itu berjalan di `relic_native`, dan menyebut alasannya saat
+start. Dengan `HTTP_NATIVE_BACKEND=core` server memberi satu peringatan lalu
+melayani dengan `dart:io`. `dartisan doctor` menyebutkannya lebih dulu.
 
-Bagian-bagian di atas menjelaskan `relic`. Core ini lebih dekat ke `dart:io`:
+Core ini lebih dekat ke `dart:io` daripada `relic`:
 `Expect`, body request, method yang tidak umum, dan batas `HTTP_MAX_*`
 berlaku seperti di sana, dan seperti `dart:io` ia menolak trailer setelah body
 chunked serta baris kosong sebelum sebuah request.
 `HTTP_NATIVE_CHUNKED_BODIES` tidak berlaku baginya: body chunked diterima
 seperti di `dart:io`. Worker isolate yang hilang diganti seperti di sana:
 koneksinya ditutup, dan yang lain terus melayani di port yang sama.
-`HTTP_NATIVE_MAX_CONNECTIONS` juga menghitung WebSocket. Yang sengaja berbeda:
+`HTTP_NATIVE_MAX_CONNECTIONS` juga menghitung WebSocket, dan tiap isolate
+menghitung sendiri. Yang sengaja berbeda:
 
 - **Lebih banyak request ditolak.** `400` dan koneksinya ditutup, sedangkan
   `dart:io` melayaninya: tidak ada field `Host` di HTTP/1.1; field yang

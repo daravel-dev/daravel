@@ -850,9 +850,9 @@ it in the library:
 
 ## Daravel's own native core
 
-The library of `HTTP_NATIVE_BACKEND=core` (`libdaravel_native-*.so` or
-`.dylib`), which the build hook bundles when `core: true` or `core_lib:` is
-in the application's pubspec.yaml. It is Daravel's own code, under this
+The library `libdaravel_native-*.so` or `.dylib`, which the build hook
+bundles where one is released for the platform, or that `core_lib:` in the
+application's pubspec.yaml names; not with `core: false`. It is Daravel's own code, under this
 package's licence, with the crates below and Rust's standard library
 statically linked. `dart run tool/native_notices.dart` checks in CI that a
 section is here for each of them. The libraries for Windows and for musl,
