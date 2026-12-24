@@ -381,6 +381,61 @@ void main() {
     });
   });
 
+  group('A temporary table hides one until its transaction ends', () {
+    const sql = r'SELECT count(v) AS n FROM days WHERE v < $1';
+    const create = 'CREATE TEMP TABLE days (v timestamp)';
+
+    for (final (how, create, commits) in [
+      ('is rolled back', create, false),
+      ('drops it', '$create ON COMMIT DROP', true),
+      ('commits', create, true),
+    ]) {
+      test('and $how: the other one is read with its own types', () async {
+        await other.unprepared(
+          "CREATE TABLE days (v date); INSERT INTO days VALUES ('2026-01-02')",
+        );
+        final fresh = await other.select(sql, [at]);
+        final work = app.transaction((tx) async {
+          await tx.execute(create);
+          for (var i = 0; i < 6; i++) {
+            await tx.select(sql, [at]);
+          }
+          if (!commits) {
+            throw StateError('undone');
+          }
+        });
+        await expectLater(work, commits ? completes : throwsStateError);
+        expect(await app.select(sql, [at]), fresh);
+        await app.transaction((tx) async {
+          await tx.execute(create);
+          for (var i = 0; i < 6; i++) {
+            await tx.select(sql, [at]);
+          }
+          await tx.execute('DROP TABLE days');
+          expect(await tx.select(sql, [at]), fresh);
+        });
+        expect(await app.select(sql, [at]), fresh);
+      });
+    }
+
+    test('and a savepoint is rolled back', () async {
+      await other.unprepared(
+        "CREATE TABLE days (v date); INSERT INTO days VALUES ('2026-01-02')",
+      );
+      final fresh = await other.select(sql, [at]);
+      await app.transaction((tx) async {
+        await tx.execute('SAVEPOINT a');
+        await tx.execute(create);
+        for (var i = 0; i < 6; i++) {
+          await tx.select(sql, [at]);
+        }
+        await tx.execute('ROLLBACK TO SAVEPOINT a');
+        expect(await tx.select(sql, [at]), fresh);
+      });
+      expect(await app.select(sql, [at]), fresh);
+    });
+  });
+
   group('A transaction that has changed what a name means', () {
     setUp(() async {
       for (final (schema, type) in [

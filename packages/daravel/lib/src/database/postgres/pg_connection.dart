@@ -1083,6 +1083,16 @@ final class PgWireConnection implements PgConnection {
   /// Whether the open transaction has changed a table, or has made one.
   bool _hasChangedTables = false;
 
+  /// Whether it has made a temporary one, which only this connection sees.
+  bool _hasMadeTemporary = false;
+
+  /// Has what this connection keeps prepared again when it comes again.
+  void _prepareAgain() {
+    for (final kept in _prepared.values) {
+      kept.generation = -1;
+    }
+  }
+
   void _commandComplete(_Call<Object?> call, int start, int end) {
     var stop = start;
     while (stop < end && _bytes[stop] != 0) {
@@ -1119,9 +1129,8 @@ final class PgWireConnection implements PgConnection {
     } else if (call.statement.hints.makesTemporary(tag)) {
       // The server looks for the tables of a kept statement again when the
       // search path changes, but not when a temporary table comes to hide one.
-      for (final kept in _prepared.values) {
-        kept.generation = -1;
-      }
+      _prepareAgain();
+      _hasMadeTemporary = true;
     } else if (tag.startsWith('ALTER') ||
         tag.startsWith('DROP') ||
         tag.startsWith('CREATE') ||
@@ -1133,6 +1142,9 @@ final class PgWireConnection implements PgConnection {
       // What was prepared since then saw them as they are not, here before a
       // rollback, also one to a savepoint, or elsewhere before the commit.
       _statements.generation++;
+    } else if (_hasMadeTemporary && (tag == 'COMMIT' || tag == 'ROLLBACK')) {
+      // It may be gone, and what was prepared since then has its types.
+      _prepareAgain();
     }
     if (call.transaction case final transaction?
         when !transaction.mayRename && call.statement.mayRename) {
@@ -1148,6 +1160,7 @@ final class PgWireConnection implements PgConnection {
     _status = status;
     if (status == _idle) {
       _hasChangedTables = false;
+      _hasMadeTemporary = false;
     }
     if (call.isOfBody) {
       if (status != _idle) {
