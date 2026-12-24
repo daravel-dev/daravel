@@ -34,7 +34,7 @@ abstract base class FileMutex {
   /// [slotOf], or the one of the whole file.
   static Future<FileMutex> open(File file, {int? slot}) async {
     if (Platform.isWindows) {
-      return _HandleMutex(await _create(file), slot);
+      return HandleMutex(await _create(file), slot);
     }
     for (var attempt = 1; ; attempt++) {
       final mutex = OpenFileMutex.open(file.path, slot: slot);
@@ -80,6 +80,9 @@ abstract base class FileMutex {
   final int _queueByte;
 
   /// Takes the mutex if it is free, before anybody who waits for it.
+  ///
+  /// This and the others that take it throw a [FileSystemException] at once
+  /// where the system gives no lock to anybody, instead of waiting for one.
   Future<bool> tryLock() => _tryLock(_mutexByte);
 
   /// Takes the mutex in turn with everybody who waits for it; false when
@@ -166,8 +169,10 @@ abstract base class FileMutex {
 
 /// Windows, where the lock of a [RandomAccessFile] belongs to its handle, so
 /// it keeps isolates apart as it is.
-final class _HandleMutex extends FileMutex {
-  _HandleMutex(this._handle, super.slot) : super._();
+@visibleForTesting
+final class HandleMutex extends FileMutex {
+  /// The mutex in the file that [_handle] has open.
+  HandleMutex(this._handle, [super.slot]) : super._();
 
   final RandomAccessFile _handle;
 
@@ -180,10 +185,18 @@ final class _HandleMutex extends FileMutex {
         byte + 1,
       );
       return true;
-    } on FileSystemException {
-      return false;
+    } on FileSystemException catch (error) {
+      if (error.osError?.errorCode == _lockViolation) {
+        return false;
+      }
+      // No lock to be had here (a share without them).
+      rethrow;
     }
   }
+
+  /// `ERROR_LOCK_VIOLATION`, what `LockFileEx` answers when another handle
+  /// has the byte.
+  static const int _lockViolation = 33;
 
   @override
   Future<void> _unlock(int byte) async {
@@ -241,7 +254,8 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
 
   @override
   Future<bool> _tryLock(int byte, {bool shared = false}) async {
-    var error = _record(shared ? _readLock : _writeLock, byte);
+    final type = shared ? _readLock : _writeLock;
+    var error = _record(type, byte);
     if (error == 0) {
       return true;
     }
@@ -255,7 +269,10 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
       }
       error = _errno().value;
     }
-    if (_held.contains(error)) {
+    // Its holder may have left between the two questions: then locks are
+    // given here, as the byte that nobody has alone shows.
+    if (_held.contains(error) ||
+        error == _accessDenied && (_isHeld(type, byte) || _givesLocks())) {
       return false;
     }
     throw FileSystemException(
@@ -263,6 +280,30 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
       _path,
       OSError('', error),
     );
+  }
+
+  /// Whether the system gives a lock on this file at all.
+  bool _givesLocks() {
+    if (_record(_readLock, _sharedByte) != 0) {
+      return false;
+    }
+    _record(_noLock, _sharedByte);
+    return true;
+  }
+
+  /// A byte after those of the keys, which is only ever locked shared.
+  static const int _sharedByte = 2 * FileMutex._slots;
+
+  /// Whether another holds [byte] in a way that keeps a lock of [type] out;
+  /// false where the system does not say.
+  bool _isHeld(int type, int byte) {
+    final record = _recordOf(type, byte);
+    try {
+      return _fcntl(_descriptor, _askCommand, record) == 0 &&
+          (record + _typeOffset).cast<Int16>().value != _noLock;
+    } finally {
+      calloc.free(record);
+    }
   }
 
   @override
@@ -284,20 +325,28 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
 
   /// Sets the lock of one [byte] to [type]: 0, or the `errno` of the refusal.
   int _record(int type, int byte) {
-    // A `struct flock`; what is not set stays 0 (`SEEK_SET`, no process).
-    final record = calloc<Uint8>(_recordSize);
+    final record = _recordOf(type, byte);
     try {
-      (record + _typeOffset).cast<Int16>().value = type;
-      (record + _startOffset).cast<Int64>().value = byte;
-      (record + _startOffset + 8).cast<Int64>().value = 1; // The length.
       // Two leaf calls with nothing between them, not even the `free`: other
       // work of the VM could change `errno`.
+      if (debugRefusal?.call(byte) case final error? when type != _noLock) {
+        return error;
+      }
       return _fcntl(_descriptor, debugCommand, record) == 0
           ? 0
           : _errno().value;
     } finally {
       calloc.free(record);
     }
+  }
+
+  /// A `struct flock`; what is not set stays 0 (`SEEK_SET`, no process).
+  static Pointer<Uint8> _recordOf(int type, int byte) {
+    final record = calloc<Uint8>(_recordSize);
+    (record + _typeOffset).cast<Int16>().value = type;
+    (record + _startOffset).cast<Int64>().value = byte;
+    (record + _startOffset + 8).cast<Int64>().value = 1; // The length.
+    return record;
   }
 
   static final bool _darwin = Platform.isMacOS || Platform.isIOS;
@@ -324,13 +373,25 @@ final class OpenFileMutex extends FileMutex implements Finalizable {
     if (_darwin) ...{25, 45},
   };
 
-  /// The errors that say another holds the lock (`EAGAIN`, `EACCES`), or that
-  /// a signal came first (`EINTR`).
-  static final Set<int> _held = {_darwin ? 35 : 11, 13, 4};
+  /// The errors that say another holds the lock (`EAGAIN`), or that a signal
+  /// came first (`EINTR`).
+  static final Set<int> _held = {_darwin ? 35 : 11, 4};
+
+  /// `EACCES`: another holds the lock, on some network file systems (CIFS), or
+  /// nobody may have one here, by a policy of the system (an AppArmor profile
+  /// without `k`). [_isHeld] and [_givesLocks] tell the two apart.
+  static const int _accessDenied = 13;
+
+  /// `F_OFD_GETLK`, which no policy is asked about.
+  static final int _askCommand = _darwin ? 92 : 36;
 
   /// `F_OFD_SETLK`; replaced in a test by a command no system knows.
   @visibleForTesting
   static int debugCommand = _darwin ? 90 : 37;
+
+  /// The `errno` with which the system refuses a lock of the byte, in a test.
+  @visibleForTesting
+  static int? Function(int byte)? debugRefusal;
 
   static final DynamicLibrary _libc = DynamicLibrary.process();
   static final _open = _libc

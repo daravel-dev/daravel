@@ -224,7 +224,10 @@ void main() {
 
   group('without a lock file', () {
     final command = OpenFileMutex.debugCommand;
-    tearDown(() => OpenFileMutex.debugCommand = command);
+    tearDown(() {
+      OpenFileMutex.debugCommand = command;
+      OpenFileMutex.debugRefusal = null;
+    });
 
     for (final (name, prepare) in [
       (
@@ -240,6 +243,11 @@ void main() {
           // held nor a command that `flock` stands in for.
           () => OpenFileMutex.debugCommand = 1032,
         ),
+      if (!Platform.isWindows)
+        (
+          'that a policy lets be locked',
+          () => OpenFileMutex.debugRefusal = (_) => 13, // EACCES
+        ),
     ]) {
       test('$name a replace and a forget go on', () async {
         prepare();
@@ -249,7 +257,7 @@ void main() {
         expect(await store.forget('k'), isTrue);
         expect(await store.get('k'), isNull);
         expect(await store.forget('k'), isFalse);
-      });
+      }, timeout: const Timeout(Duration(seconds: 20)));
     }
 
     test('an error of what runs is still one, and it runs once', () async {
