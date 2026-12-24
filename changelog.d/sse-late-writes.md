@@ -1,0 +1,2 @@
+### Fixed
+- `Response.sse`: several events sent at once, larger together than `maxBufferedBytes`, reach a client that reads also when the server hears late that a write has ended, as always on Windows and on a slow network; such a client was cut off with `retry:`. A client counts as slow when more than the limit waits and does not become less for a quarter of a second, and at once past four times the limit

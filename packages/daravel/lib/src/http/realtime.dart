@@ -740,15 +740,18 @@ final class SlowClients {
 /// cancels [events].
 ///
 /// [events] is read as fast as it produces; what the client has not taken
-/// yet is counted, and past [maxBufferedBytes] the stream ends with a
-/// `retry:` line instead of `endStreamWith`, so `EventSource` reconnects,
-/// and [events] is cancelled. While the response still reads, that is
-/// decided one turn of the event loop after the limit was passed, [events]
-/// paused until then: one event larger than the limit, or several at once,
-/// is no slow client when the response takes them. A paused source would queue its events in
-/// memory instead, unbounded and unseen. With [maxBufferedBytes] null the
-/// source is paused while the client is behind (a generator that honours
-/// pause, with nothing queued behind it).
+/// yet is counted, and a client that stays more than [maxBufferedBytes]
+/// behind is slow: the stream ends with a `retry:` line instead of
+/// `endStreamWith`, so `EventSource` reconnects, and [events] is cancelled.
+/// It stays behind when what waits does not become less for a quarter of a
+/// second. Much for a moment (one event larger than the limit, or several
+/// at once) is no slow client: a write may end late, on a slow network and
+/// always on Windows, and until then the response takes nothing. Past four
+/// times the limit the stream ends at once, which bounds the memory. A
+/// paused source would queue its events there instead, unbounded and
+/// unseen. With [maxBufferedBytes] null the source is paused while the
+/// client is behind (a generator that honours pause, with nothing queued
+/// behind it).
 Stream<List<int>> sseStream(
   Stream<Object?> events, {
   Object? endStreamWith = '</stream>',
@@ -761,8 +764,14 @@ Stream<List<int>> sseStream(
   var closed = false;
   // Bytes handed to the controller that the response has not taken yet.
   var queued = 0;
-  // Whether a check for a slow client is due.
-  var checking = false;
+  // While more than the limit waits: the next look at whether the client
+  // catches up, the most that waited since the last one, and how many in a
+  // row found no less.
+  Timer? look;
+  var most = 0;
+  var noLess = 0;
+  // Whether the source waits for the response to take what it can at once.
+  var holding = false;
   // A heartbeat skipped while the response was paused, and nothing written
   // since.
   var missedBeat = false;
@@ -771,6 +780,7 @@ Stream<List<int>> sseStream(
   void stopListening() {
     closed = true;
     timer?.cancel();
+    look?.cancel();
     stopDraining?.call();
     stopDraining = null;
   }
@@ -797,11 +807,28 @@ Stream<List<int>> sseStream(
     }
   }
 
+  // Each look is a turn of its own, set by the one before: an event loop
+  // that stood still for long does not count as time the client had.
+  void lookAgain(int limit) => look = Timer(_slowClientLook, () {
+    look = null;
+    if (queued <= limit) {
+      return;
+    }
+    noLess = queued < most ? 0 : noLess + 1;
+    if (noLess == _slowClientLooks) {
+      slowClient();
+      return;
+    }
+    most = queued;
+    lookAgain(limit);
+  });
+
   void send(SseEvent event) {
     if (closed) {
       return;
     }
     missedBeat = false;
+    final before = queued;
     if (event is _EncodedSseEvent) {
       // A state channel's frame, encoded once for every subscriber.
       writeBytes(event.bytes);
@@ -812,22 +839,30 @@ Stream<List<int>> sseStream(
     if (limit == null || queued <= limit) {
       return;
     }
-    if (controller.isPaused) {
-      // The response takes nothing now: the client is behind.
-      slowClient();
-    } else if (!checking) {
-      checking = true;
-      // The source waits for the check: one that never lets the event loop
-      // turn would go on filling the memory before it.
-      subscription?.pause();
-      Timer.run(() {
-        checking = false;
-        if (!closed && queued > limit) {
-          slowClient();
-        } else {
+    if (before <= limit) {
+      most = queued;
+      noLess = 0;
+    } else {
+      most = max(most, queued);
+    }
+    if (look == null) {
+      lookAgain(limit);
+    }
+    if (!controller.isPaused) {
+      // The response takes it before the next turn. The source waits for
+      // that: one that never lets the event loop turn would go on filling
+      // the memory.
+      if (!holding) {
+        holding = true;
+        subscription?.pause();
+        Timer.run(() {
+          holding = false;
           subscription?.resume();
-        }
-      });
+        });
+      }
+    } else if (before > limit && queued > limit * _slowClientBound) {
+      // One event of any size may wait, not more behind it.
+      slowClient();
     }
   }
 
@@ -919,6 +954,15 @@ Stream<List<int>> sseStream(
     return chunk;
   });
 }
+
+/// Between two looks at a client that is more than the limit behind.
+const Duration _slowClientLook = Duration(milliseconds: 50);
+
+/// How many looks in a row that find no less waiting make a client slow.
+const int _slowClientLooks = 5;
+
+/// How many times the limit may wait for a client that is not slow yet.
+const int _slowClientBound = 4;
 
 /// How long `EventSource` waits before reconnecting after the server ended
 /// its stream for reading too slowly.

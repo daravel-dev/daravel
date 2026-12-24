@@ -417,9 +417,9 @@ final class Response {
   /// server starts draining, so `EventSource` reconnects elsewhere. A client
   /// that went away is noticed at the next event or heartbeat (TCP reports
   /// nothing on an idle connection), which then cancels [events]. A client
-  /// more than [maxBufferedBytes] behind gets a `retry:` line and the end of
-  /// the stream, so it reconnects instead of the server queueing for it
-  /// ([defaultSseMaxBufferedBytes]; null pauses [events] instead, see
+  /// that stays more than [maxBufferedBytes] behind gets a `retry:` line and
+  /// the end of the stream, so it reconnects instead of the server queueing
+  /// for it ([defaultSseMaxBufferedBytes]; null pauses [events] instead, see
   /// [sseStream]).
   factory Response.sse(
     Stream<Object?> events, {

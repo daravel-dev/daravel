@@ -443,11 +443,12 @@ yang ditulis untuk salah satu backend bekerja dengan keduanya. Selain itu:
   diterimanya.
 - Client yang berhenti membaca (tab yang di-pause, ponsel di jaringan buruk)
   tidak diantrekan tanpa batas: sumber dibaca secepat ia menghasilkan, dan
-  begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client, stream
-  diakhiri dengan `retry: 1000` alih-alih event penutupnya dan sumber
-  dibatalkan, sehingga `EventSource` tersambung ulang sedetik kemudian. Satu
-  event yang lebih besar dari itu, atau beberapa yang dikirim sekaligus,
-  tetap sampai ke client yang membaca. Beri
+  begitu lebih dari `maxBufferedBytes` (1 MiB) menunggu client dan tidak
+  berkurang selama seperempat detik, stream diakhiri dengan `retry: 1000`
+  alih-alih event penutupnya dan sumber dibatalkan, sehingga `EventSource`
+  tersambung ulang sedetik kemudian. Satu event yang lebih besar dari itu,
+  atau beberapa yang dikirim sekaligus, tetap sampai ke client yang
+  membaca. Lewat empat kali `maxBufferedBytes`, stream langsung diakhiri. Beri
   `maxBufferedBytes: null` untuk mem-pause sumber selama client tertinggal,
   untuk generator yang menghormati pause.
 
@@ -687,7 +688,7 @@ void sessionRoutes(Router router) {
 
 Client yang berhenti membaca hanya memakan satu frame per nama event.
 Dengan `maxBufferedBytes` bawaan `Response.sse`, client itu diputus
-setelah 1 MiB dan keluar dari channel. Kalau semua event sebuah channel
+kalau tetap tertinggal lebih dari 1 MiB, dan keluar dari channel. Kalau semua event sebuah channel
 bersama-sama bisa lebih besar dari itu, beri `maxBufferedBytes` yang lebih
 besar; kalau tidak, client di jaringan lambat diputus lagi setiap kali
 tersambung ulang, oleh state yang pertama ia terima.
