@@ -924,6 +924,23 @@ void main() {
       expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
     });
 
+    test(
+      'and is hit once more as its connection ends runs on another',
+      () async {
+        final (server, driver, batch) = await run();
+        final passedOn = server.passesOn = Completer<void>();
+        await until(() => server.asked.length == 9);
+        server
+          ..endsAfterCancel = const []
+          ..cancelHeld();
+        await until(() => server.asked.length == 10);
+        passedOn.complete();
+        server.open();
+        expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+        expect(await ask(driver, 7), 7);
+      },
+    );
+
     test('and whose connection ends right after its cancel runs on another: '
         'nobody is told of that cancel', () async {
       final (server, driver, batch) = await run();

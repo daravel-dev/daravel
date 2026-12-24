@@ -2373,6 +2373,9 @@ final class PgWireConnection implements PgConnection {
       _readsLost(reads, active, cause);
       return;
     }
+    if (active != null && _wasStopped(active)) {
+      active.error = PgNotRun(cause, wasSent: true);
+    }
     active?.complete();
     for (final call in waiting) {
       call.error = cause;
