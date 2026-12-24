@@ -117,25 +117,47 @@ void main() {
     return assets;
   }
 
-  test('asked for nothing: nothing is fetched or bundled', () async {
-    expect(await bundled({}), isEmpty);
+  test('core: false: nothing is fetched or bundled', () async {
     expect(await bundled({'core': false}), isEmpty);
     expect(asked, isEmpty);
   });
 
-  test('core: true: the pinned library, under the name the core has in its '
-      'release', () async {
-    final asset = (await bundled({'core': true})).single;
-    expect(asset.id, 'package:daravel_native/src/core/bindings.dart');
-    expect(asset.linkMode, DynamicLoadingBundled());
-    expect(asset.file!.pathSegments.last, 'libdaravel_native-linux-x64.so');
-    expect(asked.first, '/release/libdaravel_native-linux-x64.so');
+  test('no release yet: nothing', () async {
+    expect(
+      await bundled(
+        {},
+        withPins: const CorePins(version: '', sums: {}),
+      ),
+      isEmpty,
+    );
+    expect(asked, isEmpty);
   });
 
-  test('a second build has the library without the network', () async {
-    await bundled({'core': true}, times: 2);
-    expect(asked, hasLength(2)); // The redirect and the file, once.
-  });
+  for (final (what, defines) in [
+    ('nothing said', <String, Object?>{}),
+    ('core: true', {'core': true}),
+  ]) {
+    test('$what: the pinned library, under the name the core has in its '
+        'release', () async {
+      final asset = (await bundled(defines)).single;
+      expect(asset.id, 'package:daravel_native/src/core/bindings.dart');
+      expect(asset.linkMode, DynamicLoadingBundled());
+      expect(asset.file!.pathSegments.last, 'libdaravel_native-linux-x64.so');
+      expect(asked.first, '/release/libdaravel_native-linux-x64.so');
+    });
+
+    test('$what: a second build has the library without the network', () async {
+      await bundled(defines, times: 2);
+      expect(asked, hasLength(2)); // The redirect and the file, once.
+    });
+
+    test('$what: a target without a released library: nothing, and no '
+        'failure, so that one pubspec serves every machine', () async {
+      expect(await bundled(defines, os: OS.windows), isEmpty);
+      expect(await bundled(defines, architecture: Architecture.arm64), isEmpty);
+      expect(asked, isEmpty);
+    });
+  }
 
   test('a kept library that changed is not used: it is fetched and checked '
       'again', () async {
@@ -145,16 +167,6 @@ void main() {
       between: (library) => library.writeAsStringSync('something else'),
     );
     expect(asked, hasLength(4));
-  });
-
-  test('a target without a released library: nothing, and no failure, so '
-      'that one pubspec serves every machine', () async {
-    expect(await bundled({'core': true}, os: OS.windows), isEmpty);
-    expect(
-      await bundled({'core': true}, architecture: Architecture.arm64),
-      isEmpty,
-    );
-    expect(asked, isEmpty);
   });
 
   test('core_lib wins over core, and is not checked', () async {
@@ -167,7 +179,7 @@ void main() {
   /// The hook in a process of its own, as a build runs it: its exit code,
   /// what it wrote to stderr, its output and the files it left.
   Future<(int, String, Map<String, Object?>, List<String>)> process({
-    Object core = true,
+    Object? core = true,
     String? pinned,
     int timeoutMs = 60000,
     Map<String, String> environment = const {},
@@ -194,7 +206,7 @@ void main() {
       targetArchitecture: Architecture.x64,
       userDefines: PackageUserDefines(
         workspacePubspec: PackageUserDefinesSource(
-          defines: {'core': core},
+          defines: {'core': ?core},
           basePath: Directory.current.uri,
         ),
       ),
@@ -229,20 +241,70 @@ void main() {
     expect(files, hasLength(1));
   }, testOn: 'posix');
 
-  test('another SHA-256 than the pinned one: the build stops, says both '
-      'sums, and no file is left to load', () async {
-    body = utf8.encode('the library of somebody else');
-    final (code, errors, output, files) = await process();
-    expect(code, isNot(0));
-    expect(output['status'], 'failure');
-    expect(output['assets'], anyOf(isNull, isEmpty));
-    expect(errors, contains('refused the library'));
-    expect(errors, contains('`core: false`'));
-    expect(errors, contains(sum));
-    expect(errors, contains('${sha256.convert(body)}'));
-    expect(files, isEmpty);
-    expect(asked, hasLength(2), reason: 'a wrong file is not asked for again');
+  for (final (what, core) in [('nothing said', null), ('core: true', true)]) {
+    test('$what: another SHA-256 than the pinned one: the build stops, says '
+        'both sums, and no file is left to load', () async {
+      body = utf8.encode('the library of somebody else');
+      final (code, errors, output, files) = await process(core: core);
+      expect(code, isNot(0));
+      expect(output['status'], 'failure');
+      expect(output['assets'], anyOf(isNull, isEmpty));
+      expect(errors, contains('refused the library'));
+      expect(errors, contains('`core: false`'));
+      expect(errors, contains(sum));
+      expect(errors, contains('${sha256.convert(body)}'));
+      expect(files, isEmpty);
+      expect(
+        asked,
+        hasLength(2),
+        reason: 'a wrong file is not asked for again',
+      );
+    }, testOn: 'posix');
+  }
+
+  test('nothing said, and the fetch fails: a warning with the way out, a '
+      'build without the library, and the next one tries again', () async {
+    Future<void> goesOn(String why, {int timeoutMs = 60000, Uri? from}) async {
+      final (code, errors, output, files) = await process(
+        core: null,
+        timeoutMs: timeoutMs,
+        from: from,
+      );
+      expect(code, 0, reason: errors);
+      expect(output['status'], 'success');
+      expect(output['assets'], anyOf(isNull, isEmpty));
+      expect(errors, startsWith('WARNING: '));
+      expect(errors, contains(why));
+      expect(errors, contains('set `core: false`'));
+      expect(errors, contains('`core_lib: <path>`'));
+      expect(errors, contains('`core: true` in the same place stops'));
+      expect(errors, isNot(contains('#0 ')), reason: 'no stack trace');
+      expect(files, isEmpty);
+      // A dependency that is not there: the hook is run again.
+      final dependency = (output['dependencies']! as List).single as String;
+      expect(File(dependency).existsSync(), isFalse);
+    }
+
+    statuses = [404];
+    await goesOn('status 404');
+    expect(asked, hasLength(2));
+
+    asked.clear();
+    stalls = 3;
+    await goesOn('TimeoutException', timeoutMs: 500);
+    expect(asked, hasLength(4), reason: 'two attempts');
+
+    final gone = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = gone.port;
+    await gone.close();
+    await goesOn('refused', from: Uri.parse('http://127.0.0.1:$port/'));
   }, testOn: 'posix');
+
+  test('nothing said: a server that fails once is asked again', () async {
+    statuses = [503];
+    expect(await bundled({}), hasLength(1));
+    expect(asked, hasLength(4));
+  });
 
   test('a file cut short is another file', () async {
     body = library.sublist(0, 5);
@@ -383,17 +445,23 @@ void main() {
     });
 
     test('nor by the process of the hook', () async {
-      final (code, errors, output, files) = await process(
-        environment: {
-          'http_proxy': 'http://sesame@localhost:3128',
-          'no_proxy': '',
-        },
-      );
-      expect(code, isNot(0));
-      expect(output['failure_details'], {'type': 'infra'});
-      expect(errors, contains('http_proxy is not usable'));
-      hides(errors, ['sesame', 'localhost', '3128']);
-      expect(files, isEmpty);
+      for (final core in [true, null]) {
+        final (code, errors, output, files) = await process(
+          core: core,
+          environment: {
+            'http_proxy': 'http://sesame@localhost:3128',
+            'no_proxy': '',
+          },
+        );
+        expect(code, core == null ? 0 : isNot(0));
+        expect(
+          output['failure_details'],
+          core == null ? isNull : {'type': 'infra'},
+        );
+        expect(errors, contains('http_proxy is not usable'));
+        hides(errors, ['sesame', 'localhost', '3128']);
+        expect(files, isEmpty);
+      }
     }, testOn: 'posix');
 
     test('one with a password works, also without a port', () async {
