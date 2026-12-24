@@ -398,7 +398,9 @@ void main() {
       expect(await Future.wait([before, after]), [1, 3]);
       expect(await sent() - sentBefore, mustDo ? 3 : 2);
       expect(await pings() - pingsBefore, 1, reason: 'in one batch');
-    });
+      // A read that the machine held up for long is no short one for a while,
+      // and goes alone: right, but then nothing can be said of the batch.
+    }, retry: 2);
   }
 
   test('whatever happens, nobody gets the answer of another', () async {
