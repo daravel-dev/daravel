@@ -970,6 +970,11 @@ dengan database yang dipilih `USE`, dan request berikutnya yang mendapatkannya
 membaca di sana: pilih lagi database semula sebelum pekerjaan selesai, atau
 beri setiap database koneksinya sendiri di konfigurasi.
 
+Server juga membaca teks statement menurut `sql_mode` yang berlaku saat ia
+di-prepare (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). Setelah `SET` untuk `sql_mode`
+lewat `DB.unprepared`, atau lewat `DB.statement` tanpa binding, setiap statement
+di-prepare lagi.
+
 Untuk melihat biaya prepare, baca counter server dua kali saat ada trafik,
 berjarak satu menit:
 
@@ -1090,6 +1095,12 @@ timestamp, `jsonb`, `char(n)`, `time`, `bytea`, enum PostgreSQL, array. Yang
 bertambah hanya waktu server, hasilnya tetap benar. Satu nilai seperti itu sudah
 cukup untuk seluruh statement; `null` cocok di mana saja. Jadi, berikan id
 sebagai `int`.
+
+Statement buatan Anda sendiri yang menyebut satu parameter dua kali juga
+di-parse setiap kali: di `CASE WHEN price > $1 THEN $1 / 2 END`, tipe kolom
+menentukan cara pembagiannya dihitung. Query builder tidak pernah menulis yang
+seperti itu, dan setiap `?` atau `:name` di `DB.select` adalah parameter
+tersendiri.
 
 Masih ada perubahan dari proses lain, selagi aplikasi berjalan, yang tidak
 memunculkan error. **Jalankan ulang aplikasi, termasuk worker, setelah migrasi

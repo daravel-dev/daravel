@@ -922,6 +922,10 @@ to the pool with the database that `USE` chose, and the next request that
 gets it reads there: choose the first one again before the work ends, or give
 each database a connection of its own in the configuration.
 
+The server also reads the text of a statement by the `sql_mode` it was prepared
+under (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). After a `SET` of `sql_mode` with
+`DB.unprepared`, or with `DB.statement` and no bindings, each is prepared again.
+
 To see what prepares cost, read the server's counters twice under
 traffic, a minute apart:
 
@@ -1032,6 +1036,11 @@ Every other pair is parsed each time, as before 1.33: a text for a number (`'5'`
 timestamp, `jsonb`, `char(n)`, `time`, `bytea`, an enum of PostgreSQL, an array.
 That costs the server time, not correctness. One value of such a kind is enough
 for the whole statement; `null` fits everywhere. So give an id as an `int`.
+
+A statement of your own that names one parameter twice is parsed each time too:
+in `CASE WHEN price > $1 THEN $1 / 2 END` the type of the column decides how the
+division is done. The query builder never writes one, and each `?` or `:name`
+of `DB.select` is a parameter of its own.
 
 Some changes made by another process while the application runs are left, and
 give no error. **Restart the application, workers included, after a migration
