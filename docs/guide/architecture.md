@@ -193,11 +193,9 @@ and keeps what the request returned in memory for as long as it runs. A loop or 
 stream for the life of the process therefore belongs in `runDetached`, which does
 neither.
 
-A singleton that is a `Future` is made again for the next request when it fails.
-Requests that wait for the same one while it fails would wait for ever, all but
-the first: let the singleton hold a `SharedResult`, which gives its error to each
-of them. A `SharedResult` keeps that error, so put a new one in its place when it
-has failed.
+A singleton that is a `Future` is made once, also for requests that ask while it
+is on its way. When it fails, each request that waits for it gets the error, and
+the next one that asks makes it again.
 
 `dartisan doctor` finds these singletons before a request does. It makes every
 one that is registered, in a request of its own, and fails for each that is

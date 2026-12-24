@@ -45,11 +45,49 @@ enum Lifetime {
 }
 
 final class _Binding {
-  const _Binding(this.lifetime, this.factory, {this.keepsScoped = false});
+  const _Binding(
+    this.lifetime,
+    this.factory, {
+    this.keepsScoped = false,
+    this.isFuture = false,
+  });
 
   final Lifetime lifetime;
   final Factory<Object> factory;
   final bool keepsScoped;
+
+  /// Whether it is bound as a `Future`, not as a class that implements one or
+  /// as something wider: any future of the right value will do for it.
+  final bool isFuture;
+}
+
+/// A singleton that is a future, from its making until it completes.
+///
+/// A future hands its error to no listener in another error zone, and each
+/// request has one of its own: all but the first would wait for ever. So each
+/// zone gets a future of its own that ends as [made] does.
+final class _PendingSingleton {
+  _PendingSingleton(this.made, {required this.isShared});
+
+  final Future<Object?> made;
+
+  /// Whether another future may stand for [made] ([_Binding.isFuture]).
+  final bool isShared;
+
+  /// Where [made] hands out its error.
+  final Zone _zone = Zone.current;
+
+  /// [made], for who asks in the current zone.
+  Future<Object?> get forCaller {
+    if (!isShared || Zone.current.inSameErrorZone(_zone)) {
+      return made;
+    }
+    // What a `SharedResult` does, whose value would have to be named here,
+    // where only [made] knows its type: a stream carries an error into any
+    // zone, and it and its first are of that type. Not reported when nobody
+    // awaits it, as that of [made] is not.
+    return _zone.run(made.asStream).first..ignore();
+  }
 }
 
 /// A singleton while its factory runs. It outlives [scope], so nothing of
@@ -104,6 +142,10 @@ final class Container {
   static final List<Container> _roots = [];
 
   final Map<BindingKey, Object> _instances = {};
+
+  /// The singletons among [_bindings] that are futures and not there yet. Not
+  /// in [_instances], so that what is there costs no look at whether it is.
+  final Map<BindingKey, _PendingSingleton> _pending = {};
   final Map<BindingKey, _Binding> _bindings = {};
   final Map<BindingKey, BindingKey> _aliases = {};
   final Map<BindingKey, List<Object Function(Object, Container)>> _extenders =
@@ -126,6 +168,7 @@ final class Container {
   void instance<T extends Object>(T value, {String? name}) {
     final key = BindingKey(T, name);
     _bindings.remove(key);
+    _pending.remove(key);
     _instances[key] = value;
   }
 
@@ -147,11 +190,9 @@ final class Container {
   /// `await` included, has no scope at all and is not cancelled with that
   /// request. It keeps the rest of its zone, a transaction and the zone its
   /// errors go to included: a loop belongs in `runDetached`. A singleton that
-  /// is a `Future` is forgotten when it fails, and the next request builds it
-  /// again. The error of one that nobody awaits is not reported, and requests
-  /// that wait for one together do not all get it: a `SharedResult` held by
-  /// the singleton gives it to each. It keeps that error, so put a new one in
-  /// its place when it has failed.
+  /// is a `Future` is forgotten when it fails: every request that waits for it
+  /// gets the error, and the next one builds it again. The error of one that
+  /// nobody awaits is not reported.
   ///
   /// With [keepsScoped] the factory may take them, also later, and every
   /// later request gets those of the first.
@@ -178,7 +219,13 @@ final class Container {
   }) {
     final key = BindingKey(T, name);
     _instances.remove(key);
-    _bindings[key] = _Binding(lifetime, factory, keepsScoped: keepsScoped);
+    _pending.remove(key);
+    _bindings[key] = _Binding(
+      lifetime,
+      factory,
+      keepsScoped: keepsScoped,
+      isFuture: <Future<Never>>[] is List<T> && <T>[] is List<Future<Object?>>,
+    );
   }
 
   /// Decorates the binding for [T]: [decorator] receives the resolved
@@ -189,7 +236,7 @@ final class Container {
     String? name,
   }) {
     final key = _canonical(BindingKey(T, name));
-    final existing = _instances[key];
+    final existing = _instances[key] ?? _pending[key]?.forCaller;
     if (existing != null) {
       final made = _forSingleton(key, () => decorator(existing as T, this));
       if (_bindings.containsKey(key)) {
@@ -251,6 +298,7 @@ final class Container {
   /// Whether a binding or instance exists for [T] (and [name]).
   bool bound<T extends Object>({String? name}) {
     final key = _canonical(BindingKey(T, name));
+    // One of [_pending] has its binding.
     return _instances.containsKey(key) ||
         _bindings.containsKey(key) ||
         _deferred.containsKey(key.type);
@@ -260,6 +308,7 @@ final class Container {
   void forget<T extends Object>({String? name}) {
     final key = BindingKey(T, name);
     _instances.remove(key);
+    _pending.remove(key);
     _bindings.remove(key);
     _extenders.remove(key);
     _aliases.remove(key);
@@ -326,6 +375,9 @@ final class Container {
 
     switch (binding.lifetime) {
       case .singleton:
+        if (_pending[key] case final pending?) {
+          return pending.forCaller;
+        }
         final created = _buildSingleton(key, binding);
         _keep(key, created);
         return created;
@@ -365,8 +417,10 @@ final class Container {
   }
 
   /// Returns the cached singleton/instance for [T] without constructing it.
-  T? resolved<T extends Object>({String? name}) =>
-      _instances[BindingKey(T, name)] as T?;
+  T? resolved<T extends Object>({String? name}) {
+    final key = BindingKey(T, name);
+    return (_instances[key] ?? _pending[key]?.forCaller) as T?;
+  }
 
   /// Runs [build], which makes the singleton [key] or decorates it, in a zone
   /// without the scope of the caller: what it goes on with later (after an
@@ -403,23 +457,35 @@ final class Container {
     }
   }
 
-  /// Keeps [made] as the singleton [key]. A future is forgotten when it fails:
-  /// a later request would wait for ever for its error, which stays in the
-  /// error zone of the first, and gets a future of its own instead.
+  /// Keeps [made] as the singleton [key]. A future is among [_pending] until it
+  /// completes, and forgotten when it fails: a later request builds its own.
   void _keep(BindingKey key, Object made) {
-    _instances[key] = made;
-    if (made is Future<Object?>) {
-      unawaited(
-        made.then<void>(
-          (_) {},
-          onError: (Object _) {
-            if (identical(_instances[key], made)) {
-              _instances.remove(key);
-            }
-          },
-        ),
-      );
+    final binding = _bindings[key];
+    // Without one the factory took its own away: nothing would make it again.
+    if (made is! Future<Object?> || binding == null) {
+      _instances[key] = made;
+      return;
     }
+    final pending = _pending[key] = _PendingSingleton(
+      made,
+      isShared: binding.isFuture,
+    );
+    _instances.remove(key);
+    bool left() {
+      final isKept = identical(_pending[key], pending);
+      if (isKept) {
+        _pending.remove(key);
+      }
+      return isKept;
+    }
+
+    unawaited(
+      made.then<void>((_) {
+        if (left()) {
+          _instances[key] = made;
+        }
+      }, onError: (Object _) => left()),
+    );
   }
 
   // Not in [_makeByKey], where a closure would cost every call an allocation.

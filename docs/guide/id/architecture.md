@@ -23,7 +23,7 @@ dibagi oleh bahasa bertipe statis yang dikompilasi ahead-of-time dengan PHP.
 Laravel, dan exception dirender sebagai body error JSON dari Laravel.
 
 ## Service container
-<!-- sha256:61994666291c -->
+<!-- sha256:85aa1f0fbd8f -->
 
 `Container` mengikat service sebagai singleton, scoped (satu per request,
 job, atau command), atau factory transient. Service provider punya dua fase
@@ -203,11 +203,9 @@ selama ia berjalan, hasil yang dikembalikan request itu tetap tertahan di memori
 Karena itu loop atau stream yang hidup selama proses berjalan tempatnya di
 `runDetached`, yang tidak melakukan keduanya.
 
-Singleton yang berupa `Future` dibuat lagi untuk request berikutnya bila gagal.
-Request yang sedang menunggu `Future` yang sama saat ia gagal akan menunggu
-selamanya, kecuali yang pertama: simpan `SharedResult` di singleton itu, yang
-memberikan error-nya ke setiap request. `SharedResult` menyimpan error tersebut,
-jadi ganti dengan yang baru bila sudah gagal.
+Singleton yang berupa `Future` dibuat satu kali, juga untuk request yang
+memintanya saat ia belum selesai. Bila gagal, setiap request yang menunggunya
+mendapat error-nya, dan request berikutnya yang meminta membuatnya lagi.
 
 `dartisan doctor` menemukan singleton seperti ini sebelum ada request yang
 mengalaminya. Ia membuat setiap singleton yang terdaftar, di dalam request
