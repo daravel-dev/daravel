@@ -24,6 +24,7 @@ import 'pg_session_state.dart';
 import 'pg_shared_reads.dart';
 import 'pg_statement.dart';
 import 'pg_transport.dart';
+import 'pg_unsent.dart';
 import 'pg_writer.dart';
 
 /// What a call wants of the reply.
@@ -367,7 +368,9 @@ final class PgWireConnection implements PgConnection {
   );
 
   RawSocket? _socket;
-  Uint8List? _unsent;
+
+  /// What waits for the socket; null when nothing does.
+  PgUnsent? _unsent;
 
   // What has arrived and is not read: `_bytes[_at.._end)`.
   Uint8List _bytes = Uint8List(0);
@@ -642,10 +645,8 @@ final class PgWireConnection implements PgConnection {
           _arrived(data);
         }
       case RawSocketEvent.write:
-        final rest = _unsent;
-        if (rest != null) {
-          _unsent = null;
-          _write(rest);
+        if (_unsent case final waiting?) {
+          _writeMore(waiting);
         }
       case RawSocketEvent.readClosed:
       case RawSocketEvent.closed:
@@ -693,9 +694,7 @@ final class PgWireConnection implements PgConnection {
   void _write(Uint8List bytes) {
     final waiting = _unsent;
     if (waiting != null) {
-      _unsent = Uint8List(waiting.length + bytes.length)
-        ..setAll(0, waiting)
-        ..setAll(waiting.length, bytes);
+      waiting.add(bytes);
       return;
     }
     final socket = _socket;
@@ -703,8 +702,18 @@ final class PgWireConnection implements PgConnection {
       return;
     }
     final sent = socket.write(bytes, 0, bytes.length);
-    if (sent < bytes.length) {
-      _unsent = Uint8List.fromList(Uint8List.sublistView(bytes, sent));
+    if (sent < bytes.length && !_isClosed) {
+      _unsent = PgUnsent()..add(bytes, sent);
+      socket.writeEventsEnabled = true;
+    }
+  }
+
+  /// The socket has room again.
+  void _writeMore(PgUnsent waiting) {
+    final socket = _socket!;
+    if (waiting.sendTo(socket)) {
+      _unsent = null;
+    } else if (!_isClosed) {
       socket.writeEventsEnabled = true;
     }
   }
