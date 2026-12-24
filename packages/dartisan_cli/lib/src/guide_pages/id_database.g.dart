@@ -2665,7 +2665,7 @@ yang bertabrakan tidak bertabrakan lagi. Clock test yang dibekukan langsung
 mengulang.
 
 Callback tidak dijalankan lagi bila hasil kerjanya mungkin sudah ada: setelah
-`COMMIT` di dalamnya, atau di MySQL dan MariaDB perubahan skema; setelah
+`COMMIT` atau `ROLLBACK` di dalamnya, atau di MySQL dan MariaDB perubahan skema; setelah
 penulisan atau `COMMIT` di dalamnya yang jawabannya hilang, di koneksi mana
 pun, juga bila callback menangkap error itu; dan bila error-nya berasal dari
 pekerjaan setelah commit. `CALL` tidak dihitung, jadi procedure yang

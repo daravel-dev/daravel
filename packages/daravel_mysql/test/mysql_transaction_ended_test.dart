@@ -90,8 +90,14 @@ void main() {
   void Function()? behind;
   setUp(() => behind = null);
 
-  Future<int> failingUpdate() {
-    final failing = set(db, 2, 1);
+  /// Set by a test: a locking read of row 2 fails, not a write of it.
+  var reads = false;
+  setUp(() => reads = false);
+
+  Future<Object?> failingUpdate() {
+    final failing = reads
+        ? db.table('tx_ended').where('id', 2).sharedLock().get()
+        : set(db, 2, 1);
     behind?.call();
     return failing;
   }
@@ -325,6 +331,38 @@ void main() {
         expect(attempts, 2);
         expect(await written(), {1: 2, 4: 1});
       }, skip: skip);
+
+      for (final (isRead, statement) in [
+        (false, 'a write'),
+        (true, 'a locking read'),
+      ]) {
+        test('of $statement in a nested transaction, that leaves both: the '
+            'whole is run again, and only the second try is saved', () async {
+          if (await skipped()) {
+            return;
+          }
+          reads = isRead;
+          var attempts = 0;
+          final callbacks = <String>[];
+          await db.transaction(() async {
+            final attempt = ++attempts;
+            await db.afterCommit(() => callbacks.add('commit $attempt'));
+            db.afterRollback(() => callbacks.add('rollback $attempt'));
+            await db.statement('UPDATE tx_ended SET n = n + 1 WHERE id = 1');
+            await db.transaction(() async {
+              await db.afterCommit(
+                () => callbacks.add('nested commit $attempt'),
+              );
+              await db.statement('UPDATE tx_ended SET n = n + 1 WHERE id = 5');
+              if (attempt == 1) {
+                await failing();
+              }
+            });
+          }, attempts: 2);
+          expect(callbacks, ['rollback 1', 'commit 2', 'nested commit 2']);
+          expect(await written(), {1: 1, 5: 1});
+        }, skip: skip);
+      }
 
       test('that a nested transaction catches itself', () async {
         if (await skipped()) {

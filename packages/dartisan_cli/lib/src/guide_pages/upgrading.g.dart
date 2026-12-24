@@ -89,7 +89,8 @@ them.
 - **End a transaction by returning or throwing, not with `COMMIT` or `ROLLBACK`
   as SQL** (`git grep -nE "'(COMMIT|ROLLBACK)"`). On PostgreSQL the later
   statements of that body fail, and so does the transaction. A migration goes on
-  as before.
+  as before. On PostgreSQL, MySQL and MariaDB, `attempts:` no longer runs such a
+  body again, also not for a deadlock after a `ROLLBACK`.
 - **`chunkById`: select its column** (`git grep -n "chunkById("`), or name it with
   `alias:`. Without it, the call is a `StateError` after the first page, also when
   that is the only one.
