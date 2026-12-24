@@ -294,8 +294,11 @@ void main() {
     final result = await manager.swap().timeout(const Duration(seconds: 20));
     expect(result, isA<SwapRolledBack>());
     expect((result as SwapRolledBack).reason, contains('${port + 2}'));
-    // Not the five seconds one answer may take.
-    expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
+    // Not the five seconds one answer may take. Windows takes two before.
+    expect(
+      watch.elapsed,
+      lessThan(Duration(seconds: Platform.isWindows ? 6 : 4)),
+    );
     expect(manager.generation, 0);
   });
 
@@ -327,14 +330,13 @@ void main() {
 
   test('a rollback tells what the readiness answered, not that the last try '
       'was cut short', () async {
-    // Windows does not refuse a connection to a port that nobody listens on
-    // yet: it tries again after 500 ms.
+    // Fewer rounds on Windows, each with more time (see [pumpUntil]).
     final manager = await started(
-      readyTimeout: Duration(milliseconds: Platform.isWindows ? 1500 : 300),
+      readyTimeout: Duration(milliseconds: Platform.isWindows ? 3000 : 300),
     );
     // Each round: refused at first, then an answer that the end of the time
     // cuts off.
-    for (var round = 0; round < 8; round++) {
+    for (var round = 0; round < (Platform.isWindows ? 3 : 8); round++) {
       ready[port + 2] = 401;
       hits.clear();
       final outcome = manager.swap();
@@ -343,7 +345,7 @@ void main() {
       final reason = (await outcome as SwapRolledBack).reason;
       expect(reason, contains('last: answered 401'));
     }
-  });
+  }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('a rollback lets a new process that listens finish its requests, '
       'and ends once it has', () async {
@@ -358,7 +360,6 @@ void main() {
     final outcome = manager.swap().whenComplete(() => over = true);
     await pumpUntil(
       () => children.length == 4 && children[2].signals.isNotEmpty,
-      timeout: 10,
     );
     expect(children[2].signals, [_stopSignal]);
     await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -427,11 +428,11 @@ void main() {
     );
     // One crash of the old generation: restarted, one below the limit.
     children[1].exit(1);
-    await pumpUntil(() => children.length == 3, timeout: 5);
+    await pumpUntil(() => children.length == 3);
     expect(await manager.swap(), isA<Swapped>());
     expect(children, hasLength(5), reason: 'the old ones exited on SIGTERM');
     children[4].exit(1);
-    await pumpUntil(() => children.length == 6, timeout: 5);
+    await pumpUntil(() => children.length == 6);
     expect(children[5].executable, 'release-2/server');
     expect(children[5].environment['APP_PORT'], '${port + 3}');
     expect(children[5].environment['DARAVEL_PROCESS_GENERATION'], '1');
@@ -511,7 +512,7 @@ void main() {
     // Its replacement is still booting when the other child crashes.
     silent.add(port);
     children[0].exit(255);
-    await pumpUntil(() => children.length == 3, timeout: 10);
+    await pumpUntil(() => children.length == 3);
     await foreign(port);
     children[1].exit(255);
     await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
@@ -561,7 +562,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 1500));
     expect(children, hasLength(2));
     await other.close(force: true);
-    await pumpUntil(() => children.length == 3, timeout: 10);
+    await pumpUntil(() => children.length == 3);
     expect(children[2].environment['APP_PORT'], '$port');
     expect(manager.exitCode, 0);
   });
@@ -589,7 +590,7 @@ void main() {
     );
     guarded.addAll([port, port + 1]);
     children[1].exit(255);
-    await pumpUntil(() => children.length == 3, timeout: 5);
+    await pumpUntil(() => children.length == 3);
     children[2].exit(255);
     await pumpUntil(() => log.hasLogged(LogLevel.error, 'Crash loop'));
     expect(
@@ -830,7 +831,6 @@ void main() {
     children[1].exit(1);
     await pumpUntil(
       () => children.length == 3 && children[2].signals.isNotEmpty,
-      timeout: 10,
     );
     return manager;
   }
@@ -852,7 +852,7 @@ void main() {
       isTrue,
     );
     silent.clear();
-    await pumpUntil(() => children.length == 4, timeout: 10);
+    await pumpUntil(() => children.length == 4);
     expect(log.hasLogged(LogLevel.error, 'restarting in 2s'), isTrue);
     await Future<void>.delayed(const Duration(milliseconds: 1000));
     expect(children[3].signals, isEmpty);
@@ -867,10 +867,10 @@ void main() {
     () async {
       await hanging(stubbornly: true);
       expect(children[2].exited, Platform.isWindows);
-      await pumpUntil(() => children[2].exited, timeout: 10);
+      await pumpUntil(() => children[2].exited);
       expect(children[2].signals, stoppedThenKilled);
       silent.clear();
-      await pumpUntil(() => children.length == 4, timeout: 10);
+      await pumpUntil(() => children.length == 4);
       expect(children[0].signals, isEmpty);
     },
   );
@@ -922,7 +922,7 @@ void main() {
       stubborn = true;
       hold.complete();
       await pumpUntil(() => children.length == 5);
-      await pumpUntil(() => children[4].exited, timeout: 10);
+      await pumpUntil(() => children[4].exited);
       expect(children[4].signals, stoppedThenKilled);
     },
   );
@@ -957,7 +957,7 @@ void main() {
     expect(children.sublist(2, 4).map((c) => c.signals), everyElement(isEmpty));
     // The new child at that index is still the one restarted on a crash.
     children[2].exit(1);
-    await pumpUntil(() => children.length == 6, timeout: 5);
+    await pumpUntil(() => children.length == 6);
     expect(children[5].environment['APP_PORT'], '${port + 2}');
   });
 
@@ -1076,7 +1076,7 @@ void main() {
         onSwap: outcomes.add,
       );
       hangup.add(ProcessSignal.sighup);
-      await pumpUntil(() => outcomes.length == 2, timeout: 5);
+      await pumpUntil(() => outcomes.length == 2);
       expect(outcomes.last, isA<Swapped>());
       expect(unknown.generation, 1);
       await hangup.close();
@@ -1145,7 +1145,7 @@ void main() {
     expect(children[2].executable, resolved1);
     await current.update('${dir.path}/release-2');
     children[3].exit(1);
-    await pumpUntil(() => children.length == 5, timeout: 5);
+    await pumpUntil(() => children.length == 5);
     expect(children[4].executable, resolved1, reason: 'pinned to its release');
     expect(await manager.swap(), isA<Swapped>());
     expect(
@@ -1180,8 +1180,11 @@ void main() {
   });
 }
 
-Future<void> pumpUntil(bool Function() done, {int timeout = 3}) async {
-  final deadline = DateTime.now().add(Duration(seconds: timeout));
+/// Waits until [done]. Long enough for Windows, which does not refuse a
+/// connection to a port that nobody listens on but tries for 2 s: a swap
+/// looks at each of its two ports for a second before it starts anything.
+Future<void> pumpUntil(bool Function() done) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
   while (!done()) {
     if (DateTime.now().isAfter(deadline)) {
       fail('timed out waiting');

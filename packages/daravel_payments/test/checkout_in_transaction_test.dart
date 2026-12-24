@@ -5,6 +5,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_payments/daravel_payments.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// `Payment.checkout` is refused inside a transaction of the application,
 /// before the gateway is asked; after it, and in `afterCommit`, it works.
 ///
@@ -66,7 +68,7 @@ void _tests(String? postgres) {
     });
     await app.shutdown();
     Container.setRoot(null);
-    dir.deleteSync(recursive: true);
+    await deleteTempDirectory(dir);
   });
 
   Future<PaymentCheckout> checkout() =>

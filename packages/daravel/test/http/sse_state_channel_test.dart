@@ -424,6 +424,15 @@ void main() {
         'past its limit', () async {
       final channel = SseStateChannel();
       addTearDown(channel.close);
+      // Once it has been behind for a while.
+      Future<void> left() async {
+        final watch = Stopwatch()..start();
+        while (channel.subscribers > 0 && watch.elapsed.inSeconds < 10) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(channel.subscribers, 0);
+      }
+
       channel.publish([SseEvent('x' * 2000, event: 'big')]);
       // Paused: nothing is taken, so the snapshot is queued.
       final early = sseStream(
@@ -431,8 +440,7 @@ void main() {
         heartbeat: null,
         maxBufferedBytes: 1000,
       ).listen((_) {})..pause();
-      await pumpEventQueue();
-      expect(channel.subscribers, 0);
+      await left();
       await early.cancel();
 
       final reading = sseStream(
@@ -443,8 +451,7 @@ void main() {
       await pumpEventQueue();
       expect(channel.subscribers, 1);
       channel.publish([SseEvent('y' * 2000, event: 'big')]);
-      await pumpEventQueue();
-      expect(channel.subscribers, 0);
+      await left();
       await reading.cancel();
     });
   });

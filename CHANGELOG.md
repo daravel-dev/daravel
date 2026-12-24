@@ -21,6 +21,32 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ### Fixed
 
+## 1.32.1
+
+A patch, most of it about reading Excel files: a row costs what its own cells cost, and one row has a limit. Several server-sent events at once no longer end the stream of a client that reads, a stop during a long start ends with exit code 0, and the answers of an S3 server are read in a time that grows with their length. It needs no change to an application; name `^1.32.1` for every Daravel package together.
+
+### Fixed
+
+- Excel: a row of an import costs what its own cells cost, not the width of the sheet. With a heading in the last column, each row below it took room for 16,384 columns, also an empty one; and so did a row with one cell there. That holds for `ToModel`, `ToCollection`, `OnEachRow`, chunks, batch inserts, validation, `Excel.toArray` and `XlsxReader.rows`. What an application gets is the same: a map with a key for each column in their order, `null` where the row has no cell, which it may change.
+- Excel: a CSV given as bytes is read a part at a time, as a file is, and no longer made into rows all at once.
+- Excel: a CSV row of more than 268,435,456 characters, such as after a quote that is never closed in a very large file, is a `FormatException`. A workbook with more than 65,536 relationships is a `ZipFormatException`.
+- Excel: one row of an `.xlsx` sheet is read up to 256 MiB of XML (`XlsxReader.maxPartBytes`), as the shared strings are, and a larger one is a `ZipFormatException`. That counts all that the reader holds at once: the text of a cell, the cells of a row, an attribute, a comment. A sheet may still have any size.
+- Excel: the time to read a very long attribute, comment or text of an `.xlsx` grows with its length, no longer with the square of it, and a row with one cell in a far column is read faster.
+- Excel: only the rows in the `<sheetData>` of an `.xlsx` sheet are read. Cells and text that are in no row are ignored, and so is a `<row>` elsewhere, such as in the anchor of a form control.
+- Excel: an `.xlsx` with what no spreadsheet program writes is a `ZipFormatException`: a document type declaration (`<!DOCTYPE`, which Office Open XML does not allow), more than 1,024 attributes in a tag, an XML declaration with `?>` within quotes, rows inside a row that never ends, two sheets that are the same part, entries of the ZIP that overlap.
+- Excel: `daravel_excel` needs `xml` 7.2.0 or later, which reads a text with many `&` in a time that grows with its length.
+- S3: the time to read an answer of the server grows with its length, also when tags in it have no end.
+- `Response.sse`: several events sent at once, larger together than `maxBufferedBytes`, no longer end the stream of a client that reads because the server hears a moment later that a write has ended, as always on Windows. A client counts as slow when more than the limit waits and does not become less for a quarter of a second, and at once past four times the limit.
+- A server told to stop while it still boots, whose start does not end within `SHUTDOWN_TIMEOUT`, exits with 0 also when the log fails to close; a log handler that uses a facade (such as one that writes to the database) made it exit with 255. What such a handler still holds is written, and an error of the log goes to stderr
+- `APP_PROCESSES`: a child whose parent is gone exits with 0 whatever its stop meets; an error there could leave it running, on its port
+- What the log says when something keeps the process of a stopped server running is written also by a log handler that uses a facade
+
+### Changed
+
+**Upgrading can change what an application sees:**
+
+- `Response.sse`: a client that is behind may have up to four times `maxBufferedBytes` waiting (4 MiB by default) for a moment, or for as long as it catches up; the stream ended at once past the limit itself. Set `maxBufferedBytes` lower where the memory of many such clients counts.
+
 ## 1.32.0
 
 These are the changes since 1.31.0. To upgrade, name `^1.32.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses, or run `dartisan self-update` and then `dartisan upgrade` in the project. 1.32 requires Dart 3.14 or later, as 1.31 does.

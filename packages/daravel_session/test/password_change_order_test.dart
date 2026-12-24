@@ -6,6 +6,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_session/daravel_session.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/temp_directory.dart';
+
 /// Two requests with one session cookie behind `auth.session`, one of which
 /// stores a new password, in every order their accesses to the sessions and
 /// the users can come in (with three interruptions at most). Afterwards
@@ -120,7 +122,7 @@ final class _World {
   /// With a browser that is logged in.
   static Future<_World> start(_Writes writes) async {
     final base = Directory.systemTemp.createTempSync('daravel_password_order');
-    addTearDown(() => base.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDirectory(base));
     final sessions = _Sessions(writes);
     final app = _application(base.path, sessions);
     await app.boot();

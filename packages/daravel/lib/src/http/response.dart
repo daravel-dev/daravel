@@ -161,7 +161,8 @@ final class Response {
   static const int defaultWebSocketControlFramesPerSecond = 5;
 
   /// How far a server-sent event stream may fall behind its client before
-  /// it ends with a `retry:` line ([Response.sse]): 1 MiB.
+  /// it ends with a `retry:` line ([Response.sse]): 1 MiB. For a moment, or
+  /// while it catches up, up to four times that may wait.
   static const int defaultSseMaxBufferedBytes = 1 << 20;
 
   /// JSON response (`application/json`). [data] may contain maps, lists,
@@ -428,9 +429,9 @@ final class Response {
   /// server starts draining, so `EventSource` reconnects elsewhere. A client
   /// that went away is noticed at the next event or heartbeat (TCP reports
   /// nothing on an idle connection), which then cancels [events]. A client
-  /// more than [maxBufferedBytes] behind gets a `retry:` line and the end of
-  /// the stream, so it reconnects instead of the server queueing for it
-  /// ([defaultSseMaxBufferedBytes]; null pauses [events] instead, see
+  /// that stays more than [maxBufferedBytes] behind gets a `retry:` line and
+  /// the end of the stream, so it reconnects instead of the server queueing
+  /// for it ([defaultSseMaxBufferedBytes]; null pauses [events] instead, see
   /// [sseStream]).
   factory Response.sse(
     Stream<Object?> events, {
