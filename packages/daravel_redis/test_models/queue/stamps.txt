@@ -2,25 +2,25 @@
 # somebody last compared the two: see tool/models.dart.
 
 packages/daravel_redis/lib/src/queue.dart
-  4c4caf8be3f0 RedisQueue._push: Queue.RetryPush
+  4c4caf8be3f0 RedisQueue._push: Queue.RetryPush QueueTrace.Observe
   630fdf4172d6 RedisQueue.push: Queue.RetryPush
-  8adfb93a97bf RedisQueue._pop: Queue.Pop
-  d197b00a5f8b RedisQueue._streamPop: Queue.Pop
+  8adfb93a97bf RedisQueue._pop: Queue.Pop QueueTrace.ByWorker
+  d197b00a5f8b RedisQueue._streamPop: Queue.Pop QueueTrace.ByWorker
   78e14277505e RedisQueue.pop: Queue.Pop
   4cd330b460a2 RedisQueue._isolate: Queue.Pop
   4a2b2a1c5c22 RedisQueue._reservations: Queue.Pop
   b93780b9dff0 RedisQueue._mine: Queue.Mine Queue.Same
-  b41e4b23e34b RedisQueue._release: Queue.Release
+  b41e4b23e34b RedisQueue._release: Queue.Release QueueTrace.ByWorker
   5e5aeed1ae90 RedisQueue.release: Queue.Release
-  f210a7ee5ec8 RedisQueue._touch: Queue.Extend
+  f210a7ee5ec8 RedisQueue._touch: Queue.Extend QueueTrace.ByWorker
   c2090d3febd9 RedisQueue.extend: Queue.Extend
-  8e48d9474077 RedisQueue._delete: Queue.DeleteOwned
+  8e48d9474077 RedisQueue._delete: Queue.DeleteOwned QueueTrace.ByWorker
   7ac012d3fa74 RedisQueue._remove: Queue.DeleteOwned
   9c1fe7cc839d RedisQueue.deleteOwned: Queue.DeleteOwned
-  4e46a67fe7b8 RedisQueue.owns: Queue.Owns
-  4d3765e9067d RedisQueue._state: Queue.ReservationOf
+  4e46a67fe7b8 RedisQueue.owns: Queue.Owns QueueTrace.ByWorker
+  4d3765e9067d RedisQueue._state: Queue.ReservationOf QueueTrace.StateOf
   ed19bb239e9c RedisQueue.reservationOf: Queue.ReservationOf
-  b0a23b41c9e6 RedisQueue._reclaim: Queue.Reclaim
+  b0a23b41c9e6 RedisQueue._reclaim: Queue.Reclaim QueueTrace.Observe
   3f2703c8e24a RedisQueue.reclaimReservation: Queue.Reclaim
   54fb308bf815 RedisQueue.reclaim: Queue.Reclaim
   fd6e6a105ecc RedisQueue._reclaimJob: Queue.Reclaim
