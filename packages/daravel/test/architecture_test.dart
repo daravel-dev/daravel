@@ -656,6 +656,14 @@ const Map<String, String> _knownFutureFields = {
   'database/sqlite_driver.dart:_activeDone': 'completed with no error',
   'queue/queue_manager.dart:settled': 'completed with no error',
   'server/supervisor.dart:releasing': 'in one zone; it never fails',
+  'foundation/container.dart:made':
+      'heard once, in the zone that made it; who asks in another error zone '
+      'gets one of _given',
+  'foundation/container.dart:_ended':
+      'completed with no error; the failure is kept beside it',
+  'foundation/container.dart:_given':
+      'one for each error zone, given only there, and ignored: '
+      'pending_singleton_test',
   'foundation/embedded_workers.dart:_stopped':
       'the first stop, completing without an error for later callers',
   'foundation/embedded_workers.dart:_spawning':
