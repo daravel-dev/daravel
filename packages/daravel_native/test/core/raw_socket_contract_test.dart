@@ -254,8 +254,12 @@ void unixConnects(Connect connect) {
 /// and it tells no error of a reset that meets a write under way. The system
 /// itself throws away what is unread when a reset comes. So the clients go by
 /// what `write` returns (their tests with `WritesInParts`), and are done with
-/// `readClosed`. The last is so with [isDartIoOnMacOS] too, where a connection
-/// that both sides have ended knows no reset.
+/// `readClosed`.
+///
+/// [isDartIoOnMacOS]: once both sides have ended, the system keeps no error of
+/// a reset (XNU's `tcp_input`, `TCPS_LAST_ACK`), and `dart:io` has none to tell.
+/// The core ends its side only when all is sent, so there the system still has
+/// one. Our clients take `readClosed` as they take an error: it is the end.
 void contract(
   Connect connect, {
   bool isUnix = false,
