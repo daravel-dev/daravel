@@ -195,7 +195,7 @@ final class Container {
   /// nobody awaits is not reported.
   ///
   /// With [keepsScoped] the factory may take them, also later, and every
-  /// later request gets those of the first.
+  /// later request gets those of the first. It is not cancelled either.
   void singleton<T extends Object>(
     Factory<T> factory, {
     String? name,
@@ -434,11 +434,14 @@ final class Container {
     if (_bindings[key]?.keepsScoped ?? false) {
       _building = null;
       try {
-        // Where the factory of another singleton asks, the zone has no scope
-        // to go on with.
-        return scope == null || identical(Zone.current[_scopeKey], scope)
-            ? build()
-            : runZoned(build, zoneValues: <Object?, Object?>{_scopeKey: scope});
+        final values = <Object?, Object?>{
+          ...?CancellationToken.uncancellableValues,
+          // Where the factory of another singleton asks, the zone has no scope
+          // to go on with.
+          if (scope != null && !identical(Zone.current[_scopeKey], scope))
+            _scopeKey: scope,
+        };
+        return values.isEmpty ? build() : runZoned(build, zoneValues: values);
       } finally {
         _building = outer;
       }

@@ -278,4 +278,35 @@ void main() {
     connecting.completeError(const FormatException('no'));
     expect(await Future.wait(waiting), everyElement(isFormatException));
   });
+
+  for (final keepsScoped in [false, true]) {
+    test('the first request that is given up does not end it for the others'
+        '${keepsScoped ? ', with keepsScoped' : ''}', () async {
+      c.singleton<Future<Client>>((_) async {
+        await connecting.future;
+        CancellationToken.current?.throwIfCancelled();
+        return Client();
+      }, keepsScoped: keepsScoped);
+      final token = CancellationToken();
+      final first = token.run(() => request(c, () => c.make<Future<Client>>()));
+      final second = request(c, () => c.make<Future<Client>>());
+      token.cancel('timed out');
+      connecting.complete(Client());
+      expect(await second, isA<Client>());
+      expect(await first, isA<Client>());
+    });
+  }
+
+  test('keepsScoped still has the scope, also after an await', () async {
+    c
+      ..scoped<StringBuffer>((_) => StringBuffer('of the first'))
+      ..singleton<Future<String>>((c) async {
+        await connecting.future;
+        return '${c.make<StringBuffer>()}';
+      }, keepsScoped: true);
+    final token = CancellationToken();
+    final made = token.run(() => request(c, () => c.make<Future<String>>()));
+    connecting.complete(Client());
+    expect(await made, 'of the first');
+  });
 }
