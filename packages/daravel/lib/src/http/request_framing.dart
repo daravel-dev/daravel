@@ -22,7 +22,8 @@ import 'dart:typed_data';
 ///
 /// What `dart:io` refuses itself (a transfer coding that does not end in
 /// `chunked`, a `Content-Length` that is not digits or comes twice, a
-/// trailer, a CR without its LF, a head over its size limit) is left to
+/// trailer, a CR without its LF, a byte that a method, a header name or a
+/// header value may not hold, a head over its size limit) is left to
 /// it, and fails closed here: the bytes up to the one `dart:io` fails on,
 /// or to the end of the head it refuses, are handed on, and nothing after
 /// them. Should a later SDK accept one of these, the connection stalls
@@ -102,6 +103,9 @@ final class RequestFraming {
   bool _upgrade = false;
   int _hosts = 0;
 
+  /// Whether a header name began with a byte that no name may hold.
+  bool _isNoName = false;
+
   // The body being skipped: what is left of it, or of its current chunk.
   int _remaining = 0;
 
@@ -134,6 +138,8 @@ final class RequestFraming {
           _isBetween &&
           _whole == before + 1 &&
           (closes || _wasPlain) &&
+          // A head that dart:io takes for too large is no shorter.
+          chunk.length < _headLimit &&
           identical(handed, chunk),
     );
   }
@@ -159,7 +165,7 @@ final class RequestFraming {
     while (i < n) {
       switch (_mode) {
         // The request line, as dart:io reads it: a method, which may hold
-        // one byte of any value right after an `H`, `HT`, `HTT` or `HTTP`
+        // one byte of any value (also a separator) right after an `H`, `HT`, `HTT` or `HTTP`
         // that does not go on as `HTTP/` (dart:io first reads it as a
         // response's version), a target, and
         // `HTTP/1.0` or `HTTP/1.1` and whatever follows up to the CR LF.
@@ -168,7 +174,7 @@ final class RequestFraming {
           if (byte == 0x48) {
             _index = 1;
             _mode = _Mode.methodOrVersion;
-          } else if (byte == _cr || byte == _lf || byte == _sp) {
+          } else if (_isTokenByte[byte] == 0) {
             _mode = _Mode.failed; // dart:io fails on it
           } else {
             _mode = _Mode.method;
@@ -191,7 +197,7 @@ final class RequestFraming {
               _mode = _Mode.target;
               break;
             }
-            if (byte == _cr || byte == _lf) {
+            if (byte == _cr || byte == _lf || _isSeparator(byte)) {
               _mode = _Mode.failed; // dart:io fails on it
               break;
             }
@@ -243,7 +249,18 @@ final class RequestFraming {
           } else {
             _startName(byte);
           }
+        case _Mode.otherName:
+          final isToken = _isTokenByte;
+          while (i < n) {
+            final byte = chunk[i++];
+            if (isToken[byte] == 0) {
+              // dart:io fails on it.
+              _mode = byte == _colon ? _Mode.skipLine : _Mode.failed;
+              break;
+            }
+          }
         case _Mode.name:
+          final isToken = _isTokenByte;
           while (i < n) {
             final byte = chunk[i++];
             if (byte == _colon) {
@@ -253,7 +270,7 @@ final class RequestFraming {
                   : _Mode.valueStart;
               break;
             }
-            if (byte == _cr || byte == _lf) {
+            if (isToken[byte] == 0) {
               _mode = _Mode.failed; // dart:io fails on it
               break;
             }
@@ -265,10 +282,14 @@ final class RequestFraming {
           }
         case _Mode.skipLine:
           // A header not read here: on to the CR or LF that ends its line
-          // (dart:io fails on a CR that no LF follows).
+          // (dart:io fails on a CR that no LF follows, and on a NUL).
           i = _lineBreak(chunk, words ??= ByteData.sublistView(chunk), i);
           if (i < n) {
-            _mode = chunk[i++] == _lf ? _Mode.foldOrEnd : _Mode.foldOrEndCr;
+            _mode = switch (chunk[i++]) {
+              _lf => _Mode.foldOrEnd,
+              _cr => _Mode.foldOrEndCr,
+              _ => _Mode.failed,
+            };
           }
         case _Mode.valueStart:
           final byte = chunk[i++];
@@ -276,6 +297,8 @@ final class RequestFraming {
             _mode = _Mode.foldOrEndCr;
           } else if (byte == _lf) {
             _mode = _Mode.foldOrEnd;
+          } else if (byte == 0) {
+            _mode = _Mode.failed; // dart:io fails on it
           } else if (byte != _sp && byte != _ht) {
             _addToValue(byte);
             if (_mode == _Mode.valueStart) {
@@ -288,6 +311,8 @@ final class RequestFraming {
             _mode = _Mode.foldOrEndCr;
           } else if (byte == _lf) {
             _mode = _Mode.foldOrEnd;
+          } else if (byte == 0) {
+            _mode = _Mode.failed; // dart:io fails on it
           } else {
             _addToValue(byte);
           }
@@ -389,7 +414,7 @@ final class RequestFraming {
           return _refuse(chunk, held, blank, i);
         case _Mode.failed:
           // dart:io fails on the byte just before i: nothing after it.
-          return _handOn(chunk, held, i);
+          return _fail(chunk, held, i);
         case _Mode.pass:
           break loop;
       }
@@ -398,7 +423,7 @@ final class RequestFraming {
       return _refuse(chunk, held, blank, n);
     }
     if (_mode == _Mode.failed) {
-      return _handOn(chunk, held, n);
+      return _fail(chunk, held, n);
     }
     var end = n;
     if (_mode == _Mode.headEnding) {
@@ -410,6 +435,16 @@ final class RequestFraming {
       return chunk;
     }
     return _handOn(chunk, held, end);
+  }
+
+  /// [_handOn] up to [end], where `dart:io` fails. It takes any byte as the
+  /// first of a header name, but for an `assert`: a NUL behind that one, which
+  /// no name may hold, is what it fails on then.
+  Uint8List? _fail(Uint8List chunk, bool held, int end) {
+    final bytes = _handOn(chunk, held, end);
+    return bytes == null || !_isNoName
+        ? bytes
+        : (Uint8List(bytes.length + 1)..setAll(0, bytes));
   }
 
   /// The [held] CR, if any, and [chunk] up to [end]; `null` for nothing.
@@ -460,12 +495,17 @@ final class RequestFraming {
   }
 
   /// A header name starting with [byte]. Only names that start with `t`,
-  /// `c` or `h` are read on: the others are none of those read here.
+  /// `c` or `h` are kept: the others are none of those read here.
   void _startName(int byte) {
+    if (_isTokenByte[byte] == 0) {
+      _isNoName = true;
+      _mode = _Mode.failed;
+      return;
+    }
     final lower = _lower(byte);
     if (lower != 0x74 && lower != 0x63 && lower != 0x68) {
       _header = _Header.other;
-      _mode = _Mode.skipLine;
+      _mode = _Mode.otherName;
       return;
     }
     _nameLength = 1;
@@ -628,7 +668,7 @@ final class RequestFraming {
     _hosts = 0;
   }
 
-  /// The index of the first CR or LF in [chunk] from [from], or its
+  /// The index of the first CR, LF or NUL in [chunk] from [from], or its
   /// length: eight bytes at a time through [words] (a view of [chunk]),
   /// then one.
   static int _lineBreak(Uint8List chunk, ByteData words, int from) {
@@ -642,12 +682,16 @@ final class RequestFraming {
       final word = words.getUint64(i, Endian.little);
       final lf = word ^ lfs;
       final cr = word ^ crs;
-      if ((((lf - ones) & ~lf) | ((cr - ones) & ~cr)) & highs != 0) {
-        break; // a CR or LF among these eight
+      if ((((lf - ones) & ~lf) |
+                  ((cr - ones) & ~cr) |
+                  ((word - ones) & ~word)) &
+              highs !=
+          0) {
+        break; // a CR, LF or NUL among these eight
       }
       i += 8;
     }
-    while (i < n && chunk[i] != _lf && chunk[i] != _cr) {
+    while (i < n && chunk[i] != _lf && chunk[i] != _cr && chunk[i] != 0) {
       i++;
     }
     return i;
@@ -666,6 +710,19 @@ final class RequestFraming {
     }
     return -1;
   }
+
+  /// `dart:io`'s `_Const.SEPARATOR_MAP`.
+  static bool _isSeparator(int byte) =>
+      byte == _ht || byte >= _sp && byte < 0x7f && _isTokenByte[byte] == 0;
+
+  /// 1 for each byte that `dart:io`'s `_HttpParser._isTokenChar` takes.
+  static final Uint8List _isTokenByte = () {
+    final table = Uint8List(256)..fillRange(_sp, 0x80, 1);
+    for (final separator in latin1.encode('()<>@,;:\\"/[]?={} ')) {
+      table[separator] = 0;
+    }
+    return table;
+  }();
 
   /// `dart:io`'s `_HttpParser._toLowerCaseByte`.
   static int _lower(int byte) =>
@@ -771,6 +828,7 @@ enum _Mode {
   version,
   headerStart,
   name,
+  otherName,
   requestLineLf,
   skipLine,
   valueStart,
