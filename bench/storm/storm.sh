@@ -43,6 +43,8 @@ while [ $# -gt 0 ]; do
 done
 case $db in pgsql|mysql) ;; *) echo "storm: --db is pgsql or mysql" >&2; exit 64 ;; esac
 mkdir -p "$work"/ctl "$work"/results; work=$(cd "$work" && pwd); cache=${cache:-$work/pub-cache}; mkdir -p "$cache"
+# On every container started here, and only those that have it are removed.
+label=dev.daravel.storm=$prefix
 image=daravel-storm-runner cpus=$server_cpus,$db_cpus,$load_cpus
 
 docker image inspect $image >/dev/null 2>&1 || docker build -q -t $image "$HERE" >/dev/null
@@ -50,31 +52,37 @@ if [ -z "$skip" ]; then
   rm -rf "$work/src"; mkdir -p "$work/src/bench/storm"
   tar -C "$REPO" --exclude .dart_tool --exclude build -c packages | tar -x -C "$work/src"
   tar -C "$HERE" --exclude .dart_tool --exclude build -c app | tar -x -C "$work/src/bench/storm"
-  docker run --rm --name "$prefix-build" --cpuset-cpus="$cpus" -m 6g -v "$work:/work" -v "$cache:/pub-cache" -v "$HERE:/kit:ro" \
+  docker run --rm --label "$label" --name "$prefix-build" --cpuset-cpus="$cpus" -m 6g -v "$work:/work" -v "$cache:/pub-cache" -v "$HERE:/kit:ro" \
     -e PUB_CACHE=/pub-cache -e HOME=/work/home $image bash -ec '
       gcc -O2 -Wall -o /work/storm /kit/storm.c
       cd /work/src/bench/storm/app && dart pub get | tail -1 && dart build cli -t bin/server.dart -o /work/server | tail -1'
 fi
 
-down() { docker logs "$prefix-proxy" > "$work/results/haproxy.log" 2>&1 || true; docker rm -fv "$prefix-run" "$prefix-proxy" "$prefix-db" "$prefix-redis" "$prefix-net" >/dev/null 2>&1 || true; }
+down() {
+  local ours
+  docker logs "$(docker ps -aqf "label=$label" -f "name=^/$prefix-proxy\$")" > "$work/results/haproxy.log" 2>&1 || true
+  ours=$(docker ps -aqf "label=$label")
+  # shellcheck disable=SC2086 # one word for each
+  [ -z "$ours" ] || docker rm -fv $ours >/dev/null 2>&1 || true
+}
 [ -n "$keep" ] || trap down EXIT
 down; rm -f "$work"/ctl/*
 # No network but its own loopback: no connection of the storm reaches the
 # machine, its firewall or its connection table.
-docker run -d --name "$prefix-net" --network none --cpuset-cpus="$cpus" -m 64m --ulimit core=0 \
+docker run -d --label "$label" --name "$prefix-net" --network none --cpuset-cpus="$cpus" -m 64m --ulimit core=0 \
   --sysctl net.ipv4.ip_local_port_range="10240 65535" $image sleep infinity >/dev/null
 in_net="--network container:$prefix-net --ulimit nofile=65536:65536 --ulimit core=0"
 if [ "$db" = pgsql ]; then
-  docker run -d --name "$prefix-db" $in_net --cpuset-cpus="$db_cpus" -m 2g --shm-size=512m \
+  docker run -d --label "$label" --name "$prefix-db" $in_net --cpuset-cpus="$db_cpus" -m 2g --shm-size=512m \
     -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=storm postgres:16 -c max_connections=200 >/dev/null
 else
-  docker run -d --name "$prefix-db" $in_net --cpuset-cpus="$db_cpus" -m 2g -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=storm \
+  docker run -d --label "$label" --name "$prefix-db" $in_net --cpuset-cpus="$db_cpus" -m 2g -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=storm \
     mysql:8.4 --max-connections=200 --innodb-use-native-aio=0 >/dev/null
 fi
-docker run -d --name "$prefix-redis" $in_net --cpuset-cpus="$db_cpus" -m 512m redis:7 >/dev/null
-docker run -d --name "$prefix-run" $in_net --cpuset-cpus="$cpus" -m 6g -v "$work:/work" -v "$HERE:/kit:ro" -w /work $image sleep infinity >/dev/null
+docker run -d --label "$label" --name "$prefix-redis" $in_net --cpuset-cpus="$db_cpus" -m 512m redis:7 >/dev/null
+docker run -d --label "$label" --name "$prefix-run" $in_net --cpuset-cpus="$cpus" -m 6g -v "$work:/work" -v "$HERE:/kit:ro" -w /work $image sleep infinity >/dev/null
 case ,$scenes, in *,4,*|*,9,*)
-  docker run -d --name "$prefix-proxy" $in_net --cpuset-cpus="$db_cpus" -m 512m -v "$HERE/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.2-alpine >/dev/null ;;
+  docker run -d --label "$label" --name "$prefix-proxy" $in_net --cpuset-cpus="$db_cpus" -m 512m -v "$HERE/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro" haproxy:3.2-alpine >/dev/null ;;
 esac
 sql() {
   if [ "$db" = pgsql ]; then docker exec -i "$prefix-db" psql -h 127.0.0.1 -U postgres -At -F ' ' storm -c "$1"
