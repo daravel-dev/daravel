@@ -2631,25 +2631,48 @@ try {
     if (isDryRun) throw const DryRun();
   });
 } on DryRun {
-  // Nothing was saved.
+  // Rolled back.
 }
 ```
 
-A body that sends `ROLLBACK` (`ABORT` on PostgreSQL) as SQL has ended the
-transaction itself. When it then returns, `DB.transaction` throws a `StateError`
-that names the statement: the caller is not to take for saved what is gone. The
-`DB.afterRollback` callbacks run, those of `DB.afterCommit` do not, and
-`attempts:` does not run the body again. That holds on every database, for a
-`ROLLBACK` in a script of `DB.unprepared` and for `ROLLBACK AND CHAIN` too.
-One case is left on MySQL and MariaDB: a script that fails after a `ROLLBACK`
-that is not its first statement. When the body catches that error,
-`DB.transaction` still reports success.
+A body that sends `COMMIT` or `ROLLBACK` (`ABORT` on PostgreSQL) as SQL, also in a
+script of `DB.unprepared`, has ended the transaction itself. Then
 
-A `ROLLBACK TO` a savepoint of your own ends nothing. After a `COMMIT` as SQL the
-work before it is saved, and a `ROLLBACK` later in the same body is no error by
-itself. In a `DB.transaction` inside another, a `COMMIT` or `ROLLBACK` as SQL also
-ends the outer one, so both fail. A migration may end its transaction and goes on
-([above](#migrations)).
+- `attempts:` does not run it again, whatever error comes after,
+- the last end counts. After a `COMMIT`, `DB.transaction` reports success, and
+  the `DB.afterCommit` callbacks run. After a `ROLLBACK`, it throws a `StateError`
+  that names the statement, and the `DB.afterRollback` callbacks run, for what is
+  gone is not to be taken for saved.
+
+The same error comes where nobody can say how it ended: after a `COMMIT` that
+PostgreSQL answered with `ROLLBACK`, since a statement before it had failed; after
+a procedure of MySQL or MariaDB that ended the transaction; and when the body
+catches the error of a script with a `ROLLBACK` in it. How far such a script came,
+MySQL, MariaDB and `DB_PGSQL_CLIENT=package` do not tell, nor SQLite when it has a
+`BEGIN` after the `ROLLBACK`. So there the error also comes when the `ROLLBACK` was
+not reached.
+
+**The `StateError` and the `DB.afterRollback` callbacks do not say that nothing was
+saved.** What an earlier `COMMIT` saved stays, and so does what the script did
+after its `ROLLBACK`, and a write on another connection. Look at the data before
+you do the work again. Nor does success say that all is there: of
+`ROLLBACK; BEGIN; ...; COMMIT` only the second part is.
+
+A `ROLLBACK TO` a savepoint of your own ends nothing, but takes the savepoints set
+after it along. When a `DB.transaction` was begun in between, that one fails. In a
+`DB.transaction` inside another, a `COMMIT` or `ROLLBACK` as SQL ends the outer one
+too, so both fail.
+
+Three things are not seen or not refused:
+
+- A procedure that ends the transaction and begins another looks as if it had
+  done nothing. The body may then be told success, and be run again.
+- A migration may end its transaction and goes on ([above](#migrations)). It is
+  recorded, also when its `ROLLBACK` took rows away. The same holds for a
+  `DB.transaction` on another connection that it opens.
+- In a test that runs in a transaction, every `DB.transaction` of the application is
+  a savepoint. One that sends `COMMIT` or `ROLLBACK` fails there, with another
+  error than on the server.
 
 ## Retrying transactions
 

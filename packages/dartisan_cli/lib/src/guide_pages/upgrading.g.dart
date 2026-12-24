@@ -21,19 +21,43 @@ An application on 1.33 that moves to 1.34 needs only the next section.
 
 ## Upgrading to 1.34
 
-- **Roll back a transaction by throwing in its body, not with `ROLLBACK` as
-  SQL** (`git grep -nE "['\";] ?(ROLLBACK|ABORT)\b"`). A body of `DB.transaction`
-  that sent one, also at its end, in a script or as `ROLLBACK AND CHAIN`, and
-  then returned, was told success, and its `DB.afterCommit` callbacks, queued jobs
-  among them, ran for work that is not in the database. It now gets a `StateError`
-  that names the statement, the `DB.afterRollback` callbacks run, and `attempts:`
-  does not run the body again. When the caller is to see no error, throw an
-  exception of your own and catch it around `DB.transaction`. `ROLLBACK TO` a
-  savepoint of your own, a `COMMIT` before the `ROLLBACK` and a migration are as
-  before ([Database](database.md#ending-a-transaction-with-sql)).
-- **PostgreSQL: `COMMIT AND CHAIN` or `ROLLBACK AND CHAIN` in a `DB.transaction`
-  inside another is an error**, as it was in 1.32 and is with
-  `DB_PGSQL_CLIENT=package`. The savepoint of the inner one is gone after it.
+- **Roll back a transaction by throwing in its body, not with `ROLLBACK` as SQL.**
+  A body of `DB.transaction` that sent `ROLLBACK` or `ABORT`, also in a script or as
+  `ROLLBACK AND CHAIN`, and then returned, was told success, and its
+  `DB.afterCommit` callbacks, queued jobs among them, ran for work that is not in
+  the database. It now gets a `StateError` that names the statement, and the
+  `DB.afterRollback` callbacks run. The last end counts: `COMMIT` after it is a
+  success, `ROLLBACK` after a `COMMIT` is not. To hide the error from the caller,
+  throw an exception of your own and catch it around `DB.transaction`
+  ([Database](database.md#ending-a-transaction-with-sql)).
+
+  To find them, also in lower case and in scripts of several lines:
+
+  ```bash
+  git grep -niwE "rollback|abort|commit" -- '*.dart' '*.sql'
+  ```
+
+  Most of what it shows will be comments and names. Look at SQL in your packages
+  too, and at each `catch` that sends a `ROLLBACK` and throws an error to have
+  `attempts:` try again: such a body is not run again.
+- **The `StateError` does not say that nothing was saved**, nor does a
+  `DB.afterRollback` callback. An earlier `COMMIT`, what a script did after its
+  `ROLLBACK`, and a write on another connection stay. Do not simply repeat the
+  work, and check callbacks that undo something outside the database.
+- **MySQL and MariaDB: call a procedure that commits outside `DB.transaction`**
+  (`git grep -niw "call" -- '*.dart' '*.sql'`). When it has ended the transaction,
+  nobody can say whether by `COMMIT` or `ROLLBACK`, and that is the same
+  `StateError`; it was a success.
+- **PostgreSQL: a `COMMIT` as SQL after a statement that failed** is that error too
+  when the script goes on, as `COMMIT AND CHAIN` or `COMMIT; BEGIN`. The server
+  answers it with `ROLLBACK`; it was a success.
+- **SQLite: a body that ends with `COMMIT` as SQL is a success.** The row was saved
+  before too, but the caller got "cannot commit - no transaction is active". After
+  `COMMIT; BEGIN`, `attempts:` no longer runs the body again.
+- **PostgreSQL: a `DB.transaction` inside another fails when its savepoint is gone**,
+  after `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN`, or a `ROLLBACK TO` or `RELEASE` of a
+  savepoint that you set before it. So it was in 1.32, and is with
+  `DB_PGSQL_CLIENT=package`; 1.33 told it success.
 
 ## The steps
 

@@ -2817,7 +2817,7 @@ sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
 
 ## Mengakhiri transaksi dengan SQL
-<!-- sha256:236c914c2243 -->
+<!-- sha256:f342d0fdb777 -->
 
 Selesaikan body `DB.transaction` untuk commit, dan lempar exception untuk
 rollback. Untuk rollback tanpa error bagi pemanggil, lempar exception buatan
@@ -2830,26 +2830,51 @@ try {
     if (isDryRun) throw const DryRun();
   });
 } on DryRun {
-  // Nothing was saved.
+  // Rolled back.
 }
 ```
 
-Body yang mengirim `ROLLBACK` (`ABORT` di PostgreSQL) sebagai SQL sudah mengakhiri
-transaksinya sendiri. Bila body itu kemudian selesai tanpa error, `DB.transaction`
-melempar `StateError` yang menyebut statement-nya: pemanggil tidak boleh mengira
-bahwa pekerjaan yang sudah hilang itu tersimpan. Callback `DB.afterRollback`
-berjalan, callback `DB.afterCommit` tidak, dan `attempts:` tidak mengulang body
-itu. Ini berlaku di setiap database, juga untuk `ROLLBACK` di dalam skrip
-`DB.unprepared` dan untuk `ROLLBACK AND CHAIN`. Satu kasus tersisa di MySQL dan
-MariaDB: skrip yang gagal setelah `ROLLBACK` yang bukan statement pertamanya. Bila
-body menangkap error itu, `DB.transaction` tetap melaporkan berhasil.
+Body yang mengirim `COMMIT` atau `ROLLBACK` (`ABORT` di PostgreSQL) sebagai SQL,
+juga di dalam skrip `DB.unprepared`, sudah mengakhiri transaksinya sendiri. Sesudah
+itu
 
-`ROLLBACK TO` ke savepoint Anda sendiri tidak mengakhiri apa pun. Setelah `COMMIT`
-sebagai SQL, pekerjaan sebelumnya sudah tersimpan, dan `ROLLBACK` sesudahnya di
-body yang sama tidak dengan sendirinya menjadi error. Di `DB.transaction` yang
-berada di dalam `DB.transaction` lain, `COMMIT` atau `ROLLBACK` sebagai SQL juga
-mengakhiri transaksi luarnya, jadi keduanya gagal. Migrasi boleh mengakhiri
-transaksinya dan tetap berjalan ([di atas](#migrasi)).
+- `attempts:` tidak mengulang body itu, apa pun error yang muncul kemudian,
+- akhir yang terakhir yang menentukan. Setelah `COMMIT`, `DB.transaction` melaporkan
+  berhasil dan callback `DB.afterCommit` berjalan. Setelah `ROLLBACK`,
+  `DB.transaction` melempar `StateError` yang menyebut statement-nya dan callback
+  `DB.afterRollback` berjalan, sebab yang sudah hilang tidak boleh dikira tersimpan.
+
+Error yang sama muncul bila tidak ada yang tahu bagaimana transaksinya berakhir:
+setelah `COMMIT` yang dijawab PostgreSQL dengan `ROLLBACK` karena statement
+sebelumnya gagal; setelah procedure MySQL atau MariaDB yang mengakhiri
+transaksinya; dan bila body menangkap error dari skrip yang berisi `ROLLBACK`.
+Sampai di mana skrip itu berjalan tidak diberitahukan oleh MySQL, MariaDB, dan
+`DB_PGSQL_CLIENT=package`, juga tidak oleh SQLite bila ada `BEGIN` setelah
+`ROLLBACK`-nya. Jadi di sana error itu muncul juga bila `ROLLBACK`-nya belum
+tercapai.
+
+**`StateError` itu dan callback `DB.afterRollback` tidak berarti bahwa tidak ada yang
+tersimpan.** Yang disimpan oleh `COMMIT` sebelumnya tetap ada, begitu juga yang
+dikerjakan skrip setelah `ROLLBACK`-nya, dan penulisan di koneksi lain. Periksa
+datanya sebelum mengerjakan ulang. Laporan berhasil pun tidak berarti semuanya ada:
+dari `ROLLBACK; BEGIN; ...; COMMIT` hanya bagian kedua yang tersimpan.
+
+`ROLLBACK TO` ke savepoint Anda sendiri tidak mengakhiri apa pun, tetapi savepoint
+yang dibuat sesudahnya ikut hilang. Bila ada `DB.transaction` yang dimulai di
+antaranya, transaksi itu gagal. Di `DB.transaction` yang berada di dalam
+`DB.transaction` lain, `COMMIT` atau `ROLLBACK` sebagai SQL juga mengakhiri
+transaksi luarnya, jadi keduanya gagal.
+
+Tiga hal tidak terlihat atau tidak ditolak:
+
+- Procedure yang mengakhiri transaksi lalu memulai yang baru tampak seolah tidak
+  berbuat apa-apa. Body-nya bisa dilaporkan berhasil, dan bisa diulang.
+- Migrasi boleh mengakhiri transaksinya dan tetap berjalan ([di atas](#migrasi)).
+  Migrasi itu tetap dicatat, juga bila `ROLLBACK`-nya membuang baris. Itu berlaku
+  juga untuk `DB.transaction` di koneksi lain yang dibukanya.
+- Di test yang berjalan di dalam transaksi, setiap `DB.transaction` milik aplikasi
+  adalah savepoint. Yang mengirim `COMMIT` atau `ROLLBACK` gagal di sana, dengan
+  error yang berbeda dari di server.
 
 ## Mengulang transaksi
 <!-- sha256:7716b0f0cb08 -->

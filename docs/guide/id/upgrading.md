@@ -19,23 +19,47 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
 Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
 
 ## Upgrade ke 1.34
-<!-- sha256:644a216e0260 -->
+<!-- sha256:70edef3a60ef -->
 
 - **Batalkan transaksi dengan throw di body-nya, bukan dengan `ROLLBACK` sebagai
-  SQL** (`git grep -nE "['\";] ?(ROLLBACK|ABORT)\b"`). Body `DB.transaction` yang
-  mengirimnya, juga di akhir body, di dalam skrip, atau sebagai
-  `ROLLBACK AND CHAIN`, lalu selesai tanpa error, dulu dilaporkan berhasil, dan
-  callback `DB.afterCommit`-nya, termasuk job di queue, berjalan untuk pekerjaan
-  yang tidak ada di database. Kini hasilnya `StateError` yang menyebut
-  statement-nya, callback `DB.afterRollback` berjalan, dan `attempts:` tidak
-  mengulang body itu. Bila pemanggil tidak boleh melihat error, lempar exception
-  buatan sendiri dan tangkap di luar `DB.transaction`. `ROLLBACK TO` ke savepoint
-  Anda sendiri, `COMMIT` sebelum `ROLLBACK`, dan migration tetap seperti semula
+  SQL.** Body `DB.transaction` yang mengirim `ROLLBACK` atau `ABORT`, juga di dalam
+  skrip atau sebagai `ROLLBACK AND CHAIN`, lalu selesai tanpa error, dulu
+  dilaporkan berhasil, dan callback `DB.afterCommit`-nya, termasuk job di queue,
+  berjalan untuk pekerjaan yang tidak ada di database. Kini hasilnya `StateError`
+  yang menyebut statement-nya, dan callback `DB.afterRollback` berjalan. Akhir yang
+  terakhir yang menentukan: `COMMIT` sesudahnya berarti berhasil, `ROLLBACK` setelah
+  `COMMIT` tidak. Agar pemanggil tidak melihat error, lempar exception buatan
+  sendiri dan tangkap di luar `DB.transaction`
   ([Database](database.md#mengakhiri-transaksi-dengan-sql)).
-- **PostgreSQL: `COMMIT AND CHAIN` atau `ROLLBACK AND CHAIN` di `DB.transaction` yang
-  berada di dalam `DB.transaction` lain menjadi error**, seperti di 1.32 dan seperti
-  dengan `DB_PGSQL_CLIENT=package`. Sesudahnya, savepoint transaksi dalam sudah
-  tidak ada.
+
+  Untuk menemukannya, juga yang berhuruf kecil dan yang ada di skrip beberapa baris:
+
+  ```bash
+  git grep -niwE "rollback|abort|commit" -- '*.dart' '*.sql'
+  ```
+
+  Sebagian besar hasilnya adalah komentar dan nama. Periksa juga SQL di package
+  Anda, dan setiap `catch` yang mengirim `ROLLBACK` lalu melempar error supaya
+  `attempts:` mencoba lagi: body seperti itu tidak diulang.
+- **`StateError` itu tidak berarti bahwa tidak ada yang tersimpan**, begitu juga
+  callback `DB.afterRollback`. Hasil `COMMIT` sebelumnya, yang dikerjakan skrip
+  setelah `ROLLBACK`-nya, dan penulisan di koneksi lain tetap ada. Jangan langsung
+  mengulang pekerjaannya, dan periksa callback yang membatalkan sesuatu di luar
+  database.
+- **MySQL dan MariaDB: panggil procedure yang meng-commit di luar `DB.transaction`**
+  (`git grep -niw "call" -- '*.dart' '*.sql'`). Bila procedure itu mengakhiri
+  transaksinya, tidak ada yang tahu apakah dengan `COMMIT` atau `ROLLBACK`, dan
+  hasilnya `StateError` yang sama; dulu dilaporkan berhasil.
+- **PostgreSQL: `COMMIT` sebagai SQL setelah statement yang gagal** juga menjadi error
+  itu bila skripnya berlanjut, sebagai `COMMIT AND CHAIN` atau `COMMIT; BEGIN`. Server
+  menjawabnya dengan `ROLLBACK`; dulu dilaporkan berhasil.
+- **SQLite: body yang diakhiri `COMMIT` sebagai SQL dilaporkan berhasil.** Dulu
+  barisnya juga tersimpan, tetapi pemanggil mendapat "cannot commit - no transaction
+  is active". Setelah `COMMIT; BEGIN`, `attempts:` tidak lagi mengulang body itu.
+- **PostgreSQL: `DB.transaction` di dalam `DB.transaction` lain gagal bila
+  savepoint-nya sudah tidak ada**, setelah `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN`,
+  atau `ROLLBACK TO` maupun `RELEASE` ke savepoint yang Anda buat sebelumnya. Begitu
+  pula di 1.32 dan dengan `DB_PGSQL_CLIENT=package`; 1.33 melaporkannya berhasil.
 
 ## Langkah-langkahnya
 <!-- sha256:ceebb82640f7 -->
