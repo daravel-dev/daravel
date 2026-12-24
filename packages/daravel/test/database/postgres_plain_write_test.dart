@@ -19,6 +19,7 @@ void main() {
         r'INSERT INTO "chirps" ("text", "author_id") VALUES ($1, $2)',
         r'INSERT INTO "a"."chirps" ("text") VALUES ($1) RETURNING "id"',
         r'INSERT INTO "chirps" ("a", "b") VALUES ($1, NULL), ($2, TRUE)',
+        r'INSERT INTO "cost$" ("a", "b") VALUES (NULL, TRUE), (FALSE, $1)',
         'INSERT INTO "chirps" ("text") VALUES '
             '${[for (var i = 1; i <= 500; i++) '(\$$i)'].join(', ')}',
       ]) {
@@ -69,6 +70,7 @@ void main() {
         r'INSERT INTO "chirps" ("text") VALUES (slow($1))',
         r'INSERT INTO "chirps" ("text") VALUES ($1::text)',
         'INSERT INTO "chirps" ("text") VALUES (NULL)',
+        r'INSERT INTO "cost$" ("a$1") VALUES (TRUE), (NULL) RETURNING "b$1"',
         r'INSERT INTO "chirps" ("id") VALUES ($1) ON CONFLICT DO NOTHING',
         r'INSERT INTO "chirps" ("text") SELECT "text" FROM "old"',
         r'INSERT INTO "chirps" ("text") VALUES ($1) RETURNING *',

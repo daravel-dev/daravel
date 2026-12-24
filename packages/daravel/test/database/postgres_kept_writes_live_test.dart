@@ -527,6 +527,57 @@ void main() {
       expect((await logged()).toSet(), {each});
     });
 
+    test('of a table that others inherit from stays as it is, for they have '
+        'rows with the same key', () async {
+      await eye.unprepared(
+        'CREATE TABLE ${table}_child () INHERITS ($table); '
+        "INSERT INTO ${table}_child (id, a) VALUES (1, 'c'), (1, 'c')",
+      );
+      final driver = await open();
+      for (var i = 1; i <= 8; i++) {
+        expect(await driver.execute(update, ['new', i]), i == 1 ? 3 : 1);
+      }
+      expect((await logged()).toSet(), {each});
+    });
+
+    test('of a partitioned table by its key gets one plan', () async {
+      await eye.unprepared(
+        'DROP TABLE $table; '
+        'CREATE TABLE $table (id bigint PRIMARY KEY, a text) '
+        'PARTITION BY RANGE (id); '
+        'CREATE TABLE ${table}_1 PARTITION OF $table '
+        'FOR VALUES FROM (1) TO (5); '
+        'CREATE TABLE ${table}_2 PARTITION OF $table DEFAULT; '
+        'INSERT INTO $table (id) SELECT generate_series(1, 10); '
+        'CREATE TRIGGER log AFTER UPDATE OR DELETE ON $table '
+        'FOR EACH ROW EXECUTE FUNCTION kept_writes_log()',
+      );
+      final driver = await open();
+      for (var i = 1; i <= 8; i++) {
+        expect(await driver.execute(update, ['new', i]), 1);
+      }
+      expect(await logged(), [
+        ...List.filled(4, each),
+        ...List.filled(4, usual),
+      ]);
+    });
+
+    test('whose key another process has dropped still finds its '
+        'rows', () async {
+      final driver = await open();
+      for (var i = 1; i <= 5; i++) {
+        expect(await driver.execute(update, ['new', i]), 1);
+      }
+      await eye.unprepared(
+        'ALTER TABLE $table DROP CONSTRAINT ${table}_pkey; '
+        'INSERT INTO $table (id, a) SELECT 7, i::text '
+        'FROM generate_series(1, 40) i',
+      );
+      expect(await driver.execute(update, ['new', 6]), 1);
+      expect(await driver.execute(update, ['new', 7]), 41);
+      expect(await driver.execute(delete, [7]), 41);
+    });
+
     DatabaseManager manager() {
       final uri = Uri.parse(url);
       final manager = DatabaseManager(
