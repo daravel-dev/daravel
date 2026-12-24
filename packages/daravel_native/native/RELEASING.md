@@ -47,6 +47,9 @@ that it runs on `relic_native`.
    `git tag -a native-core-v0.2.0 -m "Native core 0.2.0" <commit>`, then
    `git push origin native-core-v0.2.0`. CI builds, loads, signs, and makes
    a **draft** release.
+   The first release, 0.1.0, is made before the merge instead: the tag is on
+   the last commit of the pull request that brings the core, the pins are
+   further commits of it, and it is merged with a merge commit.
 3. **Press "Publish release"** on that draft, after a look at the run's
    summary: four targets "yes", and the commit is the one you tagged. Take the
    tick from "Set as the latest release": that is Daravel's own. Publish
