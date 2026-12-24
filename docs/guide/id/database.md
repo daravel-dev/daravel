@@ -938,7 +938,7 @@ koneksi (`statement_timeout_mode`) atau dengan
 `MySqlDriver(statementTimeoutMode:)`.
 
 ### Prepared statement di MySQL dan MariaDB
-<!-- sha256:ccc7ca576d9b -->
+<!-- sha256:320e7ceb2f86 -->
 
 Query dengan binding berjalan sebagai prepared statement di sisi server, dan
 setiap koneksi pool menyimpan statement yang sudah di-prepare-nya, sehingga
@@ -975,6 +975,12 @@ Dua pengaman:
   1461, koneksi menutup separuh statement simpanannya yang paling lama
   tidak dipakai lalu me-prepare sekali lagi. Penolakan kedua sampai ke query
   sebagai `QueryException`.
+
+Prepared statement milik database tempat ia di-prepare, jadi setelah `USE`
+(dengan `DB.unprepared`) semuanya di-prepare lagi. Koneksi kembali ke pool
+dengan database yang dipilih `USE`, dan request berikutnya yang mendapatkannya
+membaca di sana: pilih lagi database semula sebelum pekerjaan selesai, atau
+beri setiap database koneksinya sendiri di konfigurasi.
 
 Untuk melihat biaya prepare, baca counter server dua kali saat ada trafik,
 berjarak satu menit:

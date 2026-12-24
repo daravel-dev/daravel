@@ -1286,7 +1286,8 @@ class MySQLConnection {
     final _StmtParams? values;
     try {
       if (params == null || params is List && params.isEmpty) {
-        if (_autoPreparedStmtCache.isNotEmpty && _changesSchema(query)) {
+        if (_autoPreparedStmtCache.isNotEmpty &&
+            (_changesSchema(query) || _mayChangeDatabase(query))) {
           return null;
         }
         stmt = null;
@@ -1515,7 +1516,8 @@ class MySQLConnection {
       queryTimeout = limit();
     }
 
-    if (_autoPreparedStmtCache.isNotEmpty && _changesSchema(query)) {
+    if (_autoPreparedStmtCache.isNotEmpty &&
+        (_changesSchema(query) || _mayChangeDatabase(query))) {
       _invalidateAutoPreparedStmts();
     }
 
@@ -2234,6 +2236,34 @@ class MySQLConnection {
         0x73 || 0x69 || 0x75 || 0x77 => false, // select, show, insert, ...
         _ => _schemaChange.hasMatch(query),
       };
+
+  /// `USE` as a word that is not part of an index hint, and MariaDB's
+  /// `EXECUTE`, whose text was given before.
+  static final _otherDatabase = RegExp(
+      r'(?<![a-z_$])(?:use(?!\s+(?:index|key)\b)|execute)(?![a-z0-9_$])',
+      caseSensitive: false);
+
+  /// Daravel: whether [query], a text that is sent as it is, may choose
+  /// another database for the connection. A prepared statement belongs to
+  /// the database it was prepared in: the server keeps reading that one's
+  /// tables, so after `USE` each is prepared again. A `use` in a string or
+  /// a comment counts too: that costs a prepare, no more.
+  ///
+  /// The usual statements hold a `USE` only behind a `;`, so the others are
+  /// the only ones read by the expression without one.
+  static bool _mayChangeDatabase(String query) {
+    if (query.length < 4) {
+      return false;
+    }
+    final second = query.codeUnitAt(1) | 0x20;
+    final alone = switch (query.codeUnitAt(0) | 0x20) {
+      0x73 => second != 0x65 || query.codeUnitAt(2) | 0x20 != 0x74, // not set
+      0x75 => second != 0x73, // update, not use
+      0x69 || 0x77 || 0x64 => true, // insert, with, delete
+      _ => false,
+    };
+    return (!alone || query.contains(';')) && _otherDatabase.hasMatch(query);
+  }
 
   void _invalidateAutoPreparedStmts() {
     for (final stmt in _autoPreparedStmtCache.values) {

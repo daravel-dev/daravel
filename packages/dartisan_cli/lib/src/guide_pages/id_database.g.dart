@@ -964,6 +964,12 @@ Dua pengaman:
   tidak dipakai lalu me-prepare sekali lagi. Penolakan kedua sampai ke query
   sebagai `QueryException`.
 
+Prepared statement milik database tempat ia di-prepare, jadi setelah `USE`
+(dengan `DB.unprepared`) semuanya di-prepare lagi. Koneksi kembali ke pool
+dengan database yang dipilih `USE`, dan request berikutnya yang mendapatkannya
+membaca di sana: pilih lagi database semula sebelum pekerjaan selesai, atau
+beri setiap database koneksinya sendiri di konfigurasi.
+
 Untuk melihat biaya prepare, baca counter server dua kali saat ada trafik,
 berjarak satu menit:
 

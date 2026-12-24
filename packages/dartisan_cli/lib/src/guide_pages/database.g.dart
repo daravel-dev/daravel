@@ -920,6 +920,12 @@ Two safeguards:
   statements it keeps and prepares once more. A second refusal reaches the
   query as a `QueryException`.
 
+A prepared statement belongs to the database it was prepared in, so after
+`USE` (with `DB.unprepared`) each is prepared again. The connection goes back
+to the pool with the database that `USE` chose, and the next request that
+gets it reads there: choose the first one again before the work ends, or give
+each database a connection of its own in the configuration.
+
 To see what prepares cost, read the server's counters twice under
 traffic, a minute apart:
 
