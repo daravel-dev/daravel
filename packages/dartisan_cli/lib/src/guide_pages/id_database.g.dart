@@ -449,7 +449,9 @@ yang masih dihubungi lewat TCP. Sebelum menggantinya, perhatikan:
   PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal.
 - **`DB_URL`** yang memuat host mengalahkan `DB_HOST`. Kosongkan host-nya
   (`postgres://app:secret@/shop`), atau pakai setting satu per satu. Untuk
-  MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`.
+  MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`, dan keduanya
+  mengalahkan host di URL: `DB_SOCKET` yang tertinggal di `.env` membuat koneksi
+  lewat socket itu.
 - **Di container**, socket adalah file di dalam container database. Aplikasi
   baru bisa memakainya lewat volume yang di-mount oleh keduanya.
 

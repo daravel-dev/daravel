@@ -426,7 +426,9 @@ TCP. What to know before you change it:
   has no TLS on a socket and the connection would fail.
 - **`DB_URL`** with a host wins over `DB_HOST`. Leave the host out of it
   (`postgres://app:secret@/shop`), or use the settings of their own. For MySQL,
-  `?unix_socket=/path` does what `DB_SOCKET` does.
+  `?unix_socket=/path` does what `DB_SOCKET` does, and either wins over the host
+  of the URL: a `DB_SOCKET` that is left over in `.env` takes the connection
+  there.
 - **In containers** the socket is a file in the container of the database. The
   application needs it through a volume that both mount.
 

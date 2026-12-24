@@ -318,6 +318,7 @@ final class ConnectionConfig {
           },
         },
         if (driver != 'pgsql') ...{
+          'unix_socket': ?query['unix_socket'],
           'charset': query['charset'] ?? 'utf8mb4',
           'collation': query['collation'] ?? 'utf8mb4_unicode_ci',
           'timezone': query['timezone'],

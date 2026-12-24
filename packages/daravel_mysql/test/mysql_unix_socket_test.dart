@@ -33,6 +33,11 @@ void main() {
           .unixSocket,
       '/run/s.sock',
     );
+    // Also a connection made from a URL alone, as `db:transfer` makes it.
+    String? alone(String url) => ConnectionConfig.fromUrl(url).unixSocket;
+    expect(alone('mysql://app@localhost/shop?unix_socket=/s'), '/s');
+    expect(alone('mariadb://app@localhost/shop?unix_socket=/s'), '/s');
+    expect(alone('mysql://app@localhost/shop'), isNull);
   });
 
   test('a socket has no TLS for a CA alone, and has it when asked for', () {
@@ -42,8 +47,12 @@ void main() {
     expect(_driver({'MYSQL_ATTR_SSL_CA': '/ca.pem'}).secure, isTrue);
   });
 
-  test('no socket at the path: the error names it', () async {
-    final driver = _driver({'DB_SOCKET': '/nowhere/mysqld.sock'});
+  test('no socket at the path: the error names it, not a CA file that the '
+      'socket does not use', () async {
+    final driver = _driver({
+      'DB_SOCKET': '/nowhere/mysqld.sock',
+      'MYSQL_ATTR_SSL_CA': '/nowhere/ca.pem',
+    });
     addTearDown(driver.close);
     await expectLater(
       driver.connect(),

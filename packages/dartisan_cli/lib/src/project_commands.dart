@@ -505,13 +505,15 @@ DoctorCheck? sharedReadsCheck(ConnectionConfig? connection, Env env) {
 /// A notice when the server of the default [connection] runs on this machine
 /// and is reached over TCP, with the setting that takes its Unix socket.
 /// `null` for any other: also for one in a container whose port is published
-/// here, a tunnel or a pooler, whose socket is not here. [select] asks the
-/// server; its socket is looked for, and never connected to: at that path may
-/// be another server.
+/// here, and for a tunnel or a pooler that can be told from the server.
+/// [select] asks the server; its socket is looked for, and never connected
+/// to: at that path may be another server, and the notice says so. [hasUrl]:
+/// the connection has a `DB_URL`, whose parts win over the other settings.
 @internal
 Future<DoctorCheck?> unixSocketCheck(
   ConnectionConfig? connection,
   Future<List<Map<String, Object?>>> Function(String sql) select, {
+  bool hasUrl = false,
   String? hostname,
   bool Function(String path)? isSocket,
 }) async {
@@ -556,7 +558,11 @@ Future<DoctorCheck?> unixSocketCheck(
       '/run/postgresql',
       '/tmp',
     ].where((path) => isThere('$path/.s.PGSQL.$port')).firstOrNull;
-    if (directory == null || address == null || !address.isLoopback) {
+    if (directory == null ||
+        address == null ||
+        !address.isLoopback ||
+        // At the far end of a tunnel.
+        (InternetAddress.tryParse(host) ?? address) != address) {
       return null;
     }
     setting = 'DB_HOST=$directory';
@@ -575,7 +581,9 @@ Future<DoctorCheck?> unixSocketCheck(
     'The database is on this machine, and is reached over TCP',
     '$setting connects over its Unix socket instead, which saves about four '
         'fifths of what the system does for a short statement. '
-        '${hasTls ? 'It needs no TLS: take DB_SSLMODE out with it. ' : ''}'
+        '${isPostgres && hasUrl ? 'Take the host out of DB_URL, where it wins (postgres://user:password@/database). ' : ''}'
+        '${hasTls ? 'It needs no TLS: take ${hasUrl ? 'DB_SSLMODE or the sslmode' : 'DB_SSLMODE'} out with it. ' : ''}'
+        'Look whose socket it is if several run here. '
         '${isPostgres ? 'The `local` lines of pg_hba.conf say how it logs in there.' : "The account is then the one of 'localhost'."}',
   );
 }
@@ -1487,7 +1495,12 @@ final class DoctorCommand extends DaravelCommand {
       checks.add(check);
     }
     if (reachable) {
-      if (await unixSocketCheck(connection, DB.manager.select)
+      final url = app.env.maybeString('DB_URL') ?? '';
+      if (await unixSocketCheck(
+            connection,
+            DB.manager.select,
+            hasUrl: url.trim().isNotEmpty,
+          )
           case final check?) {
         checks.add(check);
       }

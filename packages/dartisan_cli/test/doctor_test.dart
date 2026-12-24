@@ -2329,6 +2329,7 @@ Future<void> main() async {
       final check = await unixSocketCheck(
         config.connections[config.defaultConnection],
         (sql) async => [server ?? (throw StateError('no answer'))],
+        hasUrl: env.containsKey('DB_URL'),
         hostname: 'here',
         isSocket: (path) => path == socket,
       );
@@ -2365,11 +2366,40 @@ Future<void> main() async {
         allOf(
           contains('DB_SOCKET=/run/mysqld.sock connects'),
           contains("'localhost'"),
+          contains('if several run here'),
+          isNot(contains('DB_URL')),
         ),
       );
     });
 
+    test('with DB_URL, whose host and sslmode win, it says what to take out '
+        'there', () async {
+      expect(
+        await found({
+          'DB_URL': 'postgres://app:x@127.0.0.1/shop?sslmode=require',
+        }, server: postgres),
+        allOf(
+          contains('DB_HOST=/var/run/postgresql connects'),
+          contains('Take the host out of DB_URL'),
+          contains('sslmode out'),
+        ),
+      );
+      expect(
+        await found(
+          {'DB_URL': 'mysql://app:x@127.0.0.1/shop'},
+          server: mysqld,
+          socket: '/run/mysqld.sock',
+        ),
+        allOf(contains('DB_SOCKET='), isNot(contains('Take the host out'))),
+      );
+    });
+
     test('nothing without a socket of that server here', () async {
+      // A tunnel: the server has another address than the one called.
+      expect(
+        await found({...pgsql, 'DB_HOST': '127.0.0.2'}, server: postgres),
+        isNull,
+      );
       // In a container: its own address, name, or port.
       expect(
         await found(pgsql, server: {...postgres, 'host': '172.17.0.2'}),

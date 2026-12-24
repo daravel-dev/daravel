@@ -423,7 +423,7 @@ Seperti di Laravel, `DB_URL` berlaku untuk setiap koneksi bawaan, dan
 `DB_CONNECTION` memilih mana yang dipakai.
 
 ### Database di mesin yang sama
-<!-- sha256:895c5296bc1b -->
+<!-- sha256:cfd157cd6422 -->
 
 Server database yang berada satu mesin dengan aplikasi bisa dihubungi lewat
 Unix socket-nya, dan itu lebih ringan daripada TCP ke `127.0.0.1`: tidak ada
@@ -454,7 +454,9 @@ yang masih dihubungi lewat TCP. Sebelum menggantinya, perhatikan:
   PostgreSQL tidak punya TLS di socket, sehingga koneksinya akan gagal.
 - **`DB_URL`** yang memuat host mengalahkan `DB_HOST`. Kosongkan host-nya
   (`postgres://app:secret@/shop`), atau pakai setting satu per satu. Untuk
-  MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`.
+  MySQL, `?unix_socket=/path` sama artinya dengan `DB_SOCKET`, dan keduanya
+  mengalahkan host di URL: `DB_SOCKET` yang tertinggal di `.env` membuat koneksi
+  lewat socket itu.
 - **Di container**, socket adalah file di dalam container database. Aplikasi
   baru bisa memakainya lewat volume yang di-mount oleh keduanya.
 
