@@ -385,6 +385,25 @@ void main() {
       expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
     });
 
+    for (final (code, text) in [
+      // MySQL 5.7 and 8.0, while it sorts; MariaDB 10.6, at times.
+      (1028, 'Sort aborted: Query execution was interrupted'),
+      (1034, 'Create index by sort failed'),
+    ]) {
+      test('runs once more whatever the server calls it: $code', () async {
+        final (got, all, free) = await run();
+        server.killError = (code, text);
+        while (server.asked.where((value) => value == 2).length < 2 &&
+            got[2] == null) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        free.complete();
+        await all;
+        expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+        expect(driver.poolUsage()!.readsSentAgain, 1);
+      });
+    }
+
     test('and another that does too: neither keeps the rest', () async {
       final (got, all, free) = await run(pool: 3, second: true);
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -496,9 +515,19 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 5300));
       expect(got, isEmpty);
       final before = server.connections;
+      // More than there are connections, so that some wait as it goes.
+      final others = [
+        for (var i = 50; i < 54; i++)
+          driver.transaction((tx) async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            return (await tx.select(sql, [i])).single['n'];
+          }),
+      ];
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       free.complete();
       await all;
       expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+      expect(await Future.wait(others), [50, 51, 52, 53]);
       expect(await Future.wait([read(7), read(8)]), [7, 8]);
       expect(server.connections, before + 1);
       expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
@@ -675,6 +704,33 @@ void main() {
     ];
     held.complete();
     expect((await Future.wait(answers)).skip(2), [1, 1, 2, 2, 3, 3, 4, 4]);
+  });
+
+  test('one that was left behind has its whole time all the same', () async {
+    await open(make(pool: 2, timeout: const Duration(milliseconds: 400)));
+    const other = 'SELECT ? AS m';
+    await driver.select(other, [0]);
+    // The other connection first, which does not know that statement.
+    final held = Completer<void>(), batch = Completer<void>();
+    server.before = (value) => switch (value) {
+      0 => held.future,
+      1 || 2 => batch.future,
+      5 => Future.delayed(const Duration(milliseconds: 200)),
+      _ => Future.value(),
+    };
+    final first = read(0);
+    final end = Completer<void>();
+    final alone = driver.transaction((_) => end.future);
+    final pair = [read(1), read(2)];
+    final left = driver.select(other, [5]);
+    held.complete();
+    await first;
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    batch.complete();
+    expect(await Future.wait(pair), [1, 2]);
+    expect((await left).single.values.single, 5);
+    end.complete();
+    await alone;
   });
 
   group('what does not answer in order is refused at once:', () {

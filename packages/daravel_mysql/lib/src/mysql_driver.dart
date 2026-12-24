@@ -2362,9 +2362,6 @@ final class MySqlDriver
     shared.answer.complete(read.result);
   }
 
-  /// `ER_QUERY_INTERRUPTED`: the statement was stopped by a `KILL QUERY`.
-  static const int _interrupted = 1317;
-
   /// Forgets those at the front that do not wait any more.
   void _dropReaders() {
     while (_readers.isNotEmpty && _readers.first.wait.isOver) {
@@ -2845,9 +2842,13 @@ final class _SharedRead {
   late final _SentReads sent;
   final Completer<my.LentConnection?> turn = Completer<my.LentConnection?>();
 
-  /// Whether a KILL has stopped it, and its caller still waits.
-  bool get wasStopped =>
-      !isLate && read.error?.errorCode == MySqlDriver._interrupted;
+  /// Whether a KILL for its batch may have stopped it, and its caller still
+  /// waits. The code does not say: it is 1317, but while it sorts 1028 on MySQL
+  /// 5.7 and 8.0, and at times 1034 on MariaDB. An error of its own comes again.
+  bool get wasStopped => switch (read.error?.errorCode) {
+    null => false,
+    final code => !isLate && !MySqlDriver.isTimeoutCode(code),
+  };
 
   /// Whether its caller has been told that it took too long.
   bool isLate = false;
@@ -2860,7 +2861,6 @@ final class _SharedRead {
       // It is sent from the zone of another read, and has waited.
       TransactionLevel.throwIfGivenUp();
       _limit = _StatementLimit(executor);
-      _since.start();
       final time = _limit.atTurn();
       read
         ..limit = time == null || _limit.ofWork || !executor.serverSide
@@ -2869,7 +2869,11 @@ final class _SharedRead {
             : time + MySqlDriver.backstopGrace
         ..more = _limit.more;
     });
-    return batch.add(read);
+    final goes = batch.add(read);
+    if (goes) {
+      _since.start();
+    }
+    return goes;
   }
 
   /// Throws when nothing is left of [timeout] since it was sent.
