@@ -492,7 +492,15 @@ class MySQLConnectionPool {
       });
       return conn;
     } catch (_) {
-      if (opening != null) _connecting.remove(opening);
+      if (opening != null) {
+        _connecting.remove(opening);
+        // Daravel: nobody else has it. A statement may still be running, which
+        // close() refuses.
+        try {
+          await opening.close().timeout(Duration(milliseconds: timeoutMs));
+        } catch (_) {}
+        opening.getSocket().destroy();
+      }
       rethrow;
     }
   }

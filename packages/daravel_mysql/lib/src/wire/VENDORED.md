@@ -149,6 +149,7 @@ Unlike those above, these change what the client does.
 | `src/mysql_client/pool.dart` | When the server refuses a connection because it has none left (1040, 1203, 1226) and the pool has others, open or opening, the task waits for one of these, where it would stand had it waited from the start (`_queue`), and the pool opens none for a second (the new `_mayOpen`, `_refusedSince`; `onFull` tells the driver); then those that wait ask again (`_askAgainLater`) (`server_full_test.dart`, Daravel's own). | Upstream failed the task, and each that waited behind it, though the pool had connections that would have served them. |
 | `src/mysql_client/pool.dart`, `exception.dart` | When `onConnectionOpen` throws `OpenAnotherException`, the pool opens a second connection in the same place, once (`_open`; `shared_reads_test.dart`, Daravel's own). | What the driver asks a new connection can end it behind a proxy, and the query that needed it failed. |
 | `src/mysql_client/pool.dart` | `SET time_zone` and `onConnectionOpen` of a new connection have `timeoutMs` as well; past it, its socket is closed (`opening_that_hangs_test.dart`, Daravel's own). | A server that stopped answering after the login kept the place in the pool for ever. |
+| `src/mysql_client/pool.dart` | A connection whose `SET time_zone` or `onConnectionOpen` throws is closed (`_open`; `opening_that_fails_test.dart`, Daravel's own). | Upstream kept its socket open, in no list: each attempt left one more session on the server. |
 
 ### Tests (`test/wire/`)
 
