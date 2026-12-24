@@ -144,6 +144,8 @@ String _render(String version, Map<String, String> sums) {
 import 'core_release.dart';
 
 /// The released library this version of the package fetches.
+// `null` before the first release.
+// ignore: unnecessary_nullable_for_final_variable_declarations
 const CorePins? corePins = CorePins(
   version: '$version',
   sums: {

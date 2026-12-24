@@ -1200,9 +1200,7 @@ selama masih eksperimental.
 
 Satu setelan sudah cukup: `DARAVEL_ENGINE=native`. Mulai 1.33 library native-nya
 adalah [core milik Daravel sendiri](#core-milik-daravel-sendiri) bila build-nya
-punya library itu, dan `relic_native` selain itu. **Belum ada library core yang
-dirilis**, jadi sampai ada versi `daravel_native` yang membawanya, yang dipakai
-adalah `relic_native`.
+punya library itu, dan `relic_native` selain itu.
 
 **Jalankan engine ini hanya di belakang reverse proxy yang membingkai ulang
 body request** (nginx dengan `proxy_request_buffering on`, nilai bawaannya;
@@ -1523,11 +1521,9 @@ berbeda dari yang tercatat di package menghentikan build. Pengambilan yang gagal
 hanya memberi peringatan: build berlanjut tanpa library itu, server berjalan di
 `relic_native`, dan build berikutnya mencoba lagi. Kalau setiap pengambilan
 menunggu jaringan yang tidak menjawab (5 detik untuk koneksinya), `core: false`
-menghentikannya. **Belum
-ada library yang dirilis**: sampai ada versi `daravel_native` yang membawanya,
-tidak ada yang diambil. Library itu nantinya tersedia untuk Linux dengan glibc
-2.28 atau yang lebih baru dan untuk macOS, di x64 dan arm64; di tempat lain,
-misalnya di Windows, `relic_native` yang melayani.
+menghentikannya. Library itu tersedia untuk Linux dengan glibc 2.28 atau yang
+lebih baru dan untuk macOS, di x64 dan arm64; di tempat lain, misalnya di
+Windows, `relic_native` yang melayani.
 
 `pubspec.yaml` milik aplikasi (dalam pub workspace, `pubspec.yaml` root-nya:
 `dart` tidak membaca setelan ini di tempat lain) bisa menentukan lain:

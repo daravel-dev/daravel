@@ -1127,8 +1127,7 @@ experimental.
 
 One setting is enough: `DARAVEL_ENGINE=native`. From 1.33 the native library
 is [Daravel's own core](#daravels-own-core) where a build has it, and
-`relic_native` elsewhere. **No library of the core has been released yet**, so
-until a version of `daravel_native` comes with one, it is `relic_native`.
+`relic_native` elsewhere.
 
 **Run it only behind a reverse proxy that frames request bodies again** (nginx
 with `proxy_request_buffering on`, its default; Caddy; HAProxy), never with
@@ -1432,10 +1431,8 @@ another SHA-256 than the one in the package stops the build. A fetch that
 fails is a warning: the build goes on without the library, the server runs on
 `relic_native`, and the next build tries again. Where every fetch waits for a
 network that does not answer (5 seconds for the connection), `core: false`
-ends that. **No library has been released yet**: until a version of
-`daravel_native` comes with one, nothing is fetched. They will be for Linux
-with glibc 2.28 or newer and for macOS, on x64 and arm64; elsewhere, on
-Windows for example, `relic_native` serves.
+ends that. The libraries are for Linux with glibc 2.28 or newer and for macOS,
+on x64 and arm64; elsewhere, on Windows for example, `relic_native` serves.
 
 The `pubspec.yaml` of the application (in a pub workspace, that of its root:
 `dart` reads the setting nowhere else) can say otherwise:

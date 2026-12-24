@@ -1209,7 +1209,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:7a3dc8bc4e33 -->
+<!-- sha256:731b7a761110 -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1221,9 +1221,7 @@ selama masih eksperimental.
 
 Satu setelan sudah cukup: `DARAVEL_ENGINE=native`. Mulai 1.33 library native-nya
 adalah [core milik Daravel sendiri](#core-milik-daravel-sendiri) bila build-nya
-punya library itu, dan `relic_native` selain itu. **Belum ada library core yang
-dirilis**, jadi sampai ada versi `daravel_native` yang membawanya, yang dipakai
-adalah `relic_native`.
+punya library itu, dan `relic_native` selain itu.
 
 **Jalankan engine ini hanya di belakang reverse proxy yang membingkai ulang
 body request** (nginx dengan `proxy_request_buffering on`, nilai bawaannya;
@@ -1527,7 +1525,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:1a4b84f00143 -->
+<!-- sha256:6e0b46cfb6e0 -->
 
 Core ini adalah library native yang ditulis Daravel sendiri. Ia membaca dan
 menulis HTTP/1.1, dan membawa koneksi TCP biasa milik klien MySQL, MariaDB,
@@ -1547,11 +1545,9 @@ berbeda dari yang tercatat di package menghentikan build. Pengambilan yang gagal
 hanya memberi peringatan: build berlanjut tanpa library itu, server berjalan di
 `relic_native`, dan build berikutnya mencoba lagi. Kalau setiap pengambilan
 menunggu jaringan yang tidak menjawab (5 detik untuk koneksinya), `core: false`
-menghentikannya. **Belum
-ada library yang dirilis**: sampai ada versi `daravel_native` yang membawanya,
-tidak ada yang diambil. Library itu nantinya tersedia untuk Linux dengan glibc
-2.28 atau yang lebih baru dan untuk macOS, di x64 dan arm64; di tempat lain,
-misalnya di Windows, `relic_native` yang melayani.
+menghentikannya. Library itu tersedia untuk Linux dengan glibc 2.28 atau yang
+lebih baru dan untuk macOS, di x64 dan arm64; di tempat lain, misalnya di
+Windows, `relic_native` yang melayani.
 
 `pubspec.yaml` milik aplikasi (dalam pub workspace, `pubspec.yaml` root-nya:
 `dart` tidak membaca setelan ini di tempat lain) bisa menentukan lain:

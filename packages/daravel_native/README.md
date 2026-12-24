@@ -69,8 +69,7 @@ of two libraries, and the server says at its start which one it took:
   A build fetches the released library of its platform once and checks its
   SHA-256; `core: false` under `hooks: user_defines: daravel_native:` in the
   `pubspec.yaml` of the application (of the workspace, in one) fetches nothing.
-  It is experimental. No library of it has been released yet, so for now the
-  other one serves;
+  It is experimental;
   [the guide](https://github.com/daravel-dev/daravel/blob/main/docs/guide/deployment.md#daravels-own-core)
   says more.
 - That of [`relic_native`](https://pub.dev/packages/relic_native)
