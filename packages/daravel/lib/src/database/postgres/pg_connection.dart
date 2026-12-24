@@ -959,12 +959,24 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
+  /// The tag read last: most are the same again (`INSERT 0 1`, `SELECT 1`).
+  String _lastTag = '';
+
+  String _tagAt(int start, int stop) {
+    final last = _lastTag;
+    var same = stop - start == last.length;
+    for (var i = 0; same && i < last.length; i++) {
+      same = _bytes[start + i] == last.codeUnitAt(i);
+    }
+    return same ? last : _lastTag = String.fromCharCodes(_bytes, start, stop);
+  }
+
   void _commandComplete(_Call<Object?> call, int start, int end) {
     var stop = start;
     while (stop < end && _bytes[stop] != 0) {
       stop++;
     }
-    final tag = String.fromCharCodes(_bytes, start, stop);
+    final tag = _tagAt(start, stop);
     if (call.paying case [final paid, ...final rest]) {
       call.paying = rest;
       _session.commandComplete(tag, paid.hints);
