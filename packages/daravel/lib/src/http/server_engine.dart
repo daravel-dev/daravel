@@ -3095,7 +3095,10 @@ final class _Turn implements ConnectionWaits {
 
   static int _turns = 0;
   final int _number = _turns++;
-  final Map<PoolUse, int> _waits = Map<PoolUse, int>.identity();
+
+  /// One for each pool the handler has asked: one or two, so a list is
+  /// looked through sooner than a map.
+  final List<_PoolWaits> _waits = [];
   int _open = 0;
   int _given = 0;
   bool _aside = false;
@@ -3118,14 +3121,9 @@ final class _Turn implements ConnectionWaits {
       }
     }
     use.asked++;
-    final before = _waits[use] ?? 0;
-    if (before == 0 && !_waits.containsKey(use)) {
-      _waits[use] = 0;
-      use.users++;
-    }
+    final waiting = _waitsOf(use);
     if (!_aside) {
-      _waits[use] = before + 1;
-      if (before == 0) {
+      if (waiting.open++ == 0) {
         use.join();
       }
       if (_open++ == 0) {
@@ -3150,9 +3148,7 @@ final class _Turn implements ConnectionWaits {
       if (_aside) {
         return;
       }
-      final left = _waits[use]! - 1;
-      _waits[use] = left;
-      if (left == 0) {
+      if (--waiting.open == 0) {
         use.leave();
       }
       if (--_open == 0) {
@@ -3168,6 +3164,18 @@ final class _Turn implements ConnectionWaits {
     };
   }
 
+  _PoolWaits _waitsOf(PoolUse use) {
+    for (final waits in _waits) {
+      if (identical(waits.use, use)) {
+        return waits;
+      }
+    }
+    use.users++;
+    final waits = _PoolWaits(use);
+    _waits.add(waits);
+    return waits;
+  }
+
   /// The handler has answered or thrown. A query it did not wait for, or
   /// one its request timeout cut off, may still wait for a connection.
   void end() {
@@ -3175,8 +3183,8 @@ final class _Turn implements ConnectionWaits {
     if (!_aside) {
       _forgetWaits();
     }
-    for (final use in _waits.keys) {
-      use.done(_number);
+    for (final waits in _waits) {
+      waits.use.done(_number);
     }
     _gate?.leave(aside: _aside);
   }
@@ -3185,14 +3193,22 @@ final class _Turn implements ConnectionWaits {
     if (_open > 0) {
       _pools.waiting--;
     }
-    for (final MapEntry(key: use, value: left) in _waits.entries) {
-      if (left > 0) {
-        use.leave();
+    for (final waits in _waits) {
+      if (waits.open > 0) {
+        waits.use.leave();
       }
     }
   }
 
   static void _nothing({required bool connected}) {}
+}
+
+/// How many waits of one [_Turn] are open for the pool of [use].
+final class _PoolWaits {
+  _PoolWaits(this.use);
+
+  final PoolUse use;
+  int open = 0;
 }
 
 /// A request body the server takes off the connection and throws away.
