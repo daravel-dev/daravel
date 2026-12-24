@@ -68,14 +68,16 @@ Chirper-like application cost (a page of 50 chirps with their authors, one
 chirp, a plain JSON response, a validated POST), on the pull request and on the
 base it is merged into. The routes run on SQLite in process, through the
 PostgreSQL and the MySQL client against servers that answer from a recording,
-and on the native engine with its released core. Two more routes save a model
-(one row created, one row updated by its key), through both clients, in process
-and behind the native engine. Nothing is stored between
+and on the native engine with its released core. Two of them also come through
+`dart:io` on a socket, and one, on both engines, with a new connection for each
+request, so that accepting a connection and framing HTTP are measured too. Two
+more routes save a model (one row created, one row updated by its key), through
+both clients, in process and behind the native engine. Nothing is stored between
 runs, and the runner's speed and load do not matter:
 
 | | What is counted | Repeats to within | Fails above | Label that accepts it |
 | --- | --- | --- | --- | --- |
-| CPU | instructions, with Valgrind's Callgrind | 0.3% | +2% | `perf-regression-accepted` |
+| CPU | instructions, with Valgrind's Callgrind | 0.3%, with a new connection for each request 0.6% | +2% | `perf-regression-accepted` |
 | Allocation | bytes a request allocates in the heap | 0.01% | +2% | `memory-regression-accepted` |
 | Held | bytes that stay after 10,000 requests and full collections, for each request | 0.02 bytes in the heap, 3 in malloc | 1 more in the heap, 8 more in malloc | `memory-regression-accepted` |
 

@@ -354,6 +354,20 @@ Future<void> main() async {
   }
 
   check(
+    'the cores a process may use',
+    [
+      for (final list in ['12-15,20,26-27', '3', '0-1'])
+        gate.allowedCores('Name:\tdart\nCpus_allowed_list:\t$list\nMems:\t0\n'),
+      gate.allowedCores('Name:\tdart\n'),
+    ],
+    [
+      [12, 13, 14, 15, 20, 26, 27],
+      [3],
+      [0, 1],
+      <int>[],
+    ],
+  );
+  check(
     'the results keep the order of the tasks',
     await gate.sideBySide([for (var i = 0; i < 5; i++) () => task(i)], 2),
     [0, 1, 2, 3, 4],

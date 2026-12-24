@@ -5,12 +5,14 @@ name: Performance gate
 # one job. Nothing is stored between runs, and the speed of the runner does
 # not matter. Four Chirper-like routes run on SQLite in process, through the
 # PostgreSQL and MySQL clients against servers that answer from a recording,
-# and on the native engine's released core. Two that write (a row created, a row
-# updated by its key) run through both clients, in process and behind the native
-# engine.
+# and on the native engine's released core. Two of them come through dart:io on a
+# socket as well, and one with a new connection for each request, on both engines.
+# Two that write (a row created, a row updated by its key) run through both
+# clients, in process and behind the native engine.
 #
 # CPU: the instructions, counted by Valgrind's Callgrind. On Linux x64 a count
-# repeats from run to run to within 0.3%. A change of what is
+# repeats from run to run to within 0.3%, and to within 0.6% with a new
+# connection for each request. A change of what is
 # allocated can move garbage collection from one route to another, by up
 # to about 0.3%, so a result near the threshold can flip. A route more
 # than 2% dearer per request fails the job. A pull request whose extra cost is

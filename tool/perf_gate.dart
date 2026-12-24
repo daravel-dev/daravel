@@ -15,7 +15,8 @@ import 'dart:io';
 /// with four routes and, through a database client, two that write (a row
 /// created, a row updated by its key). Its parts: on SQLite in process,
 /// through the clients of PostgreSQL and MySQL against a server that answers
-/// from a recording, served by the native engine on a socket, and the routes
+/// from a recording, served by `dart:io` and by the native engine on a socket
+/// (one route with a new connection for each request as well), and the routes
 /// that write through both, engine and client. The head's copy of it is built
 /// on both revisions (a git worktree of the base, in the work directory), AOT.
 /// No stored baseline, and the speed of the runner does not matter.
@@ -28,7 +29,8 @@ import 'dart:io';
 /// sweeping, no parallel scavenging, a fixed random seed, a heap growth
 /// policy that does not read the clock), marking and compaction on the
 /// mutator thread, and thread pool workers that stay. A count then
-/// repeats from run to run to within 0.3% on Linux x64; what is left is
+/// repeats from run to run to within 0.3% on Linux x64, and to within 0.6%
+/// with a new connection for each request; what is left is
 /// work the framework does once a second of wall time (the
 /// maintenance-mode check), which each route's run is long enough to
 /// dilute. Between revisions, a change of what is allocated can move
@@ -44,7 +46,7 @@ import 'dart:io';
 /// service.
 ///
 /// Options: `--base=<rev>`, `--measure=cpu,memory`,
-/// `--parts=sqlite,pgsql,mysql,native,native-pgsql,native-mysql`,
+/// `--parts=sqlite,pgsql,mysql,io,native,native-pgsql,native-mysql`,
 /// `--threshold=0.02` (of the
 /// instructions), `--memory-threshold=0.02` (of the bytes allocated),
 /// `--held-limit=1` (bytes for each request), `--runs=1` (runs of each
@@ -60,7 +62,7 @@ import 'dart:io';
 /// `memory-regression-accepted`), `--plant=map|listener|allocation` (a fault
 /// planted in the head's runs, to see the gate find it).
 ///
-/// CPU needs `valgrind` (its headers too, `valgrind/callgrind.h`, which
+/// CPU needs `taskset` (util-linux), `valgrind` (its headers too, `valgrind/callgrind.h`, which
 /// Ubuntu's package has) and a C compiler (`cc`, or `CC`). Linux only.
 ///
 /// It ends with 0 when no route is over a limit, 1 when one is, 2
@@ -208,6 +210,7 @@ const List<String> allParts = [
   'sqlite',
   'pgsql',
   'mysql',
+  'io',
   'native',
   'native-pgsql',
   'native-mysql',
@@ -219,6 +222,7 @@ String partLabel(String part) => switch (part) {
   'sqlite' => '',
   'pgsql' => 'PostgreSQL client: ',
   'mysql' => 'MySQL client: ',
+  'io' => 'dart:io: ',
   'native-pgsql' => 'native engine, PostgreSQL client: ',
   'native-mysql' => 'native engine, MySQL client: ',
   _ => 'native engine: ',
@@ -905,6 +909,23 @@ List<String> classesHeld(
   ];
 }
 
+/// The cores this process may use, from the text of `/proc/self/status`.
+List<int> allowedCores(String status) {
+  final list = RegExp(
+    r'^Cpus_allowed_list:\s*([\d,-]+)$',
+    multiLine: true,
+  ).firstMatch(status)?[1];
+  return [
+    for (final range in list?.split(',') ?? const <String>[])
+      if (range.split('-').map(int.parse).toList() case [
+        final first,
+        ...final rest,
+      ])
+        for (var core = first; core <= (rest.firstOrNull ?? first); core++)
+          core,
+  ];
+}
+
 /// Runs [tasks], [jobs] at a time, and gives what they gave in their order.
 /// After a failure none is started any more, and it is thrown when those that
 /// were running have ended.
@@ -997,9 +1018,14 @@ Future<int> _run(GateOptions options) async {
       '${tasks.length} runs of ${options.parts.join(', ')}, '
       '${options.jobs} at a time',
     );
+    final cores = allowedCores(File('/proc/self/status').readAsStringSync());
     final runs = await sideBySide([
       for (final (:measure, :part, :run, :name) in tasks)
         () async {
+          // With more jobs than cores some have none of their own.
+          final core = measure == 'cpu' && part == 'io' && cores.isNotEmpty
+              ? cores.removeAt(0)
+              : null;
           try {
             return await _measure(
               builds[name]!,
@@ -1010,6 +1036,7 @@ Future<int> _run(GateOptions options) async {
               part,
               options,
               isHead: name == 'head',
+              core: core,
             );
           } on GateException catch (error) {
             throw GateException(
@@ -1020,6 +1047,10 @@ Future<int> _run(GateOptions options) async {
                   ? recordingHint
                   : null,
             );
+          } finally {
+            if (core != null) {
+              cores.add(core);
+            }
           }
         },
     ], options.jobs);
@@ -1282,6 +1313,11 @@ final class _Run {
 
 /// Runs [executable] once, under Callgrind with [library] and natively for
 /// its memory without.
+///
+/// With [core] it has that one alone, and its threads take turns in order: with
+/// `dart:io` a new connection wakes several listeners, and how often they ask
+/// for it in vain made two runs differ by a tenth. The parts with a database
+/// server beside the client are steadier without.
 Future<_Run> _measure(
   String executable,
   String? library,
@@ -1290,6 +1326,7 @@ Future<_Run> _measure(
   String part,
   GateOptions options, {
   required bool isHead,
+  int? core,
 }) async {
   final out = Directory(outDirectory)..createSync(recursive: true);
   final args = [
@@ -1316,9 +1353,11 @@ Future<_Run> _measure(
   }
   final report = _report(
     await _exec(
-      options.valgrind,
+      core == null ? options.valgrind : 'taskset',
       [
+        if (core != null) ...['-c', '$core', options.valgrind],
         '--tool=callgrind',
+        if (core != null) '--fair-sched=yes',
         '--instr-atstart=no',
         '--callgrind-out-file=${out.path}/callgrind.out',
         executable,

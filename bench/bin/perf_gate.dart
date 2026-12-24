@@ -11,8 +11,11 @@
 /// - `pgsql`, `mysql`: the same through the framework's clients of the two
 ///   servers, against one that answers from a recording
 ///   (`bench/perf_gate/recorded_server.dart`) in a process of its own.
-/// - `native`: SQLite, served by the native engine on a socket, one request
-///   after another from a client in a process of its own.
+/// - `io`, `native`: SQLite, served by `dart:io` and by the native engine on a
+///   socket, one request after another from a client in a process of its own: on
+///   one connection, and for one route on a new one each time, so that taking
+///   and closing it count too. With `io` only the routes that say something about
+///   the server and not the application: one with a body and one without.
 /// - `native-pgsql`, `native-mysql`: both, for the routes that write. The
 ///   clients go through the native engine's sockets there.
 ///
@@ -81,7 +84,7 @@ final Duration _pause = Duration(
 );
 
 const String _usage =
-    'usage: perf_gate [--part=sqlite|pgsql|mysql|native|native-pgsql|'
+    'usage: perf_gate [--part=sqlite|pgsql|mysql|io|native|native-pgsql|'
     'native-mysql] [--scale=1] '
     '[--memory|--classes] [--plant=none|map|listener|allocation] '
     '[--recording=<file>] [--record=<url>]';
@@ -109,6 +112,7 @@ Future<void> main(List<String> args) async {
             'sqlite',
             'pgsql',
             'mysql',
+            'io',
             'native',
             'native-pgsql',
             'native-mysql',
@@ -131,6 +135,7 @@ Future<void> main(List<String> args) async {
     }
   }
   final isNative = part.startsWith('native');
+  final isServed = isNative || part == 'io';
   // The database server, by the name of its connection; SQLite has none.
   final server = switch (part.split('-').last) {
     final name && ('pgsql' || 'mysql') => name,
@@ -174,22 +179,23 @@ Future<void> main(List<String> args) async {
         if (route.isIn(part)) (index, route),
     ];
     final _Target target;
-    if (isNative) {
+    if (isServed) {
+      final engine = isNative ? 'native' : ServeOptions.ioEngine;
       final serving = Completer<int>();
       unawaited(
         app
             .serve(
               options: ServeOptions(
                 port: 0,
-                engine: 'native',
+                engine: engine,
                 accessLog: false,
                 handleSignals: false,
               ),
-              onStarted: (engine) {
-                engine.engineName == 'native'
-                    ? serving.complete(engine.port!)
+              onStarted: (server) {
+                server.engineName == engine
+                    ? serving.complete(server.port!)
                     : serving.completeError(
-                        _Failure('served by ${engine.engineName}, not native'),
+                        _Failure('served by ${server.engineName}, not $engine'),
                       );
               },
             )
@@ -250,8 +256,8 @@ Future<void> main(List<String> args) async {
     stderr.writeln(error);
     exitCode = 1;
   } finally {
-    // The server of a native part goes on until the process ends.
-    if (!isNative) {
+    // A server goes on until the process ends.
+    if (!isServed) {
       await app?.shutdown();
     }
     for (final child in children) {
@@ -297,13 +303,17 @@ Future<void> _serveRecording(String protocol, String file) async {
 }
 
 /// The process of the client: `<route> <requests>` on stdin sends them one
-/// after another on one connection, and `<length of the last body>` or what
-/// went wrong is the answer.
+/// after another on one connection, or each on its own ([_Route.connects]), and
+/// `<length of the last body>` or what went wrong is the answer.
 Future<void> _client(int port) async {
-  // ignore: close_sinks, it is there as long as the program
-  final socket = await Socket.connect('127.0.0.1', port);
-  socket.setOption(SocketOption.tcpNoDelay, true);
-  final chunks = StreamIterator(socket);
+  Future<(Socket, StreamIterator<Uint8List>)> connect() async {
+    // ignore: close_sinks, destroyed below or there as long as the program
+    final socket = await Socket.connect('127.0.0.1', port);
+    socket.setOption(SocketOption.tcpNoDelay, true);
+    return (socket, StreamIterator(socket));
+  }
+
+  final (kept, keptChunks) = await connect();
   await for (final line
       in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     final [index, count] = line.split(' ').map(int.parse).toList();
@@ -315,6 +325,7 @@ Future<void> _client(int port) async {
       ...latin1.encode(
         '${route.method} ${route.path} HTTP/1.1\r\nhost: localhost\r\n'
         'accept: application/json\r\nx-request-id: perf-gate\r\n'
+        '${route.connects ? 'connection: close\r\n' : ''}'
         '${route.json == null ? '' : 'content-type: application/json\r\n'
                   'content-length: ${body.length}\r\n'}\r\n',
       ),
@@ -323,6 +334,14 @@ Future<void> _client(int port) async {
     var said = '';
     for (var i = 0; i < count && !said.startsWith('!'); i++) {
       if (_pause > Duration.zero) {
+        sleep(_pause);
+      }
+      final (socket, chunks) = route.connects
+          ? await connect()
+          : (kept, keptChunks);
+      if (route.connects && _pause > Duration.zero) {
+        // Or whether the request is there when the server looks at the new
+        // connection depends on which was faster.
         sleep(_pause);
       }
       socket.add(request);
@@ -360,6 +379,13 @@ Future<void> _client(int port) async {
         said = text.contains(route.expect)
             ? '${whole - start}'
             : '! ${route.name}: no ${route.expect} in ${jsonEncode(text)}';
+      }
+      if (route.connects) {
+        // The server closes it, and that is counted too.
+        if (await chunks.moveNext()) {
+          said = '! ${route.name}: the connection was not closed';
+        }
+        socket.destroy();
       }
     }
     stdout.writeln(said);
@@ -764,6 +790,7 @@ final class _Route {
     this.status = 200,
     this.queries = true,
     this.writes = false,
+    this.connects = false,
   });
 
   final String name;
@@ -782,8 +809,15 @@ final class _Route {
   /// Whether it changes a row, which needs a recorded server.
   final bool writes;
 
+  /// Whether each request comes on a connection of its own, which the server
+  /// closes after it, as from a proxy that keeps none. Only for a server on a
+  /// socket.
+  final bool connects;
+
   bool isIn(String part) => switch (part) {
-    'sqlite' || 'native' => !writes,
+    'sqlite' => !writes && !connects,
+    'native' => !writes,
+    'io' => connects || !queries || path == '/api/chirps/validate',
     'pgsql' || 'mysql' => queries,
     _ => writes,
   };
@@ -889,6 +923,15 @@ const List<_Route> _routes = [
     expect: '"text":"A changed chirp ',
     requests: 400,
     writes: true,
+  ),
+  _Route(
+    'GET /api/hello (plain JSON), a new connection each',
+    'GET',
+    '/api/hello',
+    expect: 'Hello, world!',
+    requests: 500,
+    queries: false,
+    connects: true,
   ),
 ];
 

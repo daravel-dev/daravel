@@ -288,6 +288,7 @@ own heap. `--part` says what the application runs on:
 | --- | --- | --- |
 | `sqlite` | through `Application.handle` | SQLite in memory |
 | `pgsql`, `mysql` | the same | the framework's client, on a socket to a recorded server |
+| `io` | on a socket, through `dart:io`; two routes | SQLite in memory |
 | `native` | on a socket, through the native engine's released core | SQLite in memory |
 | `native-pgsql`, `native-mysql` | the same as `native`; only the routes that write | as `pgsql`, `mysql` |
 
@@ -296,6 +297,16 @@ Callgrind does not follow. Under it they wait 1 ms before each answer and
 each request: how often an event loop looks for work before it sleeps depends on
 how fast the other side is, and made two runs of the native engine differ by
 up to 13%. With the wait ten runs differ by 0.2% at most.
+
+With `io` and `native` one route comes a second time with a new connection for
+each request (`connection: close`), so that taking and closing it count too. The
+client waits between connecting and sending as well. On `dart:io` that was not
+enough, two runs differed by a tenth: a new connection wakes several listeners,
+and how often they ask for it in vain depends on which thread goes on first.
+The gate runs `io` on one core and with Callgrind's `--fair-sched=yes`. Ten runs
+of the same code then differed by 0.3%, and by 0.6% on the native engine, a
+third of the limit. The parts with a database server beside the client got
+worse that way (0.1% to 2.5%) and run as before.
 
 The gate runs it on a pull request and on its base and fails a route that costs
 more; see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-and-memory-per-request).
