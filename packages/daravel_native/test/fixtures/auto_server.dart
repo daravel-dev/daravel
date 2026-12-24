@@ -4,8 +4,10 @@ import 'dart:isolate';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_native/daravel_native.dart';
 
-/// `Application.serveWith` on the native engine with `APP_ISOLATES` and
-/// `CACHE_STORE` from the environment, for native_workers_test.dart:
+import '../support/backend.dart';
+
+/// `Application.serveWith` on the native engine with `APP_ISOLATES`,
+/// `CACHE_STORE` and `HTTP_NATIVE_BACKEND` from the environment, for native_workers_test.dart:
 ///
 ///     auto_server <port>
 ///
@@ -14,7 +16,9 @@ import 'package:daravel_native/daravel_native.dart';
 Application createApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withNativeEngine()
-        .withEnv(const {
+        .withEnv({
+          'HTTP_NATIVE_BACKEND':
+              Platform.environment['HTTP_NATIVE_BACKEND'] ?? testBackend,
           'APP_ENV': 'local',
           'APP_KEY': 'base64:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=',
           // Never opened; SQLite, the default, would hold it to one.

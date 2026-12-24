@@ -27,12 +27,15 @@ final class NativeTransport implements daravel.ServerTransport {
   /// largest body read before the request is handed over;
   /// [maxConnections] caps the connections open at once (0: no cap).
   ///
+  /// [note] is that of its [info].
+  ///
   /// For tests, [unavailable] stands in for [nativeUnavailableReason], and
   /// [bindAdapter] for `NativeAdapter.bind`.
   NativeTransport({
     this.chunkedBodies = false,
     this.inlineBody = defaultInlineBody,
     this.maxConnections = 0,
+    this.note,
     @visibleForTesting String? Function()? unavailable,
     @visibleForTesting BindAdapter? bindAdapter,
   }) : _unavailable = unavailable ?? nativeUnavailableReason,
@@ -52,11 +55,13 @@ final class NativeTransport implements daravel.ServerTransport {
   /// The engine as [env] configures it: `HTTP_NATIVE_CHUNKED_BODIES`
   /// (`false`), `HTTP_NATIVE_INLINE_BODY` (bytes, 1 MiB) and
   /// `HTTP_NATIVE_MAX_CONNECTIONS` (0, no cap).
-  factory NativeTransport.fromEnv(daravel.Env env) => NativeTransport(
-    chunkedBodies: env.boolean('HTTP_NATIVE_CHUNKED_BODIES'),
-    inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
-    maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
-  );
+  factory NativeTransport.fromEnv(daravel.Env env, {String? note}) =>
+      NativeTransport(
+        chunkedBodies: env.boolean('HTTP_NATIVE_CHUNKED_BODIES'),
+        inlineBody: env.integer('HTTP_NATIVE_INLINE_BODY', defaultInlineBody),
+        maxConnections: env.integer('HTTP_NATIVE_MAX_CONNECTIONS', 0),
+        note: note,
+      );
 
   /// The name `DARAVEL_ENGINE` selects it by.
   static const String engineName = 'native';
@@ -84,6 +89,9 @@ final class NativeTransport implements daravel.ServerTransport {
   /// The most connections relic_native keeps open at once
   /// (`HTTP_NATIVE_MAX_CONNECTIONS`), 0 for no cap.
   final int maxConnections;
+
+  /// Why it serves, where nobody named it.
+  final String? note;
 
   final String? Function() _unavailable;
   final BindAdapter _bindAdapter;
@@ -171,6 +179,7 @@ final class NativeTransport implements daravel.ServerTransport {
     backend: 'relic_native',
     backendVersion: relicNativeVersions,
     platform: platformText(),
+    note: note,
   );
 
   @override

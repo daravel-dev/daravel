@@ -29,6 +29,7 @@ Application _app(Map<String, String> settings) =>
         .withEnv({
           'APP_ENV': 'testing',
           'DARAVEL_ENGINE': 'native',
+          'HTTP_NATIVE_BACKEND': testBackend,
           'DB_CONNECTION': 'sqlite',
           'DB_DATABASE': '${_base.path}${Platform.pathSeparator}db.sqlite',
           'CACHE_STORE': 'database',

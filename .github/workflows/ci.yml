@@ -275,6 +275,7 @@ jobs:
         working-directory: packages/daravel_native
         env:
           DARAVEL_ENGINE: native
+          HTTP_NATIVE_BACKEND: relic # native-core.yml runs them on the core
           DARAVEL_TEST_TRANSPORT: socket
         # One file, so its tests are dealt to the shards, not the files.
         run: |

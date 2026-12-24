@@ -88,8 +88,8 @@ jobs:
           dart pub get
       - name: SQLite library of package:sqlite3 (kept between runs, one retry)
         uses: ./.github/actions/sqlite3-prebuilt
-      # ci.yml has no library of the core, so there these tests only see
-      # what happens without one.
+      # In ci.yml these tests have the library that the package is pinned to,
+      # or, before the first release, only see what happens without one.
       - name: Tests in Dart, on the core
         working-directory: packages/daravel_native
         env:

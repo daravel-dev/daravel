@@ -347,6 +347,16 @@ void main() {
       );
     });
 
+    test('says why the library behind it was chosen', () async {
+      final checks = await native({
+        'DARAVEL_ENGINE': 'native',
+      }, engine: (_) => _Engine(null, false, 'It was there.'));
+      expect(
+        checks.first.$3,
+        endsWith('Experimental.\n         It was there.'),
+      );
+    });
+
     test('a library that does not load: dart:io serves, and why', () async {
       final checks = await native({
         'DARAVEL_ENGINE': 'native',
@@ -3638,18 +3648,20 @@ final class DoctorUser extends Model with AuthenticatableModel {
 
 /// An engine that says why it cannot serve, and is never asked to.
 final class _Engine implements ServerTransport {
-  _Engine([this.reason, this.trialFails = false]);
+  _Engine([this.reason, this.trialFails = false, this.note]);
 
   final String? reason;
   final bool trialFails;
+  final String? note;
 
   @override
-  ServerTransportInfo get info => const ServerTransportInfo(
+  ServerTransportInfo get info => ServerTransportInfo(
     package: 'daravel_fake',
     version: '1.2.3',
     backend: 'fake_backend',
     backendVersion: '>=2.0.0 <3.0.0',
     platform: 'test_x64, glibc 2.39',
+    note: note,
   );
 
   @override

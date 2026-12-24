@@ -2453,6 +2453,7 @@ ctor ServerTransportInfo.new const generative
 ctor ServerTransportInfo.new(backend:) required String
 ctor ServerTransportInfo.new(backendVersion:) required String
 ctor ServerTransportInfo.new(closesWithIsolate:) optional bool = false
+ctor ServerTransportInfo.new(note:) optional String?
 ctor ServerTransportInfo.new(package:) required String
 ctor ServerTransportInfo.new(platform:) required String
 ctor ServerTransportInfo.new(version:) required String
@@ -15431,6 +15432,7 @@ member ServerTransportExchange.written field static final Future<void>
 member ServerTransportInfo.backend field final String
 member ServerTransportInfo.backendVersion field final String
 member ServerTransportInfo.closesWithIsolate field final bool
+member ServerTransportInfo.note field final String?
 member ServerTransportInfo.package field final String
 member ServerTransportInfo.platform field final String
 member ServerTransportInfo.version field final String

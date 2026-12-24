@@ -1,5 +1,5 @@
 // What a server says that is to run on the native core and has no library of
-// it: what to write, or that writing it changes nothing.
+// it: how to get one, or that there is none.
 import 'dart:ffi';
 
 import 'package:daravel_native/src/core/transport.dart';
@@ -9,9 +9,10 @@ import 'package:test/test.dart';
 void main() {
   final pins = CorePins(version: '9.9.9', sums: {'linux-x64': '0' * 64});
 
-  test('there is a library for the platform: nobody asked for it', () {
+  test('there is a library for the platform: the build went without', () {
     final reason = CoreTransport.missing(abi: Abi.linuxX64, pins: pins);
-    expect(reason, contains('only when the application asks for it'));
+    expect(reason, contains('`core: false`'));
+    expect(reason, contains('could not fetch the library'));
     expect(reason, contains('`core: true`'));
     expect(reason, contains('`hooks: user_defines: daravel_native:`'));
     expect(reason, contains('pubspec.yaml'));
@@ -19,23 +20,33 @@ void main() {
     expect(reason, isNot(contains('no released library')));
   });
 
-  test('there is none for the platform: `core: true` changes nothing', () {
+  test('there is none for the platform: only one of your own', () {
     for (final (abi, name) in [
       (Abi.linuxArm64, 'linux-arm64'),
       (Abi.windowsX64, 'windows-x64'),
     ]) {
       final reason = CoreTransport.missing(abi: abi, pins: pins);
-      expect(reason, contains('no released library for $name'));
-      expect(reason, contains('`core: true` adds nothing'));
+      expect(reason, contains('no released library'));
+      expect(reason, contains('for $name'));
       expect(reason, contains('`core_lib:`'));
-      expect(reason, isNot(contains('only when the application asks')));
+      expect(reason, isNot(contains('`core: true`')));
     }
+  });
+
+  test('the build has one that does not load: the reason', () {
+    final reason = CoreTransport.missing(
+      abi: Abi.linuxX64,
+      pins: pins,
+      loadError: 'it is of another version of daravel_native',
+    );
+    expect(reason, contains('does not load on this machine: it is of another'));
+    expect(reason, isNot(contains('`core: true`')));
   });
 
   test('none is released yet', () {
     expect(
       CoreTransport.missing(abi: Abi.linuxX64, pins: null),
-      contains('no released library for linux-x64'),
+      allOf(contains('no released library'), contains('for linux-x64')),
     );
   });
 }

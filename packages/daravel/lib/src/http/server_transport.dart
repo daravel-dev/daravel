@@ -100,6 +100,7 @@ final class ServerTransportInfo {
     required this.backendVersion,
     required this.platform,
     this.closesWithIsolate = false,
+    this.note,
   });
 
   /// The package that registers the engine.
@@ -125,6 +126,11 @@ final class ServerTransportInfo {
   /// that goes on handing the lost one connections, so the whole process
   /// ends with exit code 1.
   final bool closesWithIsolate;
+
+  /// Why [backend] serves, where the engine chose it and no setting did, in
+  /// whole sentences: the server logs it once at its start, and
+  /// `dartisan doctor` prints it. Null when there is nothing to say.
+  final String? note;
 }
 
 /// Thrown by [ServerTransport.bind] when the transport cannot serve in

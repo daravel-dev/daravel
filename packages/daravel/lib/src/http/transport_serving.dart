@@ -56,6 +56,9 @@ extension _TransportServing on ServerEngine {
       'Daravel server listening on http://${options.host}:${listener.port} '
       '($name engine, experimental)',
     );
+    if (transport.info.note case final note? when ServerEngine.tellsChoice) {
+      logger.info(note);
+    }
     _zone = Zone.current;
     return true;
   }

@@ -197,6 +197,7 @@ Future<List<DoctorCheck>> _nativeChecks(
     final backend =
         '${info.backend} '
         '${_resolvedVersion(root, info.backend) ?? info.backendVersion}';
+    final note = info.note == null ? '' : '\n         ${info.note}';
     final String? reason;
     try {
       reason = await engine.unavailableReason();
@@ -215,13 +216,13 @@ Future<List<DoctorCheck>> _nativeChecks(
           ? DoctorCheck(
               CheckStatus.ok,
               'Native: $package loads on this machine',
-              'Library: $backend (${info.platform}). Experimental.',
+              'Library: $backend (${info.platform}). Experimental.$note',
             )
           : DoctorCheck(
               CheckStatus.notice,
               'Native: $package does not run on this machine',
               '$reason\n         Library: $backend (${info.platform}). '
-                  'Experimental.',
+                  'Experimental.$note',
             ),
       if (selected == null)
         const DoctorCheck(
