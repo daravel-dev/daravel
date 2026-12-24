@@ -44,6 +44,9 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     // Two events of one socket in a poll, and a new client between them, in the
     // slot that the first has freed (only with `KQUEUE=1`).
     ("behind", "core", "LISTENER => arrived = true,", "LISTENER => self.http.accept(cx!(self)),"),
+    // The end of the core's own side is one of the peer's to it, and a client that
+    // still sends is reset with its answer under way (only with `KQUEUE=1`).
+    ("own-end", "http", "e.is_write_closed() && !is_ours", "e.is_write_closed()"),
     // A pause that ends does not say that there is more.
     ("pause", "pipe", "if !p.paused && std::mem::take(&mut p.unread) {", "if false && std::mem::take(&mut p.unread) {"),
     // No event says what an upgrade finds.

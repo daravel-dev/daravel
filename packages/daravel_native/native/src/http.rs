@@ -166,6 +166,12 @@ impl Conn {
         self.rx = Rx::Closing;
         self.deadline = end;
     }
+
+    /// Whether all is said and sent, and only the client's last word is waited
+    /// for: our side has ended.
+    fn is_said(&self) -> bool {
+        matches!(self.rx, Rx::Closing) && self.id == 0 && self.out.is_empty()
+    }
 }
 
 impl Https {
@@ -296,13 +302,16 @@ impl Https {
 
     pub fn event(&mut self, token: usize, e: &mio::event::Event, cx: &mut Cx) {
         let k = (token - 2) / 2;
+        // A kqueue says so of our own side, too, once it has ended behind the
+        // last answer. The client still sends, or reads that answer.
+        let is_ours = !e.is_read_closed() && self.conn(k).is_some_and(|c| c.is_said());
         if e.is_writable() {
             self.write(k, cx);
         }
         // Both sides are closed, or the peer reset it: nobody reads an
         // answer. A read does not always say so once the peer closed its
         // side.
-        let broken = e.is_error() || e.is_write_closed();
+        let broken = e.is_error() || e.is_write_closed() && !is_ours;
         if e.is_readable() || e.is_read_closed() || broken {
             self.read(k, e.is_read_closed() || broken, cx);
         }
@@ -573,8 +582,7 @@ impl Https {
         // Who connected before this has a right to an answer; those who come
         // meanwhile do not hold it up. No place is held by a connection that
         // has only its client's last word to come.
-        let is_said = |c: &&Conn| matches!(c.rx, Rx::Closing) && c.id == 0 && c.out.is_empty();
-        self.parting += self.list.iter().flatten().filter(is_said).count();
+        self.parting += self.list.iter().flatten().filter(|c| c.is_said()).count();
         for _ in 0..=BACKLOG as usize / ACCEPTS {
             self.accept(cx);
             if !self.more {

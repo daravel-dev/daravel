@@ -12,10 +12,10 @@ for pair in place:two-sockets unread:one-client ended:one-client pause:one-socke
   local-end:local local-left:local local-room:local \
   along:told tell-closed:told end-again:told-far words:words words:local deaf:words deaf:local \
   joined:one-client short-http:one-client short-pipe:one-socket short-pipe:local \
-  behind:two-clients; do
+  behind:two-clients own-end:one-client; do
   name=${pair%:*}
   # What only a kqueue brings about.
-  if [ "$name" = behind ]; then export KQUEUE=1; fi
+  case $name in behind | own-end) export KQUEUE=1 ;; esac
   # Through cargo, wherever it builds. A run that fails for another reason, or
   # does not start, has found nothing.
   BREAK=$name cargo build --release --locked --quiet

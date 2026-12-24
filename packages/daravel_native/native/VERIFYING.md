@@ -73,6 +73,9 @@ finish what they began, and once with peers that do nothing more. Then:
 - nothing comes for somebody before the word that it is open or after its end;
 - nobody is cut before a time is over, and a client that does nothing more is
   gone once every time is;
+- behind its last answer a client has two seconds in which it may still send: a
+  connection that is closed sooner is reset by what comes, and the end of the
+  answer is lost;
 - a stop takes in who had connected, as far as there is room;
 - who has left is gone, and what Dart closed leaves within its deadlines;
 - a peer on a Unix socket that closed is an end, and an error once Dart wrote
@@ -90,8 +93,9 @@ Some scenes are small enough to be run to the end. The others go to a depth.
 that the core had, or would have without that line.
 
 With `KQUEUE=1` the poll tells of what there is to read and of the room to
-write in an event each, with the listener between the two, as a kqueue may. That
-is from reading mio and the manual, not seen on macOS.
+write in an event each, with the listener between the two, as a kqueue may, and
+says that a side is closed also when the core has closed it itself. That
+is from reading mio, the manual and the source of XNU, not seen on macOS.
 
 Not in it: Windows, the rest of macOS, bodies in chunks, `100 Continue`, heads
 that come in pieces and their time, a part of an answer that is neither the

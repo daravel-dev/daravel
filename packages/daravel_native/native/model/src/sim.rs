@@ -54,6 +54,8 @@ pub struct World {
     /// How many `x` the core wrote to each: only bodies of answers have any.
     /// It stays when the socket is gone.
     pub got: BTreeMap<u32, usize>,
+    /// When the core ended its side of each. It stays, too.
+    pub shut: BTreeMap<u32, u64>,
     /// Those with an event, in the order they got it.
     pub ready: VecDeque<u32>,
     pub now: u64,
@@ -358,7 +360,10 @@ pub mod mio {
                 // Linux wakes the poll here, whatever is left to read. The
                 // core lives by that: a connection that closes with bytes
                 // unread is read on because of this event.
-                with(|w| w.wake(self.0));
+                with(|w| {
+                    w.shut.entry(self.0).or_insert(w.now);
+                    w.wake(self.0);
+                });
                 Ok(())
             }
         }

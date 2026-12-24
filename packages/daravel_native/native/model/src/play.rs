@@ -383,7 +383,8 @@ impl Hash for Peer {
         (self.sock, self.id, &self.sent, self.seen, self.sends, self.asked, self.owes, self.said, self.writes).hash(to);
         // Later than the time it has then makes no difference.
         let closed = self.closed.map(|t| (now - t).min(LINGER));
-        (self.asks, closed, ago, flags, more).hash(to);
+        let parted = self.parted().map(|t| (now - t).min(PARTING));
+        (self.asks, closed, parted, ago, flags, more).hash(to);
     }
 }
 
@@ -421,6 +422,8 @@ pub struct Play {
 const BODY: usize = 100;
 /// As in `pipe.rs`, in milliseconds.
 const LINGER: u64 = 10_000;
+/// How long a client may still send behind its last answer: `LINGER` of `http.rs`.
+const PARTING: u64 = 2_000;
 /// What the core reads ahead of a body, as in `build.rs`.
 const WINDOW: usize = 64;
 /// Smaller than what the core may have for Dart, so that some of it waits.
@@ -611,6 +614,13 @@ impl Play {
                 Move::Posts(of) | Move::Rest(of) if of == i => p.body = now,
                 Move::Took(at) if full[at] == (i, true) => p.body = now,
                 _ => {}
+            }
+            // What it still sends would find nobody: the system resets it, and the
+            // end of its answer is lost on the way.
+            if before.is_some() && after.is_none() && !p.fin && !p.reset && !self.aborted.contains(&i) && p.id == 0 {
+                if p.parted().is_some_and(|t| now - t < PARTING) {
+                    return Err(format!("peer {i} is not waited for behind its last answer"));
+                }
             }
             match (before, after) {
                 (Some(true), Some(false)) => p.idle = now,
@@ -1164,6 +1174,11 @@ impl Play {
 }
 
 impl Peer {
+    /// When the core ended its side.
+    fn parted(&self) -> Option<u64> {
+        sim::with(|w| w.shut.get(&self.sock).copied())
+    }
+
     fn new(sock: u32, id: u64, is_client: bool) -> Self {
         let now = sim::with(|w| w.now);
         Peer {
