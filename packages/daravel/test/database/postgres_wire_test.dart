@@ -829,20 +829,29 @@ void main() {
     Future<(PgWireConnection, List<String>)> failing(
       String error, {
       Future<void>? when,
+      void Function()? then,
+      Duration queryTimeout = const Duration(seconds: 5),
     }) async {
       final batches = <String>[];
-      final (connection, _) = await open((session, _) {
-        final batch = session.messages.map((m) => m.$1).join();
-        session.messages.clear();
-        batches.add(batch);
-        if (batch != 'BECS') {
-          session.send(reply);
-          return;
-        }
-        void fail([void _]) =>
+      final (connection, _) = await open(
+        (session, _) {
+          final batch = session.messages.map((m) => m.$1).join();
+          session.messages.clear();
+          batches.add(batch);
+          if (batch != 'BECS') {
+            session.send(reply);
+            return;
+          }
+          void fail([void _]) {
             session.send([...Reply.error(error, 'no'), ...Reply.ready()]);
-        when == null ? fail() : unawaited(when.then(fail));
-      }, keptStatements: 5);
+            then?.call();
+          }
+
+          when == null ? fail() : unawaited(when.then(fail));
+        },
+        keptStatements: 5,
+        queryTimeout: queryTimeout,
+      );
       connection.backendIs(4711);
       for (var i = 0; i < 3; i++) {
         isTheReply(await connection.select('select', const []));
@@ -894,6 +903,24 @@ void main() {
           isTheReply(await connection.select('select', const []));
         }
       }
+    });
+
+    test('that is stale does not run again once its time is up, though no '
+        'timer has said so yet', () async {
+      const limit = Duration(milliseconds: 200);
+      final (connection, batches) = await failing(
+        '0A000',
+        queryTimeout: limit,
+        // The answer is there in time, and is read too late.
+        then: () => sleep(limit * 1.5),
+      );
+      await expectLater(
+        connection.select('select', const []),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(batches, ['BECS']);
+      isTheReply(await connection.select('select', const []));
+      expect(connection.isOpen, isTrue);
     });
 
     test('whose value is refused (22003) runs once without its name, and is '

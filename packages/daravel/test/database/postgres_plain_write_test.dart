@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
@@ -326,6 +327,31 @@ void main() {
         ..refuses.clear();
       expect(await connection.execute(insert, ['x']), 1);
     });
+
+    test('it does not run after its time when what goes in front was refused, '
+        'though no timer has said so yet', () async {
+      const limit = Duration(milliseconds: 200);
+      final connection = await open(queryTimeout: limit);
+      for (var i = 0; i < 4; i++) {
+        await connection.execute(insert, ['x']);
+      }
+      server
+        ..batches.clear()
+        ..refuses['plan'] = '42501'
+        // The answer is there in time, and is read too late.
+        ..then = () => sleep(limit * 1.5);
+      await expectLater(
+        connection.execute(insert, ['late']),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(server.batches, [
+        ['plan'],
+      ]);
+      expect(server.ran, 4);
+      server.then = null;
+      expect(await connection.execute(insert, ['x']), 1);
+      expect(server.ran, 5);
+    });
   });
 }
 
@@ -343,6 +369,9 @@ final class _Server {
   final Map<String, String> refuses = {};
   final Completer<void> cancelled = Completer<void>();
   Future<void>? waits;
+
+  /// Called once an error is on its way.
+  void Function()? then;
   bool isKey = true;
   String status = 'I';
 
@@ -388,6 +417,7 @@ final class _Server {
             out.addAll(Reply.error(refuses[bound] ?? '26000', 'no'));
             out.addAll(Reply.ready(status));
             session.send(out);
+            then?.call();
             return;
           }
           out.addAll(Reply.message('2'));

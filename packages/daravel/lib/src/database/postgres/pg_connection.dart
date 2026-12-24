@@ -1298,10 +1298,14 @@ final class PgWireConnection implements PgConnection {
     _finished(call);
   }
 
-  /// Sends [call], of which nothing has run, once more, unless nobody asks for
-  /// it any more: then that is its answer.
+  /// Sends [call], of which nothing has run, once more, unless its time is up
+  /// or nobody asks for it any more: then that is its answer.
   bool _isSentAgain(_Call<Object?> call) {
     try {
+      if (_isLate(call)) {
+        // The answer was read before [_alarm] could ring.
+        throw TimeoutException('Query timed out.');
+      }
       call.asker?.run(TransactionLevel.throwIfGivenUp);
     } catch (error) {
       call
