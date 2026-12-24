@@ -1262,7 +1262,9 @@ final class JobProcessor {
   /// In the transaction the removal decides (and the record is rolled
   /// back). Otherwise the driver is asked before the record, and when the
   /// removal is refused all the same, because another worker took the job in
-  /// between, the record is taken back ([FailureRecord.takeBack]).
+  /// between, the record is taken back ([FailureRecord.takeBack]). A removal
+  /// without an answer is tried once more. When that has none either, the job
+  /// counts as failed: a failure told twice rather than never.
   ///
   /// A record refused because `failed_jobs` holds the job's uuid already
   /// does not decide by itself: ownership does. When the job is no longer
@@ -1363,7 +1365,19 @@ final class JobProcessor {
     }
     var removed = true;
     try {
-      if (!await _finish(driver, queued, queued.payload, failed: true)) {
+      bool ended;
+      try {
+        ended = await _finish(driver, queued, queued.payload, failed: true);
+      } on Object {
+        if (driver is! ReservationQueueDriver) {
+          rethrow; // It cannot tell a job that is gone from a lost one.
+        }
+        // No answer: the job is removed, is there still, or is another
+        // worker's, who tells how it ends. Once more, and "gone" may be what
+        // the first removal did.
+        ended = await _finish(driver, queued, queued.payload);
+      }
+      if (!ended) {
         try {
           await record.takeBack(
             id,

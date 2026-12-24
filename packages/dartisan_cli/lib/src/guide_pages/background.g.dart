@@ -298,6 +298,25 @@ keep the isolate busy with microtasks, so a timer around that loop (a
   stays in its queue and runs again after `retry_after`, and the worker logs
   the error at `error` level (at most one entry a minute, with the number
   left out), so alert on those entries.
+- On Redis the removal is a step of its own, and its reply can be lost. The
+  worker then asks once more. A job that another worker has by now is left to
+  that worker: the record is taken back and no failure is announced. When there
+  is no answer again, or the job is no longer there, nobody can tell what
+  became of it. The worker then keeps the record and announces the failure,
+  since one told twice is better than one never told. So a `JobFailed`
+  listener, and the job's `failed()`, must stand:
+  - the same failure more than once;
+  - a failure of a job that is still in the queue, or that another worker has
+    finished: `JobProcessed` can come before it or after it;
+  - no call at all, when the worker dies after the record, or when somebody
+    has retried the job, and a worker has taken it, before the first one could
+    ask again.
+
+  Make a second call harmless (the event's `uuid` names the job), and do in
+  `failed()` nothing that is wrong when the job is done after all: ask the
+  database whether the order is paid before you cancel it. `queue:retry`
+  refuses such a job while it is in the queue, and runs it again once another
+  worker has finished it.
 - `tries` counts every reservation, including a release by middleware
   (`WithoutOverlapping`, `RateLimitedJob`) or `ctx.release()`. As in Laravel, a
   worker that dies uses up a try too, even before the handler began: with

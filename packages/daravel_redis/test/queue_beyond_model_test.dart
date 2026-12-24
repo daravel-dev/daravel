@@ -3,14 +3,12 @@ library;
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
 import 'support/queue_app.dart';
-import 'support/queue_trace.dart';
 
 final List<String> _log = [];
 
@@ -33,8 +31,8 @@ final class _GivesUp extends Job {
 }
 
 /// What the model in `test_models/queue` leaves out, on a real Redis
-/// (`DARAVEL_TEST_REDIS`): a second job, whose worker moves the first one; a
-/// hand-back that names no reservation; and a removal whose reply is lost.
+/// (`DARAVEL_TEST_REDIS`): a second job, whose worker moves the first one, and a
+/// hand-back that names no reservation.
 void main() {
   final url = Platform.environment['DARAVEL_TEST_REDIS'];
   if (url == null || url.isEmpty) {
@@ -50,11 +48,8 @@ void main() {
     group('${engine.name}:', () {
       setUp(_log.clear);
 
-      Future<void> run(
-        Future<void> Function(RedisQueue queue) body, {
-        String? through,
-      }) async {
-        final app = await bootRedisQueue(through ?? url, engine, [
+      Future<void> run(Future<void> Function(RedisQueue queue) body) async {
+        final app = await bootRedisQueue(url, engine, [
           JobDefinition('gives-up', (_) => const _GivesUp()),
         ], retryAfter: retryAfter);
         app.container.make<EventDispatcher>()
@@ -189,68 +184,6 @@ void main() {
           expect(await queue.size('default'), 0);
         });
       });
-
-      for (final retried in [false, true]) {
-        test(
-          'a failed job whose removal is not answered is recorded and '
-          'announced once'
-          '${retried ? ', and a retry before that queues it for good' : ''}',
-          () async {
-            final log = 'beyond_${Random().nextInt(1 << 32)}';
-            final proxy = await TracingProxy.start(url, 'A', log);
-            addTearDown(() async {
-              await proxy.close();
-              final client = RedisClient(RedisConnectionConfig.fromUrl(url));
-              await client.del([log]);
-              await client.close();
-            });
-            await run(through: proxy.url, (queue) async {
-              // Somebody else's way to Redis.
-              final client = RedisClient(RedisConnectionConfig.fromUrl(url));
-              addTearDown(client.close);
-              final others = RedisQueue(
-                client,
-                prefix: queue.prefix,
-                namespace: queue.namespace,
-                retryAfter: retryAfter,
-                engine: engine,
-              );
-              await Queue.push(const _GivesUp());
-              final a = (await queue.pop('default'))!;
-              final answer = proxy.hold('delete', reply: true);
-              proxy.loseReply('delete');
-              final ended = Queue.manager.processor.process(queue, a);
-              await answer.there;
-              expect(await others.size('default'), 0, reason: 'it is removed');
-              final record = (await records()).single;
-              expect(_log, isEmpty);
-              if (retried) {
-                // What `queue:retry` does.
-                expect(
-                  await Queue.manager.processor.failedJobs.forget(record.id),
-                  isTrue,
-                );
-                await others.push(a.payload, queue: 'default');
-              }
-              answer.go();
-              expect(await ended, JobOutcome.failed);
-              expect(_log, ['hook', 'failed']);
-              expect(
-                proxy.calls.values.where((call) => call.script == 'delete'),
-                hasLength(1),
-                reason: 'a second one could remove the job of the retry',
-              );
-              expect(await records(), hasLength(retried ? 0 : 1));
-              final again = await others.pop('default');
-              expect(again?.attempts, retried ? 1 : null);
-              if (again != null) {
-                expect(await others.deleteOwned(again), isTrue);
-              }
-              expect(await others.size('default'), 0);
-            });
-          },
-        );
-      }
     });
   }
 }

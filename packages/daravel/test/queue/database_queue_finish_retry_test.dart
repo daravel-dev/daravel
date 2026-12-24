@@ -15,6 +15,9 @@ final class _FlakySqlite implements DatabaseDriver, RetryableErrors {
   static int deleteAttempts = 0;
   static int records = 0;
 
+  /// The next one runs, and its answer is lost.
+  static bool loseDelete = false;
+
   @override
   bool isRetryableError(Object error) =>
       error is StateError && error.message == 'database is locked';
@@ -38,9 +41,14 @@ final class _FlakySqlite implements DatabaseDriver, RetryableErrors {
   Future<int> execute(
     String sql, [
     List<Object?> bindings = const <Object?>[],
-  ]) {
+  ]) async {
     _failDelete(sql);
-    return _inner.execute(sql, bindings);
+    final count = await _inner.execute(sql, bindings);
+    if (loseDelete && sql.startsWith('DELETE FROM "jobs"')) {
+      loseDelete = false;
+      throw StateError('connection lost');
+    }
+    return count;
   }
 
   static void _failDelete(String sql) {
@@ -139,6 +147,60 @@ final class Broken extends Job {
   }
 }
 
+/// Fails for good on the first of its tries.
+final class GivesUp extends Job {
+  const GivesUp();
+
+  @override
+  String get jobName => 'gives-up';
+
+  @override
+  int get tries => 5;
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx) async => ctx.fail(StateError('boom'));
+}
+
+/// Failed jobs in memory; [_then] runs once one is there, before its worker
+/// goes on.
+final class _Records implements FailedJobProvider {
+  _Records(this._then);
+
+  final FailedJobProvider _inner = MemoryFailedJobProvider();
+  final Future<void> Function() _then;
+
+  @override
+  Future<Object> log({
+    required String connection,
+    required String queue,
+    required String payload,
+    required String exception,
+  }) async {
+    final id = await _inner.log(
+      connection: connection,
+      queue: queue,
+      payload: payload,
+      exception: exception,
+    );
+    await _then();
+    return id;
+  }
+
+  @override
+  Future<List<FailedJob>> all() => _inner.all();
+  @override
+  Future<FailedJob?> find(Object id) => _inner.find(id);
+  @override
+  Future<bool> forget(Object id) => _inner.forget(id);
+  @override
+  Future<int> flush() => _inner.flush();
+  @override
+  Future<int> prune(Duration olderThan) => _inner.prune(olderThan);
+}
+
 /// A transient error on the delete after a job ran no longer leaves its row
 /// reserved (so the job ran again once `retry_after` passed): the delete is
 /// retried while the reservation is still this worker's.
@@ -150,6 +212,7 @@ void main() {
     Once.runs = Broken.runs = 0;
     _FlakySqlite.failDeletes = 0;
     _FlakySqlite.retryable = true;
+    _FlakySqlite.loseDelete = false;
     _FlakySqlite.deleteAttempts = _FlakySqlite.records = 0;
     dir = await Directory.systemTemp.createTemp('queue_finish_');
     app = Application.configure(basePath: dir.path)
@@ -169,6 +232,7 @@ void main() {
         .withJobs([
           JobDefinition('once', (_) => const Once()),
           JobDefinition('broken', (_) => const Broken()),
+          JobDefinition('gives-up', (_) => const GivesUp()),
         ])
         .create();
     await app.boot();
@@ -224,6 +288,47 @@ void main() {
     expect(await failed(), hasLength(1));
     expect(await app.run(() => Queue.connection().size('default')), 0);
     expect(Broken.runs, 1);
+  });
+
+  group('failed jobs in a store of their own, and a removal without an '
+      'answer:', () {
+    /// Fails a job, which another worker takes after its record when it is
+    /// [taken]: how often that was told, how many records there are and how
+    /// many jobs in the queue.
+    Future<(int, int, int)> fail({bool taken = false}) => app.run(() async {
+      _FlakySqlite.retryable = false;
+      var told = 0;
+      final store = _Records(() async {
+        if (taken) {
+          await DB.table('jobs').update({'attempts': 2});
+        }
+      });
+      final processor = JobProcessor(
+        registry: app.container.make<JobRegistry>(),
+        events: EventDispatcher()..listen<JobFailed>((_) => told++),
+        failedJobs: store,
+        container: app.container,
+      );
+      await Queue.push(const GivesUp());
+      final queue = Queue.connection();
+      await processor.process(queue, (await queue.pop('default'))!);
+      return (told, (await store.all()).length, await queue.size('default'));
+    });
+
+    test('it never ran: the job is removed all the same', () async {
+      _FlakySqlite.failDeletes = 1;
+      expect(await fail(), (1, 1, 0));
+    });
+
+    test('it ran: the job has failed, once', () async {
+      _FlakySqlite.loseDelete = true;
+      expect(await fail(), (1, 1, 0));
+    });
+
+    test('it was refused, as another worker has the job: that one tells', () {
+      _FlakySqlite.loseDelete = true;
+      expect(fail(taken: true), completion((0, 0, 1)));
+    });
   });
 
   test('an error that stays ends the tries of that transaction soon: the job '
