@@ -98,8 +98,31 @@ void main() {
     socket
       ..destroy()
       ..destroy();
-    expect(ends(), {'dropped_unread': 1});
+    expect(ends(), {'never_used': 1});
   });
+
+  for (final mayBeUnread in [false, true]) {
+    test('one on which nothing came is '
+        '${mayBeUnread ? 'dropped unread when something may wait' : 'one that '
+                  'was never used'}, and one with a part is dropped', () {
+      final silent = connect();
+      // They hold nothing.
+      // ignore: close_sinks
+      final inner = _Inner();
+      final half = connect(inner: inner);
+      open.begin();
+      inner.receive('G');
+      open.mayBeUnread = mayBeUnread;
+      silent.destroy();
+      half.destroy();
+      expect(
+        ends(),
+        mayBeUnread
+            ? {'dropped_unread': 2}
+            : {'never_used': 1, 'dropped_unread': 1},
+      );
+    });
+  }
 
   test('what ended before the stop is not in it, whoever tells of it '
       'later', () {

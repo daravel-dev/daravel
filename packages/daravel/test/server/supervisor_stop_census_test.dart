@@ -53,8 +53,9 @@ final class _Client {
     _socket.destroy();
   }
 
-  void ask(String path) =>
-      _socket.write('GET $path HTTP/1.1\r\nHost: x\r\n\r\n');
+  void send(String text) => _socket.write(text);
+
+  void ask(String path) => send('GET $path HTTP/1.1\r\nHost: x\r\n\r\n');
 
   int get answers => 'HTTP/1.1 200'.allMatches(latin1.decode(_bytes)).length;
 
@@ -124,7 +125,7 @@ void main() {
     expect(slow.map((client) => client.answers), everyElement(1));
 
     final line = lines().single;
-    expect(line.level, LogLevel.warning);
+    expect(line.level, LogLevel.info);
     expect(line.message, startsWith('Server stopped: open 19, accepted 0'));
     expect(line.message, isNot(contains('nothing is known')));
     expect({...line.context}..remove('elapsed_ms'), {
@@ -135,10 +136,11 @@ void main() {
       'answered': 7,
       'refused': 0,
       'idle_closed': 9,
+      'never_used': 3,
       'gone': 0,
       'upgraded': 0,
       'dropped_waiting': 0,
-      'dropped_unread': 3,
+      'dropped_unread': 0,
       'dropped_handling': 0,
       'write_failed': 0,
       'unresolved': 0,
@@ -148,14 +150,16 @@ void main() {
     expect(line.context['elapsed_ms'], greaterThan(100));
   });
 
-  test('nothing was dropped: no warning', () async {
+  test('something was dropped by one worker: a warning', () async {
     final supervisor = await supervised();
     await supervisor.start();
     final slow = await clients(4, '/slow');
+    (await clients(1)).single.send('GET /slow HTT');
     await Future<void>.delayed(const Duration(milliseconds: 200));
     await supervisor.stop();
-    expect(lines().single.level, LogLevel.info);
+    expect(lines().single.level, LogLevel.warning);
     expect(lines().single.context, containsPair('answered', slow.length));
+    expect(lines().single.context, containsPair('dropped_unread', 1));
   });
 
   test('a worker that is killed in the stop is named, and its connections '

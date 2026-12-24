@@ -1218,7 +1218,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ### Nasib setiap koneksi
-<!-- sha256:5c58c5002f0f -->
+<!-- sha256:ceb842de3133 -->
 
 Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
 setiap koneksi, dengan angkanya di field:
@@ -1230,7 +1230,8 @@ Server stopped: open 812, accepted 96: answered 604, refused 41, lost 3
 ```json
 {"engine": "io", "elapsed_ms": 1840, "timed_out": false,
  "open": 812, "accepted": 96,
- "answered": 604, "refused": 41, "idle_closed": 248, "gone": 9, "upgraded": 3,
+ "answered": 604, "refused": 41, "idle_closed": 230, "never_used": 18,
+ "gone": 9, "upgraded": 3,
  "dropped_waiting": 0, "dropped_unread": 3, "dropped_handling": 0,
  "write_failed": 0, "unresolved": 0,
  "workers": 4, "missing_workers": []}
@@ -1252,10 +1253,11 @@ bila dijumlahkan sama dengan jumlah sisanya:
 | `answered` | menerima jawaban terakhirnya secara utuh, apa pun statusnya | tidak |
 | `refused` | menerima `503` dengan `Retry-After` dari server sendiri, secara utuh | tidak |
 | `idle_closed` | pernah dipakai, dan sedang menunggu request berikutnya | tidak |
+| `never_used` | dibuka lebih dulu, seperti yang dilakukan browser dan proxy, dan tidak pernah dikirimi apa-apa | tidak |
 | `gone` | diakhiri oleh klien, atau mengirim sesuatu yang bukan HTTP | tidak |
 | `upgraded` | sudah menjadi WebSocket | tidak |
 | `dropped_waiting` | sudah diterima, lalu ditutup sebelum server mulai membacanya | ya |
-| `dropped_unread` | ditutup sebelum ada request yang utuh: belum ada apa-apa, atau baru sebagian | mungkin |
+| `dropped_unread` | ditutup sebelum ada request yang utuh: baru sebagian, atau belum ada apa-apa dan server tidak sempat memeriksanya | mungkin |
 | `dropped_handling` | ditutup saat request-nya sedang dikerjakan, atau menunggu handler | ya |
 | `write_failed` | ditutup di tengah jawabannya: waktunya habis, kliennya pergi, atau body-nya gagal | ya |
 | `unresolved` | masih terbuka saat server berakhir, dan akhirnya tidak diketahui | mungkin |
@@ -1277,10 +1279,13 @@ Yang perlu dilakukan bila ada yang hilang:
   diterima selama penghentian, atau penghentiannya dipaksa. Keluarkan server
   dari rotasi sebelum sinyal dikirim (`SHUTDOWN_DRAIN_DELAY`, jeda `preStop`),
   dan naikkan `SHUTDOWN_TIMEOUT`.
-- **`dropped_unread`.** Sering kali tidak berbahaya: browser dan proxy membuka
-  koneksi lebih dulu dan mungkin tidak pernah memakainya. Bila klien melihat
-  error pada saat itu, request mereka masih dalam perjalanan: naikkan
-  `ServeOptions.drainGrace`.
+- **`dropped_unread`.** Request yang baru sebagian, atau koneksi yang mungkin
+  punya request yang sedang menunggu: penghentian yang dipaksa, kehabisan
+  waktu, atau tanpa `ServeOptions.drainGrace` menutupnya tanpa memeriksa, dan
+  yang handler-nya menghitung tanpa jeda tidak bisa memastikannya. Beri waktu
+  yang cukup dan pertahankan grace itu. Bila selalu ada beberapa padahal
+  bukan karena itu, ada klien yang mengirim request sepotong-sepotong dan
+  tidak pernah menyelesaikannya.
 - **`write_failed`.** Bersama `timed_out`: klien yang membaca terlalu lambat,
   atau stream yang tidak berakhir sendiri. Naikkan `SHUTDOWN_TIMEOUT`, atau
   akhiri stream itu saat server berhenti. Tanpa `timed_out`: klien yang pergi,
@@ -1292,7 +1297,9 @@ Yang perlu dilakukan bila ada yang hilang:
 - **`unresolved`.** Biasanya penolakan yang masih dalam perjalanan saat proses
   berakhir. Beri waktu lebih lama bila jumlahnya banyak.
 
-Ada dua hal yang tidak bisa diketahui baris ini. Sebuah jawaban dihitung begitu
+Ada tiga hal yang tidak bisa diketahui baris ini. Request yang tiba tepat saat
+koneksinya ditutup sebagai `idle_closed` atau `never_used` tidak terlihat;
+klien mengulangi sendiri request seperti itu bila aman. Sebuah jawaban dihitung begitu
 sistem operasi memegang seluruhnya; apakah klien membacanya, hanya klien yang
 tahu. Dan koneksi yang masih menunggu di kernel saat port ditutup tidak pernah
 diterima, jadi tidak masuk ke angka mana pun.

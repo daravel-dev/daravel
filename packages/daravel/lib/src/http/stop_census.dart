@@ -14,9 +14,9 @@ import 'server_transport.dart';
 /// after that, has one end, that of its last request:
 ///
 /// ```text
-/// open + accepted = answered + refused + idleClosed + gone + upgraded
-///                 + droppedWaiting + droppedUnread + droppedHandling
-///                 + writeFailed + unresolved
+/// open + accepted = answered + refused + idleClosed + neverUsed + gone
+///                 + upgraded + droppedWaiting + droppedUnread
+///                 + droppedHandling + writeFailed + unresolved
 /// ```
 ///
 /// A number is `null` where the engine cannot tell it, `unknown` in the log
@@ -32,6 +32,7 @@ final class StopCensus {
     this.answered,
     this.refused,
     this.idleClosed,
+    this.neverUsed,
     this.gone,
     this.upgraded,
     this.droppedWaiting,
@@ -69,6 +70,7 @@ final class StopCensus {
       answered: sum((part) => part.answered),
       refused: sum((part) => part.refused),
       idleClosed: sum((part) => part.idleClosed),
+      neverUsed: sum((part) => part.neverUsed),
       gone: sum((part) => part.gone),
       upgraded: sum((part) => part.upgraded),
       droppedWaiting: sum((part) => part.droppedWaiting),
@@ -103,6 +105,10 @@ final class StopCensus {
   /// Used before, and closed while they waited for the next request.
   final int? idleClosed;
 
+  /// Closed with nothing ever sent on them, after the server had looked:
+  /// browsers and proxies open connections ahead. No loss.
+  final int? neverUsed;
+
   /// Ended by the client, or by what it sent, which was no HTTP.
   final int? gone;
 
@@ -112,7 +118,9 @@ final class StopCensus {
   /// Closed before the server began to read them.
   final int? droppedWaiting;
 
-  /// Closed with no whole request read: nothing had come, or a part.
+  /// Closed with no whole request read: a part had come, or nothing had and
+  /// the server did not look whether something waits. It does not when the
+  /// time was over, the stop was forced or [ServeOptions.drainGrace] is zero.
   final int? droppedUnread;
 
   /// Closed while the request was handled, or waited for a handler.
@@ -131,6 +139,7 @@ final class StopCensus {
     'answered',
     'refused',
     'idle_closed',
+    'never_used',
     'gone',
     'upgraded',
     'dropped_waiting',
@@ -203,6 +212,7 @@ final class StopCensus {
       'answered': known(answered),
       'refused': known(refused),
       'idle_closed': known(idleClosed),
+      'never_used': known(neverUsed),
       'gone': known(gone),
       'upgraded': known(upgraded),
       'dropped_waiting': known(droppedWaiting),
@@ -220,6 +230,7 @@ enum ConnectionEnd {
   answered,
   refused,
   idleClosed,
+  neverUsed,
   gone,
   upgraded,
   droppedWaiting,
@@ -249,6 +260,11 @@ final class OpenConnections {
   /// Whether those that are closed now are in use: a request is handled on
   /// each, or its answer is written.
   bool isCuttingOff = false;
+
+  /// Whether those that are closed now may have sent something that nobody
+  /// has read. Not by the idle timeout, which has waited for long, nor once
+  /// the server has looked.
+  bool mayBeUnread = false;
 
   int _openAtStop = 0;
   int _accepted = 0;
@@ -295,6 +311,7 @@ final class OpenConnections {
       answered: ended(.answered),
       refused: ended(.refused),
       idleClosed: ended(.idleClosed),
+      neverUsed: ended(.neverUsed),
       gone: ended(.gone),
       upgraded: ended(.upgraded),
       droppedWaiting: ended(.droppedWaiting),

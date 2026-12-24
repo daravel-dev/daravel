@@ -2625,6 +2625,7 @@ ctor StopCensus.new(engine:) required String
 ctor StopCensus.new(gone:) optional int?
 ctor StopCensus.new(idleClosed:) optional int?
 ctor StopCensus.new(isTimedOut:) required bool
+ctor StopCensus.new(neverUsed:) optional int?
 ctor StopCensus.new(open:) optional int?
 ctor StopCensus.new(refused:) optional int?
 ctor StopCensus.new(unresolved:) optional int?
@@ -15948,6 +15949,7 @@ member StopCensus.hasLosses getter -> bool
 member StopCensus.idleClosed field final int?
 member StopCensus.isTimedOut field final bool
 member StopCensus.lost getter -> int
+member StopCensus.neverUsed field final int?
 member StopCensus.open field final int?
 member StopCensus.refused field final int?
 member StopCensus.summary getter -> String

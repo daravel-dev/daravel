@@ -981,6 +981,8 @@ final class RequestFramingSocket extends Stream<Uint8List>
     } else if (_framing._isBetween && _framing._whole > 0) {
       // Or its answer was the last, which the engine tells in a moment.
       end = .idleClosed;
+    } else if (_framing._isBetween && !connections.mayBeUnread) {
+      end = .neverUsed;
     } else {
       end = .droppedUnread;
     }

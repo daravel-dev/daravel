@@ -77,6 +77,7 @@ void main() {
   const unknown = {
     'accepted': 'unknown',
     'idle_closed': 'unknown',
+    'never_used': 'unknown',
     'gone': 'unknown',
     'dropped_waiting': 'unknown',
     'dropped_unread': 'unknown',

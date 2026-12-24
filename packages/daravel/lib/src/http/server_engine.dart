@@ -1642,6 +1642,7 @@ final class ServerEngine {
   /// Closes every connection of [server]. The idle ones first, in the same
   /// turn: of the others it is known then that they are in use.
   Future<void> _cutOff(HttpServer server) {
+    _connections.mayBeUnread = true;
     unawaited(server.close());
     _connections.isCuttingOff = true;
     try {
@@ -2644,6 +2645,7 @@ final class ServerEngine {
           );
           final rest = options.shutdownTimeout - drainWatch.elapsed;
           final grace = options.drainGrace < rest ? options.drainGrace : rest;
+          var isAllRead = false;
           if (grace > Duration.zero && !_forced) {
             final waited = _grace = Completer<void>();
             final timer = Timer(grace, () {
@@ -2654,8 +2656,9 @@ final class ServerEngine {
             });
             await waited.future;
             timer.cancel();
-            await _untilAllAreRead(drainWatch);
+            isAllRead = await _untilAllAreRead(drainWatch);
           }
+          _connections.mayBeUnread = !isAllRead;
           await _within(
             Future.any([socket.finish(), _force.future]),
             options.shutdownTimeout - drainWatch.elapsed,
@@ -2759,16 +2762,31 @@ final class ServerEngine {
   /// are being handled, the grace can end between two reports. But it looks
   /// between the start of a timer and its end: where nobody was heard in a few
   /// turns, nobody waited, as in [GracefulServerSocket.stopAccepting].
-  Future<void> _untilAllAreRead(Stopwatch drainWatch) async {
+  ///
+  /// Whether nobody waited: not known when the time was over before, or the
+  /// stop was forced. Nor when a handler held up the last turn, for what came
+  /// meanwhile lies behind the timer: a few more turns are for that, and no
+  /// more, as handlers may go on like this.
+  Future<bool> _untilAllAreRead(Stopwatch drainWatch) async {
+    bool isOver() => _forced || drainWatch.elapsed >= options.shutdownTimeout;
     var quiet = 0;
-    while (quiet < 4 &&
-        !_forced &&
-        drainWatch.elapsed < options.shutdownTimeout) {
+    while (!isOver() && quiet < 16) {
       final before = _heard;
+      final began = drainWatch.elapsed;
       await Future<void>.delayed(const Duration(milliseconds: 1));
       quiet = _heard == before ? quiet + 1 : 0;
+      if (quiet >= 4 && drainWatch.elapsed - began < _heldUp) {
+        return !isOver();
+      }
     }
+    return false;
   }
+
+  /// A turn of the event loop that takes as long was held up. A timer of one
+  /// millisecond takes up to 32 on Windows.
+  static final Duration _heldUp = Duration(
+    milliseconds: Platform.isWindows ? 50 : 10,
+  );
 
   /// How long a forced stop waits for what it closes to be closed. That is
   /// done at once, unless the system or a [ServerTransport] hangs.

@@ -22,6 +22,7 @@ void main() {
   Future<int> serve({
     Duration shutdownTimeout = const Duration(seconds: 5),
     Duration drainGrace = const Duration(milliseconds: 100),
+    Duration idleTimeout = const Duration(seconds: 60),
     Duration? maxQueueDelay,
     int? maxInFlight,
     int? maxConcurrency,
@@ -93,6 +94,7 @@ void main() {
         engine: ServeOptions.ioEngine,
         shutdownTimeout: shutdownTimeout,
         drainGrace: drainGrace,
+        idleTimeout: idleTimeout,
         maxQueueDelay: maxQueueDelay,
         maxInFlight: maxInFlight,
         maxConcurrency: maxConcurrency,
@@ -180,7 +182,8 @@ void main() {
   });
 
   test('keep-alive: used ones that wait are idle, those that never said a '
-      'word or half of one are dropped, the rest is answered', () async {
+      'word were never used, half a request is dropped, the rest is '
+      'answered', () async {
     final port = await serve();
     final idle = [for (var n = 0; n < 3; n++) await _Client.connect(port)];
     for (final client in idle) {
@@ -204,7 +207,12 @@ void main() {
       hold.complete();
     }
     await stopping;
-    expect(ends(), {'answered': 4, 'idle_closed': 3, 'dropped_unread': 4});
+    expect(ends(), {
+      'answered': 4,
+      'idle_closed': 3,
+      'never_used': 2,
+      'dropped_unread': 2,
+    });
     expect(engine.stopCensus!.open, 11);
     expect(engine.stopCensus!.accepted, 0);
     expect(await _statuses(busy), {200: 4});
@@ -301,13 +309,103 @@ void main() {
       ..get('/large');
     final hung = await _Client.connect(port)
       ..get('/hold');
+    // Closed long before the time is over.
+    final fresh = await _Client.connect(port);
     await _until(() => held.length == 1 && engine.inFlight == 2);
     await settled();
     await engine.stop();
-    expect(ends(), {'write_failed': 1, 'dropped_handling': 1});
+    expect(ends(), {'write_failed': 1, 'dropped_handling': 1, 'never_used': 1});
+    expect(await fresh.lastWord(), isNull);
     expect(engine.stopCensus!.isTimedOut, isTrue);
     expect(await hung.status(), isNull);
     expect(await slow.received(), lessThan(64 << 20));
+  });
+
+  group('who connected and never sent anything', () {
+    Future<List<_Client>> connect(int port) async {
+      final clients = [for (var n = 0; n < 3; n++) await _Client.connect(port)];
+      await settled();
+      return clients;
+    }
+
+    test('was never used, and nobody is warned', () async {
+      final clients = await connect(await serve());
+      await engine.stop();
+      expect(ends(), {'never_used': 3});
+      expect(line().level, LogLevel.info);
+      expect(engine.stopCensus!.lost, 0);
+      expect(await _statuses(clients), {null: 3});
+    });
+
+    test('nor when it connects during the stop', () async {
+      final port = await serve(drainGrace: const Duration(milliseconds: 300));
+      final late = [for (var n = 0; n < 3; n++) _Client.connect(port)];
+      final stopping = engine.stop();
+      await Future.wait(late);
+      await stopping;
+      expect(ends(), {'never_used': 3});
+    });
+
+    test('nor when its idle timeout ends it during the stop, before the '
+        'server looks', () async {
+      await connect(
+        await serve(
+          idleTimeout: const Duration(milliseconds: 300),
+          drainGrace: const Duration(milliseconds: 1500),
+        ),
+      );
+      final stopping = engine.stop();
+      await _until(() => engine.openConnections == 0);
+      expect(engine.stopCensus, isNull);
+      await stopping;
+      expect(ends(), {'never_used': 3});
+    });
+
+    test('nor when the stop is forced after the server has looked', () async {
+      final port = await serve();
+      (await _Client.connect(port)).get('/hold');
+      await _until(() => held.length == 1);
+      await connect(port);
+      unawaited(engine.stop());
+      await _until(() => engine.openConnections == 1);
+      await engine.stop(force: true);
+      expect(ends(), {'never_used': 3, 'dropped_handling': 1});
+    });
+
+    test('is dropped unread when the time was over first', () async {
+      await connect(
+        await serve(
+          shutdownTimeout: const Duration(milliseconds: 60),
+          drainGrace: const Duration(seconds: 1),
+        ),
+      );
+      await engine.stop();
+      expect(ends(), {'dropped_unread': 3});
+      expect(line().level, LogLevel.warning);
+    });
+
+    test('is dropped unread without a grace: nobody looked', () async {
+      await connect(await serve(drainGrace: Duration.zero));
+      await engine.stop();
+      expect(ends(), {'dropped_unread': 3});
+    });
+
+    test('is dropped unread when handlers hold up every turn: what came '
+        'meanwhile lies behind them', () async {
+      await connect(await serve());
+      var isHolding = true;
+      unawaited(() async {
+        while (isHolding) {
+          final watch = Stopwatch()..start();
+          while (watch.elapsedMilliseconds < 25) {}
+          await Future<void>.delayed(Duration.zero);
+        }
+      }());
+      await engine.stop();
+      isHolding = false;
+      expect(ends(), {'dropped_unread': 3});
+      expect(engine.stopCensus!.isTimedOut, isFalse);
+    });
   });
 
   test('a client that reads its answer slowly, and in time, has it', () async {

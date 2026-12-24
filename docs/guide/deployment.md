@@ -1131,7 +1131,8 @@ Server stopped: open 812, accepted 96: answered 604, refused 41, lost 3
 ```json
 {"engine": "io", "elapsed_ms": 1840, "timed_out": false,
  "open": 812, "accepted": 96,
- "answered": 604, "refused": 41, "idle_closed": 248, "gone": 9, "upgraded": 3,
+ "answered": 604, "refused": 41, "idle_closed": 230, "never_used": 18,
+ "gone": 9, "upgraded": 3,
  "dropped_waiting": 0, "dropped_unread": 3, "dropped_handling": 0,
  "write_failed": 0, "unresolved": 0,
  "workers": 4, "missing_workers": []}
@@ -1152,10 +1153,11 @@ request, so on `dart:io` the two together are the sum of the rest:
 | `answered` | got its last answer whole, whatever its status | no |
 | `refused` | got the server's own `503` with `Retry-After`, whole | no |
 | `idle_closed` | had been used, and waited for its next request | no |
+| `never_used` | had been opened ahead, as browsers and proxies do, and nothing was ever sent on it | no |
 | `gone` | was ended by the client, or sent what is no HTTP | no |
 | `upgraded` | had become a WebSocket | no |
 | `dropped_waiting` | was accepted, and closed before the server began to read it | yes |
-| `dropped_unread` | was closed before a whole request had come: nothing, or a part | perhaps |
+| `dropped_unread` | was closed before a whole request had come: a part, or nothing and the server had no time to look | perhaps |
 | `dropped_handling` | was closed while its request was handled, or waited for a handler | yes |
 | `write_failed` | was closed in the middle of its answer: the time was over, the client left, or the body failed | yes |
 | `unresolved` | was still open when the server ended, and nobody knows its end | perhaps |
@@ -1175,9 +1177,12 @@ What to do when something was lost:
 - **`dropped_waiting`.** More had connected than the stop could take in, or it
   was forced. Take the server out of rotation before the signal
   (`SHUTDOWN_DRAIN_DELAY`, a `preStop` sleep), and raise `SHUTDOWN_TIMEOUT`.
-- **`dropped_unread`.** Often harmless: browsers and proxies open connections
-  ahead of need and may never use them. If clients saw errors at that moment,
-  their requests were on the way: raise `ServeOptions.drainGrace`.
+- **`dropped_unread`.** Half a request, or a connection that may have had one
+  waiting: a stop that is forced, out of time or without a
+  `ServeOptions.drainGrace` closes it without a look, and one whose handlers
+  compute without pause cannot tell. Give the stop time and keep the grace. If
+  it is always a few with neither, some client sends its requests in parts
+  and never ends them.
 - **`write_failed`.** With `timed_out`, clients that read too slowly, or
   streams that do not end by themselves: raise `SHUTDOWN_TIMEOUT`, or end the
   stream when the server stops. Without it, clients that left, or a body whose
@@ -1188,7 +1193,9 @@ What to do when something was lost:
 - **`unresolved`.** Mostly refusals that were still on their way when the
   process ended. Give the stop more time if there are many.
 
-Two things the line cannot tell. An answer counts once the operating system
+Three things the line cannot tell. A request that arrives at the very moment
+in which its connection is closed as `idle_closed` or `never_used` is not
+seen; clients repeat such a request by themselves if it is safe. An answer counts once the operating system
 has all of it; whether the client read it, only the client knows. And a
 connection that still waited in the kernel when the port closed was never
 accepted, so it is in no number.
