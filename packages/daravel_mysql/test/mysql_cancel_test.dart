@@ -894,34 +894,46 @@ void main() {
         'the deadline falls', () async {
       final random = Random(845);
       var committed = 0;
+      var running = 0;
+      // How long a round sleeps, in ms, give or take 4: more after one that was
+      // in time and less after one that was not. So about half of them are,
+      // on a quick machine and on a busy one, and most end near the deadline.
+      var aim = 8;
       app = await start(
         routes: (router) {
           router
               .get('/write/{i}', (request) async {
                 final i = request.routeParams['i']!;
-                await DB.transaction(() async {
-                  await _note(i);
-                  await _sleep(random.nextInt(12) / 1000);
-                  await App.make<DatabaseManager>().afterCommit(
-                    () => _note('callback $i'),
+                running++;
+                try {
+                  await DB.transaction(() async {
+                    await _note(i);
+                    await _sleep(max(0, aim - 4 + random.nextInt(9)) / 1000);
+                    await App.make<DatabaseManager>().afterCommit(
+                      () => _note('callback $i'),
+                    );
+                  });
+                  committed++;
+                  // Kept from the request, which is cancelled by now, or soon.
+                  await CancellationToken.uncancellable(
+                    () => _note('returned $i'),
                   );
-                });
-                committed++;
-                // Kept from the request, which is cancelled by now, or soon.
-                await CancellationToken.uncancellable(
-                  () => _note('returned $i'),
-                );
-                return 'done';
+                  return 'done';
+                } finally {
+                  running--;
+                }
               })
-              .timeout(const Duration(milliseconds: 12));
+              .timeout(const Duration(milliseconds: 20));
         },
       );
       const rounds = 200;
       for (var i = 0; i < rounds; i++) {
-        await status('/write/$i');
+        aim += await status('/write/$i') == 200 ? 1 : -1;
+        aim = aim.clamp(0, 24);
       }
-      // The last one may still run.
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // A handler goes on behind its 503, for as long as the server needs: one
+      // that writes slowly for a moment has the last thirty still at work.
+      await within(const Duration(seconds: 30), () => running == 0);
       final there = (await notes()).toSet();
       for (var i = 0; i < rounds; i++) {
         final row = there.contains('$i');

@@ -756,6 +756,13 @@ of each service for a running server, with advice; read
 `coordinator_health`, `coordinator_deferred` and `coordinator_shed_total`
 on `/metrics`.
 
+A cache call that the coordinator refuses, because its queue is full, or
+does not answer in time ends with an error that is a
+`CacheUnreachableException`: the request gets a `503` with `Retry-After`.
+`Cache.remember` and `Cache.flexible` compute the value instead, possibly
+beside another caller, and store it if the coordinator answers by then. A plain `Cache.get` is an error rather than a miss, so that a
+server with too much to do does not send every reader to the database.
+
 So when the coordinator lags or is saturated for more than a moment, or
 `coordinator_expired_total` and `coordinator_shed_total` grow steadily,
 move the state off it rather than adding isolates: `CACHE_LIMITER` and

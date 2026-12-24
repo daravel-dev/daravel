@@ -50,6 +50,93 @@ void main() {
       if (c.status == CheckStatus.notice) c.title,
   ];
 
+  group('singletons', () {
+    Future<List<DoctorCheck>> checksWith(
+      void Function(Container c) bindings, {
+      bool production = false,
+    }) => inProject(
+      () => DoctorCommand(
+        () => Application.configure(basePath: root.path)
+            .withEnv({
+              'APP_ENV': production ? 'production' : 'local',
+              'APP_KEY':
+                  'base64:${base64.encode(List<int>.generate(32, (i) => i + 7))}',
+              'DB_DATABASE': p.join(root.path, 'database.sqlite'),
+            })
+            .withBindings(bindings)
+            .create(),
+      ).diagnose(production: production),
+    );
+
+    Iterable<DoctorCheck> about(List<DoctorCheck> checks) =>
+        checks.where((c) => '${c.title} ${c.detail}'.contains('ingleton'));
+
+    test('one that takes a scoped service fails, named once', () async {
+      for (final production in [false, true]) {
+        final found = about(
+          await checksWith(
+            (c) => c
+              ..scoped<_Tenant>((_) => _Tenant())
+              ..singleton<_Reports>((c) => _Reports(c()))
+              ..singleton<_Export>((c) => _Export(c())),
+            production: production,
+          ),
+        );
+        expect(found, hasLength(1));
+        expect(found.single.status, CheckStatus.error);
+        expect(found.single.title, contains('_Reports'));
+        expect(found.single.detail, contains('_Tenant'));
+        expect(found.single.detail, contains('scoped()'));
+      }
+    });
+
+    test('one that cannot be built here is noted, not failed', () async {
+      final found = about(
+        await checksWith(
+          (c) => c.singleton<_Tenant>((_) => throw StateError('no key')),
+        ),
+      );
+      expect(found.single.status, CheckStatus.notice);
+      expect(
+        found.single.detail,
+        allOf(contains('_Tenant'), contains('no key')),
+      );
+    });
+
+    test('one that asks for what only a middleware puts there is noted with '
+        'that', () async {
+      final found = about(
+        await checksWith((c) => c.singleton<_Reports>((c) => _Reports(c()))),
+      );
+      expect(found.single.status, CheckStatus.notice);
+      expect(
+        found.single.detail,
+        allOf(contains('_Tenant'), contains('middleware')),
+      );
+    });
+
+    test('the password of a URL in an error is not shown', () async {
+      final found = about(
+        await checksWith(
+          (c) => c.singleton<_Tenant>(
+            (_) => throw StateError('no answer from amqp://app:geheim@mq/'),
+          ),
+        ),
+      );
+      expect(
+        found.single.detail,
+        allOf(contains('amqp://app:***@mq'), isNot(contains('geheim'))),
+      );
+    });
+
+    test('others pass in one line', () async {
+      final found = about(
+        await checksWith((c) => c.singleton<_Tenant>((_) => _Tenant())),
+      );
+      expect(found.single.status, CheckStatus.ok);
+    });
+  });
+
   group('HTTP_CANCEL_ON_TIMEOUT', () {
     Future<List<String>> noticesWith(
       String? mode, {
@@ -3414,4 +3501,16 @@ final class _Engine implements ServerTransport {
     ServeOptions options,
     void Function(ServerTransportExchange exchange) onExchange,
   ) => throw StateError('doctor starts no server');
+}
+
+class _Tenant {}
+
+class _Reports {
+  _Reports(this.tenant);
+  final _Tenant tenant;
+}
+
+class _Export {
+  _Export(this.reports);
+  final _Reports reports;
 }

@@ -719,6 +719,7 @@ const Map<String, String> _knownFutureFields = {
   'server/process_supervisor.dart:_incomingFailed':
       'completed with a reason, never an error; one swap at a time',
   'server/supervisor.dart:_done': 'completed with no error',
+  'server/supervisor.dart:_finishing': 'the last worker has ended: completed with no error, waited for by stop()',
   'server/supervisor.dart:_cleanups':
       'session endings: catchError logs every error, never fails',
   'server/supervisor.dart:_terminations':

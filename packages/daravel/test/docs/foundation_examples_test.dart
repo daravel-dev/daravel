@@ -299,6 +299,13 @@ void main() {
   });
 
   group('architecture.md', () {
+    // #region architecture-singleton-check
+    test('no singleton takes what belongs to one request', () async {
+      final failed = await app.buildSingletons();
+      expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
+    });
+    // #endregion architecture-singleton-check
+
     test('withShutdown writes what is left before it closes the '
         'client', () async {
       final search = withSearch(

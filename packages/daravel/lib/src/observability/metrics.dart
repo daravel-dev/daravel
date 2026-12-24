@@ -10,6 +10,7 @@ import '../database/query_executor.dart';
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/process_clock.dart';
 import '../http/client.dart' show HttpBreakerException;
 import '../http/client_breaker.dart' show BreakerState;
 import '../http/middleware.dart';
@@ -477,8 +478,9 @@ Map<String, Object?> _decodeSnapshot(Object wire) => wire is String
 
 /// Coordinator service collecting worker snapshots (`process` scope).
 ///
-/// A scrape asks for `snapshots`: every worker's latest snapshot as it was
-/// published, which the worker being scraped merges and renders, so that
+/// A scrape asks for `snapshots` and brings the snapshot of its own worker:
+/// it gets every worker's latest one as it was published, which the worker
+/// being scraped merges and renders, so that
 /// work does not run on the coordinator's event loop, in front of rate
 /// limits and locks (#148). `collect` answers them merged, here, for a
 /// caller that asks the coordinator directly. With [coordinatorStats] (the
@@ -643,6 +645,9 @@ final class MetricsService
   /// [_encodeSnapshot] (or a plain map), decoded only on `collect`.
   final Map<String, Object> _snapshots = {};
 
+  /// When each of [_snapshots] was taken, on the [ProcessClock].
+  final Map<String, int> _takenAt = {};
+
   @override
   String get name => serviceName;
 
@@ -650,19 +655,16 @@ final class MetricsService
   Object? handle(String op, Map<String, Object?> args) {
     switch (op) {
       case 'publish':
-        final snapshot = args['snapshot']!;
-        if (snapshot is String && snapshot.length > maxSnapshotBytes) {
-          _refused++;
-          return false;
-        }
-        _snapshots[args['worker']! as String] = snapshot;
-        return null;
+        return _keep(args) ? null : false;
       case 'snapshots':
         // A scrape: the snapshots as they arrived, merged and rendered by
         // the worker asking, off this event loop (#148). A JSON string is
         // shared with the other isolate, not copied (measured: 16 MB in
         // about 20 µs, against 9 ms for 16 MB of bytes); the list and map
         // around them, and a snapshot that went as a map (a NaN), are.
+        if (args.containsKey('snapshot')) {
+          _keep(args);
+        }
         final stats = coordinatorStats;
         return <String, Object?>{
           'snapshots': _snapshots.values.toList(),
@@ -684,8 +686,31 @@ final class MetricsService
     }
   }
 
+  /// Keeps the snapshot a worker sent, unless it is too large. One that was
+  /// taken before what is here (a publish put off while a scrape went first)
+  /// is dropped: counters would go backwards.
+  bool _keep(Map<String, Object?> args) {
+    final snapshot = args['snapshot']!;
+    if (snapshot is String && snapshot.length > maxSnapshotBytes) {
+      _refused++;
+      return false;
+    }
+    final worker = args['worker']! as String;
+    if (args['at'] case final int at) {
+      if (at < (_takenAt[worker] ?? at)) {
+        return true;
+      }
+      _takenAt[worker] = at;
+    }
+    _snapshots[worker] = snapshot;
+    return true;
+  }
+
   @override
-  void forgetWorker(String worker) => _snapshots.remove(worker);
+  void forgetWorker(String worker) {
+    _snapshots.remove(worker);
+    _takenAt.remove(worker);
+  }
 
   @override
   Map<String, Object?> stats() => <String, Object?>{
@@ -1304,13 +1329,16 @@ final class AppMetrics {
       return registry.render();
     }
     // RSS is per process: report it once, not once per worker.
+    final at = ProcessClock.now;
     final own = registry.snapshot();
-    await remote.call(MetricsService.serviceName, 'publish', {
-      'worker': _worker,
-      'snapshot': _encodeSnapshot(own),
-    });
+    // With the scrape, not published before it: a publish is a bulk call,
+    // which a saturated coordinator refuses, and then nobody could scrape.
     final answer =
-        (await remote.call(MetricsService.serviceName, 'snapshots', const {}))!
+        (await remote.call(MetricsService.serviceName, 'snapshots', {
+              'worker': _worker,
+              'at': at,
+              'snapshot': _encodeSnapshot(own),
+            }))!
             as Map<String, Object?>;
     // Merged here, on the worker being scraped, not on the coordinator,
     // whose event loop answers every worker's rate limits and locks.
@@ -1365,6 +1393,7 @@ final class AppMetrics {
             'publish',
             {
               'worker': _worker,
+              'at': ProcessClock.now,
               'snapshot': _encodeSnapshot(registry.snapshot()),
             },
             // The next snapshot supersedes it.
