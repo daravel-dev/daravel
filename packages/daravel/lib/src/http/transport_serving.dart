@@ -441,6 +441,9 @@ extension _TransportServing on ServerEngine {
     Map<String, Object> headers = const {},
   }) {
     final body = utf8.encode(jsonEncode(<String, Object?>{'message': message}));
+    if (end == .refused) {
+      _given.refuses(exchange);
+    }
     unawaited(
       Future<void>.sync(
         () => exchange.respond(
@@ -692,6 +695,9 @@ final class _Serving {
     // then close.
     final refused = request.bodyRefusedWhileReading;
     close = close || refused;
+    if (_end == .refused) {
+      engine._given.refuses(exchange);
+    }
     Future<void> written;
     try {
       written = exchange.respond(

@@ -113,6 +113,60 @@ void main() {
     });
   });
 
+  test('one that follows each connection to its end is believed, and hears '
+      'who is refused', () async {
+    await serve(drainDelay: const Duration(milliseconds: 300), maxInFlight: 1);
+    transport
+      ..connections = 4
+      ..census = (engine, elapsed, {required isTimedOut}) => StopCensus(
+        engine: engine,
+        elapsed: elapsed,
+        isTimedOut: isTimedOut,
+        open: 4,
+        accepted: 1,
+        answered: 2,
+        refused: 1,
+        idleClosed: 1,
+        neverUsed: 1,
+        gone: 0,
+        upgraded: 0,
+        droppedWaiting: 0,
+        droppedUnread: 0,
+        droppedHandling: 0,
+        writeFailed: 0,
+        unresolved: 0,
+      );
+    final slow = transport.ask('/hold');
+    // Before the stop nobody asks for it.
+    expect((await transport.ask('/before')).status, 503);
+    expect(transport.stops, 0);
+    expect(transport.refused, isEmpty);
+    final stopping = engine.stop();
+    expect((await transport.ask('/ping')).status, 503);
+    held.single.complete();
+    expect((await slow).status, 200);
+    await stopping;
+    expect(transport.stops, 1);
+    expect(transport.refused, ['/ping']);
+    expect(said(.info), {
+      'engine': 'counted',
+      'timed_out': false,
+      'open': 4,
+      'accepted': 1,
+      'answered': 2,
+      'refused': 1,
+      'idle_closed': 1,
+      'never_used': 1,
+      'gone': 0,
+      'upgraded': 0,
+      'dropped_waiting': 0,
+      'dropped_unread': 0,
+      'dropped_handling': 0,
+      'write_failed': 0,
+      'unresolved': 0,
+    });
+  });
+
   test('a client that left before its answer has none', () async {
     await serve();
     transport.connections = 1;
@@ -214,6 +268,12 @@ final class _Transport implements ServerTransport {
   /// Whether its close ends once every request has its answer.
   bool closes = true;
   final Set<_Exchange> open = {};
+
+  /// How often it heard that the server stops, which requests were sent away,
+  /// and what it tells of its connections.
+  int stops = 0;
+  final List<String> refused = [];
+  StopCensus Function(String, Duration, {required bool isTimedOut})? census;
   late void Function(ServerTransportExchange exchange) _onExchange;
 
   Future<ServerTransportResponse> ask(
@@ -287,6 +347,20 @@ final class _CountedListener extends _Listener
   @override
   bool hasLeft(ServerTransportExchange exchange) =>
       (exchange as _Exchange).hasLeft;
+
+  @override
+  void stopBegins() => transport.stops++;
+
+  @override
+  void refuses(ServerTransportExchange exchange) =>
+      transport.refused.add(exchange.target.path);
+
+  @override
+  StopCensus? stopCensus({
+    required String engine,
+    required Duration elapsed,
+    required bool isTimedOut,
+  }) => transport.census?.call(engine, elapsed, isTimedOut: isTimedOut);
 }
 
 final class _Exchange implements ServerTransportExchange {

@@ -5,7 +5,8 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:typed_data';
 
-/// Must be what `dn_abi` answers.
+/// Must be what `dn_abi` answers. It stays when something is only added: see
+/// [dnCensus].
 const int coreAbi = 6;
 
 @Native<Int32 Function()>(symbol: 'dn_abi', isLeaf: true)
@@ -83,6 +84,14 @@ String dnError(int code) {
 
 @Native<Int64 Function(Int64)>(symbol: 'dn_connections', isLeaf: true)
 external int dnConnections(int core);
+
+/// Since 0.2.0 of the core. On one from before it throws an [ArgumentError],
+/// for there is no such function.
+@Native<Int64 Function(Int64, Pointer<Uint8>, Int64)>(
+  symbol: 'dn_census',
+  isLeaf: true,
+)
+external int dnCensus(int core, Pointer<Uint8> to, int capacity);
 
 @Native<Void Function(Pointer<Void>)>(symbol: 'dn_close')
 external void dnClose(Pointer<Void> core);

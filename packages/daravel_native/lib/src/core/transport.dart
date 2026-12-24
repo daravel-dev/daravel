@@ -303,6 +303,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     // Nothing is left of it, so it keeps neither the isolate alive nor the
     // core from the next server.
     _core.end();
+    _atEnd = _core.census();
     _release();
   }
 
@@ -320,12 +321,64 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   bool hasLeft(daravel.ServerTransportExchange exchange) =>
       exchange is _Exchange && exchange._isGone;
 
+  /// The numbers of the core, which only grow, and the connections that were
+  /// open, as the stop began; and the numbers once every connection is closed.
+  CoreCensus? _atStop;
+  int _openAtStop = 0;
+  CoreCensus? _atEnd;
+
+  @override
+  void stopBegins() {
+    // The core may be the next server's by now.
+    if (_released) return;
+    _atStop = _core.census();
+    _openAtStop = connections;
+  }
+
+  @override
+  void refuses(daravel.ServerTransportExchange exchange) {
+    if (exchange is _Exchange) exchange._isRefused = true;
+  }
+
+  @override
+  daravel.StopCensus? stopCensus({
+    required String engine,
+    required Duration elapsed,
+    required bool isTimedOut,
+  }) {
+    final (before, after) = (_atStop, _atEnd);
+    if (before == null || after == null) return null;
+    int since(int Function(CoreCensus census) of) => of(after) - of(before);
+    final accepted = since((census) => census.accepted);
+    return daravel.StopCensus(
+      engine: engine,
+      elapsed: elapsed,
+      isTimedOut: isTimedOut,
+      open: _openAtStop,
+      accepted: accepted,
+      answered: since((census) => census.answered),
+      refused: since((census) => census.refused),
+      idleClosed: since((census) => census.idleClosed),
+      neverUsed: since((census) => census.neverUsed),
+      gone: since((census) => census.gone),
+      upgraded: since((census) => census.upgraded),
+      // It reads whom it accepts, or looks into the socket at least.
+      droppedWaiting: 0,
+      droppedUnread: since((census) => census.droppedUnread),
+      droppedHandling: since((census) => census.droppedHandling),
+      writeFailed: since((census) => census.writeFailed),
+      // Those of a core that failed meanwhile: it began anew without them.
+      unresolved: _openAtStop + accepted - since((census) => census.ended),
+    );
+  }
+
   @override
   Future<void> forceClose() async {
     if (_released) return;
     _isStopping = true;
     // Told one by one that their client is gone.
     _core.end();
+    _atEnd = _core.census();
     _open.values.toList().forEach(_gone);
     _release();
   }
@@ -459,6 +512,9 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   bool _responding = false;
   bool _isGone = false;
 
+  /// Whether the server sends it away with its answer.
+  bool _isRefused = false;
+
   @override
   final String method;
   @override
@@ -540,6 +596,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
                 ? declared ?? (response.stream == null ? length : null)
                 : null,
             close: close,
+            isRefusal: _isRefused,
           );
         } catch (_) {
           // Nothing was sent: another answer may be.
@@ -566,6 +623,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         contentLength: declared,
         close: close,
         inParts: true,
+        isRefusal: _isRefused,
       );
     } catch (_) {
       _responding = false;

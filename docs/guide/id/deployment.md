@@ -1218,7 +1218,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ### Nasib setiap koneksi
-<!-- sha256:ceb842de3133 -->
+<!-- sha256:a6ca52e74ea9 -->
 
 Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
 setiap koneksi, dengan angkanya di field:
@@ -1304,15 +1304,19 @@ sistem operasi memegang seluruhnya; apakah klien membacanya, hanya klien yang
 tahu. Dan koneksi yang masih menunggu di kernel saat port ditutup tidak pernah
 diterima, jadi tidak masuk ke angka mana pun.
 
-[Engine native](#engine-http-native-eksperimental) tahu lebih sedikit, dan
-menulis `"unknown"` alih-alih menebak. Core milik Daravel memberi `open`,
+Di [engine native](#engine-http-native-eksperimental) isinya bergantung pada
+library-nya, dan baris itu menulis `"unknown"` alih-alih menebak. Core milik
+Daravel memberi semuanya sejak versi 0.2.0-nya, dan memeriksa tiap koneksi saat
+menutupnya: di sana hanya koneksi yang masih berisi sesuatu yang menjadi
+`dropped_unread`, juga pada penghentian paksa. Yang ditolak core itu sendiri
+(`400`, `408`, `431`) masuk ke `answered`. Core 0.1.0 memberi `open`,
 `answered`, `refused`, `upgraded`, `dropped_handling`, dan `unresolved`;
 `relic` memberi `answered`, `refused`, dan `upgraded`, serta
-`dropped_handling` hanya bila nilainya 0. Di sana sebuah jawaban dihitung saat
-library-nya sudah menerima seluruhnya, jadi jawaban yang masih dikirim ketika
-waktunya habis masuk ke `answered` dan juga ke `unresolved`. Yang ditolak
-library itu sendiri tidak masuk ke angka mana pun. `warning` di sana juga bisa
-berarti ada request yang terputus dan jumlahnya tidak diketahui.
+`dropped_handling` hanya bila nilainya 0. Pada keduanya sebuah jawaban dihitung
+saat library-nya sudah menerima seluruhnya, jadi jawaban yang masih dikirim
+ketika waktunya habis masuk ke `answered` dan juga ke `unresolved`. Yang
+ditolak library itu sendiri tidak masuk ke angka mana pun. `warning` di sana
+juga bisa berarti ada request yang terputus dan jumlahnya tidak diketahui.
 
 ## Engine HTTP native (eksperimental)
 <!-- sha256:731b7a761110 -->

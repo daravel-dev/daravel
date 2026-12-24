@@ -347,6 +347,7 @@ final class NativeCore implements Finalizable {
     required int? contentLength,
     required bool close,
     bool inParts = false,
+    bool isRefusal = false,
   }) {
     if (status < 100 || status > 999) throw ArgumentError.value(status);
     final at = _begin(1, 40);
@@ -364,7 +365,11 @@ final class NativeCore implements Finalizable {
       ..setUint16(at + 16, status, Endian.little)
       ..setUint16(
         at + 18,
-        (close ? 1 : 0) | (contentLength == null ? 2 : 0) | (inParts ? 4 : 0),
+        (close ? 1 : 0) |
+            (contentLength == null ? 2 : 0) |
+            (inParts ? 4 : 0) |
+            // A core before 0.2.0 does not look at it.
+            (isRefusal ? 8 : 0),
         Endian.little,
       )
       ..setUint32(at + 20, lines, Endian.little)
@@ -653,6 +658,21 @@ final class NativeCore implements Finalizable {
     return max(0, n);
   }
 
+  /// What became of all connections of the servers on this core so far, or
+  /// `null` from a library that does not count them.
+  CoreCensus? census() {
+    if (_closed) return null;
+    final to = DnBuffer(8 * CoreCensus._length);
+    final int n;
+    try {
+      n = dnCensus(_core, to.pointer, to.bytes.length);
+    } on ArgumentError {
+      return null;
+    }
+    if (n == _broken) _failed();
+    return n < CoreCensus._length ? null : CoreCensus._(to.data);
+  }
+
   // ---- faults of the core itself ----
 
   static const int _broken = -0x8000000000000000;
@@ -911,3 +931,34 @@ final class NativeCore implements Finalizable {
 
 /// The error of the system with the number [code], in its own words.
 OSError systemError(int code) => OSError(dnError(code), code);
+
+/// How many connections were accepted, and how those ended that are closed:
+/// the numbers of `End` in `native/src/http.rs`, which only grow.
+final class CoreCensus {
+  CoreCensus._(this._numbers);
+
+  final ByteData _numbers;
+  static const int _length = 10;
+
+  int _at(int n) => _numbers.getUint64(8 * n, Endian.little);
+
+  int get accepted => _at(0);
+  int get answered => _at(1);
+  int get refused => _at(2);
+  int get idleClosed => _at(3);
+  int get neverUsed => _at(4);
+  int get gone => _at(5);
+  int get upgraded => _at(6);
+  int get droppedUnread => _at(7);
+  int get droppedHandling => _at(8);
+  int get writeFailed => _at(9);
+
+  /// All that ended.
+  int get ended {
+    var all = 0;
+    for (var n = 1; n < _length; n++) {
+      all += _at(n);
+    }
+    return all;
+  }
+}

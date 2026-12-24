@@ -1,9 +1,12 @@
 // What the core tells of its connections when the server stops
-// ([ServerEngine.stopCensus]), against what the clients saw.
+// ([ServerEngine.stopCensus]), against what the clients saw: all of it since
+// 0.2.0 of the core, and on one from before `unknown` for what that does not
+// count.
 // ignore_for_file: experimental_member_use
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -18,12 +21,16 @@ void main() {
     return;
   }
 
+  final counts = testCore()!.census() != null;
+  const later = 'The library is from before 0.2.0 of the core.';
+
   late ServerEngine engine;
   late List<Completer<void>> held;
   setUp(() => held = []);
 
   Future<int> serve({
     Duration shutdownTimeout = const Duration(seconds: 5),
+    int? maxInFlight,
   }) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withNativeEngine()
@@ -43,6 +50,23 @@ void main() {
               await hold.future;
               return 'held';
             })
+            ..get(
+              '/large',
+              (_) => Response.bytes(
+                Uint8List(64 << 20),
+                contentType: 'application/octet-stream',
+              ),
+            )
+            ..get(
+              '/breaks',
+              (_) => Response.stream(() async* {
+                yield utf8.encode('begun');
+                final hold = Completer<void>();
+                held.add(hold);
+                await hold.future;
+                throw StateError('no more');
+              }(), contentType: 'text/plain'),
+            )
             ..ws('/ws', (socket, _) => socket.add('hello')),
         )
         .create();
@@ -57,6 +81,7 @@ void main() {
         engine: 'native',
         drainGrace: const Duration(milliseconds: 200),
         shutdownTimeout: shutdownTimeout,
+        maxInFlight: maxInFlight,
       ),
       kernel: app.kernel,
       logger: Logger(handlers: const []),
@@ -89,15 +114,46 @@ void main() {
   Map<String, Object?> said() =>
       engine.stopCensus!.toJson()..remove('elapsed_ms');
 
-  const unknown = {
+  /// What the server has to say: [known], and zeros; `unknown` from a library
+  /// that does not count the rest.
+  Map<String, Object?> census(Map<String, Object?> known) => {
     'engine': 'native',
-    'accepted': 'unknown',
-    'idle_closed': 'unknown',
-    'gone': 'unknown',
-    'dropped_waiting': 'unknown',
-    'dropped_unread': 'unknown',
-    'write_failed': 'unknown',
+    'timed_out': false,
+    'open': 0,
+    'answered': 0,
+    'refused': 0,
+    'upgraded': 0,
+    'dropped_handling': 0,
+    'unresolved': 0,
+    for (final name in const [
+      'accepted',
+      'idle_closed',
+      'never_used',
+      'gone',
+      'dropped_waiting',
+      'dropped_unread',
+      'write_failed',
+    ])
+      name: counts ? 0 : 'unknown',
+    for (final MapEntry(:key, :value) in known.entries)
+      if (counts || !_since020.contains(key)) key: value,
   };
+
+  /// Every connection has one end.
+  void balances() {
+    final json = said();
+    expect(
+      json['unresolved'],
+      0,
+      reason: 'the core knows the end of each: $json',
+    );
+    expect(
+      [for (final name in StopCensus.ends) json[name]! as int]
+          .fold(0, (sum, n) => sum + n),
+      (json['open']! as int) + (json['accepted']! as int),
+      reason: '$json',
+    );
+  }
 
   test('what was open, idle ones and WebSockets too, and who was '
       'answered', () async {
@@ -120,18 +176,163 @@ void main() {
     await until(() => [...idle, ...slow].every((client) => client.isEnded));
     expect(idle.first.answers, 2);
     expect(slow.map((client) => client.answers), everyElement(1));
-    expect(said(), {
-      ...unknown,
-      'timed_out': false,
-      'open': 8,
-      'answered': 4,
-      'refused': 0,
-      'upgraded': 1,
-      'dropped_handling': 0,
-      'unresolved': 0,
-    });
+    expect(
+      said(),
+      census({'open': 8, 'answered': 4, 'idle_closed': 3, 'upgraded': 1}),
+    );
     expect(engine.stopCensus!.hasLosses, isFalse);
   });
+
+  test('connections that nobody used are no loss, half a request is '
+      'one', () async {
+    final port = await serve();
+    await clients(port, 3);
+    final half = (await clients(port, 1)).single..socket.write('GET /ping HTT');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await engine.stop();
+    expect(said(), census({'open': 4, 'never_used': 3, 'dropped_unread': 1}));
+    expect(engine.stopCensus!.hasLosses, counts);
+    await until(() => half.isEnded);
+
+    final again = await serve();
+    await clients(again, 3);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await engine.stop();
+    // The core goes on counting; the line is of this stop alone.
+    expect(said(), census({'open': 3, 'never_used': 3}));
+    expect(engine.stopCensus!.hasLosses, isFalse);
+  });
+
+  test('also a forced end looks whether something waits', () async {
+    final port = await serve();
+    final used = (await clients(port, 1, '/ping')).single;
+    await until(() => used.answers == 1);
+    await clients(port, 2);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await engine.stop(force: true);
+    expect(
+      said(),
+      counts
+          ? census({'open': 3, 'idle_closed': 1, 'never_used': 2})
+          : census({'open': 3, 'unresolved': 3}),
+    );
+  });
+
+  test('those that come during the stop, are refused, leave or become a '
+      'WebSocket', () async {
+    final port = await serve(maxInFlight: 1);
+    final leaves = (await clients(port, 1)).single;
+    final hold = (await clients(port, 1, '/hold')).single;
+    await until(() => held.length == 1);
+    final stopping = engine.stop();
+    final refused = await clients(port, 2, '/ping');
+    await until(() => refused.every((client) => client.isEnded));
+    expect(refused.map((client) => client.status), everyElement(503));
+    held.single.complete();
+    await until(() => hold.isEnded);
+    leaves.socket.destroy();
+    final socket = await WebSocket.connect('ws://127.0.0.1:$port/ws');
+    addTearDown(() => socket.close());
+    socket.listen(null);
+    await stopping;
+    expect(
+      said(),
+      census({
+        'open': 2,
+        'accepted': 3,
+        'answered': 1,
+        'refused': 2,
+        'gone': 1,
+        'upgraded': 1,
+      }),
+    );
+  });
+
+  test('an answer that breaks off failed, by the handler, the client or the '
+      'time', () async {
+    final port = await serve(
+      shutdownTimeout: const Duration(milliseconds: 900),
+    );
+    await clients(port, 1, '/breaks');
+    await until(() => held.length == 1);
+    // Neither reads. One leaves, the other is there when the time is over.
+    final slow = await clients(port, 2);
+    for (final client in slow) {
+      client
+        ..reading.pause()
+        ..ask('/large');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final stopping = engine.stop();
+    held.single.complete();
+    slow.first.left = true;
+    Platform.isLinux ? slow.first.reset() : slow.first.socket.destroy();
+    await stopping;
+    expect(said(), census({'timed_out': true, 'open': 3, 'write_failed': 3}));
+    expect(engine.stopCensus!.lost, 3);
+  }, skip: counts ? null : later);
+
+  test('a crowd that does everything at once: the server counts what the '
+      'clients saw', () async {
+    final port = await serve(maxInFlight: 40);
+    final dice = Random(7);
+    final all = <_Client>[];
+    var going = true;
+    Future<void> one(int n) async {
+      final client = (await clients(port, 1)).single;
+      all.add(client);
+      switch (n % 6) {
+        case 0:
+          return;
+        case 1:
+          client.socket.write('GET /ping HTTP/1.1\r\nHo');
+        case 2:
+          await Future<void>.delayed(Duration(milliseconds: dice.nextInt(300)));
+          client
+            ..left = true
+            ..socket.destroy();
+        case 3:
+          client.ask('/hold');
+        default:
+          // Asks until an answer says that it is the last.
+          for (var asked = 0; going && !client.isEnded; asked++) {
+            client.ask('/ping');
+            await until(() => client.isEnded || client.any > asked);
+          }
+      }
+    }
+
+    final asking = [for (var n = 0; n < 240; n++) one(n)];
+    await until(() => all.length == 240);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    final stopping = engine.stop();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    for (final hold in [...held]) {
+      hold.complete();
+    }
+    held.clear();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    for (final hold in held) {
+      hold.complete();
+    }
+    await stopping;
+    going = false;
+    await Future.wait(asking);
+    await until(() => all.every((client) => client.isEnded || client.left));
+    balances();
+    final json = said();
+    final last = [
+      for (final client in all)
+        if (!client.left && client.isLast) client.status,
+    ];
+    expect(json['refused'], last.where((s) => s == 503).length);
+    expect(json['answered'], last.where((s) => s == 200).length);
+    expect(json['never_used'], 40);
+    expect(json['dropped_unread'], 40);
+    expect(json['dropped_handling'], 0);
+    expect(json['write_failed'], 0);
+    expect(engine.stopCensus!.lost, 40);
+  }, skip: counts ? null : later);
 
   for (final isForced in [true, false]) {
     test('${isForced ? 'a forced stop' : 'SHUTDOWN_TIMEOUT'} says how many '
@@ -149,16 +350,14 @@ void main() {
       }
       final left = Platform.isLinux ? 2 : 3;
       await engine.stop(force: isForced);
-      expect(said(), {
-        ...unknown,
-        'timed_out': !isForced,
-        'open': left,
-        'answered': 0,
-        'refused': 0,
-        'upgraded': 0,
-        'dropped_handling': left,
-        'unresolved': 0,
-      });
+      expect(
+        said(),
+        census({
+          'timed_out': !isForced,
+          'open': left,
+          'dropped_handling': left,
+        }),
+      );
       expect(engine.stopCensus!.hasLosses, isTrue);
       await until(() => cut.every((client) => client.isEnded));
       expect(cut.map((client) => client.answers), everyElement(0));
@@ -169,14 +368,34 @@ void main() {
   }
 }
 
+/// What only a core since 0.2.0 tells.
+const Set<String> _since020 = {
+  'accepted',
+  'idle_closed',
+  'never_used',
+  'gone',
+  'dropped_waiting',
+  'dropped_unread',
+  'write_failed',
+};
+
 final class _Client {
   _Client(this.socket) {
-    socket
-      ..listen(_bytes.addAll, onDone: _end, onError: (_) => _end())
-      ..done.ignore();
+    reading = socket.listen(
+      _bytes.addAll,
+      onDone: _end,
+      onError: (_) => _end(),
+    );
+    socket.done.ignore();
   }
 
   final Socket socket;
+  // Ends with the socket.
+  // ignore: cancel_subscriptions
+  late final StreamSubscription<Uint8List> reading;
+
+  /// Whether it closed the connection itself.
+  bool left = false;
   final List<int> _bytes = [];
   bool isEnded = false;
 
@@ -200,4 +419,18 @@ final class _Client {
       socket.write('GET $path HTTP/1.1\r\nHost: x\r\n\r\n');
 
   int get answers => 'HTTP/1.1 200'.allMatches(latin1.decode(_bytes)).length;
+
+  /// All answers, whatever the status, and that of the last.
+  int get any => _statuses.length;
+  int? get status => _statuses.lastOrNull;
+  List<int> get _statuses => [
+    for (final match in RegExp(
+      r'HTTP/1\.1 (\d{3})',
+    ).allMatches(latin1.decode(_bytes)))
+      int.parse(match[1]!),
+  ];
+
+  /// Whether an answer said that it was the last.
+  bool get isLast =>
+      latin1.decode(_bytes).toLowerCase().contains('connection: close');
 }

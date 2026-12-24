@@ -7,6 +7,7 @@ import '../foundation/env.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import 'server_engine.dart';
+import 'stop_census.dart';
 
 /// An HTTP/1.1 server other than `dart:io`'s that a [ServerEngine] can
 /// serve through, chosen with `DARAVEL_ENGINE=<name>`
@@ -183,6 +184,24 @@ abstract interface class ServerTransportCounted
 
   /// Whether the client of [exchange] left before it had its answer.
   bool hasLeft(ServerTransportExchange exchange);
+
+  /// The server begins to stop: what [stopCensus] tells is counted from now
+  /// on.
+  void stopBegins();
+
+  /// The answer that comes next on [exchange] is the server's own `503`: its
+  /// connection ends as [StopCensus.refused], and not as an answered one.
+  void refuses(ServerTransportExchange exchange);
+
+  /// How every connection has ended since [stopBegins], with those that are
+  /// open; asked once [forceClose] has ended. `null` for a transport that does
+  /// not follow each to its end: the engine then says what it knows from the
+  /// other members, and `unknown` for the rest.
+  StopCensus? stopCensus({
+    required String engine,
+    required Duration elapsed,
+    required bool isTimedOut,
+  });
 }
 
 /// One request a [ServerTransport] read, and the way back for its

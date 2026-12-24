@@ -336,16 +336,24 @@ final class TransportEnds {
   int _answered = 0;
   int _refused = 0;
   int _upgraded = 0;
+  int _webSockets = 0;
   int? _droppedHandling;
   int? _unresolved;
 
   /// The stop of [listener] begins, with so many [webSockets] open.
   void begin(ServerTransportListener listener, {required int webSockets}) {
     _isCounting = true;
-    _upgraded = webSockets;
+    _upgraded = _webSockets = webSockets;
     if (listener is ServerTransportCounted) {
-      _counted = listener;
+      _counted = listener..stopBegins();
       _open = listener.connections + webSockets;
+    }
+  }
+
+  /// The server's own `503` is about to answer [exchange].
+  void refuses(ServerTransportExchange exchange) {
+    if (_isCounting) {
+      _counted?.refuses(exchange);
     }
   }
 
@@ -383,15 +391,46 @@ final class TransportEnds {
     required String engine,
     required Duration elapsed,
     required bool isTimedOut,
-  }) => StopCensus(
-    engine: engine,
-    elapsed: elapsed,
-    isTimedOut: isTimedOut,
-    open: _open,
-    answered: _answered,
-    refused: _refused,
-    upgraded: _upgraded,
-    droppedHandling: _droppedHandling,
-    unresolved: _unresolved,
-  );
+  }) {
+    final counted = _counted?.stopCensus(
+      engine: engine,
+      elapsed: elapsed,
+      isTimedOut: isTimedOut,
+    );
+    if (counted != null) {
+      // The WebSockets of before had left the transport.
+      return StopCensus.sum([
+        counted,
+        StopCensus(
+          engine: engine,
+          elapsed: elapsed,
+          isTimedOut: isTimedOut,
+          open: _webSockets,
+          accepted: 0,
+          answered: 0,
+          refused: 0,
+          idleClosed: 0,
+          neverUsed: 0,
+          gone: 0,
+          upgraded: _webSockets,
+          droppedWaiting: 0,
+          droppedUnread: 0,
+          droppedHandling: 0,
+          writeFailed: 0,
+          unresolved: 0,
+        ),
+      ]);
+    }
+    return StopCensus(
+      engine: engine,
+      elapsed: elapsed,
+      isTimedOut: isTimedOut,
+      open: _open,
+      answered: _answered,
+      refused: _refused,
+      upgraded: _upgraded,
+      droppedHandling: _droppedHandling,
+      unresolved: _unresolved,
+    );
+  }
 }

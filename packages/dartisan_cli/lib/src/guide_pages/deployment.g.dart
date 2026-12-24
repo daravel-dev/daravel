@@ -1199,19 +1199,22 @@ What to do when something was lost:
 
 Three things the line cannot tell. A request that arrives at the very moment
 in which its connection is closed as `idle_closed` or `never_used` is not
-seen; clients repeat such a request by themselves if it is safe. An answer counts once the operating system
-has all of it; whether the client read it, only the client knows. And a
-connection that still waited in the kernel when the port closed was never
-accepted, so it is in no number.
+seen; clients repeat such a request by themselves if it is safe. An answer
+counts once the operating system has all of it; whether the client read it,
+only the client knows. And a connection that still waited in the kernel when
+the port closed was never accepted, so it is in no number.
 
-The [native engine](#native-http-engine-experimental) knows less, and says
-`"unknown"` instead of a guess. Daravel's own core tells `open`, `answered`,
-`refused`, `upgraded`, `dropped_handling` and `unresolved`; `relic` tells
-`answered`, `refused` and `upgraded`, and `dropped_handling` only when it is
-0. An answer counts there when the library was given all of it, so one that was
-still being sent when the time was over is in `answered` and in `unresolved`.
-What the library refuses by itself is in no number. A `warning` there also
-means that requests were cut off and nobody knows how many.
+On the [native engine](#native-http-engine-experimental) it depends on the
+library, and the line says `"unknown"` instead of a guess. Daravel's own core
+tells everything from its version 0.2.0 on, and looks into each connection as
+it closes it: there only one with something in it is `dropped_unread`, at a
+forced stop too. What the core refuses by itself (`400`, `408`, `431`) is
+`answered`. The core 0.1.0 tells `open`, `answered`, `refused`, `upgraded`,
+`dropped_handling` and `unresolved`; `relic` tells `answered`, `refused` and `upgraded`, and `dropped_handling` only when it is
+0. With these two an answer counts when the library was given all of it, so one
+that was still being sent when the time was over is in `answered` and in
+`unresolved`. What the library refuses by itself is in no number. A `warning`
+there also means that requests were cut off and nobody knows how many.
 
 ## Native HTTP engine (experimental)
 

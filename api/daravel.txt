@@ -15544,6 +15544,13 @@ member ServerTransport.unavailableReason abstract method -> Future<String?>
 member ServerTransportCounted.connections abstract getter -> int
 member ServerTransportCounted.hasLeft abstract method -> bool
 member ServerTransportCounted.hasLeft(0) required ServerTransportExchange
+member ServerTransportCounted.refuses abstract method -> void
+member ServerTransportCounted.refuses(0) required ServerTransportExchange
+member ServerTransportCounted.stopBegins abstract method -> void
+member ServerTransportCounted.stopCensus abstract method -> StopCensus?
+member ServerTransportCounted.stopCensus(elapsed:) required Duration
+member ServerTransportCounted.stopCensus(engine:) required String
+member ServerTransportCounted.stopCensus(isTimedOut:) required bool
 member ServerTransportCounted.unanswered abstract getter -> int
 member ServerTransportExchange.abort abstract method -> void
 member ServerTransportExchange.body abstract getter -> List<int>?
