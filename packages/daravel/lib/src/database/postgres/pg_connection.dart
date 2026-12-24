@@ -71,6 +71,7 @@ abstract final class _Call<T> {
   static const int _asks = 1 << 15;
   static const int _hasValue = 1 << 16;
   static const int _hasCaller = 1 << 17;
+  static const int _isOwn = 1 << 18;
 
   bool _is(int flag) => _flags & flag != 0;
 
@@ -139,6 +140,12 @@ abstract final class _Call<T> {
   /// Whether it is one of the body of a transaction, or goes in front of one,
   /// and not the COMMIT or ROLLBACK of the connection itself.
   bool get isOfBody => transaction != null && cancellable;
+
+  /// Whether `DB.transaction` itself sets, releases or goes back to a savepoint
+  /// with it. The text does not say so: that of the application may have the
+  /// same.
+  bool get isOwn => _is(_isOwn);
+  set isOwn(bool value) => _set(_isOwn, value);
 
   TransactionEffect get effect =>
       simple ? statement.effectAsScript : statement.effect;
@@ -328,6 +335,14 @@ final class _CountCall extends _Call<int> {
     int deadline,
     _WireTransaction? transaction,
   ) : super(statement, parameters, _Want.count, deadline, transaction);
+
+  /// One of `DB.transaction` itself.
+  factory _CountCall.own(
+    PgStatement statement,
+    List<Object?> parameters,
+    int deadline,
+    _WireTransaction? transaction,
+  ) => _CountCall(statement, parameters, deadline, transaction)..isOwn = true;
 
   @override
   int get result => affected;
@@ -1186,7 +1201,7 @@ final class PgWireConnection implements PgConnection {
   /// `COMMIT` that was refused.
   void _noteRollback(_Call<Object?> call, String tag) {
     final sql = call.statement.sql;
-    if (!sql.contains('daravel_sp_')) {
+    if (!call.isOwn) {
       // One of the application takes the savepoints set after its own along.
       call.transaction!.mayHaveEnded = true;
     }
@@ -2977,7 +2992,7 @@ final class _WireTransaction implements PgSession, PgSavepoints {
     if (_connection._mayOwe(this)) {
       owed.add(_statement('SAVEPOINT $name'));
     } else {
-      await execute('SAVEPOINT $name', const <Object?>[]);
+      await _own('SAVEPOINT $name');
     }
   }
 
@@ -2985,7 +3000,7 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   Future<void> release(String name) async {
     _connection._check(this, isLast: false);
     if (!_connection._mayOwe(this)) {
-      await execute('RELEASE SAVEPOINT $name', const <Object?>[]);
+      await _own('RELEASE SAVEPOINT $name');
     } else if (_owedAt(name) case final at when at >= 0) {
       // Nothing was done in it, nor in what was set inside it.
       owed.length = at;
@@ -3020,8 +3035,17 @@ final class _WireTransaction implements PgSession, PgSavepoints {
     }
     // What is owed goes in front: without the RELEASE of an inner savepoint of
     // the same name, the server would go back to that one.
-    await execute('ROLLBACK TO SAVEPOINT $name', const <Object?>[]);
+    await _own('ROLLBACK TO SAVEPOINT $name');
   }
+
+  Future<void> _own(String sql) => _connection._run(
+    _CountCall.own,
+    sql,
+    const <Object?>[],
+    null,
+    null,
+    this,
+  );
 
   /// The error that has failed it, until a savepoint heals it.
   Object? failure;

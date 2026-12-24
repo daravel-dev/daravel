@@ -615,9 +615,15 @@ void unknownOutcomeTests(
     }
   });
 
-  for (final verb in ['ROLLBACK TO', 'RELEASE']) {
-    test('a savepoint that goes with a $verb one around it is an error, and '
-        'none of its callbacks after a commit run', () async {
+  for (final (verb, comment) in [
+    ('ROLLBACK TO', ''),
+    ('RELEASE', ''),
+    // The text of the application, whatever it names.
+    ('ROLLBACK TO', ' /* daravel_sp_2 */'),
+    ('RELEASE', ' /* daravel_sp_2 */'),
+  ]) {
+    test('a savepoint that goes with a $verb one around it$comment is an '
+        'error, and none of its callbacks after a commit run', () async {
       final app = await boot();
       final heard = <String>[];
       await app.run(
@@ -628,7 +634,7 @@ void unknownOutcomeTests(
             await DB.transaction(() async {
               await DB.afterCommit(() => heard.add('commit'));
               await insert('charge');
-              await DB.statement('$verb SAVEPOINT mine');
+              await DB.statement('$verb SAVEPOINT mine$comment');
             });
           }),
           throwsA(isA<QueryException>()),
@@ -637,6 +643,35 @@ void unknownOutcomeTests(
       expect(heard, isEmpty);
       expect(await count('desk'), 0);
       expect(await count('charge'), 0);
+    });
+  }
+
+  for (final verb in ['ROLLBACK TO', 'RELEASE']) {
+    test('a savepoint that goes with a $verb that of a DB.transaction around '
+        'it, by its name, is an error too', () async {
+      final app = await boot();
+      final heard = <String>[];
+      await app.run(() async {
+        await expectLater(
+          DB.transaction(() async {
+            await insert('desk');
+            await DB.transaction(() async {
+              await insert('lamp');
+              // Nothing is sent after it that would fail for another reason.
+              await DB.transaction(() async {
+                await DB.afterCommit(() => heard.add('commit'));
+                await insert('charge');
+                await DB.statement('$verb SAVEPOINT daravel_sp_2');
+              });
+            });
+          }),
+          throwsA(isA<QueryException>()),
+        );
+      });
+      expect(heard, isEmpty);
+      for (final item in ['desk', 'lamp', 'charge']) {
+        expect(await count(item), 0, reason: item);
+      }
     });
   }
 
