@@ -400,7 +400,19 @@ final class _Unread {
         return one.values;
       }
     }
-    final lower = Headers._isLowerToken(name) ? name : name.toLowerCase();
+    // A name in upper case is not found as it is, so only one that is not
+    // there is looked at for that.
+    final values =
+        _scan(name) ??
+        (Headers._isLowerToken(name) ? null : _scan(name.toLowerCase()));
+    if (values != null) {
+      _found = _Found(name, values, _found);
+    }
+    return values;
+  }
+
+  /// The values of the fields named [lower].
+  List<String>? _scan(String lower) {
     List<String>? values;
     for (var at = 0; at < fields.length;) {
       final from = at + _head;
@@ -410,9 +422,6 @@ final class _Unread {
         (values ??= <String>[]).add(String.fromCharCodes(fields, value, end));
       }
       at = end;
-    }
-    if (values != null) {
-      _found = _Found(name, values, _found);
     }
     return values;
   }
