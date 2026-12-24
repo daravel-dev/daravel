@@ -182,6 +182,80 @@ void main() {
     expect(SelectTexts.length, 1);
   });
 
+  test('exists() of somebody else asks the select they write', () {
+    final query = QueryAst('t')..wheres.add(const BasicWhere('id', '=', 7));
+    final exists = _Hinting().compileExists(query);
+    expect(
+      exists.sql,
+      'SELECT EXISTS(/* hint */ SELECT * FROM "t" WHERE "id" = ?) AS "exists"',
+    );
+    expect(exists.bindings, [7]);
+  });
+
+  // Statements with one hash and one number of pieces, so that only the
+  // comparison of the pieces tells them apart. The hash is made of the
+  // `hashCode` of each piece, so two pieces that share theirs are enough.
+  group('two statements with one hash keep each their own text:', () {
+    void expectApart(
+      (CompiledQuery Function(), String) one,
+      (CompiledQuery Function(), String) other,
+    ) {
+      for (var i = 0; i < 2; i++) {
+        for (final (compile, sql) in [one, other]) {
+          expect(compile().sql, sql);
+        }
+      }
+      expect(SelectTexts.length, 2);
+    }
+
+    // Some 40,000 names have two that clash.
+    final (first, second) = _clash([
+      for (var i = 0; i < 400000; i++) ('t$i', '"t$i"'),
+    ]);
+    final grammar = QueryGrammar.forDialect(.sqlite);
+
+    test('a name in the middle', () {
+      (CompiledQuery Function(), String) of(String table) => (
+        () => grammar.compileSelect(QueryAst(table)..limit = 1),
+        'SELECT * FROM "$table" LIMIT ?',
+      );
+      expectApart(of(first), of(second));
+    });
+
+    test('the last piece', () {
+      (CompiledQuery Function(), String) of(String table) => (
+        () => grammar.compileSelect(QueryAst(table)),
+        'SELECT * FROM "$table"',
+      );
+      expectApart(of(first), of(second));
+    });
+
+    test('the values of an IN, on SQLite and on PostgreSQL', () {
+      // The piece of a list: how many, and above it the number of the first
+      // placeholder, which SQLite has not.
+      final (one, other) = _clash([
+        for (var n = 1; n <= 500; n++) ...[
+          ((SqlDialect.sqlite, n), n),
+          ((SqlDialect.postgres, n), 0x100000000 + n),
+        ],
+      ]);
+      (CompiledQuery Function(), String) of((SqlDialect, int) list) {
+        final (dialect, n) = list;
+        final holes = [
+          for (var i = 1; i <= n; i++) dialect == .sqlite ? '?' : '\$$i',
+        ];
+        return (
+          () => QueryGrammar.forDialect(dialect).compileSelect(
+            QueryAst('t')..wheres.add(InWhere('id', List.filled(n, 1))),
+          ),
+          'SELECT * FROM "t" WHERE "id" IN (${holes.join(', ')})',
+        );
+      }
+
+      expectApart(of(one), of(other));
+    });
+  });
+
   test('the texts kept have a bound, and one in use stays', () {
     final grammar = QueryGrammar.forDialect(.postgres);
     String of(String table) => grammar.compileSelect(QueryAst(table)).sql;
@@ -201,6 +275,19 @@ void main() {
       );
     expect(SelectTexts.length, 0);
   });
+}
+
+/// The first two of [choices] whose pieces differ and share their `hashCode`.
+(T, T) _clash<T>(Iterable<(T, Object)> choices) {
+  final seen = <int, (T, Object)>{};
+  for (final (choice, piece) in choices) {
+    final before = seen[piece.hashCode];
+    if (before != null && before.$2 != piece) {
+      return (before.$1, choice);
+    }
+    seen[piece.hashCode] = (choice, piece);
+  }
+  throw StateError('No two pieces clash: this test would prove nothing.');
 }
 
 int _tenant = 0;
@@ -253,6 +340,22 @@ final class _Bracketed extends QueryGrammar {
       ' TOP $limit';
   @override
   String lockClause(LockMode mode) => ' /* $mark */';
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Puts a hint before each select.
+final class _Hinting extends QueryGrammar {
+  @override
+  SqlDialect get dialect => .sqlite;
+  @override
+  String parameter(int index) => '?';
+  @override
+  CompiledQuery compileSelect(QueryAst query) {
+    final CompiledQuery(:sql, :bindings) = super.compileSelect(query);
+    return CompiledQuery('/* hint */ $sql', bindings);
+  }
+
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

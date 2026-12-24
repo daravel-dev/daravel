@@ -45,8 +45,13 @@ final class Compilation {
   List<Object?> _pieces = List.filled(24, null);
   int _count = 0;
 
-  /// Whether the text may be asked for again: not with SQL that the
-  /// application wrote, which may be another each time.
+  /// Whether the text may be asked for again: not with SQL of the
+  /// application that [raw] inlines, which may be another each time.
+  ///
+  /// It only leaves room for others: a text is right with it or without. So
+  /// a [RawExpression] that [QueryGrammar.wrap] writes may be kept, as a
+  /// piece like any other; only a [JoinCondition] made by hand, not by the
+  /// builder, has one there, as its second side.
   bool _again = true;
 
   void _write(String text) => _add(text);
@@ -1464,6 +1469,14 @@ abstract class QueryGrammar {
 
   /// The query returning whether [query] has a row.
   CompiledQuery compileExists(QueryAst query) {
+    if (!_keepsSelects) {
+      // Another grammar may write its selects in a way of its own.
+      final CompiledQuery(:sql, :bindings) = compileSelect(query);
+      return CompiledQuery(
+        'SELECT EXISTS($sql) AS ${_quote('exists')}',
+        bindings,
+      );
+    }
     final c = Compilation(this).._write('SELECT ');
     _column(SubSelect(query, 'exists', exists: true), c);
     return c._finish();
