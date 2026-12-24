@@ -2894,6 +2894,7 @@ ctor WithoutOverlapping.new(store:) optional String?
 ctor WorkerAwareService.new generative
 ctor WorkerDrained.new const generative
 ctor WorkerDrained.new(0) required int
+ctor WorkerDrained.new(census:) optional StopCensus?
 ctor WorkerDrained.new(generation:) optional int?
 ctor WorkerFailed.new const generative
 ctor WorkerFailed.new(0) required int
@@ -16764,6 +16765,7 @@ member WithoutOverlapping.shared field final bool
 member WithoutOverlapping.store field final String?
 member WorkerAwareService.forgetWorker abstract method -> void
 member WorkerAwareService.forgetWorker(0) required String
+member WorkerDrained.census field final StopCensus?
 member WorkerDrained.generation field final int?
 member WorkerDrained.index field final int
 member WorkerFailed.error field final String
