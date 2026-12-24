@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_pulse/daravel_pulse.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
 import 'package:test/test.dart';
 
 /// #691: Pulse data in the database (`PULSE_STORAGE_DRIVER=database`), so
@@ -1323,7 +1324,92 @@ void storageTests({String? databaseUrl}) {
   }
 
   if ((databaseUrl ?? '').startsWith('mysql')) {
-    test('a dashboard deadlock retries the whole transaction', () async {
+    for (final MapEntry(key: label, value: storage) in storages.entries) {
+      test(
+        'a dashboard deadlock retries the whole transaction ($label)',
+        () async {
+          final app = await server(
+            fresh: true,
+            storage: storage,
+            // The reads of the storage take locks, as with FOR SHARE.
+            env: {'DB_ISOLATION_LEVEL': 'SERIALIZABLE'},
+          );
+          // A row of this server for the other transaction to hold.
+          expect(await get(app, '/api/users/1'), 200);
+          await Pulse.reports(app.container);
+          await app.run(() async {
+            final schema = await Schema.builder();
+            for (final name in ['pulse_orders', 'pulse_others']) {
+              await schema.dropIfExists(name);
+              await schema.create(name, (table) {
+                table.id();
+                table.integer('saved').defaultTo(0);
+              });
+              addTearDown(() => app.run(() => schema.dropIfExists(name)));
+            }
+            await DB.table('pulse_orders').insert({'id': 1});
+            await DB.table('pulse_others').insert([
+              for (var id = 1; id <= 50; id++) {'id': id},
+            ]);
+            final other = app.container.make<DatabaseManager>().forConnection(
+              'other',
+              ConnectionConfig.fromUrl(databaseUrl!),
+            );
+            addTearDown(other.closeAll);
+            final ours = Completer<void>();
+            final holding = Completer<void>();
+            final theirs = other.transaction(() async {
+              // The server ends the transaction that has written less.
+              await other.statement('UPDATE pulse_others SET saved = 1');
+              await other.statement(
+                'UPDATE daravel_pulse_workers SET in_flight = in_flight + 1',
+              );
+              holding.complete();
+              await ours.future;
+              await other.statement('SELECT id FROM pulse_orders FOR UPDATE');
+            });
+            await holding.future;
+
+            var attempts = 0;
+            final callbacks = <String>[];
+            final endings = <Object?>[];
+            await DB.transaction(() async {
+              final attempt = ++attempts;
+              await DB.manager.afterCommit(
+                () => callbacks.add('commit $attempt'),
+              );
+              DB.afterRollback(() => callbacks.add('rollback $attempt'));
+              await DB.statement('UPDATE pulse_orders SET saved = saved + 1');
+              await DB.table('pulse_orders').insert({'saved': attempt * 10});
+              if (attempt > 1) {
+                return;
+              }
+              ours.complete();
+              try {
+                await Pulse.reports(app.container);
+              } on PulseTransactionEndedException catch (error) {
+                endings.add(error.cause);
+                rethrow;
+              }
+            }, attempts: 2);
+            await theirs;
+
+            // MariaDB has 1020 too, for a row changed since the snapshot.
+            expect(endings.map((cause) => '$cause'), [contains('[1213]')]);
+            expect(callbacks, ['rollback 1', 'commit 2']);
+            expect(
+              await DB.table('pulse_orders').orderBy('id').pluck('saved'),
+              [1, 20],
+              reason: 'the second attempt alone',
+            );
+          });
+        },
+        timeout: const Timeout(Duration(seconds: 60)),
+      );
+    }
+
+    test('a storage that ends the transaction with a ROLLBACK of its own: it '
+        'is not run again, also when the error is a deadlock', () async {
       final deadlock = QueryException(
         'sqlite', // The name of the default connection, whatever DB_URL says.
         'SELECT ...',
@@ -1336,15 +1422,55 @@ void storageTests({String? databaseUrl}) {
       await app.run(() async {
         var attempts = 0;
         final callbacks = <String>[];
+        await expectLater(
+          DB.transaction(() async {
+            final attempt = ++attempts;
+            await DB.manager.afterCommit(
+              () => callbacks.add('commit $attempt'),
+            );
+            DB.afterRollback(() => callbacks.add('rollback $attempt'));
+            await Pulse.reports(app.container);
+          }, attempts: 2),
+          throwsA(
+            isA<PulseTransactionEndedException>().having(
+              (error) => error.cause,
+              'cause',
+              same(deadlock),
+            ),
+          ),
+        );
+        expect(callbacks, ['rollback 1']);
+      });
+    });
+  }
+
+  if (databaseUrl == null) {
+    test('a dashboard read that finds SQLite busy leaves the transaction '
+        'open: it goes on, and is not run again', () async {
+      final storage = _Busy();
+      final app = await server(storage: (_) => storage);
+      await app.run(() async {
+        final schema = await Schema.builder();
+        await schema.create('pulse_orders', (table) {
+          table.id();
+          table.integer('attempt');
+        });
+        var attempts = 0;
+        final callbacks = <String>[];
         await DB.transaction(() async {
           final attempt = ++attempts;
           await DB.manager.afterCommit(() => callbacks.add('commit $attempt'));
           DB.afterRollback(() => callbacks.add('rollback $attempt'));
-          if (attempt == 1) {
-            await Pulse.reports(app.container);
-          }
+          await DB.table('pulse_orders').insert({'attempt': attempt});
+          expect(
+            await Pulse.reports(app.container),
+            hasLength(1),
+            reason: "this isolate's own",
+          );
         }, attempts: 2);
-        expect(callbacks, ['rollback 1', 'commit 2']);
+        expect(storage.reads, 1);
+        expect(callbacks, ['commit 1']);
+        expect(await DB.table('pulse_orders').pluck('attempt'), [1]);
       });
     });
   }
@@ -2011,8 +2137,8 @@ final class _HungWrite implements PulseStorage {
       inner.reports(from: from);
 }
 
-/// A storage whose read ends the application's transaction (as MySQL does
-/// on a deadlock), then fails or, with [swallow], answers nothing.
+/// A storage whose read ends the application's transaction with a `ROLLBACK`
+/// of its own, then fails or, with [swallow], answers nothing.
 final class _EndsTransaction implements PulseStorage {
   _EndsTransaction({required this.swallow, Object? failure})
     : failure =
@@ -2033,6 +2159,21 @@ final class _EndsTransaction implements PulseStorage {
       return const [];
     }
     throw failure;
+  }
+}
+
+/// A storage whose reads find SQLite busy, an error that
+/// `DB.transaction(attempts:)` runs a transaction again for.
+final class _Busy implements PulseStorage {
+  int reads = 0;
+
+  @override
+  Future<bool> store(Map<String, Object?> changes) async => true;
+
+  @override
+  Future<List<Map<String, Object?>>> reports({required DateTime from}) async {
+    reads++;
+    throw SqliteException(extendedResultCode: 5, message: 'busy');
   }
 }
 
