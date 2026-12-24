@@ -69,7 +69,9 @@ void main() {
     MySqlDriver open([Map<String, String> env = const {}, String query = '']) {
       final driver = _driver({
         // The port is nobody's: only the socket gets there.
-        'DB_URL': '${_url!.replaceFirst(RegExp(r':\d+/'), ':1/')}$query',
+        'DB_URL':
+            '${_url!.split('?').first.replaceFirst(RegExp(r':\d+/'), ':1/')}'
+            '$query',
         'DB_SOCKET': _socket!,
         'DB_POOL_SIZE': '2',
         ...env,
