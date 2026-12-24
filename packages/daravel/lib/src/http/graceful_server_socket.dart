@@ -238,17 +238,23 @@ final class GracefulServerSocket extends StreamView<Socket>
     @visibleForTesting int? Function()? queue,
     @visibleForTesting bool? isWindows,
   }) {
+    if (_stopping case final stopping?) {
+      return stopping;
+    }
     _isWindows = isWindows ?? Platform.isWindows;
-    _queue =
-        queue ?? (_isWindows ? () => null : AcceptQueue(address, port).length);
-    return _stopping ??= _stopAccepting(within, room ?? OpenFiles().room);
+    if (queue != null) {
+      _queue = queue;
+    }
+    return _stopping = _stopAccepting(within, room ?? OpenFiles().room);
   }
 
   /// Whether [_takeIn] goes by what `dart:io` does on Windows.
   bool _isWindows = Platform.isWindows;
 
   /// How many wait to be accepted ([AcceptQueue]).
-  late int? Function() _queue;
+  late int? Function() _queue = _isWindows
+      ? () => null
+      : AcceptQueue(address, port).length;
 
   /// Whether there is no time left to serve those of the last call that are
   /// handed on now, and they are better refused: once three quarters of what

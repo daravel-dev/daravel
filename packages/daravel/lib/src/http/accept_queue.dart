@@ -77,6 +77,10 @@ final class AcceptQueue {
     final raw = ByteData.sublistView(address.rawAddress);
     String hex(int value, int digits) =>
         value.toRadixString(16).toUpperCase().padLeft(digits, '0');
-    return '${[for (var at = 0; at + 4 <= raw.lengthInBytes; at += 4) hex(raw.getUint32(at, Endian.host), 8)].join()}:${hex(port, 4)}';
+    final words = [
+      for (var at = 0; at + 4 <= raw.lengthInBytes; at += 4)
+        hex(raw.getUint32(at, Endian.host), 8),
+    ];
+    return '${words.join()}:${hex(port, 4)}';
   }
 }
