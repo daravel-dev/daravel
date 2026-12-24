@@ -52,8 +52,8 @@ An application on 1.33 that moves to 1.34 needs only the next section.
   `COMMIT; BEGIN`, `attempts:` no longer runs the body again.
 - **PostgreSQL: a `DB.transaction` inside another fails when its savepoint is gone**,
   after `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN`, or a `ROLLBACK TO` or `RELEASE` of a
-  savepoint that you set before it. So it was in 1.32, and is with
-  `DB_PGSQL_CLIENT=package`; 1.33 told it success.
+  savepoint that you set before it. Only 1.33.0 told it success: it is an error
+  in 1.32, since 1.33.1, and with `DB_PGSQL_CLIENT=package`.
 
 ## The steps
 

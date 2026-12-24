@@ -59,8 +59,9 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
   is active". Setelah `COMMIT; BEGIN`, `attempts:` tidak lagi mengulang body itu.
 - **PostgreSQL: `DB.transaction` di dalam `DB.transaction` lain gagal bila
   savepoint-nya sudah tidak ada**, setelah `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN`,
-  atau `ROLLBACK TO` maupun `RELEASE` ke savepoint yang Anda buat sebelumnya. Begitu
-  pula di 1.32 dan dengan `DB_PGSQL_CLIENT=package`; 1.33 melaporkannya berhasil.
+  atau `ROLLBACK TO` maupun `RELEASE` ke savepoint yang Anda buat sebelumnya. Hanya
+  1.33.0 yang melaporkannya berhasil: di 1.32, sejak 1.33.1, dan dengan
+  `DB_PGSQL_CLIENT=package`, itu adalah error.
 
 ## Langkah-langkahnya
 
