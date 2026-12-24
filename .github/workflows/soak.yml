@@ -4,9 +4,10 @@ name: Soak
 # in production under a steady mix of requests, with PostgreSQL and Redis. It
 # ends red when the resident memory, the open files, the connections of the
 # database or the p99 of the last quarter are above those of the second by more
-# than the second quarter's own spread (bench/storm/README.md, "The soak of
-# every week", says what such a run can show on a free runner and what not),
-# when a request got no answer, or when a write was lost.
+# than the second quarter's own spread and still rise in the second half
+# (bench/storm/README.md, "The soak of every week", says what such a run can show
+# on a free runner and what not), when a request got no answer, or when a write
+# was lost.
 #
 # Free runners only: 4 virtual cores, two for the server, one for the database
 # and Redis, one for the load. The rate is a fixed one: half of what the server

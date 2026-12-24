@@ -664,9 +664,9 @@ def scene5():
             ('connections', 'connections of the database', '', [(x[0], x[3]) for x in rows]),
             ('p99', f'p99 of {r["step"]} s', ' ms', p99)):
         note('5', f'{name} by tenth{"," + unit if unit else ""}: {tenths(points)}')
-        held, a, b, limit = soak.judge(points, seconds, kind)
-        promise('5', f'{name}: the last quarter is not above the second by more than the spread', held,
-                f'{a:.1f} -> {b:.1f}{unit}, {b - a:+.1f} of {limit:.1f}')
+        held, a, b, limit, rise = soak.judge(points, seconds, kind)
+        promise('5', f'{name}: the last quarter is not above the second by more than the spread, or it rises no more', held,
+                f'{a:.1f} -> {b:.1f}{unit}, {b - a:+.1f} of {limit:.1f}; the second half {rise:+.1f} of {limit / 2:.1f}')
     promise('5', 'every request is answered, at most one of a thousand with a refusal', r['other'] == 0 and r['shed'] <= r['sent'] / 1000, brief(r))
     check_writes('5')
     s.stop()

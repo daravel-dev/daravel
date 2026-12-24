@@ -58,7 +58,7 @@ published.
 | 2 | 10,000 idle connections (5,000 of them WebSockets on `dart:io`), then 200 slow readers and 200 slow senders | normal traffic beside them is as before, all of them are still open after 35 s, every WebSocket echoes, the files are closed afterwards |
 | 3 | the database stopped for 20 s, frozen (`docker pause`) for 20 s, 500 ms slower for 20 s; Redis stopped, Redis frozen | no request hangs (none over 32 s: `HTTP_REQUEST_TIMEOUT` is 30 s), `/up/ready` says so while it lasts, `/up` stays `200`, within 5 s after it `/up/ready` is `200` again, and the load is served as before by the same process |
 | 4 | an isolate killed under load; a new process on the same port, then `SIGTERM` to the old one; the documented swap (`APP_PROCESSES`, `SIGHUP`) behind HAProxy | no accepted request is lost; the old process ends with exit code 0 |
-| 5 | 30 minutes of the mix (`--soak-minutes`) | the last quarter is not above the second by more than the spread: resident memory, open files, database connections, p99; every request is answered, at most one of a thousand with a refusal |
+| 5 | 30 minutes of the mix (`--soak-minutes`) | the last quarter is not above the second by more than the spread, or it rises no more: resident memory, open files, database connections, p99; every request is answered, at most one of a thousand with a refusal |
 | 6 | after every scene | every write answered with success is in the database exactly once; every job answered with success ran |
 
 "As before": p50 within 1.25 times + 2 ms, p99 within 1.5 times + 20 ms,
@@ -80,6 +80,15 @@ count as spread), but at least:
 | connections of the database | every 10 s | 2 |
 | p99 of the requests due in 10 s | each 10 s | 5 ms, and half of the second quarter |
 
+More than that is broken only when the measure **still rises in the second
+half**: when the straight line through it goes up by more than half of what is
+allowed. A leak at a steady rate goes up in the second half by as much as from
+the one quarter to the other. What takes one step and then stays is no leak.
+Three hours of native on 24 December 2026 went from 114.4 to 121.2 MB in one step
+after 80 minutes and were level from there (1.4 MB down in the second half); they
+were called broken before, and are a case of the test now. A step in the second
+half still counts as rising: a longer run tells the two apart.
+
 A soak needs 7 minutes at least. `soak.py` is that comparison; `python3 -I bench/storm/soak.py` tests it.
 `--server-env STORM_PLANT=map,files` plants a fault that it has to find (also
 `listener`, `connections` and `latency`; `app/lib/app.dart`), and the workflow
@@ -92,6 +101,8 @@ stay, connections of the database when more than 4 do.
 
 **What it cannot show:**
 
+- A step that is no leak and yet too much, such as 50 MB in the first half that
+  never come back. The memory by tenth is in the output, for somebody to read.
 - A leak that is slower than that, or one that needs a day, a midnight, an expired
   certificate or a full disk. The gate of pull requests finds one byte for each
   request, but only on its four routes.
@@ -125,6 +136,14 @@ hour, which is below what this run can call a leak and not proof that it ends.
 Planted faults, each red: `listener` 912 -> 1,788 MB, `files` 175 -> 324,
 `connections` 84 -> 159 (5 minutes each); `map` 107.5 -> 115.5 MB and `latency`
 13.8 -> 22.9 ms (13 minutes; in 5 they were just below what is a finding).
+
+Again on 25 December 2026, native, since the second half has to rise too: all
+five red (`map` 108.5 -> 116.8 MB and `latency` 12.1 -> 22.1 ms in 13 minutes;
+`listener` 574 -> 1,112 MB, `files` 139 -> 277 and `connections` 62 -> 138 in 7
+minutes at `--rate 600`: at 1,000 the three together use up the 200 connections
+of the database before the end). 13 minutes without a fault held. There a pool
+opened its other ten connections late, 12 -> 22 of 8.5 allowed, and stayed
+there: before, that was red.
 
 ## Results, 23 December 2026
 
