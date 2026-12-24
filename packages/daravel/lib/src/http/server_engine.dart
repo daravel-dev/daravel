@@ -1070,9 +1070,27 @@ final class ServerEngine {
   /// completed when the last of them is released, or by a forced stop.
   Completer<void>? _idle;
 
-  /// Whether a stop with `force` was asked while a drain was under way.
+  /// Whether a stop with `force` was asked.
   bool get _forced => _force.isCompleted;
   final Completer<void> _force = Completer<void>();
+
+  /// Runs from the moment a stop begins, for [ServeOptions.shutdownTimeout].
+  final Stopwatch _sinceStop = Stopwatch();
+
+  /// Whether the time of the stop is over. Asked wherever a request is let in,
+  /// for the timer that ends the stop waits behind all that has arrived.
+  ///
+  /// Not to be mixed up with [GracefulServerSocket.isLate], which refuses who
+  /// waited: this ends everything, whoever connected when.
+  bool get _isTimeOver =>
+      _isOverdue || _stopping && _sinceStop.elapsed >= options.shutdownTimeout;
+
+  /// Whether the time was over and the connections were closed for it.
+  bool _isOverdue = false;
+
+  /// Whether nothing is started any more: the connections are closed, or
+  /// about to be.
+  bool get _isOver => _forced || _isTimeOver;
 
   /// What the drain waits on during its grace: completed when the grace is
   /// over, or by a forced stop.
@@ -1525,6 +1543,9 @@ final class ServerEngine {
     if (!_overloadedAt(nowUs)) {
       return false;
     }
+    if (_isOver) {
+      return true;
+    }
     final path = httpRequest.uri.path;
     return !_neverShed.contains(path) &&
         !_isPublish(path) &&
@@ -1551,17 +1572,17 @@ final class ServerEngine {
 
   /// Whether [ServeOptions.maxInFlight] or [ServeOptions.maxQueueDelay] is
   /// reached, or a stop has more to answer than it has time for
-  /// ([GracefulServerSocket.isLate]).
+  /// ([GracefulServerSocket.isLate]), or is over.
   ///
   /// In a stop [ServeOptions.maxQueueDelay] is reached once and for good: see
   /// [GracefulServerSocket.refuseRest]. [ServeOptions.maxInFlight] is not: it
   /// says how many are served at once, and not that the server is behind.
   bool _overloadedAt(int nowUs) {
-    final socket = _socket;
-    if (socket != null && socket.isLate) {
-      if (socket.isOver) {
-        _endOverdue();
-      }
+    if (_isOver) {
+      _endOverdue();
+      return true;
+    }
+    if (_socket?.isLate ?? false) {
       return true;
     }
     final limit = options.maxInFlight;
@@ -1576,21 +1597,23 @@ final class ServerEngine {
     if (_loopOrPoolUs(nowUs) <= delayUs && _lineWaitUs(nowUs) <= delayUs) {
       return false;
     }
-    socket?.refuseRest();
+    _socket?.refuseRest();
     return true;
   }
 
   /// Closes all connections of a stop whose time is over, whose own timer is
-  /// late: it waits behind thousands of requests that would all be read.
+  /// late: it waits behind thousands of requests that would all be read. A
+  /// forced stop closes them itself, and so does the one of a
+  /// [ServerTransport].
   void _endOverdue() {
-    if (!_isOverdue) {
+    final server = _server;
+    if (server != null && !_forced && !_isOverdue) {
       _isOverdue = true;
       logger.warning(_timeoutReached);
-      unawaited(_server?.close(force: true));
+      unawaited(server.close(force: true));
     }
   }
 
-  bool _isOverdue = false;
   static const String _timeoutReached =
       'Shutdown timeout reached; closing remaining connections.';
 
@@ -1850,6 +1873,16 @@ final class ServerEngine {
 
   static const String _refusalBody = '{"message":"Service Unavailable"}';
 
+  /// The answer to a request that waited for a handler and gets none: it was
+  /// sent away from the line, or its turn came when nothing [_isOver] starts.
+  /// Nobody reads it where the connections are closed already.
+  Response _notLetIn(Request request) {
+    if (!_forced && !_isOverdue) {
+      _countShed(request.method, request.path);
+    }
+    return _refusal();
+  }
+
   /// The answer of [_refuseUnread] for each `Retry-After`.
   static final Map<String, Uint8List> _refusals = _refusalsWith('');
 
@@ -1890,7 +1923,9 @@ final class ServerEngine {
       _lastShedLogMs = now;
       final limit = options.maxInFlight;
       final String reason;
-      if (limit != null && _inFlight >= limit) {
+      if (_isTimeOver) {
+        reason = 'the time of the stop is over (SHUTDOWN_TIMEOUT)';
+      } else if (limit != null && _inFlight >= limit) {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
       } else if (_socket?.isLate ?? false) {
         reason = 'more had connected before the stop than it has time for';
@@ -2418,14 +2453,15 @@ final class ServerEngine {
   /// stop waits for itself, until the timeout. A step that fails is logged,
   /// and [done] completes all the same.
   Future<void> stop({bool force = false}) {
+    if (force && !_forced) {
+      _force.complete();
+    }
     if (!_stopping) {
       _stopping = true;
+      _sinceStop.start();
       unawaited(_drain(force));
     } else if (force) {
       // The drain under way stops waiting, and closes what is left.
-      if (!_forced) {
-        _force.complete();
-      }
       unawaited(_socket?.finish()); // also when it still takes some in
       _grace?.complete();
       _grace = null;
@@ -2459,7 +2495,7 @@ final class ServerEngine {
 
   Future<void> _drain(bool force) async {
     // One deadline for all of it.
-    final drainWatch = Stopwatch()..start();
+    final drainWatch = _sinceStop;
     // [done] is completed here and nowhere else once a stop has begun (the
     // listener's end no longer does it), so also when a step below throws.
     try {
@@ -2552,6 +2588,7 @@ final class ServerEngine {
             }
           } on TimeoutException {
             if (!_isOverdue) {
+              _isOverdue = true;
               logger.warning(_timeoutReached);
             }
             await server.close(force: true);
@@ -2946,9 +2983,8 @@ final class ServerEngine {
                     final wait = gate.enter();
                     holdsHandler = wait == null || await wait;
                   }
-                  if (gate != null && !holdsHandler) {
-                    _countShed(request.method, request.path);
-                    response = _refusal();
+                  if (gate != null && (!holdsHandler || _isOver)) {
+                    response = _notLetIn(request);
                   } else {
                     if (slot != null) {
                       slot.waits = turn = _turn(holdsHandler ? gate : null);

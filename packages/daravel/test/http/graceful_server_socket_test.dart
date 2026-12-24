@@ -498,7 +498,6 @@ void main() {
         refused: 1,
       );
       expect(served, 100);
-      expect(socket.isOver, isTrue);
       // A portion of them takes longer than what was left.
       expect(taken, hasLength(104 + GracefulServerSocket.refusedAtOnce));
       expect(all.skip(taken.length).every((one) => one.isDestroyed), isTrue);

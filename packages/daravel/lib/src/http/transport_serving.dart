@@ -77,7 +77,7 @@ extension _TransportServing on ServerEngine {
     if (listener == null) {
       return;
     }
-    final drainWatch = Stopwatch()..start();
+    final drainWatch = _sinceStop;
     try {
       if (!force && !_forced) {
         await _untilForced(_drainDelay);
@@ -110,9 +110,8 @@ extension _TransportServing on ServerEngine {
             forced.future,
           ]).timeout(left.isNegative ? Duration.zero : left);
         } on TimeoutException {
-          logger.warning(
-            'Shutdown timeout reached; closing remaining connections.',
-          );
+          _isOverdue = true;
+          logger.warning(ServerEngine._timeoutReached);
         } finally {
           if (identical(_grace, forced)) {
             _grace = null;
@@ -204,15 +203,16 @@ extension _TransportServing on ServerEngine {
         _isPublish(path) ||
         _doctorAskedOf(exchange, path, headers);
     // Nor is a WebSocket handshake while the server stops: see [_mustShed].
-    if (!exempt &&
-        _overloadedAt(arrived) &&
-        !(_stopping &&
-            isWebSocketHandshake(
-              exchange.method,
-              exchange.protocolVersion,
-              headers,
-            ) &&
-            _takesLateHandshake())) {
+    if (_isOver ||
+        !exempt &&
+            _overloadedAt(arrived) &&
+            !(_stopping &&
+                isWebSocketHandshake(
+                  exchange.method,
+                  exchange.protocolVersion,
+                  headers,
+                ) &&
+                _takesLateHandshake())) {
       _countShed(exchange.method, path);
       _answerEarly(
         exchange,
@@ -510,9 +510,7 @@ final class _Serving {
       FutureOr<Response> answer;
       try {
         final wait = gate?.enter(nowUs: arrived);
-        answer = wait == null
-            ? _handle()
-            : wait.then((isLetIn) => isLetIn ? _handle() : _sentAway());
+        answer = wait == null ? _handle() : wait.then(_afterWait);
         if (answer is Response) {
           engine._warnUntrustedForwarding(request);
         }
@@ -585,10 +583,14 @@ final class _Serving {
     return engine._respond(request);
   }
 
-  /// The answer to a request that was sent away from the line.
-  Response _sentAway() {
-    engine._countShed(request.method, request.path);
-    return ServerEngine._refusal();
+  /// [_handle] for a request that waited in line, unless it was sent away or
+  /// the server has ended meanwhile.
+  FutureOr<Response> _afterWait(bool isLetIn) {
+    if (isLetIn && !engine._isOver) {
+      return _handle();
+    }
+    _holdsHandler = isLetIn;
+    return engine._notLetIn(request);
   }
 
   Response _unhandled(Object error, StackTrace stackTrace) {

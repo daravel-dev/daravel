@@ -781,43 +781,61 @@ void main() {
       );
     });
 
-    test('SHUTDOWN_TIMEOUT ends a stop also while the requests that arrived '
-        'leave no turn to its timer', () async {
-      if (dartIoOnly('of how dart:io reports what arrived') case final why?) {
-        markTestSkipped(why);
-        return;
-      }
-      final listener = SlowToClose()..closed.complete();
-      final (_, engine) = await listener.boundBy(
-        () => serving(
-          shutdownTimeout: const Duration(milliseconds: 400),
-          shared: false, // One listener.
-        ),
-      );
-      // Two seconds of refusals at least, all read in one turn.
-      final clients = [
-        for (var n = 0; n < 1000; n++)
-          _Arrived('/ping', const Duration(milliseconds: 2)),
-      ];
-      clients.forEach(listener.connections.add);
-      final reports = Timer.periodic(const Duration(milliseconds: 1), (timer) {
-        if (clients.last.isHandedOn) {
-          timer.cancel();
-          for (final client in clients) {
-            client.report();
-          }
+    for (final (which, before) in [
+      ('taken in by its last call', false),
+      ('handed on before it began', true),
+    ]) {
+      test('SHUTDOWN_TIMEOUT ends a stop also while the requests that arrived '
+          'leave no turn to its timer: connections $which', () async {
+        if (dartIoOnly('of how dart:io reports what arrived') case final why?) {
+          markTestSkipped(why);
+          return;
         }
+        final listener = SlowToClose()..closed.complete();
+        final (_, engine) = await listener.boundBy(
+          () => serving(
+            shutdownTimeout: const Duration(milliseconds: 600),
+            shared: false, // One listener.
+          ),
+        );
+        // Three seconds of answers at least.
+        final clients = [
+          for (var n = 0; n < 300; n++)
+            _Arrived('/ping', const Duration(milliseconds: 10)),
+        ];
+        clients.forEach(listener.connections.add);
+        if (before) {
+          await until(() => clients.last.isHandedOn, 'the last handed on');
+        }
+        // Each in an event of its own, as dart:io does, and all of them before
+        // the timer of the stop is due.
+        final events = ReceivePort();
+        addTearDown(events.close);
+        events.listen((n) => clients[n as int].report());
+        final reports = Timer.periodic(const Duration(milliseconds: 1), (
+          timer,
+        ) {
+          if (clients.last.isHandedOn) {
+            timer.cancel();
+            for (var n = 0; n < clients.length; n++) {
+              events.sendPort.send(n);
+            }
+          }
+        });
+        addTearDown(reports.cancel);
+        final watch = Stopwatch()..start();
+        await engine.stop();
+        expect(watch.elapsedMilliseconds, lessThan(2000));
+        final answered = clients.where((one) => one.answer.isNotEmpty);
+        expect(answered, isNotEmpty);
+        expect(answered.length, lessThan(clients.length));
+        // The one that is being read when the time is over is the last.
+        expect(
+          clients.skip(answered.length + 1).any((one) => one.answer != ''),
+          isFalse,
+        );
       });
-      addTearDown(reports.cancel);
-      await engine.stop();
-      final answered = clients.where((one) => one.answer.isNotEmpty);
-      expect(answered.length, lessThan(clients.length));
-      // The one that is being read when the time is over is the last.
-      expect(
-        clients.skip(answered.length + 1).any((one) => one.answer != ''),
-        isFalse,
-      );
-    });
+    }
 
     test('a refusal while it stops ends its connection: what the client sent '
         'behind it is not answered', () async {

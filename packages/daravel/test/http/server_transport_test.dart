@@ -889,6 +889,42 @@ void main() {
       expect(fake.listener.forced, isTrue);
     });
 
+    for (final (what, force) in [
+      ('a forced stop', true),
+      ('SHUTDOWN_TIMEOUT', false),
+    ]) {
+      test('$what: who waits for a handler is not started any more', () async {
+        final (engine, fake) = await serve(
+          options: const ServeOptions(
+            host: '127.0.0.1',
+            port: 0,
+            handleSignals: false,
+            engine: 'fake',
+            maxConcurrency: 1,
+            drainGrace: Duration.zero,
+            shutdownTimeout: Duration(milliseconds: 100),
+          ),
+        );
+        release = Completer<void>();
+        final first = fake.send(_FakeExchange('GET', '/slow'));
+        await pumpEventQueue();
+        reached = false;
+        final second = fake.send(_FakeExchange('GET', '/ok'));
+        await pumpEventQueue();
+        expect(engine.waitingRequests, 1);
+        await engine.stop(force: force);
+        release.complete();
+        expect((await first).status, 200);
+        // Its connection is dropped: nobody reads that.
+        expect((await second).status, 503);
+        expect(reached, isFalse);
+        await pumpEventQueue();
+        expect(engine.waitingRequests, 0);
+        expect(engine.inFlight, 0);
+        expect(engine.shedRequests, 0);
+      });
+    }
+
     test('a transport whose forced close hangs is given up, and counts as '
         'held', () async {
       final transport = _FakeTransport('fake-stuck')..forceCloseHangs = true;

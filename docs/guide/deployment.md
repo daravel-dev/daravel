@@ -1080,9 +1080,9 @@ drains in this order:
    application. Whoever is left is reset. In a storm that can be thousands
    of requests. The oldest are served, as long as the server keeps up and
    half of the time that was left has not gone by. Once it falls behind by
-   `HTTP_MAX_QUEUE_DELAY`, or that half is over, it starts none of them any
-   more: all others get their `503` with `Retry-After` at once, also when
-   the server could have served some of them later. The connections accepted just
+   `HTTP_MAX_QUEUE_DELAY`, or that half is over, it starts none
+   of them any more: all others get their `503` with `Retry-After` at once,
+   also when the server could have served some of them later. The connections accepted just
    before, whose request is still on its way, are kept and answered, for
    up to `ServeOptions.drainGrace` (250 ms by default, bounded by
    `SHUTDOWN_TIMEOUT`). What has arrived by then is still read and answered,
@@ -1093,6 +1093,9 @@ drains in this order:
 4. Requests in progress finish within `SHUTDOWN_TIMEOUT`; open WebSockets
    are told the server is going away (spread over `REVERB_DRAIN_SPREAD`
    for the Pusher server).
+5. When `SHUTDOWN_TIMEOUT` is over, the connections that are left are
+   closed. A request that still waits for a handler then
+   ([`HTTP_MAX_CONCURRENCY`](#handler-concurrency)) is not started any more.
 
 On `SIGTERM` the process ends when the last request in progress has been
 answered and the embedded workers have stopped, both within

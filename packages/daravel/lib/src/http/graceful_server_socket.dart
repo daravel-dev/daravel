@@ -295,12 +295,6 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// requests of the connections there are, are judged as at any other time.
   void refuseRest() => _isLate = _lateAt != null;
 
-  /// Whether the time of [stopAccepting] is over. Asked as [isLate] is, and
-  /// for the same reason: the timer that ends the stop waits behind all that
-  /// has arrived.
-  bool get isOver => _sinceStop.elapsed >= _within;
-  Duration _within = Duration.zero;
-
   Future<void>? _stopping;
   bool _isLastCall = false;
 
@@ -348,7 +342,6 @@ final class GracefulServerSocket extends StreamView<Socket>
       return;
     }
     final ended = watch.elapsed;
-    _within = within;
     _lateAt = ended + (within - ended) ~/ 2;
     // Those that are served a few at a time, and the next when their requests
     // have been read: more at once put a server on a busy machine behind by
@@ -356,7 +349,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     // [_pace] takes a tick of the clock, they are read before any timer.
     final pace = _isWindows ? Duration.zero : _pace;
     while (_waiting.isNotEmpty) {
-      if (isOver) {
+      if (watch.elapsed >= within) {
         _letGo();
         break;
       }

@@ -50,6 +50,16 @@ void main() {
                 return '$name ${rows.single['answer']}';
               });
               router.get('/fast', (request) => 'ok');
+              // Holds the event loop up at its end, and every timer with it.
+              router.get('/late/{ms}', (request) async {
+                final hold = holds['late'] = Completer<void>();
+                started.add('late');
+                await hold.future;
+                sleep(
+                  Duration(milliseconds: int.parse(request.routeParams['ms']!)),
+                );
+                return 'late';
+              });
               // As a route that calls Application.restart.
               router.get('/stop', (request) async {
                 await serving!.stop();
@@ -108,6 +118,7 @@ void main() {
   Future<ServerEngine> serve({
     required Duration shutdownTimeout,
     Duration drainGrace = const Duration(milliseconds: 250),
+    int? maxConcurrency,
   }) async {
     final app = build();
     await app.boot();
@@ -121,6 +132,7 @@ void main() {
         handleSignals: false,
         shutdownTimeout: shutdownTimeout,
         drainGrace: drainGrace,
+        maxConcurrency: maxConcurrency,
       ),
       kernel: app.kernel,
       logger: Logger(handlers: [log = MemoryHandler()]),
@@ -315,6 +327,96 @@ void main() {
     await draining.timeout(const Duration(seconds: 5));
     expect(await outcome, closedByServer);
     expect(log.matching(LogLevel.warning, 'Shutdown timeout'), isEmpty);
+  });
+
+  group('a request that waits for a handler (HTTP_MAX_CONCURRENCY) is not '
+      'started any more', () {
+    /// One request in the handler of [path], and one in line behind it.
+    Future<(ServerEngine, List<Future<Object>>)> oneInLine(
+      Duration shutdownTimeout, [
+      String path = '/hold/a',
+    ]) async {
+      final engine = await serve(
+        shutdownTimeout: shutdownTimeout,
+        maxConcurrency: 1,
+      );
+      Future<Object> ask(String path) => get(engine.port!, path).then<Object>(
+        (response) => response.statusCode,
+        onError: (Object error) => error,
+      );
+      final first = ask(path);
+      await waitFor(() => started.length == 1);
+      final second = ask('/hold/b');
+      await waitFor(() => engine.waitingRequests == 1);
+      return (engine, [first, second]);
+    }
+
+    /// Its connection is closed, and it has left the server.
+    Future<void> neverStarted(
+      ServerEngine engine,
+      List<Future<Object>> answers,
+    ) async {
+      for (final answer in answers) {
+        expect(await answer, closedByServer);
+      }
+      releaseAll();
+      await waitFor(() => engine.inFlight == 0 || started.length > 1);
+      expect(started, hasLength(1));
+      expect(engine.waitingRequests, 0);
+      expect(engine.shedRequests, 0);
+      expect(engine.writeFailures, lessThanOrEqualTo(1)); // Of the first.
+    }
+
+    test('after a stop with force', () async {
+      final (engine, answers) = await oneInLine(const Duration(seconds: 20));
+      await engine.stop(force: true);
+      await neverStarted(engine, answers);
+    });
+
+    test('after a stop with force that ends an earlier one', () async {
+      final (engine, answers) = await oneInLine(const Duration(seconds: 20));
+      final draining = engine.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await engine.stop(force: true);
+      await draining;
+      await neverStarted(engine, answers);
+    });
+
+    test('after SHUTDOWN_TIMEOUT', () async {
+      final (engine, answers) = await oneInLine(
+        const Duration(milliseconds: 500),
+      );
+      await engine.stop();
+      await neverStarted(engine, answers);
+    });
+
+    test('after SHUTDOWN_TIMEOUT, also before its timer has told', () async {
+      final (engine, answers) = await oneInLine(
+        const Duration(milliseconds: 1000),
+        '/late/1100',
+      );
+      final stopping = engine.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      holds['late']!.complete();
+      await stopping;
+      // Its work was done: that it is told so late harms nobody. And who gets
+      // no turn hears so, unless its connection is closed already.
+      expect(await answers.first, anyOf(200, closedByServer));
+      expect(await answers.last, anyOf(503, closedByServer));
+      expect(started, ['late']);
+      expect(engine.inFlight, 0);
+    });
+
+    test('but it is within the time of a stop', () async {
+      final (engine, answers) = await oneInLine(const Duration(seconds: 20));
+      final stopping = engine.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      holds['a']!.complete();
+      await waitFor(() => started.length == 2);
+      holds['b']!.complete();
+      expect(await Future.wait(answers), [200, 200]);
+      await stopping;
+    });
   });
 
   test('a listener that closes slowly holds up neither a stop beyond its '
