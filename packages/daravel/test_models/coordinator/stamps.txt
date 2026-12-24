@@ -1,0 +1,84 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel/lib/src/http/rate_limiter.dart
+  5b26d45e32ed MemoryRateLimitStore.acquireSync: Quota.acquireSync Timing.refused
+  2abc1b34341e MemoryRateLimitStore._bucket/endsAt: Quota.acquireSync
+  aff8c96ef4d1 MemoryRateLimitStore._giveBack: Quota.GiveBack
+  a047ba338e60 MemoryRateLimitStore.attemptSync: Direct.serve Direct.serveB
+  7993aa03a5f4 MemoryRateLimitStore.clear: Quota.clear
+  ff3f002c5daa RateLimitMessage.expiresWithCall: Direct.serve Quota.GiveBack Quota.clear
+  faad9cc55c93 RateLimitService.handleTyped: Quota.acquireSync Quota.GiveBack Quota.clear Direct.serve
+  e6c759b77605 ProcessRateLimitStore._call: Direct.serve Direct.giveUp
+  b10ab69495ba ProcessRateLimitStore.attempt: Direct.giveUp
+  05135dc02ad5 ProcessRateLimitStore._leased: Quota.spend Quota.discard Quota.retire Timing.read
+  9aacd9be9a20 ProcessRateLimitStore._request: Quota.acquireSync Quota.clear
+  6a09b5d6f119 ProcessRateLimitStore._acquire: Quota.spend Quota.discard Quota.clear Direct.giveUp Direct.giveUpLate Direct.answer Timing.block
+  07fb3b0dceff ProcessRateLimitStore.lateGrantTimeout: Direct.giveUpLate
+  d44f098372dc ProcessRateLimitStore._sweep: Quota.retire Timing.read
+  19067f558633 ProcessRateLimitStore.retireExpired: Quota.retire Timing.blocked
+  466693ba6e9b ProcessRateLimitStore._retire: Quota.retire Quota.giveBack
+  f8bdef648dbb ProcessRateLimitStore._release: Quota.giveBack Quota.giveBackOld
+  2e40e62d3069 ProcessRateLimitStore.clear: Quota.clear
+
+packages/daravel/lib/src/foundation/process_clock.dart
+  66988bd97233 ProcessClock.now: Timing.send Timing.serve Quota.spend
+  315d8bd4bd5d ProcessClock.sinceEpoch: Quota.acquireSync
+  72148d63f21a ProcessClock.fromEpoch: Quota.acquireSync
+
+packages/daravel/lib/src/cache/stores.dart
+  748c183d604d MemoryStore.acquireLockSync: Locks.serve Locks.acquireB
+  9b3fb9559631 MemoryStore.refreshLockSync: Locks.serve
+  f3a7f5cf74e5 MemoryStore.releaseLockSync: Locks.serve Locks.undoAcquire
+  384c7d432b9a MemoryStore.flushLocks: Order.Effect
+  c30340a7f143 ProcessCacheService.priorityFor: Order.FlushClass Locks.undoAcquire
+  64d0c8a25eec LockMessage.expiresWithCall: Locks.drop Locks.serve
+  4382a79a72ed ProcessStore._call: Cleanup.serveDeferred Order.Kept
+  3b8c5fffdcd3 ProcessStore._lock: Locks.giveUp
+  5a2080d9dc23 ProcessStore.acquireLock: Locks.giveUp Locks.answer
+  b1ce1e8b1aae ProcessStore._ranOut: Locks.answer
+  3765c86147c1 ProcessStore._releaseLost: Locks.undoAcquire
+  3c2c35ea634e ProcessStore.refreshLock: Locks.answer
+
+packages/daravel/lib/src/server/coordinator.dart
+  541af454aec4 Coordinator._onRequest: Order.route Cleanup.route
+  739ea24a46c0 Coordinator._relearn: Cleanup.route
+  71346bed2654 Coordinator._learnPeer: Cleanup.evictPeer Cleanup.route
+  77d2f49b293f Coordinator._route: Order.route
+  3bbf5afa99f6 Coordinator._onBatch: Order.route Bulk.serve
+  4d197b7d43f9 Coordinator._expiredNow: Direct.serve Locks.drop Order.Kept Cleanup.serveDeferred Timing.serve
+  ae48e8164578 Coordinator._defer: Order.route Drain.defer
+  6329c69fbd0e Coordinator._serveDeferred: Order.Kept Cleanup.serveDeferred
+  a067aa4a0e29 Coordinator._drain: Order.drain Drain.drain Stop.drain
+  6a0625ec78c6 Coordinator.drainBatch: Drain.drain
+  9a2d1be57068 Coordinator._bulkEvery: Drain.drain Order.drain
+  504adad6a12e Coordinator._setState: Order.assess
+  a7c8744123ae Coordinator.forgetWorker: Cleanup.forgetWorker
+  a428fc8a2a25 Coordinator.close: Stop.finish
+  e4670480dde9 RemoteCoordinatorChannel.sendBulk: Bulk.sendBulk
+  5e5fb678d2e5 RemoteCoordinatorChannel._askWhetherTaken: Bulk.giveUp Bulk.answer
+  d141bc0ed813 RemoteCoordinatorChannel._onTaken: Bulk.answer
+  57cb2aa9d4a3 RemoteCoordinatorChannel._creditBack: Bulk.Free
+  e714ae1f1f0f RemoteCoordinatorChannel._sendWaitingOnce: Bulk.Free
+  378b2a82dec3 RemoteCoordinatorChannel.callExpiring: Direct.serve Cleanup.serveDeferred
+  2196bf11b169 RemoteCoordinatorChannel.callTyped: Locks.drop
+  c35ebce2ea16 RemoteCoordinatorChannel._send: Bulk.sendBulk Timing.send
+  b771bc56c13c RemoteCoordinatorChannel._sweep: Bulk.giveUp Bulk.giveUpBuffered Timing.giveUp Order.giveUp
+  a9541acc6592 RemoteCoordinatorChannel._onReply: Bulk.answer
+  e24964835604 RemoteCoordinatorChannel._answer: Bulk.answer
+  4705799009c8 RemoteCoordinatorChannel.close: Bulk.close
+
+packages/daravel/lib/src/server/coordinator_ops.dart
+  64b1a55a8a31 CacheOp.expiresWithCall: Cleanup.serveDeferred Order.Kept
+
+packages/daravel/lib/src/server/supervisor.dart
+  6aed7faf26f7 Supervisor._spawn: Ready.spawn Ready.exit Ready.workerReady Cleanup.kill Stop.spawned Stop.ready
+  c370101f5aa4 Supervisor._onMessage: Ready.onMessage Ready.workerReady
+  7ad363b7c2f1 Supervisor._onWorkerExit: Ready.exit Cleanup.forgetWorker Stop.exit
+  9b5631829038 Supervisor._forget: Cleanup.forgetWorker
+  a7bbed3647a8 Supervisor._respawn: Stop.respawn
+  cea8e49602f1 Supervisor.stop: Stop.stop Stop.deadline Stop.finish
+  bb27e63ad766 Supervisor._killAllowance: Stop.finish
+  1a19ac4295e1 Supervisor._checkAllStopped: Stop.finish
+  c091f172ec77 Supervisor._finish: Stop.finish
+  ae0085a8c5e1 Supervisor._completeDone: Stop.completeDone

@@ -95,6 +95,14 @@ jobs:
           dart run tool/docs_mcp_image_selftest.dart
           dart run tool/docs/generate.dart --check
 
+      # The code that a model in TLA+ was drawn from has not changed since
+      # somebody compared the two. The models themselves run in models.yml.
+      - name: Models as their code
+        if: env.DARAVEL_CI_SHARD == '1'
+        run: |
+          dart run tool/models_selftest.dart
+          dart run tool/models.dart --check
+
       # The generated files match their generators: a case added to the
       # generated test alone is dropped at the next regeneration. Once, on
       # Linux: the output is the same on every OS.

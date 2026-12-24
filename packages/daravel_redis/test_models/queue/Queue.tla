@@ -162,7 +162,7 @@ ForgetEarlier(i) ==
     /\ Go(i,"insert") /\ Quiet
     /\ UNCHANGED <<redis, tries, report, retry, history>>
 
-\* JobProcessor._remove -> RedisQueue.deleteOwned (script _delete), for waiting
+\* JobProcessor._finish -> RedisQueue.deleteOwned (script _delete), for waiting
 \* jobs as well. Success is durable completion here, independent of later Dart
 \* events or a lost delete reply. 1.32 did not look whether the removal of a
 \* failed job was refused.
@@ -184,7 +184,7 @@ DeleteOwned(i) ==
                     ELSE "takeBack") \* refused fence
     /\ UNCHANGED <<pops, base, res, tries, report, table, retry>>
 
-\* RedisQueue.reservationOf (script _state) from JobProcessor._remove, for a job
+\* RedisQueue.reservationOf (script _state) from JobProcessor._finish, for a job
 \* that succeeded: another worker's, or gone.
 ReservationOf(i) ==
     /\ At(i,"state")
