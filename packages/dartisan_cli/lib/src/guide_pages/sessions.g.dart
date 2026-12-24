@@ -293,11 +293,15 @@ it is a row without a `user_id`.
 The id in the cookie counts only while the store knows it. For any other the
 visitor gets a session with a new id.
 
-Every driver of the framework does this in one step (`SET ... XX` in Redis, an
-`UPDATE` in the database), except the `file` driver and the `file` cache store:
-there a moment is left between the look and the write. A `SessionHandler` of
-your own does it by implementing `ReplacingSessionHandler`; for one that does
-not, the session is read again before it is written. One that can extend the
+Every driver of the framework does this in one step: `SET ... XX` in Redis, an
+`UPDATE` in the database, and turns in the `file` driver and the `file` cache
+store, where saving a session and ending it come one after the other in all
+isolates and processes of the machine. All sessions share one lock file for
+that (`.daravel-remove.lock` in the directory of the `file` driver), so run the
+processes as the same user; one that dies leaves no lock behind. A
+`SessionHandler` of your own must do it in one step too, by implementing
+`ReplacingSessionHandler`: for one that does not, the session is only read
+again before it is written. One that can extend the
 life of a session without its payload implements `RenewingSessionHandler`, and
 is asked for that when nothing in the session has changed.
 

@@ -35,9 +35,11 @@ key yang sama bergiliran, key lain tidak ikut menunggu, dan pemanggil yang
 mati tidak meninggalkan lock. Satu giliran makan waktu kurang dari satu
 milidetik, dan penyerahannya ke isolate atau proses lain satu atau dua
 milidetik lagi, jadi key yang dihitung di setiap request lebih cepat di
-`process` atau Redis. `put`, `replace`, dan `forget` tidak menunggu giliran:
-`increment` atau `touch` pada saat yang sama bisa menimpanya dengan nilai
-yang sudah dibacanya. `increment` pada store
+`process` atau Redis. `replace` dan `forget` untuk key yang sama punya
+gilirannya sendiri, jadi yang sudah dilupakan tidak ditulis kembali oleh
+`replace`, seperti di setiap store. `put`, `replace`, dan `forget` tidak
+menunggu giliran keempat operasi pertama: `increment` atau `touch` pada saat
+yang sama bisa menimpanya dengan nilai yang sudah dibacanya. `increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
 galat, sedangkan Laravel menjawab `false`; store `memory`,

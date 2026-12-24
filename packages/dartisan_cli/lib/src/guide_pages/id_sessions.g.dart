@@ -312,11 +312,15 @@ tanpa `user_id`.
 Id di cookie hanya berlaku selama store mengenalnya. Untuk id lain, pengunjung
 mendapat session dengan id baru.
 
-Semua driver milik framework melakukannya dalam satu langkah (`SET ... XX` di
-Redis, `UPDATE` di database), kecuali driver `file` dan cache store `file`:
-di sana tersisa jeda singkat antara pemeriksaan dan penulisan. `SessionHandler` buatan
-Anda melakukannya dengan mengimplementasikan `ReplacingSessionHandler`; tanpa
-itu, session dibaca lagi sebelum ditulis. Handler yang bisa memperpanjang umur
+Semua driver milik framework melakukannya dalam satu langkah: `SET ... XX` di
+Redis, `UPDATE` di database, dan giliran di driver `file` serta cache store
+`file`, tempat penyimpanan dan pengakhiran sebuah session berjalan bergantian di
+semua isolate dan proses pada mesin itu. Untuk itu semua session berbagi satu
+berkas lock (`.daravel-remove.lock` di direktori driver `file`), jadi jalankan
+proses-prosesnya sebagai user yang sama; proses yang mati tidak meninggalkan
+lock. `SessionHandler` buatan Anda juga harus melakukannya dalam satu langkah,
+dengan mengimplementasikan `ReplacingSessionHandler`: tanpa itu, session hanya
+dibaca lagi sebelum ditulis. Handler yang bisa memperpanjang umur
 session tanpa payload-nya mengimplementasikan `RenewingSessionHandler`, dan
 itulah yang diminta darinya bila tidak ada yang berubah di dalam session.
 
