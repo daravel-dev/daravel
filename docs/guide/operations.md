@@ -363,9 +363,30 @@ one isolate gained 3 to 7 % at 64 requests and nothing at 16. Four isolates lost
 the cores of the database are the limit, and more connections only give them more
 to switch between.
 
+An application that saves much on MySQL or MariaDB has more to gain. The same
+request on MySQL 8.4 and MariaDB 11.8 with the settings they come with (but for
+`innodb_use_native_aio=0`, which our machine needs), on a disk, two cores for the
+database and 64 requests at once:
+
+| Isolates | Connections in all | MySQL 8.4 | MariaDB 11.8 |
+|---|---|---|---|
+| 1 | 20 instead of 10 | 35 % more requests a second, 21 % less CPU in the application | 19 % more, 13 % less CPU |
+| 4 | 80 instead of 40 | 14 % more | 7 % more |
+
+The runs with four isolates lay 5 to 15 % apart, so read their row as "perhaps a
+little". Two and three isolates were not measured. Neither were updates, deletes
+or a mix of reads and writes.
+
+A larger pool does not help where few requests write at once, where the cores of
+the database are busy already, or where many isolates bring enough connections
+together. For an application that mostly reads we have no figures. Everything here
+was measured on one machine with one small table, and is no promise for yours.
+
 So count the connections of all isolates together, and leave the number as it is
 unless `db_pool_waiting` stays above zero while the cores of the database are
-not busy. Then try 20 with your own load, and check `max_connections` first.
+not busy. Then try 20 with your own load, and check `max_connections` first. A
+database on the same machine is also reached with less work over its
+[Unix socket](database.md#a-database-on-the-same-machine).
 
 ## Load shedding
 

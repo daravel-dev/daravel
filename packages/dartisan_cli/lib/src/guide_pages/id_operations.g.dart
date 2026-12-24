@@ -393,10 +393,32 @@ request, dan dengan dua core, 1 % yang paling lambat memerlukan 11 ms, bukan 5:
 di situ batasnya adalah core database, dan tambahan koneksi hanya membuat core
 itu lebih sering berganti pekerjaan.
 
+Aplikasi yang banyak menyimpan data di MySQL atau MariaDB bisa mendapat lebih
+banyak. Request yang sama di MySQL 8.4 dan MariaDB 11.8 dengan pengaturan
+bawaannya (kecuali `innodb_use_native_aio=0`, yang diperlukan mesin kami), data
+di disk, dua core untuk database, dan 64 request bersamaan:
+
+| Isolate | Jumlah seluruh koneksi | MySQL 8.4 | MariaDB 11.8 |
+|---|---|---|---|
+| 1 | 20, bukan 10 | 35 % lebih banyak request per detik, CPU aplikasi 21 % lebih sedikit | 19 % lebih banyak, CPU 13 % lebih sedikit |
+| 4 | 80, bukan 40 | 14 % lebih banyak | 7 % lebih banyak |
+
+Hasil tiap putaran dengan empat isolate berselisih 5 sampai 15 %, jadi artikan
+baris itu sebagai "mungkin sedikit lebih baik". Dua dan tiga isolate tidak kami
+ukur, begitu pula update, delete, dan campuran baca-tulis.
+
+Pool yang lebih besar tidak membantu bila hanya sedikit request yang menulis
+bersamaan, bila core database sudah sibuk, atau bila isolate-nya banyak sehingga
+jumlah koneksinya sudah cukup. Untuk aplikasi yang lebih banyak membaca, kami
+tidak punya angkanya. Semua ini diukur di satu mesin dengan satu tabel kecil, dan
+bukan janji untuk aplikasi Anda.
+
 Jadi, hitung koneksi semua isolate sekaligus, dan biarkan angkanya apa adanya
 kecuali `db_pool_waiting` terus di atas nol padahal core database tidak sibuk.
 Bila begitu, coba 20 dengan beban Anda sendiri, dan periksa dulu
-`max_connections`.
+`max_connections`. Database yang berada di mesin yang sama juga bisa dihubungi
+dengan lebih ringan lewat
+[Unix socket-nya](database.md#database-di-mesin-yang-sama).
 
 ## Load shedding
 

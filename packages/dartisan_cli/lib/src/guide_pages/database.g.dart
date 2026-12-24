@@ -406,7 +406,12 @@ A database server on the machine of the application is reached over its Unix
 socket with less work than over TCP at `127.0.0.1`: no packets are made and
 taken apart. What the database and Daravel do stays the same. Requests with one
 to three short statements took the application 5 to 10 % less CPU in our
-measurements, on PostgreSQL and on MySQL.
+measurements, on PostgreSQL and on MySQL. With requests that insert one row each
+(one isolate with a pool of 20, 64 requests at once, two cores for the database,
+its data on a disk) the socket gave 8 % more requests a second on PostgreSQL 16
+and on MySQL 8.4, and 10 % more on MariaDB 11.8. That is one machine, and no
+promise for yours. [When a pool of 20 pays](operations.md#when-a-pool-of-20-pays)
+is a question of its own.
 
 ```dotenv
 # PostgreSQL: the directory of the socket, or the file in it

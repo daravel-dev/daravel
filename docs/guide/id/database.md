@@ -423,14 +423,20 @@ Seperti di Laravel, `DB_URL` berlaku untuk setiap koneksi bawaan, dan
 `DB_CONNECTION` memilih mana yang dipakai.
 
 ### Database di mesin yang sama
-<!-- sha256:d7f7506d9bf6 -->
+<!-- sha256:3a6bc26c27b3 -->
 
 Server database yang berada satu mesin dengan aplikasi bisa dihubungi lewat
 Unix socket-nya, dan itu lebih ringan daripada TCP ke `127.0.0.1`: tidak ada
 paket yang dibuat lalu dibongkar lagi. Pekerjaan database dan Daravel sendiri
 tetap sama. Dalam pengukuran kami, request dengan satu sampai tiga statement
 pendek memakai CPU aplikasi 5 sampai 10 % lebih sedikit, baik di PostgreSQL
-maupun MySQL.
+maupun MySQL. Untuk request yang masing-masing menambahkan satu baris (satu
+isolate dengan pool berisi 20 koneksi, 64 request bersamaan, dua core untuk
+database, datanya di disk), socket melayani 8 % lebih banyak request per detik di
+PostgreSQL 16 dan MySQL 8.4, dan 10 % lebih banyak di MariaDB 11.8. Itu hasil di
+satu mesin, bukan janji untuk aplikasi Anda.
+[Kapan pool berisi 20 koneksi menguntungkan](operations.md#kapan-pool-berisi-20-koneksi-menguntungkan)
+adalah pertanyaan tersendiri.
 
 ```dotenv
 # PostgreSQL: direktori socket-nya, atau file di dalamnya
