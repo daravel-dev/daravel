@@ -205,9 +205,9 @@ has failed.
 
 `dartisan doctor` finds these singletons before a request does. It makes every
 one that is registered, in a request of its own, and fails for each that is
-refused, so `doctor --production` in front of a deploy stops there. A factory
-that connects or starts something does so in `doctor` too. The same check in a
-test of your application:
+refused, with the file and line that asked, so `doctor --production` in front of
+a deploy stops there. A factory that connects or starts something does so in
+`doctor` too. The same check in a test of your application:
 
 <!-- include: packages/daravel/test/docs/foundation_examples_test.dart#architecture-singleton-check -->
 ```dart

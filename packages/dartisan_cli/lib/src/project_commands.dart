@@ -342,6 +342,46 @@ DoctorCheck? packageConfigCheck(String root, {required bool windows}) {
   return null;
 }
 
+/// The lines of the application in [trace], the innermost first, as
+/// `lib/app/reports.dart:12`: what the factory of a singleton went through,
+/// up to `Container.buildSingletons`. [root] is the project and [package] its
+/// name; in a build bundle, which has neither the sources nor the name, every
+/// package that is not Daravel's counts.
+@visibleForTesting
+List<String> projectFrames(StackTrace? trace, String? root, String? package) {
+  final frame = RegExp(r'\(((?:package|file):.+?\.dart):(\d+)(?::\d+)?\)$');
+  final lines = <String>{};
+  for (final line in '${trace ?? ''}'.split('\n')) {
+    if (line.contains('Container.buildSingletons')) {
+      break;
+    }
+    final match = frame.firstMatch(line.trimRight());
+    final uri = match == null ? null : Uri.tryParse(match[1]!);
+    if (uri == null) {
+      continue;
+    }
+    final String file;
+    if (uri.isScheme('package')) {
+      final [name, ...rest] = uri.pathSegments;
+      if (package == null
+          ? name.startsWith('daravel') || name == 'dartisan_cli'
+          : name != package) {
+        continue;
+      }
+      file = ['lib', ...rest].join('/');
+    } else {
+      final windows = RegExp('^/[A-Za-z]:/').hasMatch(uri.path);
+      final context = windows ? p.windows : p.posix;
+      final path = uri.toFilePath(windows: windows);
+      file = root != null && context.isWithin(root, path)
+          ? context.relative(path, from: root).replaceAll(r'\', '/')
+          : path;
+    }
+    lines.add('$file:${match![2]}');
+  }
+  return lines.toList();
+}
+
 /// The `daravel` server of [root]`/.mcp.json`, which a team commits and
 /// every machine of it starts: a warning when it starts in a way that
 /// fails, or is too slow for an MCP client, on some of them. `null` when
@@ -1726,7 +1766,7 @@ final class DoctorCommand extends DaravelCommand {
     }
     checks.addAll(await waitingJobsChecks(app, reachable: reachable));
     // Last: a factory may change what the checks above look at.
-    checks.addAll(await _singletonChecks(app));
+    checks.addAll(await _singletonChecks(app, paths, root));
     return checks;
   }
 
@@ -1862,7 +1902,11 @@ final class DoctorCommand extends DaravelCommand {
   /// error for each that takes what belongs to one request, which that
   /// request would find as a `500`. One that fails for another reason (a key
   /// that is not set here, say) is a note: it was not checked.
-  Future<List<DoctorCheck>> _singletonChecks(Application app) async {
+  Future<List<DoctorCheck>> _singletonChecks(
+    Application app,
+    ProjectPaths? paths,
+    String? root,
+  ) async {
     final failed = await app.buildSingletons();
     final refused = <BindingKey, ScopeRequiredException>{
       for (final MapEntry(:key, :value) in failed.entries)
@@ -1881,7 +1925,13 @@ final class DoctorCommand extends DaravelCommand {
         DoctorCheck(
           CheckStatus.error,
           'Singleton $key takes what belongs to one request',
-          value.message,
+          '${value.message}'
+              // ignore: invalid_use_of_internal_member (made for this)
+              '${switch (projectFrames(value.askedAt, root, paths?.packageName)) {
+                [] => '',
+                [final asked] => '\n         In $asked.',
+                [final asked, ..., final from] => '\n         In $asked, from $from.',
+              }}',
         ),
       if (others.isNotEmpty)
         DoctorCheck(
