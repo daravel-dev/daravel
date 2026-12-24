@@ -1535,9 +1535,8 @@ class MySQLConnection {
     }
 
     if (!iterable) {
-      final reply =
-          _BufferedReply(this,
-              binary: false, numbers: numbers, wanted: rows, effect: effect);
+      final reply = _BufferedReply(this,
+          binary: false, numbers: numbers, wanted: rows, effect: effect);
       _await(reply, encodedPacket);
       return _applyQueryTimeout(reply.future, queryTimeout, mayKill, more);
     }
