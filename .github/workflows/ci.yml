@@ -366,10 +366,11 @@ jobs:
   # pushes to main and to the release branches run them, and the job
   # "macos-latest / Dart stable" below, which main's rules require, passes
   # when they passed or were skipped: every commit merged into main is
-  # tested on macOS.
+  # tested on macOS. The pull request of a release (branch release-*) runs
+  # them itself: it is too large to hear about macOS from the queue.
   test-macos:
     name: macos-latest / Dart stable / shard ${{ matrix.shard }} of 4
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-')
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -450,7 +451,7 @@ jobs:
           pattern: shard-macOS-stable-*
           path: shards
       # Skipped on a pull request's own run (see test-macos), and only there.
-      - name: Every shard of macos-latest passed (none runs on a pull request)
+      - name: Every shard of macos-latest passed (none runs on a pull request but a release's)
         run: |
           case "${{ needs.test-macos.result }}" in
             skipped) test "${{ github.event_name }}" = pull_request ;;
