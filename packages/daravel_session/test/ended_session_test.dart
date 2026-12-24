@@ -359,17 +359,13 @@ void main() {
           final jar = _Jar();
           await get('/login?id=1', jar);
           final stolen = jar.copy();
+          final loggedOut = entered['logged-out'] = Completer<void>();
           final finish = await slow('/logout-timed?gate=token', jar);
           await Future<void>.delayed(const Duration(milliseconds: 350));
           expect((await finish()).status, 503);
-          // The logout still runs. Each look is with the cookie from before.
-          final waited = Stopwatch()..start();
-          var who = await body('/who', stolen.copy());
-          while (who != 'guest' && waited.elapsed < _logoutLimit) {
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-            who = await body('/who', stolen.copy());
-          }
-          expect(who, 'guest');
+          // The logout still runs. The look is after its end.
+          await loggedOut.future.timeout(_logoutLimit);
+          expect(await body('/who', stolen), 'guest');
         });
       }
 
@@ -913,7 +909,11 @@ Application _app(
             return 'out';
           })
           ..get('/logout-timed', (_) async {
-            await guard('web').logout();
+            try {
+              await guard('web').logout();
+            } finally {
+              await wait('logged-out');
+            }
             return 'out';
           }).timeout(const Duration(milliseconds: 300))
           ..get('/invalidate-cancelled', (Request request) async {
