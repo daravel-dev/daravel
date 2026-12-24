@@ -217,6 +217,19 @@ Future<void> main() async {
     gate.GateOptions.parse(['--parts=native,sqlite']).parts,
     ['sqlite', 'native'],
   );
+  check(
+    'each part has a label of its own',
+    {for (final part in gate.allParts) gate.partLabel(part)}.length,
+    gate.allParts.length,
+  );
+  check(
+    'a part behind the native engine answers from the recording of its database',
+    [
+      for (final part in ['pgsql', 'mysql', 'native-pgsql', 'native-mysql'])
+        gate.recordingOf('r', part).split('/').last,
+    ],
+    ['pgsql.json', 'mysql.json', 'pgsql.json', 'mysql.json'],
+  );
   final memoryOnly = gate.GateOptions.parse([
     '--measure=memory',
     '--memory-report-only',
@@ -599,6 +612,49 @@ Future<void> _recordedServers(
   }
 
   List<int> text(String value) => [...utf8.encode(value), 0];
+
+  // A server that counts: the row a route finds is another after each update.
+  var asked = 0;
+  final counting = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  counting.listen((socket) {
+    var isStarted = false;
+    socket.listen((_) {
+      socket.add([
+        ...isStarted
+            ? pg('C', text('UPDATE ${++asked}'))
+            : [
+                ...pg('R', [0, 0, 0, 0]),
+                ...pg('S', [...text('server_version'), ...text('9.9')]),
+              ],
+        ...pg('Z', [0x49]),
+      ]);
+      isStarted = true;
+    }, onDone: socket.destroy);
+  });
+  final first = await Recorder.start(
+    'pgsql',
+    InternetAddress.loopbackIPv4.address,
+    counting.port,
+  );
+  final client = await Socket.connect(InternetAddress.loopbackIPv4, first.port);
+  final replies = StreamIterator(client);
+  for (final bytes in [
+    [0, 0, 0, 8, 0, 3, 0, 0],
+    pg('Q', text('UPDATE a')),
+    pg('Q', text('UPDATE a')),
+  ]) {
+    client.add(bytes);
+    await replies.moveNext();
+  }
+  client.destroy();
+  final kept = (await first.stop()).answers['query UPDATE a'];
+  await counting.close();
+  check(
+    'the first answer to a statement is the one that is recorded',
+    [asked, latin1.decode(kept ?? const []).contains('UPDATE 1')],
+    [2, true],
+  );
+
   await play(
     'pgsql',
     {

@@ -13,6 +13,11 @@
 ///   (`bench/perf_gate/recorded_server.dart`) in a process of its own.
 /// - `native`: SQLite, served by the native engine on a socket, one request
 ///   after another from a client in a process of its own.
+/// - `native-pgsql`, `native-mysql`: both, for the routes that write. The
+///   clients go through the native engine's sockets there.
+///
+/// The routes that write are not measured on SQLite: the rows would pile up in
+/// the memory of this process. A recorded server keeps none.
 ///
 /// Under Callgrind with `--instr-atstart=no`, the shared library named by
 /// `PERF_GATE_CLIENT_REQUESTS` (`bench/perf_gate/client_requests.c`)
@@ -76,7 +81,8 @@ final Duration _pause = Duration(
 );
 
 const String _usage =
-    'usage: perf_gate [--part=sqlite|pgsql|mysql|native] [--scale=1] '
+    'usage: perf_gate [--part=sqlite|pgsql|mysql|native|native-pgsql|'
+    'native-mysql] [--scale=1] '
     '[--memory|--classes] [--plant=none|map|listener|allocation] '
     '[--recording=<file>] [--record=<url>]';
 
@@ -99,7 +105,14 @@ Future<void> main(List<String> args) async {
       case '--scale' when (double.tryParse(value) ?? 0) > 0:
         scale = double.parse(value);
       case '--part'
-          when const {'sqlite', 'pgsql', 'mysql', 'native'}.contains(value):
+          when const {
+            'sqlite',
+            'pgsql',
+            'mysql',
+            'native',
+            'native-pgsql',
+            'native-mysql',
+          }.contains(value):
         part = value;
       case '--memory' when rest.isEmpty:
         memory = true;
@@ -117,12 +130,17 @@ Future<void> main(List<String> args) async {
         exit(64);
     }
   }
-  final hasServer = part == 'pgsql' || part == 'mysql';
-  if (record != null && !hasServer) {
+  final isNative = part.startsWith('native');
+  // The database server, by the name of its connection; SQLite has none.
+  final server = switch (part.split('-').last) {
+    final name && ('pgsql' || 'mysql') => name,
+    _ => null,
+  };
+  if (record != null && (server == null || isNative)) {
     stderr.writeln('--record needs --part=pgsql or --part=mysql');
     exit(64);
   }
-  final file = File(recording ?? 'perf_gate/recordings/$part.json');
+  final file = File(recording ?? 'perf_gate/recordings/$server.json');
   final base = Directory.systemTemp.createTempSync('daravel-perf-gate-');
   final children = <Process>[];
   Application? app;
@@ -130,27 +148,33 @@ Future<void> main(List<String> args) async {
     Recorder? recorder;
     String? url;
     if (record != null) {
-      recorder = await Recorder.start(part, record.host, record.port);
-      await _seedServer(base.path, part, record);
+      recorder = await Recorder.start(server!, record.host, record.port);
+      await _seedServer(base.path, server, record);
       url = '${record.replace(host: '127.0.0.1', port: recorder.port)}';
-    } else if (hasServer) {
-      final server = await _child(['--serve=$part', file.path]);
-      children.add(server.process);
-      final port = int.parse(await server.lines.first);
-      url = '$part://root:unused@127.0.0.1:$port/perf_gate';
+    } else if (server != null) {
+      final child = await _child(['--serve=$server', file.path]);
+      children.add(child.process);
+      final port = int.parse(await child.lines.first);
+      url = '$server://root:unused@127.0.0.1:$port/perf_gate';
     }
     final planted = plant == null ? null : _Plant(plant);
-    app = _createApp(base.path, part, url: url, planted: planted);
+    app = _createApp(
+      base.path,
+      server ?? 'sqlite',
+      url: url,
+      isNative: isNative,
+      planted: planted,
+    );
     await app.boot();
-    if (!hasServer) {
+    if (server == null) {
       await app.run(_seed);
     }
     final routes = [
       for (final (index, route) in _routes.indexed)
-        if (!hasServer || route.queries) (index, route),
+        if (route.isIn(part)) (index, route),
     ];
     final _Target target;
-    if (part == 'native') {
+    if (isNative) {
       final serving = Completer<int>();
       unawaited(
         app
@@ -187,8 +211,14 @@ Future<void> main(List<String> args) async {
     }
     if (recorder != null) {
       for (final (_, route) in routes) {
-        await target.send(route, 3);
+        // Often enough for what a client sends only once it keeps a statement.
+        for (var i = 0; i < 10; i++) {
+          await target.send(route, 1);
+          // Or `updated_at` is the same in the next update, which leaves it out.
+          Clock.travel(const Duration(seconds: 1));
+        }
       }
+      Clock.restore();
       // The connections end before the recording does.
       await app.shutdown();
       app = null;
@@ -206,6 +236,10 @@ Future<void> main(List<String> args) async {
       stdout.writeln('${made.answers.length} answers in ${file.path}');
       return;
     }
+    // A time that stands still: `04:09` takes a string more to write than
+    // `04:10`, which is 32 bytes in every `updated_at` of a run. Later than the
+    // rows of a recording, so that an update has a new one to write.
+    Clock.fake(DateTime.utc(2040, 10, 10, 10, 10, 10, 101, 101));
     final results = classes
         ? await _nameClasses(target, scale)
         : memory
@@ -216,8 +250,8 @@ Future<void> main(List<String> args) async {
     stderr.writeln(error);
     exitCode = 1;
   } finally {
-    // The server of the native part goes on until the process ends.
-    if (part != 'native') {
+    // The server of a native part goes on until the process ends.
+    if (!isNative) {
       await app?.shutdown();
     }
     for (final child in children) {
@@ -309,7 +343,8 @@ Future<void> _client(int port) async {
               r'\r\ncontent-length: (\d+)',
               caseSensitive: false,
             ).firstMatch(head);
-            if (!head.startsWith('HTTP/1.1 200') || length == null) {
+            if (!head.startsWith('HTTP/1.1 ${route.status}') ||
+                length == null) {
               said = '! ${route.name}: ${jsonEncode(head)}';
               break;
             }
@@ -706,8 +741,8 @@ final class _Plant implements Middleware {
 }
 
 /// Fills the server that is recorded.
-Future<void> _seedServer(String basePath, String part, Uri url) async {
-  final app = _createApp(basePath, part, url: '$url');
+Future<void> _seedServer(String basePath, String server, Uri url) async {
+  final app = _createApp(basePath, server, url: '$url');
   await app.boot();
   await app.run(() async {
     await App.make<Migrator>().reset();
@@ -726,7 +761,9 @@ final class _Route {
     this.json,
     required this.expect,
     required this.requests,
+    this.status = 200,
     this.queries = true,
+    this.writes = false,
   });
 
   final String name;
@@ -734,12 +771,22 @@ final class _Route {
   final String path;
   final Object? json;
 
-  /// Text the response body must hold (with status 200).
+  /// Text the response body must hold, and its status.
   final String expect;
+  final int status;
 
   /// Whether it asks the database. The parts of the database clients leave a
   /// route out that does not.
   final bool queries;
+
+  /// Whether it changes a row, which needs a recorded server.
+  final bool writes;
+
+  bool isIn(String part) => switch (part) {
+    'sqlite' || 'native' => !writes,
+    'pgsql' || 'mysql' => queries,
+    _ => writes,
+  };
 
   /// Measured requests at `--scale=1`. Each route's are about 170 to 200
   /// million instructions: work the framework does once a second of wall
@@ -764,7 +811,7 @@ final class _Route {
       ),
     );
     final body = await response.bodyBytes();
-    if (response.status != 200) {
+    if (response.status != status) {
       throw _Failure('$name: unexpected status ${response.status}');
     }
     return body;
@@ -824,16 +871,36 @@ const List<_Route> _routes = [
     expect: '"author_id":3',
     requests: 600,
   ),
+  _Route(
+    'POST /api/chirps (validation, one row created)',
+    'POST',
+    '/api/chirps',
+    json: {'text': 'A new chirp', 'author_id': 3},
+    expect: '"text":"A new chirp"',
+    status: 201,
+    requests: 600,
+    writes: true,
+  ),
+  _Route(
+    'PUT /api/chirps/7 (route model binding, one row updated by key)',
+    'PUT',
+    '/api/chirps/7',
+    json: {'text': 'A changed chirp'},
+    expect: '"text":"A changed chirp ',
+    requests: 400,
+    writes: true,
+  ),
 ];
 
 /// The application: Chirper's two models and middleware, in production
 /// mode, with fixed values for everything a request reads.
 ///
-/// [part] and [url] say which database; [planted] is a fault to be found.
+/// [connection] and [url] say which database; [planted] is a fault to be found.
 Application _createApp(
   String basePath,
-  String part, {
+  String connection, {
   String? url,
+  bool isNative = false,
   _Plant? planted,
 }) => Application.configure(basePath: basePath)
     .withEnv({
@@ -849,12 +916,12 @@ Application _createApp(
         'DB_DATABASE': ':memory:',
         'DB_URL': '',
       } else ...{
-        'DB_CONNECTION': part,
+        'DB_CONNECTION': connection,
         'DB_URL': url,
         'DB_SSLMODE': 'disable',
         'DB_POOL_SIZE': '1',
       },
-      if (part == 'native') ...const {
+      if (isNative) ...const {
         'DARAVEL_ENGINE': 'native',
         'HTTP_NATIVE_BACKEND': 'core',
       },
@@ -890,6 +957,31 @@ Application _createApp(
           });
           return data.toMap();
         });
+        router.post('/chirps', (request) async {
+          final data = await request.validate({
+            'text': 'required|string|max:255',
+            'author_id': 'required|integer',
+          });
+          return Response.created(
+            await Chirp.definition.query().create(data.toMap()),
+          );
+        });
+        var changes = 0;
+        router.put('/chirps/{chirp}', (request) async {
+          final data = await request.validate({
+            'text': 'required|string|max:255',
+          });
+          final chirp = request.binding<Chirp>('chirp');
+          // Another text each time, or the server that is recorded has nothing
+          // to change from the second request on, and no statement comes.
+          await chirp.update({
+            'text': '${data.string('text')} ${changes++ % 10}',
+          });
+          if (!chirp.wasChanged('text')) {
+            throw StateError('The chirp has this text already');
+          }
+          return chirp;
+        });
       },
     )
     .withMiddleware((middleware) {
@@ -903,14 +995,14 @@ Application _createApp(
     .create();
 
 /// 10 authors and 200 chirps, chirp N by author ((N - 1) % 10) + 1, as
-/// Laravel's Chirper seeds them, with fixed timestamps.
+/// Laravel's Chirper seeds them, with fixed timestamps. The database gives them
+/// their ids, so that the next row that is created gets one that is free.
 Future<void> _seed() async {
   await App.make<Migrator>().run();
   await DB.transaction(() async {
     const timestamp = '2026-01-01 00:00:00';
     for (var id = 1; id <= 10; id++) {
       await DB.table('authors').insert({
-        'id': id,
         'username': 'author$id',
         'created_at': timestamp,
         'updated_at': timestamp,
@@ -918,7 +1010,6 @@ Future<void> _seed() async {
     }
     for (var id = 1; id <= 200; id++) {
       await DB.table('chirps').insert({
-        'id': id,
         'text': 'Chirp $id',
         'author_id': ((id - 1) % 10) + 1,
         'created_at': timestamp,
@@ -971,6 +1062,7 @@ final class Chirp extends Model {
   static final ModelDefinition<Chirp> definition = ModelDefinition<Chirp>(
     table: 'chirps',
     factory: Chirp.new,
+    fillable: ['text', 'author_id'],
     casts: {'created_at': Cast.dateTime, 'updated_at': Cast.dateTime},
     relations: {'author': () => BelongsTo<Author>(() => Author.definition)},
   );

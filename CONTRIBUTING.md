@@ -68,7 +68,9 @@ Chirper-like application cost (a page of 50 chirps with their authors, one
 chirp, a plain JSON response, a validated POST), on the pull request and on the
 base it is merged into. The routes run on SQLite in process, through the
 PostgreSQL and the MySQL client against servers that answer from a recording,
-and on the native engine with its released core. Nothing is stored between
+and on the native engine with its released core. Two more routes save a model
+(one row created, one row updated by its key), through both clients, in process
+and behind the native engine. Nothing is stored between
 runs, and the runner's speed and load do not matter:
 
 | | What is counted | Repeats to within | Fails above | Label that accepts it |

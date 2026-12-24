@@ -277,8 +277,10 @@ On one core of the shared VPS (JIT, `taskset -c 12`), per tick:
 `bin/perf_gate.dart` is not a throughput benchmark: it is the workload of
 the performance gate of pull requests (`tool/perf_gate.dart`,
 `.github/workflows/perf-gate.yml`). It boots a Chirper-like application and
-sends it four routes, while Valgrind's Callgrind counts the instructions of
-the measured requests (`perf_gate/client_requests.c` switches the counting
+sends it four routes that read and, where a database client is measured, two
+that write (`POST /api/chirps`: validation, one row created, 201; `PUT
+/api/chirps/7`: route model binding, one row updated by its key), while
+Valgrind's Callgrind counts the instructions of the measured requests (`perf_gate/client_requests.c` switches the counting
 on and off around them), or, with `--memory`, while it reads the counters of its
 own heap. `--part` says what the application runs on:
 
@@ -287,6 +289,7 @@ own heap. `--part` says what the application runs on:
 | `sqlite` | through `Application.handle` | SQLite in memory |
 | `pgsql`, `mysql` | the same | the framework's client, on a socket to a recorded server |
 | `native` | on a socket, through the native engine's released core | SQLite in memory |
+| `native-pgsql`, `native-mysql` | the same as `native`; only the routes that write | as `pgsql`, `mysql` |
 
 The recorded server and the HTTP client are processes of their own, which
 Callgrind does not follow. Under it they wait 1 ms before each answer and
@@ -315,6 +318,10 @@ cd bench
 dart run bin/perf_gate.dart --part=pgsql --record=postgres://postgres:secret@127.0.0.1:47294/perf_gate
 dart run bin/perf_gate.dart --part=mysql --record=mysql://root:secret@127.0.0.1:47293/perf_gate
 ```
+
+The recorded server answers a statement the same way each time: the row that
+`PUT /api/chirps/7` finds is the one from before the first update, and the route
+gives it another text on each request, so that each request updates.
 
 What was recorded before stays in the file, so that the base of the pull request
 finds its own statements; remove it by hand when no base asks for it any more.

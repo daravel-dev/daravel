@@ -403,8 +403,10 @@ final class Recorder {
 
   int get port => _server.port;
 
+  /// The first answer to a [question] stays: a row as it was before a route of
+  /// the workload changed it, so that the route changes it each time.
   void _keep(String question, List<Uint8List> messages) {
-    answers[question] = Uint8List.fromList([
+    answers[question] ??= Uint8List.fromList([
       for (final message in messages) ...message,
     ]);
   }

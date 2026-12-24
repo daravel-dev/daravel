@@ -12,12 +12,13 @@ import 'dart:io';
 /// ```
 ///
 /// The workload is `bench/bin/perf_gate.dart`: a Chirper-like application
-/// with four routes, in four parts: on SQLite in process, through the
-/// clients of PostgreSQL and MySQL against a server that answers from a
-/// recording, and served by the native engine on a socket. The head's copy
-/// of it is built on both revisions (a git worktree of the base, in the work
-/// directory), AOT. No stored baseline, and the speed of the runner does not
-/// matter.
+/// with four routes and, through a database client, two that write (a row
+/// created, a row updated by its key). Its parts: on SQLite in process,
+/// through the clients of PostgreSQL and MySQL against a server that answers
+/// from a recording, served by the native engine on a socket, and the routes
+/// that write through both, engine and client. The head's copy of it is built
+/// on both revisions (a git worktree of the base, in the work directory), AOT.
+/// No stored baseline, and the speed of the runner does not matter.
 ///
 /// **CPU**: each build runs under Valgrind's Callgrind, which counts the
 /// instructions executed, on whatever machine. Only the measured requests
@@ -43,7 +44,8 @@ import 'dart:io';
 /// service.
 ///
 /// Options: `--base=<rev>`, `--measure=cpu,memory`,
-/// `--parts=sqlite,pgsql,mysql,native`, `--threshold=0.02` (of the
+/// `--parts=sqlite,pgsql,mysql,native,native-pgsql,native-mysql`,
+/// `--threshold=0.02` (of the
 /// instructions), `--memory-threshold=0.02` (of the bytes allocated),
 /// `--held-limit=1` (bytes for each request), `--runs=1` (runs of each
 /// revision; their median is compared), `--scale=1` (requests per route),
@@ -202,7 +204,14 @@ const double defaultHeldLimit = 1;
 const double nativeHeldLimit = 8;
 
 /// The parts of the workload, in the order of the report.
-const List<String> allParts = ['sqlite', 'pgsql', 'mysql', 'native'];
+const List<String> allParts = [
+  'sqlite',
+  'pgsql',
+  'mysql',
+  'native',
+  'native-pgsql',
+  'native-mysql',
+];
 
 /// What a part is called in the report. That of SQLite has no name: its
 /// routes are called as they were when they were the only ones.
@@ -210,8 +219,15 @@ String partLabel(String part) => switch (part) {
   'sqlite' => '',
   'pgsql' => 'PostgreSQL client: ',
   'mysql' => 'MySQL client: ',
+  'native-pgsql' => 'native engine, PostgreSQL client: ',
+  'native-mysql' => 'native engine, MySQL client: ',
   _ => 'native engine: ',
 };
+
+/// The recording under [root] that the database server of [part] answers
+/// from; a part on SQLite has none and does not look for it.
+String recordingOf(String root, String part) =>
+    '$root/bench/perf_gate/recordings/${part.split('-').last}.json';
 
 /// The label of a pull request that accepts more CPU, and more memory.
 const String cpuLabel = 'perf-regression-accepted';
@@ -989,8 +1005,8 @@ Future<int> _run(GateOptions options) async {
               builds[name]!,
               measure == 'cpu' ? library : null,
               '${work.path}/${measure == 'cpu' ? 'callgrind' : measure}'
-                  '-$name-$part-$run',
-              '$root/bench/perf_gate/recordings/$part.json',
+              '-$name-$part-$run',
+              recordingOf(root, part),
               part,
               options,
               isHead: name == 'head',
@@ -1180,8 +1196,7 @@ Future<Map<String, List<String>>> _nameHeld(
               '--classes',
               '--scale=0.2',
               '--part=$part',
-              '--recording=${trees['head']}/bench/perf_gate/recordings/'
-                  '$part.json',
+              '--recording=${recordingOf(trees['head']!, part)}',
               ..._plant(options, isHead: name == 'head'),
             ], '$tree/bench'),
           ),

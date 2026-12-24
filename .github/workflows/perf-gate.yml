@@ -5,7 +5,9 @@ name: Performance gate
 # one job. Nothing is stored between runs, and the speed of the runner does
 # not matter. Four Chirper-like routes run on SQLite in process, through the
 # PostgreSQL and MySQL clients against servers that answer from a recording,
-# and on the native engine's released core.
+# and on the native engine's released core. Two that write (a row created, a row
+# updated by its key) run through both clients, in process and behind the native
+# engine.
 #
 # CPU: the instructions, counted by Valgrind's Callgrind. On Linux x64 a count
 # repeats from run to run to within 0.3%. A change of what is
