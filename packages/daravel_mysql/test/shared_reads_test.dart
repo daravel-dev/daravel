@@ -4,6 +4,7 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/far_away.dart';
 import 'support/fake_mysql.dart';
 import 'support/given_up.dart';
 
@@ -293,6 +294,148 @@ void main() {
     expect(server.connections, 1);
   });
 
+  group('a read that takes long, with others in its batch,', () {
+    /// Two connections. 2 and, with [second], 3 take until a KILL or [free].
+    Future<(Map<int, Object?>, Future<void>, Completer<void>)> run({
+      int pool = 2,
+      bool second = false,
+      bool heeds = true,
+      int? room,
+    }) async {
+      server.room = room ?? server.room;
+      server.other = (_, text) {
+        if (text.contains('CONNECTION_ID() AS id')) {
+          return MySqlReply.texts({'id': '1', 'user': 'u'});
+        }
+        return text.contains('@@server_uu') ? MySqlReply.text('one') : null;
+      };
+      await open(make(pool: pool));
+      final free = Completer<void>(), heads = Completer<void>();
+      final killed = <int>{};
+      server.before = (value) async {
+        if (value == 0) {
+          return heads.future;
+        }
+        if (value == 2 || second && value == 3) {
+          final kills = server.kills;
+          while (!free.isCompleted && !killed.contains(value)) {
+            if (heeds && server.kills > kills) {
+              killed.add(value!);
+              server.fails.add(value);
+              return;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
+          if (killed.contains(value)) {
+            await free.future;
+          }
+        }
+      };
+      final got = <int, Object?>{};
+      Future<void> note(int value) async {
+        try {
+          got[value] = await read(value);
+        } on Object catch (error) {
+          got[value] = error;
+        }
+      }
+
+      final all = [
+        for (var i = 0; i < pool; i++) read(0),
+        for (var i = 1; i <= 4; i++) note(i),
+      ];
+      heads.complete();
+      return (got, Future.wait(all), free);
+    }
+
+    test('is stopped while there is room elsewhere, and runs once more, alone: '
+        'they do not wait for it', () async {
+      final (got, all, free) = await run();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(got, {1: 1, 3: 3, 4: 4});
+      free.complete();
+      await all;
+      expect(got[2], 2);
+      expect(server.kills, 1);
+      expect(server.asked.where((value) => value == 2), hasLength(2));
+      expect(server.asked.where((value) => value == 3), hasLength(1));
+      expect(driver.poolUsage()!.readsSentAgain, 1);
+      expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+    });
+
+    test('and another that does too: neither keeps the rest', () async {
+      final (got, all, free) = await run(pool: 3, second: true);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(got, {1: 1, 4: 4});
+      free.complete();
+      await all;
+      expect([got[2], got[3], server.kills], [2, 3, 2]);
+    });
+
+    test('is left alone when no other connection gets on', () async {
+      final (got, all, free) = await run(pool: 1);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect([got.length, server.kills], [0, 0]);
+      free.complete();
+      await all;
+      expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+      expect(server.asked.where((value) => value == 2), hasLength(1));
+    });
+
+    test('is left alone when the server has no other connection to give: there '
+        'is no room, though the pool may be larger', () async {
+      final (got, all, free) = await run(room: 1);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // The pool asked for a second one, and no KILL for another.
+      expect([got.length, server.refused], [0, 1]);
+      free.complete();
+      await all;
+      expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+      expect(server.asked.where((value) => value == 2), hasLength(1));
+    });
+
+    test('and is only far away is left alone', () async {
+      const trip = Duration(milliseconds: 80);
+      driver = MySqlDriver(
+        host: '127.0.0.1',
+        port: await farAway(server.port, trip),
+        database: 'd',
+        username: 'u',
+        password: 'p',
+        maxConnections: 2,
+        sharedReads: 8,
+        statementTimeoutMode: StatementTimeoutMode.client,
+      );
+      await driver.connect();
+      for (var i = 0; i < 3; i++) {
+        await Future.wait([read(1), read(2)]);
+      }
+      server.asked.clear();
+      final watch = Stopwatch()..start();
+      expect(await Future.wait([for (var i = 0; i < 40; i++) read(i)]), [
+        for (var i = 0; i < 40; i++) i,
+      ]);
+      expect(server.asked.nonNulls, hasLength(40));
+      expect(server.kills, 0);
+      expect(server.connections, 2);
+      // Alone they would take 20 trips.
+      expect(watch.elapsed, lessThan(trip * 10));
+    });
+
+    test('and whose KILL comes too late keeps its answer', () async {
+      final (got, all, free) = await run(heeds: false);
+      while (server.kills == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      free.complete();
+      await all;
+      expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+      expect(server.asked.where((value) => value == 2), hasLength(1));
+      expect(driver.poolUsage()!.readsSentAgain, 0);
+      expect(await read(5), 5);
+    });
+  });
+
   test('nobody counts as waiting while a batch is under way', () async {
     await open(make());
     final held = hold();
@@ -478,10 +621,7 @@ void main() {
           };
       server.drop();
       await expectLater(read(1), throwsA(anything));
-      if (answer == null) {
-        // It also ended the connection that was to find out.
-        await expectLater(read(1), throwsA(anything));
-      }
+      // Though it may also have ended the connection that was to find out.
       expect(await read(1), 1);
       server.asked.clear();
       final held = hold();
@@ -492,6 +632,122 @@ void main() {
       expect(warnings, [contains('connection to itself from now on')]);
     });
   }
+
+  group('by default, with the native engine,', () {
+    MySqlDriver from({String? engine = 'native', String? reads}) {
+      final container = Container()
+        ..instance<Env>(Env.fromMap({'DARAVEL_ENGINE': ?engine}))
+        ..instance<AppMetrics>(AppMetrics(MetricsRegistry()));
+      Container.setRoot(container);
+      addTearDown(() => Container.setRoot(null));
+      return MySqlDriver.fromConfig(
+        'mysql',
+        ConnectionConfig(
+          driver: 'mysql',
+          database: 'd',
+          host: '127.0.0.1',
+          port: server.port,
+          username: 'u',
+          password: 'p',
+          options: {
+            'pool': 1,
+            'shared_reads': reads,
+            'connect_timeout': '4',
+            'statement_timeout_mode': 'client',
+          },
+        ),
+        onWarning: warnings.add,
+      );
+    }
+
+    test('eight share; a number or 0 wins, and dart:io shares none', () {
+      expect(
+        [
+          from(),
+          from(reads: ''),
+          from(reads: '0'),
+          from(reads: '3'),
+          from(engine: 'io'),
+          from(engine: ''),
+          from(engine: 'io', reads: '3'),
+        ].map((made) => made.sharedReads),
+        [8, 8, 0, 3, 0, 0, 3],
+      );
+      driver = make();
+    });
+
+    for (final (what, other) in [
+      (
+        'ProxySQL, which closes the connection',
+        (int command, String _) {
+          if (command == 0x7f) {
+            server.drop();
+          }
+          return null;
+        },
+      ),
+      (
+        'Aurora',
+        (int _, String text) =>
+            text.contains('aurora') ? MySqlReply.text('3.08.0') : null,
+      ),
+      (
+        'one that says nothing',
+        (int command, String _) => command == 0x7f ? <int>[] : null,
+      ),
+    ]) {
+      test('behind $what each goes alone, without a word', () async {
+        server
+          ..other = other
+          ..answer = (value, right) =>
+              value == null && what.startsWith('one') ? [] : right;
+        await open(from());
+        final held = hold();
+        final answers = [for (var i = 0; i < 4; i++) read(i)];
+        held.complete();
+        expect(await Future.wait(answers), [0, 1, 2, 3]);
+        expect(server.asked, [0, 1, 2, 3], reason: 'no PING behind any');
+        expect(warnings, isEmpty);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+
+      test('and after a failover to $what no query fails for it', () async {
+        await open(from());
+        server.drop();
+        await expectLater(read(1), throwsA(anything));
+        server
+          ..other = other
+          ..answer = (value, right) =>
+              value == null && what.startsWith('one') ? [] : right;
+        expect(await read(1), 1);
+        expect(warnings, isEmpty);
+      }, timeout: const Timeout(Duration(seconds: 20)));
+    }
+
+    test('zero, or a number, in the environment also holds for a connection '
+        'that the application makes itself, from a URL', () {
+      int reads(Map<String, String> values, [String more = '']) {
+        final env = Env.fromMap({'DARAVEL_ENGINE': 'native', ...values});
+        Container.setRoot(
+          Container()
+            ..instance<Env>(env)
+            ..instance<AppMetrics>(AppMetrics(MetricsRegistry())),
+        );
+        addTearDown(() => Container.setRoot(null));
+        return MySqlDriver.fromConfig(
+          'legacy',
+          ConnectionConfig.fromUrl('mysql://u:p@localhost/d$more'),
+        ).sharedReads;
+      }
+
+      driver = make();
+      expect(reads({}), 8);
+      expect(reads({'DB_MYSQL_SHARED_READS': '0'}), 0);
+      expect(reads({'DB_MYSQL_SHARED_READS': '3'}), 3);
+      expect(reads({'DB_PGSQL_SHARED_READS': '0'}), 8);
+      expect(reads({}, '?shared_reads=0'), 0);
+      expect(reads({'DARAVEL_ENGINE': 'io'}), 0);
+    });
+  });
 
   test('the setting', () {
     driver = make();

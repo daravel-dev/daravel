@@ -61,6 +61,12 @@ class MySQLTimeoutException extends MySQLClientException {
   String get _prefix => 'MySQLClientException';
 }
 
+/// Daravel: what a new connection was asked first has ended it, and will not be
+/// asked again. The pool opens another for whoever waits for it.
+class OpenAnotherException extends MySQLClientException {
+  const OpenAnotherException() : super('Connection closed');
+}
+
 /// Daravel: reads that went out together were not all answered, or not as
 /// they must be, and the connection is closed. Whether the server ran them is
 /// not known; none of them has got a result.

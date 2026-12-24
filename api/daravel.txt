@@ -1738,6 +1738,8 @@ ctor PersonalAccessToken.new(name:) required String
 ctor PersonalAccessToken.new(tokenHash:) required String
 ctor PersonalAccessToken.new(tokenableId:) required Object
 ctor PersonalAccessToken.new(tokenableType:) required String
+ctor PgAlarm.new generative
+ctor PgAlarm.new(0) required int Function(int)
 ctor PgReadHistory.new generative
 ctor PgRoundTrip.new generative
 ctor PhpJsonEncoder.new const generative
@@ -4187,6 +4189,7 @@ lib database_driver.dart CellKind
 lib database_driver.dart ColumnRows
 lib database_driver.dart ColumnSelect
 lib database_driver.dart ColumnTable
+lib database_driver.dart PgAlarm
 lib database_driver.dart PgReadHistory
 lib database_driver.dart PgRoundTrip
 lib database_driver.dart ResultBuffer
@@ -4195,6 +4198,8 @@ lib database_driver.dart RowBufferSize
 lib database_driver.dart StatementCache
 lib database_driver.dart TransactionLevel
 lib database_driver.dart fullServerWarning
+lib database_driver.dart never
+lib database_driver.dart pgNow
 lib foundation.dart App
 lib foundation.dart AppConfig
 lib foundation.dart Application
@@ -7184,11 +7189,15 @@ member DatabaseConfig.check(0) required Env
 member DatabaseConfig.check(1) required ConfigRepository
 member DatabaseConfig.connections field final Map<String, ConnectionConfig>
 member DatabaseConfig.defaultConnection field final String
+member DatabaseConfig.defaultSharedReads static method -> int
+member DatabaseConfig.defaultSharedReads(0) required Env?
+member DatabaseConfig.defaultSharedReads(setting:) required String
 member DatabaseConfig.key getter -> String
 member DatabaseConfig.logConnections field final bool
 member DatabaseConfig.mysqlSharedReadsOption static method -> int
 member DatabaseConfig.mysqlSharedReadsOption(0) required Object?
 member DatabaseConfig.mysqlSharedReadsOption(connection:) required String
+member DatabaseConfig.mysqlSharedReadsOption(orElse:) optional int = 0
 member DatabaseConfig.poolSizeOption static method -> int?
 member DatabaseConfig.poolSizeOption(0) required Object?
 member DatabaseConfig.poolSizeOption(connection:) required String
@@ -11533,10 +11542,15 @@ member PersonalAccessToken.toJson method -> Map<String, Object?>
 member PersonalAccessToken.tokenHash field final String
 member PersonalAccessToken.tokenableId field final Object
 member PersonalAccessToken.tokenableType field final String
+member PgAlarm.by method -> void
+member PgAlarm.by(0) required int
+member PgAlarm.stop method -> void
 member PgReadHistory.doubtfulTime field static const int
 member PgReadHistory.isShort field var bool
+member PgReadHistory.longPatience field static const int
 member PgReadHistory.maxSize field static const int
 member PgReadHistory.maxTime field static const int
+member PgReadHistory.patience getter -> int
 member PgReadHistory.ran method -> void
 member PgReadHistory.ran(0) required int
 member PgReadHistory.ran(1) required int
@@ -11679,6 +11693,7 @@ member PostgresDriver.sessionIds method -> List<String>
 member PostgresDriver.sharedReads field final int
 member PostgresDriver.sharedReadsOption static method -> int
 member PostgresDriver.sharedReadsOption(0) required Object?
+member PostgresDriver.sharedReadsOption(orElse:) optional int = 0
 member PostgresDriver.sslMode field final PostgresSslMode
 member PostgresDriver.sslModeFor static method -> ({PostgresSslMode mode, String? warning})
 member PostgresDriver.sslModeFor(0) required ConnectionConfig
@@ -16984,6 +16999,7 @@ top nav(0) required List<Object?>
 top nav(attributes:) optional Map<String, Object?> = const {}
 top nav(classes:) optional String?
 top nav(id:) optional String?
+top never const int
 top normalizeDiskPath function -> String
 top normalizeDiskPath(0) required String
 top normalizeFilePath function -> String
@@ -17015,6 +17031,7 @@ top parseQueryString function -> Map<String, Object?>
 top parseQueryString(0) required String
 top parseQueryString(maxDepth:) optional int = 32
 top parseQueryString(maxInputVars:) optional int?
+top pgNow function -> int
 top phpDateMatchesFormat function -> bool
 top phpDateMatchesFormat(0) required String
 top phpDateMatchesFormat(1) required String
@@ -17831,6 +17848,7 @@ type PendingDispatch final class implements Future<Object?>
 type PendingMail final class
 type PendingRequest final class
 type PersonalAccessToken final class
+type PgAlarm final class
 type PgReadHistory final class
 type PgRoundTrip final class
 type PhpJsonEncoder final class

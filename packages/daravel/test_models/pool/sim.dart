@@ -185,6 +185,7 @@ final class PgStatement {
 final class PgReadHistory {
   const PgReadHistory();
 
+  static const int longPatience = 50 * 1000;
   bool get isShort => true;
 }
 
@@ -336,7 +337,8 @@ final class PgWireConnection implements PgConnection {
 
   // Reads that share it.
 
-  void beginSharing() {
+  /// The model has no slow read stopped for others, so nobody asks [hasRoom].
+  void beginSharing({required bool Function(int now) hasRoom}) {
     if (isBusy || isDirty) {
       throw StateError('Shared while it has a user.');
     }

@@ -1209,7 +1209,9 @@ DARAVEL_ENGINE=native build/server/bundle/bin/server
 ```
 
 `DARAVEL_ENGINE` menerima `io` (atau kosong) untuk `dart:io` dan `native`
-untuk engine ini. Nilai lain, dan `native` di aplikasi yang tidak memanggil
+untuk engine ini. Dengan `native`, query baca pendek juga berbagi koneksi
+database saat semua koneksi di pool terpakai
+([Database](database.md#query-baca-pendek-yang-berbagi-koneksi)). Nilai lain, dan `native` di aplikasi yang tidak memanggil
 `withNativeEngine()`, menghentikan start dengan error yang menyebut nilai yang
 sah. Baris pertama server menyebut engine yang melayani: `Daravel server
 listening on http://0.0.0.0:8000 (native engine, experimental)`. Build dengan

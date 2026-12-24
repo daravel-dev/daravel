@@ -1047,9 +1047,17 @@ Saat semua koneksi di pool terpakai, sebuah query menunggu sampai ada yang
 bebas. Dengan `DB_PGSQL_SHARED_READS=8`, query baca yang pendek tidak perlu
 menunggu itu: sampai delapan query memakai satu koneksi. Query yang datang
 selagi server bekerja dikirim bersama dalam satu write, dan masing-masing tetap
-mendapat jawabannya sendiri atau error-nya sendiri. Default-nya mati, dan
-setelan ini menghemat CPU dan waktu hanya bila banyak query baca pendek datang
-bersamaan:
+mendapat jawabannya sendiri atau error-nya sendiri.
+
+Dengan [engine native](deployment.md#engine-http-native-eksperimental)
+(`DARAVEL_ENGINE=native`), default-nya `8`, di setiap proses yang memakai
+setelan itu, termasuk queue worker. Angka yang Anda isi sendiri selalu menang,
+dan `0` memberi setiap query koneksinya sendiri. Ini juga berlaku untuk koneksi
+yang Anda buat sendiri dengan `ConnectionConfig.fromUrl`, kecuali URL-nya
+menyebut angkanya sendiri (`?shared_reads=0`). Dengan `dart:io` fitur ini mati
+sampai Anda mengisi angkanya. `dartisan doctor` menunjukkan mana yang berlaku
+untuk koneksi default.
+CPU dan waktu hanya dihemat bila banyak query baca pendek datang bersamaan:
 
 | Aplikasi Anda | `DB_PGSQL_SHARED_READS=8` |
 |---|---|
@@ -1072,7 +1080,7 @@ query seperti itu berjalan sendiri. Row-level security dengan `set_config` aman:
 Daravel hanya membaca teks query-nya. Fungsi di balik view, operator, cast,
 atau `row.function` tidak terlihat olehnya. Ia juga tidak tahu bahwa `lower(id)`
 adalah fungsi Anda sendiri bila Anda membuat `lower(integer)` di samping milik
-PostgreSQL. Biarkan setelan ini mati bila lewat salah satu jalan itu query Anda
+PostgreSQL. Isi `DB_PGSQL_SHARED_READS=0` bila lewat salah satu jalan itu query Anda
 mencapai fungsi buatan sendiri yang menulis, mengambil lock, atau mengubah
 setelan (fungsi `VOLATILE`).
 
@@ -1094,8 +1102,14 @@ Bila setelan ini mati, tidak ada query baca yang dikirim lagi.
 
 Dua hal lagi yang perlu diketahui:
 
-- Sebuah query baca bisa menunggu yang di depannya. Bila salah satunya ternyata
-  lambat, misalnya tertahan lock, yang dikirim bersamanya ikut menunggu.
+- Query baca yang tadinya pendek bisa saja kali ini lambat, karena nilainya lain
+  atau tertahan lock. Setelah 50 ms, bila ada koneksi lain yang lancar, yang
+  antre di belakangnya tidak menunggu lagi: yang belum dikirim pindah ke koneksi
+  lain, dan yang lambat dibatalkan lalu dijalankan sekali lagi, sendirian. Apa
+  pun yang sudah dilakukan query yang dibatalkan itu diurungkan oleh PostgreSQL. Query yang
+  lambat itu selesai sedikit lebih lama, log PostgreSQL mencatat
+  `canceling statement due to user request`, dan
+  `db_pool_reads_sent_again_total` menghitungnya.
 - Query baca yang melewati batas waktunya dibatalkan di server hanya bila ia
   sendirian. Bila tidak, pemanggilnya mendapat error tepat pada batas waktunya,
   jawabannya dibuang, dan server menyelesaikan query itu.
@@ -1112,9 +1126,10 @@ MySQL dan MariaDB punya setelan sendiri yang cara kerjanya berbeda:
 
 Dengan `DB_MYSQL_SHARED_READS=8`, query baca pendek yang menunggu koneksi
 dikirim bersama: query yang mendapat koneksi membawa sampai tujuh query lain
-dalam satu write. Hasilnya dibagikan setelah semua jawaban tiba. Default-nya
-mati, dan setelan ini membantu hanya bila query baca pendek yang datang
-bersamaan lebih banyak dari koneksi di pool. Selama ada koneksi yang bebas,
+dalam satu write. Hasilnya dibagikan setelah semua jawaban tiba. Seperti di
+PostgreSQL, default-nya `8` dengan `DARAVEL_ENGINE=native`, angka yang Anda isi
+sendiri selalu menang, dan dengan `dart:io` fitur ini mati. Ia membantu hanya
+bila query baca pendek yang datang bersamaan lebih banyak dari koneksi di pool. Selama ada koneksi yang bebas,
 tidak ada yang berubah. Dalam pengujian kami dengan 64 request sekaligus, pool
 berisi 10, dan MySQL 8.4, satu isolate memakai CPU 27 sampai 31 % lebih sedikit
 untuk satu record beserta penulisnya dan melayani 37 sampai 48 % lebih banyak
@@ -1130,26 +1145,33 @@ untuknya. Query itu juga harus memakai binding, dan statement-nya harus sudah
 di-prepare di koneksi itu: aplikasi dengan statement berbeda yang lebih banyak
 dari `DB_STATEMENT_CACHE_SIZE` mendapat untung lebih sedikit. Yang lain
 berjalan seolah setelan ini mati. Daravel tidak melihat fungsi di balik view:
-biarkan setelan ini mati bila query Anda mencapai fungsi buatan sendiri yang
+isi `DB_MYSQL_SHARED_READS=0` bila query Anda mencapai fungsi buatan sendiri yang
 menulis, mengambil lock, atau mengubah setelan.
 
 Harganya:
 
 - Koneksi yang putus menggagalkan semua query baca di atasnya, sampai delapan,
-  dan Daravel tidak mengirim satu pun lagi. Begitu juga saat server di-restart
+  bukan satu, dan Daravel tidak mengirim satu pun lagi: MySQL tidak memberi
+  tahu mana yang sudah mulai ia jalankan. Begitu juga saat server di-restart
   atau berpindah karena failover.
 - Migrasi yang mengubah kolom tabel di server yang sedang melayani bisa
   menggagalkan query baca yang sedang di jalan, sekali untuk setiap koneksi dan
   sampai delapan setiap kalinya. Koneksinya ditutup, dan query baca berikutnya
   membuka yang baru.
 - Query baca yang pendek menunggu yang paling lambat di antara yang dikirim
-  bersamanya, dan yang berikutnya ikut menunggu.
-- Server database yang tidak punya sisa CPU menjadi lebih lambat karenanya:
-  biarkan setelan ini mati di sana. Dalam pengujian kami di server dengan dua
-  core yang sibuk, di samping lima query berdurasi 2 ms sekaligus, 5 % query
-  baca pendek yang paling lambat datang setelah 13 sampai 15 ms, bukan 6, dan
-  12 % lebih sedikit yang dilayani. Bila masih ada core yang bebas, 5 % yang
-  paling lambat tidak datang lebih lama daripada tanpa setelan ini.
+  bersamanya. Setelah 50 ms, bila ada koneksi lain yang lancar, Daravel
+  menghentikan yang lambat itu dengan `KILL QUERY`, yang juga mengurungkan
+  perubahannya (kecuali di tabel MyISAM), lalu menjalankannya sekali lagi,
+  sendirian. `db_pool_reads_sent_again_total` menghitungnya.
+- Server database yang tidak punya sisa CPU bisa menjadi lebih lambat karenanya.
+  Dalam satu pengujian aplikasi di server dengan dua core yang sibuk, di
+  samping lima query berdurasi 2 ms sekaligus, 5 % query baca pendek yang paling
+  lambat datang setelah 13 sampai 15 ms, bukan 6, dan 12 % lebih sedikit yang
+  dilayani. Dalam pengujian berikutnya, hanya driver-nya dengan beban yang sama,
+  5 % yang paling lambat datang paling banyak 7 % lebih lama, dan 13 sampai 60 %
+  lebih banyak yang dilayani. Ukurlah di server Anda, dan isi `0` bila ternyata
+  rugi. Bila masih ada core yang bebas, 5 % yang paling lambat tidak datang
+  lebih lama daripada tanpa setelan ini.
 - Query baca yang melewati batas waktunya dihentikan di server hanya bila ia
   sendirian. Bila tidak, pemanggilnya mendapat error tepat pada batas waktunya,
   dan server menyelesaikan query itu.
@@ -1160,12 +1182,15 @@ Di ujung lain harus ada MySQL atau MariaDB itu sendiri:
 |---|---|
 | ProxySQL, MaxScale | ditolak: keduanya tidak menjawab beberapa command dalam satu write secara berurutan |
 | Amazon Aurora | ditolak: belum dicoba |
-| Amazon RDS Proxy | belum dicoba; biarkan setelan ini mati |
+| Amazon RDS Proxy | belum dicoba; isi `DB_MYSQL_SHARED_READS=0` |
 
-Daravel memeriksanya di setiap koneksi baru. Bila koneksi pertama tidak lolos,
-koneksi gagal dengan `ConfigException` yang menyebut alasannya. Bila koneksi
-berikutnya yang tidak lolos, misalnya setelah failover, sebuah peringatan
-dicatat dan sejak itu setiap query mendapat koneksi sendiri.
+Daravel memeriksanya di setiap koneksi baru. Bila koneksi pertama tidak lolos
+dan angkanya Anda isi sendiri, koneksi gagal dengan `ConfigException` yang
+menyebut alasannya. Bila koneksi berikutnya yang tidak lolos, misalnya setelah
+failover, sebuah peringatan dicatat dan sejak itu setiap query mendapat koneksi
+sendiri; tidak ada query yang gagal karena pemeriksaan ini. Default dari engine native mengalah tanpa error dan tanpa peringatan;
+ProxySQL mencatat satu `Unexpected packet from client` di log-nya untuk setiap
+pool yang dibuka.
 
 ### Cara PostgreSQL boleh meminta password
 
