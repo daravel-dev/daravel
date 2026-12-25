@@ -1,0 +1,91 @@
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+import 'support/test_databases.dart';
+
+/// Chains of calls whose SQL gave other rows than the SQL Laravel 12.75 writes
+/// for the same chain, found by running both on SQLite, PostgreSQL, MySQL and
+/// MariaDB. Run for the MySQL family by `daravel_mysql`.
+void main() => forEachDatabase(laravelRowsTests);
+
+void laravelRowsTests(DatabaseOpener open) {
+  late DatabaseManager db;
+
+  setUp(() async {
+    db = open();
+    for (final table in ['lr_posts', 'lr_users']) {
+      await db.statement('DROP TABLE IF EXISTS $table');
+    }
+    final json = switch (db.dialectOf()) {
+      SqlDialect.sqlite => 'TEXT',
+      SqlDialect.postgres => 'JSONB',
+      _ => 'JSON',
+    };
+    await db.statement(
+      'CREATE TABLE lr_users (id INTEGER PRIMARY KEY, team INTEGER, '
+      'age INTEGER, meta $json)',
+    );
+    await db.statement(
+      'CREATE TABLE lr_posts (id INTEGER PRIMARY KEY, user_id INTEGER, '
+      'deleted_on INTEGER)',
+    );
+    await db.table('lr_users').insert([
+      {'id': 1, 'team': 1, 'age': 20, 'meta': '{"a":1}'},
+      {'id': 2, 'team': 2, 'age': 20, 'meta': '{"a":null}'},
+      {'id': 3, 'team': 1, 'age': 30, 'meta': '{}'},
+      {'id': 4, 'team': 2, 'age': 40, 'meta': null},
+      {'id': 5, 'team': 1, 'age': 50, 'meta': '{"a":"null"}'},
+    ]);
+    await db.table('lr_posts').insert([
+      {'id': 1, 'user_id': 1, 'deleted_on': null},
+      {'id': 2, 'user_id': 1, 'deleted_on': 7},
+      {'id': 3, 'user_id': 2, 'deleted_on': 7},
+    ]);
+  });
+  tearDown(() async {
+    for (final table in ['lr_posts', 'lr_users']) {
+      await db.statement('DROP TABLE IF EXISTS $table');
+    }
+    await db.closeAll();
+  });
+
+  QueryBuilder users() => db.table('lr_users');
+  Future<List<Object?>> ids(QueryBuilder query) async => [
+    for (final row in await query.get()) row['id'],
+  ];
+
+  group('where of a join with null', () {
+    Future<List<Object?>> joined(String operator) => ids(
+      users()
+          .select(['lr_posts.id as id'])
+          .join(
+            'lr_posts',
+            (JoinBuilder j) => j
+                .on('lr_posts.user_id', '=', 'lr_users.id')
+                .where('lr_posts.deleted_on', operator, null),
+          )
+          .orderBy('lr_posts.id'),
+    );
+
+    test('= null is IS NULL', () async {
+      expect(await joined('='), [1]);
+    });
+
+    test('!= null is IS NOT NULL', () async {
+      expect(await joined('!='), [2, 3]);
+      expect(await joined('<>'), [2, 3]);
+    });
+
+    test('an expression is written, not bound', () async {
+      final query = users()
+          .select(['lr_users.id as id'])
+          .join(
+            'lr_posts',
+            (JoinBuilder j) => j
+                .on('lr_posts.user_id', '=', 'lr_users.id')
+                .where('lr_posts.id', '=', RawExpression('? + 1', [2])),
+          );
+      expect(await ids(query), [2]);
+    });
+  });
+}

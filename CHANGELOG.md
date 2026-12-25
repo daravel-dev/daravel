@@ -69,6 +69,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - SQLite: `attempts:` does not run a body again that has sent `COMMIT; BEGIN` when the database is busy after it. What was saved by the `COMMIT` was written a second time. PostgreSQL, MySQL and MariaDB have that since 1.33.0.
 - SQLite: a body of `DB.transaction` whose last statement is a `COMMIT` is told success. The work was saved, and the caller got "cannot commit - no transaction is active".
 - `Storage.copy` on a local disk leaves the file it is to replace as it was until the copy is whole, as `Storage.put` does. A process that was killed while it copied left half of a file or an empty one there, and a disk that was full lost the old file.
+- Query builder: `where` inside a join closure with `null` is `IS NULL`, and with `!=` or `<>` `IS NOT NULL`, as everywhere else and in Laravel: `join('posts', (j) => j.on(...).where('posts.deleted_at', '=', null))`. It was written `= NULL`, which holds for no row, so an inner join gave nothing and a left join empty columns. A `DB.raw` value there is written into the SQL; it was refused by the driver.
 
 ## 1.33.1
 
