@@ -308,6 +308,38 @@ void main() {
     },
   );
 
+  test(
+    'two that an abandoned child registers during ROLLBACK both run',
+    () async {
+      final driver = await db.connection() as _RetryingSqlite;
+      final ready = Completer<void>(), resume = Completer<void>();
+      final ran = <String>[];
+      late Future<void> child;
+      late Zone abandoned;
+      driver.beforeRollback = () async => abandoned.run(() {
+        db
+          ..afterRollback(() => ran.add('first'))
+          ..afterRollback(() => ran.add('second'));
+      });
+      await expectLater(
+        db.transaction(() async {
+          child = db.transaction(() async {
+            abandoned = Zone.current;
+            ready.complete();
+            await resume.future;
+          });
+          await ready.future;
+          throw StateError('abort');
+        }),
+        throwsStateError,
+      );
+      driver.beforeRollback = null;
+      expect(ran, ['first', 'second']);
+      resume.complete();
+      await expectLater(child, throwsStateError);
+    },
+  );
+
   test('late rollback callbacks can query after rollback', () async {
     final resume = Completer<void>();
     final count = Completer<int>();
