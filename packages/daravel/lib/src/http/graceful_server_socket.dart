@@ -297,10 +297,10 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// Accepted and not handed on yet, in the order they came.
   final Queue<Socket> _waiting = ListQueue<Socket>();
 
-  /// Runs while a [portion] is being handed on, and [_handed] is how many
-  /// of it were.
+  /// Runs while a [portion] is being handed on, and [_handed] are those of it
+  /// that were and are not [heard] yet.
   Timer? _portion;
-  int _handed = 0;
+  final Set<Socket> _handed = Set.identity();
 
   /// Runs once all of a [portion] were [heard] and others wait: after what
   /// waits for the event loop already, and with no idle time before it.
@@ -311,23 +311,24 @@ final class GracefulServerSocket extends StreamView<Socket>
   int _heardAgainBefore = 0;
   int _heardAgainLast = 0;
 
-  /// Something came, or the end, on a connection that was handed on: its
-  /// request, if it was whole, is being read. Called once for each, by who
-  /// wraps them (`wrap` of [bind]).
-  void heard() {
-    if (_handed == 0 || _heardAgain() != _heardAgainBefore) {
+  /// Something came, or the end, on a [connection] that was handed on: its
+  /// request, if it was whole, is being read. Called by who wraps them (`wrap`
+  /// of [bind]). One of an earlier [portion] makes no room in this one.
+  void heard(Socket connection) {
+    if (_heardAgain() != _heardAgainBefore || !_handed.remove(connection)) {
       return;
     }
-    if (--_handed == 0 && _waiting.isNotEmpty && _stopping == null) {
+    if (_handed.isEmpty && _waiting.isNotEmpty && _stopping == null) {
       _next ??= Timer(Duration.zero, _handOnNext);
     }
   }
 
   void _handOnNext() {
     _next = null;
-    while (_handed < portion && _waiting.isNotEmpty) {
-      _handed++;
-      _connections.add(_waiting.removeFirst());
+    while (_handed.length < portion && _waiting.isNotEmpty) {
+      final connection = _waiting.removeFirst();
+      _handed.add(connection);
+      _connections.add(connection);
     }
   }
 
@@ -373,8 +374,8 @@ final class GracefulServerSocket extends StreamView<Socket>
     if (_portion == null) {
       _startPortion(came: 1);
     }
-    if (_handed < portion && _waiting.isEmpty) {
-      _handed++;
+    if (_handed.length < portion && _waiting.isEmpty) {
+      _handed.add(connection);
       _connections.add(connection);
       return;
     }
@@ -386,7 +387,7 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   void _nextPortion() {
     _portion = null;
-    _handed = 0;
+    _handed.clear();
     _look();
     if (_waiting.isEmpty) {
       return;

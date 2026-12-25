@@ -1090,7 +1090,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   /// Called with the first bytes, before they are read, or with the end of a
   /// connection that sent none.
-  final void Function()? _onFirst;
+  final void Function(RequestFramingSocket connection)? _onFirst;
 
   bool _hasSent = false;
 
@@ -1329,7 +1329,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
                 _heardAgain++;
               } else {
                 _hasSent = true;
-                _onFirst?.call();
+                _onFirst?.call(this);
               }
               if (!_isHeard && (_closes?.call() ?? false)) {
                 _isHeard = true;
@@ -1390,7 +1390,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
               _hasLeft = true;
               if (!_hasSent) {
                 _hasSent = true;
-                _onFirst?.call();
+                _onFirst?.call(this);
               }
               if (_framing.flush() case final held?) {
                 sink.add(held);

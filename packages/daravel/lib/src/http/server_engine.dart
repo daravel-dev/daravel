@@ -2177,7 +2177,7 @@ final class ServerEngine {
         closes: () => _stopping,
         onHeard: () => _heard++,
         connections: _connections,
-        onFirst: () => socket.heard(),
+        onFirst: (connection) => socket.heard(connection),
         idleTimeout: options.idleTimeout,
       ),
     );

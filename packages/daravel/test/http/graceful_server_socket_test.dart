@@ -182,15 +182,23 @@ void main() {
       }
     }
 
+    /// The timers of [withoutTime], for a test to let one fire.
+    final timers = <void Function()>[];
+
     /// Runs [body] where no time goes by: a timer that waits never fires.
     Future<void> withoutTime(Future<void> Function() body) => runZoned(
       body,
       zoneSpecification: ZoneSpecification(
-        createTimer: (self, parent, zone, delay, run) => parent.createTimer(
-          zone,
-          delay > Duration.zero ? const Duration(hours: 1) : delay,
-          run,
-        ),
+        createTimer: (self, parent, zone, delay, run) {
+          if (delay > Duration.zero) {
+            timers.add(run);
+          }
+          return parent.createTimer(
+            zone,
+            delay > Duration.zero ? const Duration(hours: 1) : delay,
+            run,
+          );
+        },
       ),
     );
 
@@ -203,12 +211,12 @@ void main() {
         for (var all = portion; all < 100; all += portion) {
           expect(taken, hasLength(all));
           for (var n = 1; n < portion; n++) {
-            socket.heard();
+            socket.heard(taken[all - n]);
           }
           await turn();
           await turn();
           expect(taken, hasLength(all), reason: 'one has not been heard');
-          socket.heard();
+          socket.heard(taken[all - portion]);
           expect(taken, hasLength(all), reason: 'others have their turn first');
           await turn();
           await turn();
@@ -217,12 +225,31 @@ void main() {
       });
     });
 
+    test('not because those of an earlier portion were heard', () async {
+      await withoutTime(() async {
+        await connect();
+        const portion = GracefulServerSocket.portion;
+        timers.last(); // The time of the first is over.
+        expect(taken, hasLength(portion));
+        await turn();
+        expect(taken, hasLength(2 * portion));
+        taken.take(portion).forEach(socket.heard);
+        await turn();
+        await turn();
+        expect(taken, hasLength(2 * portion));
+        taken.skip(portion).toList().forEach(socket.heard);
+        await turn();
+        await turn();
+        expect(taken, hasLength(3 * portion));
+      });
+    });
+
     test('in their time while requests come on kept connections', () async {
       await withoutTime(() async {
         await connect();
         kept++;
         for (var n = 0; n < GracefulServerSocket.portion; n++) {
-          socket.heard();
+          socket.heard(taken[n]);
         }
         await turn();
         await turn();
@@ -245,7 +272,7 @@ void main() {
         await connect();
         final stopping = socket.stopAccepting(room: () => 60000);
         for (var n = 0; n < GracefulServerSocket.portion; n++) {
-          socket.heard();
+          socket.heard(taken[n]);
         }
         await turn();
         await turn();
