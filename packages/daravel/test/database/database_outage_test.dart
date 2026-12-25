@@ -434,7 +434,7 @@ void databaseOutageTests(
       await outage.expectMayHaveRun(path);
       expect(proxy.cutAfter, isNull, reason: '$path was not cut');
       // The server got it, so here it did happen.
-      expect(await outage.countOf(server, item), 1, reason: path);
+      expect(await outage.countOf(server, item, atLeast: 1), 1, reason: path);
     }
   });
 
@@ -1204,15 +1204,24 @@ final class _Outage {
     expect(jsonDecode(answer.body), {'message': 'Server Error'});
   }
 
-  /// The orders of [item], or all, as the server has them.
-  Future<int> countOf(StoreServer server, String? item) async {
+  /// The orders of [item], or all, as the server has them; with [atLeast] it
+  /// has ten seconds until they are that many.
+  Future<int> countOf(
+    StoreServer server,
+    String? item, {
+    int atLeast = 0,
+  }) async {
     final admin = await server.boot();
-    // The server may still be at a statement whose client has gone.
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    final counted = await admin.run(() {
-      final orders = DB.table('orders');
-      return (item == null ? orders : orders.where('item', item)).count();
-    });
+    final waited = Stopwatch()..start();
+    var counted = 0;
+    do {
+      // The server may still be at a statement whose client has gone.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      counted = await admin.run(() {
+        final orders = DB.table('orders');
+        return (item == null ? orders : orders.where('item', item)).count();
+      });
+    } while (counted < atLeast && waited.elapsed < const Duration(seconds: 10));
     await admin.shutdown();
     return counted;
   }
