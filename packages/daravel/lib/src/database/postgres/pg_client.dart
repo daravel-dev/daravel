@@ -564,7 +564,9 @@ final class PackageConnection extends _PackageSession
   bool get isOpen => _connection.isOpen;
 
   @override
-  Future<void> get closed => _connection.closed;
+  // Its own fails when the socket was reset, which the statement that waited
+  // has been told: whoever only waits for the end would leave that unheard.
+  Future<void> get closed => _connection.closed.onError((_, _) {});
 
   @override
   bool get isIdle => _connection.transactionStatus == pg.TransactionStatus.idle;

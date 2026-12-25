@@ -1131,9 +1131,10 @@ final class PostgresDriver
           }
           // Listed with the pool's, so that a killed worker's LISTEN
           // session is ended too.
-          await _identify(PackageConnection(opened, dateText));
+          final session = PackageConnection(opened, dateText);
+          await _identify(session);
           unawaited(
-            opened.closed.whenComplete(() {
+            session.closed.whenComplete(() {
               if (!out.isClosed) {
                 unawaited(out.close());
               }
