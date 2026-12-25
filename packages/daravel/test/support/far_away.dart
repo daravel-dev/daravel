@@ -18,9 +18,7 @@ Future<int> farAway(int port, Duration trip, {void Function()? onSent}) async {
     sockets.add(client..done.ignore());
     final server = Socket.connect(InternetAddress.loopbackIPv4, port);
     Future<void> pass(Stream<List<int>> from, Future<Socket> to) =>
-        from.forEach(
-          (data) => Timer(trip ~/ 2, () => to.then((to) => to.add(data))),
-        );
+        _pass(from, to, trip ~/ 2);
     pass(
       onSent == null
           ? client
@@ -34,4 +32,29 @@ Future<int> farAway(int port, Duration trip, {void Function()? onSent}) async {
     pass(await server, Future.value(client)).ignore();
   });
   return relay.port;
+}
+
+/// Passes on what [from] says after [delay], in its order.
+Future<void> _pass(Stream<List<int>> from, Future<Socket> to, Duration delay) {
+  var before = Future<void>.value();
+  return from.forEach((data) {
+    final arrives = _exactly(delay);
+    before = before
+        .then((_) => arrives)
+        .then((_) async => (await to).add(data));
+  });
+}
+
+/// [delay] and hardly more. A timer alone may be 15 ms late on Windows, and a
+/// way that takes 10 ms longer at times is, for who measures it, a server that
+/// does.
+Future<void> _exactly(Duration delay) async {
+  const early = Duration(milliseconds: 20);
+  final watch = Stopwatch()..start();
+  if (delay > early) {
+    await Future<void>.delayed(delay - early);
+  }
+  while (watch.elapsed < delay) {
+    await Future<void>.delayed(Duration.zero);
+  }
 }
