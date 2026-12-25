@@ -279,6 +279,27 @@ void main() {
       expect(server.ran, 5);
     });
 
+    test('a server that always says it has forgotten the setting is told once, '
+        'and the insert runs once', () async {
+      final connection = await warm();
+      server.refuses['plan'] = '26000';
+      expect(
+        await connection
+            .execute(insert, ['x'])
+            .timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => fail('${server.batches.length} times'),
+            ),
+        1,
+      );
+      expect(server.batches, [
+        ['plan'],
+        ['prepares plan', 'plan'],
+        [insert],
+      ]);
+      expect(server.ran, 5);
+    });
+
     test('one that was stopped in front of the insert, or at it, does not run '
         'again', () async {
       for (final at in ['plan', insert]) {

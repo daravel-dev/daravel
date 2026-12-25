@@ -72,6 +72,7 @@ abstract final class _Call<T> {
   static const int _hasValue = 1 << 16;
   static const int _hasCaller = 1 << 17;
   static const int _isOwn = 1 << 18;
+  static const int _hasForgotten = 1 << 19;
 
   bool _is(int flag) => _flags & flag != 0;
 
@@ -212,6 +213,11 @@ abstract final class _Call<T> {
   /// Whether the BEGIN of its transaction goes with it.
   bool get opens => _is(_opens);
   set opens(bool value) => _set(_opens, value);
+
+  /// Whether the server has said once that it no longer has what goes in front
+  /// of it.
+  bool get hasForgotten => _is(_hasForgotten);
+  set hasForgotten(bool value) => _set(_hasForgotten, value);
 
   /// The call that pays in front of this one, which goes out alone.
   _Call<Object?>? payer;
@@ -1369,8 +1375,11 @@ final class PgWireConnection implements PgConnection {
     if (call.cancelled || _isStopped(call) || _status != _idle) {
       return false;
     }
-    if (call.error case PgServerError(code: '26000')) {
-      // The server has it no more: `DEALLOCATE ALL` in a function, for one.
+    if (call.error case PgServerError(code: '26000') when !call.hasForgotten) {
+      // The server has it no more: `DEALLOCATE ALL` in a function, for one. Told
+      // again it has it, so the same answer to that comes from something in
+      // between, and may come for ever.
+      call.hasForgotten = true;
       _hasPlanAsUsual = false;
     } else {
       _plansEachTime = false;
