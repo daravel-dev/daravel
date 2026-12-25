@@ -2611,6 +2611,9 @@ final class ServerEngine {
       unawaited(_drain(force));
     } else if (force) {
       // The drain under way stops waiting, and closes what is left.
+      // What has come to those that are open is not known: closing the socket
+      // closes the idle ones in this very turn.
+      _connections.mayBeUnread = true;
       unawaited(_socket?.finish()); // also when it still takes some in
       _grace?.complete();
       _grace = null;

@@ -741,7 +741,9 @@ void main() {
           client.get('/ping');
           await Future<void>.delayed(const Duration(milliseconds: 20));
         }
-        await Future<void>.delayed(const Duration(milliseconds: 150));
+        // Past the closing of the door, which takes 60 ms on Windows, and the
+        // grace after it.
+        await Future<void>.delayed(const Duration(milliseconds: 500));
         held.single.complete();
         await stopping;
         expect(await client.statuses(), [200]);
@@ -810,6 +812,7 @@ void main() {
     final length = (64 << 10) - head.length - 9;
     client.send('$head$length\r\n\r\n${'b' * length}');
     expect(await client.status(), 200);
+    await settled();
     await engine.stop();
     expect(ends(), {'idle_closed': 1});
   });
