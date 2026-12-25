@@ -83,7 +83,7 @@ jobs:
           java -version
           for cfg in *.cfg; do
             # Needs a recorded run: the job below has them.
-            if [ "$cfg" = QueueTrace.cfg ]; then continue; fi
+            if [[ $cfg = *Trace.cfg ]]; then continue; fi
             echo "::group::${cfg%.cfg}"
             ./check.sh "${cfg%.cfg}"
             echo "::endgroup::"

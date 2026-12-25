@@ -137,11 +137,11 @@ follows from the processors it may use, unless the package's
 
 ### Models in TLA+
 
-The coordinator, the broadcasting servers and the Redis queue have models in
-`packages/*/test_models`, drawn by hand from the code. The `stamps.txt` of a
-model names the functions, SQL and scripts that its steps stand for. When one
-of them changes, `dart run tool/models.dart --check` is red in CI and names
-the steps: look whether each still does what the code does, change the model
+The coordinator, the broadcasting servers, the PostgreSQL client and the Redis
+queue have models in `packages/*/test_models`, drawn by hand from the code. The
+`stamps.txt` of a model names the functions, SQL and scripts that its steps
+stand for. When one of them changes, `dart run tool/models.dart --check` is red
+in CI and names the steps: look whether each still does what the code does, change the model
 where it does not, run its `check.sh` (Java 11), and `mutants.sh` too when you
 changed the model, and then `dart run tool/models.dart --stamp=<model>`. A new
 function that a listed one calls gets a line of its own.
