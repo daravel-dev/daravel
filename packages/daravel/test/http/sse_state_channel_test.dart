@@ -844,32 +844,48 @@ void main() {
 
     test('a heartbeat missed while the response was paused goes out when '
         'it reads on', () async {
-      final source = StreamController<Object?>();
-      addTearDown(source.close);
-      final chunks = <String>[];
-      final client = sseStream(
-        source.stream,
-        heartbeat: const Duration(milliseconds: 250),
-        endStreamWith: null,
-        maxBufferedBytes: null,
-      ).listen((chunk) => chunks.add(utf8.decode(chunk)));
-      addTearDown(client.cancel);
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      client.pause();
-      // Past the beats at 250 and 500 ms, and far from the next: on Windows
-      // each of the waits below takes 16 ms or 32.
-      await Future<void>.delayed(const Duration(milliseconds: 540));
-      chunks.clear();
-      client.resume();
-      await Future<void>.delayed(const Duration(milliseconds: 15));
-      expect(chunks, [': keep-alive\n\n']);
-      // Sent: a pause with no beat missed sends nothing on resume.
-      chunks.clear();
-      client.pause();
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      client.resume();
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      expect(chunks, isEmpty);
+      // An hour, so that it beats when the test says so and not before.
+      const heartbeat = Duration(hours: 1);
+      late void Function() beat;
+      await runZoned(
+        () async {
+          final source = StreamController<Object?>();
+          addTearDown(source.close);
+          final chunks = <String>[];
+          final client = sseStream(
+            source.stream,
+            heartbeat: heartbeat,
+            endStreamWith: null,
+            maxBufferedBytes: null,
+          ).listen((chunk) => chunks.add(utf8.decode(chunk)));
+          addTearDown(client.cancel);
+          await pumpEventQueue();
+          client.pause();
+          chunks.clear();
+          beat();
+          beat();
+          await pumpEventQueue();
+          expect(chunks, isEmpty);
+          client.resume();
+          await pumpEventQueue();
+          expect(chunks, [': keep-alive\n\n']);
+          // Sent: a pause with no beat missed sends nothing on resume.
+          chunks.clear();
+          client.pause();
+          await pumpEventQueue();
+          client.resume();
+          await pumpEventQueue();
+          expect(chunks, isEmpty);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            if (duration == heartbeat) {
+              beat = callback;
+            }
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
     });
 
     test('a publish made while a cut drain waits is encoded at once, even '
