@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import '../database/postgres/pg_time_text.dart';
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
 import '../foundation/php_json_writer.dart';
@@ -605,6 +606,9 @@ final class Response {
     }
     if (value is PhpObject) {
       return value.properties;
+    }
+    if (pgTimeText(value) case final text?) {
+      return text;
     }
     throw JsonUnsupportedObjectError(value);
   }

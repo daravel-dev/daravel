@@ -7,6 +7,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../../foundation/clock.dart';
 import '../../foundation/wall_clock.dart';
+import '../postgres/pg_time_text.dart';
 import '../postgres_infinity.dart';
 import '../query_executor.dart';
 
@@ -224,7 +225,7 @@ final class StringCast extends Cast {
   /// The string cast; use [Cast.string].
   const StringCast();
   @override
-  Object? get(Object? raw) => raw == null ? null : '$raw';
+  Object? get(Object? raw) => raw == null ? null : pgTimeText(raw) ?? '$raw';
   @override
   Object? set(Object? value) => get(value);
 }
