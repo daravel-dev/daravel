@@ -13,7 +13,8 @@ import 'support/cutting_proxy.dart';
 import 'support/store_server.dart';
 
 /// Random transactions, each cut at every message, on PostgreSQL with each
-/// client: a `503` is answered only when the database is as it was before.
+/// client: a `503` is answered only when the database is as it was before,
+/// also when a PgBouncer says that it has lost its server.
 ///
 /// `DARAVEL_TEST_CUTS` is how many cuts each server gets, and
 /// `DARAVEL_TEST_SEED` repeats a run: a failure names its seed.
@@ -58,10 +59,10 @@ void transactionCutTests(
     while (done < cuts) {
       final program = _Program.random(random, isPostgres: bench.isPostgres);
       programs++;
-      await bench.run(program, null, Cut.before);
+      final whole = await bench.run(program, null, Cut.before);
       final messages = bench.proxy.sent;
       for (var at = 0; at < messages; at++) {
-        for (final how in Cut.values) {
+        for (final how in bench.isPostgres ? Cut.values : Cut.plain) {
           final result = await bench.run(program, at, how);
           if (!result.wasCut) {
             continue; // Two at once need not go in the same order.
@@ -71,6 +72,11 @@ void transactionCutTests(
               'seed $seed, program $programs, cut ${how.name} at message $at '
               'of $messages: $program\n${result.status} ${result.error}';
           expect(result.retryAfter, result.status == 503, reason: what);
+          if (result.status == 200 && !'$program'.contains('other')) {
+            // Without its connection nothing is told as done but what is: all
+            // of it, behind the last answer.
+            expect(result.after, whole.after, reason: what);
+          }
           if (result.status == 503) {
             unavailable++;
             expect(result.after, result.before, reason: what);
