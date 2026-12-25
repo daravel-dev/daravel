@@ -54,12 +54,14 @@ void transactionDoubtTests(
   }
 
   /// What the client is told of a transaction of [body], cut at [cutAfter],
-  /// and which orders are saved then.
+  /// and which orders are saved then: they have ten seconds to be [saves], for
+  /// the server may still be at a statement whose client has gone.
   Future<(int, List<Object?>)> answerTo(
     Future<void> Function() body, {
     String? cutAfter,
     int passes = 0,
     bool hidesTransaction = false,
+    int saves = 0,
     Map<String, String> more = const {},
   }) async {
     final proxy = await server.proxy();
@@ -84,9 +86,13 @@ void transactionDoubtTests(
       answer.status == 503 ? isNotNull : isNull,
     );
     final admin = await server.boot();
-    // The server may still be at a statement whose client has gone.
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    final rows = await admin.run(() => DB.table('orders').orderBy('id').get());
+    final waited = Stopwatch()..start();
+    List<Map<String, Object?>> rows;
+    do {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      rows = await admin.run(() => DB.table('orders').orderBy('id').get());
+    } while (rows.length < saves &&
+        waited.elapsed < const Duration(seconds: 10));
     return (answer.status, [for (final row in rows) row['item']]);
   }
 
@@ -97,13 +103,17 @@ void transactionDoubtTests(
       if (isPostgres) '/* it */ End;',
     ]) {
       test('$commit without an answer, and the body $name: no 503', () async {
-        final (status, saved) = await answerTo(() async {
-          await insert('bench');
-          await tolerated(DB.unprepared(commit));
-          if (goesOn) {
-            await insert('stool');
-          }
-        }, cutAfter: commit);
+        final (status, saved) = await answerTo(
+          () async {
+            await insert('bench');
+            await tolerated(DB.unprepared(commit));
+            if (goesOn) {
+              await insert('stool');
+            }
+          },
+          cutAfter: commit,
+          saves: 1,
+        );
         expect(saved, ['bench']);
         expect(status, 500);
       });
@@ -124,6 +134,7 @@ void transactionDoubtTests(
           },
           cutAfter: 'by_item',
           passes: isPostgres ? 0 : 1,
+          saves: isPostgres ? 0 : 1,
         );
         expect(saved, isPostgres ? isEmpty : ['bench']);
         expect(status, isPostgres ? 503 : 500);
@@ -204,10 +215,14 @@ void transactionDoubtTests(
     });
 
     test('a COMMIT behind a comment that a carriage return ends', () async {
-      final (status, saved) = await answerTo(() async {
-        await insert('bench');
-        await DB.unprepared('SELECT 1; -- it\rCOMMIT');
-      }, cutAfter: 'commit');
+      final (status, saved) = await answerTo(
+        () async {
+          await insert('bench');
+          await DB.unprepared('SELECT 1; -- it\rCOMMIT');
+        },
+        cutAfter: 'commit',
+        saves: 1,
+      );
       expect(saved, ['bench']);
       expect(status, 500);
     });
@@ -227,6 +242,7 @@ void transactionDoubtTests(
           await insert('shelf');
         },
         cutAfter: 'shelf',
+        saves: 1,
         more: {'DB_INIT_COMMANDS': 'SET autocommit = 0'},
       );
       expect(saved, ['bench']);
@@ -244,6 +260,7 @@ void transactionDoubtTests(
       },
       cutAfter: 'stool',
       hidesTransaction: true,
+      saves: 2,
     );
     expect(saved, ['bench', 'stool']);
     expect(status, 500);

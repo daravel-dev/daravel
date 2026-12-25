@@ -115,10 +115,19 @@ void unknownOutcomeTests(
     return insert('charge', 'other');
   }
 
-  Future<int> count(String item) async {
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+  /// The orders of [item]; with [atLeast] they have ten seconds to be that many,
+  /// for the server may still be at a statement whose client has gone.
+  Future<int> count(String item, {int atLeast = 0}) async {
     final admin = await server.boot();
-    return admin.run(() => DB.table('orders').where('item', item).count());
+    final waited = Stopwatch()..start();
+    var counted = 0;
+    do {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      counted = await admin.run(
+        () => DB.table('orders').where('item', item).count(),
+      );
+    } while (counted < atLeast && waited.elapsed < const Duration(seconds: 10));
+    return counted;
   }
 
   /// Fails as a deadlock does, which `attempts:` tries again after.
@@ -139,7 +148,7 @@ void unknownOutcomeTests(
       }, attempts: 3),
     );
     expect(runs, 2);
-    expect(await count('desk'), 1);
+    expect(await count('desk', atLeast: 1), 1);
   });
 
   /// Two transactions that meet in their first try, of which the server lets
@@ -173,10 +182,10 @@ void unknownOutcomeTests(
     });
     expect(runs, greaterThan(2));
     expect(committed, 2);
-    expect(await count('desk'), 2);
+    expect(await count('desk', atLeast: 2), 2);
     // As the guide says: what the other connection has confirmed is there once
     // for each try.
-    expect(await count('charge'), runs);
+    expect(await count('charge', atLeast: runs), runs);
   }
 
   test('a deadlock of two is tried again as a whole', () async {
@@ -215,7 +224,7 @@ void unknownOutcomeTests(
     );
     expect(runs, 1);
     expect(heard, ['commit']);
-    expect(await count('desk'), 1);
+    expect(await count('desk', atLeast: 1), 1);
   });
 
   Matcher saysItMayBeLost(String what) => throwsA(
@@ -256,10 +265,10 @@ void unknownOutcomeTests(
       expect(heard, ['rollback']);
       expect(events.last, isA<DbTransactionRolledBack>());
       expect(await count('desk'), 0);
-      expect(await count('charge'), charges);
+      expect(await count('charge', atLeast: charges), charges);
       // The next to use the connection has a clean one.
       await app.run(() => DB.transaction(() => insert('stool')));
-      expect(await count('stool'), 1);
+      expect(await count('stool', atLeast: 1), 1);
     }
 
     for (final (text, statement) in [
@@ -305,7 +314,7 @@ void unknownOutcomeTests(
           );
         }),
       );
-      expect(await count('desk'), 1);
+      expect(await count('desk', atLeast: 1), 1);
       expect(await count('charge'), 0);
     });
 
@@ -406,7 +415,7 @@ void unknownOutcomeTests(
           }),
         );
         expect(committed, 1);
-        expect(await count('desk'), 1);
+        expect(await count('desk', atLeast: 1), 1);
         expect(await count('charge'), 0);
       });
     }
@@ -438,7 +447,7 @@ void unknownOutcomeTests(
           tells
               ? await done
               : await expectLater(done, throwsA(isA<StateError>()));
-          expect(await count('desk'), tells ? 1 : 0);
+          expect(await count('desk', atLeast: tells ? 1 : 0), tells ? 1 : 0);
         },
       );
     }
@@ -466,7 +475,7 @@ void unknownOutcomeTests(
       expect(await DB.table('migrations').count(), 1);
     });
     expect(await count('desk'), 0);
-    expect(await count('chair'), 1);
+    expect(await count('chair', atLeast: 1), 1);
   });
 
   group('of several ends the last one counts:', () {
@@ -599,7 +608,8 @@ void unknownOutcomeTests(
         expect(heard, [saved ? 'commit' : 'rollback']);
         expect([
           for (final item in ['charge', 'desk'])
-            if (await count(item) == 1) item,
+            if (await count(item, atLeast: rows.contains(item) ? 1 : 0) == 1)
+              item,
         ], rows);
       });
     }
@@ -624,7 +634,7 @@ void unknownOutcomeTests(
             await DB.unprepared('DROP PROCEDURE ends_it');
           });
           expect(runs, 1);
-          expect(await count('desk'), rows);
+          expect(await count('desk', atLeast: rows), rows);
         });
       }
     }
@@ -701,7 +711,7 @@ void unknownOutcomeTests(
       }),
     );
     expect(await count('desk'), 0);
-    expect(await count('charge'), 1);
+    expect(await count('charge', atLeast: 1), 1);
   });
 
   for (final end in ['COMMIT', 'ROLLBACK']) {
@@ -716,7 +726,10 @@ void unknownOutcomeTests(
           throwsA(isA<QueryException>()),
         ),
       );
-      expect(await count('desk'), end == 'COMMIT' ? 1 : 0);
+      expect(
+        await count('desk', atLeast: end == 'COMMIT' ? 1 : 0),
+        end == 'COMMIT' ? 1 : 0,
+      );
     });
   }
 
@@ -738,7 +751,7 @@ void unknownOutcomeTests(
       );
     });
     expect(runs, 1);
-    expect(await count('charge'), 1);
+    expect(await count('charge', atLeast: 1), 1);
   });
 
   test('nor when a COMMIT in it may have', () async {
@@ -761,7 +774,7 @@ void unknownOutcomeTests(
       );
     });
     expect(runs, 1);
-    expect(await count('charge'), 1);
+    expect(await count('charge', atLeast: 1), 1);
   });
 
   test('nor when the body has committed itself and begun another', () async {
@@ -778,7 +791,7 @@ void unknownOutcomeTests(
       );
     });
     expect(runs, 1);
-    expect(await count('charge'), 1);
+    expect(await count('charge', atLeast: 1), 1);
   });
 
   test('nor when the error is of work after a commit in it', () async {
@@ -797,7 +810,7 @@ void unknownOutcomeTests(
       );
     });
     expect(runs, 1);
-    expect(await count('charge'), 1);
+    expect(await count('charge', atLeast: 1), 1);
   });
 
   test('a loss with something saved on another connection is no 503', () async {
@@ -835,7 +848,7 @@ void unknownOutcomeTests(
       expect(proxy.cutAfter, isNull);
     }
     expect(await count('desk'), 0);
-    expect(await count('charge'), 3);
+    expect(await count('charge', atLeast: 3), 3);
   });
 
   test('a loss with something kept in the cache there is one, or with nothing '
@@ -891,7 +904,7 @@ void unknownOutcomeTests(
       await insert('stool');
     });
     expect((await send(app)).status, 500);
-    expect(await count('charge'), 1);
+    expect(await count('charge', atLeast: 1), 1);
   });
 
   test(
@@ -923,7 +936,7 @@ void unknownOutcomeTests(
       expect((await send(app, key: 'refused')).status, 422);
       expect((await send(app, key: 'refused')).status, 422);
       expect(runs, 1);
-      expect(await count('charge'), 2);
+      expect(await count('charge', atLeast: 2), 2);
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );
@@ -1005,7 +1018,7 @@ void unknownOutcomeTests(
     expect((await send(app)).status, 422);
     expect((await send(app)).status, 422);
     expect(runs, 1);
-    expect(await count('charge'), 1);
+    expect(await count('charge', atLeast: 1), 1);
   });
 
   test('nor after a transaction around it rolled back, when something was '
@@ -1037,7 +1050,7 @@ void unknownOutcomeTests(
       expect(runs, 1);
     }
     expect(await count('desk'), 0);
-    expect(await count('charge'), 2);
+    expect(await count('charge', atLeast: 2), 2);
   });
 
   test('a transaction around it that is tried again runs it again, also when '
@@ -1057,7 +1070,7 @@ void unknownOutcomeTests(
     expect((await send(app)).status, 200);
     expect((await send(app)).headers['idempotency-replayed'], 'true');
     expect(runs, 2);
-    expect(await count('desk'), 1);
+    expect(await count('desk', atLeast: 1), 1);
 
     // The try after it does not come to the handler.
     runs = 0;
@@ -1089,7 +1102,7 @@ void unknownOutcomeTests(
     around = (route) => route();
     expect((await send(app)).status, 200);
     expect(runs, 2);
-    expect(await count('desk'), 1);
+    expect(await count('desk', atLeast: 1), 1);
   });
 }
 

@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/query_executor.dart' show LostTransaction;
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
@@ -540,7 +541,7 @@ void databaseOutageTests(
     expect(await outage.countOf(server, 'stand'), 0);
     await outage.expectBack();
     await outage.expectMayHaveRun('/cut-after-commit-sql');
-    expect(await outage.countOf(server, 'stand'), 1);
+    expect(await outage.countOf(server, 'stand', atLeast: 1), 1);
     // An error of the body itself is no outage of the database.
     await outage.expectBack();
     await outage.expectMayHaveRun('/api-gone');
@@ -558,10 +559,8 @@ void databaseOutageTests(
       await outage.expectMayHaveRun('/after-schema');
     }
     expect(proxy.cutAfter, isNull);
-    expect(
-      await outage.countOf(server, 'stool'),
-      server.connection == 'pgsql' ? 0 : 1,
-    );
+    final saved = server.connection == 'pgsql' ? 0 : 1;
+    expect(await outage.countOf(server, 'stool', atLeast: saved), saved);
   });
 
   test('so is one after a COMMIT of the application, and a read then is no '
@@ -581,7 +580,7 @@ void databaseOutageTests(
         reason: path,
       );
       proxy.cutAfter = null;
-      expect(await outage.countOf(server, item), saved);
+      expect(await outage.countOf(server, item, atLeast: saved), saved);
     }
     // The first statement of a transaction, and one after an error.
     for (final path in ['/write', '/write-after-error']) {
@@ -612,12 +611,15 @@ void databaseOutageTests(
       final answer = await outage.client.get(path);
       expect(answer.status, 500, reason: path);
       expect(answer.headers['retry-after'], isNull);
+      // Of an outage only the first line in a second is written: this path's own,
+      // with the savepoint around it, or that of the path before.
+      final error = outage.log.records.last.error;
       expect(
-        outage.log.records.last.error,
+        error is LostTransaction ? error.cause : error,
         isA<DatabaseUnreachableException>(),
       );
       proxy.back();
-      expect(await outage.countOf(server, 'sofa'), saved);
+      expect(await outage.countOf(server, 'sofa', atLeast: saved), saved);
     }
   });
 
@@ -674,7 +676,11 @@ void databaseOutageTests(
           isPostgres && refusesAfterCommit && path == '/after-new-begin';
       expect(proxy.cutAfter, isRefused ? isNotNull : isNull, reason: path);
       proxy.cutAfter = null;
-      expect(await outage.countOf(server, 'bench'), saved, reason: path);
+      expect(
+        await outage.countOf(server, 'bench', atLeast: saved),
+        saved,
+        reason: path,
+      );
     }
   });
 
@@ -695,7 +701,7 @@ void databaseOutageTests(
     await outage.expectBack();
     await outage.expectMayHaveRun('/unknown-in-other');
     expect(otherProxy.cutAfter, isNull);
-    expect(await outage.countOf(server, 'stand'), 1);
+    expect(await outage.countOf(server, 'stand', atLeast: 1), 1);
   });
 
   test('a transaction inside one on another connection is a 500 when its own '
@@ -712,7 +718,7 @@ void databaseOutageTests(
     );
     await outage.expectBack();
     await outage.expectMayHaveRun('/other-cut-after-commit-sql');
-    expect(await outage.countOf(server, 'stand'), 1);
+    expect(await outage.countOf(server, 'stand', atLeast: 1), 1);
   });
 
   test('a write the server ends is a 503 when it says so', () async {
