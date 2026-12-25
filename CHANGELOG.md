@@ -81,6 +81,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `HasManyThrough` and `HasOneThrough` reach nothing through a soft deleted model, as in Laravel: the comments on a deleted post are not among the `postComments` of its author. They were there, in the relation, in eager loads, in `whereHas` and in `withCount`.
 - An upload whose body goes on after its end, if only by one more line break, is answered at once. Depending on where the network cut the body, it could wait until the request timed out (30 seconds) and get a `503`. A body that ends right after its last boundary, without the line break there, is read too, as by PHP; it got a `400`.
 - An upload with a part header that is not UTF-8, such as a file name with an accent in Latin-1, gets a `400` that says so. It was a `500`, reported as an error of the application.
+- A daily log file that a full disk or a kill cut off inside a line goes on with a line of its own. The first line written after that was joined to the torn one, so neither could be read as JSON.
 
 ## 1.33.1
 

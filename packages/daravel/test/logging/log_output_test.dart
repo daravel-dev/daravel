@@ -63,6 +63,27 @@ void main() {
       expect(messagesIn(File(path)), ['kept 1', 'kept 2']);
     });
 
+    test('a line that a full disk or a kill cut short takes none of the '
+        'later ones with it', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final handler = DailyFileHandler(dir.path);
+      final file = File(handler.pathFor(day))
+        ..writeAsStringSync('{"message":"whole"}\n{"message":"to');
+      handler
+        ..handle(record(day, 'kept 1'))
+        ..handle(record(day, 'kept 2'));
+      await handler.close();
+      final lines = file.readAsLinesSync();
+      expect(lines.take(2), ['{"message":"whole"}', '{"message":"to']);
+      expect(
+        [
+          for (final line in lines.skip(2))
+            (jsonDecode(line) as Map<String, Object?>)['message'],
+        ],
+        ['kept 1', 'kept 2'],
+      );
+    });
+
     test('memory waiting for the disk is bounded: lines past the limit are '
         'dropped and counted', () async {
       const limit = 64 * 1024;

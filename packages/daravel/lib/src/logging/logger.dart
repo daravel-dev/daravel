@@ -600,6 +600,9 @@ final class DailyFileHandler implements LogHandler {
       try {
         await Directory(p.dirname(path)).create(recursive: true);
         file = await File(path).open(mode: FileMode.append);
+        if (await _endsTorn(file)) {
+          bytes = Uint8List.fromList([0x0a, ...bytes]);
+        }
         if (_root != null) {
           _follow();
         }
@@ -622,6 +625,21 @@ final class DailyFileHandler implements LogHandler {
       _fail(path, error);
       await _closeFile();
       rethrow;
+    }
+  }
+
+  /// Whether [file] ends inside a line: a full disk or a kill cut the last
+  /// write short. The next line would continue it, and be lost as well.
+  static Future<bool> _endsTorn(RandomAccessFile file) async {
+    try {
+      final length = await file.length();
+      if (length == 0) {
+        return false;
+      }
+      await file.setPosition(length - 1);
+      return await file.readByte() != 0x0a;
+    } on FileSystemException {
+      return false; // no plain file: nothing to read back
     }
   }
 
