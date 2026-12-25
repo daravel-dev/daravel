@@ -166,16 +166,13 @@ bool isPoolerInDoubt(Object error) =>
     error.routineName == null &&
     !_notHandedOn.any(error.message.startsWith);
 
-/// The words of a PgBouncer that lost its server in the middle of a message:
-/// it has handed on the first part, and its own error follows where the rest
-/// should be. Null when `bytes[0..end)` has none.
-String? poolerWithin(Uint8List bytes, int end) {
-  final text = latin1.decode(Uint8List.sublistView(bytes, 0, end));
-  return RegExp('(?:FATAL|ERROR)\x00C08P01\x00M([^\x00]*)\x00\x00')
-      .allMatches(text)
-      .lastOrNull
-      ?.group(1);
-}
+/// Whether the words of a PgBouncer that lost its server in the middle of a
+/// message are in `bytes[start..end)`: it has handed on the first part, and its
+/// own error follows where the rest should be. Which words, nobody is told: a
+/// value of the answer can look the same.
+bool isPoolerWithin(Uint8List bytes, int start, int end) =>
+    RegExp('(?:FATAL|ERROR)\x00C08P01\x00M[^\x00]*\x00\x00')
+        .hasMatch(latin1.decode(Uint8List.sublistView(bytes, start, end)));
 
 /// [error], for which [isPoolerInDoubt], as the lost connection that it is.
 pg.PgException lostByPooler(Object error) => pg.PgException(

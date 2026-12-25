@@ -43,12 +43,13 @@ void main() {
   for (final client in PostgresClient.values) {
     group('Client ${client.name}:', () {
       /// The error of [work] when the statement that contains [at] is answered
-      /// with [answer] and the end of the connection.
+      /// with [answer] and the end of the connection, or without that end.
       Future<Object?> told(
         Future<void> Function(DatabaseManager db) work,
         String at,
-        List<int> answer,
-      ) async {
+        List<int> answer, {
+        bool hangsUp = true,
+      }) async {
         final transactions = FakeTransactions();
         final server = await FakePostgres.start(
           onBatch: (session, last) async {
@@ -63,7 +64,9 @@ void main() {
               return transactions.answer(session, last);
             }
             session.send(answer);
-            await session.socket.close();
+            if (hangsUp) {
+              await session.socket.close();
+            }
           },
         );
         final db = DatabaseManager(
@@ -144,19 +147,47 @@ void main() {
         }
       });
 
-      test(
-        'a read, or a statement in a transaction, has done nothing',
-        () async {
-          final lost = Reply.pooler('server conn crashed?');
+      // With the severity ERROR also where the connection goes on after it: what
+      // became of the statement is as unknown.
+      for (final (how, lost, hangsUp) in [
+        ('FATAL', Reply.pooler('server conn crashed?'), true),
+        (
+          'ERROR and the end',
+          Reply.pooler('server conn crashed?', severity: 'ERROR'),
+          true,
+        ),
+        (
+          'ERROR and no end',
+          Reply.pooler('server conn crashed?', severity: 'ERROR'),
+          false,
+        ),
+      ]) {
+        test('$how: a write and a COMMIT are in doubt, a read or a statement '
+            'in a transaction has done nothing', () async {
+          // Where it does not hang up, the next can come.
+          List<int> answer(String status) => [
+            ...lost,
+            if (!hangsUp) ...Reply.ready(status),
+          ];
           expect(
-            await told((db) => db.unprepared('SELECT 1 AS here'), 'here', lost),
+            await told(insert, 'INSERT', answer('I'), hangsUp: hangsUp),
+            isA<UnknownWriteException>(),
+          );
+          expect(
+            await told(
+              (db) => db.unprepared('SELECT 1 AS here'),
+              'here',
+              answer('I'),
+              hangsUp: hangsUp,
+            ),
             isA<DatabaseUnreachableException>(),
           );
           expect(
             await told(
               (db) => db.transaction(() => insert(db)),
               'INSERT',
-              lost,
+              answer('E'),
+              hangsUp: hangsUp,
             ),
             isA<DatabaseUnreachableException>(),
           );
@@ -164,12 +195,13 @@ void main() {
             await told(
               (db) => db.transaction(() => insert(db)),
               'COMMIT',
-              lost,
+              answer('I'),
+              hangsUp: hangsUp,
             ),
             isA<UnknownCommitException>(),
           );
-        },
-      );
+        });
+      }
 
       // `package:postgres` reads what comes then in a way of its own.
       if (client == PostgresClient.daravel) {

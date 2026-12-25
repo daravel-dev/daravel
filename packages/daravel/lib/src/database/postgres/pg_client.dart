@@ -652,7 +652,9 @@ final class PackageConnection extends _PackageSession
       });
     } catch (error) {
       final isRefusal =
-          error is pg.ServerException && error.severity == pg.Severity.error;
+          error is pg.ServerException &&
+          error.severity == pg.Severity.error &&
+          !isPoolerInDoubt(error);
       if (commits && !isRefusal) {
         throw unknownCommit(error);
       }

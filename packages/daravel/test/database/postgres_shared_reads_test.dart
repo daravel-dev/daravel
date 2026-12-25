@@ -473,6 +473,36 @@ void main() {
     }
   });
 
+  test('An answer that cannot be read shows nothing of the one before it, and '
+      'words of a pooler in its rows are none', () async {
+    final server = _Server();
+    final driver = await open(server);
+    server.hold();
+    final first = ask(driver, 99);
+    await until(() => server.asked.length == 1);
+    final reads = all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+    // A `bytea` that somebody else has saved.
+    final value = [...Reply.pooler('server conn crashed? of another').skip(5)];
+    server.answers[0] = (right) => [
+      for (final message in _split(right))
+        ...switch (String.fromCharCode(message.first)) {
+          'T' => Reply.columns({'n': 17}),
+          'D' => Reply.row([value]),
+          _ => message,
+        },
+      ...Reply.message('?', utf8.encode('of another')),
+    ];
+    server.open();
+    expect(await first, 99);
+    final got = await reads;
+    expect(got[0], value);
+    for (final error in got.skip(1)) {
+      expect(error, isA<Exception>());
+      expect('$error', isNot(contains('of another')));
+      expect('$error', contains('not the PostgreSQL protocol'));
+    }
+  });
+
   test('A lost answer is seen at once, whatever the statements around it '
       'close: named, new and nameless ones', () async {
     // Statements of their own, which the server answers all alike.

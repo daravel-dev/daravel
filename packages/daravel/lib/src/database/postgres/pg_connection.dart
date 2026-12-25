@@ -799,8 +799,11 @@ final class PgWireConnection implements PgConnection {
     } on pg.PgException catch (error) {
       _shut(error);
     } catch (error) {
-      final pooler = poolerWithin(_bytes, _end);
-      _shut(pooler == null ? _unreadable('$error') : lostByPooler(pooler));
+      _shut(
+        isPoolerWithin(_bytes, _from, _end)
+            ? lostByPooler('its error stands in the middle of an answer')
+            : _unreadable(error),
+      );
     } finally {
       _isReading = false;
     }
@@ -815,15 +818,27 @@ final class PgWireConnection implements PgConnection {
     }
   }
 
-  static pg.PgException _unreadable(String why) => pg.PgException(
+  /// All that wait on this connection are told, so it says nothing of what was
+  /// read: that may be the answer of another. A [FormatException] shows its
+  /// source.
+  static pg.PgException _unreadable(Object error) => pg.PgException(
     'The server sent something that is not the PostgreSQL protocol, and the '
-    'connection was closed: $why',
+    'connection was closed: '
+    '${error is FormatException ? error.message : error.runtimeType}',
     severity: pg.Severity.fatal,
   );
 
+  /// Where the message before the one being read begins, or that one itself.
+  /// The words of a pooler may have filled up the last of a cut answer, and go
+  /// on behind it; what is before that is of others, or was read rightly.
+  int _from = 0;
+
   /// Reads the messages that are complete.
   void _read() {
+    var before = _at;
     while (!_isClosed && _end - _at >= 5) {
+      _from = before;
+      before = _at;
       final length = _data.getInt32(_at + 1);
       if (length < 4 || _loggingIn != null && length > _maxLoginMessage) {
         throw FormatException('A message of $length bytes.');
@@ -891,7 +906,9 @@ final class PgWireConnection implements PgConnection {
         _ready(_expected(call), _bytes[start]);
       case 0x45: // E, ErrorResponse
         final error = PgServerError.read(_bytes, start, end);
-        if (call == null || endsConnection(error)) {
+        final isInDoubt = isPoolerInDoubt(error);
+        // Up to 1.12 a pooler hangs up after an ERROR too.
+        if (call == null || isInDoubt || endsConnection(error)) {
           if (call != null &&
               call.transaction == null &&
               call.tag.isNotEmpty &&
@@ -903,7 +920,7 @@ final class PgWireConnection implements PgConnection {
               'behind a statement that was done: $error',
             );
           }
-          _shut(isPoolerInDoubt(error) ? lostByPooler(error) : error);
+          _shut(isInDoubt ? lostByPooler(error) : error);
           return;
         }
         if (_reads != null) {
@@ -1455,9 +1472,6 @@ final class PgWireConnection implements PgConnection {
     final error = call.error;
     return error == null
         ? cause
-        : isPoolerInDoubt(error)
-        // Up to 1.12 it was no FATAL.
-        ? lostByPooler(error)
         : _wouldRunAgain(call)
         ? pg.PgException('$pgNotSentAgain: $cause')
         : error;
