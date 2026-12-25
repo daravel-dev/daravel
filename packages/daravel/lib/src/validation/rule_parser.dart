@@ -26,6 +26,9 @@ abstract final class RuleParser {
     List<Object?>() => [
       for (final item in value)
         ...switch (item) {
+          String() when item.contains('|') && _onePattern.hasMatch(item) => [
+            parseOne(item.trim()),
+          ],
           String() => parse(item),
           Rule() => [item],
           RuleBuilder() => item.toList(),
@@ -42,6 +45,14 @@ abstract final class RuleParser {
       'Expected a String, Rule or List',
     ),
   };
+
+  /// A text of a list that is one `regex:/…/` or `not_regex:/…/` and nothing
+  /// more: the first `/` that is not escaped ends the pattern. Its `|` are
+  /// the pattern's, as in Laravel, which asks for a list for that reason.
+  static final RegExp _onePattern = RegExp(
+    r'^\s*(?:not_)?regex:/(?:[^/\\]|\\.)*/[A-Za-z]*\s*$',
+    dotAll: true,
+  );
 
   /// Parses `'required|email|max:255|in:a,b'`.
   static List<Rule> parse(String dsl) {

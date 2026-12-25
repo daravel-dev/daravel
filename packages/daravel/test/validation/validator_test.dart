@@ -571,6 +571,32 @@ void main() {
       expect(RuleParser.parseValue([Rules.required(), 'email']).length, 2);
     });
 
+    test('a | in the pattern of a regex in a list is the pattern\'s', () async {
+      for (final (rule, value, passes) in [
+        (r'regex:/^(foo|bar)$/', 'foo', true),
+        (r'regex:/^(foo|bar)$/', 'baz', false),
+        (r' not_regex:/^(FOO|BAR)$/i ', 'bar', false),
+        (r'not_regex:/^(foo|bar)$/', 'baz', true),
+        (r'regex:/^a\/(b|c)$/', 'a/c', true),
+      ]) {
+        final errors = await errorsOf(
+          {'a': value},
+          {
+            'a': ['required', rule],
+          },
+        );
+        expect(errors.isEmpty, passes, reason: '$rule of $value');
+      }
+      // Rules after the end of the pattern stay rules.
+      expect(
+        RuleParser.parseValue([
+          r'regex:/^[a-z]+$/|max:3',
+          'not_regex:/x/|regex:/y/',
+        ]).map((rule) => rule.name),
+        ['regex', 'max', 'not_regex', 'regex'],
+      );
+    });
+
     test('ValidationException summarizes like Laravel 12', () {
       final one = ValidationException({
         'a': ['The a field is required.'],
