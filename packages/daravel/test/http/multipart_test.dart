@@ -372,4 +372,33 @@ void main() {
       }
     });
   });
+
+  test('one file more than allowed answers 400, and none is left', () async {
+    final temp = Directory.systemTemp.createTempSync('daravel_files_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    Future<MultipartBody> parse(int files, {String name = 'a.txt'}) {
+      final parts = [
+        for (var i = 0; i < files; i++)
+          '--b\r\nContent-Disposition: form-data; name="f$i"; '
+              'filename="$name"\r\n\r\nx\r\n',
+      ];
+      return parseMultipart(
+        Stream.value(utf8.encode('${parts.join()}--b--\r\n')),
+        'b',
+        limits: const MultipartLimits(maxFiles: 2),
+        tempDirectory: temp,
+      );
+    }
+
+    for (final file in (await parse(2)).files) {
+      await file.delete();
+    }
+    await expectLater(parse(3), throwsA(isA<BadRequestHttpException>()));
+    expect(temp.listSync(), isEmpty);
+
+    // Only `filename*` is written as a charset, two quotes and the name.
+    final odd = (await parse(1, name: "it''s%20it.txt")).files.single;
+    expect(odd.clientName, "it''s%20it.txt");
+    await odd.delete();
+  });
 }
