@@ -137,6 +137,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `dartisan make:factory AltPostFactory --model=Post` writes `altPostFactory` to `alt_post_factory.dart`, as Laravel names it by the argument. It wrote `postFactory`, over the factory of the model with `--force`.
 - Models: a `bool` set in a column without a cast is read as `1` or `0` where a number is asked for, as the row gives it on SQLite and MySQL: `Post.create({'published': true})` and then `int get published`, as `model:sync` writes it, was a `TypeError`.
 - The guide: the JSON:API example and the one beside it can stand in one application, and the WebSocket example names the guard that `dartisan new` makes.
+- Presence channels: a connection that subscribed again as another user while it was the only member was in nobody's list, not even its own, and nobody heard it leave.
 
 ## 1.33.1
 

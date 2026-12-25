@@ -160,4 +160,28 @@ void main() {
       'user_count': 0,
     });
   });
+
+  test('a connection that subscribes again as another user is a member', () {
+    final service = ChannelMembershipService();
+    Map<Object?, Object?> join(String socket, String user) =>
+        service.handle('join', {
+              'channel': 'presence-room',
+              'socket': socket,
+              'user_id': user,
+              'user_info': {'name': 'u$user'},
+            })!
+            as Map;
+
+    join('1.1', '1');
+    final again = join('1.1', '2');
+    expect(again['added'], isTrue);
+    expect(again['members'], {
+      '2': {'name': 'u2'},
+    });
+    expect(join('3.1', '3')['members'], hasLength(2));
+    final left =
+        service.handle('leave', {'channel': 'presence-room', 'socket': '1.1'})!
+            as Map;
+    expect(left['removed'], '2');
+  });
 }

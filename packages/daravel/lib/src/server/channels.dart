@@ -183,6 +183,10 @@ final class ChannelMembershipService
       _release(channel, previous?.$1);
       return {'added': false, 'members': null};
     }
+    if (previous != null && previous.$1 != userId) {
+      // Before the list is taken: it ends with its last user.
+      _release(channel, previous.$1);
+    }
     final users = _presence.putIfAbsent(channel, () => {});
     final member = users[userId];
     if (previous != null && previous.$1 == userId) {
@@ -190,7 +194,6 @@ final class ChannelMembershipService
       users[userId] = (member?.$1 ?? 1, userInfo);
       return {'added': false, 'members': _users(channel)};
     }
-    _release(channel, previous?.$1);
     users[userId] = (
       (member?.$1 ?? 0) + 1,
       // The latest connection's info, at the user's first place.
