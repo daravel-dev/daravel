@@ -5,6 +5,7 @@
 
 ### Added
 
+- `dartisan upgrade`, when it moves a project to 1.34, names the files whose SQL may end a transaction (`COMMIT`, `ROLLBACK`, `ABORT`, `END`, `CALL`, `EXECUTE`), except tests and migrations.
 - `BodyEnds`, `BodyEnd` and `SeenEnds` in `package:daravel/database_driver.dart`, for a database driver of a package: its executor can tell `DB.transaction` how the body ended the transaction, as the server says it. Without them the text of the statements counts.
 
 ### Upgrade notes

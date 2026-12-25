@@ -512,9 +512,11 @@ final class UpgradeCommand extends Command<int> {
 /// besides its constraints, one line each: an `HTTP_MAX_QUEUE_DELAY`
 /// below the 500ms default in an `.env` or `.env.*` file (from 1.29 on it
 /// also counts queries waiting for a pooled connection), a Dart file that
-/// names an API or a command 1.31 removed when the move crosses 1.31, and a
-/// test under `test/` that names [from] beside `daravelVersion` (it may pin
-/// it) when [to] is another version.
+/// names an API or a command 1.31 removed when the move crosses 1.31, the
+/// files that register singletons when it crosses 1.33, those whose SQL may end
+/// a transaction when it crosses 1.34, and a test under `test/` that names
+/// [from] beside `daravelVersion` (it may pin it) when [to] is another
+/// version.
 ///
 /// The notes are advice after an upgrade that is done: a file it cannot
 /// read or parse is left out, and links are not followed, into `test/` or
@@ -638,6 +640,29 @@ List<String> upgradeNotes(
       );
     }
   }
+  if (reaches(to, 34) && (from == null || !reaches(from, 34))) {
+    final ends = <String>[];
+    for (final file in _dartFiles(root)) {
+      try {
+        if (!p.isWithin(testsPath, file.path) &&
+            // A migration may end its transaction, as before.
+            p.basename(p.dirname(file.path)) != 'migrations' &&
+            _transactionEnd.hasMatch(file.readAsStringSync())) {
+          ends.add(p.relative(file.path, from: root));
+        }
+      } on Exception {
+        continue;
+      }
+    }
+    if (ends.isNotEmpty) {
+      notes.add(
+        '${(ends..sort()).join(', ')}: may end a transaction with SQL '
+        '(COMMIT, ROLLBACK, or a CALL or EXECUTE that does). In the body of '
+        'DB.transaction a ROLLBACK is a StateError from 1.34 on, no longer a '
+        'success: throw in the body to roll back.',
+      );
+    }
+  }
   if (from != null &&
       from != to &&
       FileSystemEntity.isDirectorySync(testsPath) &&
@@ -665,6 +690,20 @@ List<String> upgradeNotes(
 
 /// A singleton that the project registers.
 final RegExp _singleton = RegExp(r'\.singleton\s*[<(]');
+
+/// SQL in a Dart file that ends a transaction, or may: `COMMIT`, `ROLLBACK`
+/// (not `ROLLBACK TO`), `ABORT` and `END` where a statement begins, and
+/// `CALL` and `EXECUTE`, whose end no text shows. Neither the `END` of a `CASE`
+/// nor a name such as `json['end']`.
+final RegExp _transactionEnd = RegExp(
+  r'''(?:(?:['"]|;|^)\s*(?:commit|rollback|abort)|(?:\(\s*['"]|;\s*)end)'''
+  r'''(?=\s*(?:;|$|and\s+(?:no\s+)?chain\b|'''
+  r'''(?:work|transaction)\b(?!\s+to\b)|['"](?!\s*[:\]])))'''
+  r'''|(?:['"]|;|^)\s*(?:call\s+[\w.`]+\s*[(;]|'''
+  r'''execute\s+(?:immediate\b|[\w`]+\s*(?:;|$|using\b|['"])))''',
+  caseSensitive: false,
+  multiLine: true,
+);
 
 /// What 1.31 removed, as a Dart file names it, and what to do about it.
 /// Only names no application is likely to have of its own; the analyzer
