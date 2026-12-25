@@ -10,30 +10,34 @@ import 'package:test/test.dart';
 
 import 'support/free_port.dart';
 
-Application censusApp() =>
-    Application.configure(basePath: Directory.systemTemp.path)
-        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-        .withLogLevel(LogLevel.critical)
-        .withRouting(
-          apiPrefix: '',
-          api: (router) => router
-            ..get('/ping', (_) => 'pong')
-            ..get('/slow', (_) async {
-              await Future<void>.delayed(const Duration(milliseconds: 600));
-              return 'slow';
-            })
-            ..get('/crash', (_) => Isolate.exit())
-            // In the middle of its drain.
-            ..get('/dies', (_) async {
-              await Future<void>.delayed(const Duration(milliseconds: 400));
-              Isolate.exit();
-            })
-            // Nothing else of this isolate runs any more, its drain neither.
-            ..get('/stuck', (_) {
-              while (true) {}
-            }),
-        )
-        .create();
+Application censusApp() {
+  late final Application app;
+  return app = Application.configure(basePath: Directory.systemTemp.path)
+      .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+      .withLogLevel(LogLevel.critical)
+      .withRouting(
+        apiPrefix: '',
+        api: (router) => router
+          ..get('/ping', (_) => 'pong')
+          ..get('/slow', (_) async {
+            await Future<void>.delayed(const Duration(milliseconds: 600));
+            return 'slow';
+          })
+          ..get('/crash', (_) => Isolate.exit())
+          // In the middle of its drain.
+          ..get('/dies', (_) async {
+            while (!app.draining) {
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+            }
+            Isolate.exit();
+          })
+          // Nothing else of this isolate runs any more, its drain neither.
+          ..get('/stuck', (_) {
+            while (true) {}
+          }),
+      )
+      .create();
+}
 
 /// Its release ends no sooner than a query that nobody answers.
 Application heldApp() =>
