@@ -603,6 +603,28 @@ void main() {
       expect(handOn(open, const [30]), open);
     });
 
+    test('no more than 256 bytes are taken out of a head with upgrade', () {
+      const line = 'Connection: upgrade\r\n';
+      String head(int lines) =>
+          'GET /a HTTP/1.1\r\n${line * lines}Upgrade: h2c\r\n\r\n';
+      const most = 256 ~/ line.length;
+      expect(handOn(head(most), const []), head(0));
+      expect(handOn(head(most + 1), const []), head(most + 1));
+      expect(
+        handOn(head(most + 1), [
+          for (var at = 1; at < head(most + 1).length; at++) at,
+        ]),
+        head(most + 1),
+      );
+      final one = 'GET /a HTTP/1.1\r\nConnection: ${'upgrade,' * 40}\r\n\r\n';
+      expect(handOn(one, const []), one);
+      // The next head of the connection starts anew.
+      expect(
+        handOn('${head(most)}${head(most)}', const []),
+        '${head(0)}${head(0)}',
+      );
+    });
+
     test('a head that is held back is not held without an end', () {
       final framing = RequestFraming();
       final line = latin1.encode('X-Long: ${'a' * 65000}\r\n');

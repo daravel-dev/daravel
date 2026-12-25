@@ -112,8 +112,17 @@ final class RequestFraming {
   /// The first `Content-Length`, as dart:io reads it (-1: it fails).
   int _length = 0;
   bool _upgrade = false;
-  bool _webSocket = false;
   int _hosts = 0;
+
+  /// Whether `upgrade` stays in this head: it is to a WebSocket, or more than
+  /// [_takenOutLimit] would have to go.
+  bool _keepsUpgrade = false;
+
+  /// How many bytes of this head go with `upgrade`. The limits on a head
+  /// (`HTTP_MAX_HEADER_BYTES`) count what `dart:io` read of it, and so
+  /// without these.
+  int _takenOut = 0;
+  static const int _takenOutLimit = 256;
 
   /// Where the line of the header being read begins in the chunk, when its
   /// name is kept.
@@ -499,7 +508,7 @@ final class RequestFraming {
     if (_upgradeLines.isNotEmpty) {
       return _upgradeLines.first.from;
     }
-    if (_webSocket) {
+    if (_keepsUpgrade) {
       return -1;
     }
     switch (_mode) {
@@ -734,11 +743,13 @@ final class RequestFraming {
       case _Header.connection:
         if (_hasUpgrade(bytes, length)) {
           _upgrade = true;
-          if (!_webSocket) {
-            _upgradeLines = [
-              ..._upgradeLines,
-              (from: _lineAt, to: end, line: _lineWithoutUpgrade(length)),
-            ];
+          if (!_keepsUpgrade) {
+            final line = _lineWithoutUpgrade(length);
+            _takenOut += max(0, end - _lineAt - line.length);
+            _keepsUpgrade = _takenOut > _takenOutLimit;
+            _upgradeLines = _keepsUpgrade
+                ? const []
+                : [..._upgradeLines, (from: _lineAt, to: end, line: line)];
           }
         }
         if (!_isKeepAlive(bytes, length)) {
@@ -749,7 +760,7 @@ final class RequestFraming {
             .decode(Uint8List.sublistView(bytes, 0, length))
             .toLowerCase()
             .contains('websocket')) {
-          _webSocket = true;
+          _keepsUpgrade = true;
           _upgradeLines = const [];
         }
       case _Header.other:
@@ -772,7 +783,7 @@ final class RequestFraming {
   /// The end of a head: on to its body, as `dart:io` frames it
   /// (`_HttpParser._headersEnd`), unless it is refused.
   void _headEnd() {
-    _ignoresUpgrade = _upgrade && !_webSocket;
+    _ignoresUpgrade = _upgrade && !_keepsUpgrade;
     if (_transfer && _chunked && (_lengths > 0 || _chunkedCount > 1)) {
       _mode = _Mode.refused;
       return;
@@ -835,7 +846,8 @@ final class RequestFraming {
     _lengths = 0;
     _length = 0;
     _upgrade = false;
-    _webSocket = false;
+    _keepsUpgrade = false;
+    _takenOut = 0;
     _hosts = 0;
   }
 
