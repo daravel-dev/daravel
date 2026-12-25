@@ -78,6 +78,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `request.has('key')` is true for a key that was sent as `null`, as Laravel's: `{"nickname": null}`, or an empty field that `ConvertEmptyStringsToNull` made null. It was false, so an update that asks `has` first could not tell "make it empty" from "leave it" and left the old value.
 - `request.bearerToken()` reads `Authorization: bearer …` whatever the case of the scheme, as Laravel and as the guards here do. It gave `null` for anything but `Bearer`.
 - A route whose fixed part has a space or a letter outside ASCII (`/über-uns`) is found, as in Laravel. The client sends it as `/%C3%BCber-uns`, which was compared with the text of the route as it stood, so it was a 404 unless the route had been written escaped. `router.url` and `router.signedUrl` write such a part escaped too.
+- `HasManyThrough` and `HasOneThrough` reach nothing through a soft deleted model, as in Laravel: the comments on a deleted post are not among the `postComments` of its author. They were there, in the relation, in eager loads, in `whereHas` and in `withCount`.
 
 ## 1.33.1
 

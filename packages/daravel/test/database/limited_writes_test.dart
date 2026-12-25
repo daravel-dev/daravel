@@ -731,6 +731,8 @@ void limitedWriteTests(DatabaseOpener open) {
       expect(await ids((q) => q.whereNull('deleted_at')), [3, 4, 5, 6]);
       expect(await db.table('lw_post_tag').count(), 3);
 
+      // Nothing is reached through a deleted post.
+      await db.table('lw_posts').update({'deleted_at': null});
       final bo = (await ModelQuery(LwUser.definition, db: db).find(2))!;
       expect(await bo.relatedQuery<LwComment>('comments').delete(), 2);
       expect(await db.table('lw_comments').count(), 4);

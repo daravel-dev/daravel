@@ -1126,16 +1126,21 @@ class HasManyThrough<R extends Model> extends Relation<R> {
   @override
   List<String> get parentColumns => [localKey];
 
+  /// The join of the intermediate table. What is soft deleted there is not
+  /// joined, as in Laravel: nothing is reached through it.
+  void Function(JoinBuilder join) _joined(String related) => (join) {
+    final between = through();
+    join.on('${between.table}.$secondLocalKey', '=', related);
+    if (between.softDeletes) {
+      join.where('${between.table}.${between.deletedAt}', '=', null);
+    }
+  };
+
   ModelQuery<R> _base(DatabaseManager db) {
     final throughTable = through().table;
     final query = related.query(db: db);
     query.builder
-      ..join(
-        throughTable,
-        '$throughTable.$secondLocalKey',
-        '=',
-        '${related.table}.$secondKey',
-      )
+      ..join(throughTable, _joined('${related.table}.$secondKey'))
       ..select([
         '${related.table}.*',
         '$throughTable.$firstKey as $throughKeyAlias',
@@ -1203,12 +1208,7 @@ class HasManyThrough<R extends Model> extends Relation<R> {
     final throughTable = through().table;
     final query = _existenceBase(db, parentTable);
     query.builder
-      ..join(
-        throughTable,
-        '$throughTable.$secondLocalKey',
-        '=',
-        '${query.tableName}.$secondKey',
-      )
+      ..join(throughTable, _joined('${query.tableName}.$secondKey'))
       ..whereColumn('$throughTable.$firstKey', '=', '$parentTable.$localKey');
     return query;
   }

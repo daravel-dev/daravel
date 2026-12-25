@@ -62,6 +62,8 @@ import '../../daravel/test/database/query_findings_test.dart'
 import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
 import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
+import '../../daravel/test/database/through_soft_deletes_test.dart'
+    show throughSoftDeletesTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
     show statementStackingTests;
 import '../../daravel/test/database/transaction_cancel_test.dart'
@@ -112,6 +114,7 @@ void main() {
   group('eager loads by keys of two kinds', () => eagerKeyKindTests(open));
   group('writes keep to the query', () => limitedWriteTests(open));
   group('rows of Laravel', () => laravelRowsTests(open));
+  group('through what is deleted', () => throughSoftDeletesTests(open));
   group('one of many', () => oneOfManyTests(open));
   group('a parent without a key', () => relationWithoutKeyTests(open));
   group(
