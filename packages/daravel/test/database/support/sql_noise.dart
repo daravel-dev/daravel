@@ -58,6 +58,14 @@ final class SqlNoise {
     3 || 4 || 5 || 6 || 7 || 8 || 9 => _ends(),
     10 => _makes(),
     11 => _other(),
+    // Refused, and nothing behind it runs.
+    12 when _chance(25) => const ['SELECT * FROM nowhere'],
+    // A comment that is run: nothing behind it is read any more.
+    12 when _isMySql && _chance(60) => [
+      _one(const ['/*! ', '/*!50000 ']),
+      ..._chance(50) ? _select() : _ends(),
+      ' */',
+    ],
     _ => _select(),
   };
 
