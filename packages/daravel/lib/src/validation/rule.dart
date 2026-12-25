@@ -60,7 +60,8 @@ final class ValidationContext {
     this.attributeNames = const <String, String>{},
     this.memo,
   }) : _path = null,
-       _rulePattern = null;
+       _rulePattern = null,
+       dateFormats = const <String, String>{};
 
   /// The context of the attribute at [path], matched by the rule key
   /// [rulePattern]: as the unnamed constructor, with [attribute] and
@@ -79,6 +80,7 @@ final class ValidationContext {
     this.booleans = const <String>{},
     this.attributeNames = const <String, String>{},
     this.memo,
+    this.dateFormats = const <String, String>{},
   }) : _attribute = null,
        pattern = rulePattern.written,
        _rulePattern = rulePattern;
@@ -204,6 +206,12 @@ final class ValidationContext {
   /// size rules (`min`, `max`, `between`, `size`) measure a string by its
   /// numeric value, as Laravel does.
   final bool numeric;
+
+  /// The first format of each attribute with a `date_format` rule, by which
+  /// `after`, `before` and `date_equals` read a date (Laravel's
+  /// `getDateFormat`).
+  @internal
+  final Map<String, String> dateFormats;
 
   /// Concrete attribute path (`items.2.id`).
   String get attribute => _attribute ?? _path!.dotted;

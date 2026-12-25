@@ -12,6 +12,8 @@ import 'rules.dart'
     show
         ArrayRule,
         BooleanRule,
+        DateCompareRule,
+        DateFormatRule,
         ExcludeRule,
         IntegerRule,
         ListRule,
@@ -54,6 +56,9 @@ final class Validator {
   /// `shouldConvertToBoolean` reads `$this->rules` once they are; filled
   /// by [run].
   Set<String> _booleans = const <String>{};
+
+  // ValidationContext.dateFormats, set by each run.
+  Map<String, String> _dateFormats = const <String, String>{};
 
   /// Custom messages keyed by `attribute.rule` or `rule`.
   final Map<String, String> messages;
@@ -158,11 +163,13 @@ final class Validator {
   _Plan _planned() {
     var expanding = false;
     var boolean = false;
+    var compared = false;
     for (final list in rules.values) {
       for (var i = 0; i < list.length; i++) {
         final rule = list[i];
         expanding = expanding || rule is ExpandingRule;
         boolean = boolean || rule is BooleanRule;
+        compared = compared || rule is DateCompareRule;
       }
     }
     final plan = _Plan();
@@ -202,6 +209,14 @@ final class Validator {
               // Laravel's shouldConvertToBoolean compares the whole rule string
               // with `boolean`, so a `boolean:strict` field is not one.
               if (_hasBoolean(rules)) path.dotted,
+          };
+    _dateFormats = !expanding && !compared
+        ? const {}
+        : {
+            for (final _Planned(:path, :rules) in plan.attributes)
+              if (rules.whereType<DateFormatRule>().firstOrNull
+                  case final rule?)
+                path.dotted: rule.formats.first,
           };
     return plan;
   }
@@ -620,6 +635,7 @@ final class Validator {
     booleans: _booleans,
     attributeNames: attributes,
     memo: _memo,
+    dateFormats: _dateFormats,
   );
 
   /// Runs the rules of [planned] from the one at [from] on.

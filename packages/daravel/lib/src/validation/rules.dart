@@ -2903,6 +2903,10 @@ final class DateCompareRule extends Rule {
   /// 3. otherwise the value of another field (`'start_date'`,
   ///    `'items.*.start'`); a value that is not a date fails the rule.
   ///
+  /// With `date_format` on the attribute, the value and the parameter are
+  /// read in its format first, and the other field in that of its own
+  /// `date_format`, when it has one (Laravel's `checkDateTimeOrder`).
+  ///
   /// A parameter that is none of them fails the rule. When it looks like a
   /// date that Laravel's `strtotime` reads and Daravel does not
   /// (`'next monday'`, `'Friday 25 December 2026'`), a warning that names
@@ -2931,8 +2935,17 @@ final class DateCompareRule extends Rule {
 
   @override
   String? passes(ValidationContext c) {
-    final value = parseDate(c.value);
-    final other = _dateParameter(dateOrField) ?? parseDate(c.root(dateOrField));
+    final format = c.dateFormats[c.attribute];
+    final otherFormat = format == null
+        ? null
+        : c.dateFormats[c.resolve(dateOrField)] ?? format;
+    final value = _dateIn(format, c.value);
+    final other =
+        (otherFormat == null
+            ? null
+            : phpDateFromFormat(dateOrField, otherFormat)) ??
+        _dateParameter(dateOrField) ??
+        _dateIn(otherFormat, c.root(dateOrField));
     if (other == null && !c.has(dateOrField)) {
       _warnUnreadDate(dateOrField, c);
     }
@@ -2949,6 +2962,12 @@ final class DateCompareRule extends Rule {
     };
     return ok ? null : operator;
   }
+
+  static DateTime? _dateIn(String? format, Object? value) =>
+      (format != null && (value is String || value is num)
+          ? phpDateFromFormat('$value', format)
+          : null) ??
+      parseDate(value);
 }
 
 // ---------------------------------------------------------------------------
