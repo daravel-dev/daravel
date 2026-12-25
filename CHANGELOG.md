@@ -138,6 +138,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Models: a `bool` set in a column without a cast is read as `1` or `0` where a number is asked for, as the row gives it on SQLite and MySQL: `Post.create({'published': true})` and then `int get published`, as `model:sync` writes it, was a `TypeError`.
 - The guide: the JSON:API example and the one beside it can stand in one application, and the WebSocket example names the guard that `dartisan new` makes.
 - Presence channels: a connection that subscribed again as another user while it was the only member was in nobody's list, not even its own, and nobody heard it leave.
+- Presence channels: a member whose `channel_data` has no `user_info` is `{}` in the list a client gets when it subscribes, as from Laravel Reverb. It was `null`, on which the callback of Echo's `here()` failed when it read a field.
 
 ## 1.33.1
 

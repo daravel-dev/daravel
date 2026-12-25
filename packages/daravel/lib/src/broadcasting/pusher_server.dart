@@ -1374,7 +1374,13 @@ final class _Connection {
                   'presence': {
                     'count': members?.length ?? 0,
                     'ids': members?.keys.toList() ?? const [],
-                    'hash': members ?? const {},
+                    // As Reverb: `{}` for a member without user_info, whose
+                    // fields Echo's here() would read from null.
+                    'hash': {
+                      for (final MapEntry(:key, :value)
+                          in (members ?? const {}).entries)
+                        '$key': value ?? const <String, Object?>{},
+                    },
                   },
                 }
               : <String, Object?>{},

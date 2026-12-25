@@ -436,6 +436,29 @@ void main() {
     await teo.close();
   });
 
+  test('a member without user_info has an empty one in the list', () async {
+    final client = await connect();
+    const data = '{"user_id":"9"}';
+    final joined = await client.subscribe(
+      'presence-chat.1',
+      auth: PusherSignature.authorizeChannel(
+        key: appKey,
+        secret: appSecret,
+        socketId: client.socketId,
+        channel: 'presence-chat.1',
+        channelData: data,
+      )['auth']!,
+      channelData: data,
+    );
+    // As Reverb: Echo's here() reads the fields of each.
+    expect((jsonDecode(joined['data']! as String) as Map)['presence'], {
+      'count': 1,
+      'ids': ['9'],
+      'hash': {'9': <String, Object?>{}},
+    });
+    await client.close();
+  });
+
   test('member events another server sent late are not repeated', () async {
     // Across servers a member event can arrive after the subscription's
     // snapshot already holds its change (it travelled through the relay);
