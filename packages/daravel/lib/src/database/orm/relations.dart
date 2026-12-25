@@ -1458,7 +1458,9 @@ final class MorphTo extends Relation<Model> {
     final byType = <String, List<Model>>{};
     for (final parent in parents) {
       final type = parent.attributes[morphType];
-      if (type == null || parent.attributes[foreignKey] == null) {
+      // An empty type points at nothing, as in Laravel: what a NOT NULL column
+      // holds for no owner.
+      if (type == null || type == '' || parent.attributes[foreignKey] == null) {
         parent.setRelation(name, null);
         continue;
       }

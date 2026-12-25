@@ -272,6 +272,28 @@ void laravelRowsTests(DatabaseOpener open) {
         );
       });
     }
+
+    test('a MorphTo whose type is an empty text is null', () async {
+      await db.table('lr_notes').insert([
+        {'id': 2, 'about_type': '', 'about_id': 0},
+        {'id': 3, 'about_type': null, 'about_id': null},
+      ]);
+      final notes = await _Note.definition
+          .query(db: db)
+          .with_(['about'])
+          .orderBy('id')
+          .get();
+      expect(
+        [
+          for (final note in notes)
+            note.related<_User?>('about')?.getAttr<int>('id'),
+        ],
+        [1, null, null],
+      );
+      final note = (await _Note.definition.query(db: db).find(2))!;
+      await note.load('about');
+      expect(note.related<_User?>('about'), isNull);
+    });
   });
 }
 
@@ -328,6 +350,9 @@ final class _Note extends Model {
     table: 'lr_notes',
     factory: _Note.new,
     timestamps: false,
+    relations: {
+      'about': () => MorphTo(types: [() => _User.definition]),
+    },
   );
   @override
   ModelDefinition<_Note> get modelDefinition => definition;
