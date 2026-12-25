@@ -1203,12 +1203,12 @@ final class PgWireConnection implements PgConnection {
         tag.startsWith('CREATE') ||
         tag.startsWith('SELECT') && call.statement.hints.into) {
       // A new table too: it hides one of a schema later in the search path.
-      _statements.generation++;
+      _statements.changed();
       _hasChangedTables = true;
     } else if (_hasChangedTables && (tag == 'COMMIT' || tag == 'ROLLBACK')) {
       // What was prepared since then saw them as they are not, here before a
       // rollback, also one to a savepoint, or elsewhere before the commit.
-      _statements.generation++;
+      _statements.changed();
     } else if (_hasMadeTemporary && (tag == 'COMMIT' || tag == 'ROLLBACK')) {
       // It may be gone, and what was prepared since then has its types.
       _prepareAgain();
@@ -1353,7 +1353,7 @@ final class PgWireConnection implements PgConnection {
           // the other connections keep is old too. Not only `cached plan must
           // not change result type`: the types of its parameters are those
           // from when it was prepared.
-          _statements.generation++;
+          _statements.changed();
         }
         if (code != null && status == _idle) {
           // Nothing has run, so it is prepared again and runs now. Inside a
@@ -1381,7 +1381,7 @@ final class PgWireConnection implements PgConnection {
         }
       }
     } else if (call.asks && call.error == null) {
-      _statements.generation++;
+      _statements.changed();
     }
     final cancelling = _cancelling;
     _cancelling = null;
@@ -1885,12 +1885,12 @@ final class PgWireConnection implements PgConnection {
       }
     }
     if (keeps) {
-      _statements.renew();
+      final since = transaction?.since ?? _statements.now();
       call
         ..named = true
         ..generation = _statements.generation;
       String? oldest;
-      if (kept != null && kept.generation == _statements.generation) {
+      if (kept != null && _statements.isGood(kept.generation, since)) {
         // It is written again when the server has it no more ([_ready]).
         parameters = call.freeze(parameters);
         if (_prepared.length >= _settings.keptStatements) {
@@ -3053,6 +3053,13 @@ final class _WireTransaction implements PgSession, PgSavepoints {
   /// Whether a name may stand for another table in it than outside, since a
   /// `SET LOCAL search_path` for one: then it keeps and uses nothing by name.
   bool mayRename = false;
+
+  /// The [PgStatements.generation] of its first statement that is kept. None is
+  /// prepared again for its age after its first run in here: a table that
+  /// somebody else has created meanwhile would take the name of the one that
+  /// this transaction has written to. At its first run it is, or one that runs
+  /// in transactions only would never be.
+  late final int since = _connection._statements.now();
 
   /// Whether a statement of its body may have ended it and begun another, or
   /// gone back to a savepoint of its own: those set by `DB.transaction` may be

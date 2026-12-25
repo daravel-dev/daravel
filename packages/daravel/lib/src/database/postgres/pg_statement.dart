@@ -210,13 +210,27 @@ final class PgStatements {
 
   /// Goes up when a table may have changed: what a connection prepared before
   /// is prepared again. A change made by another process is found out by the
-  /// error of the first statement that meets it, or by nothing ([renew]).
-  int generation = 0;
+  /// error of the first statement that meets it, or by nothing ([now]).
+  int get generation => _generation;
+  int _generation = 0;
+
+  /// The [generation] that began because a table may have changed, not for its
+  /// age.
+  int _changed = 0;
+
+  /// A table may have changed.
+  void changed() => _changed = ++_generation;
+
+  /// Whether a statement prepared in [prepared] is still good for one that
+  /// takes all since [since]: the [generation] of now, or in a transaction the
+  /// one in which it began to use what is kept.
+  bool isGood(int prepared, int since) =>
+      prepared >= since && prepared >= _changed;
 
   /// When [generation] went up for its age, as [pgNow] counts.
   int _since = pgNow();
 
-  /// Begins another [generation] when this one is a minute old.
+  /// The [generation], and another one when this one is a minute old.
   ///
   /// Another process can change a table so that a kept statement goes on
   /// without an error, and wrongly: it creates one that hides it in the
@@ -224,12 +238,13 @@ final class PgStatements {
   /// still compares the time of day. The server says nothing of either, and a
   /// connection can live for hours. To prepare a statement once a minute costs
   /// next to nothing.
-  void renew() {
+  int now() {
     final now = pgNow();
     if (now - _since >= (debugMaxAge?.inMicroseconds ?? _maxAge)) {
       _since = now;
-      generation++;
+      _generation++;
     }
+    return _generation;
   }
 
   static const int _maxAge = 60 * 1000000;
