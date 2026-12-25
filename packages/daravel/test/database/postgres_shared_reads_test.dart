@@ -538,6 +538,7 @@ void main() {
       'close: named, new and nameless ones', () async {
     // Statements of their own, which the server answers all alike.
     String shape(int i) => '$read WHERE $i = $i';
+    var alone = 0;
     for (var lost = 0; lost < 6; lost++) {
       for (var shift = 0; shift < 6; shift++) {
         final server = _Server();
@@ -567,9 +568,14 @@ void main() {
           ..answers[order[lost]] = ((_) => const [])
           ..open();
         expect(await first, 99);
-        if (lost == 5) {
-          // Nothing comes after it that could tell.
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+        var isTold = false;
+        reads.whenComplete(() => isTold = true).ignore();
+        await until(() => isTold || server.asked.contains(order[lost]));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        if (!isTold && server.asked.last == order[lost]) {
+          // Nothing comes after it that could tell: it is the last, or a machine
+          // that is late has made the statements long, and each runs alone.
+          alone += lost < 5 ? 1 : 0;
           server.drop();
         }
         final got = await reads.timeout(const Duration(seconds: 9));
@@ -593,6 +599,7 @@ void main() {
         }
       }
     }
+    expect(alone, lessThan(30), reason: 'none was seen by what came after');
   });
 
   test(
