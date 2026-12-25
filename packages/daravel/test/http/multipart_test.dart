@@ -298,6 +298,25 @@ void main() {
       expect(temp.listSync(), isEmpty);
     });
 
+    test('a part header that is not UTF-8 answers 400', () async {
+      // As a client writes the name `café.txt` in Latin-1.
+      final body = latin1.encode(
+        '--$boundary\r\nContent-Disposition: form-data; name="doc"; '
+        'filename="caf\xe9.txt"\r\n\r\nx\r\n--$boundary--\r\n',
+      );
+      await expectLater(
+        parseMultipart(Stream.value(body), boundary, tempDirectory: temp),
+        throwsA(
+          isA<BadRequestHttpException>().having(
+            (e) => e.message,
+            'message',
+            'Malformed multipart body: a part header is not UTF-8.',
+          ),
+        ),
+      );
+      expect(temp.listSync(), isEmpty);
+    });
+
     test('a complete body in any chunking still parses', () async {
       final content = List<int>.filled(3000, 7);
       final whole = <int>[

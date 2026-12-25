@@ -373,6 +373,10 @@ Object _bodyError(Object error) => switch (error) {
   MimeMultipartException(:final message) => BadRequestHttpException(
     'Malformed multipart body: $message',
   ),
+  // What package:mime throws for the name or the value of a part's header.
+  FormatException() => const BadRequestHttpException(
+    'Malformed multipart body: a part header is not UTF-8.',
+  ),
   // The source dropped or failed while the body arrived. The body of a
   // [Request] reports that as an [HttpException] of its own, handed on
   // below; this is for a stream that comes from elsewhere.
