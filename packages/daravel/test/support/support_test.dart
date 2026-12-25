@@ -34,6 +34,14 @@ void main() {
       expect(Str.lcfirst('Daravel'), 'daravel');
     });
 
+    test('snake and kebab of words in lower case', () {
+      expect(Str.snake('foo bar'), 'foo_bar');
+      expect(Str.kebab(' foo \t bar baz '), 'foo-bar-baz');
+      expect(Str.snake('foo_bar baz'), 'foo_bar_baz');
+      expect(Str.snake('foo-bar'), 'foo-bar');
+      expect(Str.snake(' '), '');
+    });
+
     test('slug', () {
       expect(Str.slug('Hello World!'), 'hello-world');
       expect(Str.slug('  Laravel & Dart -- 2026 '), 'laravel-dart-2026');

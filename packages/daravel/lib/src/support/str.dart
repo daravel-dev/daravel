@@ -20,7 +20,8 @@ abstract final class Str {
 
   /// `fooBar` / `Foo Bar` → `foo_bar` (Laravel `Str::snake`).
   static String snake(String value, [String delimiter = '_']) {
-    if (value.toLowerCase() == value) {
+    // Without space, a text in lower case is its own answer.
+    if (value.toLowerCase() == value && !value.contains(_whitespace)) {
       return value;
     }
     final joined = ucwords(value).replaceAll(_whitespace, '');
