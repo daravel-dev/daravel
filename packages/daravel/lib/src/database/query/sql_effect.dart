@@ -387,7 +387,7 @@ abstract final class SqlEffect {
       return switch (_effectOf(words, sql, dialect, isCertain: isCertain)) {
         TransactionEffect.none => EndStep(
           EndStepKind.goesBack,
-          savepoint: _savepointIn(rest),
+          savepoint: rest.lastOrNull,
         ),
         TransactionEffect.rollsBack => EndStep(
           chains ? EndStepKind.rollsBackAndBegins : EndStepKind.rollsBack,
@@ -414,12 +414,12 @@ abstract final class SqlEffect {
       return switch (first) {
         'savepoint' => EndStep(
           EndStepKind.setsSavepoint,
-          savepoint: _savepointIn(rest),
+          savepoint: rest.lastOrNull,
         ),
         'release' => EndStep(
           EndStepKind.releases,
           name: 'RELEASE',
-          savepoint: _savepointIn(rest),
+          savepoint: rest.lastOrNull,
         ),
         _ => const EndStep(EndStepKind.none),
       };
@@ -444,13 +444,6 @@ abstract final class SqlEffect {
             name: first.toUpperCase(),
           );
   }
-
-  /// The name at the end of `ROLLBACK TO` or `RELEASE` with [rest] behind it;
-  /// null when it is not certain.
-  static String? _savepointIn(List<String> rest) => switch (rest.lastOrNull) {
-    'to' || 'savepoint' || '' => null,
-    final name => name,
-  };
 
   /// The words of what can roll back.
   static const Set<String> _wordsBack = {
