@@ -232,10 +232,10 @@ final class GracefulServerSocket extends StreamView<Socket>
   void _listenLess() {
     for (final socket in _more) {
       // Kept until it is closed: who closes them all waits for it as well.
-      _subscriptions[socket]!.cancel().then(
-        (_) => _subscriptions.remove(socket),
-        onError: (Object _) {},
-      );
+      _subscriptions[socket]!
+          .cancel()
+          .whenComplete(() => _subscriptions.remove(socket))
+          .ignore();
     }
     _more.clear();
   }
@@ -534,11 +534,8 @@ final class GracefulServerSocket extends StreamView<Socket>
       final half = within ~/ 2;
       await _takeIn(half < lastCall ? half : lastCall);
     }
-    final closed = _closeListeners();
-    // However late it is: until then nothing has told them to close.
-    await _binding;
     final left = within - watch.elapsed;
-    await Future.any([closed, _isFinishing.future])
+    await Future.any([_closeListeners(), _isFinishing.future])
         .timeout(left.isNegative ? Duration.zero : left, onTimeout: () {});
     _isLastCall = false;
     if (_waiting.isEmpty) {
@@ -664,8 +661,10 @@ final class GracefulServerSocket extends StreamView<Socket>
   Future<void> _closeListeners() {
     Future<void> close() =>
         Future.wait([for (final socket in _subscriptions.keys) socket.close()]);
-    // To bind the port while it is being closed could open it anew.
-    final binding = _binding;
+    // To bind the port while it is being closed could open it anew. `dart:io`
+    // is done with that in this turn of the event loop. No end waits for
+    // longer: [_bindMore] closes what comes later.
+    final binding = _binding?.timeout(Duration.zero, onTimeout: () {});
     return _closing ??=
         (binding == null ? close() : binding.then((_) => close())).then<void>(
           (_) {},

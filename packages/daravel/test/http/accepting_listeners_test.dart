@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/graceful_server_socket.dart';
 import 'package:test/test.dart';
 
@@ -148,30 +149,38 @@ void main() {
       expect(port.listening, all);
     });
 
+    test('its end waits for one that is being bound, which would open the '
+        'port anew', () async {
+      await bind();
+      socket.isHurried = true;
+      await socket.finish();
+      expect(port.bound, 0);
+      expect(port.isOpenedAnew, isFalse);
+    });
+
     for (final isForced in [false, true]) {
-      test('a stop while it binds another returns when nobody listens'
-          '${isForced ? ', also when it is cut short' : ''}', () async {
+      test('a stop does not wait for a bind that never answers'
+          '${isForced ? ', nor when it is cut short' : ''}', () async {
         await bind();
         final held = port.holdNextBind();
         await untilItBinds(held);
-        var isOver = false;
-        final stopped = socket
-            .stopAccepting(
-              within: Duration(milliseconds: isForced ? 5000 : 10),
-              room: () => 0,
-            )
-            .then((_) => isOver = true);
+        final clock = Stopwatch()..start();
+        final stopped = socket.stopAccepting(
+          within: Duration(seconds: isForced ? 60 : 5),
+          room: () => 0,
+        );
         final finished = isForced ? socket.finish() : null;
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        // While it is still open: to bind it once it is closed opens it anew.
-        expect(port.bound, greaterThan(0));
-        expect(isOver, isFalse);
-        held.letGo();
-        await stopped;
-        await finished;
+        await stopped.timeout(const Duration(seconds: 10));
+        await finished?.timeout(const Duration(seconds: 10));
+        expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
         expect(port.bound, 0);
-        expect(port.isOpenedAnew, isFalse);
+        // It answers after all: closed, and never listened to.
+        held.letGo();
+        await pumpEventQueue();
+        expect(port.last, isNot(port.first));
         expect(port.last.hasListened, isFalse);
+        expect(port.bound, 0);
+        await socket.finish().timeout(const Duration(seconds: 10));
       });
     }
 
@@ -304,6 +313,64 @@ void main() {
     expect(bound, GracefulServerSocket.listeners);
   }, testOn: 'linux');
 
+  for (final (how, force, again) in [
+    ('', false, false),
+    (' when it is forced', true, false),
+    (' when it is forced on the way', false, true),
+  ]) {
+    test('a server stops in its time where a bind never answers$how', () async {
+      final app = Application.configure(basePath: Directory.systemTemp.path)
+          .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+          .withLogLevel(LogLevel.critical)
+          .create();
+      await app.boot();
+      addTearDown(app.shutdown);
+      var bound = 0;
+      final engine = ServerEngine(
+        app,
+        ServeOptions(
+          host: '127.0.0.1',
+          port: 0,
+          engine: 'io',
+          shutdownTimeout: Duration(seconds: again ? 60 : 4),
+          handleSignals: false,
+        ),
+        kernel: app.kernel,
+        logger: Logger(minimumLevel: LogLevel.critical),
+      );
+      await IOOverrides.runZoned(
+        engine.start,
+        serverSocketBind:
+            (address, port, {backlog = 0, v6Only = false, shared = false}) =>
+                ++bound > 1
+                ? Completer<ServerSocket>().future
+                : Zone.root.run(
+                    () => ServerSocket.bind(
+                      address,
+                      port,
+                      backlog: backlog,
+                      v6Only: v6Only,
+                      shared: shared,
+                    ),
+                  ),
+      );
+      final port = engine.port!;
+      final clock = Stopwatch()..start();
+      final stopped = engine.stop(force: force);
+      if (again) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        unawaited(engine.stop(force: true));
+      }
+      await stopped.timeout(const Duration(seconds: 10));
+      expect(clock.elapsed, lessThan(const Duration(seconds: 4)));
+      expect(bound, force ? 1 : 2);
+      await expectLater(
+        Socket.connect('127.0.0.1', port),
+        throwsA(isA<SocketException>()),
+      );
+    }, testOn: 'linux');
+  }
+
   test('nobody who connects is lost, however often it changes', () async {
     final socket = await GracefulServerSocket.bind(
       '127.0.0.1',
@@ -385,6 +452,7 @@ final class _Port {
   _Held holdClosing() => closing = _Held();
 
   Future<ServerSocket> bind(int backlog, {required bool isShared}) async {
+    await null; // As dart:io, which looks at the address first.
     final held = _held;
     _held = null;
     if (held != null) {
