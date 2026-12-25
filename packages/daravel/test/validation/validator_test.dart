@@ -810,6 +810,32 @@ void numericSizeTests() {
     expect((await code.validate()).integer('n'), 7);
   });
 
+  test('a size rule beside numeric or integer speaks of a number, whatever was '
+      'sent', () async {
+    for (final value in <Object?>[
+      'abc',
+      true,
+      null,
+      <Object?>[1],
+    ]) {
+      expect(
+        (await errorsOf({'age': value}, {'age': 'integer|min:18'}))['age'],
+        [
+          'The age field must be an integer.',
+          'The age field must be at least 18.',
+        ],
+        reason: '$value',
+      );
+    }
+    expect(
+      (await errorsOf({'age': 'x'}, {'age': 'numeric|gt:3'}))['age']!.last,
+      'The age field must be greater than 3.',
+    );
+    expect((await errorsOf({'age': 'x'}, {'age': 'min:18'}))['age'], [
+      'The age field must be at least 18 characters.',
+    ]);
+  });
+
   test('in beside array is about each element', () async {
     const rules = {'tags': 'array|in:php,dart,1'};
     for (final tags in <Object?>[

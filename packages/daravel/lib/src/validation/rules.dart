@@ -1771,9 +1771,13 @@ int? _sizeAgainst(ValidationContext c, num bound) {
   return limit == null ? 0 : exact!.compareTo(limit);
 }
 
+/// Which message a size rule gives: with a `numeric` or `integer` rule on
+/// the attribute that of a number, whatever was sent, as Laravel's
+/// `getAttributeType` (`min:18` of `"abc"` is "at least 18", not "18
+/// characters"); else the one for [value].
 String _sizeKind(Object? value, {bool numeric = false}) => switch (value) {
+  _ when numeric => 'numeric',
   num() => 'numeric',
-  String() when numeric && num.tryParse(value.trim()) != null => 'numeric',
   UploadedFile() => 'file',
   List<Object?>() || Map<Object?, Object?>() => 'array',
   _ => 'string',

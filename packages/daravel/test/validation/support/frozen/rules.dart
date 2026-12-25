@@ -1631,8 +1631,9 @@ num? sizeOf(Object? value, {bool numeric = false}) => switch (value) {
 };
 
 String _sizeKind(Object? value, {bool numeric = false}) => switch (value) {
+  // FROZEN: beside `numeric` or `integer` always that of a number (1.34).
+  _ when numeric => 'numeric',
   num() => 'numeric',
-  String() when numeric && num.tryParse(value.trim()) != null => 'numeric',
   UploadedFile() => 'file',
   List<Object?>() || Map<Object?, Object?>() => 'array',
   _ => 'string',
