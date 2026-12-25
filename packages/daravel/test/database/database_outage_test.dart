@@ -231,7 +231,8 @@ void keptStatementTests(StoreServer server, {required String client}) {
     proxy.cutAfter = 'lamp';
     await outage.expectMayHaveRun('/insert');
     expect(proxy.cutAfter, isNull);
-    expect(await outage.countOf(server, 'lamp'), sendsAgain ? 6 : 5);
+    final lamps = sendsAgain ? 6 : 5;
+    expect(await outage.countOf(server, 'lamp', atLeast: lamps), lamps);
     await outage.expectBack();
     proxy.cutAfter = 'lamp';
     await outage.expectUnavailable('/find/lamp');
@@ -245,7 +246,7 @@ void keptStatementTests(StoreServer server, {required String client}) {
     proxy.cutAfter = 'insert into';
     await outage.expectMayHaveRun('/insert');
     expect(proxy.cutAfter, isNull);
-    expect(await outage.countOf(server, 'lamp'), 6);
+    expect(await outage.countOf(server, 'lamp', atLeast: 6), 6);
   }, skip: sendsAgain ? null : 'this client sends nothing by itself');
 
   test('prepared again, and the server ends the session before it has it: '
@@ -260,7 +261,7 @@ void keptStatementTests(StoreServer server, {required String client}) {
       };
     await outage.expectUnavailable('/insert');
     expect(proxy.holdAt, isNull);
-    expect(await outage.countOf(server, 'lamp'), 5);
+    expect(await outage.countOf(server, 'lamp', atLeast: 5), 5);
   }, skip: sendsAgain ? null : 'this client sends nothing by itself');
 
   test('prepared again and then lost: a read is a 503', () async {
@@ -638,7 +639,8 @@ void databaseOutageTests(
     await outage.expectMayHaveRun('/write-in-other-after-commit-sql');
     expect(proxy.cutAfter, refusesAfterCommit ? isNotNull : isNull);
     proxy.cutAfter = null;
-    expect(await outage.countOf(server, 'stool'), refusesAfterCommit ? 0 : 1);
+    final stools = refusesAfterCommit ? 0 : 1;
+    expect(await outage.countOf(server, 'stool', atLeast: stools), stools);
   });
 
   test('a transaction that was committed and opened again is no longer one '

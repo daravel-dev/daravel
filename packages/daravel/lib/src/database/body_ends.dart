@@ -348,6 +348,11 @@ final class _State {
   /// What may have ended it since the state was known.
   final List<EndStep> _unsure = [];
 
+  /// SQLite: the savepoints that are set, when the first of them has begun the
+  /// transaction that is open; the `RELEASE` of that one saves. Null when none
+  /// has, or one is not known by its name.
+  List<String>? _savepoints;
+
   _State copy() => _State()
     ..last = last
     ..name = name
@@ -356,6 +361,7 @@ final class _State {
     .._isPart = _isPart
     ..isOpen = isOpen
     ..isFailed = isFailed
+    .._savepoints = _savepoints?.toList()
     .._unsure.addAll(_unsure);
 
   String? get reason => switch (last) {
@@ -383,6 +389,7 @@ final class _State {
     _isRefused = isRefused;
     _isPart = isPart;
     _unsure.clear();
+    _savepoints = null;
   }
 
   void close(BodyEnd how, String? name) {
@@ -414,6 +421,9 @@ final class _State {
 
     switch (step.kind) {
       case EndStepKind.none || EndStepKind.goesBack:
+        if (step.kind == EndStepKind.goesBack) {
+          _isSetAt(step.savepoint, isKept: true);
+        }
         if (told != null) {
           agree(isOpen: told);
         }
@@ -432,13 +442,26 @@ final class _State {
       case EndStepKind.begins:
         if (dialect.isMySqlFamily) {
           commits();
+        } else if (dialect == SqlDialect.sqlite && _unsure.isNotEmpty) {
+          // It refuses one within another: a RELEASE has ended that before.
+          agree(isOpen: false);
         }
+        _savepoints = null;
         isOpen = told ?? true;
       case EndStepKind.changesSchema:
         commits();
         isOpen = told ?? false;
       case EndStepKind.setsSavepoint:
+        if (step.savepoint case final name?) {
+          wasOpen ? _savepoints?.add(name) : _savepoints = [name];
+        } else {
+          _savepoints = null;
+        }
         isOpen = told ?? true;
+      case EndStepKind.releases
+          when _savepoints != null && _isSetAt(step.savepoint) == 0:
+        commits();
+        isOpen = told ?? false;
       case EndStepKind.releases || EndStepKind.maySave || EndStepKind.mayEnd:
         if (hasClosed) {
           _unsure.add(step);
@@ -452,6 +475,20 @@ final class _State {
         }
     }
     isFailed = false; // Else only a ROLLBACK or a COMMIT would have run.
+  }
+
+  /// Where the savepoint [name] is in [_savepoints], the last of that name.
+  /// Those behind it are gone, and with [isKept] only those. Null when nobody
+  /// can say.
+  int? _isSetAt(String? name, {bool isKept = false}) {
+    final all = _savepoints;
+    final at = name == null || all == null ? -1 : all.lastIndexOf(name);
+    if (at < 0) {
+      _savepoints = null;
+      return null;
+    }
+    all!.length = isKept ? at + 1 : at;
+    return at;
   }
 
   /// Whether one is open is known now, whatever the text says.

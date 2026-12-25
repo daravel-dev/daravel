@@ -538,8 +538,8 @@ void main() {
       'close: named, new and nameless ones', () async {
     // Statements of their own, which the server answers all alike.
     String shape(int i) => '$read WHERE $i = $i';
-    var alone = 0;
     for (var lost = 0; lost < 6; lost++) {
+      var alone = 0;
       for (var shift = 0; shift < 6; shift++) {
         final server = _Server();
         final driver = await open(server);
@@ -575,8 +575,11 @@ void main() {
         if (!isTold && server.asked.last == order[lost]) {
           // Nothing comes after it that could tell: it is the last, or a machine
           // that is late has made the statements long, and each runs alone.
-          alone += lost < 5 ? 1 : 0;
           server.drop();
+          if (lost < 5) {
+            expect(++alone, lessThan(10), reason: 'lost $lost, shift $shift');
+            shift--; // What comes after it has to tell, so once more.
+          }
         }
         final got = await reads.timeout(const Duration(seconds: 9));
         for (final (at, value) in got.indexed) {
@@ -585,7 +588,13 @@ void main() {
             at < lost
                 ? order[at]
                 : anyOf(
-                    isA<Exception>(),
+                    // Seen by what came after it, or by the end of the
+                    // connection, and not by a time that was over.
+                    predicate(
+                      (got) => '$got'.contains('not the PostgreSQL protocol'),
+                      'an answer in the place of another',
+                    ),
+                    isA<DatabaseUnreachableException>(),
                     // On a machine that is late a statement counts as long and
                     // runs alone: not sent yet, it goes to a new connection.
                     predicate(
@@ -599,7 +608,6 @@ void main() {
         }
       }
     }
-    expect(alone, lessThan(30), reason: 'none was seen by what came after');
   });
 
   test(

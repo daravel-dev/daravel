@@ -227,6 +227,12 @@ const _everywhere = {
   // Its small letter is two in some languages.
   "SELECT 'İİİİİİİİİİİİ'; ROLLBACK": '. r',
   "SELECT 'İstanbul, IĞDIR, ışık'; {m}": '. w',
+  // Two backslashes are the same to all of them.
+  r"SELECT '\\'; ROLLBACK": '. r',
+  r"SELECT 'C:\\', '; ROLLBACK; BEGIN;'; {m}": '. w',
+  // A name knows no backslash; a comment may stand in any place.
+  'SAVEPOINT s; {m}; ROLLBACK /* x */ TO s; {m}': 's w t w',
+  'SAVEPOINT s; {m}; ROLLBACK -- x\n TO s; {m}': 's w t w',
   // Savepoints of its own.
   'SAVEPOINT s; {m}; ROLLBACK TO s; {m}': 's w t w',
   'SAVEPOINT s; {m}; RELEASE SAVEPOINT s': 's w l',
@@ -282,7 +288,21 @@ const _postgres = {
   // Which the client does not read.
   "SELECT '\\'; ROLLBACK; -- '": '. hr',
   "SELECT 'a'\n'\\'; ROLLBACK; --'": '. hr',
-  r"SELECT E'\'; COMMIT; --'; ROLLBACK": '. hr',
+  // Which it does, for a backslash in these is always one.
+  r"SELECT E'\'; COMMIT; --'; ROLLBACK": '. r',
+  r"SELECT E'\\'; {m}; COMMIT": '. w c',
+  r"SELECT e'\\\'; ROLLBACK; BEGIN; '; {m}": '. w',
+  r"SELECT E'it''s \''; ROLLBACK": '. r',
+  r"SAVEPOINT s; SELECT E'\\'; {m}; ROLLBACK /* x */ TO s": 's . w t',
+  r"SAVEPOINT s; SELECT '\'; {m}; ROLLBACK /* x */ TO s; -- '": 's . w t',
+  r'SELECT 1 AS "a\"; ROLLBACK': '. r',
+  // One statement, whose own do not run.
+  'DROP RULE IF EXISTS r ON {t}_y; CREATE OR REPLACE RULE r AS '
+          'ON DELETE TO {t}_y DO ALSO (SELECT 1; SELECT 2;); {m}; COMMIT':
+      '. . w c',
+  'SAVEPOINT s; CREATE OR REPLACE RULE r AS ON DELETE TO {t}_y DO ALSO '
+          '(SELECT 1; SELECT 2); ROLLBACK TO s; COMMIT AND CHAIN; {m}':
+      's . t C w',
   'CALL {t}_commit()': 'p',
   '{m}; CALL {t}_rollback()': 'w p',
   'COMMIT; CALL {t}_rollback()': 'c p',
@@ -321,6 +341,15 @@ const _postgres = {
 
 const _sqlite = {
   "SELECT '\\'; ROLLBACK; -- '": '. r',
+  // No backslash escapes there.
+  r"SELECT 'C:\', '; ROLLBACK; BEGIN; '; {m}": '. w',
+  r"SELECT 'C:\'; {m}; ROLLBACK": '. w r',
+  r'SELECT 1 AS "a\"; ROLLBACK': '. r',
+  // Values that nobody has bound.
+  r'COMMIT; SELECT $x; BEGIN; {m}; ROLLBACK': 'c . b w r',
+  r'SELECT $a, @rollback, :d, ?5; {m}; COMMIT': '. w c',
+  r'SELECT :rollback; {m}': '. w',
+  '{m}; SELECT 1 /* ; ROLLBACK': 'w .',
   '{m}; ROLLBACK; garbage': 'w r !',
   'COMMIT; garbage': 'c !',
   '\uFEFFROLLBACK': 'r',
@@ -366,6 +395,29 @@ const _sqlite = {
   'ROLLBACK; SAVEPOINT a; SAVEPOINT b; {m}; RELEASE b': 'r s s w l',
   'ROLLBACK; SAVEPOINT a; SAVEPOINT b; {m}; RELEASE b; RELEASE a':
       'r s s w l l',
+  // Its RELEASE saves also where another begins at once.
+  'ROLLBACK; SAVEPOINT a; {m}; RELEASE a; BEGIN; {m}': 'r s w l b w',
+  'ROLLBACK; SAVEPOINT a; {m}; RELEASE A; SAVEPOINT b; {m}': 'r s w l s w',
+  'ROLLBACK; SAVEPOINT "a"; {m}; RELEASE a; SAVEPOINT [b]; {m}': 'r s w l s w',
+  "ROLLBACK; SAVEPOINT 'a'; {m}; RELEASE SAVEPOINT `a`; BEGIN; {m}":
+      'r s w l b w',
+  // Which names are the same.
+  'SAVEPOINT s; {m}; RELEASE s; ROLLBACK TRANSACTION "to"': 's w l r',
+  'ROLLBACK TRANSACTION "to"': 'r',
+  '{m}; ROLLBACK TRANSACTION [savepoint]; BEGIN; {m}': 'w r b w',
+  'ROLLBACK; SAVEPOINT "Ä"; {m}; SAVEPOINT "ä"; RELEASE "Ä"; SAVEPOINT b':
+      'r s w s l l s',
+  'ROLLBACK; SAVEPOINT [a"b]; SAVEPOINT "a""b"; {m}; RELEASE [a"b]':
+      'r s s w l',
+  "ROLLBACK; SAVEPOINT 'a''b'; SAVEPOINT \"a'b\"; {m}; RELEASE 'a''b'":
+      'r s s w l',
+  'ROLLBACK; SAVEPOINT "to"; SAVEPOINT ""; {m}; RELEASE ""; RELEASE "to"':
+      'r s s w l l',
+  'ROLLBACK; SAVEPOINT a; SAVEPOINT a; {m}; RELEASE a; SAVEPOINT c; {m}':
+      'r s s w l s w',
+  'ROLLBACK; SAVEPOINT a; SAVEPOINT b; {m}; ROLLBACK TO b; RELEASE b; '
+          'RELEASE a; BEGIN; {m}':
+      'r s s w t l l b w',
   'SAVEPOINT a; RELEASE a; {m}': 's l w',
   'SAVEPOINT a; COMMIT; BEGIN; {m}': 's c b w',
 };
@@ -381,11 +433,15 @@ const _mysqlFamily = {
   'COMMIT; garbage': 'c !',
   // An empty statement is an error there.
   '{m};;; rollback ;;': 'w !',
-  'SELECT 1 # ;\n; ROLLBACK': '. hr',
+  'SELECT 1 # ;\n; ROLLBACK': '. r',
+  '# rollback\nCOMMIT': 'c',
+  '#x\nROLLBACK': 'r',
+  '{m} # ; ROLLBACK': 'w',
+  'SELECT 1 AS `a\\`; ROLLBACK': '. r',
+  r'SELECT "a\\"; {m}; COMMIT': '. w c',
   "SELECT 'a\\'; ROLLBACK; -- '": '.',
   'SELECT 1 AS `a``b;`; ROLLBACK': '. r',
   // Which the client does not read.
-  '#x\nROLLBACK': 'hr',
   'SELECT 1 /* /* */; ROLLBACK': '. hr',
   'SELECT "a\\"; COMMIT; BEGIN; "; ROLLBACK': '. hr',
   '/*! ROLLBACK */': 'hr',

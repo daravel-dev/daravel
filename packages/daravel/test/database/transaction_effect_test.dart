@@ -65,12 +65,13 @@ void main() {
     check(TransactionEffect.mayReplace, pg, isScript: true, [
       'SELECT 1; COMMIT',
       'SELECT 1; -- it\rCOMMIT',
+      "SELECT E'\\''; COMMIT; --'",
       'COMMIT; BEGIN',
       'ROLLBACK; SELECT 1',
     ]);
     // Not read for certain.
     check(TransactionEffect.unknown, pg, isScript: true, [
-      "SELECT E'\\''; COMMIT; --'",
+      r"SELECT '\''; COMMIT; --'",
       r'SELECT $a$ $A$; COMMIT; SELECT $A$ $a$',
       r'SELECT $a$',
       '',
@@ -198,12 +199,12 @@ void main() {
       'CREATE TABLE a (id INT); CALL work()',
       'CALL work(); COMMIT',
       'ROLLBACK; SELECT 1',
+      'SELECT 1 # it\n; COMMIT',
     ]);
     check(TransactionEffect.unknown, my, isScript: true, [
       'UPDATE a SET b = 1; CALL work()',
       'SELECT 1; /*!40000 COMMIT */',
       r"SELECT 'it\'; COMMIT'",
-      'SELECT 1 # it\n; COMMIT',
     ]);
   });
 

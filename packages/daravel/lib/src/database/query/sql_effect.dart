@@ -385,7 +385,10 @@ abstract final class SqlEffect {
     final chains = named.contains('chain') && !named.contains('no');
     if (first == 'rollback' || first == 'abort') {
       return switch (_effectOf(words, sql, dialect, isCertain: isCertain)) {
-        TransactionEffect.none => const EndStep(EndStepKind.goesBack),
+        TransactionEffect.none => EndStep(
+          EndStepKind.goesBack,
+          savepoint: _savepointIn(rest),
+        ),
         TransactionEffect.rollsBack => EndStep(
           chains ? EndStepKind.rollsBackAndBegins : EndStepKind.rollsBack,
           name: name,
@@ -409,8 +412,15 @@ abstract final class SqlEffect {
     }
     if (dialect == SqlDialect.sqlite) {
       return switch (first) {
-        'savepoint' => const EndStep(EndStepKind.setsSavepoint),
-        'release' => const EndStep(EndStepKind.releases, name: 'RELEASE'),
+        'savepoint' => EndStep(
+          EndStepKind.setsSavepoint,
+          savepoint: _savepointIn(rest),
+        ),
+        'release' => EndStep(
+          EndStepKind.releases,
+          name: 'RELEASE',
+          savepoint: _savepointIn(rest),
+        ),
         _ => const EndStep(EndStepKind.none),
       };
     }
@@ -434,6 +444,13 @@ abstract final class SqlEffect {
             name: first.toUpperCase(),
           );
   }
+
+  /// The name at the end of `ROLLBACK TO` or `RELEASE` with [rest] behind it;
+  /// null when it is not certain.
+  static String? _savepointIn(List<String> rest) => switch (rest.lastOrNull) {
+    'to' || 'savepoint' || '' => null,
+    final name => name,
+  };
 
   /// The words of what can roll back.
   static const Set<String> _wordsBack = {
@@ -688,7 +705,10 @@ abstract final class SqlEffect {
     String sql,
     SqlDialect dialect,
   ) {
-    final text = sql.toLowerCase();
+    // SQLite has `Ä` and `ä` as two names.
+    final text = dialect == SqlDialect.sqlite && _notAscii.hasMatch(sql)
+        ? sql.replaceAllMapped(_capitals, (some) => some[0]!.toLowerCase())
+        : sql.toLowerCase();
     final isMySql = dialect.isMySqlFamily;
     final statements = <List<_Word>>[];
     var words = <_Word>[];
@@ -716,6 +736,9 @@ abstract final class SqlEffect {
             // A byte order mark, as an editor puts it in front of a dump.
             text.codeUnitAt(i) == 0xfeff && dialect == SqlDialect.sqlite) {
           i++;
+        } else if (isMySql && text.startsWith('#', i)) {
+          final end = text.indexOf('\n', i);
+          i = end < 0 ? text.length : end + 1;
         } else if (text.startsWith('--', i)) {
           // Two minus signs to MySQL when no blank follows.
           if (isMySql && i + 2 < text.length && text.codeUnitAt(i + 2) > 0x20) {
@@ -731,6 +754,9 @@ abstract final class SqlEffect {
           final end = dialect == SqlDialect.postgres
               ? _commentEnd(text, i)
               : text.indexOf('*/', i + 2) + 2;
+          if (end < 2 && dialect == SqlDialect.sqlite) {
+            return text.length; // It needs no end there.
+          }
           // `/*!` and `/*M!` are run.
           if (end < 2 ||
               isMySql &&
@@ -760,6 +786,10 @@ abstract final class SqlEffect {
       final wasDot = isMember;
       isMember = char == '.';
       if (char == ';') {
+        if (parentheses > 0 && _makesRule(words, dialect)) {
+          at++; // Between the actions of the rule, which do not run now.
+          continue;
+        }
         if (words.isNotEmpty) {
           statements.add(words);
         }
@@ -770,6 +800,16 @@ abstract final class SqlEffect {
       }
       if (_word.matchAsPrefix(text, at) case final match?) {
         at = match.end;
+        if (dialect == SqlDialect.postgres &&
+            match[0] == 'e' &&
+            text.startsWith("'", at)) {
+          final close = _escaped(text, at);
+          if (close == null) {
+            return end(isCertain: false);
+          }
+          at = close;
+          continue;
+        }
         final next = skipBlank(at);
         words.add(
           _Word(
@@ -790,9 +830,15 @@ abstract final class SqlEffect {
         case '[' when dialect == SqlDialect.sqlite:
           final close = char == '['
               ? _behind(text, ']', at)
-              : _quoted(text, at);
+              : _quoted(text, at, dialect);
           if (close == null) {
             return end(isCertain: false);
+          }
+          if (dialect == SqlDialect.sqlite &&
+              _onSavepoints.contains(words.firstOrNull?.text) &&
+              _beforeSavepoint.contains(words.last.text)) {
+            final name = text.substring(at + 1, close - 1);
+            words.add(_Word(name.replaceAll('$char$char', char)));
           }
           at = close;
           // A function whose name is quoted.
@@ -801,8 +847,12 @@ abstract final class SqlEffect {
             // After `INSERT INTO "orders"` it is the list of the columns.
             words.add(const _Word('', isCalled: true));
           }
-        case '#' when isMySql:
-          return end(isCertain: false);
+        case r'$' || '@' || ':' when dialect == SqlDialect.sqlite:
+          final close = _parameter.matchAsPrefix(text, at)?.end;
+          if (close == null) {
+            return end(isCertain: false);
+          }
+          at = close;
         case r'$':
           // `$1`, or a text of PostgreSQL between two `$tag$`.
           final close =
@@ -846,6 +896,31 @@ abstract final class SqlEffect {
     return 0;
   }
 
+  /// SQLite's `$name`, `@name` and `:name`, with what may follow a name of Tcl.
+  static final RegExp _parameter = RegExp(
+    r'[$@:](?:[\w$\u0080-\uffff]|::)+(?:\([^\t\n\f\r )]*\))?',
+  );
+
+  static const Set<String> _onSavepoints = {'savepoint', 'release', 'rollback'};
+
+  /// The words that the name of a savepoint follows, which may be quoted.
+  static const Set<String> _beforeSavepoint = {'savepoint', 'release', 'to'};
+
+  static final RegExp _notAscii = RegExp(r'[^\x00-\x7f]');
+  static final RegExp _capitals = RegExp('[A-Z]+');
+
+  /// Whether [words] begin PostgreSQL's `CREATE RULE`, which can have several
+  /// statements in parentheses.
+  static bool _makesRule(List<_Word> words, SqlDialect dialect) =>
+      dialect == SqlDialect.postgres &&
+      words.firstOrNull?.text == 'create' &&
+      words
+              .skip(1)
+              .where((word) => !_beforeKind.contains(word.text))
+              .firstOrNull
+              ?.text ==
+          'rule';
+
   static final RegExp _commentSign = RegExp(r'/\*|\*/');
   static final RegExp _lineEnd = RegExp(r'[\r\n]');
   static final RegExp _number = RegExp(r'[0-9][\w.]*');
@@ -873,20 +948,54 @@ abstract final class SqlEffect {
 
   /// The end of what is quoted at [start] in [text], or null when that is not
   /// certain: a backslash before a quote is one more letter, or not, as the
-  /// session has it.
-  static int? _quoted(String text, int start) {
+  /// session has it. Two of them are the same to both, and SQLite and names
+  /// know none.
+  static int? _quoted(String text, int start, SqlDialect dialect) {
     final quote = text[start];
+    final mayEscape = switch (dialect) {
+      SqlDialect.sqlite => false,
+      SqlDialect.postgres => quote == "'",
+      SqlDialect.mysql || SqlDialect.mariadb => quote != '`',
+    };
     var at = start + 1;
     while (true) {
       final end = text.indexOf(quote, at);
-      if (end < 0 || text[end - 1] == r'\' && end - 1 > start) {
+      if (end < 0) {
         return null;
+      }
+      if (mayEscape) {
+        var from = end;
+        while (from - 1 > start && text[from - 1] == r'\') {
+          from--;
+        }
+        if ((end - from).isOdd) {
+          return null;
+        }
       }
       if (!text.startsWith(quote, end + 1)) {
         return end + 1;
       }
       at = end + 2;
     }
+  }
+
+  /// The end of PostgreSQL's `E'...'`, whose quote is at [start] in [text]: a
+  /// backslash takes the next letter along, whatever the session has. Null when
+  /// it has none.
+  static int? _escaped(String text, int start) {
+    var at = start + 1;
+    while (at < text.length) {
+      if (text[at] == r'\') {
+        at += 2;
+      } else if (text[at] != "'") {
+        at++;
+      } else if (text.startsWith("'", at + 1)) {
+        at += 2;
+      } else {
+        return at + 1;
+      }
+    }
+    return null;
   }
 }
 
@@ -945,12 +1054,16 @@ enum EndStepKind {
 /// One statement of [EndSteps].
 final class EndStep {
   /// See the fields.
-  const EndStep(this.kind, {this.name});
+  const EndStep(this.kind, {this.name, this.savepoint});
 
   final EndStepKind kind;
 
   /// Its words in capitals; null when they cannot be read.
   final String? name;
+
+  /// The savepoint it sets, releases or goes back to, in lower case; null when
+  /// it cannot be read. Not for an error: the application has named it.
+  final String? savepoint;
 
   /// Whether it neither ends a transaction nor begins one.
   bool get endsNothing =>
@@ -1038,9 +1151,12 @@ final class EndSteps {
   /// that goes back to a savepoint.
   static final RegExp _rollback = RegExp(
     r'(?:^|;|\*/|[\r\n]|/\*M?!\d*)\s*(?:rollback|abort)\b'
-    r'(\s+(?:(?:work|transaction)\s+)?to\b)?',
+    '($_blank+(?:(?:work|transaction)$_blank+)?to\\b)?',
     caseSensitive: false,
   );
+
+  static const String _blank =
+      r'(?:\s|/\*(?:[^*]|\*(?!/))*\*/|(?:--|#)[^\r\n]*[\r\n])';
 
   /// Whatever stands before it in the same statement: this is for a text that
   /// cannot be read.
