@@ -1485,6 +1485,7 @@ final class PostgresDriver
           pool,
           connection,
           asked,
+          sql,
           bindings,
           run,
           isScript ? null : queryTimeout,
@@ -1508,6 +1509,7 @@ final class PostgresDriver
     PgWirePool pool,
     PgWireConnection connection,
     int since,
+    String sql,
     List<Object?> bindings,
     _Query<T> run,
     Duration? limit,
@@ -1527,7 +1529,17 @@ final class PostgresDriver
       );
     } catch (error, stack) {
       return Future<T>.sync(
-        () => _failedOn(pool, connection, since, ended, error, stack, null),
+        () => _failedOn(
+          pool,
+          connection,
+          since,
+          ended,
+          sql,
+          bindings,
+          error,
+          stack,
+          null,
+        ),
       );
     }
     // Leads a trace taken in a callback on to who awaits the query.
@@ -1538,7 +1550,17 @@ final class PostgresDriver
         try {
           _checkIdle(connection);
         } catch (error, stack) {
-          return _failedOn(pool, connection, since, ended, error, stack, told);
+          return _failedOn(
+            pool,
+            connection,
+            since,
+            ended,
+            sql,
+            bindings,
+            error,
+            stack,
+            told,
+          );
         }
         _lent--;
         final retiring = pool.giveBack(connection, since, null);
@@ -1549,8 +1571,17 @@ final class PostgresDriver
         queryWaited?.call(Duration.zero);
         return result;
       },
-      onError: (Object error, StackTrace stack) =>
-          _failedOn<T>(pool, connection, since, ended, error, stack, told),
+      onError: (Object error, StackTrace stack) => _failedOn<T>(
+        pool,
+        connection,
+        since,
+        ended,
+        sql,
+        bindings,
+        error,
+        stack,
+        told,
+      ),
     );
   }
 
@@ -1564,8 +1595,8 @@ final class PostgresDriver
     return result;
   }
 
-  /// Gives [connection] back, and then fails with [error] and the trace of the
-  /// code that ran the query: at once, unless the connection has to be reset
+  /// Gives [connection] back, and then fails with [cause], or with what
+  /// [_neverSent] makes of it, and the trace of the code that ran [sql]: at once, unless the connection has to be reset
   /// or closed. [told] is the future of that code: the closure that calls this
   /// has to hold it, for the trace.
   FutureOr<T> _failedOn<T>(
@@ -1573,13 +1604,16 @@ final class PostgresDriver
     PgWireConnection connection,
     int since,
     void Function({required bool connected})? ended,
-    Object error,
+    String sql,
+    List<Object?> bindings,
+    Object cause,
     StackTrace stack,
     Future<Object?>? told,
   ) {
     _lent--;
-    final failure = error is Exception ? error : null;
+    final failure = cause is Exception ? cause : null;
     final retiring = pool.giveBack(connection, since, failure);
+    final error = _neverSent(cause, sql, bindings) ?? cause;
     if (retiring != null) {
       return _failedAfter(retiring, ended, error, stack);
     }

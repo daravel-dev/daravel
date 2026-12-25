@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_errors.dart';
 import 'package:daravel/src/database/postgres/pg_shared_reads.dart';
 import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:daravel/src/database/query/sql_tokens.dart';
@@ -472,6 +473,36 @@ void main() {
       }
     }
   });
+
+  // The first takes a short way of its own through the driver.
+  for (final (how, waits) in [('at once', false), ('after a wait', true)]) {
+    test('A connection lost before a kept statement could be sent again is an '
+        'outage to one that got it $how', () async {
+      final server = _Server();
+      final driver = await open(server, shared: 0);
+      for (var i = 0; i < 4; i++) {
+        expect(await ask(driver, i), i);
+      }
+      server.ends[7] = ((_) => Reply.error('26000', 'it does not exist'), 1);
+      Future<Object?>? before;
+      if (waits) {
+        server.hold();
+        before = ask(driver, 6);
+        await until(() => server.asked.contains(6));
+      }
+      final told = all([ask(driver, 7)]);
+      server.open();
+      await before;
+      expect(await told, [
+        isA<DatabaseUnreachableException>().having(
+          (e) => '${e.previous}',
+          'previous',
+          contains(pgNotSentAgain),
+        ),
+      ]);
+      expect(await ask(driver, 8), 8);
+    });
+  }
 
   test('An answer that cannot be read shows nothing of the one before it, and '
       'words of a pooler in its rows are none', () async {

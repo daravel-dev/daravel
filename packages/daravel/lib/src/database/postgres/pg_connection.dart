@@ -2451,7 +2451,9 @@ final class PgWireConnection implements PgConnection {
       0x44 when isRunning => step,
       0x43 || 0x49 when isRunning => ran,
       0x33 when step == ran => done,
-      // Also after its end, at its Sync. But nothing that it closes can fail.
+      // Also after its end, at its Sync. But nothing that it closes can fail: it
+      // comes first, right behind a Sync, and PostgreSQL looks for a cancel or
+      // a time limit at no Close.
       0x45 when call.closes == 0 && step < failed => failed,
       0x5A when step >= done => step,
       // A notice, a setting, a message for a listener: at any time.
