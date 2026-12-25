@@ -292,6 +292,24 @@ void main() {
       ]);
     });
 
+    test('a table that references itself rebuilds with its rows', () async {
+      await db.statement(
+        'CREATE TABLE tree (id INTEGER PRIMARY KEY, a TEXT NOT NULL, '
+        'parent_id INTEGER REFERENCES tree (id) ON DELETE CASCADE)',
+      );
+      await db.table('tree').insert({'id': 1, 'a': 'root'});
+      await db.table('tree').insert({'id': 2, 'a': 'leaf', 'parent_id': 1});
+      final before = await rows('tree');
+      await db.transaction(
+        () async =>
+            SchemaBuilder(await db.executor())
+                .table('tree', rebuilds['change()']!),
+      );
+      expect(await rows('tree'), before);
+      final columns = await schema.getColumns('tree');
+      expect(columns.firstWhere((c) => c.name == 'a').nullable, isTrue);
+    });
+
     test('without referencing rows it rebuilds', () async {
       await db.table('kids_cascade').delete();
       await db.table('kids_null').delete();

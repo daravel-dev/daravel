@@ -24,6 +24,22 @@ void main() {
       );
     });
 
+    test('MySQL looks for JSON at its path, not in its text', () {
+      final mysql = QueryGrammar.forDialect(SqlDialect.mysql);
+      for (final kind in ['contains', 'length']) {
+        final sql = mysql.jsonWhere(
+          'meta->a->b',
+          kind,
+          '=',
+          1,
+          false,
+          Compilation(mysql),
+        );
+        expect(sql, contains(r'$."a"."b"'));
+        expect(sql, isNot(contains('json_unquote')));
+      }
+    });
+
     test('MySQL keeps a write to a NULL column', () {
       final sql = QueryGrammar.forDialect(SqlDialect.mysql)
           .jsonUpdate('`meta`', [
