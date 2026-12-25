@@ -1480,12 +1480,20 @@ final class UrlRule extends Rule {
     'type': 'string',
     'format': 'uri',
   };
+
+  // What has no place in a URL as written: [Uri.tryParse] escapes it.
+  static final RegExp _unescaped = RegExp(
+    r'[\s\x00-\x1F\x7F"<>\\^`{|}]|%(?![0-9A-Fa-f]{2})',
+  );
+
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
     // Longer than any URL a browser or server accepts (RFC 9110 suggests
     // supporting 8000 octets); rejecting early bounds parse time (§9.3).
-    if (value is! String || value.length > maxLength) {
+    if (value is! String ||
+        value.length > maxLength ||
+        value.contains(_unescaped)) {
       return 'url';
     }
     final uri = Uri.tryParse(value);

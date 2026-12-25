@@ -764,6 +764,28 @@ void numericSizeTests() {
     expect((await code.validate()).integer('n'), 7);
   });
 
+  test('a URL has nothing in it that has to be escaped', () async {
+    for (final value in [
+      'http://example.com', 'https://example.com/a?b=c&d[]=1#e', //
+      'http://münchen.de/é', 'http://[::1]:80/', "http://example.com/a'b",
+      'http://example.com/%C3%A9',
+    ]) {
+      expect(await errorsOf({'u': value}, {'u': 'url'}), isEmpty);
+    }
+    for (final value in [
+      ' http://example.com', 'http://example.com ', 'http://ex ample.com', //
+      'http://example.com/a b', 'http://example.com/a\tb',
+      'http://example.com/a\nb', 'http://example.com/\u0000',
+      'http://example.com/<b>', 'http://example.com/"a"',
+      r'http://example.com\a', 'http://example.com/{a|b}',
+      'http://example.com/%zz', 'http://example.com/%',
+    ]) {
+      expect(await errorsOf({'u': value}, {'u': 'url'}), {
+        'u': ['The u field must be a valid URL.'],
+      });
+    }
+  });
+
   test('numeric and integer rules measure a string by its value', () async {
     // Every form and query input is a string: `numeric|max:100` must bound
     // "500" by 500, not by its three characters (Laravel's getSize).
