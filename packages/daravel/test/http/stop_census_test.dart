@@ -53,6 +53,13 @@ void main() {
                 return 'held';
               })
               ..post('/ignores', (_) => 'not read')
+              ..post(
+                '/large',
+                (_) => Response.bytes(
+                  Uint8List(64 << 20),
+                  contentType: 'application/octet-stream',
+                ),
+              )
               ..get('/defers', (request) {
                 request.defer(() {
                   final hold = Completer<void>();
@@ -844,6 +851,115 @@ void main() {
     );
   }, testOn: 'linux');
 
+  test('a WebSocket that dart:io had read ahead is an upgraded one, also when '
+      'its client leaves during the stop', () async {
+    for (final leaves in [false, true]) {
+      final port = await serve(drainGrace: const Duration(milliseconds: 300));
+      final client = await _Client.connect(port)
+        ..send(
+          'GET /parts HTTP/1.1\r\nHost: x\r\n\r\nGET /ws HTTP/1.1\r\n$_handshake',
+        );
+      await _until(() => held.length == 1);
+      held.removeLast().complete();
+      await _until(() => engine.openWebSockets == 1);
+      final stopping = engine.stop();
+      if (leaves) {
+        client.leave();
+      }
+      await stopping;
+      expect(ends(), {'upgraded': 1});
+    }
+  });
+
+  test('a WebSocket read ahead and upgraded during the stop', () async {
+    final port = await serve(drainGrace: const Duration(milliseconds: 300));
+    final client = await _Client.connect(port)
+      ..send(
+        'GET /parts HTTP/1.1\r\nHost: x\r\n\r\nGET /ws HTTP/1.1\r\n$_handshake',
+      );
+    await _until(() => held.length == 1);
+    final stopping = engine.stop();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    held.removeLast().complete();
+    await stopping;
+    expect(ends(), {'upgraded': 1});
+    expect(await client.statuses(), [200, 101]);
+  });
+
+  for (final isForced in [true, false]) {
+    test('a stream between two parts of its body that '
+        '${isForced ? 'a forced stop' : 'SHUTDOWN_TIMEOUT'} cuts off failed in '
+        'the write', () async {
+      final port = await serve(
+        shutdownTimeout: const Duration(milliseconds: 500),
+      );
+      final client = await _Client.connect(port)
+        ..get('/parts');
+      expect(await client.status(), 200);
+      await settled();
+      await engine.stop(force: isForced);
+      expect(ends(), {'write_failed': 1});
+      held.single.complete();
+    });
+  }
+
+  test('an answer to a body nobody reads, of a client that takes none of it, '
+      'failed when it is given up', () async {
+    final port = await serve(shutdownTimeout: const Duration(seconds: 8));
+    // Holds the stop until the server has given up.
+    (await _Client.connect(port)).get('/hold');
+    await _until(() => held.length == 1);
+    final client = await _Client.connect(port, reads: false);
+    await settled();
+    final stopping = engine.stop();
+    client.send(
+      'POST /large HTTP/1.1\r\nHost: x\r\nContent-Length: 900000\r\n\r\nab',
+    );
+    await _until(() => engine.openConnections == 1);
+    await settled();
+    held.single.complete();
+    await stopping;
+    expect(ends(), {'answered': 1, 'write_failed': 1});
+  });
+
+  for (final isRefused in [false, true]) {
+    test(
+      'a client that ends its side at once, and is ${isRefused ? 'refused' : 'answered within its body'}, '
+      'has it, and the server says so',
+      () async {
+        final port = await serve(maxInFlight: isRefused ? 1 : null);
+        final hold = await _Client.connect(port)
+          ..get('/hold');
+        final clients = [
+          for (var n = 0; n < 40; n++) await _Client.connect(port),
+        ];
+        await _until(() => held.length == 1);
+        await settled();
+        final stopping = engine.stop();
+        for (final (n, client) in clients.indexed) {
+          client.send(
+            isRefused
+                ? 'GET /ping HTTP/1.1\r\nHost: x\r\n\r\n'
+                : 'POST /ignores HTTP/1.1\r\nHost: x\r\n'
+                      'Content-Length: 900000\r\n\r\nab',
+          );
+          if (n.isOdd) {
+            await Future<void>.delayed(Duration(microseconds: 100 * n));
+          }
+          client.halfClose();
+        }
+        expect(await _statuses(clients), {isRefused ? 503 : 200: 40});
+        held.single.complete();
+        expect(await hold.status(), 200);
+        await stopping;
+        expect(
+          ends(),
+          isRefused ? {'refused': 40, 'answered': 1} : {'answered': 41},
+        );
+      },
+    );
+  }
+
   test('no connection stays in the list, whatever ended it', () async {
     final port = await serve(maxInFlight: 2);
     final idle = await _Client.connect(port);
@@ -948,6 +1064,9 @@ final class _Client {
   }
 
   void leave() => _socket.destroy();
+
+  /// Sends no more, and reads on.
+  void halfClose() => _socket.close().ignore();
 
   /// Closes it with a reset, on Linux: `SO_LINGER` of no time.
   void reset() =>

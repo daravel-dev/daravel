@@ -969,9 +969,11 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// [endedAs] will tell. Until then it has no end, also when it closes.
   void owes() => _isOwed = true;
 
-  /// [endedAs] a failed write, if it [owes] an end: it is closed now.
+  /// [endedAs] a failed write, if it [owes] an end: it is closed now, and
+  /// what is said later of that write changes nothing.
   void giveUp() {
     if (_isOwed) {
+      _isBroken = true;
       endedAs(.writeFailed, isLast: true);
     }
   }
@@ -1177,6 +1179,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   /// Whether [close] or [destroy] was called: nothing is written any more.
   bool _ending = false;
+
+  /// Whether [close] was called: it ends once all is sent, and as well when
+  /// [destroy] leaves some of that unsent.
+  bool _isClosing = false;
 
   /// Whether the last request was refused, and the connection closed with it.
   bool _isRefusedForGood = false;
@@ -1484,7 +1490,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   @override
   Future<void> close() {
-    _ending = true;
+    _ending = _isClosing = true;
     _release();
     return _inner.close();
   }
@@ -1493,7 +1499,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
   void destroy() {
     _ending = true;
     _held.clear();
-    if (_pending.isNotEmpty) {
+    if (_pending.isNotEmpty || _isOwed && _isClosing) {
       _isBroken = true;
     }
     // Before the socket ends, which looks like a client that left.

@@ -63,6 +63,27 @@ void main() {
     expect(ends(), {'write_failed': 1});
   });
 
+  // `dart:io` says so of the `close()` of a socket that is destroyed with
+  // something unsent.
+  test('an answer that was not sent when the connection was destroyed failed, '
+      'though its close went well', () async {
+    // It holds nothing.
+    // ignore: close_sinks
+    final inner = _Inner();
+    final socket = RequestFramingSocket(
+      inner,
+      connections: open,
+      refusal: (_) => latin1.encode('HTTP/1.1 503 \r\n\r\n'),
+      closes: () => true,
+    )..listen(null);
+    open.begin();
+    inner.receive(_get);
+    expect(inner.isClosing, isTrue);
+    socket.destroy();
+    await pumpEventQueue();
+    expect(ends(), {'write_failed': 1});
+  });
+
   test('what was cut off in its handler stays so, whatever that says '
       'later', () {
     final socket = connect();
@@ -203,8 +224,27 @@ final class _Inner extends Stream<Uint8List> implements Socket {
     cancelOnError: cancelOnError,
   );
 
+  final Completer<void> _closed = Completer<void>();
+  bool isClosing = false;
+
   @override
-  void destroy() {}
+  void add(List<int> data) {}
+
+  @override
+  Future<void> get done => _closed.future;
+
+  @override
+  Future<void> close() {
+    isClosing = true;
+    return _closed.future;
+  }
+
+  @override
+  void destroy() {
+    if (!_closed.isCompleted) {
+      _closed.complete();
+    }
+  }
 
   @override
   InternetAddress get remoteAddress => InternetAddress.loopbackIPv4;
