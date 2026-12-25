@@ -170,6 +170,7 @@ These are the changes since 1.33.1. To upgrade, run `dartisan self-update` and t
 - `dartisan pub:add`, `db:install` and `redis:install` put the project back as it was when `dart pub get` fails, as `dartisan upgrade` does: without a network, or while a release is on its way to pub.dev package by package. `bootstrap/app.dart` imported a package that was not there, so no `dartisan` command started any more, not even the same one again. A file that somebody has changed meanwhile is left as it is.
 - The Indonesian READMEs of `daravel_scout` and `daravel_session` link to the pages of their guide. Both links were a 404.
 - Uploads: the limits on the headers of a part (`HTTP_MULTIPART_MAX_PART_HEADER_BYTES`, `HTTP_MULTIPART_MAX_PART_HEADERS`) hold however the lines of those headers end. One that goes past them gets a `400` before it is kept in memory.
+- Rate limits in a cache store that counts in two steps (`CACHE_LIMITER=file`, `array` or `process`): an attempt refused just as its window ends leaves the count of the next one alone. It was taken back from there, so many attempts at once got more than the limit in each window after the first. The coordinator (the default), `database` and `redis` were not affected.
 
 ## 1.33.1
 

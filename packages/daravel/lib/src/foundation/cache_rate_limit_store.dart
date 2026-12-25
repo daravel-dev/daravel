@@ -5,9 +5,10 @@ part of 'application.dart';
 /// database shares the limits (scope `cluster`).
 ///
 /// Laravel's cache algorithm: a `<key>:timer` entry holds the end of the
-/// window and `<key>` the hits, both expiring with it. An attempt over the
-/// limit is taken back, so blocked requests are not counted (as the other
-/// stores and Laravel's middleware, which checks before it hits).
+/// window and `<key>` the hits, both expiring with it. An attempt is refused
+/// before it is counted, as in Laravel's middleware, so blocked requests are
+/// not counted. Those that come in the same moment as the last one allowed
+/// are, and stay so until the window ends.
 ///
 /// It lives in the composition root because it joins the cache module and
 /// the HTTP rate limiter, which may not import each other.
@@ -227,8 +228,11 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
     final hitsKey = '$prefix$key';
     final timerKey = '$hitsKey:timer';
     await store.add(timerKey, _nowMs + decay.inMilliseconds, ttl: decay);
+    if (_int(await _read(store, hitsKey)) >= maxAttempts) {
+      return _refused(store, timerKey, maxAttempts, decay);
+    }
     final added = await store.add(hitsKey, 0, ttl: decay);
-    var hits = await store.increment(hitsKey);
+    final hits = await store.increment(hitsKey);
     if (!added && hits == 1) {
       // Either the counter expired between add and increment (increment
       // then created it without a lifetime), or another request added it
@@ -241,26 +245,45 @@ final class CacheRateLimitStore implements AlgorithmRateLimitStore {
         await store.put(hitsKey, 1, ttl: decay);
       }
     }
-    final resetAtMs = _int(await _windowEnd(store, timerKey, decay));
-    final resetAt = DateTime.fromMillisecondsSinceEpoch(
-      resetAtMs == 0 ? _nowMs + decay.inMilliseconds : resetAtMs,
-      isUtc: true,
-    );
     if (hits > maxAttempts) {
-      hits = await store.decrement(hitsKey);
-      return RateLimitResult(
-        allowed: false,
-        limit: maxAttempts,
-        remaining: 0,
-        resetAt: resetAt,
-        retryAfter: _until(resetAt),
-      );
+      // Others took the last places since the count was read. Not paid back:
+      // the window may have ended by now, and the next one would have a
+      // place too many.
+      return _refused(store, timerKey, maxAttempts, decay);
     }
     return RateLimitResult(
       allowed: true,
       limit: maxAttempts,
       remaining: maxAttempts - hits,
+      resetAt: await _resetAt(store, timerKey, decay),
+    );
+  }
+
+  static Future<RateLimitResult> _refused(
+    CacheStore store,
+    String timerKey,
+    int maxAttempts,
+    Duration decay,
+  ) async {
+    final resetAt = await _resetAt(store, timerKey, decay);
+    return RateLimitResult(
+      allowed: false,
+      limit: maxAttempts,
+      remaining: 0,
       resetAt: resetAt,
+      retryAfter: _until(resetAt),
+    );
+  }
+
+  static Future<DateTime> _resetAt(
+    CacheStore store,
+    String timerKey,
+    Duration decay,
+  ) async {
+    final end = _int(await _windowEnd(store, timerKey, decay));
+    return DateTime.fromMillisecondsSinceEpoch(
+      end == 0 ? _nowMs + decay.inMilliseconds : end,
+      isUtc: true,
     );
   }
 
