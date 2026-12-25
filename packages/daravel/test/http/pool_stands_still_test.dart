@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -390,25 +391,34 @@ void main() {
     await serve(delay: const Duration(milliseconds: 500));
     await Future.wait([for (var n = 0; n < 160; n++) get('/cached')]);
     final shed = engine.shedRequests;
+    // A machine that needs more than the limit to read them all refuses some
+    // before they ask the pool. That is the loop's rule, which counts them, and
+    // they come again.
+    var refused = 0;
+    Future<int> served() async {
+      while (true) {
+        final page = await get('/page');
+        if (page.status == 200) {
+          return page.ms;
+        }
+        expect((page.status, refusedByPool), (503, 0));
+        refused++;
+      }
+    }
+
     // 160 at 100 a second: the last waits for 1.6 seconds.
-    final burst = [for (var n = 0; n < 160; n++) get('/page')];
+    final burst = [for (var n = 0; n < 160; n++) served()];
     // How long it gets depends on how fast they come: some are answered by
     // the time the last has. 80 wait for longer than the limit already.
     await waitFor(() => pool.waiting > 80);
     await waitFor(() => pool.waiting < 20);
     expect(pool.waiting, greaterThan(4));
-    final late = await get('/page');
+    final late = await served();
+    final longest = (await Future.wait(burst)).reduce(math.max);
+    // Less than 20 were before him, and 159 before the last of the burst.
+    expect(late, lessThan(longest ~/ 2));
     expect(refusedByPool, 0);
-    expect(late.status, 200);
-    expect(late.ms, lessThan(500));
-    // A machine that needs more than the limit to read them all refuses some
-    // before they ask the pool: that is the loop's rule, which counts them.
-    final pages = await Future.wait(burst);
-    expect(refusedByPool, 0);
-    expect(
-      pages.where((page) => page.status != 200),
-      hasLength(engine.shedRequests - shed),
-    );
+    expect(refused, engine.shedRequests - shed);
   });
 
   for (final (name, number) in [('a number', 40), ('no handler limit', null)]) {
