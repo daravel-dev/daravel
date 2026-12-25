@@ -1810,18 +1810,40 @@ final class InRule extends Rule {
   String? passes(ValidationContext c) {
     bool listed(Object? value) =>
         values.any((v) => v == value || '$v' == '$value');
+    // FROZEN: `not_in` is about each element, and about a number however it
+    // is written (1.34).
+    if (negate) {
+      bool excluded(Object? e) {
+        if (e is List || e is Map) return false;
+        if (listed(e)) return true;
+        if (e == null || e == false) return values.contains('');
+        final number = e == true ? 1 : NumericRule.asNum(e);
+        return number != null &&
+            values.any((v) {
+              final other = NumericRule.asNum(v);
+              return other != null && phpNumbersEqual(other, number);
+            });
+      }
+
+      final all = switch (c.value) {
+        final List<Object?> list => list,
+        final Map<Object?, Object?> map => map.values,
+        final one => [one],
+      };
+      return all.any(excluded) ? name : null;
+    }
     // FROZEN: `in` beside `array` is about each element (1.34).
     final elements = switch (c.value) {
       final List<Object?> list => list,
       final Map<Object?, Object?> map => map.values,
       _ => null,
     };
-    if (elements != null && c.isArray && !negate) {
+    if (elements != null && c.isArray) {
       return elements.every((e) => e is! List && e is! Map && listed(e))
           ? null
           : name;
     }
-    return listed(c.value) != negate ? null : name;
+    return listed(c.value) ? null : name;
   }
 }
 

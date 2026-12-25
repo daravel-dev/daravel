@@ -14,6 +14,7 @@ import 'rules.dart'
         BooleanRule,
         DateCompareRule,
         DateFormatRule,
+        DecimalRule,
         ExcludeRule,
         IntegerRule,
         ListRule,
@@ -606,7 +607,11 @@ final class Validator {
       nullable = nullable || rule is NullableRule;
       sometimes = sometimes || rule is SometimesRule;
       bail = bail || rule is BailRule;
-      numeric = numeric || rule is NumericRule || rule is IntegerRule;
+      numeric =
+          numeric ||
+          rule is NumericRule ||
+          rule is IntegerRule ||
+          rule is DecimalRule;
       isArray = isArray || rule is ArrayRule;
     }
 

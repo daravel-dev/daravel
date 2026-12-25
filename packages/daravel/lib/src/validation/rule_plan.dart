@@ -1,7 +1,7 @@
 import 'input_path.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
-import 'rules.dart' show ArrayRule, IntegerRule, NumericRule;
+import 'rules.dart' show ArrayRule, DecimalRule, IntegerRule, NumericRule;
 import 'validated_data.dart';
 
 /// A map of rules that is nothing but known texts under plain keys
@@ -136,7 +136,8 @@ final class _Attribute {
       _isNullable = rules.any((rule) => rule is NullableRule),
       _isSometimes = rules.any((rule) => rule is SometimesRule),
       _isNumeric = rules.any(
-        (rule) => rule is NumericRule || rule is IntegerRule,
+        (rule) =>
+            rule is NumericRule || rule is IntegerRule || rule is DecimalRule,
       ),
       _isArray = rules.any((rule) => rule is ArrayRule),
       _always = _those(rules, implicit: true),

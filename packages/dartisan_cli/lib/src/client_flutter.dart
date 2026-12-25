@@ -963,6 +963,11 @@ final class _Generator {
       final conditional = lifted.any(
         (key) => path == key || path.startsWith('$key.'),
       );
+      // Beside `decimal` a size measures the number, which the client cannot
+      // tell: it has no check for `decimal`.
+      final sizesOnServer =
+          list.any((rule) => rule is DecimalRule) &&
+          !list.any((rule) => rule is NumericRule || rule is IntegerRule);
       final skipped = <String>[];
       final entries = <String>[];
       for (final rule in list) {
@@ -986,7 +991,14 @@ final class _Generator {
           );
         }
 
-        final check = conditional
+        final onServer = switch (rule) {
+          MinRule() ||
+          MaxRule() ||
+          BetweenRule() ||
+          SizeRule() => sizesOnServer,
+          _ => false,
+        };
+        final check = conditional || onServer
             ? null
             : _check(rule, path, message, file: fileKeys.contains(path));
         if (check == null) {

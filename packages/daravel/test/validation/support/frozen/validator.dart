@@ -15,7 +15,13 @@ import 'object_rules.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
 import 'rules.dart'
-    show ArrayRule, BooleanRule, ExcludeRule, IntegerRule, NumericRule;
+    show
+        ArrayRule,
+        BooleanRule,
+        DecimalRule,
+        ExcludeRule,
+        IntegerRule,
+        NumericRule;
 
 import 'validated_data.dart';
 
@@ -331,7 +337,10 @@ final class Validator {
     final bail = ruleList.any((r) => r is BailRule);
     // Laravel's hasRule($attribute, $this->numericRules): size rules then
     // measure a string by its numeric value.
-    final numeric = ruleList.any((r) => r is NumericRule || r is IntegerRule);
+    // FROZEN: beside `decimal` too (1.34).
+    final numeric = ruleList.any(
+      (r) => r is NumericRule || r is IntegerRule || r is DecimalRule,
+    );
 
     if (sometimes && !present) {
       return;

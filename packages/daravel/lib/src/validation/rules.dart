@@ -2017,15 +2017,39 @@ final class InRule extends Rule {
   Map<String, Object?> get schemaHint => negate ? const {} : {'enum': values};
   @override
   String? passes(ValidationContext c) {
+    final elements = _arrayValues(c.value);
+    if (negate) {
+      return (elements ?? [c.value]).any(_excludes) ? name : null;
+    }
     // With `array` beside it, `in` is about each element, and none may be a
     // list or map itself.
-    final elements = negate || !c.isArray ? null : _arrayValues(c.value);
-    if (elements != null) {
+    if (elements != null && c.isArray) {
       return elements.every((e) => _arrayValues(e) == null && _lists(e))
           ? null
           : name;
     }
-    return _lists(c.value) != negate ? null : name;
+    return _lists(c.value) ? null : name;
+  }
+
+  /// Whether `not_in` is against [value], the value or an element of it, as
+  /// in Laravel: it is listed, or a number that is, however it is written
+  /// (`00` and ` 0` under `not_in:0`). A list or map in a list is not.
+  bool _excludes(Object? value) {
+    if (_arrayValues(value) != null) {
+      return false;
+    }
+    if (_lists(value)) {
+      return true;
+    }
+    if (value == null || value == false) {
+      return values.contains('');
+    }
+    final number = value == true ? 1 : NumericRule.asNum(value);
+    return number != null &&
+        values.any((v) {
+          final listed = NumericRule.asNum(v);
+          return listed != null && phpNumbersEqual(listed, number);
+        });
   }
 
   bool _lists(Object? value) =>

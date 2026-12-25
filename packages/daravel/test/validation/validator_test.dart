@@ -1029,4 +1029,68 @@ void numericSizeTests() {
       expect(await passes(text, 'required'), isFalse);
     }
   });
+
+  test('decimal makes a size rule measure the number', () async {
+    Future<bool> passes(Object? value, String rules) async =>
+        (await Validator({'a': value}, {'a': rules}).run()).isEmpty;
+
+    for (final rules in [
+      'decimal:2|max:1000', 'max:1000|decimal:0,2', //
+      'decimal:2|between:1,1000', 'decimal:2|lte:1000',
+    ]) {
+      expect(await passes('5000.00', rules), isFalse, reason: rules);
+      expect(await passes('999.00', rules), isTrue, reason: rules);
+    }
+    expect(await passes('0.00', 'decimal:2|min:1'), isFalse);
+    expect(await passes('7.50', 'decimal:2|size:7.5'), isTrue);
+    // By the short way of rules that are known texts too.
+    for (var i = 0; i < 3; i++) {
+      Future<ValidatedData> validate(String amount) => Request.fake(
+        method: 'POST',
+        path: '/',
+        body: jsonEncode({'a': amount}),
+        headers: {'content-type': 'application/json'},
+      ).validate({'a': 'required|decimal:2|max:1000'});
+
+      await expectLater(
+        validate('5000.00'),
+        throwsA(
+          isA<ValidationException>().having((e) => e.errors['a'], 'errors', [
+            'The a field must not be greater than 1000.',
+          ]),
+        ),
+      );
+      await validate('999.00');
+    }
+  });
+
+  test('not_in looks at each element, and at a number by its value', () async {
+    Future<bool> passes(Object? value, String rules) async =>
+        (await Validator({'a': value}, {'a': rules}).run()).isEmpty;
+
+    for (final value in <Object?>[
+      'admin', ['admin'], ['user', 'admin'], {'0': 'admin'}, //
+    ]) {
+      for (final rules in ['not_in:admin,root', 'array|not_in:admin']) {
+        if (value is String && rules.startsWith('array')) continue;
+        expect(await passes(value, rules), isFalse, reason: '$rules: $value');
+      }
+    }
+    for (final value in <Object?>['0', '00', ' 0', '0.0', 0, 0.0, -0.0]) {
+      expect(await passes(value, 'not_in:0'), isFalse, reason: '$value');
+    }
+    expect(await passes(true, 'not_in:1'), isFalse);
+    for (final value in <Object?>[
+      'user',
+      ['user'],
+      <Object?>[],
+      ['', 1],
+      [
+        ['admin'],
+      ],
+      '0x0', //
+    ]) {
+      expect(await passes(value, 'not_in:admin,0'), isTrue, reason: '$value');
+    }
+  });
 }
