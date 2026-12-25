@@ -322,5 +322,35 @@ void main() {
         }
       }
     });
+
+    test('a body may end without a CRLF and go on after its end '
+        '(RFC 2046 §5.1.1), however it is cut', () async {
+      const field =
+          '--$boundary\r\nContent-Disposition: form-data; name="title"\r\n\r\n'
+          'Report\r\n';
+      for (final parts in ['', field]) {
+        for (final after in ['', '\r\n', '\r\n\r\n', '\r\nmore', '\n']) {
+          final whole = utf8.encode('$parts--$boundary--$after');
+          for (var cut = 0; cut <= whole.length; cut++) {
+            final result =
+                await parseMultipart(
+                  Stream.fromIterable([
+                    whole.sublist(0, cut),
+                    whole.sublist(cut),
+                  ]),
+                  boundary,
+                  tempDirectory: temp,
+                ).timeout(
+                  const Duration(seconds: 5),
+                  onTimeout: () => fail('No end: ${[parts, after, cut]}'),
+                );
+            expect(
+              result.fields,
+              parts.isEmpty ? isEmpty : {'title': 'Report'},
+            );
+          }
+        }
+      }
+    });
   });
 }

@@ -79,6 +79,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `request.bearerToken()` reads `Authorization: bearer …` whatever the case of the scheme, as Laravel and as the guards here do. It gave `null` for anything but `Bearer`.
 - A route whose fixed part has a space or a letter outside ASCII (`/über-uns`) is found, as in Laravel. The client sends it as `/%C3%BCber-uns`, which was compared with the text of the route as it stood, so it was a 404 unless the route had been written escaped. `router.url` and `router.signedUrl` write such a part escaped too.
 - `HasManyThrough` and `HasOneThrough` reach nothing through a soft deleted model, as in Laravel: the comments on a deleted post are not among the `postComments` of its author. They were there, in the relation, in eager loads, in `whereHas` and in `withCount`.
+- An upload whose body goes on after its end, if only by one more line break, is answered at once. Depending on where the network cut the body, it could wait until the request timed out (30 seconds) and get a `503`. A body that ends right after its last boundary, without the line break there, is read too, as by PHP; it got a `400`.
 
 ## 1.33.1
 

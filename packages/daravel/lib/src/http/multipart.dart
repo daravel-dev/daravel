@@ -162,7 +162,7 @@ Future<MultipartBody> parseMultipart(
         final reader = parts = _Parts(
           // `bind` (not `transform`) also accepts a `Stream<Uint8List>`.
           MimeMultipartTransformer(boundary)
-              .bind(limitPartHeaders(body, boundary, limits)),
+              .bind(limitPartHeaders(body, boundary, limits, cutsAtEnd: true)),
         );
         result.complete(await _parse(reader, limits, tempDirectory, files));
       } catch (error, stack) {
@@ -206,20 +206,34 @@ Future<MultipartBody> parseMultipart(
 /// parsing does not change. A body that ends or fails inside a part,
 /// which leaves `package:mime`'s part pending, is failed by [_Parts]
 /// (`multipart_test.dart` and `multipart_socket_test.dart`, #145).
+///
+/// With [cutsAtEnd] the body handed on ends with its closing delimiter and
+/// one CRLF, whatever came after it. That CRLF may be missing and text may
+/// follow it (RFC 2046 §5.1.1), but `package:mime` fails without the one,
+/// and with the other it can leave the body paused for ever.
 @visibleForTesting
 Stream<List<int>> limitPartHeaders(
   Stream<List<int>> body,
   String boundary,
-  MultipartLimits limits,
-) async* {
+  MultipartLimits limits, {
+  bool cutsAtEnd = false,
+}) async* {
   final scanner = PartHeaderScanner(
     boundary,
     maxBytes: limits.maxPartHeaderBytes,
     maxHeaders: limits.maxPartHeaders,
   );
   await for (final chunk in body) {
-    scanner.add(chunk);
-    yield chunk;
+    if (cutsAtEnd && scanner.isAtEnd) {
+      continue; // Read, so that the body ends, and ignored.
+    }
+    final end = scanner.add(chunk);
+    if (cutsAtEnd && scanner.isAtEnd) {
+      yield chunk.sublist(0, end);
+      yield const [0x0d, 0x0a];
+    } else {
+      yield chunk;
+    }
   }
 }
 
@@ -264,8 +278,13 @@ final class PartHeaderScanner {
   int _lineBytes = 0;
   int _dashes = 0;
 
-  /// Reads [chunk]; throws when a header block goes past a limit.
-  void add(List<int> chunk) {
+  /// Whether the closing delimiter has been read.
+  bool get isAtEnd => _state == _ScanState.epilogue;
+
+  /// Reads [chunk]; throws when a header block goes past a limit. Returns
+  /// how much of [chunk] there is up to the closing delimiter, that
+  /// included, or all of it.
+  int add(List<int> chunk) {
     final n = chunk.length;
     var i = 0;
     while (i < n) {
@@ -277,7 +296,7 @@ final class PartHeaderScanner {
           i++;
         }
         if (i == n) {
-          return;
+          return n;
         }
       }
       final byte = chunk[i++];
@@ -302,6 +321,7 @@ final class PartHeaderScanner {
             // `--` right after the boundary closes the body.
             if (++_dashes == 2) {
               _state = _ScanState.epilogue;
+              return i;
             }
           } else {
             _dashes = -1;
@@ -330,9 +350,10 @@ final class PartHeaderScanner {
         case _ScanState.epilogue:
           // What follows the closing delimiter is ignored, as by
           // package:mime.
-          return;
+          return n;
       }
     }
+    return n;
   }
 
   void _count() {
