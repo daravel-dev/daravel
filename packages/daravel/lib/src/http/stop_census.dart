@@ -347,19 +347,34 @@ final class TransportEnds {
   int _refused = 0;
   int _upgraded = 0;
   int _webSockets = 0;
+
+  /// Those that have left the transport to become WebSockets, and are none of
+  /// the server's yet. A stop may begin in between.
+  final Set<ServerTransportExchange> _leaving = {};
   int? _droppedHandling;
   int? _unresolved;
 
   /// The stop of [listener] begins, with so many [webSockets] open.
   void begin(ServerTransportListener listener, {required int webSockets}) {
     _isCounting = true;
-    _upgraded = _webSockets = webSockets;
+    _upgraded = _webSockets = webSockets + _leaving.length;
     if (listener is ServerTransportCounted) {
       _counted = listener;
       _ask((counted) => counted.stopBegins());
-      _open = _ask((counted) => counted.connections + webSockets);
+      _open = _ask((counted) => counted.connections + _webSockets);
     }
   }
+
+  /// The connection of [exchange] leaves HTTP.
+  void leavesHttp(ServerTransportExchange exchange) {
+    if (!_isCounting) {
+      _leaving.add(exchange);
+    }
+  }
+
+  /// It is a WebSocket of the server now, or closed.
+  void hasLeftHttp(ServerTransportExchange exchange) =>
+      _leaving.remove(exchange);
 
   /// What [of] says, or `null` when there is nobody to ask, or it throws.
   T? _ask<T>(T Function(ServerTransportCounted counted) of) {
@@ -394,7 +409,7 @@ final class TransportEnds {
         _answered++;
       case .refused:
         _refused++;
-      case .upgraded:
+      case .upgraded when !_leaving.contains(exchange):
         _upgraded++;
       default:
         break;

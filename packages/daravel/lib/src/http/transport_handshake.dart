@@ -43,17 +43,21 @@ bool isWebSocketHandshake(String method, String version, Headers headers) {
 /// A request for a WebSocket on a [ServerTransport], as the [HttpRequest]
 /// that `WebSocketTransformer.upgrade` reads: the server upgrades it as one
 /// of `dart:io`, limits and refusals included. It has what an upgrade uses
-/// and throws an [UnsupportedError] for the rest.
+/// and throws an [UnsupportedError] for the rest. [onDetached] is called as
+/// its connection leaves HTTP.
 @internal
 final class TransportHandshake extends Stream<Uint8List>
     implements HttpRequest {
-  TransportHandshake(ServerTransportUpgradable exchange, Request request)
-    : uri = exchange.target,
-      requestedUri = request.uri,
-      method = exchange.method,
-      protocolVersion = exchange.protocolVersion,
-      headers = _Fields(exchange.headers),
-      response = _HandshakeResponse(exchange);
+  TransportHandshake(
+    ServerTransportUpgradable exchange,
+    Request request, {
+    void Function()? onDetached,
+  }) : uri = exchange.target,
+       requestedUri = request.uri,
+       method = exchange.method,
+       protocolVersion = exchange.protocolVersion,
+       headers = _Fields(exchange.headers),
+       response = _HandshakeResponse(exchange, onDetached);
 
   @override
   final Uri uri;
@@ -82,9 +86,10 @@ final class TransportHandshake extends Stream<Uint8List>
 }
 
 final class _HandshakeResponse implements HttpResponse {
-  _HandshakeResponse(this._exchange);
+  _HandshakeResponse(this._exchange, this._onDetached);
 
   final ServerTransportUpgradable _exchange;
+  final void Function()? _onDetached;
   final BytesBuilder _body = BytesBuilder();
 
   @override
@@ -113,7 +118,7 @@ final class _HandshakeResponse implements HttpResponse {
 
   @override
   Future<Socket> detachSocket({bool writeHeaders = true}) async {
-    if (!writeHeaders) return _exchange.detach(const <int>[]);
+    if (!writeHeaders) return _detach(const <int>[]);
     final head = StringBuffer()
       ..write('HTTP/1.1 $statusCode ${reasonPhrases[statusCode] ?? ''}\r\n');
     headers.forEach((name, values) {
@@ -122,7 +127,15 @@ final class _HandshakeResponse implements HttpResponse {
       }
     });
     head.write('\r\n');
-    return _exchange.detach(latin1.encode(head.toString()));
+    return _detach(latin1.encode(head.toString()));
+  }
+
+  Socket _detach(List<int> head) {
+    // Closed by who upgrades it.
+    // ignore: close_sinks
+    final socket = _exchange.detach(head);
+    _onDetached?.call();
+    return socket;
   }
 
   @override

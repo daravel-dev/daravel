@@ -239,6 +239,30 @@ void main() {
     expect(said(), census({'open': 1, 'upgraded': 1}));
   });
 
+  test('a stop between the moment in which a connection leaves HTTP and the '
+      'one in which it is a WebSocket of the server', () async {
+    addTearDown(() => ServerEngine.webSocketUpgradeOverride = null);
+    ServerEngine.webSocketUpgradeOverride =
+        (
+          request, {
+          compression = CompressionOptions.compressionDefault,
+          maxPayloadLength,
+        }) async {
+          final socket = await WebSocketTransformer.upgrade(
+            request,
+            compression: compression,
+            maxPayloadLength: maxPayloadLength!,
+          );
+          unawaited(engine.stop());
+          return socket;
+        };
+    final port = await serve();
+    final client = (await clients(port, 1)).single..socket.write(_handshake);
+    await until(() => client.status == 101);
+    await engine.done;
+    expect(said(), census({'open': 1, 'upgraded': 1}));
+  });
+
   for (final isForced in [false, true]) {
     test('a stop${isForced ? ' with force' : ''} at any moment of an upgrade: '
         'the connection is in one number', () async {
@@ -409,6 +433,46 @@ void main() {
     expect(json['write_failed'], 0);
     expect(engine.stopCensus!.lost, 40);
   }, skip: counts ? null : later);
+
+  /// It starts anew without the connections it had, whatever the version.
+  for (final (:step, :what) in [
+    (step: 0, what: 'before the stop'),
+    (step: 1, what: 'as the stop begins'),
+    (step: 2, what: 'during the stop'),
+  ]) {
+    test('a core that fails $what', () async {
+      final port = await serve();
+      final core = testCore()!;
+      core.log = (_) {};
+      addTearDown(() => core.log = stderr.writeln);
+      final idle = await clients(port, 3, '/ping');
+      await until(() => idle.every((client) => client.answers == 1));
+      if (step < 2) {
+        core.fail();
+        if (step == 0) {
+          await until(() => idle.every((client) => client.isEnded));
+        }
+      }
+      final stopping = engine.stop();
+      if (step == 2) {
+        core.fail();
+      }
+      await stopping;
+      await until(() => idle.every((client) => client.isEnded));
+      if (step == 0) {
+        // They were lost, and not by the stop: the core said so.
+        expect(said(), census(const {}));
+        return;
+      }
+      expect(said(), {
+        for (final name in said().keys) name: 'unknown',
+        'engine': 'native',
+        'timed_out': false,
+        if (step == 2) 'open': 3,
+      });
+      expect(engine.stopCensus!.hasLosses, isTrue);
+    });
+  }
 
   for (final isForced in [true, false]) {
     test('${isForced ? 'a forced stop' : 'SHUTDOWN_TIMEOUT'} says how many '

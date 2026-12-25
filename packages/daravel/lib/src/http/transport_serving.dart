@@ -302,6 +302,8 @@ extension _TransportServing on ServerEngine {
       request.id,
     );
     _count(exchange, end, isLast: true);
+    // Of the server's WebSockets from here on, or of nobody.
+    _given.hasLeftHttp(exchange);
     request.detachBody();
     if (socket != null) {
       release();
@@ -652,7 +654,11 @@ final class _Serving {
     var close = engine._stopping;
     if (response.webSocket case final onSocket?) {
       if (exchange is ServerTransportUpgradable) {
-        final handshake = TransportHandshake(exchange, request);
+        final handshake = TransportHandshake(
+          exchange,
+          request,
+          onDetached: () => engine._given.leavesHttp(exchange),
+        );
         if (ServerEngine._upgradeAsk(handshake, request) != _UpgradeAsk.none) {
           return engine._upgradeExchange(
             exchange,

@@ -255,6 +255,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 
   @override
   void lost() {
+    if (_isCounting) _lostInStop = true;
     _open.values.toList().forEach(_gone);
     // One that fails as it begins to listen has no port yet, and no server.
     if (port != 0) _listenAgain();
@@ -324,15 +325,23 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   /// The numbers of the core, which only grow, and the connections that were
   /// open, as the stop began; and the numbers once every connection is closed.
   CoreCensus? _atStop;
-  int _openAtStop = 0;
+  int? _openAtStop;
   CoreCensus? _atEnd;
+
+  /// Whether the core failed since the stop began, which may be as it is asked
+  /// for the numbers. It is without its connections then, and nobody heard how
+  /// they ended.
+  bool _isCounting = false;
+  bool _lostInStop = false;
 
   @override
   void stopBegins() {
     // The core may be the next server's by now.
     if (_released) return;
+    _isCounting = true;
     _atStop = _core.census();
-    _openAtStop = connections;
+    final open = connections;
+    if (!_lostInStop) _openAtStop = open;
   }
 
   @override
@@ -346,15 +355,23 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
     required Duration elapsed,
     required bool isTimedOut,
   }) {
-    final (before, after) = (_atStop, _atEnd);
-    if (before == null || after == null) return null;
+    final (open, before, after) = (_openAtStop, _atStop, _atEnd);
+    if (_lostInStop) {
+      return daravel.StopCensus(
+        engine: engine,
+        elapsed: elapsed,
+        isTimedOut: isTimedOut,
+        open: open,
+      );
+    }
+    if (open == null || before == null || after == null) return null;
     int since(int Function(CoreCensus census) of) => of(after) - of(before);
     final accepted = since((census) => census.accepted);
     return daravel.StopCensus(
       engine: engine,
       elapsed: elapsed,
       isTimedOut: isTimedOut,
-      open: _openAtStop,
+      open: open,
       accepted: accepted,
       answered: since((census) => census.answered),
       refused: since((census) => census.refused),
@@ -366,8 +383,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
       droppedUnread: since((census) => census.droppedUnread),
       droppedHandling: since((census) => census.droppedHandling),
       writeFailed: since((census) => census.writeFailed),
-      // Those of a core that failed meanwhile: it began anew without them.
-      unresolved: _openAtStop + accepted - since((census) => census.ended),
+      unresolved: open + accepted - since((census) => census.ended),
     );
   }
 
