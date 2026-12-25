@@ -300,7 +300,7 @@ void main() {
   for (final late in [false, true]) {
     test('a forced stop${late ? ' in the middle of another' : ''} says how '
         'many handlers it cut off, and their end changes nothing', () async {
-      final port = await serve();
+      final port = await serve(drainGrace: const Duration(seconds: 2));
       final idle = await _Client.connect(port);
       expect(await idle.ask('/ping'), 200);
       final fresh = await _Client.connect(port);
@@ -422,11 +422,14 @@ void main() {
     test('is dropped unread when handlers hold up every turn: what came '
         'meanwhile lies behind them', () async {
       await connect(await serve());
+      // Longer than a turn may take there: a timer on Windows is up to 32 ms
+      // late, and the server allows for that.
+      final hold = Platform.isWindows ? 80 : 25;
       var isHolding = true;
       unawaited(() async {
         while (isHolding) {
           final watch = Stopwatch()..start();
-          while (watch.elapsedMilliseconds < 25) {}
+          while (watch.elapsedMilliseconds < hold) {}
           await Future<void>.delayed(Duration.zero);
         }
       }());
