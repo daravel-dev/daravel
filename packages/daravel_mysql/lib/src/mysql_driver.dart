@@ -1251,6 +1251,15 @@ final class MySqlDriver
     );
   }
 
+  /// How long a `ROLLBACK`, or the end of a session, is waited for.
+  Duration get _endingLimit {
+    final timeout = queryTimeout;
+    return (timeout == null || timeout <= Duration.zero
+            ? const Duration(seconds: 30)
+            : timeout) +
+        backstopGrace;
+  }
+
   /// [run] on [connection] for [terminateSession], bounded as a statement
   /// ([queryTimeout] and [backstopGrace], 30 s without a timeout): past
   /// it the connection is closed, and the pool replaces it. No `KILL QUERY`
@@ -1261,19 +1270,13 @@ final class MySqlDriver
     my.MySQLConnection connection,
     Future<T> Function() run,
   ) {
-    final timeout = queryTimeout;
-    final limit =
-        (timeout == null || timeout <= Duration.zero
-            ? const Duration(seconds: 30)
-            : timeout) +
-        backstopGrace;
     return run().timeout(
-      limit,
+      _endingLimit,
       onTimeout: () {
         connection.getSocket().destroy();
         throw TimeoutException(
           'No answer while ending a session; the connection was closed.',
-          limit,
+          _endingLimit,
         );
       },
     );
@@ -2694,7 +2697,7 @@ final class MySqlDriver
             } finally {
               executor._isOver = true;
             }
-          });
+          }, rollbackLimit: _endingLimit);
         } finally {
           if (_joined != null) {
             await _leave(connection);

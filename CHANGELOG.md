@@ -116,6 +116,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - PostgreSQL with `DB_PGSQL_CLIENT=package`, and `DB.listen` with either client: a connection that is reset under a statement fails that statement, and nothing else. The driver waited for the end of the connection without a word on what to do when that fails, so the same `SocketException` came a second time as an unhandled error, which ends a command or a queue worker.
 - Cache: a lock in the database (`Cache.lock`, unique jobs, `onOneServer`, `withoutOverlapping`) no longer ends up to one second before its time, while its owner may still be working.
 - MySQL and MariaDB: a connection that goes silent while the driver asks for the time of its session, at the start of the pool, is closed after five seconds. It kept its place in the pool for good, and with a pool of one no query was answered any more.
+- MySQL and MariaDB: a transaction that is given up (`DB.transaction(timeout:)`, or any error in its body) while its connection has gone silent ends after the query timeout and five seconds, and the pool opens another connection. The `ROLLBACK` waited without end behind the statement that was never answered, and the place in the pool was lost.
 
 ## 1.33.1
 

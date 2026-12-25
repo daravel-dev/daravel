@@ -1822,8 +1822,12 @@ class MySQLConnection {
   ///
   /// A `START TRANSACTION` sent with [execute] gets no such protection:
   /// other callers' commands run inside it. Use [transactional].
+  ///
+  /// Daravel: past [rollbackLimit] without an answer to the `ROLLBACK`, those
+  /// of the commands before it included, the connection is closed instead.
   Future<T> transactional<T>(
-      FutureOr<T> Function(MySQLConnection conn) callback) async {
+      FutureOr<T> Function(MySQLConnection conn) callback,
+      {Duration? rollbackLimit}) async {
     if (_inOwnTransaction ||
         (!_queueConcurrentCalls && _transactionGate != null)) {
       throw MySQLClientException("Already in transaction");
@@ -1834,7 +1838,7 @@ class MySQLConnection {
     final gate = Completer<void>();
     _transactionGate = gate;
     try {
-      return await runZoned(() => _runTransaction(callback),
+      return await runZoned(() => _runTransaction(callback, rollbackLimit),
           zoneValues: {_transactionZoneKey: gate});
     } finally {
       _transactionGate = null;
@@ -2030,7 +2034,8 @@ class MySQLConnection {
       r'(?:\s|/\*(?!M?!)(?:[^*]|\*(?!/))*\*/|#[^\n]*\n|--\s[^\n]*\n)*';
 
   Future<T> _runTransaction<T>(
-      FutureOr<T> Function(MySQLConnection conn) callback) async {
+      FutureOr<T> Function(MySQLConnection conn) callback,
+      Duration? rollbackLimit) async {
     _hasCallbackSentEnd = false;
     // A failing START or ROLLBACK leaves no transaction state behind.
     _transactionEndedBy = _endedNothing = null;
@@ -2075,13 +2080,16 @@ class MySQLConnection {
       try {
         // Daravel: sent also when the server has rolled back, and only it:
         // statements of the callback may still wait for their turn.
-        await _serialized(() {
+        final rollback = _serialized(() {
           _isEnding = true;
           return _execute("ROLLBACK", null, false, null);
         }, always: true);
+        await (rollbackLimit == null
+            ? rollback
+            : rollback.timeout(rollbackLimit));
       } catch (_) {
-        // The transaction could not be rolled back (connection busy or
-        // broken): close it, so the open transaction cannot leak into the
+        // The transaction could not be rolled back (connection busy, broken
+        // or silent): close it, so the open transaction cannot leak into the
         // next user of this connection. The original error is kept.
         _forceClose();
       }
