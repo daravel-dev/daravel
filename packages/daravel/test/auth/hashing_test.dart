@@ -64,6 +64,22 @@ void main() {
     expect(await argon.check('pw', hashed), isTrue);
   });
 
+  test('each cost of Argon2id that differs asks for a new hash', () {
+    const hashed = r'$argon2id$v=19$m=64,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2g';
+    bool needs({int memory = 64, int time = 2, int threads = 1}) => HashManager(
+      HashConfig(
+        driver: .argon2id,
+        argonMemory: memory,
+        argonTime: time,
+        argonThreads: threads,
+      ),
+    ).needsRehash(hashed);
+    expect(needs(), isFalse);
+    expect(needs(memory: 128), isTrue);
+    expect(needs(time: 3), isTrue);
+    expect(needs(threads: 2), isTrue);
+  });
+
   test(
     'verify=true accepts the strong family across a driver switch (ADR-024)',
     () async {
