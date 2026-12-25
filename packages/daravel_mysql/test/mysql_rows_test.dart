@@ -312,6 +312,21 @@ void main() {
     }
   });
 
+  test('the days of a date are those of the calendar', () {
+    for (final year in [1900, 2000, 2023, 2024]) {
+      for (var month = 0; month <= 13; month++) {
+        for (var day = 0; day <= 32; day++) {
+          final date = DateTime.utc(year, month, day);
+          expect(
+            MySqlColumns.isDay(year, month, day),
+            date.year == year && date.month == month && date.day == day,
+            reason: '$year-$month-$day',
+          );
+        }
+      }
+    }
+  });
+
   group('The columns of a statement', () {
     final id = description('id', 8);
     final name = description('name', 0xfd);
