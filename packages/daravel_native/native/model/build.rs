@@ -1,8 +1,9 @@
 //! Takes the core's own sources, with three things changed and nothing else:
 //! the system under it (`mio`, `socket2`, the clock) is that of `sim.rs`, its
-//! sizes are so small that a few bytes fill them, and what is private can be
-//! looked at (`look/*.rs`, put behind each file). Each change has to find its
-//! place exactly as often as it says, or the build fails.
+//! sizes are so small that a few bytes fill them (and one search is counted),
+//! and what is private can be looked at (`look/*.rs`, put behind each file).
+//! Each change has to find its place exactly as often as it says, or the build
+//! fails.
 //!
 //! `BREAK=<name>` takes a repair out, to see that the model finds the fault.
 use std::{env, fs, path::Path};
@@ -19,6 +20,12 @@ const SMALL: &[(&str, &str, &str)] = &[
     ("http", "const WINDOW: usize = 256 * 1024;", "const WINDOW: usize = 64;"),
     ("http", "const ACCEPTS: usize = 256;", "const ACCEPTS: usize = 1;"),
     ("pipe", "const PARTED: usize = 512 << 10;", "const PARTED: usize = 64;"),
+    // No size, but a count: who looks through all that waits for Dart.
+    (
+        "batch",
+        "        let from = std::iter::once(self.taken)",
+        "        crate::sim::with(|w| w.searches += 1);\n        let from = std::iter::once(self.taken)",
+    ),
 ];
 
 /// Name, file, the repair, the code without it.
@@ -100,12 +107,7 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     ("parting", "core", "                    self.http.parting = self.pipes.parting();\n", ""),
     ("said", "http", "        self.parting += self.list", "        let _ = self.list"),
     // Nor by one that is idle, or whose next request is not served.
-    (
-        "idle-place",
-        "http",
-        "                self.drop(k, cx);\n            } else if self.waits(k) {",
-        "            } else if self.waits(k) {",
-    ),
+    ("idle-place", "http", "(is_empty && self.served).then_some(End::Idle)", "None"),
     ("unserved", "http", "            } else if self.waits(k) {", "            } else if false {"),
     // The same with a part of what it sent still unread, by one that left before
     // it asked, and by one that there is no room to read.
@@ -122,16 +124,10 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
         "",
     ),
     (
-        "reset",
-        "http",
-        "                // What it sent may wait to be read.\n                self.read(k, true, cx);",
-        "                self.read(k, false, cx);",
-    ),
-    (
         "no-room",
         "http",
-        "            if self.is_idle(k) {",
-        "            if self.is_idle(k) && !cx.queue.has(Self::token(k).0) {",
+        "            if let Some(end) = self.conn(k).and_then(|c| c.is_over()) {",
+        "            if let Some(end) = self.conn(k).filter(|c| !c.unread).and_then(|c| c.is_over()) {",
     ),
     // A part that takes the room its client made says nothing of it, so that
     // a client that reads is cut.
@@ -188,16 +184,35 @@ const BREAKS: &[(&str, &str, &str, &str)] = &[
     // At a forced end: a request that nobody has read, also behind an answer
     // that did not say it was the last; one that Dart never got; and none where
     // the core stopped reading behind the only one.
-    ("census-looks", "http", "match self.looks() {", "match Err::<usize, io::Error>(ErrorKind::WouldBlock.into()) {"),
+    (
+        "census-looks",
+        "http",
+        "match self.looks() {\n            Ok(1..) => End::Unread,",
+        "match Err::<usize, io::Error>(ErrorKind::WouldBlock.into()) {\nOk(1..) => End::Unread,",
+    ),
     ("census-said", "http", "self.keep_alive && matches!(self.looks(), Ok(1..))", "false"),
     ("census-waiting", "http", "for id in cx.batch.waiting(REQUEST).collect::<Vec<_>>() {", "for id in Vec::new() {"),
     ("census-full", "http", "Rx::Head(b, _) | Rx::Busy(b) if b.is_empty()", "Rx::Head(b, _) if b.is_empty()"),
+    ("census-interrupted", "http", "for _ in 0..3 {", "for _ in 0..1 {"),
+    // Found by review, and then by the model once each closed client had one end
+    // that is right: an answer that was out before the stop, though the core
+    // could not know that nothing is behind it; one that is only begun; who left
+    // and holds the place of one who waits, also with something unread before a
+    // reset; and a call that fails is not tried for ever, nor for long.
+    ("census-done", "http", "            Rx::Busy(ahead) if ahead.is_empty() => true,\n", ""),
+    ("census-begun", "http", "self.tx != Tx::None || self.id == 0 && !self.out.is_empty()", "!self.out.is_empty()"),
+    ("left-place", "http", "            Ok(0) => Some(End::Gone),\n", "            Ok(0) => None,\n"),
+    ("reset-place", "http", "if matches!(self.sock.take_error(), Ok(Some(_))) {", "if false {"),
+    ("accept-tries", "http", "            tries += 1;\n", ""),
+    ("accept-time", "http", "if !self.more || Instant::now() >= end {", "if !self.more {"),
+    // Nor is all that waits for Dart looked through for each body that stopped.
     (
-        "census-interrupted",
+        "body-search",
         "http",
-        "                Err(e) if e.kind() == ErrorKind::Interrupted => {}\n                is => return is,",
-        "                is => return is,",
+        "waiting.get_or_insert_with(|| cx.batch.waiting(REQUEST).collect()).contains(&c.id)",
+        "waiting.insert(cx.batch.waiting(REQUEST).collect()).contains(&c.id)",
     ),
+    ("look-tries", "http", "for _ in 0..3 {", "loop {"),
 ];
 
 fn main() {

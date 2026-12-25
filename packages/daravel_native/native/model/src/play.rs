@@ -29,6 +29,8 @@ pub enum Move {
     /// ahead, and its rest.
     Posts(usize),
     Rest(usize),
+    /// The beginning of a request, and then the client leaves.
+    Halves(usize),
     /// So many bytes on a socket that is not HTTP.
     Sends(usize, usize),
     Ends(usize),
@@ -38,9 +40,11 @@ pub enum Move {
     Accepts(usize),
     Refuses(usize),
     // The system: the poll takes no socket the next time, and the next call
-    // that reads is interrupted.
+    // that reads is interrupted; or all of them that look or accept fail, for
+    // one step.
     Fails,
     Interrupts,
+    Storms,
     // Dart.
     Answers(usize),
     /// More than the peer takes without reading.
@@ -176,6 +180,18 @@ pub const SCENES: &[Scene] = &[
         all: 1000,
         may: &["Posts", "Rest", "Reads", "Begins", "Finishes", "AnswersLong", "Took", "Time"],
     },
+    // The bodies of two stop at once.
+    Scene {
+        name: "slow-crowd",
+        clients: 2,
+        sockets: 0,
+        local: false,
+        sends: 1,
+        room: 100,
+        body: 2,
+        all: 1000,
+        may: &["Posts", "Time"],
+    },
     // Every time is over after two steps of time. Nobody is cut before, and
     // nobody stays for ever.
     Scene {
@@ -212,6 +228,19 @@ pub const SCENES: &[Scene] = &[
         body: 1000,
         all: 1000,
         may: &["Asks", "Answers", "Stops"],
+    },
+    // Some leave just before a stop that has no room to read them all, and hold
+    // no place of who waits.
+    Scene {
+        name: "leaving",
+        clients: 3,
+        sockets: 0,
+        local: false,
+        sends: 1,
+        room: 2,
+        body: 1000,
+        all: 1000,
+        may: &["Asks", "Halves", "Ends", "Resets", "Answers", "Stops"],
     },
     // The end that Dart forces, before a stop, in it, or instead of it.
     Scene {
@@ -264,7 +293,7 @@ pub const SCENES: &[Scene] = &[
         room: 100,
         body: 1000,
         all: 1000,
-        may: &["Asks", "Answers", "Upgrades", "Closes", "Fails", "Interrupts", "Stops", "Forces"],
+        may: &["Asks", "Answers", "Upgrades", "Closes", "Fails", "Interrupts", "Storms", "Stops", "Forces"],
     },
     // Sockets of this machine, whose peer leaves whole.
     Scene {
@@ -443,6 +472,8 @@ struct Peer {
     declined: bool,
     /// The poll did not take its socket.
     failed: bool,
+    /// It had all of its answers before the stop.
+    is_done: bool,
 }
 
 impl Hash for Peer {
@@ -456,7 +487,7 @@ impl Hash for Peer {
         // Later than the time it has then makes no difference.
         let closed = self.closed.map(|t| (now - t).min(LINGER));
         let parted = self.parted().map(|t| (now - t).min(PARTING));
-        (self.asks, closed, parted, ago, flags, more, self.declined, self.failed).hash(to);
+        (self.asks, closed, parted, ago, flags, more, self.declined, self.failed, self.is_done).hash(to);
     }
 }
 
@@ -482,6 +513,8 @@ pub struct Play {
     stopped: bool,
     /// Dart ended the server.
     forced: bool,
+    /// It stopped in a storm: those who waited to be accepted may still do.
+    misses: bool,
     /// The numbers of requests that are over for Dart.
     over: Vec<u64>,
     /// Peers whose request Dart gave up.
@@ -498,6 +531,8 @@ const BODY: usize = 100;
 const LINGER: u64 = 10_000;
 /// How long a client may still send behind its last answer: `LINGER` of `http.rs`.
 const PARTING: u64 = 2_000;
+/// How long one step may take in a storm: `TAKES` of `http.rs`, and what was begun.
+const SLOWEST: u64 = 1_300;
 /// What the core reads ahead of a body, as in `build.rs`.
 const WINDOW: usize = 64;
 /// Smaller than what the core may have for Dart, so that some of it waits.
@@ -536,23 +571,10 @@ type Is = Result<(), String>;
 /// What a client was before a step.
 struct Before {
     is_there: bool,
-    seen: usize,
     /// Whether Dart worked on a request of it, and had begun the answer.
     asked: Option<bool>,
-    /// A part of its answer waited for it to read.
-    waits: bool,
-}
-
-/// Whether each of `fits` can have one of `ends` for itself.
-fn pairs(fits: &[Vec<usize>], ends: &mut Vec<usize>) -> bool {
-    let Some((first, rest)) = fits.split_first() else { return true };
-    first.iter().any(|end| {
-        let Some(at) = ends.iter().position(|e| e == end) else { return false };
-        ends.remove(at);
-        let fit = pairs(rest, ends);
-        ends.insert(at, *end);
-        fit
-    })
+    /// Whether more of its body was to come, for all that Dart knew.
+    streams: bool,
 }
 
 impl Play {
@@ -580,6 +602,7 @@ impl Play {
             asked: Vec::new(),
             stopped: false,
             forced: false,
+            misses: false,
             over: Vec::new(),
             aborted: Vec::new(),
             outside,
@@ -594,8 +617,8 @@ impl Play {
             seed.hash(&mut to);
             self.core.look(&mut to);
             sim::with(|w| (&w.got, &w.socks, &w.waiting, &w.ready, w.is_ready()).hash(&mut to));
-            sim::with(|w| (&w.told, w.fails, w.interrupts).hash(&mut to));
-            (&self.peers, &self.asked, self.stopped, self.forced, &self.aborted).hash(&mut to);
+            sim::with(|w| (&w.told, w.fails, w.interrupts, w.storms).hash(&mut to));
+            (&self.peers, &self.asked, self.stopped, self.forced, self.misses, &self.aborted).hash(&mut to);
             to.finish() as u128
         };
         of(1) << 64 | of(2)
@@ -606,8 +629,8 @@ impl Play {
         use Move::*;
         let mut all = vec![Turn, TurnLittle, Time, Stops, Forces];
         // One at a time is enough.
-        if sim::with(|w| !w.fails && !w.interrupts) {
-            all.extend([Fails, Interrupts]);
+        if sim::with(|w| !w.fails && !w.interrupts && !w.storms) {
+            all.extend([Fails, Interrupts, Storms]);
         }
         if !self.stopped && self.peers.iter().filter(|p| p.is_client).count() < self.scene.clients {
             all.push(Arrives);
@@ -630,7 +653,7 @@ impl Play {
                         } else if p.id != 0 {
                             all.extend([Sends(i, 10), Sends(i, 100)]);
                         } else {
-                            all.extend([Asks(i, 1), Asks(i, 3), AsksLong(i), Posts(i)]);
+                            all.extend([Asks(i, 1), Asks(i, 3), AsksLong(i), Posts(i), Halves(i)]);
                         }
                     }
                 }
@@ -708,66 +731,108 @@ impl Play {
         let was = self.core.census();
         let before = self.peers.iter().enumerate().map(|(i, p)| Before {
             is_there: is_there(p),
-            seen: p.seen,
             asked: is_asked(&self.asked, i),
-            waits: self.core.waits_to_send(p.sock) == Some(true),
+            streams: self.asked.iter().any(|r| r.peer == i && r.streams),
         });
         let before: Vec<_> = before.collect();
+        let since = sim::with(|w| {
+            (w.in_vain, w.searches, w.unseen) = (0, 0, Vec::new());
+            w.now
+        });
         self.go(m)?;
+        let (tries, took) = sim::with(|w| {
+            w.storms &= m == Move::Storms;
+            (w.in_vain, w.now - since)
+        });
+        // Once is enough for however many connections.
+        if sim::with(|w| w.searches) > 1 {
+            return Err("all that waits for Dart is looked through more than once".into());
+        }
+        if tries == sim::FOR_EVER {
+            return Err("a call that fails is tried for ever".into());
+        }
+        if m != Move::Time && took > SLOWEST {
+            return Err(format!("the others wait {took} ms for those who are accepted"));
+        }
         let is = self.core.census();
         let (open, accepted) = (self.core.open_connections() as u64, sim::with(|w| w.accepted));
         if is[0] != accepted || accepted != open + is[1..].iter().sum::<u64>() {
             return Err(format!("{accepted} came and {open} are open, and these are all: {is:?}"));
         }
-        let mut ends: Vec<_> = (0..is.len()).skip(1).flat_map(|e| vec![e; (is[e] - was[e]) as usize]).collect();
+        let ends: Vec<_> = (0..is.len()).skip(1).flat_map(|e| vec![e; (is[e] - was[e]) as usize]).collect();
         let closed: Vec<_> = (0..before.len()).filter(|i| before[*i].is_there && !is_there(&self.peers[*i])).collect();
-        // Each that closed has one of those ends, one that fits it.
-        let fits: Vec<Vec<usize>> = closed
-            .iter()
-            .map(|i| self.may_end(*i, &before[*i], is_asked(&self.asked, *i)).iter().map(|e| *e as usize).collect())
-            .collect();
-        if ends.len() != closed.len() || !pairs(&fits, &mut ends) {
-            return Err(format!("these ended: {closed:?}, as one of {fits:?}, and are counted as {ends:?}"));
+        // Each that closed has one end that is right.
+        let end = |i: &usize| self.end(*i, &before[*i], is_asked(&self.asked, *i), m);
+        let right: Vec<End> = closed.iter().map(end).collect();
+        let mut sorted: Vec<_> = right.iter().map(|e| *e as usize).collect();
+        sorted.sort();
+        if ends != sorted {
+            return Err(format!("these ended: {closed:?}, as {right:?} ({sorted:?}), and are counted as {ends:?}"));
+        }
+        if m == Move::Stops {
+            for i in 0..self.peers.len() {
+                self.peers[i].is_done = is_asked(&self.asked, i).is_none() && self.has_all(i);
+            }
         }
         Ok(())
     }
 
-    /// The ends that fit what a client sent, what it was told, and what Dart
-    /// had of it. `now` is what Dart has heard in this step.
-    fn may_end(&self, i: usize, before: &Before, now: Option<bool>) -> Vec<End> {
+    /// Whether the last answer to this client is with the system, to its end.
+    fn has_all(&self, i: usize) -> bool {
+        let p = &self.peers[i];
+        p.got() == p.said && sim::with(|w| w.told.get(&p.sock).is_some_and(|t| t.is_whole()))
+    }
+
+    /// How the connection of a client ended that this move closed: from what
+    /// the client sent, what it was told, and what Dart had of it. `now` is
+    /// what Dart has heard in this step.
+    fn end(&self, i: usize, before: &Before, now: Option<bool>, m: Move) -> End {
         let p = &self.peers[i];
         if p.id != 0 {
             // Without a place in the poll nobody got the handshake.
-            return vec![if p.failed { End::Unwritten } else { End::Upgraded }];
+            return if p.failed { End::Unwritten } else { End::Upgraded };
         }
         if p.failed {
-            return vec![End::Waiting];
+            return End::Waiting;
         }
-        let told = sim::with(|w| w.told.get(&p.sock).cloned().unwrap_or_default());
-        let is_last = told.windows(17).any(|w| w == b"connection: close");
-        let left = p.fin || p.reset;
+        let was_told = sim::with(|w| w.told.contains_key(&p.sock));
+        let is_last = sim::with(|w| w.told.get(&p.sock).is_some_and(|t| t.is_last()));
         // Dart may hear of a request in the turn that closes its connection.
         let asked = before.asked.or(now);
-        let has_begun = asked == Some(true) || before.waits || p.got() < p.said;
-        // It asked for something that Dart did not have then.
-        let is_behind = before.seen < p.sent.len();
-        let mut all = Vec::new();
-        let mut may = |end: End, fits: bool| all.extend(fits.then_some(end));
-        may(End::NeverUsed, p.sent.is_empty() && !left);
-        may(
-            End::Idle,
-            !told.is_empty() && !is_last && p.seen == p.sent.len() && asked.is_none() && !has_begun && !left,
-        );
-        may(End::Gone, left && asked != Some(true) && p.got() == p.said);
-        let is_answered = !told.is_empty() && before.asked != Some(false) && p.got() == p.said;
+        let answers = matches!(m, Move::Finishes(_) | Move::Answers(_) | Move::AnswersLong(_) | Move::Declines(_));
+        // Dart began an answer and has not said its end, or not all of it went out.
+        if asked == Some(true) && !answers || (was_told || p.said > 0) && !self.has_all(i) {
+            return End::Unwritten;
+        }
+        // The core hears in its turn, or in the reads of a stop, that a client left.
+        let hears = matches!(m, Move::Turn | Move::TurnLittle | Move::Stops);
+        if asked == Some(false) && !answers {
+            // Half of a client still reads its answer, also when the core has
+            // given up its body.
+            let streams = before.streams || before.asked.is_none();
+            let left = p.reset || p.fin && p.owes > 0 && streams;
+            return if left && hears { End::Gone } else { End::Handling };
+        }
+        let is_answered = if p.declined { End::Refused } else { End::Answered };
         // To have asked again is no loss for who was told that this was the last.
-        let is_all = is_last || p.seen == p.sent.len();
-        may(End::Answered, is_answered && is_all && !p.declined);
-        may(End::Refused, is_answered && is_all && p.declined);
-        may(End::Unread, is_behind && !is_last && before.asked.is_none());
-        may(End::Handling, asked == Some(false));
-        may(End::Unwritten, has_begun);
-        all
+        if is_last {
+            return is_answered;
+        }
+        // What nobody could look at is not known, only what was read before.
+        let unseen = sim::with(|w| w.unseen.iter().find(|u| u.0 == p.sock).map(|u| u.1));
+        let left = unseen.is_none() && (p.fin || p.reset);
+        let is_behind = p.seen + unseen.unwrap_or(0) < p.sent.len();
+        // The end of our own side said that nothing more is served.
+        if p.parted().is_some() && !(p.is_done && !is_behind) {
+            return if is_behind { End::Unread } else { is_answered };
+        }
+        match (left, is_behind) {
+            (true, true) if hears => End::Gone,
+            (_, true) => End::Unread,
+            (true, _) => End::Gone,
+            _ if was_told => End::Idle,
+            _ => End::NeverUsed,
+        }
     }
 
     fn go(&mut self, m: Move) -> Is {
@@ -851,6 +916,7 @@ impl Play {
             Time => sim::with(|w| w.now += 2500),
             Fails => sim::with(|w| w.fails = true),
             Interrupts => sim::with(|w| w.interrupts = true),
+            Storms => sim::with(|w| w.storms = true),
             Arrives => {
                 let sock = sim::with(|w| w.arrives());
                 self.peers.push(Peer::new(sock, 0, true));
@@ -885,6 +951,11 @@ impl Play {
             Rest(i) => {
                 let n = std::mem::take(&mut self.peers[i].owes);
                 self.send(i, (BODY - n..BODY).map(|n| n as u8).collect());
+            }
+            Halves(i) => {
+                self.send(i, b"GET /".into());
+                self.peers[i].let_go = true;
+                return self.act(Ends(i));
             }
             Sends(i, n) => {
                 let from = self.peers[i].sent.len();
@@ -957,11 +1028,12 @@ impl Play {
             }
             Stops => {
                 self.stopped = true;
+                self.misses = sim::with(|w| w.storms);
                 // Those who had connected, as far as there was room.
                 let waiting = || sim::with(|w| w.waiting.len());
                 let (before, room) = (waiting(), self.free(true));
                 self.say(record(4, &[]))?;
-                if waiting() > before.saturating_sub(room) {
+                if !self.misses && waiting() > before.saturating_sub(room) {
                     return Err("the stop leaves out one who had connected".into());
                 }
                 return Ok(());
@@ -1291,23 +1363,25 @@ impl Play {
     /// or not, which the core does not serve.
     fn free(&self, at_a_stop: bool) -> usize {
         sim::with(|w| {
-            let is_owed = |i: usize, p: &Peer, s: &sim::Sock| {
-                p.id != 0
-                    || self.asked.iter().any(|r| r.peer == i)
+            let has_room = || self.peers.iter().all(|p| p.sent.is_empty() || p.is_half());
+            let is_owed = |i: usize, p: &Peer| {
+                if p.id != 0 || p.reset {
+                    return p.id != 0;
+                }
+                self.asked.iter().any(|r| r.peer == i)
                     || self.core.waits_to_send(p.sock) == Some(true)
                     || if p.seen < p.sent.len() {
-                        // One that asked and was reset is gone with the read
-                        // that finds the reset, if one gets that far.
-                        let is_gone = p.reset && s.inbox.len() < SCRATCH && self.core.is_between(p.sock);
-                        self.core.listens_to(p.sock) && !is_gone
+                        // One that left within its request is gone, if there is
+                        // room to read so far.
+                        self.core.listens_to(p.sock) && !(p.is_half() && has_room())
                     } else {
                         // It has just connected, and its request may be on the way.
-                        p.seen == 0 && !p.fin && !p.reset
+                        p.seen == 0 && !p.fin
                     }
             };
             let is_in = |(i, p): &(usize, &Peer)| {
                 p.is_client
-                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || !s.shut && is_owed(*i, p, s))
+                    && w.socks.get(&p.sock).is_some_and(|s| !at_a_stop || !s.shut && is_owed(*i, p))
                     && !w.waiting.contains(&p.sock)
             };
             self.scene.room.saturating_sub(self.peers.iter().enumerate().filter(is_in).count())
@@ -1356,7 +1430,9 @@ impl Play {
     fn nobody_is_forgotten(&self) -> Is {
         // Who the core has no room for waits until there is some, or until the
         // system sends it away with the listener.
-        let waits = |p: &Peer| (self.forced || self.scene.room < 100) && sim::with(|w| w.waiting.contains(&p.sock));
+        let waits = |p: &Peer| {
+            (self.forced || self.misses || self.scene.room < 100) && sim::with(|w| w.waiting.contains(&p.sock))
+        };
         for (i, p) in self.peers.iter().enumerate() {
             if waits(p) {
                 continue;
@@ -1447,7 +1523,13 @@ impl Peer {
             closed: None,
             declined: false,
             failed: false,
+            is_done: false,
         }
+    }
+
+    /// It left within its first request.
+    fn is_half(&self) -> bool {
+        self.sent == b"GET /"
     }
 
     /// It is there for what Dart writes, and Dart has not closed it.

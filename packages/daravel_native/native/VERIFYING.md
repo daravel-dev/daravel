@@ -76,7 +76,8 @@ finish what they began, and once with peers that do nothing more. Then:
 - behind its last answer a client has two seconds in which it may still send: a
   connection that is closed sooner is reset by what comes, and the end of the
   answer is lost;
-- a stop takes in who had connected, as far as there is room;
+- a stop takes in who had connected, as far as there is room, and nobody who
+  has left holds a place, also when there is no room to read who left;
 - who has left is gone, and what Dart closed leaves within its deadlines;
 - a peer on a Unix socket that closed is an end, and an error once Dart wrote
   what it did not take;
@@ -88,12 +89,16 @@ finish what they began, and once with peers that do nothing more. Then:
   what waited;
 - each slot is free or used, once, and only who has one waits in the queue;
 - whom the system gave to the core is open or has one end in the census that
-  Dart reads when it stops, by the system's count and not the core's; and each
-  end fits the client that has it: what it sent, how much of that Dart has, what
-  it was told (the bytes of its last answer, with or without `connection:
-  close`) and whether it left. Also when Dart forces the end at any moment, with
+  Dart reads when it stops, by the system's count and not the core's; and it is
+  the one end that is right for that client (`Play::end`): by what it sent, how
+  much of that Dart has, what it was told (whether its last answer is out to its
+  end, by the answer's own lines, and says `connection: close`), whether it
+  left, and what closed it. Also when Dart forces the end at any moment, with
   requests that wait for it, and when the poll does not take a socket or a call
   is interrupted;
+- a call that fails again and again is not tried for ever, a stop in which each
+  accept fails and takes long is over soon, and what waits for Dart is looked
+  through at most once in a step, however many connections end in it;
 - nothing is said of the connections of a server that has ended.
 
 Some scenes are small enough to be run to the end. The others go to a depth.

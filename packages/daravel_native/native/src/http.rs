@@ -1,5 +1,6 @@
 //! The HTTP/1.1 connections of one isolate: requests to Dart, answers back,
 //! either of them whole or in parts.
+use std::collections::HashSet;
 use std::io::{self, ErrorKind, Read};
 use std::net::{IpAddr, Shutdown, SocketAddr};
 use std::time::{Duration, Instant};
@@ -113,7 +114,7 @@ pub enum End {
     Idle,
     /// Closed here, and the client had sent nothing.
     NeverUsed,
-    /// Closed by the client, with no answer begun.
+    /// Closed by the client, with no answer under way.
     Gone,
     /// It left HTTP.
     Upgraded,
@@ -191,7 +192,7 @@ pub struct Https {
     pub census: [u64; CENSUS],
 }
 
-/// The most connections accepted in a turn.
+/// The most calls that accept a connection in a turn.
 const ACCEPTS: usize = 256;
 /// The bits of a request's id that say which connection it is on. The rest
 /// count requests, so a number comes again after 2^40 of them.
@@ -213,12 +214,41 @@ impl Conn {
     }
 
     /// Whether its client has something to be read or has left, taking nothing.
+    /// A look that is interrupted again and again says only that.
     fn looks(&self) -> io::Result<usize> {
-        loop {
+        for _ in 0..3 {
             match self.sock.peek(&mut [0]) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 is => return is,
             }
+        }
+        Err(ErrorKind::Interrupted.into())
+    }
+
+    /// How a stop ends it at once: its client was reset, or has left with
+    /// nothing owed to it, or was served and has not asked again. This looks
+    /// and takes nothing: there may have been no room to read it.
+    fn is_over(&self) -> Option<End> {
+        // Nobody reads an answer, and no read has come to it yet.
+        if matches!(self.sock.take_error(), Ok(Some(_))) {
+            return Some(self.ends(true));
+        }
+        let is_empty = match &self.rx {
+            _ if self.id != 0 || !self.out.is_empty() => return None,
+            Rx::Head(b, _) => b.is_empty(),
+            // What came behind an answer is not served any more.
+            Rx::Busy(ahead) if ahead.is_empty() => true,
+            Rx::Collect(..) => false,
+            _ => return None,
+        };
+        match self.looks() {
+            Ok(1..) => None,
+            Ok(0) => Some(End::Gone),
+            Err(e) => match e.kind() {
+                ErrorKind::WouldBlock => (is_empty && self.served).then_some(End::Idle),
+                ErrorKind::Interrupted => None,
+                _ => Some(End::Gone),
+            },
         }
     }
 
@@ -250,7 +280,7 @@ impl Conn {
         match self.looks() {
             Ok(1..) => End::Unread,
             Ok(0) => End::Gone,
-            Err(e) if e.kind() != ErrorKind::WouldBlock => End::Gone,
+            Err(e) if !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => End::Gone,
             _ if self.served => End::Idle,
             _ => End::NeverUsed,
         }
@@ -299,6 +329,9 @@ impl Default for Https {
 /// How long a server that stops waits for the first byte of a client that
 /// connected just before.
 const FIRST: Duration = Duration::from_millis(250);
+/// How long it goes on to take in those who wait: the connections that it has
+/// wait meanwhile.
+const TAKES: Duration = Duration::from_secs(1);
 
 impl Https {
     /// The tokens of these sockets are `2 * k + 2`.
@@ -327,13 +360,15 @@ impl Https {
     }
 
     pub fn accept(&mut self, cx: &mut Cx) {
-        let mut accepted = 0;
+        let mut tries = 0;
         self.more = false;
         while let Some((l, _)) = &self.listener {
-            if accepted == ACCEPTS {
+            // Also of those that give nobody: they may come without end.
+            if tries == ACCEPTS {
                 self.more = true;
                 return;
             }
+            tries += 1;
             if self.open + self.upgraded - self.parting >= self.limits.connections {
                 self.accepting = false;
                 return;
@@ -341,7 +376,6 @@ impl Https {
             self.accepting = true;
             match l.accept() {
                 Ok((mut sock, peer)) => {
-                    accepted += 1;
                     self.census[ACCEPTED] += 1;
                     let _ = sock.set_nodelay(true);
                     let k = self.free.pop().unwrap_or_else(|| {
@@ -598,8 +632,7 @@ impl Https {
             cx.queue.push(Lane::Http, Self::token(k).0);
         } else if c.ended {
             // With its answer.
-            let end = c.end;
-            self.close_as(k, end, cx);
+            self.left(k, cx);
         } else {
             c.rx = Rx::Head(Vec::new(), 0);
         }
@@ -687,8 +720,8 @@ impl Https {
                 // What it sent may wait to be read.
                 self.read(k, true, cx);
             }
-            if self.is_idle(k) {
-                self.drop(k, cx);
+            if let Some(end) = self.conn(k).and_then(|c| c.is_over()) {
+                self.close_as(k, end, cx);
             } else if self.waits(k) {
                 // Its next request came behind the one that is answered, and
                 // Dart has not got it: as with `dart:io`, it is not served.
@@ -702,9 +735,10 @@ impl Https {
         // meanwhile do not hold it up. No place is held by a connection that
         // has only its client's last word to come.
         self.parting += self.list.iter().flatten().filter(|c| c.is_said()).count();
+        let end = Instant::now() + TAKES;
         for _ in 0..=BACKLOG as usize / ACCEPTS {
             self.accept(cx);
-            if !self.more {
+            if !self.more || Instant::now() >= end {
                 break;
             }
         }
@@ -756,12 +790,6 @@ impl Https {
     /// Whether the client owes the first byte of a request.
     fn between(&self, k: usize) -> bool {
         matches!(&self.list[k], Some(Conn { rx: Rx::Head(b, _), .. }) if b.is_empty())
-    }
-
-    /// Whether it was served and has not asked again: also of one that there
-    /// was no room to read, so this looks and takes nothing.
-    fn is_idle(&self, k: usize) -> bool {
-        self.between(k) && self.list[k].as_ref().is_some_and(|c| c.served && !matches!(c.looks(), Ok(1..)))
     }
 
     /// Closes after what waits was sent: the client reads the answer before
@@ -1046,6 +1074,9 @@ impl Https {
     pub fn tick(&mut self, cx: &mut Cx) {
         let (now, body) = (cx.now, self.limits.body);
         let is_stuck = |c: &Option<Conn>| c.as_ref().is_some_and(|c| !c.out.is_empty() && now >= c.stall);
+        // The requests that Dart has not taken: looked for once, for as many as
+        // may end here. None is added meanwhile.
+        let mut waiting: Option<HashSet<u64>> = None;
         for k in 0..self.list.len() {
             if is_stuck(&self.list[k]) {
                 // An event tells of room only once a good part of the
@@ -1079,7 +1110,7 @@ impl Https {
                 Rx::Closing if c.id != 0 && c.tx == Tx::None => {
                     // If it was: it may take so little that it has not come to
                     // the request itself.
-                    let waits = cx.batch.waiting(REQUEST).any(|id| id == c.id);
+                    let waits = waiting.get_or_insert_with(|| cx.batch.waiting(REQUEST).collect()).contains(&c.id);
                     self.close_as(k, if waits { End::Unread } else { End::Handling }, cx);
                 }
                 // A request Dart works on has Dart's own timeout.

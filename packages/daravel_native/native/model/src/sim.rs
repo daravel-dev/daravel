@@ -43,6 +43,30 @@ pub struct Sock {
     pub written: usize,
 }
 
+/// What a client was told: an answer, without its `x`, and how many those are.
+#[derive(Default, Hash)]
+pub struct Told {
+    text: Vec<u8>,
+    x: usize,
+}
+
+impl Told {
+    /// Whether its lines say that this is the last.
+    pub fn is_last(&self) -> bool {
+        self.text.windows(17).any(|w| w == b"connection: close")
+    }
+    /// Whether it is all there, by its own lines.
+    pub fn is_whole(&self) -> bool {
+        let Some(head) = self.text.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+        let (lines, body) = self.text.split_at(head + 4);
+        let lines = std::str::from_utf8(lines).unwrap();
+        match lines.split("content-length: ").nth(1) {
+            Some(n) => n.split("\r\n").next().unwrap().parse() == Ok(body.len() + self.x),
+            None => body.ends_with(b"\r\n0\r\n\r\n"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct World {
     pub socks: BTreeMap<u32, Sock>,
@@ -56,9 +80,8 @@ pub struct World {
     pub got: BTreeMap<u32, usize>,
     /// When the core ended its side of each. It stays, too.
     pub shut: BTreeMap<u32, u64>,
-    /// The last answer that the core wrote to each, without its `x`: what the
-    /// client was told. It stays, too.
-    pub told: BTreeMap<u32, Vec<u8>>,
+    /// The last answer that the core wrote to each. It stays, too.
+    pub told: BTreeMap<u32, Told>,
     /// How many clients the system gave to the core.
     pub accepted: u64,
     /// The poll takes no socket the next time it is asked to, and whom that met.
@@ -66,6 +89,14 @@ pub struct World {
     pub failed: Vec<u32>,
     /// The next call that reads is interrupted.
     pub interrupts: bool,
+    /// For one step, whoever is accepted has just left, others keep coming, and
+    /// each look is interrupted. How often that was, and at whom nobody could
+    /// look, and how much there was to be seen.
+    pub storms: bool,
+    pub in_vain: usize,
+    /// How often all that waits for Dart was looked through in one step.
+    pub searches: usize,
+    pub unseen: Vec<(u32, usize)>,
     /// Those with an event, in the order they got it.
     pub ready: VecDeque<u32>,
     pub now: u64,
@@ -82,7 +113,19 @@ pub const NO_ROOM: i32 = 28;
 /// What a peer's reads make room for.
 pub const ROOM: usize = 200;
 
+/// A call that fails so often in one step is tried for ever.
+pub const FOR_EVER: usize = 1000;
+/// What an accept of a storm takes, in milliseconds.
+const SLOW: u64 = 300;
+
 impl World {
+    /// Whether a call fails in a storm. The last one does not, so that there is
+    /// an end to it.
+    fn fails_in_storm(&mut self) -> bool {
+        let fails = self.storms && self.in_vain < FOR_EVER;
+        self.in_vain += fails as usize;
+        fails
+    }
     fn add(&mut self, stage: Stage) -> u32 {
         self.next += 1;
         let sock = Sock {
@@ -329,7 +372,7 @@ pub mod mio {
     }
 
     pub mod net {
-        use super::super::{Sock, Stage, World, with};
+        use super::super::{Sock, Stage, Told, World, with};
         use std::io::{self, ErrorKind, IoSlice, Read, Write};
         use std::net::{Shutdown, SocketAddr};
 
@@ -369,6 +412,10 @@ pub mod mio {
             }
             pub fn peek(&self, to: &mut [u8]) -> io::Result<usize> {
                 interrupted()?;
+                if with(|w| w.fails_in_storm()) {
+                    with(|w| w.unseen.push((self.0, w.socks[&self.0].inbox.len())));
+                    return Err(ErrorKind::Interrupted.into());
+                }
                 if self.on(|s| s.inbox.is_empty())
                     && let Some(e) = self.take_error()?
                 {
@@ -424,9 +471,10 @@ pub mod mio {
                     *w.got.entry(id).or_default() += x;
                     let told = w.told.entry(id).or_default();
                     if b.starts_with(b"HTTP/") {
-                        told.clear();
+                        *told = Told::default();
                     }
-                    told.extend(b[..n].iter().filter(|b| **b != b'x'));
+                    told.text.extend(b[..n].iter().filter(|b| **b != b'x'));
+                    told.x += x;
                 });
                 Ok(n)
             }
@@ -484,6 +532,10 @@ pub mod mio {
 
         impl TcpListener {
             pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+                if with(|w| w.fails_in_storm()) {
+                    with(|w| w.now += super::super::SLOW);
+                    return Err(ErrorKind::ConnectionAborted.into());
+                }
                 match with(|w: &mut World| w.waiting.pop_front()) {
                     Some(id) => {
                         with(|w| w.accepted += 1);

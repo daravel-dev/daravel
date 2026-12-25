@@ -396,6 +396,57 @@ fn a_request_as_long_as_a_read_has_none_behind_it() {
     }
 }
 
+/// The same at a stop, which waits for nothing of it.
+#[test]
+fn a_client_that_had_all_before_the_stop_is_idle() {
+    let mut lab = Lab::with(|limits| limits.head_bytes = 2 * SCRATCH);
+    let mut c = lab.client();
+    let mut long = b"GET / HTTP/1.1\r\nhost: ".to_vec();
+    long.resize(SCRATCH - 4, b'a');
+    long.extend(b"\r\n\r\n");
+    c.write_all(&long).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let a = lab.until(1);
+    assert!(lab.core.is_queued(a.id, false), "it is not the read that ends there");
+    lab.say = [answer(a.id, 0, 1, b"a"), record(4, &[])].concat();
+    lab.turn();
+    assert_eq!(lab.core.open_connections(), 0);
+    assert_eq!(lab.core.census()[End::Idle as usize], 1);
+}
+
+/// One that never asked and one whose request Dart has: both are gone, and
+/// the core has not heard of it, for want of room or of a turn.
+#[test]
+fn a_stop_takes_in_who_waits_for_the_place_of_clients_that_left() {
+    let mut lab = Lab::with(|l| (l.connections, l.inline) = (14, 100_000));
+    let mut all: Vec<_> = (0..14).map(|_| lab.client()).collect();
+    lab.until_open(14);
+    all[13].write_all(GET).unwrap();
+    lab.until(1);
+    let mut waits: Vec<_> = (0..2).map(|_| lab.client()).collect();
+    for c in &mut waits {
+        c.write_all(b"GET /waits HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    }
+    let post = [&b"POST /much HTTP/1.1\r\nHost: a\r\nContent-Length: 60000\r\n\r\n"[..], &[b'x'; 60_000]].concat();
+    reset(all.pop().unwrap());
+    drop(all.pop().unwrap());
+    all.iter_mut().for_each(|c| c.write_all(&post).unwrap());
+    std::thread::sleep(Duration::from_millis(50));
+    lab.say = record(4, &[]);
+    let mut asked = Vec::new();
+    for _ in 0..50 {
+        for s in lab.turn().into_iter().filter(|s| s.kind == 1) {
+            lab.say.extend(answer(s.id, 0, 2, b"ok"));
+            asked.push(s.target);
+        }
+    }
+    asked.sort();
+    assert_eq!(asked, [&["/much"; 12][..], &["/waits"; 2]].concat());
+    waits.iter_mut().for_each(|c| assert!(lab.rest(c).ends_with("ok")));
+    drop(all);
+    assert_eq!(lab.ends(false), [(End::Answered, 14), (End::Gone, 2)]);
+}
+
 /// The poll does not know the socket any more, as when the system takes no
 /// more into it.
 #[cfg(target_os = "linux")]
