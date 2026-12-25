@@ -1802,8 +1802,6 @@ final class ServerEngine {
       head: httpRequest.method == 'HEAD',
     );
     out.persistentConnection = false;
-    final socket = await out.detachSocket();
-    connection?.owes();
     final closed = Completer<void>();
     void end() {
       if (!closed.isCompleted) {
@@ -1811,21 +1809,48 @@ final class ServerEngine {
       }
     }
 
-    socket.listen(
-      null,
-      onError: (Object _) => end(),
-      onDone: end,
-      cancelOnError: true,
-    );
-    socket.add(payload);
-    // Sends the response and then FIN; reading continues.
-    final written = socket.close().then<void>(
-      (_) => connection?.endedAs(answered, isLast: true),
-      onError: (Object _) {
-        connection?.giveUp();
-        end();
-      },
-    );
+    var isWritten = false;
+    var hasSentAll = false;
+    final Socket socket;
+    final Future<void> written;
+    try {
+      socket = await out.detachSocket();
+      connection?.owes();
+      socket.listen(
+        null,
+        onError: (Object _) => end(),
+        // The client sends no more, and may read on: the response goes first.
+        onDone: () {
+          hasSentAll = true;
+          if (isWritten) {
+            end();
+          }
+        },
+        cancelOnError: true,
+      );
+      socket.add(payload);
+      // Sends the response and then FIN; reading continues.
+      written = socket.close().then<void>(
+        (_) {
+          connection?.endedAs(answered, isLast: true);
+          isWritten = true;
+          if (hasSentAll) {
+            end();
+          }
+        },
+        onError: (Object _) {
+          connection?.giveUp();
+          end();
+        },
+      );
+    } on Object {
+      // dart:io has let go of it, also when it failed at the head: nobody else
+      // closes it.
+      connection
+        ?..endedAs(.writeFailed, isLast: true)
+        ..destroy();
+      rethrow;
+    }
     final gone = closed.future.timeout(_linger, onTimeout: () {}).whenComplete(
       () {
         connection?.giveUp();
