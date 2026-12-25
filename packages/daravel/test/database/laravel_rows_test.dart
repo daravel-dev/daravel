@@ -76,6 +76,24 @@ void laravelRowsTests(DatabaseOpener open) {
       expect(await joined('<>'), [2, 3]);
     });
 
+    test('at a JSON path a JSON null counts, and a value is compared as '
+        'where does', () async {
+      Future<List<Object?>> joined(String operator, Object? value) => ids(
+        users()
+            .select(['lr_users.id as id'])
+            .join(
+              'lr_posts',
+              (JoinBuilder j) => j
+                  .on('lr_posts.user_id', '=', 'lr_users.id')
+                  .where('lr_users.meta->a', operator, value),
+            )
+            .orderBy('lr_posts.id'),
+      );
+      expect(await joined('=', null), [2]);
+      expect(await joined('!=', null), [1, 1]);
+      expect(await joined('=', 1), [1, 1]);
+    });
+
     test('an expression is written, not bound', () async {
       final query = users()
           .select(['lr_users.id as id'])

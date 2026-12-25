@@ -767,22 +767,31 @@ abstract class QueryGrammar {
     for (var i = 0; i < join.conditions.length; i++) {
       final cond = join.conditions[i];
       c._write(i == 0 ? ' ON ' : _connector(cond.boolean));
-      _name(cond.first, c);
       final operator = SqlTokens.operator(cond.operator);
       // As `where` does: `= NULL` and `<> NULL` hold for no row.
       if (cond.isValue && cond.second == null) {
-        final isNull = switch (operator) {
-          '=' || 'IS' => ' IS NULL',
-          '<>' || 'IS NOT' => ' IS NOT NULL',
+        final not = switch (operator) {
+          '=' || 'IS' => false,
+          '<>' || 'IS NOT' => true,
           _ => null,
         };
-        if (isNull != null) {
-          c._write(isNull);
+        if (not != null) {
+          if (cond.first case final String column) {
+            c._write(nullCheck(column, not: not));
+          } else {
+            _name(cond.first, c);
+            c._write(not ? ' IS NOT NULL' : ' IS NULL');
+          }
           continue;
         }
       }
+      _name(cond.first, c);
       _operator(operator, c);
-      c._write(cond.isValue ? _value(cond.second, c) : wrap(cond.second!));
+      c._write(
+        cond.isValue
+            ? _value(_operand(cond.first, cond.second), c)
+            : wrap(cond.second!),
+      );
     }
   }
 
