@@ -13,8 +13,9 @@ import 'support/kept_twins.dart';
 /// statements on the server and one with `DB_STATEMENT_CACHE_SIZE=0`, each on a
 /// database of its own: every answer, every SQLSTATE and at the end every table
 /// must be the same (`support/kept_twins.dart`). Left out is only what the
-/// guide asks a restart for, "What a connection keeps", and the one transaction
-/// of an isolate that fails after a type has changed: that one runs again.
+/// guide says a kept statement does not see at once, "What a connection keeps",
+/// and the one transaction of an isolate that fails after a type has changed:
+/// that one runs again.
 ///
 /// Runs when `DARAVEL_TEST_PG` is set, with the same few seeds each time: a new
 /// one could meet an exception of the guide that the test does not know, in a

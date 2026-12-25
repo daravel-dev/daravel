@@ -220,8 +220,8 @@ An application on 1.33 that moves to 1.34 needs only the next section.
   column** of a running application. Each isolate can otherwise fail one
   transaction that reads the column, because its connections keep statements made
   for the old type. When the column becomes narrower or gets another kind of type,
-  a condition on it can also find other rows, without an error: then restart the
-  application, workers included, if you did not set it
+  a condition on it can also find other rows, without an error, for up to a minute
+  after the change, and with 1.33 until you restart the application
   ([details](database.md#what-a-connection-keeps)).
 - **Register `DB.listen` before the first query.** A query on an open connection is
   sent before the call returns, so a listener added right after it does not hear it.

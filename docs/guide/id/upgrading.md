@@ -217,7 +217,7 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
   `assertRedirect()` hanya memeriksa statusnya.
 
 ## Yang memberi hasil lain, tanpa error
-<!-- sha256:d553a29cfe74 -->
+<!-- sha256:86ddf59fb0b1 -->
 
 - **Job, broadcast, dan `DB.afterCommit` juga menunggu transaksi di koneksi
   bernama** (`git grep -n "connection: '"`), dan rollback membatalkannya.
@@ -237,8 +237,8 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
   aplikasi yang sedang berjalan. Tanpa itu, setiap isolate bisa menggagalkan satu
   transaksi yang membaca kolom itu, karena koneksinya menyimpan statement yang
   dibuat untuk tipe lama. Bila kolomnya menjadi lebih sempit atau mendapat jenis tipe
-  lain, kondisi pada kolom itu juga bisa menemukan baris yang berbeda, tanpa error:
-  jalankan ulang aplikasi, termasuk worker, bila Anda tidak mengisinya
+  lain, kondisi pada kolom itu juga bisa menemukan baris yang berbeda, tanpa error,
+  sampai satu menit setelah perubahan, dan di 1.33 sampai aplikasi dijalankan ulang
   ([rinciannya](database.md#apa-yang-disimpan-koneksi)).
 - **Daftarkan `DB.listen` sebelum query pertama.** Query di koneksi yang terbuka
   dikirim sebelum pemanggilannya kembali, jadi listener yang ditambahkan tepat
