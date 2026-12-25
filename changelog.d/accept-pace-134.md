@@ -1,3 +1,0 @@
-### Changed
-
-- `dart:io`: an isolate takes in new connections as fast as it answers them. It handed on 16 and then waited for a timer, so clients without keep-alive got no more than 8,000 answers a second from one isolate, however small the request and with processor time to spare: 64 of them get about 15,000 now, each in about half the time. The next connections come once the requests of the last have been read. While requests come on kept connections too, the pace is as before, for those wait no longer than they did. With about 1,000 such clients at once, where the old pace had given up already, an isolate answers a tenth fewer than before.

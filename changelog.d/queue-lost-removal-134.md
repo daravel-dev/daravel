@@ -1,3 +1,0 @@
-### Fixed
-
-- Redis queue: a worker that fails a job for good and gets no answer when it removes it asks once more before it calls `failed()` and sends `JobFailed`. Until now one lost reply was enough to announce the failure, and leave a record in `failed_jobs`, of a job that another worker had by then and might finish, or to leave the job in the queue, where it failed a second time. The same holds for a database queue whose `failed_jobs` is on another connection. A removal that is answered costs nothing more. What a `JobFailed` listener still has to stand when Redis stays away is in the guide, under "Attempts, timeouts and `retry_after`".

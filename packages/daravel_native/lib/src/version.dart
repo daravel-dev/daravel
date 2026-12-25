@@ -1,6 +1,6 @@
 /// The version of this package (kept equal to its `pubspec.yaml` by
 /// `tool/release.dart` and `test/version_test.dart`).
-const String daravelNativeVersion = '1.33.1';
+const String daravelNativeVersion = '1.34.0';
 
 /// The versions of `relic_native` this package takes, as its
 /// `pubspec.yaml` says.
