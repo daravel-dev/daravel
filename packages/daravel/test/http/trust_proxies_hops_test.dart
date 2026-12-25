@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -79,6 +82,20 @@ void main() {
       chain: '1.2.3.4, 10.0.0.1',
     );
     expect(request.ip, '1.2.3.4');
+  });
+
+  test('Cidr compares every bit of its prefix, and none behind it', () {
+    final address = InternetAddress('10.170.85.204').rawAddress;
+    String flipped(int bit) => InternetAddress.fromRawAddress(
+      Uint8List.fromList(address)..[bit ~/ 8] ^= 0x80 >> bit % 8,
+    ).address;
+    for (var prefix = 1; prefix <= 32; prefix++) {
+      final network = Cidr.parse('10.170.85.204/$prefix');
+      expect(network.contains(flipped(prefix - 1)), isFalse, reason: '$prefix');
+      if (prefix < 32) {
+        expect(network.contains(flipped(prefix)), isTrue, reason: '$prefix');
+      }
+    }
   });
 
   test('Cidr unwraps ::ffff:0:0/96 to IPv4', () {
