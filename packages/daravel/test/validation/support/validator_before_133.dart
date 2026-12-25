@@ -1,9 +1,10 @@
 // The validator as it was before 1.33 (that of 1.32.0), with the expansion and
 // the lookup of `input_path.dart` it stood on: what
-// `validator_before_133_test.dart` compares today's with. One thing is not as
-// it was: it waits only for a rule that gives a future, as today's, so that
-// both see a change of the caller at the same moment. Not to be kept in step
-// with it.
+// `validator_before_133_test.dart` compares today's with. It waits only for a
+// rule that gives a future, as today's, so that both see a change of the caller
+// at the same moment. What else is not as it was, a fault mended since, is
+// marked with a comment starting `Not as it was:`. Not to be kept in step with
+// it.
 import 'dart:async';
 
 import 'package:daravel/daravel.dart';
@@ -85,8 +86,14 @@ final class Validator {
   }
 
   /// Adds a literal error message for [attribute].
-  void addError(String attribute, String message) =>
-      (_errors ??= {}).putIfAbsent(attribute, () => []).add(message);
+  void addError(String attribute, String message) {
+    // Not as it was: a message an attribute has already is not said again
+    // (1.34).
+    final messages = (_errors ??= {}).putIfAbsent(attribute, () => []);
+    if (!messages.contains(message)) {
+      messages.add(message);
+    }
+  }
 
   /// Errors from the last [run] (empty when valid).
   Map<String, List<String>> get errors => Map.unmodifiable(_errors ?? const {});

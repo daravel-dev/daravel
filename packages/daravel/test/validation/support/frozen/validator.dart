@@ -88,8 +88,13 @@ final class Validator {
   }
 
   /// Adds a literal error message for [attribute].
-  void addError(String attribute, String message) =>
-      (_errors ??= {}).putIfAbsent(attribute, () => []).add(message);
+  void addError(String attribute, String message) {
+    // FROZEN: a message an attribute has already is not said again (1.34).
+    final messages = (_errors ??= {}).putIfAbsent(attribute, () => []);
+    if (!messages.contains(message)) {
+      messages.add(message);
+    }
+  }
 
   /// Errors from the last [run] (empty when valid).
   Map<String, List<String>> get errors => Map.unmodifiable(_errors ?? const {});

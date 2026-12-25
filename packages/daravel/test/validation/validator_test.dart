@@ -597,6 +597,25 @@ void main() {
       );
     });
 
+    test('a message an attribute has already is not said again', () async {
+      expect(await errorsOf({'a': 'x'}, {'a': 'integer|numeric|integer'}), {
+        'a': [
+          'The a field must be an integer.',
+          'The a field must be a number.',
+        ],
+      });
+      final validator = Validator({'a': 1, 'b': 1}, {'a': 'string'})
+        ..after((v) {
+          v
+            ..addError('a', 'The a field must be a string.')
+            ..addError('b', 'The a field must be a string.');
+        });
+      expect(await validator.run(), {
+        'a': ['The a field must be a string.'],
+        'b': ['The a field must be a string.'],
+      });
+    });
+
     test('ValidationException summarizes like Laravel 12', () {
       final one = ValidationException({
         'a': ['The a field is required.'],

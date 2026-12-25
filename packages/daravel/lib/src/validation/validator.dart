@@ -88,9 +88,14 @@ final class Validator {
     return this;
   }
 
-  /// Adds a literal error message for [attribute].
-  void addError(String attribute, String message) =>
-      (_errors ??= {}).putIfAbsent(attribute, () => []).add(message);
+  /// Adds a literal error message for [attribute], unless it has that one
+  /// already (Laravel's `MessageBag::add`).
+  void addError(String attribute, String message) {
+    final messages = (_errors ??= {}).putIfAbsent(attribute, () => []);
+    if (!messages.contains(message)) {
+      messages.add(message);
+    }
+  }
 
   /// Errors from the last [run] (empty when valid).
   Map<String, List<String>> get errors {
