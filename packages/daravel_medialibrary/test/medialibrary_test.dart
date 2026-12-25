@@ -675,4 +675,26 @@ void main() {
     expect(humanReadableFileSize(10 * 1024 * 1024), '10 MB');
     expect(sanitizeFileName('a\u0000b c#d/e\\f.jpg'), 'ab-c-d-e-f.jpg');
   });
+
+  test('the name of a media is that of its file, without a NUL', () async {
+    // PostgreSQL stores no NUL. The rest stays, as in Spatie: a zero-width
+    // joiner belongs to many an emoji and to Persian words.
+    final app = await migrated();
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'Names'});
+      for (final (file, name) in [
+        ('a\x00b c.txt', 'ab c'),
+        (
+          '\u0645\u06CC\u200C\u062E\u0648\u0627.txt',
+          '\u0645\u06CC\u200C\u062E\u0648\u0627',
+        ),
+        ('👨\u200D👩\u200D👧.txt', '👨\u200D👩\u200D👧'),
+      ]) {
+        final media = await post
+            .addMediaFromBytes(utf8.encode('hello'), fileName: file)
+            .toMediaCollection();
+        expect((await Media.query().findOrFail(media.id)).name, name);
+      }
+    });
+  });
 }
