@@ -413,9 +413,9 @@ const Map<String, (int, String)> _knownDotReaders = {
     '`schema.table`, the table of `unique` and `exists` (_table)',
   ),
   'rules.dart: int.tryParse': (
-    3,
-    'values, not parts of a path: the input of `integer`, the id that '
-        '`unique` ignores, the denominator of a `dimensions` ratio',
+    2,
+    'values, not parts of a path: the id that `unique` ignores, the '
+        'denominator of a `dimensions` ratio',
   ),
   'rules.dart: int.parse': (
     4,
@@ -424,9 +424,8 @@ const Map<String, (int, String)> _knownDotReaders = {
         'of a relative date of `after` (`+1 day`)',
   ),
   'rules.dart: num.tryParse': (
-    3,
-    'values and rule parameters: the input of `numeric` and of the size '
-        'rules, a `dimensions` constraint',
+    1,
+    'a rule parameter: a `dimensions` constraint',
   ),
   'rule_parser.dart: int.parse': (1, 'an integer parameter of the DSL'),
   'rule_parser.dart: num.parse': (1, 'a number parameter of the DSL'),

@@ -28,6 +28,39 @@ void main() {
       });
     }
 
+    test('a text that is not a number is the fallback for each kind', () async {
+      for (final text in [
+        'NaN',
+        '-NaN',
+        'Infinity',
+        '-Infinity',
+        '0x1A',
+        'x',
+      ]) {
+        final request = Request.fake(path: '/items', query: {'v': text});
+        expect(request.queryDouble('v', 1.5), 1.5, reason: text);
+        expect(request.queryInt('v', 1), 1, reason: text);
+        expect(await request.float('v', 1.5), 1.5, reason: text);
+        expect(await request.float('v'), 0, reason: text);
+        expect(await request.integer('v', 1), 1, reason: text);
+        expect(await request.input<double>('v'), isNull, reason: text);
+        expect(await request.input<num>('v', 2), 2, reason: text);
+        expect(await request.input<int>('v'), isNull, reason: text);
+        expect(request.inputSync<num?>('v'), isNull, reason: text);
+
+        final route = Request.fake()
+          ..bindRoute(Router().get('/items/{id}', (_) => ''), {'id': text});
+        expect(
+          () => route.param<double>('id'),
+          throwsA(isA<NotFoundHttpException>()),
+        );
+        expect(
+          () => route.param<int>('id'),
+          throwsA(isA<NotFoundHttpException>()),
+        );
+      }
+    });
+
     test('a finite number converts as before', () async {
       final request = Request.fake(
         path: '/items',

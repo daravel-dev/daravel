@@ -1166,7 +1166,11 @@ final class IntegerRule extends Rule {
     int() => value,
     double() when value.isFinite && value == value.truncateToDouble() =>
       value.toInt(),
-    String() => int.tryParse(value.trim()),
+    // `phpNumeric`, as `int.tryParse` reads `0x1A` too.
+    String() => switch (phpNumeric(value)) {
+      final int number => number,
+      _ => null,
+    },
     _ => null,
   };
 }
@@ -1183,10 +1187,11 @@ final class NumericRule extends Rule {
   String? passes(ValidationContext c) =>
       asNum(c.value) == null ? 'numeric' : null;
 
-  /// [value] as a number: itself, or parsed from a string; null otherwise.
+  /// [value] as a number: itself, or parsed from a string that PHP calls
+  /// numeric (not `NaN`, `Infinity` or `0x1A`); null otherwise.
   static num? asNum(Object? value) => switch (value) {
     num() => value,
-    String() => num.tryParse(value.trim()),
+    String() => phpNumeric(value),
     _ => null,
   };
 }
@@ -1747,7 +1752,7 @@ num? sizeOf(Object? value, {bool numeric = false}) => switch (value) {
   // by its value, as Laravel's getSize does: every form and query input
   // is a string, so `numeric|max:100` must bound "500" by 500, not by its
   // three characters.
-  String() when numeric => num.tryParse(value.trim()) ?? _runes(value),
+  String() when numeric => phpNumeric(value) ?? _runes(value),
   String() => _runes(value),
   List<Object?>() => value.length,
   Map<Object?, Object?>() => value.length,

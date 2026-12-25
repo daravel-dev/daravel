@@ -20,6 +20,7 @@ import '../routing/route_entry.dart';
 import '../support/php_query.dart';
 import '../support/request_id.dart';
 import '../support/trace_context.dart';
+import '../validation/php_compare.dart';
 import '../validation/rule_plan.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
@@ -1688,12 +1689,13 @@ final class Request {
     final value = raw.trim();
     bool wants<X>() => T == X || T == _type<X?>();
     final lower = value.toLowerCase();
+    // Numbers as PHP reads them: `NaN`, `Infinity` and `0x1A` are none.
     final Object? converted = wants<int>()
-        ? int.tryParse(value) ?? _finiteInt(double.tryParse(value))
+        ? _finiteInt(phpNumeric(value))
         : wants<double>()
-        ? double.tryParse(value)
+        ? phpNumeric(value)?.toDouble()
         : wants<num>()
-        ? num.tryParse(value)
+        ? phpNumeric(value)
         : wants<bool>()
         ? (_truthy.contains(lower)
               ? true
@@ -1756,8 +1758,11 @@ final class Request {
     }
     final Object? parsed = switch (T) {
       const (String) => raw,
-      const (int) => int.tryParse(raw),
-      const (double) => double.tryParse(raw),
+      const (int) => switch (phpNumeric(raw)) {
+        final int number => number,
+        _ => null,
+      },
+      const (double) => phpNumeric(raw)?.toDouble(),
       const (bool) => switch (raw.toLowerCase()) {
         'true' || '1' => true,
         'false' || '0' => false,

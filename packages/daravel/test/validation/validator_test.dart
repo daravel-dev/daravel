@@ -951,4 +951,39 @@ void numericSizeTests() {
       expect('${validator.failed()}', isNot(contains('s3cret')));
     },
   );
+
+  test('numeric takes the texts that PHP calls numeric', () async {
+    Future<bool> passes(Object? value, String rules) async =>
+        (await Validator({'a': value}, {'a': rules}).run()).isEmpty;
+
+    for (final text in [
+      '1',
+      ' 1.5 ',
+      '.5',
+      '1.',
+      '-1e3',
+      '+7',
+      '007',
+      '1e999',
+    ]) {
+      expect(await passes(text, 'numeric'), isTrue, reason: text);
+      final data = await Validator({'a': text}, {'a': 'numeric'}).validate();
+      expect(data.number('a'), num.parse(text == '1.' ? '1' : text));
+    }
+    for (final text in [
+      'NaN', '-NaN', 'Infinity', '-Infinity', '0x1A', '-0x1A', '1 2', 'e3', //
+      '.', '1e', '\u00a05',
+    ]) {
+      expect(await passes(text, 'numeric'), isFalse, reason: text);
+      // A size rule does not measure such a text as a number either.
+      expect(
+        await passes(text, 'numeric|between:-99999,99999'),
+        isFalse,
+        reason: text,
+      );
+      final data = ValidatedData({'a': text});
+      expect(() => data.number('a'), throwsStateError, reason: text);
+      expect(data.maybeInteger('a'), isNull, reason: text);
+    }
+  });
 }

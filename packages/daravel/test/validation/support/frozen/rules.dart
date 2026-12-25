@@ -1129,7 +1129,11 @@ final class IntegerRule extends Rule {
   static int? asInt(Object? value) => switch (value) {
     int() => value,
     double() when value == value.truncateToDouble() => value.toInt(),
-    String() => int.tryParse(value.trim()),
+    // FROZEN: not `0x1A`, which PHP does not call a number (1.34).
+    String() => switch (phpNumeric(value)) {
+      final int number => number,
+      _ => null,
+    },
     _ => null,
   };
 }
@@ -1149,7 +1153,8 @@ final class NumericRule extends Rule {
   /// [value] as a number: itself, or parsed from a string; null otherwise.
   static num? asNum(Object? value) => switch (value) {
     num() => value,
-    String() => num.tryParse(value.trim()),
+    // FROZEN: a text that PHP calls numeric, not `NaN` (1.34).
+    String() => phpNumeric(value),
     _ => null,
   };
 }
@@ -1623,7 +1628,8 @@ num? sizeOf(Object? value, {bool numeric = false}) => switch (value) {
   // by its value, as Laravel's getSize does: every form and query input
   // is a string, so `numeric|max:100` must bound "500" by 500, not by its
   // three characters.
-  String() when numeric => num.tryParse(value.trim()) ?? value.runes.length,
+  // FROZEN: only a text that PHP calls numeric (1.34).
+  String() when numeric => phpNumeric(value) ?? value.runes.length,
   String() => value.runes.length,
   List<Object?>() => value.length,
   Map<Object?, Object?>() => value.length,
