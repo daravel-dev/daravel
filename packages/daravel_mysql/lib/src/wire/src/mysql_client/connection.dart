@@ -72,6 +72,10 @@ class AutoPreparedStatementCacheStats {
 /// of the connection that asks ([MySQLConnection.executeWithin]).
 typedef MayKill = Future<bool> Function(MySQLConnection killer, int threadId);
 
+/// Daravel: what became of a `KILL QUERY`: the server has done it; nothing of
+/// it will come, as it was not sent or was refused; or nobody knows.
+enum _Kill { done, none, unknown }
+
 /// Main class to interact with MySQL database
 ///
 /// Use [MySQLConnection.createConnection] to create connection
@@ -2506,7 +2510,8 @@ class MySQLConnection {
     try {
       if (mayKill == null) {
         await _killRunningQuery();
-      } else if (!await _killRunningQuery(mayKill).timeout(_stopGrace)) {
+      } else if (await _killRunningQuery(mayKill).timeout(_stopGrace) !=
+          _Kill.done) {
         throw MySQLClientException("Query not stopped");
       }
       await _waitForState(_MySQLConnectionState.connectionEstablished)
@@ -2539,11 +2544,12 @@ class MySQLConnection {
   /// `KILL QUERY <thread id>` through a short-lived second connection (the
   /// MySQL protocol has no in-band cancel). Errors are ignored.
   ///
-  /// Daravel: false when it was not sent or failed; after a timeout of this
-  /// future it may still be sent, so the connection must be closed then.
-  Future<bool> _killRunningQuery([MayKill? mayKill]) async {
-    if (_serverConnectionId == 0) return false;
+  /// Daravel: with [_Kill.unknown], and after a timeout of this future, it may
+  /// still stop something, so the connection must be closed then.
+  Future<_Kill> _killRunningQuery([MayKill? mayKill]) async {
+    if (_serverConnectionId == 0) return _Kill.none;
     MySQLConnection? killer;
+    var isSent = false;
     try {
       // The host as given, not the resolved address: the certificate names
       // the host.
@@ -2563,13 +2569,16 @@ class MySQLConnection {
       );
       await killer.connect();
       if (mayKill != null && !await mayKill(killer, _serverConnectionId)) {
-        return false;
+        return _Kill.none;
       }
+      isSent = true;
       await killer.execute('KILL QUERY $_serverConnectionId');
-      return true;
-    } catch (_) {
+      return _Kill.done;
+    } catch (error) {
       // Best effort: the caller still gets the timeout.
-      return false;
+      return isSent && error is! MySQLServerException
+          ? _Kill.unknown
+          : _Kill.none;
     } finally {
       try {
         await killer?.close();
@@ -4243,10 +4252,11 @@ final class ReadBatch implements _Reply {
   int get turnBegan => _reads[_answers].begun;
 
   /// Asks the server to stop what it is at (`KILL QUERY`), when [mayKill]
-  /// says so of the connection that sends it. True once the server has done
-  /// it: that may be too late, or hit the next read. Until this future is
-  /// over the connection must not go to anybody else.
-  Future<bool> stop(MayKill mayKill) => _connection._killRunningQuery(mayKill);
+  /// says so of the connection that sends it. That may be too late, or hit the
+  /// next read. Until this future is over the connection must not go to anybody
+  /// else, nor after it when it gives false: the KILL may still come then.
+  Future<bool> stop(MayKill mayKill) async =>
+      await _connection._killRunningQuery(mayKill) != _Kill.unknown;
 
   /// Closes the connection.
   void close() => _connection._forceClose();

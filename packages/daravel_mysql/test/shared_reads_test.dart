@@ -536,6 +536,44 @@ void main() {
       expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
     });
 
+    // The model of test_models/shared_reads: KillLost, NextUserSafe.
+    for (final isSent in [true, false]) {
+      test(
+        'and whose KILL ${isSent ? 'was sent before its own connection '
+                  'ended: it may still come, and nobody else gets that '
+                  'connection' : 'was never sent keeps its connection'}',
+        () async {
+          final (got, all, free) = await run(heeds: false);
+          final other = server.other;
+          var asked = 0;
+          server.other = (command, text) {
+            if (text.startsWith('KILL QUERY')) {
+              asked++;
+              return MySqlReply.hangUp;
+            }
+            if (!isSent && text.contains('@@server_uu')) {
+              asked++;
+              return MySqlReply.texts({'s': 'another'});
+            }
+            return other(command, text);
+          };
+          while (asked == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 2));
+          }
+          // The client has seen how it went.
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          final before = server.connections;
+          free.complete();
+          await all;
+          expect(got, {1: 1, 2: 2, 3: 3, 4: 4});
+          expect(await Future.wait([read(7), read(8)]), [7, 8]);
+          expect(server.kills, isSent ? 1 : 0);
+          expect(server.connections, before + (isSent ? 1 : 0));
+          expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+        },
+      );
+    }
+
     for (final heir in [false, true]) {
       test('and whose KILL is not answered is told in time that its time is '
           'up${heir ? ', and the one behind it as well' : ''}', () async {

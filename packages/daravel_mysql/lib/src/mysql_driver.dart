@@ -2310,9 +2310,11 @@ final class MySqlDriver
     try {
       final stop = sent.batch.stop(sent.mayKill);
       sent.isStopped = true;
-      await stop.timeout(_orderLimit);
+      // If it may still come, nobody else gets this connection.
+      if (!await stop.timeout(_orderLimit)) {
+        sent.mayStillCome = true;
+      }
     } on TimeoutException {
-      // It may still come: nobody else gets this connection.
       sent.mayStillCome = true;
     } finally {
       sent.stopping = null;
