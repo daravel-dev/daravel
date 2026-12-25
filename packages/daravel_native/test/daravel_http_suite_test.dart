@@ -56,6 +56,7 @@ import '../../daravel/test/http/graceful_drain_test.dart'
     as http_graceful_drain;
 import '../../daravel/test/http/graceful_server_socket_test.dart'
     as http_graceful_server_socket;
+import '../../daravel/test/http/header_bytes_test.dart' as http_header_bytes;
 import '../../daravel/test/http/header_limits_socket_test.dart'
     as http_header_limits_socket;
 import '../../daravel/test/http/idle_timeout_socket_test.dart'
@@ -297,6 +298,7 @@ void main() {
     'http/graceful_server_socket_test.dart',
     http_graceful_server_socket.main,
   );
+  group('http/header_bytes_test.dart', http_header_bytes.main);
   group('http/header_limits_socket_test.dart', http_header_limits_socket.main);
   group('http/idle_timeout_socket_test.dart', http_idle_timeout_socket.main);
   group(

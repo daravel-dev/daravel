@@ -118,7 +118,6 @@ void main() {
       'NUL': 'a\x00x-smuggled',
       'a control character': 'a\x01x-smuggled',
       'DEL': 'a\x7fx-smuggled',
-      'beyond Latin-1': 'aĀx-smuggled',
     };
     final ways = <String, Response Function(String name, String value)>{
       'in the constructor': (name, value) =>
@@ -146,19 +145,14 @@ void main() {
               'w$w-$n': (_) => way(name, value),
         };
         for (final name in answers.keys.skip(1)) {
-          // Alone on its connection, which may close after an answer that
-          // could not be written.
+          // Alone on its connection.
           final got = await ask([(name: name, authorized: false)]);
           final reason = '${ways.keys.elementAt(int.parse(name[1]))}, $name';
-          // `Headers` refuses it before there is an answer. What only the
-          // engine sees may end the connection without one.
-          if (!name.startsWith('w4') && RegExp('[\r\n\x00]').hasMatch(value)) {
-            expect(got, hasLength(1), reason: reason);
-          }
-          for (final answer in got) {
-            expect(answer.status, 500, reason: reason);
-            expect(answer.text, isNot(contains('smuggled')), reason: reason);
-          }
+          // `Headers` refuses it before there is an answer, or the engine
+          // before it sends one. The client gets the error page.
+          expect(got, hasLength(1), reason: reason);
+          expect(got.single.status, 500, reason: reason);
+          expect(got.single.text, isNot(contains('smuggled')), reason: reason);
         }
         final after = await ask([(name: 'fine', authorized: false)]);
         expect(after.single.status, 200);

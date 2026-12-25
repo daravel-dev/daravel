@@ -117,6 +117,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Cache: a lock in the database (`Cache.lock`, unique jobs, `onOneServer`, `withoutOverlapping`) no longer ends up to one second before its time, while its owner may still be working.
 - MySQL and MariaDB: a connection that goes silent while the driver asks for the time of its session, at the start of the pool, is closed after five seconds. It kept its place in the pool for good, and with a pool of one no query was answered any more.
 - MySQL and MariaDB: a transaction that is given up (`DB.transaction(timeout:)`, or any error in its body) while its connection has gone silent ends after the query timeout and five seconds, and the pool opens another connection. The `ROLLBACK` waited without end behind the statement that was never answered, and the place in the pool was lost.
+- A header value that is not ASCII goes out as UTF-8, as Laravel sends it: `response.withHeader("X-Name", "Łódź")`, the path of a cookie, the headers of a file, a stream or an `HttpException`. In `Location`, so in every redirect, it is percent-encoded and the rest of the URL stays as it is: `Response.redirect("/€")` goes to `/%E2%82%AC`. The connection was closed without an answer, on the native engine only for characters outside Latin-1, and the log had a warning. A value with a control character, which no answer can carry, now gives the error page and is reported.
 
 ## 1.33.1
 

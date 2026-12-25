@@ -312,13 +312,6 @@ final class WriteOutcomeApp {
             )
             // dart:io takes no control character in a header value.
             ..get(
-              '/header-control-character',
-              (_) => Response.text(
-                'x',
-                headers: {'x-note': '$bodyMarker${String.fromCharCode(1)}'},
-              ),
-            )
-            ..get(
               '/length-without-content',
               (_) => Response(contentLengthOverride: 5),
             )

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -40,7 +41,7 @@ final class Headers implements Loggable {
       final key = _isLowerToken(name) ? name : _checkName(name);
       final copy = List<String>.of(list);
       for (var i = 0; i < copy.length; i++) {
-        _checkValue(key, copy[i]);
+        result._checkValue(key, copy[i]);
       }
       final existing = values[key];
       if (existing == null) {
@@ -242,19 +243,89 @@ final class Headers implements Loggable {
     return name.toLowerCase();
   }
 
-  static String _checkValue(String name, String value) {
+  String _checkValue(String name, String value) {
     for (var i = 0; i < value.length; i++) {
       final unit = value.codeUnitAt(i);
-      // One comparison for nearly every character.
-      if (unit <= 0x0D && (unit == 0x0D || unit == 0x0A || unit == 0x00)) {
-        throw ArgumentError.value(
-          value,
-          name,
-          'HTTP header values must not contain CR, LF or NUL.',
-        );
+      if (unit < 0x20 || unit > 0x7e) {
+        if (unit == 0x0D || unit == 0x0A || unit == 0x00) {
+          throw ArgumentError.value(
+            value,
+            name,
+            'HTTP header values must not contain CR, LF or NUL.',
+          );
+        }
+        _isAscii = false;
       }
     }
     return value;
+  }
+
+  /// Whether every value that was checked is printable ASCII.
+  bool _isAscii = true;
+
+  /// Whether each value goes out as it is: there is nothing to ask
+  /// [unsendable] and [wireValue].
+  @internal
+  bool get isPlain => _isAscii && isChecked;
+
+  /// The first header no answer can carry: a value of it holds a control
+  /// character other than a tab. DEL is one too, unless [allowsDelete]: the
+  /// native engine refuses it, `dart:io` sends it.
+  @internal
+  String? unsendable({required bool allowsDelete}) {
+    if (isPlain) {
+      return null;
+    }
+    for (final MapEntry(key: name, value: values) in _values.entries) {
+      for (final value in values) {
+        for (var i = 0; i < value.length; i++) {
+          final unit = value.codeUnitAt(i);
+          if (unit < 0x20 && unit != 0x09 || unit == 0x7f && !allowsDelete) {
+            return name;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /// [value] of [name] as it goes out, a character a byte: UTF-8, as PHP
+  /// sends it. A value that is the bytes of UTF-8 already, as the answer of
+  /// an upstream is read, stays as it is. `Location` is a URI: there each of
+  /// those bytes past ASCII is percent-encoded, and nothing else is changed.
+  @internal
+  static String wireValue(String name, String value) {
+    var highest = 0;
+    for (var i = 0; i < value.length; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit > highest) {
+        highest = unit;
+      }
+    }
+    if (highest < 0x80) {
+      return value;
+    }
+    var bytes = highest > 0xff ? null : latin1.encode(value);
+    if (bytes != null) {
+      try {
+        utf8.decode(bytes);
+      } on FormatException {
+        bytes = null; // Text: an accent, not the bytes of one.
+      }
+    }
+    bytes ??= utf8.encode(value);
+    if (name != 'location') {
+      return latin1.decode(bytes);
+    }
+    final uri = StringBuffer();
+    for (final byte in bytes) {
+      if (byte < 0x80) {
+        uri.writeCharCode(byte);
+      } else {
+        uri.write('%${byte.toRadixString(16).toUpperCase()}');
+      }
+    }
+    return uri.toString();
   }
 
   /// Removes [name].
@@ -298,13 +369,17 @@ final class Headers implements Loggable {
   /// A copy: a change to either leaves the other as it is.
   Headers copy() {
     if (_handedOut) {
-      final result = Headers().._copiedAfterwards = true;
+      final result = Headers()
+        .._copiedAfterwards = true
+        .._isAscii = _isAscii;
       _values.forEach((name, values) => result._values[name] = List.of(values));
       return result;
     }
     // The lists are shared until one of the two changes them.
     _sharesLists = true;
-    return Headers._shared(_values).._copiedAfterwards = _copiedAfterwards;
+    return Headers._shared(_values)
+      .._copiedAfterwards = _copiedAfterwards
+      .._isAscii = _isAscii;
   }
 
   /// Single-value projection (multiple values joined with `, `).

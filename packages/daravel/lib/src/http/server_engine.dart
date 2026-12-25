@@ -3018,6 +3018,42 @@ final class ServerEngine {
     }, status: 500);
   }
 
+  /// The answer in place of [response], whose header [name] cannot be sent:
+  /// the error page, and the error reported, as if the handler had thrown.
+  Future<Response> _errorForHeader(
+    String name,
+    Request request,
+    Response response,
+  ) async {
+    response.letGoOfBody();
+    try {
+      final answer = await kernel.exceptions.handle(
+        ArgumentError(
+          'A value of the header $name of the answer holds a control '
+          'character, which HTTP does not allow.',
+        ),
+        StackTrace.current,
+        request,
+      );
+      if (answer.status >= 200 &&
+          answer.webSocket == null &&
+          answer.headers.unsendable(allowsDelete: false) == null) {
+        return answer;
+      }
+      answer.letGoOfBody();
+    } on Object catch (error, stackTrace) {
+      logger.error(
+        'The error page of ${request.methodText} ${request.path} failed',
+        error: error,
+        stackTrace: stackTrace,
+        context: <String, Object?>{'request_id': request.id},
+      );
+    }
+    return laravelErrorResponse(const <String, Object?>{
+      'message': 'Server Error',
+    }, status: 500);
+  }
+
   /// [text] from a client, fit for a log line: at most [max] characters
   /// (then `…`), and every control or non-ASCII character as `?`, so a
   /// header name or path cannot forge log lines or fill them.
@@ -3269,6 +3305,10 @@ final class ServerEngine {
                   return;
                 }
                 response = _finalAnswer(request, response);
+                if (response.headers.unsendable(allowsDelete: true)
+                    case final name?) {
+                  response = await _errorForHeader(name, request, response);
+                }
                 _DiscardedBody? unread;
                 if (request.hasUnreadBody) {
                   // A 404, 401, 429, 413 or a handler that ignores the

@@ -691,6 +691,9 @@ final class _Serving {
       }
     }
     response = engine._finalAnswer(request, response);
+    if (response.headers.unsendable(allowsDelete: false) case final name?) {
+      return engine._errorForHeader(name, request, response).then(_send);
+    }
     if (request.hasUnreadBody) {
       // A 404, 401, 429, 413 or a handler that ignores the body: answered at
       // once; the transport throws the body away or closes the connection
