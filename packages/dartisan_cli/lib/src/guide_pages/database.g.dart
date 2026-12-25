@@ -2667,7 +2667,9 @@ there, when the script has a `ROLLBACK` and a `BEGIN`, the error also comes when
 
 **The `StateError` and the `DB.afterRollback` callbacks do not say that nothing was
 saved.** What an earlier `COMMIT` saved stays, and so does what the script did
-after its `ROLLBACK`, and a write on another connection. Look at the data before
+after its `ROLLBACK`, and a write on another connection. Only what is written in a
+transaction that the body began itself and left open (`ROLLBACK AND CHAIN`,
+`ROLLBACK; BEGIN`) is rolled back with the error. Look at the data before
 you do the work again. The same holds on PostgreSQL and SQLite when a statement
 fails after the body's own `COMMIT`: the call ends with that error, also when the
 body caught it. Nor does success say that all is there: of

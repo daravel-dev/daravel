@@ -21,6 +21,14 @@ An application on 1.33 that moves to 1.34 needs only the next section.
 
 ## Upgrading to 1.34
 
+Move every Daravel package together: do steps 1, 2, 4 and 5 of
+[The steps](#the-steps) with 1.34 in place of 1.33 (by hand `^1.34.0`), and go
+through the list here in place of step 3. 1.34 has no migration and no setting that
+you must change, and `dart fix` has nothing to do for it. The way back is that of
+[Back to 1.32](#back-to-132), with 1.33 as the previous release. Servers and workers
+of both versions can run side by side on one database and one Redis while you change
+over, and while you go back.
+
 - **Roll back a transaction by throwing in its body, not with `ROLLBACK` as SQL.**
   A body of `DB.transaction` that sent `ROLLBACK` or `ABORT`, also in a script or as
   `ROLLBACK AND CHAIN`, and then returned, was told success, and its
@@ -29,7 +37,8 @@ An application on 1.33 that moves to 1.34 needs only the next section.
   `DB.afterRollback` callbacks run. The last end counts: `COMMIT` after it is a
   success, `ROLLBACK` after a `COMMIT` is not. To hide the error from the caller,
   throw an exception of your own and catch it around `DB.transaction`
-  ([Database](database.md#ending-a-transaction-with-sql)).
+  ([Database](database.md#ending-a-transaction-with-sql)). On SQLite most such bodies
+  got an error before too, "cannot commit - no transaction is active".
 
   To find them, also in lower case and in scripts of several lines:
 
@@ -40,10 +49,14 @@ An application on 1.33 that moves to 1.34 needs only the next section.
   Most of what it shows will be comments and names. Look at SQL in your packages
   too, and at each `catch` that sends a `ROLLBACK` and throws an error to have
   `attempts:` try again: such a body is not run again.
+- **Rows written after `ROLLBACK AND CHAIN` or `ROLLBACK; BEGIN` are no longer saved**
+  when the body leaves that second transaction open and returns. 1.33 committed it;
+  now it is rolled back with the `StateError`. Give that work a `DB.transaction` of
+  its own, after the first one.
 - **The `StateError` does not say that nothing was saved**, nor does a
   `DB.afterRollback` callback. An earlier `COMMIT`, what a script did after its
-  `ROLLBACK`, and a write on another connection stay. Do not simply repeat the
-  work, and check callbacks that undo something outside the database.
+  `ROLLBACK` without a `BEGIN`, and a write on another connection stay. Do not simply
+  repeat the work, and check callbacks that undo something outside the database.
 - **`DB_PGSQL_CLIENT=package` and SQLite: write nothing after a `COMMIT` or
   `ROLLBACK` as SQL in the same body.** It is saved at once and on its own, as in
   1.33: a body that sends `ROLLBACK`, inserts a row and returns gets the
@@ -79,6 +92,10 @@ An application on 1.33 that moves to 1.34 needs only the next section.
   server and `pg_stat_statements` now show a `set_config` in front of each such
   write. Nothing changes with `DB_STATEMENT_CACHE_SIZE=0` or
   `DB_PGSQL_CLIENT=package` ([Database](database.md#what-a-connection-keeps)).
+- **A database driver of your own: new names** in
+  `package:daravel/database_driver.dart` are `BodyEnd`, `BodyEnds`, `SeenEnds` and
+  `SavepointExecutor`. Rename yours, or hide them in the import (`hide BodyEnd`),
+  where `dart analyze` reports a clash.
 
 ## The steps
 

@@ -22,6 +22,15 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
 
 ## Upgrade ke 1.34
 
+Pindahkan semua package Daravel sekaligus: kerjakan langkah 1, 2, 4, dan 5 dari
+[Langkah-langkahnya](#langkah-langkahnya) dengan 1.34 sebagai ganti 1.33 (bila
+dengan tangan, `^1.34.0`), dan telusuri daftar di sini sebagai ganti langkah 3. 1.34
+tidak punya migration maupun pengaturan yang harus diubah, dan `dart fix` tidak perlu
+mengubah apa pun. Jalan kembalinya sama dengan [Kembali ke 1.32](#kembali-ke-132),
+dengan 1.33 sebagai rilis sebelumnya. Server dan worker dari kedua versi bisa berjalan
+berdampingan di satu database dan satu Redis selama Anda berpindah, dan selama Anda
+kembali.
+
 - **Batalkan transaksi dengan throw di body-nya, bukan dengan `ROLLBACK` sebagai
   SQL.** Body `DB.transaction` yang mengirim `ROLLBACK` atau `ABORT`, juga di dalam
   skrip atau sebagai `ROLLBACK AND CHAIN`, lalu selesai tanpa error, dulu
@@ -31,7 +40,8 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
   terakhir yang menentukan: `COMMIT` sesudahnya berarti berhasil, `ROLLBACK` setelah
   `COMMIT` tidak. Agar pemanggil tidak melihat error, lempar exception buatan
   sendiri dan tangkap di luar `DB.transaction`
-  ([Database](database.md#mengakhiri-transaksi-dengan-sql)).
+  ([Database](database.md#mengakhiri-transaksi-dengan-sql)). Di SQLite, sebagian besar
+  body seperti itu dulu pun mendapat error, "cannot commit - no transaction is active".
 
   Untuk menemukannya, juga yang berhuruf kecil dan yang ada di skrip beberapa baris:
 
@@ -42,11 +52,15 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
   Sebagian besar hasilnya adalah komentar dan nama. Periksa juga SQL di package
   Anda, dan setiap `catch` yang mengirim `ROLLBACK` lalu melempar error supaya
   `attempts:` mencoba lagi: body seperti itu tidak diulang.
+- **Baris yang ditulis setelah `ROLLBACK AND CHAIN` atau `ROLLBACK; BEGIN` tidak lagi
+  tersimpan** bila body membiarkan transaksi kedua itu terbuka lalu selesai. Di 1.33
+  transaksi itu di-commit; kini dibatalkan bersama `StateError`-nya. Kerjakan bagian
+  itu di `DB.transaction` tersendiri, setelah yang pertama.
 - **`StateError` itu tidak berarti bahwa tidak ada yang tersimpan**, begitu juga
   callback `DB.afterRollback`. Hasil `COMMIT` sebelumnya, yang dikerjakan skrip
-  setelah `ROLLBACK`-nya, dan penulisan di koneksi lain tetap ada. Jangan langsung
-  mengulang pekerjaannya, dan periksa callback yang membatalkan sesuatu di luar
-  database.
+  setelah `ROLLBACK`-nya tanpa `BEGIN`, dan penulisan di koneksi lain tetap ada.
+  Jangan langsung mengulang pekerjaannya, dan periksa callback yang membatalkan
+  sesuatu di luar database.
 - **`DB_PGSQL_CLIENT=package` dan SQLite: jangan menulis apa pun setelah `COMMIT`
   atau `ROLLBACK` sebagai SQL di body yang sama.** Penulisan itu langsung tersimpan
   sendiri, seperti di 1.33: body yang mengirim `ROLLBACK`, menambah satu baris, lalu
@@ -85,6 +99,10 @@ Aplikasi di 1.33 yang akan pindah ke 1.34 hanya memerlukan bagian berikut ini.
   di depan setiap penulisan seperti itu. Tidak ada yang berubah dengan
   `DB_STATEMENT_CACHE_SIZE=0` atau `DB_PGSQL_CLIENT=package`
   ([Database](database.md#apa-yang-disimpan-koneksi)).
+- **Driver database buatan sendiri: nama baru** di
+  `package:daravel/database_driver.dart` adalah `BodyEnd`, `BodyEnds`, `SeenEnds`, dan
+  `SavepointExecutor`. Ganti nama milik Anda, atau sembunyikan di import-nya
+  (`hide BodyEnd`), bila `dart analyze` melaporkan bentrokan.
 
 ## Langkah-langkahnya
 

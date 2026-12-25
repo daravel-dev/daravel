@@ -2828,7 +2828,9 @@ tercapai.
 
 **`StateError` itu dan callback `DB.afterRollback` tidak berarti bahwa tidak ada yang
 tersimpan.** Yang disimpan oleh `COMMIT` sebelumnya tetap ada, begitu juga yang
-dikerjakan skrip setelah `ROLLBACK`-nya, dan penulisan di koneksi lain. Periksa
+dikerjakan skrip setelah `ROLLBACK`-nya, dan penulisan di koneksi lain. Hanya yang
+ditulis di transaksi yang dimulai sendiri oleh body itu dan dibiarkan terbuka
+(`ROLLBACK AND CHAIN`, `ROLLBACK; BEGIN`) yang dibatalkan bersama error-nya. Periksa
 datanya sebelum mengerjakan ulang. Hal yang sama berlaku di PostgreSQL dan SQLite
 bila sebuah statement gagal setelah `COMMIT` milik body itu sendiri: pemanggilannya
 berakhir dengan error itu, juga bila body menangkapnya. Laporan berhasil pun tidak
