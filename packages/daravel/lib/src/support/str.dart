@@ -201,13 +201,27 @@ abstract final class Str {
   static String squish(String value) =>
       value.trim().replaceAll(_whitespace, ' ');
 
-  /// Prefixes [prefix] unless already there (`Str::start`).
-  static String start(String value, String prefix) =>
-      value.startsWith(prefix) ? value : '$prefix$value';
+  /// [value] with [prefix] in front of it once, however often it was there
+  /// (`Str::start`).
+  static String start(String value, String prefix) {
+    var from = 0;
+    while (prefix.isNotEmpty && value.startsWith(prefix, from)) {
+      from += prefix.length;
+    }
+    return '$prefix${value.substring(from)}';
+  }
 
-  /// Suffixes [cap] unless already there (`Str::finish`).
-  static String finish(String value, String cap) =>
-      value.endsWith(cap) ? value : '$value$cap';
+  /// [value] with [cap] at its end once, however often it was there
+  /// (`Str::finish`).
+  static String finish(String value, String cap) {
+    var end = value.length;
+    while (cap.isNotEmpty &&
+        end >= cap.length &&
+        value.startsWith(cap, end - cap.length)) {
+      end -= cap.length;
+    }
+    return '${value.substring(0, end)}$cap';
+  }
 
   /// [subject] with its first [search] replaced.
   static String replaceFirst(String search, String replace, String subject) =>

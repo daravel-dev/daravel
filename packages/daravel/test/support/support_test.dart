@@ -89,6 +89,12 @@ void main() {
       expect(Str.squish('  laravel    framework  '), 'laravel framework');
       expect(Str.start('this/string', '/'), '/this/string');
       expect(Str.finish('this/string', '/'), 'this/string/');
+      expect(Str.start('//this//string', '/'), '/this//string');
+      expect(Str.finish('this//string//', '/'), 'this//string/');
+      expect(Str.start('ababc', 'ab'), 'abc');
+      expect(Str.finish('aaa', 'aa'), 'aaa');
+      expect(Str.start('///', '/'), '/');
+      expect(Str.start('a', '') + Str.finish('b', ''), 'ab');
       expect(Str.replaceFirst('the', 'a', 'the quick the'), 'a quick the');
       expect(Str.replaceLast('the', 'a', 'the quick the'), 'the quick a');
       expect(Str.padBoth('James', 10, '_'), '__James___');
