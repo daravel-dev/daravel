@@ -432,6 +432,21 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 /// an end comes through, is for one that is over. Both may run code of the
 /// application, so what they change is changed before. The table in
 /// `test/core/core_exchange_end_test.dart` has each end against each state.
+/// The target of a request line as a [Uri]. One such as `//x` is a path
+/// here, written as `dart:io` gives it, which takes `x` for an authority as
+/// it reads it, and refuses what is none. A `\` before the query is refused
+/// too: RFC 3986 allows none there, and [Uri] would read a `/`.
+@visibleForTesting
+Uri coreTarget(String target) {
+  final backslash = target.indexOf(r'\');
+  if (backslash >= 0 && !target.substring(0, backslash).contains('?')) {
+    throw const FormatException('A path has no backslash');
+  }
+  if (!target.startsWith('//')) return Uri.parse(target);
+  final read = '${Uri.parse(target)}';
+  return Uri.parse(read.startsWith('//') ? '/.$read' : read);
+}
+
 final class _Exchange implements daravel.ServerTransportUpgradable {
   _Exchange._(
     this._server,
@@ -460,7 +475,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         ? 'GET'
         : String.fromCharCodes(b, p, p + methodLength);
     p += methodLength;
-    final target = _uri(String.fromCharCodes(b, p, p + targetLength));
+    final target = coreTarget(String.fromCharCodes(b, p, p + targetLength));
     p += targetLength;
     final headers = daravel.Headers.unread(b, from: p, count: count);
     p += headers.unreadLength;
@@ -507,15 +522,6 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
       ).address;
     }
     return _last;
-  }
-
-  /// A target such as `//x` is a path here, written as `dart:io` gives it,
-  /// which takes `x` for an authority as it reads it, and refuses what is
-  /// none.
-  static Uri _uri(String target) {
-    if (!target.startsWith('//')) return Uri.parse(target);
-    final read = '${Uri.parse(target)}';
-    return Uri.parse(read.startsWith('//') ? '/.$read' : read);
   }
 
   final _Server _server;

@@ -14,7 +14,8 @@ import 'stop_census.dart';
 /// `Transfer-Encoding: chunked` together with a `Content-Length` or that
 /// names `chunked` more than once, is refused (RFC 9112 §6.1), and so is
 /// one with more than one `Host` line (§3.2), of which `dart:io` keeps the
-/// last and a proxy in front may have read the first. `dart:io`
+/// last and a proxy in front may have read the first, or with a `\` in the
+/// path of its target, which is no `/` (RFC 3986 §3.3). `dart:io`
 /// does not always expose `Content-Length` when `Transfer-Encoding` is
 /// present, so the head is read here, from the bytes, as `dart:io`'s
 /// parser reads it (`_HttpParser` of Dart 3.14), and each body is skipped
@@ -55,8 +56,9 @@ final class RequestFraming {
   /// Whether [request] is one whose framing was refused (see the class).
   static bool isRefused(HttpRequest request) => request.headers[marker] != null;
 
-  /// Whether [request], one [isRefused], had more than one `Host` line.
-  static bool hadManyHosts(HttpRequest request) =>
+  /// Whether [request], one [isRefused], had more than one `Host` line, or a
+  /// `\` in the path of its target.
+  static bool hadMalformedTarget(HttpRequest request) =>
       request.headers.value(marker) == 'host';
 
   static final Uint8List _markerLine = latin1.encode('$marker: 1\r\n');
@@ -73,6 +75,8 @@ final class RequestFraming {
   static const int _sp = 32;
   static const int _ht = 9;
   static const int _colon = 58;
+  static const int _question = 63;
+  static const int _backslash = 92;
 
   /// `HTTP` and `HTTP/1.1`, as dart:io matches a request line's version.
   static const List<int> _http = [0x48, 0x54, 0x54, 0x50];
@@ -93,6 +97,11 @@ final class RequestFraming {
   // its target is.
   int _index = 0;
   int _uriLength = 0;
+
+  /// Whether the query of the target has begun, and whether there was a `\`
+  /// before it, where RFC 3986 allows none and [Uri] would read a `/`.
+  bool _inQuery = false;
+  bool _hasBackslash = false;
 
   /// A CR that may begin the empty line ending a head, held back from the
   /// end of the last chunk so the marker can still go before it.
@@ -258,6 +267,11 @@ final class RequestFraming {
             if (byte == _cr || byte == _lf) {
               _mode = _Mode.failed; // dart:io fails on it
               break;
+            }
+            if (byte == _question) {
+              _inQuery = true;
+            } else if (byte == _backslash && !_inQuery) {
+              _hasBackslash = true;
             }
             _uriLength++;
           }
@@ -605,7 +619,9 @@ final class RequestFraming {
   /// CR for -1) and after it an empty chunked body, if it announces one.
   Uint8List _refuse(Uint8List chunk, bool held, int blank, int end) {
     final out = BytesBuilder(copy: false);
-    final markerLine = _hosts > 1 ? _hostMarkerLine : _markerLine;
+    final markerLine = _hosts > 1 || _hasBackslash
+        ? _hostMarkerLine
+        : _markerLine;
     if (blank < 0) {
       out.add(markerLine);
       if (held) {
@@ -798,7 +814,7 @@ final class RequestFraming {
       _mode = _Mode.failed; // dart:io refuses it
       return;
     }
-    if (_hosts > 1) {
+    if (_hosts > 1 || _hasBackslash) {
       _mode = _Mode.refused;
       return;
     }
@@ -855,6 +871,8 @@ final class RequestFraming {
     _keepsUpgrade = false;
     _takenOut = 0;
     _hosts = 0;
+    _inQuery = false;
+    _hasBackslash = false;
   }
 
   /// The index of the first CR, LF or NUL in [chunk] from [from], or its

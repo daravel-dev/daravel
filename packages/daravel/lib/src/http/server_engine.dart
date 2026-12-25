@@ -3125,13 +3125,14 @@ final class ServerEngine {
       // refused before dart:io read it ([RequestFraming]). RFC 9112 §6.1
       // lets a server refuse a request with both headers, and forbids
       // applying `chunked` twice. Or it has more than one `Host` line
-      // (§3.2). Answered 400, the connection closed, before anything else
+      // (§3.2), or a target with a `\` in its path. Answered 400, the
+      // connection closed, before anything else
       // reads it.
       _rejectMalformed(
         httpRequest,
         RequestId.generate(),
         BadRequestHttpException(
-          RequestFraming.hadManyHosts(httpRequest)
+          RequestFraming.hadMalformedTarget(httpRequest)
               ? 'Malformed request URI or Host.'
               : 'Malformed request framing.',
         ),
