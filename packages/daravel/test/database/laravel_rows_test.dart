@@ -209,4 +209,96 @@ void laravelRowsTests(DatabaseOpener open) {
       expect([for (final row in next.items) row['id']], [4, 5]);
     });
   });
+
+  group('A relation of one, of an owner that several models share', () {
+    setUp(() async {
+      await db.statement('DROP TABLE IF EXISTS lr_notes');
+      await db.statement(
+        'CREATE TABLE lr_notes (id INTEGER PRIMARY KEY, about_type VARCHAR(20), '
+        'about_id INTEGER)',
+      );
+      await db.table('lr_posts').delete();
+      await db.table('lr_posts').insert([
+        {'id': 1, 'user_id': 1},
+        {'id': 2, 'user_id': 1},
+        {'id': 3, 'user_id': 1},
+        {'id': 4, 'user_id': 2},
+        {'id': 5, 'user_id': 2},
+      ]);
+      await db.table('lr_notes').insert([
+        {'id': 1, 'about_type': 'lr_user', 'about_id': 1},
+      ]);
+    });
+    tearDown(() => db.statement('DROP TABLE IF EXISTS lr_notes'));
+
+    for (final (name, first, second) in [
+      ('firstPost', 1, 4),
+      ('note', 1, null),
+      ('postNote', 1, null),
+    ]) {
+      test('$name is loaded once for each owner', () async {
+        final posts = await _Post.definition
+            .query(db: db)
+            .with_(['author.$name'])
+            .orderBy('id')
+            .get();
+        expect(
+          [
+            for (final post in posts)
+              post
+                  .related<_User?>('author')!
+                  .related<Model?>(name)
+                  ?.getAttr<int>('id'),
+          ],
+          [first, first, first, second, second],
+        );
+      });
+    }
+  });
+}
+
+final class _User extends Model {
+  static final ModelDefinition<_User> definition = ModelDefinition<_User>(
+    table: 'lr_users',
+    factory: _User.new,
+    timestamps: false,
+    morphClass: 'lr_user',
+    relations: {
+      'firstPost': () =>
+          HasOne<_Post>(() => _Post.definition, foreignKey: 'user_id'),
+      'note': () => MorphOne<_Note>(() => _Note.definition, morphName: 'about'),
+      'postNote': () => HasOneThrough<_Note>(
+        () => _Note.definition,
+        through: () => _Post.definition,
+        firstKey: 'user_id',
+        secondKey: 'about_id',
+      ),
+    },
+  );
+  @override
+  ModelDefinition<_User> get modelDefinition => definition;
+}
+
+final class _Post extends Model {
+  static final ModelDefinition<_Post> definition = ModelDefinition<_Post>(
+    table: 'lr_posts',
+    factory: _Post.new,
+    timestamps: false,
+    relations: {
+      'author': () =>
+          BelongsTo<_User>(() => _User.definition, foreignKey: 'user_id'),
+    },
+  );
+  @override
+  ModelDefinition<_Post> get modelDefinition => definition;
+}
+
+final class _Note extends Model {
+  static final ModelDefinition<_Note> definition = ModelDefinition<_Note>(
+    table: 'lr_notes',
+    factory: _Note.new,
+    timestamps: false,
+  );
+  @override
+  ModelDefinition<_Note> get modelDefinition => definition;
 }

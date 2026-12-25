@@ -599,8 +599,11 @@ final class HasOne<R extends Model> extends HasMany<R> {
   ]) async {
     await super.eagerLoad(parents, db, constraint);
     for (final parent in parents) {
-      final list = parent.relations[name] as List<Model>;
-      parent.setRelation(name, list.isEmpty ? null : list.first);
+      // An owner that several models share is among [parents] once for each
+      // of them, and has its one model from the first time on.
+      if (parent.relations[name] case final List<Model> list) {
+        parent.setRelation(name, list.isEmpty ? null : list.first);
+      }
     }
   }
 }
@@ -1234,8 +1237,11 @@ final class HasOneThrough<R extends Model> extends HasManyThrough<R> {
   ]) async {
     await super.eagerLoad(parents, db, constraint);
     for (final parent in parents) {
-      final list = parent.relations[name] as List<Model>;
-      parent.setRelation(name, list.isEmpty ? null : list.first);
+      // An owner that several models share is among [parents] once for each
+      // of them, and has its one model from the first time on.
+      if (parent.relations[name] case final List<Model> list) {
+        parent.setRelation(name, list.isEmpty ? null : list.first);
+      }
     }
   }
 }
@@ -1334,8 +1340,11 @@ final class MorphOne<R extends Model> extends MorphMany<R> {
   ]) async {
     await super.eagerLoad(parents, db, constraint);
     for (final parent in parents) {
-      final list = parent.relations[name] as List<Model>;
-      parent.setRelation(name, list.isEmpty ? null : list.first);
+      // An owner that several models share is among [parents] once for each
+      // of them, and has its one model from the first time on.
+      if (parent.relations[name] case final List<Model> list) {
+        parent.setRelation(name, list.isEmpty ? null : list.first);
+      }
     }
   }
 }
