@@ -109,6 +109,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - PostgreSQL: `Cast.json` reads a plain string from a `json` or `jsonb` column (`"hello"`), as it does from the other databases. It stored one and failed when it read it, with a `FormatException`.
 - A `MorphTo` whose type column holds an empty text loads as null, as in Laravel: tables whose morph columns are `NOT NULL` hold that where there is no owner. `with_` and `load` failed for the whole list with "Cannot resolve the morph type []", a `500`.
 - Schema: `comment()` of a column writes the comment to PostgreSQL, MySQL and MariaDB. It was taken and never sent.
+- `Cast.decimalString(2)` reads a double that is written with an exponent, such as the `5.55e-17` that `0.1 + 0.2 - 0.3` leaves in a `double` column: `"0.00"`, as in Laravel. It failed with "Unable to cast value to a decimal", a `500` for the whole list.
 - The guide says what a raw cron expression with a step on `*` and a day of the week does: `0 0 */2 * 1` runs when the day matches both, as in cron, and not either as in Laravel.
 
 ## 1.33.1

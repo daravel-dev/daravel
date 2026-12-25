@@ -246,6 +246,23 @@ void laravelRowsTests(DatabaseOpener open) {
     );
   });
 
+  test('decimalString reads a double written with an exponent', () async {
+    await db.statement('DROP TABLE IF EXISTS lr_rates');
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS lr_rates'));
+    await db.statement(
+      'CREATE TABLE lr_rates (id INTEGER PRIMARY KEY, rate DOUBLE PRECISION)',
+    );
+    await db.table('lr_rates').insert([
+      for (final (index, rate) in [0.1 + 0.2 - 0.3, 1.25e22, 2.5].indexed)
+        {'id': index + 1, 'rate': rate},
+    ]);
+    final rates = await _Rate.definition.query(db: db).orderBy('id').get();
+    expect(
+      [for (final rate in rates) rate.toJson()['rate']],
+      ['0.00', '12500000000000000000000.00', '2.50'],
+    );
+  });
+
   test('Cast.json reads the plain string it stored', () async {
     final query = _JsonUser.definition.query(db: db);
     final user = (await query.find(1))!;
@@ -331,6 +348,17 @@ void laravelRowsTests(DatabaseOpener open) {
       expect(note.related<_User?>('about'), isNull);
     });
   });
+}
+
+final class _Rate extends Model {
+  static final ModelDefinition<_Rate> definition = ModelDefinition<_Rate>(
+    table: 'lr_rates',
+    factory: _Rate.new,
+    timestamps: false,
+    casts: {'rate': Cast.decimalString(2)},
+  );
+  @override
+  ModelDefinition<_Rate> get modelDefinition => definition;
 }
 
 final class _JsonUser extends Model {
