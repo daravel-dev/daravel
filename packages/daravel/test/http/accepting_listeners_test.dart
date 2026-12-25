@@ -15,10 +15,12 @@ void main() {
     /// How long whoever is handed on keeps the event loop.
     late Duration work;
     late int taken;
+    late bool hasEnded;
 
     Future<void> bind({bool isLinux = true, bool shared = true}) async {
       port = _Port();
       taken = 0;
+      hasEnded = false;
       work = Duration.zero;
       socket = await IOOverrides.runZoned(
         () => GracefulServerSocket.bind(
@@ -39,7 +41,7 @@ void main() {
       socket.listen((_) {
         taken++;
         sleep(work);
-      });
+      }, onDone: () => hasEnded = true);
     }
 
     /// [count] connect at once, and [each] is the work with one of them.
@@ -67,12 +69,24 @@ void main() {
     const long = Duration(milliseconds: 10);
     const all = GracefulServerSocket.listeners;
 
+    /// Until [held] is asked for: connections wait, and then none do.
+    Future<void> untilItBinds(_Held held) async {
+      for (var round = 0; !held.asked.isCompleted; round++) {
+        expect(round, lessThan(4));
+        await connect(4, each: long);
+        if (!held.asked.isCompleted) {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          await connect(1);
+        }
+      }
+    }
+
     test('it listens once, also in a long turn in which few come', () async {
       await bind();
-      expect(port.bound, all);
       expect(port.listening, 1);
       await connect(3, each: long);
       expect(port.listening, 1);
+      expect(port.bound, 1);
     });
 
     test('it listens as often as it may once so many come in a long turn that '
@@ -85,8 +99,8 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 300));
         await connect(1);
         await untilListening(1);
-        // Ready for the next time, with the queue that it had.
-        expect(port.bound, all);
+        expect(port.bound, 1);
+        // Each time with the queue that it had.
         expect(port.backlogs, hasLength(1));
       }
       expect(taken, 15);
@@ -95,6 +109,7 @@ void main() {
     test('it listens as often as it may while it refuses requests', () async {
       await bind();
       socket.isHurried = true;
+      await pumpEventQueue(times: 1);
       expect(port.listening, all);
       socket.isHurried = false;
       expect(port.listening, all);
@@ -114,25 +129,115 @@ void main() {
       expect(most, all);
       expect(port.bound, 0);
       socket.isHurried = true;
-      expect(port.listening, 0);
+      await pumpEventQueue();
+      expect(port.bound, 0);
+      expect(port.isOpenedAnew, isFalse);
     });
 
-    test('a stop while it binds the others leaves none of them', () async {
+    test('it keeps listening as often as it may when a timer from before it '
+        'refused comes late', () async {
+      await bind();
+      port.first.connections.add(_Connection());
+      while (taken < 1) {
+        await Future<void>.value();
+      }
+      socket.isHurried = true;
+      await pumpEventQueue(times: 1);
+      sleep(const Duration(milliseconds: 300));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(port.listening, all);
+    });
+
+    for (final isForced in [false, true]) {
+      test('a stop while it binds another returns when nobody listens'
+          '${isForced ? ', also when it is cut short' : ''}', () async {
+        await bind();
+        final held = port.holdNextBind();
+        await untilItBinds(held);
+        var isOver = false;
+        final stopped = socket
+            .stopAccepting(
+              within: Duration(milliseconds: isForced ? 5000 : 10),
+              room: () => 0,
+            )
+            .then((_) => isOver = true);
+        final finished = isForced ? socket.finish() : null;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        // While it is still open: to bind it once it is closed opens it anew.
+        expect(port.bound, greaterThan(0));
+        expect(isOver, isFalse);
+        held.letGo();
+        await stopped;
+        await finished;
+        expect(port.bound, 0);
+        expect(port.isOpenedAnew, isFalse);
+        expect(port.last.hasListened, isFalse);
+      });
+    }
+
+    test('its end waits for those that it closed before', () async {
       await bind();
       await connect(4, each: long);
       expect(port.listening, all);
+      final closing = port.holdClosing();
       await Future<void>.delayed(const Duration(milliseconds: 300));
-      final binding = port.holdNextBind();
-      port.first.connections.add(_Connection());
-      await binding.asked.future;
-      final stopped = socket.finish();
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      // While it is still open: to bind it once it is closed opens it anew.
-      expect(port.bound, greaterThan(0));
-      binding.goOn.complete();
+      await connect(1);
+      await untilListening(1);
+      // The first of them closes at once.
+      port.closing = null;
+      var isOver = false;
+      final stopped = socket
+          .stopAccepting(room: () => 0)
+          .then((_) => isOver = true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(isOver, isFalse);
+      closing.letGo();
       await stopped;
+      await socket.finish();
       expect(port.bound, 0);
-      expect(port.isOpenedAnew, isFalse);
+    });
+
+    test('its stream ends also when it is closing some of them just '
+        'then', () async {
+      await bind();
+      await connect(4, each: long);
+      final closing = port.holdClosing();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await connect(1);
+      await untilListening(1);
+      port.closing = null;
+      final finished = socket.finish();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(hasEnded, isFalse);
+      closing.letGo();
+      await finished;
+      expect(port.bound, 0);
+      expect(hasEnded, isTrue);
+    });
+
+    test('it binds again under the same load what it could not '
+        'bind', () async {
+      await bind();
+      port.isFailing = true;
+      for (var round = 0; round < 2; round++) {
+        await connect(4, each: long);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        await connect(1);
+      }
+      await connect(4, each: long);
+      expect(port.listening, 1);
+      port.isFailing = false;
+      await connect(4, each: long);
+      expect(port.listening, all);
+      expect(taken, 18);
+    });
+
+    test('it accepts no more once one of its listeners has ended', () async {
+      await bind(isLinux: false);
+      expect(socket.accepting, isTrue);
+      await port.last.connections.close();
+      await pumpEventQueue();
+      expect(socket.accepting, isFalse);
     });
 
     test('that it cannot bind the others changes nothing for the '
@@ -170,6 +275,35 @@ void main() {
     });
   });
 
+  test('dart:io binds a port that it has bound without a turn of the event '
+      'loop', () async {
+    // A stop waits for it without a limit, and the last call begins with it.
+    var bound = 0;
+    final socket = await IOOverrides.runZoned(
+      () => GracefulServerSocket.bind('127.0.0.1', 0, shared: true),
+      serverSocketBind:
+          (address, port, {backlog = 0, v6Only = false, shared = false}) async {
+            final socket = await Zone.root.run(
+              () => ServerSocket.bind(
+                address,
+                port,
+                backlog: backlog,
+                v6Only: v6Only,
+                shared: shared,
+              ),
+            );
+            bound++;
+            return socket;
+          },
+    );
+    addTearDown(socket.finish);
+    socket.listen((connection) => connection.destroy());
+    expect(bound, 1);
+    socket.isHurried = true;
+    await Future<void>.delayed(Duration.zero);
+    expect(bound, GracefulServerSocket.listeners);
+  }, testOn: 'linux');
+
   test('nobody who connects is lost, however often it changes', () async {
     final socket = await GracefulServerSocket.bind(
       '127.0.0.1',
@@ -193,6 +327,7 @@ void main() {
     final port = socket.port;
     final answers = await Isolate.run(() => _ask(port));
     expect(answers, {'answered': 1200});
+    expect(socket.accepting, isTrue);
   });
 }
 
@@ -237,12 +372,17 @@ final class _Port {
   _Held? _held;
 
   _Listener get first => _listeners.first;
+  _Listener get last => _listeners.last;
+
+  /// When set, who is cancelled or closed is bound until it is let go.
+  _Held? closing;
   int get bound => _listeners.where((one) => !one.isClosed).length;
   int get listening => _listeners
       .where((one) => !one.isClosed && one.connections.hasListener)
       .length;
 
   _Held holdNextBind() => _held = _Held();
+  _Held holdClosing() => closing = _Held();
 
   Future<ServerSocket> bind(int backlog, {required bool isShared}) async {
     final held = _held;
@@ -257,24 +397,38 @@ final class _Port {
     isOpenedAnew |= _listeners.isNotEmpty && bound == 0;
     expect(isShared || _listeners.isEmpty, isTrue);
     backlogs.add(backlog);
-    final listener = _Listener(StreamController<Socket>());
+    final listener = _Listener(this, StreamController<Socket>());
     _listeners.add(listener);
     return listener;
   }
 }
 
 final class _Held {
+  _Held() {
+    addTearDown(letGo);
+  }
+
   final Completer<void> asked = Completer<void>();
   final Completer<void> goOn = Completer<void>();
+
+  void letGo() {
+    if (!goOn.isCompleted) {
+      goOn.complete();
+    }
+  }
 }
 
 final class _Listener extends StreamView<Socket> implements ServerSocket {
-  _Listener(this.connections) : super(connections.stream) {
-    // As in dart:io: who no longer listens has closed it.
-    connections.onCancel = () => isClosed = true;
+  _Listener(this._of, this.connections) : super(connections.stream) {
+    connections
+      ..onListen = (() => hasListened = true)
+      // As in dart:io: who no longer listens has closed it.
+      ..onCancel = close;
   }
 
+  final _Port _of;
   final StreamController<Socket> connections;
+  bool hasListened = false;
   bool isClosed = false;
 
   @override
@@ -284,7 +438,14 @@ final class _Listener extends StreamView<Socket> implements ServerSocket {
   int get port => 4242;
 
   @override
-  Future<ServerSocket> close() async {
+  Future<ServerSocket> close() => _closed;
+
+  late final Future<ServerSocket> _closed = _close();
+
+  Future<ServerSocket> _close() async {
+    if (_of.closing case final closing?) {
+      await closing.goOn.future;
+    }
     isClosed = true;
     return this;
   }

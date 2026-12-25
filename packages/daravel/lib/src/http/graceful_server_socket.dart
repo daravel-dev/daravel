@@ -37,8 +37,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     required this._heardAgain,
     required this._backlog,
     required this._listensLess,
-  }) : _others = _more.length,
-       super(_connections.stream);
+  }) : super(_connections.stream);
 
   /// How many times one isolate listens at most on a port it binds shared.
   ///
@@ -54,11 +53,12 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// `dart:io` reports a connection until it is accepted, to one listener after
   /// the other. So each of them asked the kernel four times for the one
   /// connection, and that was a quarter to a third of what a new connection
-  /// costs. The others are bound and do not listen, which costs nothing, until
-  /// connections wait ([_look]).
+  /// costs. The others come when connections wait, and go when none do
+  /// ([_look]).
   ///
-  /// They are closed again, and not paused: `dart:io` goes on to accept
-  /// connections for a listener that is paused, and nobody gets to see them.
+  /// Each time they are bound anew. `dart:io` listens to a [ServerSocket] once
+  /// only, closes it when that is cancelled, and goes on to accept connections
+  /// for one that is paused, which nobody gets to see.
   static const int listeners = 4;
 
   /// How many connections `dart:io` reports to one listener before that has
@@ -120,8 +120,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   static const int refusedAtOnce = 1024;
 
   /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there, and
-  /// then [listeners] times); each connection accepted is handed on through
-  /// [wrap], if given.
+  /// then up to [listeners] times); each connection accepted is handed on
+  /// through [wrap], if given.
   /// [heardAgain] tells how many requests came on kept connections so far
   /// ([portion]).
   /// Up to [backlog] connections wait in the kernel to be accepted (it caps
@@ -142,8 +142,9 @@ final class GracefulServerSocket extends StreamView<Socket>
       shared: shared,
       backlog: backlog,
     );
+    final listensLess = shared && (isLinux ?? Platform.isLinux);
     final more = <ServerSocket>[];
-    if (shared) {
+    if (shared && !listensLess) {
       try {
         while (more.length + 1 < listeners) {
           more.add(
@@ -172,16 +173,13 @@ final class GracefulServerSocket extends StreamView<Socket>
       wrap,
       heardAgain: heardAgain ?? () => 0,
       backlog: backlog,
-      listensLess: isLinux ?? Platform.isLinux,
+      listensLess: listensLess,
     );
-    socket._listenTo(inner, onDone: () => socket._accepting = false);
-    if (!socket._listensLess) {
-      socket._listenMore();
-    }
+    [inner, ...more].forEach(socket._listenTo);
     return socket;
   }
 
-  void _listenTo(ServerSocket listener, {void Function()? onDone}) {
+  void _listenTo(ServerSocket listener) {
     final wrap = _wrap;
     _subscriptions[listener] = listener.listen(
       (connection) {
@@ -189,47 +187,57 @@ final class GracefulServerSocket extends StreamView<Socket>
         _arrived(wrap == null ? connection : wrap(connection));
       },
       onError: _connections.addError,
-      onDone: onDone,
+      onDone: () => _accepting = false,
     );
   }
 
-  /// Has all [listeners] listen.
+  /// Has all [listeners] listen, unless they do. What could not be bound is
+  /// tried again the next time.
   void _listenMore() {
     _sinceWaiting
       ..reset()
       ..start();
-    if (_isMore || _others == 0 || _closing != null) {
-      return;
+    if (_listensLess && _binding == null && _closing == null) {
+      // In the zone of [bind], as the first: not in that of a request.
+      _binding = _zone.run(_bindMore).whenComplete(() => _binding = null);
     }
-    _isMore = true;
-    _more.forEach(_listenTo);
   }
 
-  /// Has one listener listen, and binds the others for the next time.
-  ///
-  /// Who has connected stays in the kernel's queue, which is one for all.
-  Future<void> _listenLess() async {
-    _isMore = false;
-    for (final socket in _more) {
-      unawaited(_subscriptions.remove(socket)?.cancel());
-    }
-    _more.clear();
+  /// No turn of the event loop goes by in it: to bind a port again that this
+  /// process has bound is to count one more for it, in `dart:io`.
+  Future<void> _bindMore() async {
     try {
-      while (_more.length < _others && _closing == null) {
+      while (_more.length + 1 < listeners && _closing == null) {
         final socket = await ServerSocket.bind(
           address,
           port,
           shared: true,
           backlog: _backlog,
         );
-        _more.add(socket);
-        if (_isMore) {
-          _listenTo(socket);
+        if (_closing != null) {
+          await socket.close();
+          return;
         }
+        _more.add(socket);
+        _listenTo(socket);
       }
     } on Object {
       // It has fewer, then: those that listen go on.
     }
+  }
+
+  /// Has one listener listen, and closes the others.
+  ///
+  /// Who has connected stays in the kernel's queue, which is one for all.
+  void _listenLess() {
+    for (final socket in _more) {
+      // Kept until it is closed: who closes them all waits for it as well.
+      _subscriptions[socket]!.cancel().then(
+        (_) => _subscriptions.remove(socket),
+        onError: (Object _) {},
+      );
+    }
+    _more.clear();
   }
 
   /// Looks at what came in the last turn of the event loop, or in [_pace] if
@@ -239,11 +247,11 @@ final class GracefulServerSocket extends StreamView<Socket>
     final came = _accepted - _acceptedBefore;
     if (came >= _ofOne && _turnTime.elapsed >= _longTurn) {
       _listenMore();
-    } else if (_isMore &&
-        _listensLess &&
-        _binding == null &&
+    } else if (_listensLess &&
+        !_isHurried &&
+        _more.isNotEmpty &&
         _sinceWaiting.elapsed >= _calm) {
-      _binding = _listenLess().whenComplete(() => _binding = null);
+      _listenLess();
     }
   }
 
@@ -264,23 +272,24 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   final ServerSocket _inner;
 
-  /// The other [listeners] on the port of [_inner], [_others] of them. They
-  /// listen while it [_isMore].
+  /// The others that listen on the port of [_inner], up to [listeners] with it.
   final List<ServerSocket> _more;
-  final int _others;
-  bool _isMore = false;
 
-  /// Whether one listener is enough at times. Elsewhere than on Linux all
-  /// listen all the time: Windows accepts in another way, and on macOS nobody
-  /// has measured it.
+  /// Whether one listener is enough at times: on a port that is shared, on
+  /// Linux. Elsewhere all listen all the time: Windows accepts in another way,
+  /// and on macOS nobody has measured it.
   final bool _listensLess;
 
-  /// While [_listenLess] binds.
+  /// While [_bindMore] binds.
   Future<void>? _binding;
+  final Zone _zone = Zone.current;
   final int _backlog;
   final int Function() _heardAgain;
   final Socket Function(Socket connection)? _wrap;
   final StreamController<Socket> _connections;
+
+  /// All listeners that are not closed yet, also those that [_listenLess] is
+  /// closing.
   final Map<ServerSocket, StreamSubscription<Socket>> _subscriptions = {};
   bool _accepting = true;
   int _accepted = 0;
@@ -525,8 +534,11 @@ final class GracefulServerSocket extends StreamView<Socket>
       final half = within ~/ 2;
       await _takeIn(half < lastCall ? half : lastCall);
     }
+    final closed = _closeListeners();
+    // However late it is: until then nothing has told them to close.
+    await _binding;
     final left = within - watch.elapsed;
-    await Future.any([_closeListeners(), _isFinishing.future])
+    await Future.any([closed, _isFinishing.future])
         .timeout(left.isNegative ? Duration.zero : left, onTimeout: () {});
     _isLastCall = false;
     if (_waiting.isEmpty) {
@@ -650,10 +662,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   static const int _acceptedAhead = 5;
 
   Future<void> _closeListeners() {
-    Future<void> close() => Future.wait([
-      _inner.close(),
-      for (final socket in _more) socket.close(),
-    ]);
+    Future<void> close() =>
+        Future.wait([for (final socket in _subscriptions.keys) socket.close()]);
     // To bind the port while it is being closed could open it anew.
     final binding = _binding;
     return _closing ??=
@@ -691,7 +701,8 @@ final class GracefulServerSocket extends StreamView<Socket>
     _next?.cancel();
     _letGo(); // The server closes them unread anyway.
     await _closeListeners();
-    for (final subscription in _subscriptions.values) {
+    // A copy: those of [_listenLess] take themselves out meanwhile.
+    for (final subscription in [..._subscriptions.values]) {
       await subscription.cancel();
     }
     _subscriptions.clear();
