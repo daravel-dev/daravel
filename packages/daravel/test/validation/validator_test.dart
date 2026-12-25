@@ -417,6 +417,15 @@ void main() {
       expect(errors['end'], ['The end field must be a date after start.']);
     });
 
+    test('a password is as long as the rule asks, 8 unless told', () async {
+      for (final (rule, length) in [('password', 8), ('password:12', 12)]) {
+        for (final (given, passes) in [(length - 1, false), (length, true)]) {
+          final errors = await errorsOf({'p': 'x' * given}, {'p': rule});
+          expect(errors.isEmpty, passes, reason: '$rule, $given');
+        }
+      }
+    });
+
     test('conditional requirements', () async {
       final errors = await errorsOf(
         {'type': 'company', 'other': 'x'},
