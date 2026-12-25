@@ -20,6 +20,8 @@ void main() {
         isTrue,
       );
       expect(phpDateMatchesFormat('01:05 PM', 'h:i A'), isTrue);
+      expect(phpDateMatchesFormat('12:05 PM', 'h:i A'), isTrue);
+      expect(phpDateMatchesFormat('12:05 AM', 'h:i A'), isTrue);
       expect(phpDateMatchesFormat('2026-1-5', 'Y-n-j'), isTrue);
       expect(phpDateMatchesFormat('Fri, 30 Oct 2026', 'D, d M Y'), isTrue);
       expect(phpDateMatchesFormat('30 October 26', 'd F y'), isTrue);
