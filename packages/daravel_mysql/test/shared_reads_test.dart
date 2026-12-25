@@ -314,6 +314,7 @@ void main() {
       bool heeds = true,
       int? room,
       Duration connectTimeout = const Duration(seconds: 2),
+      Duration? timeout,
     }) async {
       server.room = room ?? server.room;
       server.other = (_, text) {
@@ -322,7 +323,9 @@ void main() {
         }
         return text.contains('@@server_uu') ? MySqlReply.text('one') : null;
       };
-      await open(make(pool: pool, connectTimeout: connectTimeout));
+      await open(
+        make(pool: pool, connectTimeout: connectTimeout, timeout: timeout),
+      );
       final free = Completer<void>(), heads = Completer<void>();
       // The other connections are free once the batch is on its way: were
       // all free at once, they would divide the four reads.
@@ -533,6 +536,67 @@ void main() {
       expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
     });
 
+    for (final heir in [false, true]) {
+      test('and whose KILL is not answered is told in time that its time is '
+          'up${heir ? ', and the one behind it as well' : ''}', () async {
+        final watch = Stopwatch()..start();
+        final (got, all, free) = await run(
+          pool: heir ? 3 : 2,
+          second: heir,
+          timeout: const Duration(seconds: 1),
+        );
+        final other = server.other;
+        server.other = (command, text) =>
+            text.startsWith('KILL QUERY') && server.kills > (heir ? 1 : 0)
+            ? const []
+            : other(command, text);
+        await all;
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+        expect([got[1], got[4]], [1, 4]);
+        expect(got[2], isA<StatementTimeoutException>());
+        expect(got[3], heir ? isA<StatementTimeoutException>() : 3);
+        expect(server.asked.where((value) => value == 2), hasLength(1));
+
+        // The place in the pool comes back, once the KILL is given up.
+        free.complete();
+        expect(await Future.wait([for (var i = 5; i < 9; i++) read(i)]), [
+          for (var i = 5; i < 9; i++) i,
+        ]);
+        while (driver.inFlight > 0) {
+          expect(watch.elapsed, lessThan(const Duration(seconds: 9)));
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(driver.poolUsage()!.inUse, 0);
+        expect(await Future.wait([for (var i = 5; i < 9; i++) read(i)]), [
+          for (var i = 5; i < 9; i++) i,
+        ]);
+      });
+    }
+
+    test('and waits for its second run is told in time, though the one in '
+        'front of it takes longer', () async {
+      final watch = Stopwatch()..start();
+      final (got, all, free) = await run(
+        pool: 3,
+        second: true,
+        timeout: const Duration(seconds: 1),
+      );
+      while (got[3] == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(got[3], isA<StatementTimeoutException>());
+      // This one has the connection, and the server does not heed its KILL.
+      expect(got[2], isNull);
+      free.complete();
+      await all;
+      expect(server.asked.where((value) => value == 3), hasLength(1));
+      expect(await Future.wait([for (var i = 5; i < 9; i++) read(i)]), [
+        for (var i = 5; i < 9; i++) i,
+      ]);
+      expect([driver.poolUsage()!.inUse, driver.inFlight], [0, 0]);
+    });
+
     test('and is stopped once more by somebody else is told so', () async {
       final (got, all, free) = await run();
       while (server.asked.where((value) => value == 2).length < 2) {
@@ -590,6 +654,22 @@ void main() {
       expect(driver.poolUsage()!.readsSentAgain, 0);
       expect(await read(5), 5);
     });
+  });
+
+  test('a pool that is closed opens no connection for one that still '
+      'waits', () async {
+    await open(make(timeout: const Duration(milliseconds: 200)));
+    final end = Completer<void>();
+    final open_ = driver
+        .transaction((_) => end.future)
+        .then<void>((_) {}, onError: (_) {});
+    final waits = read(1).then<Object?>((n) => n, onError: (Object e) => e);
+    await driver.close(); // It waits no longer than for a query.
+    expect(await waits, isA<DatabaseUnreachableException>());
+    end.complete();
+    await open_;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(server.open, 0);
   });
 
   test('nobody counts as waiting while a batch is under way', () async {

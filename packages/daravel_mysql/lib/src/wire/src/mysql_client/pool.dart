@@ -276,6 +276,15 @@ class MySQLConnectionPool {
     _activeConnections.clear();
   }
 
+  /// Daravel: [close], and nothing is opened again: a task that waited longer
+  /// than that would leave its connection behind in a pool that nobody closes.
+  Future<void> closeForGood() {
+    _isOver = true;
+    return close();
+  }
+
+  bool _isOver = false;
+
   Future<T> withPrepared<T>(
     String query,
     FutureOr<T> Function(PreparedStmt stmt) callback, [
@@ -422,6 +431,7 @@ class MySQLConnectionPool {
   }
 
   Future<_PooledConnection> _createAndTrackConnection() async {
+    if (_isOver) throw MySQLClientException('Connection closed');
     _pendingConnections++;
     final opening = Stopwatch()..start();
     _openings.add(opening);

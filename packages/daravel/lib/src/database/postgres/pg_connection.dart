@@ -491,6 +491,9 @@ final class PgWireConnection implements PgConnection {
   bool _mayBeStopped = false;
   int _underWay = 0;
 
+  /// How many cancels for others may still come here, and hit what runs then.
+  int get cancelsUnderWay => _underWay;
+
   /// While nothing is sent, because the cancel of a statement that has its
   /// answer is on its way, and would hit the next one.
   Future<void>? _blocked;

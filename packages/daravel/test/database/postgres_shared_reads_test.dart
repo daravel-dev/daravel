@@ -1074,6 +1074,65 @@ void main() {
       expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
     });
 
+    test('and is hit by a late cancel each time it runs, of three that were '
+        'sent on its connection: nobody is told of that', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        pool: 2,
+        connectTimeout: const Duration(milliseconds: 100),
+      );
+      server
+        ..hold()
+        ..heedsCancel = false
+        ..passesOn = Completer<void>();
+      final heads = [ask(driver, 0), ask(driver, 1)];
+      await until(() => server.asked.length == 2);
+      final batch = [for (var i = 0; i < 8; i++) ask(driver, 10 + i)];
+      server.release();
+      await all(heads);
+      await until(() => server.asked.length == 10);
+      // One line. The server answers nothing to a cancel, which then may still
+      // come, and each but the last has others behind it.
+      for (final (cancels, held) in [
+        {10, 12, 14, 16},
+        {12, 14, 16},
+        {14, 16},
+      ].indexed) {
+        server.holdOnly(held);
+        await until(() => server.cancels == cancels + 1);
+      }
+      server
+        ..cancelHeld()
+        ..holdOnly({14});
+      for (var runs = 2; runs <= 3; runs++) {
+        await until(() => server.asked.where((n) => n == 14).length == runs);
+        server.cancelHeld();
+      }
+      await until(() => server.asked.where((n) => n == 14).length == 4);
+      server.open();
+      expect(await all(batch), [for (var i = 0; i < 8; i++) 10 + i]);
+      server.passesOn!.complete();
+    });
+
+    test('and is hit once more on its third run, as its connection ends, runs '
+        'on another', () async {
+      final (server, driver, batch) = await run();
+      final passedOn = server.passesOn = Completer<void>();
+      await until(() => server.asked.length == 9);
+      server.cancelHeld();
+      await until(() => server.asked.length == 10);
+      server
+        ..endsAfterCancel = const []
+        ..cancelHeld();
+      await until(() => server.asked.length == 11);
+      passedOn.complete();
+      server.open();
+      expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+      expect(server.asked.where((n) => n == 10), hasLength(4));
+      expect(await ask(driver, 7), 7);
+    });
+
     test(
       'and is hit once more as its connection ends runs on another',
       () async {

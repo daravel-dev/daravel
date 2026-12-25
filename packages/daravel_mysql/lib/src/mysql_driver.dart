@@ -1705,7 +1705,7 @@ final class MySqlDriver
     while (_inFlight > 0 && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    await pool.close();
+    await pool.closeForGood();
     _looks.stop();
     if (_waits.isEmpty) {
       _waitTimer?.cancel();
@@ -1911,7 +1911,7 @@ final class MySqlDriver
         }
         // Stopped for the others, and so undone. It keeps the connection it
         // had, unless that is closed.
-        lent = await shared.turn.future;
+        lent = await shared.next(queryTimeout);
         if (lent != null) {
           sent = shared.sent;
         } else {
@@ -1995,6 +1995,9 @@ final class MySqlDriver
       hadError = sent.hadError |= hadError;
       while (sent.again.isNotEmpty) {
         final next = sent.again.removeFirst();
+        if (next.hasLeft) {
+          continue;
+        }
         if (lent.connection.isFree) {
           next.turn.complete(lent);
           return null;
@@ -2882,6 +2885,22 @@ final class _SharedRead {
     }
     return goes;
   }
+
+  /// The connection of its [turn]. It waits no longer than [timeout] leaves
+  /// it: in front of it are a KILL that may never be answered, and others that
+  /// run once more.
+  Future<my.LentConnection?> next(Duration? timeout) => timeout == null
+      ? turn.future
+      : turn.future.timeout(
+          timeout - _since.elapsed,
+          onTimeout: () {
+            hasLeft = true;
+            throw tooLate(timeout);
+          },
+        );
+
+  /// Whether it waits for its [turn] no more: the next one has it.
+  bool hasLeft = false;
 
   /// Throws when nothing is left of [timeout] since it was sent.
   void checkTime(Duration? timeout) {

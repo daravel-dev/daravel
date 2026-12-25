@@ -1833,8 +1833,10 @@ final class PostgresDriver
     int began,
     PgNotRun stopped,
   ) async {
-    // The same cancel can hit it once more, and then not again.
-    for (var runs = 2; runs <= 3; runs++) {
+    // The same cancel can hit it once more, and then not again. When others
+    // were sent on this connection and never passed on, each of them can.
+    final most = max(3, 1 + connection.cancelsUnderWay);
+    for (var runs = 2; runs <= most; runs++) {
       try {
         return await connection.again(began + queryTimeout.inMicroseconds, () {
           TransactionLevel.throwIfGivenUp();
