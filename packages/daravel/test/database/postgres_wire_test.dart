@@ -1356,10 +1356,10 @@ void main() {
             (tx) => tx.execute(
               'stuck',
               const [],
-              timeout: const Duration(milliseconds: 100),
+              timeout: const Duration(milliseconds: 40),
             ),
             ['T one', 'T stuck', 'E three'],
-            throwsA(isA<Exception>()),
+            throwsA(isA<PgStatementCancelled>()),
           ),
         };
     for (final MapEntry(key: name, value: (fails, sent, error))
@@ -1377,9 +1377,15 @@ void main() {
         };
         final behind = <Future<void>>[];
         await expectLater(
-          connection.transaction((tx) {
+          connection.transaction((tx) async {
+            final one = tx.execute('one', const []);
+            if (name == 'at a cancel') {
+              // Its time begins with the server: a machine that halts would
+              // use it up in the queue.
+              await one;
+            }
             final all = <Future<void>>[
-              tx.execute('one', const []),
+              one,
               fails(tx),
               tx.execute('three', const []),
               tx.execute('four', const []),
@@ -1738,12 +1744,14 @@ void main() {
         onBatch: (session, _) => session.send(Reply.trusted),
       );
       addTearDown(server.stop);
-      var isRefused = true;
+      // What the next attempts to connect wait for until they are refused;
+      // those after them succeed.
+      final refusals = [Future<void>.value()];
       ClientSockets.use((host, port, {timeout}) async {
-        if (!isRefused) {
+        if (refusals.isEmpty) {
           return RawSocket.connect(host, port, timeout: timeout);
         }
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await refusals.removeAt(0);
         throw const SocketException('refused');
       });
       addTearDown(() => ClientSockets.use(null));
@@ -1751,34 +1759,52 @@ void main() {
         isA<TimeoutException>().having((e) => e.message, '', pgPoolTimeout),
       );
       final isTheRefusal = throwsA(isA<SocketException>());
+      // Also how long those wait that are told so, and long enough that a
+      // machine that halts still connects in time.
       final pool = PgWirePool(
-        settings(server, connectTimeout: const Duration(milliseconds: 400)),
+        settings(server, connectTimeout: const Duration(milliseconds: 800)),
       );
       await expectLater(pool.withConnection((_) async {}), isTheRefusal);
-      isRefused = false;
       final leave = Completer<void>();
-      final isIn = Completer<PgConnection>();
-      final holder = pool.withConnection((connection) {
-        isIn.complete(connection);
-        return leave.future;
-      });
-      final held = await isIn.future;
-      isRefused = true;
-      await Future.wait([
+      final holders = <Future<void>>[];
+      Future<PgConnection> hold() async {
+        final isIn = Completer<PgConnection>();
+        final holder = pool.withConnection((connection) {
+          isIn.complete(connection);
+          return leave.future;
+        });
+        holders.add(holder);
+        // One that fails is never in.
+        await Future.any<void>([isIn.future, holder]);
+        return isIn.future;
+      }
+
+      final held = await hold();
+      final first = Completer<void>();
+      final second = Completer<void>();
+      refusals.addAll([first.future, second.future]);
+      final told = Future.wait([
         expectLater(pool.withConnection((_) async {}), isTheRefusal),
+        // Takes the place of the first, and is refused only once the third
+        // has given up.
         expectLater(pool.withConnection((_) async {}), isTheRefusal),
-        expectLater(pool.withConnection((_) async {}), noneFree),
+        expectLater(
+          pool.withConnection((_) async {}),
+          noneFree,
+        ).whenComplete(second.complete),
       ]);
-      isRefused = false;
-      // The other place is taken as well, and both sessions end.
-      final second = pool.withConnection((_) => leave.future);
+      // Not at once: the time of the second ends after that of the third.
       await Future<void>.delayed(const Duration(milliseconds: 100));
+      first.complete();
+      await told;
+      // The other place is taken as well, and both sessions end.
+      final other = await hold();
       expect(server.sessions, 2);
       await server.stop();
-      await held.closed;
+      await Future.wait([held.closed, other.closed]);
       await expectLater(pool.withConnection((_) async {}), noneFree);
       leave.complete();
-      await Future.wait([holder, second]);
+      await Future.wait(holders);
       await pool.close();
     });
 
