@@ -1714,6 +1714,7 @@ final class Request {
     final index = int.tryParse(last);
     return parent is List<Object?> &&
         index != null &&
+        '$index' == last &&
         index >= 0 &&
         index < parent.length;
   }

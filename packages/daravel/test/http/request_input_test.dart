@@ -92,6 +92,8 @@ void main() {
         'address.city',
         'nickname.first',
         'tags.1',
+        'tags.+0',
+        'tags.00',
         'tags.x',
       ]) {
         expect(await body.has(key), isFalse, reason: key);
