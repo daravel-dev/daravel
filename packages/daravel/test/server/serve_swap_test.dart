@@ -35,10 +35,14 @@ void swapUnderLoad(
   String? banner,
   bool compiled = true,
 }) {
+  // Below the ports of all other tests (support/free_port.dart): nobody listens
+  // on the second bank until the swap, and the proxy asks there all the time. A
+  // server of a test beside this one that took such a port was ready, and
+  // answered `/version` with a 404.
   Future<int> freePorts() async {
     final random = Random();
     while (true) {
-      final port = 20000 + random.nextInt(12000);
+      final port = 12000 + random.nextInt(4996);
       final bound = <ServerSocket>[];
       try {
         for (var i = 0; i < 4; i++) {
