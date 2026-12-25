@@ -683,7 +683,8 @@ final class _Model {
       // came to the ends in it.
       final mayEnd = wasOpen
           ? last != ends && text.acts.any(_mayBegin)
-          : text.sql.contains(RegExp('ROLLBACK|ABORT'));
+          : text.sql.contains(RegExp('ROLLBACK|ABORT')) ||
+                ends == _End.lost && last != ends;
       isInDoubt = isInDoubt || mayEnd;
     }
   }
