@@ -81,6 +81,26 @@ void main() {
       expect(none.pushOntoQuery('t', ['a', 'b']).query['t'], ['a', 'b']);
     });
 
+    // What Laravel 12.75 answers, brackets not escaped.
+    for (final (query, key, value, expected)
+        in <(String, String, Object?, String)>[
+          ('', 'b', {'k': 'v'}, 'b[k]=v'),
+          ('b[]=1', 'b', {'k': 'v'}, 'b[0]=1&b[1]=v'),
+          ('b=1', 'b', {'k': 'v'}, 'b[0]=1&b[k]=v'),
+          ('b[a]=1', 'b', 'x', 'b[a]=1&b[0]=x'),
+          ('b[a]=1&b[5]=2', 'b', ['x'], 'b[a]=1&b[0]=2&b[1]=x'),
+          ('b[a]=1', 'b', {'a': 2}, 'b[a]=2'),
+          ('f[a]=1', 'f.a', 2, 'f[a][0]=1&f[a][1]=2'),
+          ('b[]=1', 'b', 1, 'b[0]=1'),
+          ('b=1', 'b', null, 'b[0]=1'),
+          ('', 'b', null, ''),
+        ]) {
+      test('pushOntoQuery $value onto $key of "$query"', () {
+        final uri = DaravelUri.of('/?$query').pushOntoQuery(key, value);
+        expect(uri.decode(), '/${expected.isEmpty ? '' : '?'}$expected');
+      });
+    }
+
     test('nested values use brackets, escaped like http_build_query', () {
       final uri = DaravelUri.of('http://e.test/').withQuery({
         'f': {'a': 1},
