@@ -31,7 +31,8 @@ void main() {
     test('values, with and without an expiry', () async {
       expect(await store.getStrict('a'), isNull);
       await store.put('a', {'name': 'Zoë', 'line': 'a\r\nb'});
-      await store.put('b', 2, ttl: const Duration(milliseconds: 80));
+      await store.put('b', 2, ttl: const Duration(milliseconds: 900));
+      await store.put('d', 3, ttl: const Duration(milliseconds: 80));
       expect(await store.many(['a', 'b', 'c']), {
         'a': {'name': 'Zoë', 'line': 'a\r\nb'},
         'b': 2,
@@ -43,8 +44,8 @@ void main() {
       expect(await store.increment('n', 3), 3);
       expect(await store.decrement('n'), 2);
       await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(await store.get('b'), isNull);
-      expect(await store.add('b', 1), isTrue);
+      expect(await store.get('d'), isNull);
+      expect(await store.add('d', 1), isTrue);
       expect(await store.forget('a'), isTrue);
       expect(await store.forget('a'), isFalse);
     });

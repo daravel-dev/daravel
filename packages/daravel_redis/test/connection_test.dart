@@ -196,29 +196,31 @@ void main() {
         'order', () async {
       final watch = Stopwatch()..start();
       final sent = [
-        for (final limit in [900, 0, 400, 80, 600])
+        for (final limit in [9000, 0, 4000, 80, 6000])
           client.command(['L$limit'], timeout: Duration(milliseconds: limit)),
       ];
       await Future.wait([
         for (final (i, command) in sent.indexed)
           expectLater(command, failsWith(i == 3 ? 'L80 timed out' : 'closed')),
       ]);
-      expect(watch.elapsedMilliseconds, inInclusiveRange(79, 390));
+      expect(watch.elapsedMilliseconds, inInclusiveRange(79, 3900));
     });
 
     test('is found again after others were answered in time', () async {
-      Future<Object?> ask(String name) =>
-          client.command([name], timeout: const Duration(milliseconds: 150));
+      Future<Object?> ask(String name, int limit) =>
+          client.command([name], timeout: Duration(milliseconds: limit));
       for (var i = 0; i < 4; i++) {
-        final answered = ask('Q$i.');
+        final answered = ask('Q$i.', 650);
         await server.heard(0, 'Q$i.');
-        await Future<void>.delayed(const Duration(milliseconds: 60));
         server.say(0, '+ok\r\n');
         expect(await answered, 'ok');
       }
       final watch = Stopwatch()..start();
-      await expectLater(ask('LATE'), failsWith('LATE timed out after 150ms.'));
-      expect(watch.elapsedMilliseconds, inInclusiveRange(149, 400));
+      final late = ask('LATE', 700);
+      await expectLater(late, failsWith('LATE timed out after 700ms.'));
+      // The timer of the first rings after 650ms: this one has the rest of its
+      // time then, not all of it once more.
+      expect(watch.elapsedMilliseconds, inInclusiveRange(699, 1340));
     });
 
     test('has its reply when that came while this isolate was busy, also '

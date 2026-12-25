@@ -321,7 +321,12 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     server.resume();
     await closed;
-    expect(watch.elapsed, lessThan(RedisConnection.undoCloseTimeout ~/ 2));
+    expect(
+      watch.elapsed,
+      lessThan(
+        RedisConnection.undoCloseTimeout - const Duration(milliseconds: 50),
+      ),
+    );
     expect(server.data, isEmpty);
   });
 

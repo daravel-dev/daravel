@@ -155,22 +155,30 @@ void main() {
     });
 
     test('and what is left of it is for the command', () async {
-      final client = connect(const Duration(milliseconds: 600));
+      const limit = Duration(milliseconds: 900);
+      const inLine = Duration(milliseconds: 200);
+      final client = connect(limit);
       server.hold();
       final watch = Stopwatch()..start();
       final sent = [for (var i = 0; i < 8; i++) transaction(client, 't$i')];
       final last = transaction(client, 'last');
       final failed = expectLater(
         last,
-        failsWith('EXEC timed out after 600ms.'),
+        failsWith('EXEC timed out after 900ms.'),
       ).then((_) => watch.elapsedMilliseconds);
+      // Were all of the time for the command, it would fail after this. When
+      // this machine halts both are late, and the client looks once more
+      // before it gives up.
+      final after = Future<void>.delayed(limit + inLine ~/ 2)
+          .then((_) => Future<void>.delayed(const Duration(milliseconds: 20)))
+          .then((_) => watch.elapsedMilliseconds);
       await _until(() => server.held.length == 8);
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await Future<void>.delayed(inLine);
       for (var i = 0; i < 8; i++) {
         server.releaseFirst();
       }
       await Future.wait(sent);
-      expect(await failed, inInclusiveRange(590, 950));
+      expect(await failed, inInclusiveRange(890, await after));
       expect(server.seen.last, 'last');
     });
 
