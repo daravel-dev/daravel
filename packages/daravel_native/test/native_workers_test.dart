@@ -254,15 +254,18 @@ void main() {
     for (final stream in [server.stdout, server.stderr]) {
       stream.transform(utf8.decoder).listen(output.write);
     }
+    // That line is the main isolate's and the others are its workers', which
+    // write them on their own: nothing orders them.
+    int told(String text) => text.allMatches('$output').length;
     await _until(
-      () => '$output'.contains('2 workers listening'),
+      () =>
+          told('2 workers listening') > 0 &&
+          told('(native engine, experimental)') > 1 &&
+          told('HTTP_NATIVE_BACKEND is not set') > 0,
       within: const Duration(minutes: 1),
     );
-    expect('(native engine, experimental)'.allMatches('$output'), hasLength(2));
-    expect(
-      'HTTP_NATIVE_BACKEND is not set'.allMatches('$output'),
-      hasLength(1),
-    );
+    expect(told('(native engine, experimental)'), 2);
+    expect(told('HTTP_NATIVE_BACKEND is not set'), 1);
     server.kill();
     await server.exitCode;
   }, timeout: const Timeout(Duration(minutes: 2)));
