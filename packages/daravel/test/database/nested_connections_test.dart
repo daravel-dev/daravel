@@ -1299,6 +1299,7 @@ void nestedConnectionTests(TwoConnections open) {
         final first = Completer<void>();
         final through = Completer<void>();
         final work = Completer<void>();
+        final returned = Completer<void>();
         late Future<void> left;
         final b = on('b', () async {
           left = Future.wait([
@@ -1316,10 +1317,12 @@ void nestedConnectionTests(TwoConnections open) {
           // As an `updateOrInsert` that nobody awaits.
           unawaited(db.holdOpen(() => work.future, connection: 'b'));
           await insert('b', 1);
+          returned.complete();
         });
         // The body of b has returned long since when that of the savepoint
         // does.
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await Future.any<void>([returned.future, b]);
+        await pumpEventQueue();
         through.complete();
         await left;
         work.complete();
@@ -1338,14 +1341,17 @@ void nestedConnectionTests(TwoConnections open) {
       late Future<void> late;
       await on('a', () async {
         final returned = Completer<void>();
+        final after = Completer<void>();
         final work = Completer<void>();
         final b = on('b', () async {
-          late = returned.future.then((_) => on('a', () => insert('a', 1)));
+          late = after.future.then((_) => on('a', () => insert('a', 1)));
           late.ignore();
           unawaited(db.holdOpen(() => work.future, connection: 'b'));
+          returned.complete();
         });
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        returned.complete();
+        await Future.any<void>([returned.future, b]);
+        await pumpEventQueue();
+        after.complete();
         await late.then((_) {}, onError: (_) {});
         work.complete();
         await b;
