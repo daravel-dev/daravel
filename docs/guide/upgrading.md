@@ -119,6 +119,10 @@ itself**, with `ROLLBACK` or `COMMIT` as SQL
   `package:daravel/database_driver.dart` are `BodyEnd`, `BodyEnds`, `SeenEnds` and
   `SavepointExecutor`. Rename yours, or hide them in the import (`hide BodyEnd`),
   where `dart analyze` reports a clash.
+- **Each stop writes one more line**, which says what became of every connection:
+  a `warning` when a request was lost or may have been, else an `info`. Look at
+  your alerts if they count warnings during a deploy
+  ([Deployment](deployment.md#what-became-of-every-connection)).
 
 ## Back to 1.33
 

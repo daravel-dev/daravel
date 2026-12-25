@@ -133,6 +133,10 @@ perlu mengubah apa pun.
   `package:daravel/database_driver.dart` adalah `BodyEnd`, `BodyEnds`, `SeenEnds`, dan
   `SavepointExecutor`. Ganti nama milik Anda, atau sembunyikan di import-nya
   (`hide BodyEnd`), bila `dart analyze` melaporkan bentrokan.
+- **Setiap kali berhenti, server menulis satu baris log lagi** tentang nasib setiap
+  koneksi: `warning` bila ada request yang hilang atau mungkin hilang, selain itu
+  `info`. Periksa alert Anda bila alert itu menghitung warning saat deploy
+  ([Deployment](deployment.md#nasib-setiap-koneksi)).
 
 ## Kembali ke 1.33
 

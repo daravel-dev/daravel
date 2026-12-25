@@ -47,7 +47,7 @@ perlu mengubah apa pun.
    1.34 tidak membawa migration sendiri.
 
 ## Yang berubah di 1.34
-<!-- sha256:d26dc42092ef -->
+<!-- sha256:b162df2b9dec -->
 
 - **Batalkan transaksi dengan throw di body-nya, bukan dengan `ROLLBACK` sebagai
   SQL.** Body `DB.transaction` yang mengirim `ROLLBACK` atau `ABORT`, juga di dalam
@@ -133,6 +133,10 @@ perlu mengubah apa pun.
   `package:daravel/database_driver.dart` adalah `BodyEnd`, `BodyEnds`, `SeenEnds`, dan
   `SavepointExecutor`. Ganti nama milik Anda, atau sembunyikan di import-nya
   (`hide BodyEnd`), bila `dart analyze` melaporkan bentrokan.
+- **Setiap kali berhenti, server menulis satu baris log lagi** tentang nasib setiap
+  koneksi: `warning` bila ada request yang hilang atau mungkin hilang, selain itu
+  `info`. Periksa alert Anda bila alert itu menghitung warning saat deploy
+  ([Deployment](deployment.md#nasib-setiap-koneksi)).
 
 ## Kembali ke 1.33
 <!-- sha256:ce1807bd32a0 -->
