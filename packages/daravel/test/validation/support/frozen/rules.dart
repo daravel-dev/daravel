@@ -1114,9 +1114,16 @@ final class IntegerRule extends Rule {
   String get name => 'integer';
   @override
   Map<String, Object?> get schemaHint => const {'type': 'integer'};
+  // FROZEN: a text as PHP writes a whole number, so not "007" (1.34).
+  static final RegExp _written = RegExp(
+    r'^[ \t\n\v\r]*[+-]?(0|[1-9][0-9]*)[ \t\n\v\r]*$',
+  );
   @override
   String? passes(ValidationContext c) =>
-      asInt(c.value) == null ? 'integer' : null;
+      asInt(c.value) == null ||
+          c.value is String && !_written.hasMatch(c.value! as String)
+      ? 'integer'
+      : null;
 
   /// Parses ints and integral strings (`"42"`), Laravel style.
   static int? asInt(Object? value) => switch (value) {

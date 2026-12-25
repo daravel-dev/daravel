@@ -1122,13 +1122,50 @@ final class IntegerRule extends Rule {
   @override
   Map<String, Object?> get schemaHint => const {'type': 'integer'};
   @override
-  String? passes(ValidationContext c) =>
-      asInt(c.value) == null ? 'integer' : null;
+  String? passes(ValidationContext c) => switch (c.value) {
+    int() => null,
+    // PHP filters the text of a number: 1.0 is "1", 1e20 is "1.0E+20".
+    final double value when _isWritten(phpNumberString(value)) => null,
+    final String value when _isWritten(value) => null,
+    _ => 'integer',
+  };
 
-  /// Parses ints and integral strings (`"42"`), Laravel style.
+  /// Whether PHP's `FILTER_VALIDATE_INT` takes [text]: decimal digits of 64
+  /// bits, with a sign or without, no zero in front of others (`007`), and
+  /// space around them.
+  static bool _isWritten(String text) {
+    bool isSpace(int unit) =>
+        unit == 0x20 || unit >= 0x09 && unit <= 0x0D && unit != 0x0C;
+    var start = 0;
+    var end = text.length;
+    while (start < end && isSpace(text.codeUnitAt(start))) {
+      start++;
+    }
+    while (end > start && isSpace(text.codeUnitAt(end - 1))) {
+      end--;
+    }
+    if (start < end && (text[start] == '-' || text[start] == '+')) {
+      start++;
+    }
+    if (start == end || text[start] == '0' && end - start > 1) {
+      return false;
+    }
+    for (var i = start; i < end; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit < 0x30 || unit > 0x39) {
+        return false;
+      }
+    }
+    return asInt(text) != null;
+  }
+
+  /// [value] as an int, to read it: itself, a whole number, or one parsed
+  /// from a string, with zeros in front too (`"007"` under `digits:3`);
+  /// null otherwise.
   static int? asInt(Object? value) => switch (value) {
     int() => value,
-    double() when value == value.truncateToDouble() => value.toInt(),
+    double() when value.isFinite && value == value.truncateToDouble() =>
+      value.toInt(),
     String() => int.tryParse(value.trim()),
     _ => null,
   };

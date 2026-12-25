@@ -743,6 +743,27 @@ final class _StoreForm extends FormRequest {
 }
 
 void numericSizeTests() {
+  test('integer takes a text as PHP writes a whole number', () async {
+    for (final value in <Object?>[
+      0, -7, 1.0, -0.0, '0', '-0', '+7', ' 7 ', '\t7\n', '\v7', //
+      '9223372036854775807', '-9223372036854775808',
+    ]) {
+      expect(await errorsOf({'n': value}, {'n': 'integer'}), isEmpty);
+    }
+    for (final value in <Object?>[
+      '00', '007', '-007', '+01', '0x1A', '1.0', '1e3', '+ 1', '--1', '+', //
+      '\f7', '\u00a07', '٧', '9223372036854775808', '7' * 100000,
+      1.5, 1e20, double.infinity, double.negativeInfinity, double.nan,
+    ]) {
+      expect(await errorsOf({'n': value}, {'n': 'integer'}), {
+        'n': ['The n field must be an integer.'],
+      });
+    }
+    // Another rule may let the zeros in; the value is read all the same.
+    final code = Validator({'n': '007'}, {'n': 'digits:3'});
+    expect((await code.validate()).integer('n'), 7);
+  });
+
   test('numeric and integer rules measure a string by its value', () async {
     // Every form and query input is a string: `numeric|max:100` must bound
     // "500" by 500, not by its three characters (Laravel's getSize).
