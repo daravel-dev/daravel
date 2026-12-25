@@ -126,8 +126,10 @@ message can name a field differently from the server's.
   (`items.*.role.in`) does not apply to a key that holds a dot, as in
   Laravel; one of the field (`items.a.b.role.in`) does.
 - When several keys reach one field (`items.*.qty` and `items.0.qty`), their
-  rules are the rules of that field together, as in Laravel: `numeric` under
-  one makes `max:5` under the other compare the number.
+  rules are the rules of that field together: `numeric` under one makes
+  `max:5` under the other compare the number. In Laravel that holds when the
+  key without `*` stands first; after `items.*.qty`, `items.0.qty` replaces
+  its rules there.
 - `validated()` gives what the rules name. An `array`, `list` or `map` with
   rules below it comes with the keys that have rules
   (`'user': 'array', 'user.name': 'string'` gives `user` with `name` alone);
@@ -584,6 +586,45 @@ What the developer writes into a rule is shown whole: `:values` of `in`,
 The limit cannot be configured. To leave the value out, write a custom
 message for the rule without `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
+
+### What a rule takes
+
+Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
+
+- **Numbers without `numeric` or `integer`:** a size rule (`min`, `max`,
+  `size`, `between`, `gt` and the like) measures a JSON number by its value,
+  and its message speaks of what was sent, a list of "items". Laravel measures
+  the length of the number as text, so `min:1` takes `0` there, and writes
+  "characters" unless the field has a rule for its type.
+- **Text only:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json` and
+  `encoding` refuse a JSON number; Laravel reads it as text. `integer` refuses
+  `true`, which Laravel takes for `1`.
+- **`in`** compares the text Dart gives a value: `true` is `true`, where
+  Laravel reads `1`. A JSON `1.0` stays `1.0` there and in the rules that
+  count digits (`digits`, `decimal` and the like); in PHP it is `1`.
+- **The end of a text:** `$` in a `regex`, `decimal` and `url` do not take a
+  line break after the last character. Those of PHP take one.
+- **`url`** takes `http` and `https` alone. Its host and path are read as
+  Dart's `Uri` reads them, which takes some that Laravel refuses
+  (`http://a..b.com`, an emoji in the path).
+- **`uuid`** takes versions 1 to 8 as RFC 9562 writes them. Laravel takes any
+  hexadecimal digits in that form, so also the nil UUID and the GUIDs of old
+  Microsoft software: use `regex` for those.
+- **Dates:** `date` reads ISO 8601; for another form use `date_format`. The
+  value of `after`, `before`, `date_equals` and their kind has to be a date
+  that Daravel reads, and so has the other field: Laravel lets `abc` pass
+  `before:2026-01-01`.
+- **`uppercase`** takes `ß`, which has no upper case of one letter, and
+  **`ascii`** takes control characters.
+- **Messages:** `:index`, `:position` and `:ordinal-position` are not filled
+  in. A rule that lists values and was given none (`starts_with:`) shows
+  nothing in their place; Laravel shows "empty".
+- **`validated()`** keeps the place of an element in a list: with a rule for
+  `items.1` alone it gives `[null, …]`, where Laravel gives a map with the key
+  `1`. A child that `exclude_if` or one of its kind leaves out does not open
+  the rest of its parent, as it does in Laravel; `exclude` does. The errors
+  under a wildcard come in the order of the elements.
+- **A key such as `a*b`** is that key. Only a whole part `*` is a wildcard.
 
 ### Placeholders are read from the template only
 

@@ -197,6 +197,35 @@ query results, model collections), so nothing needs converting:
 `package:collection` (`firstWhereOrNull`, `slices`, ...) rather than replace
 it.
 
+## Where Daravel differs from Laravel
+
+Compared with Laravel 12.75.0; these are meant, or known limits:
+
+- **Letters:** a change of case gives one letter for one (`ß` stays `ß`,
+  Laravel writes `SS`; `Σ` at the end of a word is `σ`), and `Str.camel`,
+  `Str.studly` and `Str.lcfirst` change the first letter of any script.
+  `Str.ascii` and `Str.slug` know the accented letters of Latin only: a text
+  in Greek or Cyrillic gives an empty slug.
+- **Words:** `Str.wordCount` counts words of every script, and `Str.words`
+  with a count below 1 keeps none. `Str.headline` keeps a word `0`.
+- **Plurals:** `Str.plural` leaves a word that does not end in a letter of
+  `a` to `z` as it is (`café`, `row2`), and `Str.singular` changes only what
+  it knows as a plural.
+- **Width:** `Str.limit` counts characters; Laravel counts a wide one (CJK)
+  twice. A `padLeft` with an empty pad gives the text back, where PHP throws.
+- **Signs:** `Str.squish` keeps a zero-width space, and a byte order mark
+  (U+FEFF) counts as a space in `Str.snake`, `Str.camel` and their kind.
+  `Str.isAscii` takes control characters.
+- **Collections:** `unique` compares as Dart does, so `'1'` and `1` are two
+  values; `groupBy` and `keyBy` keep `null` and `''` apart; an average is
+  always a `double`.
+- **`dataGet(target, '')`** gives the target itself: an empty path names
+  nothing below it, in `pluck('')` too. Laravel looks for a key `''`, and
+  takes `null` for the target itself.
+- **`DaravelUri`:** a `+` in a query is a space, as in a form; characters a
+  URI cannot hold are escaped, where Laravel throws; and `decode()` leaves
+  the path as it is and keeps the fragment.
+
 ## Laravel equivalents
 
 More of Laravel that this works with, and the API to look up on pub.dev.

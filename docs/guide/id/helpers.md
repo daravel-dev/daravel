@@ -211,6 +211,39 @@ bertitik), `keyBy`, `groupBy`, `chunk`, `unique([by])`, `sumBy`, `avgBy`,
 `package:collection` (`firstWhereOrNull`, `slices`, ...), bukan
 menggantikannya.
 
+## Perbedaan Daravel dari Laravel
+<!-- sha256:92b5ee11f4b3 -->
+
+Dibandingkan dengan Laravel 12.75.0; semua ini disengaja, atau batas yang
+diketahui:
+
+- **Huruf:** perubahan huruf besar dan kecil memberi satu huruf untuk satu
+  huruf (`ß` tetap `ß`, Laravel menulis `SS`; `Σ` di akhir kata menjadi `σ`),
+  dan `Str.camel`, `Str.studly`, serta `Str.lcfirst` mengubah huruf pertama
+  dari aksara apa pun. `Str.ascii` dan `Str.slug` hanya mengenal huruf Latin
+  beraksen: teks Yunani atau Kiril memberi slug kosong.
+- **Kata:** `Str.wordCount` menghitung kata dari setiap aksara, dan
+  `Str.words` dengan jumlah di bawah 1 tidak menyisakan apa pun.
+  `Str.headline` mempertahankan kata `0`.
+- **Jamak:** `Str.plural` membiarkan kata yang tidak berakhir dengan huruf `a`
+  sampai `z` (`café`, `row2`), dan `Str.singular` hanya mengubah yang dikenal
+  sebagai bentuk jamak.
+- **Lebar:** `Str.limit` menghitung karakter; Laravel menghitung karakter
+  lebar (CJK) dua kali. `padLeft` dengan pengisi kosong mengembalikan
+  teksnya, sedangkan PHP melempar error.
+- **Tanda:** `Str.squish` mempertahankan spasi berlebar nol, dan byte order
+  mark (U+FEFF) dianggap spasi di `Str.snake`, `Str.camel`, dan sejenisnya.
+  `Str.isAscii` menerima karakter kontrol.
+- **Koleksi:** `unique` membandingkan seperti Dart, jadi `'1'` dan `1` adalah
+  dua nilai; `groupBy` dan `keyBy` memisahkan `null` dan `''`; rata-rata
+  selalu `double`.
+- **`dataGet(target, '')`** memberi target itu sendiri: path kosong tidak
+  menunjuk apa pun di bawahnya, juga di `pluck('')`. Laravel mencari key `''`,
+  dan memakai `null` untuk target itu sendiri.
+- **`DaravelUri`:** `+` di query adalah spasi, seperti di form; karakter yang
+  tidak boleh ada di URI di-escape, sedangkan Laravel melempar error; dan
+  `decode()` membiarkan path apa adanya serta mempertahankan fragment.
+
 ## Padanan Laravel
 <!-- sha256:723a61840baa -->
 
