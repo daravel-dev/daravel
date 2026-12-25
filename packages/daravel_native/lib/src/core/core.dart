@@ -659,9 +659,12 @@ final class NativeCore implements Finalizable {
   }
 
   /// What became of all connections of the servers on this core so far, or
-  /// `null` from a library that does not count them.
+  /// `null` from a library that does not count them. With what was said and
+  /// not handed over: a connection that left HTTP a moment ago is a WebSocket
+  /// here, and would be one of [connections] there as well.
   CoreCensus? census() {
     if (_closed) return null;
+    _say();
     final to = DnBuffer(8 * CoreCensus._length);
     final int n;
     try {
@@ -938,7 +941,7 @@ final class CoreCensus {
   CoreCensus._(this._numbers);
 
   final ByteData _numbers;
-  static const int _length = 10;
+  static const int _length = 11;
 
   int _at(int n) => _numbers.getUint64(8 * n, Endian.little);
 
@@ -952,6 +955,7 @@ final class CoreCensus {
   int get droppedUnread => _at(7);
   int get droppedHandling => _at(8);
   int get writeFailed => _at(9);
+  int get droppedWaiting => _at(10);
 
   /// All that ended.
   int get ended {

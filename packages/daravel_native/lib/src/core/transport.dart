@@ -362,8 +362,7 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
       neverUsed: since((census) => census.neverUsed),
       gone: since((census) => census.gone),
       upgraded: since((census) => census.upgraded),
-      // It reads whom it accepts, or looks into the socket at least.
-      droppedWaiting: 0,
+      droppedWaiting: since((census) => census.droppedWaiting),
       droppedUnread: since((census) => census.droppedUnread),
       droppedHandling: since((census) => census.droppedHandling),
       writeFailed: since((census) => census.writeFailed),

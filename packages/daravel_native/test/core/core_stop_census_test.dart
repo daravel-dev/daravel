@@ -67,6 +67,16 @@ void main() {
                 throw StateError('no more');
               }(), contentType: 'text/plain'),
             )
+            ..get(
+              '/parts',
+              (_) => Response.stream(() async* {
+                yield utf8.encode('begun');
+                final hold = Completer<void>();
+                held.add(hold);
+                await hold.future;
+                yield utf8.encode(' and done');
+              }(), contentType: 'text/plain'),
+            )
             ..ws('/ws', (socket, _) => socket.add('hello')),
         )
         .create();
@@ -218,6 +228,72 @@ void main() {
     );
   });
 
+  test('a WebSocket that is there from before the stop to its end, and never '
+      'answers the close', () async {
+    final port = await serve(
+      shutdownTimeout: const Duration(milliseconds: 600),
+    );
+    final client = (await clients(port, 1)).single..socket.write(_handshake);
+    await until(() => client.status == 101 && engine.openWebSockets == 1);
+    await engine.stop();
+    expect(said(), census({'open': 1, 'upgraded': 1}));
+  });
+
+  for (final isForced in [false, true]) {
+    test('a stop${isForced ? ' with force' : ''} at any moment of an upgrade: '
+        'the connection is in one number', () async {
+      final seen = <String>{};
+      for (var turns = 0; turns < 24; turns++) {
+        final port = await serve();
+        final client = (await clients(port, 1)).single;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        client.socket.write(_handshake);
+        for (var n = 0; n < turns ~/ 2; n++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        if (turns.isOdd) {
+          await Future<void>.microtask(() {});
+        }
+        await engine.stop(force: isForced);
+        final json = said();
+        expect(json['open'], 1, reason: '$turns: $json');
+        if (counts) {
+          balances();
+        }
+        seen.addAll(json.keys.where((k) => k != 'open' && json[k] == 1));
+        await until(() => client.isEnded);
+      }
+      if (counts && !isForced) {
+        expect(seen, {'upgraded'});
+      } else {
+        expect(seen, contains('upgraded'));
+      }
+    });
+  }
+
+  test('a request behind an answer that began before the stop, and could not '
+      'say that it was the last', () async {
+    for (final (:asks, :end) in [
+      (asks: false, end: 'answered'),
+      (asks: true, end: 'dropped_unread'),
+    ]) {
+      final port = await serve();
+      final client = (await clients(port, 1, '/parts')).single;
+      await until(() => held.length == 1);
+      final stopping = engine.stop();
+      if (asks) {
+        client.ask('/ping');
+      }
+      // The grace is over, in which it would be served.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      held.removeLast().complete();
+      await stopping;
+      await until(() => client.isEnded);
+      expect((client.any, client.isLast), (1, false));
+      expect(said(), census({'open': 1, end: 1}));
+    }
+  }, skip: counts ? null : later);
+
   test('those that come during the stop, are refused, leave or become a '
       'WebSocket', () async {
     final port = await serve(maxInFlight: 1);
@@ -367,6 +443,11 @@ void main() {
     });
   }
 }
+
+const String _handshake =
+    'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n'
+    'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n';
 
 /// What only a core since 0.2.0 tells.
 const Set<String> _since020 = {
