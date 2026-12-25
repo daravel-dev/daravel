@@ -35,6 +35,27 @@ void main() {
 
   tearDown(() => app.shutdown());
 
+  test('each call sets its own fields, as in Laravel', () {
+    String cron(void Function(ScheduledTask task) calls) {
+      final task = Schedule().call(() {});
+      calls(task);
+      return task.cron.expression;
+    }
+
+    // The example of Laravel's documentation: hourly, on weekdays alone.
+    expect(cron((t) => t.weekdays().hourly()), '0 * * * 1-5');
+    expect(cron((t) => t.weekly().mondays().at('13:00')), '0 13 * * 1');
+    expect(cron((t) => t.weekends().everyFiveMinutes()), '*/5 * * * 0,6');
+    expect(cron((t) => t.sundays().daily()), '0 0 * * 0');
+    expect(cron((t) => t.monthly().at('15:30')), '30 15 1 * *');
+    expect(cron((t) => t.quarterly().twiceDaily(1, 13)), '0 1,13 1 1-12/3 *');
+    expect(cron((t) => t.dailyAt('08:00').everyMinute()), '* 8 * * *');
+    expect(cron((t) => t.dailyAt('08:15').hourly()), '0 8 * * *');
+    expect(cron((t) => t.dailyAt('08:15').hourlyAt(20)), '20 * * * *');
+    expect(cron((t) => t.fridays().everyTenSeconds()), '* * * * 5');
+    expect(cron((t) => t.weekdays().cronExpression('@daily')), '0 0 * * *');
+  });
+
   test('fluent frequencies produce cron expressions', () {
     final schedule = Schedule();
     expect(schedule.call(() {}).daily().cron.expression, '0 0 * * *');

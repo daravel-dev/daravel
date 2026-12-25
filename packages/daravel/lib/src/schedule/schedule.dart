@@ -217,34 +217,34 @@ final class ScheduledTask {
   }
 
   /// Runs every minute.
-  ScheduledTask everyMinute() => cronExpression('* * * * *');
+  ScheduledTask everyMinute() => _set(minute: '*');
 
   /// Runs every two minutes.
-  ScheduledTask everyTwoMinutes() => cronExpression('*/2 * * * *');
+  ScheduledTask everyTwoMinutes() => _set(minute: '*/2');
 
   /// Runs every five minutes.
-  ScheduledTask everyFiveMinutes() => cronExpression('*/5 * * * *');
+  ScheduledTask everyFiveMinutes() => _set(minute: '*/5');
 
   /// Runs every ten minutes.
-  ScheduledTask everyTenMinutes() => cronExpression('*/10 * * * *');
+  ScheduledTask everyTenMinutes() => _set(minute: '*/10');
 
   /// Runs every fifteen minutes.
-  ScheduledTask everyFifteenMinutes() => cronExpression('*/15 * * * *');
+  ScheduledTask everyFifteenMinutes() => _set(minute: '*/15');
 
   /// Runs every thirty minutes.
-  ScheduledTask everyThirtyMinutes() => cronExpression('0,30 * * * *');
+  ScheduledTask everyThirtyMinutes() => _set(minute: '0,30');
 
   /// Runs at the start of every hour.
-  ScheduledTask hourly() => cronExpression('0 * * * *');
+  ScheduledTask hourly() => _set(minute: '0');
 
   /// Runs every hour at [minute].
-  ScheduledTask hourlyAt(int minute) => cronExpression('$minute * * * *');
+  ScheduledTask hourlyAt(int minute) => _set(minute: '$minute', hour: '*');
 
   /// Runs every two hours.
-  ScheduledTask everyTwoHours() => cronExpression('0 */2 * * *');
+  ScheduledTask everyTwoHours() => _set(minute: '0', hour: '*/2');
 
   /// Runs every day at midnight.
-  ScheduledTask daily() => cronExpression('0 0 * * *');
+  ScheduledTask daily() => _set(minute: '0', hour: '0');
 
   /// `at('13:30')` — daily at a time (`HH:mm`).
   ScheduledTask at(String time) => dailyAt(time);
@@ -252,56 +252,67 @@ final class ScheduledTask {
   /// Runs every day at [time] (`'13:00'`).
   ScheduledTask dailyAt(String time) {
     final (hour, minute) = _parseTime(time);
-    return cronExpression('$minute $hour * * *');
+    return _set(minute: '$minute', hour: '$hour');
   }
 
   /// Runs every day at the hours [first] and [second].
   ScheduledTask twiceDaily([int first = 1, int second = 13]) =>
-      cronExpression('0 $first,$second * * *');
+      _set(minute: '0', hour: '$first,$second');
 
   /// Runs every Sunday at midnight.
-  ScheduledTask weekly() => cronExpression('0 0 * * 0');
+  ScheduledTask weekly() => _set(minute: '0', hour: '0', weekday: '0');
 
   /// [day] uses `DateTime.monday`..`DateTime.sunday`.
   ScheduledTask weeklyOn(int day, [String time = '0:00']) {
     final (hour, minute) = _parseTime(time);
-    return cronExpression('$minute $hour * * ${day % 7}');
+    return _set(minute: '$minute', hour: '$hour', weekday: '${day % 7}');
   }
 
   /// Runs on the first day of every month.
-  ScheduledTask monthly() => cronExpression('0 0 1 * *');
+  ScheduledTask monthly() => _set(minute: '0', hour: '0', day: '1');
 
   /// Runs every month on [day] at [time].
   ScheduledTask monthlyOn([int day = 1, String time = '0:00']) {
     final (hour, minute) = _parseTime(time);
-    return cronExpression('$minute $hour $day * *');
+    return _set(minute: '$minute', hour: '$hour', day: '$day');
   }
 
   /// Runs on the first day of every quarter.
-  ScheduledTask quarterly() => cronExpression('0 0 1 1-12/3 *');
+  ScheduledTask quarterly() =>
+      _set(minute: '0', hour: '0', day: '1', month: '1-12/3');
 
   /// Runs on January 1st.
-  ScheduledTask yearly() => cronExpression('0 0 1 1 *');
+  ScheduledTask yearly() => _set(minute: '0', hour: '0', day: '1', month: '1');
 
   /// Only on Monday to Friday.
-  ScheduledTask weekdays() => _appendWeekdays('1-5');
+  ScheduledTask weekdays() => _set(weekday: '1-5');
 
   /// Only on Saturday and Sunday.
-  ScheduledTask weekends() => _appendWeekdays('0,6');
+  ScheduledTask weekends() => _set(weekday: '0,6');
 
   /// Only on Sundays.
-  ScheduledTask sundays() => _appendWeekdays('0');
+  ScheduledTask sundays() => _set(weekday: '0');
 
   /// Only on Mondays.
-  ScheduledTask mondays() => _appendWeekdays('1');
+  ScheduledTask mondays() => _set(weekday: '1');
 
   /// Only on Fridays.
-  ScheduledTask fridays() => _appendWeekdays('5');
+  ScheduledTask fridays() => _set(weekday: '5');
 
-  ScheduledTask _appendWeekdays(String days) {
+  /// Sets these fields of the expression and leaves the others, as Laravel's
+  /// `spliceIntoPosition`: `weekdays().hourly()` is hourly on weekdays.
+  ScheduledTask _set({
+    String? minute,
+    String? hour,
+    String? day,
+    String? month,
+    String? weekday,
+  }) {
     final fields = _cron.expression.split(RegExp(r'\s+'));
-    fields[4] = days;
-    return cronExpression(fields.join(' '));
+    final set = [minute, hour, day, month, weekday];
+    return cronExpression(
+      [for (final (i, field) in fields.indexed) set[i] ?? field].join(' '),
+    );
   }
 
   /// The zone the cron expression is read in: an IANA name
