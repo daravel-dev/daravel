@@ -2822,7 +2822,7 @@ sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
 
 ## Mengakhiri transaksi dengan SQL
-<!-- sha256:1809cf32dcb0 -->
+<!-- sha256:e4c48cdd64a7 -->
 
 Selesaikan body `DB.transaction` untuk commit, dan lempar exception untuk
 rollback. Untuk rollback tanpa error bagi pemanggil, lempar exception buatan
@@ -2884,7 +2884,9 @@ transaksi luarnya, jadi keduanya gagal.
 Empat hal tidak terlihat atau tidak ditolak:
 
 - Procedure yang mengakhiri transaksi lalu memulai yang baru tampak seolah tidak
-  berbuat apa-apa. Body-nya bisa dilaporkan berhasil, dan bisa diulang.
+  berbuat apa-apa. Begitu juga `ROLLBACK AND CHAIN` di dalam teks yang dijalankan
+  `EXECUTE` di MySQL dan MariaDB. Body-nya bisa dilaporkan berhasil, dan bisa
+  diulang.
 - Yang ditulis body setelah `COMMIT` atau `ROLLBACK`-nya sendiri, tanpa `BEGIN` di
   antaranya, langsung tersimpan dengan `DB_PGSQL_CLIENT=package` dan di SQLite.
   Data itu tetap ada walaupun body atau `DB.transaction` kemudian melempar error.

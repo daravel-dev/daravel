@@ -2677,7 +2677,8 @@ too, so both fail.
 Four things are not seen or not refused:
 
 - A procedure that ends the transaction and begins another looks as if it had
-  done nothing. The body may then be told success, and be run again.
+  done nothing. So does `ROLLBACK AND CHAIN` in the text that `EXECUTE` runs on
+  MySQL and MariaDB. The body may then be told success, and be run again.
 - What a body writes after its own `COMMIT` or `ROLLBACK`, without a `BEGIN` in
   between, is saved at once with `DB_PGSQL_CLIENT=package` and on SQLite. It
   stays there when the body throws and when `DB.transaction` does. Daravel's
