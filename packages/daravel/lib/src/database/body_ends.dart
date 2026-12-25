@@ -161,6 +161,7 @@ final class BodyEnds {
       if (before.isOpen &&
           isOpen == true &&
           !_state.isOpen &&
+          !steps.restMayBegin &&
           !steps.all.any((step) => step.mayBegin)) {
         // Nothing here begins another, so it is still the one from before: what
         // looks like an end is none for the server.
@@ -194,6 +195,9 @@ final class BodyEnds {
 
     for (final (i, step) in steps.all.indexed) {
       fits(world.copy()); // It failed at this one.
+      if (i == steps.read && !world.isOpen && steps.restMayBegin) {
+        fits(world.copy()..isOpen = true); // Or in one that it began here.
+      }
       if (world.isOpen && isOpen == false) {
         if (i == steps.read) {
           fits(world.copy()..close(BodyEnd.unknown, step.name));

@@ -288,6 +288,12 @@ const _postgres = {
   // Which the client does not read.
   "SELECT '\\'; ROLLBACK; -- '": '. hr',
   "SELECT 'a'\n'\\'; ROLLBACK; --'": '. hr',
+  r"SELECT '\'; ROLLBACK /* a /* b */ to */": '. hr',
+  r"SELECT '\'; ROLLBACK /* a /* b */ to */; BEGIN; {m}": '. hr b w',
+  // It begins another where the client does not read any more.
+  r"ROLLBACK; SELECT '\'; BEGIN; {m}": 'r . b w',
+  r"{m}; ABORT; SELECT '\'; START TRANSACTION; {m}": 'w r . b w',
+  r"COMMIT; SELECT '\'; BEGIN; {m}": 'c . b w',
   // Which it does, for a backslash in these is always one.
   r"SELECT E'\'; COMMIT; --'; ROLLBACK": '. r',
   r"SELECT E'\\'; {m}; COMMIT": '. w c',

@@ -403,6 +403,44 @@ void main() {
       }
     });
 
+    test('of a script that may begin another where it cannot be read', () {
+      const postgres = SqlDialect.postgres;
+      for (final (sql, end) in [
+        (r"ROLLBACK; SELECT '\'; BEGIN", 'rolledBack ROLLBACK'),
+        (r"ABORT; SELECT '\'; start transaction", 'rolledBack ABORT'),
+        (r"COMMIT; SELECT '\'; BEGIN", 'saved COMMIT'),
+        // It cannot, so the ROLLBACK is none for the server.
+        (r"ROLLBACK; SELECT '\'", null),
+      ]) {
+        expect(of(sql, postgres, isOpen: true), end, reason: sql);
+      }
+      final failed = BodyEnds(postgres)
+        ..ran(
+          r"ROLLBACK; SELECT '\'; BEGIN; SAVEPOINT s; SELECT 1/0",
+          isScript: true,
+          isOpen: true,
+          isFailed: true,
+          hasFailed: true,
+        );
+      expect(failed.last, BodyEnd.unknown);
+      expect(failed.reason, contains('a script that failed'));
+    });
+
+    test(
+      'of a ROLLBACK with a comment in a comment, where nothing is read',
+      () {
+        for (final behind in ['', '; BEGIN']) {
+          final steps = SqlEffect.endSteps(
+            "SELECT '\\'; ROLLBACK /* a /* b */ to */$behind",
+            SqlDialect.postgres,
+            isScript: true,
+          );
+          expect(steps.isRollbackTo(1), isFalse);
+          expect(steps.mayReplace(), behind.isNotEmpty);
+        }
+      },
+    );
+
     test('of such a script behind a ROLLBACK', () {
       for (final (sql, end) in [
         // It may have failed before the BEGIN, and then the ROLLBACK stands.

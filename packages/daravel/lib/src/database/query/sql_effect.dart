@@ -1121,6 +1121,9 @@ final class EndSteps {
     return kinds.length == 1 ? kinds.single : null;
   }
 
+  /// Whether a transaction may be open behind [rest] that was not before it.
+  bool get restMayBegin => _opening.hasMatch(rest ?? '');
+
   /// Whether [rest] looks as if it rolled back and began another transaction,
   /// so that one is open before it and after it. With [onlyChained] in one
   /// statement, for the state between two is known.
@@ -1145,7 +1148,8 @@ final class EndSteps {
 
   /// A `ROLLBACK` at the begin of a statement: behind the end of another or of
   /// a comment, or within a comment that MySQL runs. Group 1 is there for one
-  /// that goes back to a savepoint.
+  /// that goes back to a savepoint; one behind a comment in a comment does not
+  /// count as that, for PostgreSQL has another end for it than MySQL.
   static final RegExp _rollback = RegExp(
     r'(?:^|;|\*/|[\r\n]|/\*M?!\d*)\s*(?:rollback|abort)\b'
     '($_blank+(?:(?:work|transaction)$_blank+)?to\\b)?',
@@ -1153,7 +1157,7 @@ final class EndSteps {
   );
 
   static const String _blank =
-      r'(?:\s|/\*(?:[^*]|\*(?!/))*\*/|(?:--|#)[^\r\n]*[\r\n])';
+      r'(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/|(?:--|#)[^\r\n]*[\r\n])';
 
   /// Whatever stands before it in the same statement: this is for a text that
   /// cannot be read.
