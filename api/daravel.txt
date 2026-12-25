@@ -11265,6 +11265,8 @@ member MySqlSchemaGrammar.columnInfo(0) required Map<String, Object?>
 member MySqlSchemaGrammar.compileChange method -> List<String>
 member MySqlSchemaGrammar.compileChange(0) required String
 member MySqlSchemaGrammar.compileChange(1) required ColumnDefinition
+member MySqlSchemaGrammar.compileColumn method -> String
+member MySqlSchemaGrammar.compileColumn(0) required ColumnDefinition
 member MySqlSchemaGrammar.compileColumns method -> String
 member MySqlSchemaGrammar.compileDropForeign method -> String
 member MySqlSchemaGrammar.compileDropForeign(0) required String
@@ -11866,10 +11868,14 @@ member PostgresQueryGrammar.parameter(0) required int
 member PostgresSchemaGrammar.autoIncrementClause getter -> String
 member PostgresSchemaGrammar.columnInfo method -> ColumnInfo
 member PostgresSchemaGrammar.columnInfo(0) required Map<String, Object?>
+member PostgresSchemaGrammar.compileAlter method -> List<String>
+member PostgresSchemaGrammar.compileAlter(0) required Blueprint
 member PostgresSchemaGrammar.compileChange method -> List<String>
 member PostgresSchemaGrammar.compileChange(0) required String
 member PostgresSchemaGrammar.compileChange(1) required ColumnDefinition
 member PostgresSchemaGrammar.compileColumns method -> String
+member PostgresSchemaGrammar.compileCreate method -> List<String>
+member PostgresSchemaGrammar.compileCreate(0) required Blueprint
 member PostgresSchemaGrammar.compileDrop method -> String
 member PostgresSchemaGrammar.compileDrop(0) required String
 member PostgresSchemaGrammar.compileDropIfExists method -> String

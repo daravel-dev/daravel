@@ -50,7 +50,7 @@ packages/daravel_mysql/lib/src/wire/src/mysql_client/pool.dart
   4e4a125052df MySQLConnectionPool.takeReady: Shared.Ask
   680944da0b37 MySQLConnectionPool._getFreeConnection: Shared.Open Shared.Opened
   98a28f227082 MySQLConnectionPool._queue: Shared.Open
-  09346a9f492b MySQLConnectionPool._createAndTrackConnection: Shared.Opened Shared.OpenFails Shared.Lost
+  c05021a7e649 MySQLConnectionPool._createAndTrackConnection: Shared.Opened Shared.OpenFails Shared.Lost
   dba34f32fa44 MySQLConnectionPool._releaseConnection: Shared.Back
   b762bb198fc3 MySQLConnectionPool._returnConnection: Shared.Back
   e166738eeefd MySQLConnectionPool._retireConnection: Shared.Back
