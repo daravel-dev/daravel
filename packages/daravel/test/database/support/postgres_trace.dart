@@ -197,13 +197,16 @@ Uint8List _message(String type, List<int> body) {
 
 Uint8List _tag(String tag) => _message('C', [...utf8.encode(tag), 0]);
 
-Uint8List _error(String severity, String code) => _message('E', [
-  for (final field in ['S$severity', 'V$severity', 'C$code', 'Mmade up']) ...[
-    ...utf8.encode(field),
-    0,
-  ],
-  0,
-]);
+Uint8List _error(String severity, String code, [String message = 'made up']) =>
+    _message('E', [
+      for (final field in [
+        'S$severity',
+        'V$severity',
+        'C$code',
+        'M$message',
+      ]) ...[...utf8.encode(field), 0],
+      0,
+    ]);
 
 Map<String, String> _fields(Uint8List error) => {
   for (final field
@@ -455,10 +458,12 @@ final class _RecordedSocket extends Stream<RawSocketEvent>
         }
       case 'E':
         final fields = _fields(message);
-        if (awaited.isScript && fields['V'] != 'FATAL') {
+        final word = _wordOf(fields);
+        final isLast = word == 'F' || word == 'P';
+        if (awaited.isScript && !isLast) {
           says('bound');
         }
-        says(_wordOf(fields));
+        says(word);
         if (_blind == Blind.poison && op == 'Write') {
           awaited.isOther = true;
           if (!awaited.isBound) {
@@ -467,8 +472,8 @@ final class _RecordedSocket extends Stream<RawSocketEvent>
           yield _tag('INSERT 0 1');
           return;
         }
-        if (fields['V'] == 'FATAL') {
-          _hasEnded = true;
+        if (isLast) {
+          _hasEnded = true; // The client hangs up too.
         }
       case 'Z':
         says('Z');
@@ -484,6 +489,8 @@ final class _RecordedSocket extends Stream<RawSocketEvent>
   static String _wordOf(Map<String, String> fields) {
     final code = fields['C']!;
     return switch (code) {
+      // PostgreSQL names the routine as well.
+      '08P01' when fields['R'] == null => 'P',
       _ when fields['V'] == 'FATAL' => 'F',
       '57014' => fields['M']!.contains('user request') ? '57014' : 'timeout',
       '26000' || '40P01' || '40001' => code,
@@ -619,6 +626,16 @@ enum Fault {
   /// The connection ends when the server has answered, before the answer.
   loseAnswer,
 
+  /// The connection ends in front of the ReadyForQuery of the answer.
+  loseReady,
+
+  /// What is in front of it is refused, as unknown to the server, each time.
+  forget,
+
+  /// In place of the answer stand the words of a PgBouncer whose server was
+  /// lost, as up to 1.12: no FATAL, and the connection stays open.
+  crash,
+
   /// The server has it twice; the client is given one answer.
   twice,
 
@@ -717,6 +734,14 @@ final class FaultyProxy {
             client.destroy();
           }
           return;
+        case Fault.crash:
+          if (type == 'Z') {
+            client.add(_error('ERROR', '08P01', 'server conn crashed?'));
+          }
+          return;
+        case Fault.loseReady when type == 'Z':
+          client.destroy();
+          return;
         case Fault.hideError when type == 'E':
           return;
         case Fault.tag when type == 'C':
@@ -772,6 +797,15 @@ final class FaultyProxy {
             client.destroy();
             server!.destroy();
             return;
+          }
+          if (fault == Fault.forget) {
+            if (unit.front != 'off') {
+              client
+                ..add(_error('ERROR', '26000'))
+                ..add(_message('Z', [0x49])); // I
+              continue;
+            }
+            fault = null;
           }
           unit.bytes.forEach(server!.add);
           if (fault == Fault.twice) {

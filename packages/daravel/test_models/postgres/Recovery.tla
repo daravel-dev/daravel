@@ -86,7 +86,7 @@ Hand(m) ==
                       !.badCommit = @ \/ (c.op = "Commit" /\ (s.failed \/ c.left = "parent"))]
 Waits(d,m) ==
     [d EXCEPT !.pc = "wait", !.got = "-", !.tag = FALSE, !.bound = FALSE,
-              !.reused = m.kept, !.paid = m.front = "off" /\ ~m.begins, !.begun = @ \/ m.begins]
+              !.front = m.front, !.reused = m.kept, !.paid = m.front = "off" /\ ~m.begins, !.begun = @ \/ m.begins]
 \* A kept statement has its front; one that is parsed anew has none, and none in
 \* a session that has refused it before.
 Send ==
@@ -169,8 +169,11 @@ Answered ==
 Again ==
     LET m == [Message EXCEPT
               !.kept = @ /\ ~c.paid,
-              \* 26000: the server has lost it, so it is prepared again.
-              !.front = IF c.got = "26000" /\ ~c.paid THEN "new" ELSE "off"] IN
+              \* 26000: the server has lost it, so it is prepared again. Only
+              \* once: something in between may say so for ever.
+              !.front = IF c.got = "26000" /\ ~c.paid
+                           /\ c.front = "kept"                   \* forgotten fence
+                        THEN "new" ELSE "off"] IN
     /\ Hand(m) /\ c' = Waits(c,m)
 Ready ==
     /\ c.pc = "wait" /\ s.wire = <<"Z">>
@@ -237,6 +240,8 @@ Shut(cause) ==
     /\ h' = IF cause # "fatal" /\ Saves(s.m) /\ ~s.failed
                /\ (s.pend \/ s.srv \in {"sent","front","run","work"})
             THEN [h EXCEPT !.late = @ \cup {i}] ELSE h
+\* Or a pooler says that it has lost the server, or may have (isPoolerInDoubt):
+\* that is no more than a connection that ends.
 Cut == Alive /\ Shut("end")
 \* The last word of the server, 57P01.
 Fatal == c.pc = "wait" /\ s.wire = <<"F">> /\ Shut("fatal")
@@ -295,7 +300,7 @@ Arrive ==
 Front ==
     /\ s.srv = "front"
     /\ \/ s' = [Says(<<"front">>,"run") EXCEPT !.open = @ \/ s.m.begins]
-       \/ \E w \in {"error"} \cup Stops \cup (IF s.m.front = "kept" THEN {"26000"} ELSE {}),
+       \/ \E w \in {"error"} \cup Stops \cup (IF s.m.front # "off" THEN {"26000"} ELSE {}),
              open \in {s.open} \cup {s.m.sets} :
              s' = [Says(<<w>>,"sync") EXCEPT !.open = open, !.failed = open]
     /\ UNCHANGED <<c,k,h>>

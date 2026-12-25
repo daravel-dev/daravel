@@ -29,8 +29,8 @@ Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_HEAP` (2g), `TLC_TIMEOUT` (300s) and
 `TLC_WORKERS` (2) can be set, and `JOBS` (2), how many mutants run at a time.
-`check.sh` takes less than a minute, all of `mutants.sh` (33 mutants) two
-minutes on eight cores. `.github/workflows/models.yml` runs both every week, and
+`check.sh` takes a minute, all of `mutants.sh` (37 mutants) three minutes on
+four cores with `JOBS=4`. `.github/workflows/models.yml` runs both every week, and
 for a pull request that changes a file here. The two `*Trace.cfg` need a
 recorded run, see [below](#recorded-runs).
 
@@ -38,9 +38,9 @@ recorded run, see [below](#recorded-runs).
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `Recovery` | 463,444 | one connection and the one that takes its place; A, with one write or a transaction of one statement, one savepoint and two attempts; then B, with one write; one cancel at a time |
+| `Recovery` | 496,631 | one connection and the one that takes its place; A, with one write or a transaction of one statement, one savepoint and two attempts; then B, with one write; one cancel at a time |
 | `Reads` | 24,377 | three short reads that share one connection, and the next to use it |
-| `Kept` | 5,858 | two connections, one statement, two changes of its table, five ticks, of which two are a minute |
+| `Kept` | 858,923 | two connections, one of them with transactions; two statements on one table, two changes of it, five ticks, of which two are a minute |
 
 In `Recovery` the server may refuse at any point: in front, at the bind, at the
 statement, at its own Sync. The network may end at any point, before and after
@@ -57,7 +57,8 @@ the server has done what it was asked. The cancel arrives whenever it does.
   unknown.)
 - `Once`, `RunsOnce`: no write is saved twice, or run twice, though one that was
   refused before it was bound, for its kept statement or for what goes in front
-  of it, is sent again by itself. `FewSends`: four times at most in all.
+  of it, is sent again by itself. `FewSends`: four times at most in all, also
+  when something in between says without end that it has forgotten the front.
 - `DoubtSent`: `UnknownWriteException` and `UnknownCommitException` are for what
   was sent, and each for its own kind.
 - `CancelIsolation`: a cancel of A does not stop B.
@@ -82,9 +83,13 @@ the server has done what it was asked. The cancel arrives whenever it does.
 `Kept`:
 
 - `WithinAMinute`: no statement goes by a table that somebody else changed a
-  minute ago or longer.
+  minute ago or longer; within a transaction, a minute before its first kept
+  statement.
 - `OwnAtOnce`: after an `ALTER` of this pool, and the end of its transaction, no
   statement of it does at all.
+- `Steady`: a statement that runs again in its transaction goes by the same
+  table as before, also when the minute ends in between, unless this pool
+  changes the table.
 
 ## Recorded runs
 
@@ -93,7 +98,7 @@ the model: is there an order of the model's steps that writes, reads and tells
 the same, in the same order? What the server does in between is not seen; TLC
 has to find something that fits.
 
-`test/database/postgres_traces_test.dart` plays 32 stories with the real client
+`test/database/postgres_traces_test.dart` plays 37 stories with the real client
 and PostgreSQL. The recorder is a `RawSocket` that the test gives the client with
 `ClientSockets.use`: it writes down each statement as it is written, each word
 of the server as it is read, each cancel, each end, and what the callers are
@@ -120,25 +125,34 @@ guards away, and the model has to refuse the run at the step that it names:
   writes down what it said (`Blind`): the client then does what it would do
   without its guards `tag`, `poison`, `uncertain`, `detach`, `bound`, `channel`.
   The code of the client is not changed for it;
-- by hand: nine histories that the client cannot be made to do.
+- by hand: eleven histories that the client cannot be made to do.
 
 What the runs have corrected in the model so far: a session that has refused the
 front of a write gets none with the next one; a statement is not kept from its
 first run on; the server can have forgotten it, and says so before it runs; a
 connection is not used again after a cancel was sent and something else came
-than the stop, also when the cancel's connection has ended.
+than the stop, also when the cancel's connection has ended; a front that was
+prepared again can be forgotten again, and is then left out.
 
 A run that fits is one run. It says nothing about the others, nor that the model
 allows only what the client does: where the recorder sees nothing (when time was
-up, when the pool took the connection back), the model may do more. `RELEASE` of
+up, when the pool took the connection back), the model may do more. And a run
+shows the way that it took, not another to the same step: that a write which was not
+sent again was told as a refusal where a connection was free at once, and as an
+outage where one was waited for, no story had played. Now two do. `RELEASE` of
 a savepoint is not recorded, and `Kept` has no recorded runs: for it there are
-`postgres_client_edges_test.dart` and `kept_twins.dart`.
+`postgres_client_edges_test.dart`, `postgres_kept_types_test.dart` and
+`kept_twins.dart`.
 
 ## What we do not promise
 
 - `AtOnce` of `Kept`: for up to a minute, after another process has changed the
   table, a kept statement can still go by the old one where the server raises no
-  error for it. (`./check.sh Kept AtOnce` has a trace.)
+  error for it. (`./check.sh Kept AtOnce` has a trace.) In a transaction it may
+  do so until the end of it.
+- `OneTable` of `Kept`: two statements of one transaction can go by two tables,
+  when another process puts one in front of the other and the second statement
+  first runs after that. (`./check.sh Kept OneTable`.)
 - That a doubt is ever settled. A write told as unknown may be there or not, and
   may come to be there after its caller was told.
 - That a transaction whose body ended it itself is judged by anything but the
@@ -160,7 +174,8 @@ a savepoint is not recorded, and `Kept` has no recorded runs: for it there are
   is believed.
 - 57P01 without a tag before it means that a single write is not saved. PgBouncer
   uses the same code for other things; what it says is told as an ended
-  connection, and in doubt.
+  connection, and in doubt. So is its 08P01 for a server that it has lost, which
+  it is known by: PostgreSQL names a routine with it (`isPoolerInDoubt`).
 - Everybody's clock is the client's. In `Kept` two ticks are the minute.
 
 ## What it does not say

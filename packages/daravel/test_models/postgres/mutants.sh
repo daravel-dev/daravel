@@ -62,6 +62,7 @@ mutant Recovery gone 'c.withdrawn' FALSE NoStaleSend
 mutant Recovery time '~c.late' TRUE NoStaleSend
 mutant Recovery paid '~c.paid' TRUE 'Once|RunsOnce'
 mutant Recovery bound '~c.bound' TRUE RunsOnce
+mutant Recovery forgotten 'c.front = "kept"' TRUE FewSends
 mutant Recovery word '~c.tag' TRUE NothingSaved
 mutant Recovery uncertain '"UnknownWrite"' '"unreachable"' NothingSaved
 mutant Recovery detach '"UnknownCommit"' '"aborted"' NothingSaved
@@ -96,7 +97,10 @@ mutant Reads quiet 'line = <<>>' TRUE OwnRows
 
 # Statements that are kept.
 mutant Kept age 'now - since >= Minute' FALSE WithinAMinute
+mutant Kept first isFirst FALSE WithinAMinute
+mutant Kept steady 'tx.began = None' TRUE Steady
 mutant Kept alter Forgotten kept OwnAtOnce
+mutant Kept elsewhere Forgotten kept OwnAtOnce
 mutant Kept commit Forgotten kept OwnAtOnce
 mutant Kept rollback Forgotten kept OwnAtOnce
 while [[ -n $(jobs -p) ]]; do wait -n; done

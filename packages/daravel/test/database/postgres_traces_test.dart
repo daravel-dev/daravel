@@ -442,6 +442,62 @@ final Map<String, _Story> _stories = {
       'told B success',
     ],
   ),
+  'forgets-always': _Story(
+    'something in between never knows the front: it is prepared again once, and '
+    'then the write goes without',
+    arrange: (s) async => s.proxy.faults['Write'] = Fault.forget,
+    told: ('success', 'success'),
+    saved: (1, 1),
+    steps: [
+      'send A Write kept true',
+      'read 26000',
+      'send A Write new true',
+      'read 26000',
+      'send A Write off true',
+      'told A success',
+      'send B Write off true',
+    ],
+  ),
+  'not-sent-again': _Story(
+    'the front is refused, and the connection ends before the write can go '
+    'without it',
+    arrange: (s) async {
+      s.proxy.faults['Write'] = Fault.loseReady;
+      await s.sql('REVOKE EXECUTE ON $_setConfig FROM PUBLIC');
+    },
+    told: ('unreachable', 'success'),
+    saved: (0, 1),
+    steps: ['send A Write', 'read error', 'end', 'told A unreachable'],
+  ),
+  'not-sent-again-waited': _Story(
+    'the same of a write that had to wait for the connection',
+    arrange: (s) async {
+      s.proxy.faults['Write'] = Fault.loseReady;
+      await s.sql('REVOKE EXECUTE ON $_setConfig FROM PUBLIC');
+    },
+    ask: (s) async {
+      final before = s.statement('SELECT pg_sleep(0.05)');
+      await s.write('A').whenComplete(() => before);
+    },
+    told: ('unreachable', 'success'),
+    saved: (0, 1),
+    steps: ['send A Write', 'read error', 'end', 'told A unreachable'],
+  ),
+  'pooler': _Story(
+    'a pooler has lost the server behind the write, and says so',
+    arrange: (s) async => s.proxy.faults['Write'] = Fault.crash,
+    told: ('UnknownWrite', 'success'),
+    saved: (1, 1),
+    steps: ['send A Write', 'read P', 'told A UnknownWrite', 'saved 1 1'],
+  ),
+  'pooler-commit': _Story(
+    'a pooler has lost the server behind the COMMIT, and says so',
+    arrange: (s) async => s.proxy.faults['Commit'] = Fault.crash,
+    body: _insert,
+    told: ('UnknownCommit', 'success'),
+    saved: (1, 1),
+    steps: ['send A Commit', 'read P', 'told A UnknownCommit', 'saved 1 1'],
+  ),
   'undefined': const _Story(
     'a function that the write calls misses a table: it is not sent again',
     act: 'undefined',
@@ -966,6 +1022,20 @@ EXCEPTION WHEN duplicate_object THEN NULL; END \$\$''');
         'a write that has begun is sent again',
         true,
         [write, 'read front', 'read bound', 'read 42', 'read Z', write],
+      ),
+      (
+        'the front is prepared again without end',
+        true,
+        [
+          write, 'read 26000', 'read Z', //
+          'send A Write new true false false false', 'read 26000', 'read Z',
+          'send A Write new true false false false',
+        ],
+      ),
+      (
+        'a doubt is told of a write that was refused and not sent again',
+        true,
+        [write, 'read error', 'end', 'told A UnknownWrite'],
       ),
       (
         'success is told of a connection that ended',

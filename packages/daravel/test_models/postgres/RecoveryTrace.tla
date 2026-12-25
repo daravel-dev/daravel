@@ -40,6 +40,8 @@ Heeds(e) ==
     /\ \/ e = <<"read","Z">> /\ c.pc = "wait" /\ s.wire = <<"Z">> /\ ~z
           /\ z' = TRUE /\ UNCHANGED vars
        \/ e = <<"read","F">> /\ Fatal /\ UNCHANGED z
+       \* The word of a pooler that has lost the server.
+       \/ e = <<"read","P">> /\ c.pc = "wait" /\ Cut /\ UNCHANGED z
        \/ /\ Read /\ e = <<"read", Head(s.wire)>> /\ UNCHANGED z
     /\ UNCHANGED <<fresh,handed>>
 Handed(e) ==
