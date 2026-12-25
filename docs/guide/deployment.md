@@ -1211,12 +1211,20 @@ library, and the line says `"unknown"` instead of a guess. Daravel's own core
 tells everything from its version 0.2.0 on, and looks into each connection as
 it closes it: there only one with something in it is `dropped_unread`, at a
 forced stop too. What the core refuses by itself (`400`, `408`, `431`) is
-`answered`. The core 0.1.0 tells `open`, `answered`, `refused`, `upgraded`,
-`dropped_handling` and `unresolved`; `relic` tells `answered`, `refused` and `upgraded`, and `dropped_handling` only when it is
-0. With these two an answer counts when the library was given all of it, so one
-that was still being sent when the time was over is in `answered` and in
-`unresolved`. What the library refuses by itself is in no number. A `warning`
-there also means that requests were cut off and nobody knows how many.
+`answered`, and so is a `503` from before the stop that was still being sent when
+it began. The core 0.1.0 tells `open`, `answered`, `refused`, `upgraded`,
+`dropped_handling` and `unresolved`; `relic` tells `answered`, `refused` and
+`upgraded`, and `dropped_handling` only when it is 0 and the stop ended by
+itself, in time. With these two an answer counts when the library was given all
+of it, so one that was still being sent when the time was over is in `answered`
+and in `unresolved`. What the library refuses by itself is in no number.
+
+With these two the line ends with `lost unknown` when no loss is known: then
+`info` does not mean that there was none. A `warning` there also means that
+requests may have been cut off and nobody knows how many. When the native core
+itself fails during a stop and starts anew, which it logs, it has lost its
+connections: whatever its version, the line is a `warning`, and says `unknown`
+for all but perhaps `open`.
 
 ## Native HTTP engine (experimental)
 
