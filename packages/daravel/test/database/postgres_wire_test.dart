@@ -718,16 +718,32 @@ void main() {
     // What a request leaves behind: its time was that of the request.
     for (final (name, waits) in [('that runs', false), ('that waits', true)]) {
       group('a statement $name, of work with a time limit,', () {
-        Future<(PgWireConnection, List<String>)> slow() async {
+        // With [untilCancelled] the server answers no sooner than it is asked to
+        // stop: a program that halts could find the answer and the end of the
+        // time there at once.
+        Future<(PgWireConnection, List<String>)> slow({
+          bool untilCancelled = false,
+        }) async {
           final cancels = <String>[];
-          final (connection, _) = await open((session, last) async {
-            await Future<void>.delayed(const Duration(milliseconds: 120));
-            session.send(
-              cancels.isEmpty
-                  ? reply
-                  : [...Reply.error('57014', 'canceled'), ...Reply.ready()],
-            );
-          }, onCancel: (_) => cancels.add('cancel'));
+          final cancelled = Completer<void>();
+          final (connection, _) = await open(
+            (session, last) async {
+              await (untilCancelled
+                  ? cancelled.future
+                  : Future<void>.delayed(const Duration(milliseconds: 120)));
+              session.send(
+                cancels.isEmpty
+                    ? reply
+                    : [...Reply.error('57014', 'canceled'), ...Reply.ready()],
+              );
+            },
+            onCancel: (_) {
+              cancels.add('cancel');
+              if (!cancelled.isCompleted) {
+                cancelled.complete();
+              }
+            },
+          );
           if (waits) {
             connection.select('before', const []).ignore();
           }
@@ -750,7 +766,7 @@ void main() {
         });
 
         test('ends when the work was given up', () async {
-          final (connection, cancels) = await slow();
+          final (connection, cancels) = await slow(untilCancelled: !waits);
           final work = CancellationToken()
             ..expireIn(const Duration(milliseconds: 60), 'late');
           final rows = connection.select(
