@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:daravel/daravel.dart' show ServeOptions;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -268,7 +269,10 @@ const String _rolledBack = 'Swap rolled back';
 /// 200 ms), and a request whose connection is refused is tried on the
 /// next one, as Caddy and nginx retry a dial error. Each request has a
 /// connection of its own; one cut after it was sent is a 502, which the
-/// clients count as a failure.
+/// clients count as a failure. But a server that stops closes a connection
+/// that has said nothing for its `drainGrace`: when this process was held up
+/// for as long between connecting and sending, it was a proxy that came too
+/// late, and the request is tried on the next one too.
 final class _Proxy {
   _Proxy._(this._server, this.upstreams);
 
@@ -341,6 +345,7 @@ final class _Proxy {
       }
       final upstream = candidates[_next++ % candidates.length];
       final HttpClientRequest forward;
+      final silent = Stopwatch()..start();
       try {
         forward = await _client.get('127.0.0.1', upstream, request.uri.path);
       } on OSError {
@@ -354,7 +359,9 @@ final class _Proxy {
       }
       forward.persistentConnection = false;
       try {
-        final response = await forward.close();
+        final answer = forward.close();
+        silent.stop();
+        final response = await answer;
         final body = await response.fold<List<int>>(
           <int>[],
           (all, chunk) => all..addAll(chunk),
@@ -365,6 +372,9 @@ final class _Proxy {
         await request.response.close();
         return;
       } on IOException catch (error) {
+        if (silent.elapsed >= const ServeOptions().drainGrace) {
+          continue;
+        }
         // Cut after it was sent: a proxy does not send it again.
         request.response
           ..statusCode = HttpStatus.badGateway
