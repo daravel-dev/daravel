@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -762,6 +763,47 @@ void numericSizeTests() {
     // Another rule may let the zeros in; the value is read all the same.
     final code = Validator({'n': '007'}, {'n': 'digits:3'});
     expect((await code.validate()).integer('n'), 7);
+  });
+
+  test('in beside array is about each element', () async {
+    const rules = {'tags': 'array|in:php,dart,1'};
+    for (final tags in <Object?>[
+      ['php', 'dart', 'php'],
+      [1],
+      {'a': 'php'},
+      <Object?>[],
+    ]) {
+      expect(await errorsOf({'tags': tags}, rules), isEmpty, reason: '$tags');
+      expect(
+        (await Request.fake(
+          method: 'POST',
+          path: '/',
+          body: jsonEncode({'tags': tags}),
+          headers: {'content-type': 'application/json'},
+        ).validate(rules)).toMap(),
+        {'tags': tags},
+      );
+    }
+    for (final tags in <Object?>[
+      ['php', 'go'],
+      [
+        ['php'],
+      ],
+    ]) {
+      expect(await errorsOf({'tags': tags}, rules), {
+        'tags': ['The selected tags is invalid.'],
+      });
+    }
+    // Without `array` a list is no value of the list.
+    expect(
+      await errorsOf(
+        {
+          'tags': ['php'],
+        },
+        {'tags': 'in:php'},
+      ),
+      isNotEmpty,
+    );
   });
 
   test('a URL has nothing in it that has to be escaped', () async {

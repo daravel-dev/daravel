@@ -594,12 +594,14 @@ final class Validator {
     // Laravel's hasRule($attribute, $this->numericRules): size rules then
     // measure a string by its numeric value.
     var numeric = false;
+    var isArray = false;
     for (var i = 0; i < ruleList.length; i++) {
       final rule = ruleList[i];
       nullable = nullable || rule is NullableRule;
       sometimes = sometimes || rule is SometimesRule;
       bail = bail || rule is BailRule;
       numeric = numeric || rule is NumericRule || rule is IntegerRule;
+      isArray = isArray || rule is ArrayRule;
     }
 
     if (sometimes && !present) {
@@ -613,6 +615,7 @@ final class Validator {
       value,
       present: present,
       numeric: numeric,
+      isArray: isArray,
     );
     return _runRules(planned, 0, context, nullable: nullable, bail: bail);
   }
@@ -623,6 +626,7 @@ final class Validator {
     Object? value, {
     required bool present,
     required bool numeric,
+    required bool isArray,
   }) => ValidationContext.at(
     path: path,
     rulePattern: pattern,
@@ -635,6 +639,7 @@ final class Validator {
     booleans: _booleans,
     attributeNames: attributes,
     memo: _memo,
+    isArray: isArray,
     dateFormats: _dateFormats,
   );
 
@@ -678,6 +683,7 @@ final class Validator {
           value,
           present: present,
           numeric: numeric,
+          isArray: context.isArray,
         );
       }
       final failure = rule.passes(context);

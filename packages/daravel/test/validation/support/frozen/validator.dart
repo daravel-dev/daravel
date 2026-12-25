@@ -14,7 +14,8 @@ import 'package:daravel/src/validation/messages.dart';
 import 'object_rules.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
-import 'rules.dart' show BooleanRule, ExcludeRule, IntegerRule, NumericRule;
+import 'rules.dart'
+    show ArrayRule, BooleanRule, ExcludeRule, IntegerRule, NumericRule;
 
 import 'validated_data.dart';
 
@@ -359,6 +360,8 @@ final class Validator {
         container: container,
         locale: locale,
         numeric: numeric,
+        // FROZEN: `in` beside `array` is about each element (1.34).
+        isArray: ruleList.any((r) => r is ArrayRule),
         booleans: _booleans,
         attributeNames: attributes,
         memo: _memos[_errors!] ??= {},

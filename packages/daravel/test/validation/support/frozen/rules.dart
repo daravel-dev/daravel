@@ -1801,8 +1801,20 @@ final class InRule extends Rule {
   Map<String, Object?> get schemaHint => negate ? const {} : {'enum': values};
   @override
   String? passes(ValidationContext c) {
-    final contained = values.any((v) => v == c.value || '$v' == '${c.value}');
-    return contained != negate ? null : name;
+    bool listed(Object? value) =>
+        values.any((v) => v == value || '$v' == '$value');
+    // FROZEN: `in` beside `array` is about each element (1.34).
+    final elements = switch (c.value) {
+      final List<Object?> list => list,
+      final Map<Object?, Object?> map => map.values,
+      _ => null,
+    };
+    if (elements != null && c.isArray && !negate) {
+      return elements.every((e) => e is! List && e is! Map && listed(e))
+          ? null
+          : name;
+    }
+    return listed(c.value) != negate ? null : name;
   }
 }
 

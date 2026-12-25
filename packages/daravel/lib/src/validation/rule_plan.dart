@@ -1,7 +1,7 @@
 import 'input_path.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
-import 'rules.dart' show IntegerRule, NumericRule;
+import 'rules.dart' show ArrayRule, IntegerRule, NumericRule;
 import 'validated_data.dart';
 
 /// A map of rules that is nothing but known texts under plain keys
@@ -138,6 +138,7 @@ final class _Attribute {
       _isNumeric = rules.any(
         (rule) => rule is NumericRule || rule is IntegerRule,
       ),
+      _isArray = rules.any((rule) => rule is ArrayRule),
       _always = _those(rules, implicit: true),
       _filled = _those(rules, implicit: false);
 
@@ -150,6 +151,7 @@ final class _Attribute {
   final bool _isNullable;
   final bool _isSometimes;
   final bool _isNumeric;
+  final bool _isArray;
 
   /// The rules that run also without a value, and those that need one. Where
   /// all have to pass, their order says nothing.
@@ -181,6 +183,7 @@ final class _Attribute {
       present: present,
       data: input,
       numeric: _isNumeric,
+      isArray: _isArray,
     );
     final always = _always;
     for (var i = 0; i < always.length; i++) {

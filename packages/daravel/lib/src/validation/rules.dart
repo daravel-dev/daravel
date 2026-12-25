@@ -1992,9 +1992,19 @@ final class InRule extends Rule {
   Map<String, Object?> get schemaHint => negate ? const {} : {'enum': values};
   @override
   String? passes(ValidationContext c) {
-    final contained = values.any((v) => v == c.value || '$v' == '${c.value}');
-    return contained != negate ? null : name;
+    // With `array` beside it, `in` is about each element, and none may be a
+    // list or map itself.
+    final elements = negate || !c.isArray ? null : _arrayValues(c.value);
+    if (elements != null) {
+      return elements.every((e) => _arrayValues(e) == null && _lists(e))
+          ? null
+          : name;
+    }
+    return _lists(c.value) != negate ? null : name;
   }
+
+  bool _lists(Object? value) =>
+      values.any((v) => v == value || '$v' == '$value');
 }
 
 /// `distinct`: see [Rules.distinct].

@@ -538,6 +538,8 @@ final class Validator {
           booleans: _booleans,
           attributeNames: attributes,
           memo: _memos[_errors!] ??= {},
+          // Not as it was: `in` beside `array` is about each element (1.34).
+          isArray: ruleList.any((r) => r is ArrayRule),
         );
         final failure = rule.passes(context);
         if (failure is Future<String?>) {

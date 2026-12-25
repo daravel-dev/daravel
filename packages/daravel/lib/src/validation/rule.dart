@@ -61,6 +61,7 @@ final class ValidationContext {
     this.memo,
   }) : _path = null,
        _rulePattern = null,
+       isArray = false,
        dateFormats = const <String, String>{};
 
   /// The context of the attribute at [path], matched by the rule key
@@ -80,6 +81,7 @@ final class ValidationContext {
     this.booleans = const <String>{},
     this.attributeNames = const <String, String>{},
     this.memo,
+    this.isArray = false,
     this.dateFormats = const <String, String>{},
   }) : _attribute = null,
        pattern = rulePattern.written,
@@ -206,6 +208,11 @@ final class ValidationContext {
   /// size rules (`min`, `max`, `between`, `size`) measure a string by its
   /// numeric value, as Laravel does.
   final bool numeric;
+
+  /// Whether the attribute also carries an `array` rule, with which `in` is
+  /// about each element.
+  @internal
+  final bool isArray;
 
   /// The first format of each attribute with a `date_format` rule, by which
   /// `after`, `before` and `date_equals` read a date (Laravel's
