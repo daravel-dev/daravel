@@ -198,11 +198,7 @@ final class SqlNoise {
       ..._gap(),
       _word('END'),
     ],
-    1 when !_isMySql => [
-      'CREATE TABLE IF NOT EXISTS ',
-      '${table}_y',
-      ' (n INT)',
-    ],
+    1 => _createTable(),
     2 when _isPostgres => [
       _word('CREATE'),
       ' OR REPLACE ',
@@ -226,6 +222,22 @@ final class SqlNoise {
     ],
     _ => _select(),
   };
+
+  /// MySQL and MariaDB commit what is open.
+  List<String> _createTable() {
+    if (_isMySql) {
+      _isOpen = false;
+      _savepoints.clear();
+    }
+    return [
+      _word('CREATE'),
+      ..._gap(),
+      _word('TABLE'),
+      ' IF NOT EXISTS ',
+      '${table}_y',
+      ' (n INT)',
+    ];
+  }
 
   List<String> _other() => switch (random.nextInt(6)) {
     0 => ['UPDATE ${table}_y SET n = ', ..._case()],
