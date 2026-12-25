@@ -25,6 +25,7 @@ final class _Story {
     this.isWarm = true,
     this.savepoint = false,
     this.play,
+    this.leaves,
   });
 
   final String what;
@@ -56,6 +57,9 @@ final class _Story {
 
   /// What happens while A waits, or after B has begun.
   final Future<void> Function(_Stage stage)? play;
+
+  /// The step that what A did stands for, once A was told.
+  final String? leaves;
 }
 
 /// How the server behaves with the row of A: `trace_script` says it.
@@ -81,6 +85,7 @@ BEGIN
     IF nextval('trace_times') = 1 THEN
       RAISE EXCEPTION USING ERRCODE = '40P01';
     END IF;
+  ELSIF act = 'forget' THEN EXECUTE 'DEALLOCATE ALL';
   ELSIF act = 'slow' THEN PERFORM pg_sleep(10);
   END IF;
 END \$\$;
@@ -345,9 +350,11 @@ Future<_Run> _play(
     );
     final a = _word(error, isTransaction: body != null);
     printOnFailure('A: $error');
-    recorder
-      ..note(['told', 'A', a])
-      ..who = 'B';
+    recorder.note(['told', 'A', a]);
+    if (story.leaves case final step?) {
+      recorder.note([step]);
+    }
+    recorder.who = 'B';
     await caller(() => stage.write('B'));
     final b = _word(error, isTransaction: false);
     printOnFailure('B: $error');
@@ -414,6 +421,26 @@ final Map<String, _Story> _stories = {
     told: ('success', 'success'),
     saved: (1, 1),
     steps: ['alter', 'send A Write', 'read 42', 'read Z', 'send A Write off'],
+  ),
+  'forgotten': const _Story(
+    'a function has the server forget what it keeps: the front is prepared '
+    'again, and then the write',
+    act: 'forget',
+    leaves: 'alter',
+    told: ('success', 'success'),
+    saved: (1, 1),
+    steps: [
+      'told A success',
+      'send B Write kept true',
+      'read 26000',
+      'read Z',
+      'send B Write new true',
+      'read front',
+      'read 26000',
+      'read Z',
+      'send B Write off false',
+      'told B success',
+    ],
   ),
   'undefined': const _Story(
     'a function that the write calls misses a table: it is not sent again',

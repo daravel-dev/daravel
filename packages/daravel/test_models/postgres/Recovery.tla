@@ -123,7 +123,7 @@ RefusedForUs ==
     /\ c.op = "Write" /\ IsError(c.got) /\ ~IsStopped(c.got)
     /\ ~c.asked
     /\ \/ ~c.paid                                                \* paid fence
-       \/ c.reused /\ c.got = "42"
+       \/ c.reused /\ c.got \in {"42","26000"}
           /\ ~c.bound                                            \* bound fence
 
 \* What the body of the transaction does with the answer to a statement of it,
@@ -170,7 +170,7 @@ Again ==
     LET m == [Message EXCEPT
               !.kept = @ /\ ~c.paid,
               \* 26000: the server has lost it, so it is prepared again.
-              !.front = IF c.got = "26000" THEN "new" ELSE "off"] IN
+              !.front = IF c.got = "26000" /\ ~c.paid THEN "new" ELSE "off"] IN
     /\ Hand(m) /\ c' = Waits(c,m)
 Ready ==
     /\ c.pc = "wait" /\ s.wire = <<"Z">>
@@ -303,7 +303,8 @@ Front ==
 Bind ==
     /\ s.srv = "run"
     /\ IF s.m.kept /\ s.kept = "stale"
-       THEN s' = [Says(<<"42">>,"sync") EXCEPT !.failed = s.open] /\ UNCHANGED h
+       THEN /\ \E w \in {"42","26000"} : s' = [Says(<<w>>,"sync") EXCEPT !.failed = s.open]
+            /\ UNCHANGED h
        ELSE /\ \E keeps \in IF s.m.kept THEN {"good"} ELSE {"good","none"} :
                   s' = [Says(<<"bound">>,"work") EXCEPT
                         !.kept = IF s.m.op \in {"Write","Work"} THEN keeps ELSE @]
@@ -369,9 +370,11 @@ Pass ==
     /\ s' = [s EXCEPT !.sig = IF s.srv \in {"-","sent"} THEN @
                               ELSE IF k.mine THEN "mine" ELSE "other"]
     /\ UNCHANGED <<c,h>>
-\* Somebody changes the table, or the application the session.
+\* Somebody changes the table, or a function has the session forget all that is
+\* prepared (DEALLOCATE ALL).
 Alter ==
     /\ s.kept = "good" /\ s' = [s EXCEPT !.kept = "stale"] /\ UNCHANGED <<c,k,h>>
+\* The application changes the session.
 Setting ==
     /\ i = "A" /\ c.pc = "queue" /\ ~c.begun /\ ~s.dirty
     /\ s' = [s EXCEPT !.dirty = TRUE] /\ UNCHANGED <<c,k,h>>

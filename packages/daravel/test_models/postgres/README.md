@@ -38,7 +38,7 @@ recorded run, see [below](#recorded-runs).
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `Recovery` | 457,234 | one connection and the one that takes its place; A, with one write or a transaction of one statement, one savepoint and two attempts; then B, with one write; one cancel at a time |
+| `Recovery` | 463,444 | one connection and the one that takes its place; A, with one write or a transaction of one statement, one savepoint and two attempts; then B, with one write; one cancel at a time |
 | `Reads` | 24,377 | three short reads that share one connection, and the next to use it |
 | `Kept` | 5,858 | two connections, one statement, two changes of its table, five ticks, of which two are a minute |
 
@@ -93,7 +93,7 @@ the model: is there an order of the model's steps that writes, reads and tells
 the same, in the same order? What the server does in between is not seen; TLC
 has to find something that fits.
 
-`test/database/postgres_traces_test.dart` plays 31 stories with the real client
+`test/database/postgres_traces_test.dart` plays 32 stories with the real client
 and PostgreSQL. The recorder is a `RawSocket` that the test gives the client with
 `ClientSockets.use`: it writes down each statement as it is written, each word
 of the server as it is read, each cancel, each end, and what the callers are
@@ -124,8 +124,9 @@ guards away, and the model has to refuse the run at the step that it names:
 
 What the runs have corrected in the model so far: a session that has refused the
 front of a write gets none with the next one; a statement is not kept from its
-first run on; a connection is not used again after a cancel was sent and
-something else came than the stop, also when the cancel's connection has ended.
+first run on; the server can have forgotten it, and says so before it runs; a
+connection is not used again after a cancel was sent and something else came
+than the stop, also when the cancel's connection has ended.
 
 A run that fits is one run. It says nothing about the others, nor that the model
 allows only what the client does: where the recorder sees nothing (when time was
