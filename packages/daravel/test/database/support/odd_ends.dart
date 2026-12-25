@@ -224,6 +224,9 @@ const _everywhere = {
   'WITH x AS (SELECT 1) SELECT * FROM x; ROLLBACK': '. r',
   'UPDATE {t} SET n = n; ROLLBACK': '. r',
   '{m}; ROLLBACK -- open': 'w r',
+  // Its small letter is two in some languages.
+  "SELECT 'İİİİİİİİİİİİ'; ROLLBACK": '. r',
+  "SELECT 'İstanbul, IĞDIR, ışık'; {m}": '. w',
   // Savepoints of its own.
   'SAVEPOINT s; {m}; ROLLBACK TO s; {m}': 's w t w',
   'SAVEPOINT s; {m}; RELEASE SAVEPOINT s': 's w l',
@@ -236,6 +239,7 @@ const _everywhere = {
   'COMMIT; BEGIN; {m}; SELECT * FROM nowhere': 'c b w !',
   'ROLLBACK; BEGIN; {m}; SELECT * FROM nowhere': 'r b w !',
   'ROLLBACK; BEGIN; SELECT * FROM nowhere; COMMIT': 'r b ! c',
+  'SELECT * FROM nowhere; BEGIN; COMMIT; SELECT 1': '! b c .',
   'COMMIT; {m}; SELECT * FROM nowhere': 'c w !',
   'garbage': '!',
 };
@@ -295,6 +299,23 @@ const _postgres = {
   'ROLLBACK AND CHAIN; {m}': 'R w',
   'SELECT 1/0': '!',
   '{m}; SELECT 1/0; COMMIT': 'w ! c',
+  "SELECT 'İİİİİİİİİİİİ'; SELECT '\\'": '. .',
+  // A name, and not the body of what is made.
+  'CREATE OR REPLACE FUNCTION {t}_g(begin int) RETURNS int LANGUAGE sql '
+          r'AS $$ SELECT begin $$; ROLLBACK; BEGIN; {m}':
+      '. r b w',
+  'CREATE OR REPLACE FUNCTION {t}_g(begin int) RETURNS int LANGUAGE sql '
+          r'AS $$ SELECT begin $$; COMMIT':
+      '. c',
+  'CREATE OR REPLACE FUNCTION {t}_g(begin int) RETURNS int LANGUAGE sql '
+          'BEGIN ATOMIC SELECT 1; SELECT begin; END; {m}':
+      '. w',
+  'DROP TRIGGER IF EXISTS begin ON {t}_y; CREATE TRIGGER begin AFTER INSERT '
+          'ON {t}_y EXECUTE FUNCTION {t}_h(); ROLLBACK; BEGIN; {m}':
+      '. . r b w',
+  'CREATE OR REPLACE PROCEDURE {t}_p() LANGUAGE plpgsql AS '
+          r'$$ BEGIN ROLLBACK; END $$; {m}; COMMIT':
+      '. w c',
   'COMMIT; BEGIN; {m}; COMMIT; {m}; SELECT 1/0': 'c b w c w !',
 };
 
@@ -315,6 +336,16 @@ const _sqlite = {
   'SELECT [a;b] FROM (SELECT 1 AS [a;b]); ROLLBACK': '. r',
   "SELECT 1 AS [it's]; ROLLBACK; SELECT 1 AS [it's]": '. r .',
   "SELECT 1 AS [it's]; {m}; SELECT 1 AS [it's]": '. w .',
+  "SELECT 1 AS [it's]; ROLLBACK; BEGIN; {m}; SELECT 1 AS [it's]": '. r b w .',
+  'SELECT 1 AS [; ROLLBACK; BEGIN; ]': '.',
+  'SELECT 1 AS [a"b]; {m}; COMMIT': '. w c',
+  'SELECT [begin] FROM (SELECT 1 AS [begin]); {m}': '. w',
+  'SELECT 1 AS [a]]; ROLLBACK': '!',
+  'SELECT 1 AS [open; ROLLBACK': '!',
+  "SELECT 'İİİİİİİİİİİİ'; SELECT '\\'": '. .',
+  'CREATE TRIGGER IF NOT EXISTS [{t} begin] AFTER INSERT ON [{t}_y] '
+          'WHEN new.[n] > 5 BEGIN UPDATE {t}_y SET n = 5; END; {m}; COMMIT':
+      '. w c',
   'SELECT 1 AS `x;y`; ROLLBACK': '. r',
   'EXPLAIN ROLLBACK': '.',
   'EXPLAIN COMMIT': '.',
@@ -338,6 +369,10 @@ const _sqlite = {
   'SAVEPOINT a; RELEASE a; {m}': 's l w',
   'SAVEPOINT a; COMMIT; BEGIN; {m}': 's c b w',
 };
+
+/// The begin of a procedure that a script makes on MySQL and MariaDB.
+const _drop = 'DROP PROCEDURE IF EXISTS {t}_new';
+const _new = '$_drop; CREATE PROCEDURE {t}_new()';
 
 /// MySQL and MariaDB. Not here, for nobody can see it: a procedure that rolls
 /// back and begins another, so that one is open before and behind it.
@@ -387,6 +422,81 @@ const _mysqlFamily = {
           'CREATE PROCEDURE {t}_new() BEGIN SELECT 1; ROLLBACK; END; {m}':
       'd d w',
   'CREATE OR REPLACE VIEW {t}_v AS SELECT 1; ROLLBACK': 'd r',
+  // A script goes on behind the body of what it makes.
+  '$_new BEGIN SELECT 1; END; BEGIN; {m}; ROLLBACK; $_new BEGIN SELECT 1; END':
+      'd d b w r d d',
+  '$_new BEGIN SELECT 1; END; ROLLBACK; BEGIN; {m}': 'd d r b w',
+  '$_new BEGIN ROLLBACK; END; $_new BEGIN IF 1 THEN ROLLBACK; END IF; END':
+      'd d d d',
+  '$_new IF 1 THEN ROLLBACK; END IF; {m}': 'd d w',
+  '$_new SELECT 1; BEGIN; {m}; ROLLBACK; $_new BEGIN END': 'd d b w r d d',
+  '''
+$_drop;
+CREATE PROCEDURE {t}_new(IN begin INT, OUT end INT)
+  COMMENT 'moves; END'
+BEGIN
+  DECLARE done INT DEFAULT 0;
+  DECLARE all_of CURSOR FOR SELECT n FROM {t};
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION, SQLSTATE '23000'
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+  START TRANSACTION;
+  OPEN all_of;
+  walk: LOOP
+    FETCH all_of INTO end;
+    IF (done = 1) THEN
+      LEAVE walk;
+    END IF;
+    IF end > 3 THEN
+      SET end = 3;
+    ELSEIF end = 2 THEN
+      inner_one: BEGIN SET end = 1; END inner_one;
+    ELSE
+      SET end = IF(begin > 1, 1, 2);
+    END IF;
+  END LOOP walk;
+  CLOSE all_of;
+  WHILE end > 0 DO SET end = end - 1; END WHILE;
+  REPEAT SET end = end + 1; UNTIL end > 2 END REPEAT;
+  CASE end WHEN 1 THEN SELECT 1; WHEN 2 THEN BEGIN ROLLBACK; END; ELSE BEGIN END;
+  END CASE;
+  SELECT CASE WHEN end = 1 THEN begin ELSE end END AS begin, begin AS end;
+  COMMIT;
+END;
+{m};
+''':
+      'd d w',
+  'DROP TRIGGER IF EXISTS {t}_tr; CREATE TRIGGER {t}_tr BEFORE INSERT ON {t}_y '
+          'FOR EACH ROW BEGIN IF NEW.n > 5 THEN SET NEW.n = 5; END IF; END; '
+          '{m}; COMMIT':
+      'd d w c',
+  'DROP TRIGGER IF EXISTS {t}_tr; CREATE TRIGGER {t}_tr BEFORE INSERT ON {t}_y '
+          'FOR EACH ROW IF NEW.n > 5 THEN SET NEW.n = 5; END IF; '
+          'BEGIN; {m}; ROLLBACK':
+      'd d b w r',
+  'DROP TRIGGER IF EXISTS {t}_tr; CREATE TRIGGER {t}_tr BEFORE INSERT ON {t}_y '
+          'FOR EACH ROW SET NEW.n = IF(NEW.n > 5, 5, NEW.n); '
+          '$_new BEGIN SELECT 1; END; BEGIN; {m}':
+      'd d d d b w',
+  'DROP FUNCTION IF EXISTS {t}_f; CREATE FUNCTION {t}_f(end INT) RETURNS INT '
+          'DETERMINISTIC NO SQL RETURN CASE WHEN end = 1 THEN 1 ELSE 2 END; {m}':
+      'd d w',
+  'DROP FUNCTION IF EXISTS {t}_f; CREATE FUNCTION {t}_f() RETURNS CHAR(9) '
+          'CHARACTER SET utf8mb4 NO SQL DETERMINISTIC BEGIN RETURN 1; END; '
+          'BEGIN; {m}; ROLLBACK':
+      'd d b w r',
+  'DROP EVENT IF EXISTS {t}_e; CREATE EVENT {t}_e ON SCHEDULE EVERY 9 DAY '
+          'DISABLE DO BEGIN DELETE FROM {t}_y; COMMIT; END; {m}':
+      'd d w',
+  // It cannot be read whether these chain, or what they do at all.
+  'ROLLBACK /*!50000 AND CHAIN */': 'R',
+  'ROLLBACK # x\nAND CHAIN': 'R',
+  '/*!50000 ROLLBACK */ AND CHAIN': 'R',
+  '/*!50000 ROLLBACK */ /* x */ AND /* x */ CHAIN; {m}': 'R w',
+  "SELECT 'İİİİİİİİİİİİ'; ROLLBACK; BEGIN; {m}; SELECT 'a\\''": '. r b w .',
   'COMMIT AND CHAIN': 'C',
   'COMMIT AND CHAIN; {m}': 'C w',
   'ROLLBACK AND CHAIN': 'R',
@@ -419,6 +529,16 @@ const _mariadb = {
   "EXECUTE IMMEDIATE 'ROLLBACK'": 'hr',
   "EXECUTE IMMEDIATE 'COMMIT'": 'hc',
   'SET STATEMENT max_statement_time = 5 FOR {m}': 'w',
+  '$_new BEGIN SELECT 1; END; BEGIN; {m}; ROLLBACK; '
+          'IF 1=1 THEN ROLLBACK; END IF':
+      'd d b w r hr',
+  '$_new BEGIN SELECT 1; END; BEGIN; {m}; ROLLBACK; '
+          'BEGIN NOT ATOMIC SELECT 1; END':
+      'd d b w r .',
+  'ROLLBACK /*M!50000 AND CHAIN */': 'R',
+  'CREATE OR REPLACE PROCEDURE {t}_new() BEGIN FOR i IN 1..2 DO SELECT i; '
+          'END FOR; ROLLBACK; END; {m}':
+      'd w',
 };
 
 List<_Text> _textsOf(_Server server) => [
@@ -447,10 +567,13 @@ List<String> _made(_Server server) => [
     'CREATE TRIGGER {t}_raise BEFORE DELETE ON {t}_boom '
         "BEGIN SELECT RAISE(ROLLBACK, 'boom'); END",
   ],
-  if (server.isPostgres)
+  if (server.isPostgres) ...[
     for (final end in ['commit', 'rollback'])
       'CREATE PROCEDURE {t}_$end() LANGUAGE plpgsql '
           'AS \$\$ BEGIN $end; END \$\$',
+    'CREATE FUNCTION {t}_h() RETURNS trigger LANGUAGE plpgsql '
+        r'AS $$ BEGIN RETURN NULL; END $$',
+  ],
   if (server.isMySqlFamily)
     for (final MapEntry(:key, :value) in {
       'commit': 'COMMIT',
@@ -464,6 +587,9 @@ List<String> _made(_Server server) => [
 List<String> _unmade(_Server server) => [
   if (server.isPostgres) ...[
     'DROP FUNCTION IF EXISTS {t}_f()',
+    'DROP FUNCTION IF EXISTS {t}_g(int)',
+    'DROP FUNCTION IF EXISTS {t}_h() CASCADE',
+    'DROP PROCEDURE IF EXISTS {t}_p()',
     'DROP PROCEDURE IF EXISTS {t}_commit()',
     'DROP PROCEDURE IF EXISTS {t}_rollback()',
   ],
@@ -471,6 +597,8 @@ List<String> _unmade(_Server server) => [
     for (final name in ['commit', 'rollback', 'nothing', 'ddl', 'new'])
       'DROP PROCEDURE IF EXISTS {t}_$name',
     'DROP VIEW IF EXISTS {t}_v',
+    'DROP FUNCTION IF EXISTS {t}_f',
+    'DROP EVENT IF EXISTS {t}_e',
   ],
   for (final name in ['', '_x', '_y', if (server == _Server.sqlite) '_boom'])
     'DROP TABLE IF EXISTS {t}$name',
@@ -555,7 +683,7 @@ final class _Model {
       // came to the ends in it.
       final mayEnd = wasOpen
           ? last != ends && text.acts.any(_mayBegin)
-          : text.sql.contains('ROLLBACK');
+          : text.sql.contains(RegExp('ROLLBACK|ABORT'));
       isInDoubt = isInDoubt || mayEnd;
     }
   }

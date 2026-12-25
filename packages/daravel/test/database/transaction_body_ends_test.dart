@@ -37,6 +37,19 @@ void main() {
       }
     });
 
+    test(
+      'a ROLLBACK stands when a script behind it fails before its BEGIN',
+      () async {
+        for (final script in _failing) {
+          expect(
+            await bodyEnd(db, 'ends', ['ROLLBACK', 'caught: $script']),
+            lost,
+            reason: script,
+          );
+        }
+      },
+    );
+
     test('a ROLLBACK behind a byte order mark', () async {
       for (final body in [
         ['\uFEFFROLLBACK'],
@@ -202,6 +215,21 @@ void main() {
         await db.closeAll();
       });
 
+      if (client == 'package') {
+        test(
+          'a ROLLBACK stands when a script behind it fails before its BEGIN',
+          () async {
+            for (final script in _failing) {
+              expect(
+                await bodyEnd(db, table, ['ROLLBACK', 'caught: $script']),
+                lost,
+                reason: script,
+              );
+            }
+          },
+        );
+      }
+
       test('a COMMIT with nothing open saves nothing', () async {
         for (final body in [
           ['ROLLBACK; COMMIT'],
@@ -225,3 +253,9 @@ void main() {
     });
   }
 }
+
+const _failing = [
+  'SELECT * FROM nowhere; BEGIN; COMMIT; SELECT 1',
+  'SELECT * FROM nowhere; BEGIN; COMMIT',
+  'BEGIN; COMMIT; garbage',
+];

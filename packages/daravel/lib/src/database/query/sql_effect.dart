@@ -176,7 +176,7 @@ abstract final class SqlEffect {
       if (!isRead && isScript) {
         break;
       }
-      if (!dialect.isMySqlFamily && _makesBody(words)) {
+      if (!dialect.isMySqlFamily && _makesBody(words, dialect)) {
         isInBody = true;
         steps.add(const EndStep(EndStepKind.none));
         continue;
@@ -198,30 +198,157 @@ abstract final class SqlEffect {
     }
     return EndSteps(
       dialect.isMySqlFamily ? _withoutBlocks(steps, statements) : steps,
+      // `ROLLBACK /*!50000 AND CHAIN */`.
+      rest: !isCertain && dialect.isMySqlFamily && statements.length == 1
+          ? sql.substring(restAt)
+          : null,
     );
   }
 
-  /// Whether a statement of [words] makes something with statements of its own,
-  /// which do not run now.
-  static bool _makesBody(List<_Word> words) {
+  /// Whether a statement of [words] is about something that has statements of
+  /// its own, which do not run now.
+  static bool _makesProgram(List<_Word> words) {
     final [first, ...rest] = [for (final word in words) word.text];
-    return (first == 'create' || first == 'alter') &&
-        _holdsStatements(rest) &&
-        rest.contains('begin');
+    return (first == 'create' || first == 'alter') && _holdsStatements(rest);
   }
+
+  /// Whether they are here, up to an `END`.
+  static bool _makesBody(List<_Word> words, SqlDialect dialect) =>
+      _makesProgram(words) &&
+      (dialect == SqlDialect.postgres
+          // Else the body is a text, and `begin` the name of something.
+          ? words.indexed.any(
+              (one) =>
+                  one.$2.text == 'begin' &&
+                  !one.$2.isWithin &&
+                  _textAt(words, one.$1 + 1) == 'atomic' &&
+                  _textAt(words, one.$1 + 2) != 'end',
+            )
+          : words.any((word) => word.text == 'begin'));
+
+  static String? _textAt(List<_Word> words, int index) =>
+      index < words.length ? words[index].text : null;
 
   /// [steps] of MySQL or MariaDB, with one step for each block: a procedure
   /// that is made, or `BEGIN NOT ATOMIC ... END` and `IF ... END IF` of
-  /// MariaDB. Their statements cannot be told from those of the script, but a
-  /// statement that begins with `END` closes one, and nothing else. One without
-  /// a word that rolls back can only save.
+  /// MariaDB. One without a word that rolls back can only save.
   static List<EndStep> _withoutBlocks(
     List<EndStep> steps,
     List<List<_Word>> statements,
   ) {
-    final last = steps.length < statements.length
-        ? -1
-        : statements.lastIndexWhere((words) => words.first.text == 'end');
+    if (steps.length < statements.length) {
+      return steps;
+    }
+    final result = <EndStep>[];
+    var depth = 0;
+    for (final (i, words) in statements.indexed) {
+      final step = steps[i];
+      if (depth > 0) {
+        depth += _depthOf(words, 0);
+        if (result.last.kind == EndStepKind.maySave && _mayRollBack(words)) {
+          result.last = EndStep(EndStepKind.mayEnd, name: result.last.name);
+        }
+      } else if (_makesProgram(words)) {
+        depth = _depthOf(words, _bodyIn(words));
+        result.add(EndStep(EndStepKind.changesSchema, name: step.name));
+      } else {
+        depth = step.kind == EndStepKind.begins ? 0 : _depthOf(words, 0);
+        result.add(
+          depth > 0 && !_mayRollBack(words)
+              ? EndStep(EndStepKind.maySave, name: step.name)
+              : step,
+        );
+      }
+      if (depth < 0) {
+        break;
+      }
+    }
+    return depth == 0 ? result : _withoutUnread(steps, statements);
+  }
+
+  static bool _mayRollBack(List<_Word> words) =>
+      words.any((word) => _wordsBack.contains(word.text));
+
+  /// How many blocks the statement of a program opens, or closes when it is
+  /// less than 0, that stands at [from] in [words].
+  static int _depthOf(List<_Word> words, int from) {
+    var depth = 0;
+    var at = from;
+    int behind(Set<String> ends) {
+      final end = words.indexWhere((word) => ends.contains(word.text), at);
+      return end < 0 ? words.length : end + 1;
+    }
+
+    while (at < words.length) {
+      if (_textAt(words, at + 1) == ':') {
+        at += 2; // Its label.
+        continue;
+      }
+      switch (words[at].text) {
+        case 'begin' || 'loop' || 'repeat':
+          depth++;
+          at++;
+        case 'if' || 'case' || 'while' || 'for':
+          depth++;
+          at = behind(const {'then', 'do'});
+        case 'elseif' || 'when':
+          at = behind(const {'then'});
+        case 'else' || 'not' || 'atomic' || ':':
+          at++;
+        case 'declare' when words.any((word) => word.text == 'handler'):
+          at = behind(const {'begin'});
+          depth += at < words.length || words.last.text == 'begin' ? 1 : 0;
+        case 'end' || 'until':
+          return depth - 1;
+        default:
+          return depth;
+      }
+    }
+    return depth;
+  }
+
+  /// Where the body begins in [words], a `CREATE` of a procedure and the like,
+  /// if it is a block; else behind them.
+  static int _bodyIn(List<_Word> words) {
+    for (var i = 1; i < words.length; i++) {
+      final word = words[i];
+      if (word.isWithin || _beforeName.contains(words[i - 1].text)) {
+        continue;
+      }
+      if (_blocks.contains(word.text)) {
+        return i;
+      }
+      if (_withoutBlock.contains(word.text)) {
+        break;
+      }
+    }
+    return words.length;
+  }
+
+  static const Set<String> _blocks = {
+    'begin', 'if', 'case', 'loop', 'repeat', 'while', //
+  };
+
+  /// Before a name, a type or `IF NOT EXISTS`.
+  static const Set<String> _beforeName = {
+    'procedure', 'function', 'trigger', 'event', 'on', 'follows', //
+    'precedes', 'returns', 'character', //
+  };
+
+  /// In a body of one statement.
+  static const Set<String> _withoutBlock = {
+    'set', 'return', 'select', 'call', 'with', 'into', 'from', 'values', //
+  };
+
+  /// [_withoutBlocks] where it is not plain which `END` belongs to which: one
+  /// step from the first to the last of them.
+  static List<EndStep> _withoutUnread(
+    List<EndStep> steps,
+    List<List<_Word>> statements,
+  ) {
+    final last = statements.lastIndexWhere(
+      (words) => words.first.text == 'end',
+    );
     if (last < 0) {
       return steps;
     }
@@ -233,11 +360,8 @@ abstract final class SqlEffect {
     return [
       ...steps.take(from),
       EndStep(
-        _makesBody(statements[from]) ||
-                !statements
-                    .getRange(from, last + 1)
-                    .expand((words) => words)
-                    .any((word) => _wordsBack.contains(word.text))
+        _makesProgram(statements[from]) ||
+                !statements.getRange(from, last + 1).any(_mayRollBack)
             ? EndStepKind.maySave
             : EndStepKind.mayEnd,
         name: steps[from].name,
@@ -294,7 +418,7 @@ abstract final class SqlEffect {
         isCertain &&
         _changingSchema.contains(first) &&
         !rest.contains('temporary') &&
-        !_makesBody(words)) {
+        !_makesBody(words, dialect)) {
       return EndStep(EndStepKind.changesSchema, name: first.toUpperCase());
     }
     final effect = _effectOf(words, sql, dialect, isCertain: isCertain);
@@ -571,6 +695,7 @@ abstract final class SqlEffect {
     // Whether the last sign was a dot: `audit . count(…)` is not the server's
     // `count`.
     var isMember = false;
+    var parentheses = 0;
     var at = 0;
 
     var restAt = 0;
@@ -639,6 +764,7 @@ abstract final class SqlEffect {
           statements.add(words);
         }
         words = [];
+        parentheses = 0;
         restAt = ++at;
         continue;
       }
@@ -649,6 +775,7 @@ abstract final class SqlEffect {
           _Word(
             wasDot ? '' : match[0]!,
             isCalled: next == null || text.startsWith('(', next),
+            isWithin: parentheses > 0,
           ),
         );
         continue;
@@ -660,7 +787,10 @@ abstract final class SqlEffect {
       }
       switch (char) {
         case "'" || '"' || '`':
-          final close = _quoted(text, at);
+        case '[' when dialect == SqlDialect.sqlite:
+          final close = char == '['
+              ? _behind(text, ']', at)
+              : _quoted(text, at);
           if (close == null) {
             return end(isCertain: false);
           }
@@ -682,11 +812,25 @@ abstract final class SqlEffect {
             return end(isCertain: false);
           }
           at = close;
+        case ':' when isMySql && !text.startsWith('=', at + 1):
+          words.add(const _Word(':')); // Behind a label.
+          at++;
         default:
+          parentheses += switch (char) {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+          };
           // A number with its letters (`1e5`), or one sign.
           at = _number.matchAsPrefix(text, at)?.end ?? at + 1;
       }
     }
+  }
+
+  /// The end of the [sign] that comes first behind [start]; null when none does.
+  static int? _behind(String text, String sign, int start) {
+    final at = text.indexOf(sign, start);
+    return at < 0 ? null : at + sign.length;
   }
 
   /// The end of the comment that begins at [start]: PostgreSQL's nest. 0 when
@@ -747,12 +891,13 @@ abstract final class SqlEffect {
 }
 
 /// A word of a statement, `''` for one whose name says nothing, and whether a
-/// parenthesis follows it.
+/// parenthesis follows it, or is open around it.
 final class _Word {
-  const _Word(this.text, {required this.isCalled});
+  const _Word(this.text, {this.isCalled = false, this.isWithin = false});
 
   final String text;
   final bool isCalled;
+  final bool isWithin;
 }
 
 /// What a statement does to the transaction it is sent in, as its text says
@@ -875,10 +1020,14 @@ final class EndSteps {
       return false;
     }
     for (final one in _rollback.allMatches(text)) {
-      if (one[1] == null) {
-        return (onlyChained ? _chain : _opening).hasMatch(
-          text.substring(one.end),
-        );
+      if (one[1] != null) {
+        continue;
+      }
+      if (!onlyChained) {
+        return _opening.hasMatch(text.substring(one.end));
+      }
+      if (_chain.matchAsPrefix(text, one.end) != null) {
+        return true;
       }
     }
     return false;
@@ -893,8 +1042,10 @@ final class EndSteps {
     caseSensitive: false,
   );
 
+  /// Whatever stands before it in the same statement: this is for a text that
+  /// cannot be read.
   static final RegExp _chain = RegExp(
-    r'^\s*(?:work\s+)?and\s+chain\b',
+    r'(?:(?!\bno\s+chain\b)[^;])*?\bchain\b',
     caseSensitive: false,
   );
 

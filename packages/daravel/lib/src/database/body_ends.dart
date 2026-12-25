@@ -131,9 +131,10 @@ final class BodyEnds {
   /// Once the server was asked and [isInDoubt] still: nobody can say it.
   void giveUp() {
     if (_doubt case final doubt?) {
+      final how = isInDoubt ? BodyEnd.unknown : doubt.how;
       _doubt = null;
-      _state.end(doubt.how, doubt.name);
-      if (doubt.how == BodyEnd.unknown) {
+      _state.end(how, doubt.name);
+      if (how == BodyEnd.unknown) {
         _state.isOpen = false; // So a COMMIT is not taken for one that saves.
       }
     }
@@ -180,6 +181,9 @@ final class BodyEnds {
     bool? isOpen, {
     required bool mayBeOfCommit,
   }) {
+    if (isOpen != null) {
+      _doubt = null; // Closed, it counts as lost: this may have done it too.
+    }
     final worlds = <_State>[];
     final world = _state.copy();
     void fits(_State one) {
@@ -218,12 +222,19 @@ final class BodyEnds {
       _state.isOpen = isOpen ?? _state.isOpen;
       return;
     }
-    final ended = worlds.where((one) => one.ends > _state.ends).toList();
-    final lost = ended.where((one) => one.last != BodyEnd.saved).toList();
+    // Also by an end before these, if it did not come to the next.
+    final lost = worlds
+        .where((one) => one.last != BodyEnd.saved && one.last != BodyEnd.none)
+        .toList();
     if (lost.isNotEmpty && lost.length < worlds.length) {
       _state = lost.last..end(BodyEnd.unknown, lost.last.name, isPart: true);
     } else {
-      _state = lost.lastOrNull ?? ended.lastOrNull ?? worlds.last;
+      _state =
+          lost.lastOrNull ??
+          worlds.lastWhere(
+            (one) => one.ends > _state.ends,
+            orElse: () => worlds.last,
+          );
     }
     if (isOpen != null) {
       _state.agree(isOpen: isOpen); // As it has it already.

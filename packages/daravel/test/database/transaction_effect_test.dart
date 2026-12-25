@@ -279,10 +279,6 @@ void main() {
           'BEGIN; CREATE TABLE a (event TEXT)': null,
           'END': 'saved END',
           'ROLLBACK /*! TO a */': 'rolledBack ROLLBACK',
-          'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END': null,
-          'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END; '
-                  'ROLLBACK':
-              'rolledBack ROLLBACK',
         },
         [pg, SqlDialect.sqlite],
       );
@@ -301,6 +297,10 @@ void main() {
       expect(of("PREPARE TRANSACTION 'a'", pg, isOpen: false), 'saved PREPARE');
       check(
         {
+          'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END': null,
+          'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END; '
+                  'ROLLBACK':
+              'rolledBack ROLLBACK',
           '/* a /* b */ ROLLBACK': 'rolledBack ROLLBACK',
           '\uFEFFROLLBACK': 'rolledBack ROLLBACK',
         },
@@ -318,6 +318,9 @@ void main() {
           'ROLLBACK; DROP TABLE a': 'rolledBack ROLLBACK',
           'ROLLBACK; BEGIN; DROP TABLE a': 'saved DROP',
           'CALL work(); COMMIT': 'saved COMMIT',
+          // The body of what it makes does not run.
+          'CREATE DEFINER=a@b PROCEDURE a() BEGIN DELETE FROM b; ROLLBACK; END':
+              'saved CREATE',
         },
         [my, SqlDialect.mariadb],
       );
@@ -330,9 +333,6 @@ void main() {
         'CREATE TEMPORARY TABLE a (id INT)': 'saved CREATE',
         'SET autocommit = 1': 'saved SET',
         'CALL work()': 'unknown CALL',
-        // The body of what it makes, which does not run.
-        'CREATE DEFINER=a@b PROCEDURE a() BEGIN DELETE FROM b; ROLLBACK; END':
-            'saved CREATE',
         'BEGIN NOT ATOMIC ROLLBACK; END': 'unknown BEGIN',
         'BEGIN NOT ATOMIC COMMIT; END': 'saved BEGIN',
         'IF 1 THEN ROLLBACK; END IF': 'unknown IF',
@@ -402,6 +402,64 @@ void main() {
       }
     });
 
+    test('of such a script behind a ROLLBACK', () {
+      for (final (sql, end) in [
+        // It may have failed before the BEGIN, and then the ROLLBACK stands.
+        ('SELECT x; BEGIN; COMMIT; SELECT 1', BodyEnd.unknown),
+        ('BEGIN; COMMIT; garbage', BodyEnd.unknown),
+        ('SELECT x; SELECT 1', BodyEnd.rolledBack),
+      ]) {
+        for (final dialect in [pg, SqlDialect.sqlite]) {
+          final ends = BodyEnds(dialect)
+            ..ran('ROLLBACK', isScript: false, isOpen: false)
+            ..ran(sql, isScript: true, isOpen: false, hasFailed: true);
+          expect(ends.last, end, reason: '$dialect: $sql');
+        }
+      }
+    });
+
+    test('knows a name from the begin of a body', () {
+      check(
+        {
+          for (final made in [
+            'TRIGGER a AFTER INSERT ON begin EXECUTE FUNCTION b()',
+            'TRIGGER begin AFTER INSERT ON a EXECUTE FUNCTION b()',
+            r'FUNCTION a(begin int) RETURNS int AS $$ SELECT 1 $$',
+            'FUNCTION a() RETURNS int BEGIN ATOMIC END',
+            'FUNCTION a(begin int) RETURNS int BEGIN ATOMIC SELECT 1; END',
+          ])
+            'CREATE $made; ROLLBACK; BEGIN': 'rolledBack ROLLBACK',
+        },
+        [pg],
+      );
+      const again = 'ROLLBACK; BEGIN';
+      check(
+        {
+          for (final made in [
+            'TRIGGER a BEFORE INSERT ON begin FOR EACH ROW SET NEW.b = 1',
+            'TRIGGER a BEFORE INSERT ON b FOR EACH ROW FOLLOWS begin '
+                'SET NEW.b = IF(NEW.b > 1, 1, 2)',
+            'PROCEDURE a(begin INT, end INT) SELECT begin, end',
+            'PROCEDURE a() BEGIN END',
+            "FUNCTION a() RETURNS SET('a') CHARACTER SET utf8mb4 BEGIN "
+                "RETURN ''; END",
+            'PROCEDURE IF NOT EXISTS a() a: BEGIN b: LOOP LEAVE b; END LOOP; '
+                'END a',
+            'DEFINER=`a`@`b` FUNCTION a() RETURNS INT RETURN IF(1, 2, 3)',
+            'PROCEDURE a() BEGIN SELECT begin, end FROM b ORDER BY end; END',
+            'PROCEDURE a() BEGIN SET @begin := 1; ROLLBACK; END',
+          ])
+            'CREATE $made; $again': 'rolledBack ROLLBACK',
+        },
+        [my, SqlDialect.mariadb],
+      );
+      // It is not known which END is the last.
+      expect(
+        of('CREATE PROCEDURE a() BEGIN x; END; ROLLBACK; END; COMMIT', my),
+        'saved COMMIT',
+      );
+    });
+
     test('is none while the first is open, whatever a text looks like', () {
       const looks = 'SELECT 1; ROLLBACK';
       expect(of(looks, SqlDialect.sqlite, isOpen: true), isNull);
@@ -460,6 +518,27 @@ void main() {
       expect((lost.last, lost.isInDoubt), (BodyEnd.rolledBack, true));
       expect((lost..answered(isOpen: false)).last, BodyEnd.saved);
 
+      // Without an answer nobody can say it.
+      expect(
+        (BodyEnds(my)
+              ..ran('ROLLBACK AND CHAIN', isScript: false, isOpen: true)
+              ..ran(
+                'CREATE TEMPORARY TABLE a (b)',
+                isScript: false,
+                isOpen: null,
+                hasFailed: true,
+                answers: const [],
+              )
+              ..giveUp())
+            .last,
+        BodyEnd.unknown,
+      );
+      // The next error may have ended it as well.
+      final twice = failed('CREATE TABLE a (id INT)')
+        ..ran('SELECT x', isScript: false, isOpen: false, hasFailed: true);
+      expect((twice.last, twice.hasDoubt), (BodyEnd.unknown, false));
+      expect((twice..answered(isOpen: false)).last, BodyEnd.unknown);
+
       // The server has told how far it came.
       expect(failed('SELECT 1; SELECT x; ROLLBACK', [true]).isInDoubt, isFalse);
       expect(
@@ -467,6 +546,18 @@ void main() {
         BodyEnd.rolledBack,
       );
     });
+  });
+
+  test('a letter keeps its length in lower case', () {
+    // Places in the text in lower case are used for the text itself.
+    for (var code = 0; code <= 0x10ffff; code++) {
+      if (code < 0xd800 || code > 0xdfff) {
+        final letter = String.fromCharCode(code);
+        if (letter.toLowerCase().length != letter.length) {
+          fail('U+${code.toRadixString(16)}');
+        }
+      }
+    }
   });
 
   test('a function of a schema is not the one of the server', () {
