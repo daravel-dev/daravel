@@ -1622,9 +1622,14 @@ final class MySqlDriver
     }
     return warnOfSessionOffset(
       name,
-      () async =>
-          (await pool.execute(sessionOffsetQuery)).rows.firstOrNull
-              ?.colByName('session_offset'),
+      () async => (await pool.withConnection(
+        (connection) => connection.executeClosingAfter(
+          sessionOffsetQuery,
+          null,
+          probeGrace,
+          () => MySQLClientException('The session time was not told'),
+        ),
+      )).rows.firstOrNull?.colByName('session_offset'),
       onWarning: onWarning,
     );
   }
@@ -1636,8 +1641,8 @@ final class MySqlDriver
   ///
   /// Advice only, so it completes normally whatever happens: when [ask]
   /// throws or does not answer within [timeout], and when [onWarning]
-  /// throws, nothing is said. A statement that has not answered by then is
-  /// left to finish or fail on its own.
+  /// throws, nothing is said. What [ask] has not answered by then is left to
+  /// finish or fail on its own.
   static Future<void> warnOfSessionOffset(
     String name,
     Future<Object?> Function() ask, {

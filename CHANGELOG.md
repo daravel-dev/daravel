@@ -115,6 +115,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - MySQL and MariaDB with `DB_MYSQL_SHARED_READS`: a connection that is lost while the driver finds out whether the server answers in order no longer ends the sharing of the whole process, with a warning that names ProxySQL, nor the start of the application with a `ConfigException`. Another connection is asked, and only a second loss in a row counts as a proxy.
 - PostgreSQL with `DB_PGSQL_CLIENT=package`, and `DB.listen` with either client: a connection that is reset under a statement fails that statement, and nothing else. The driver waited for the end of the connection without a word on what to do when that fails, so the same `SocketException` came a second time as an unhandled error, which ends a command or a queue worker.
 - Cache: a lock in the database (`Cache.lock`, unique jobs, `onOneServer`, `withoutOverlapping`) no longer ends up to one second before its time, while its owner may still be working.
+- MySQL and MariaDB: a connection that goes silent while the driver asks for the time of its session, at the start of the pool, is closed after five seconds. It kept its place in the pool for good, and with a pool of one no query was answered any more.
 
 ## 1.33.1
 
