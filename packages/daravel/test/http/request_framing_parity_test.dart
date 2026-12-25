@@ -51,12 +51,22 @@ void main() {
     final cases = _Cases(Random(20261215));
     final failures = <String>[];
     var refusals = 0;
+    var ignoredUpgrades = 0;
     for (var n = 0; n < 10000; n++) {
       final streamCase = cases.next();
       final chunks = cases.split(streamCase.bytes);
       final handed = _handOn(chunks);
       final out = handed.bytes;
+      // An upgrade nobody serves was taken out. dart:io alone is given the
+      // stream with another word in its place, of the same length.
+      final takenOut =
+          !_startsWith(streamCase.bytes, out) &&
+          _asksForUpgrade(streamCase.bytes);
+      if (takenOut) {
+        ignoredUpgrades++;
+      }
       if (!_startsWith(streamCase.bytes, out) &&
+          !takenOut &&
           !handed.marked &&
           // A NUL behind the first byte of what is no header name.
           !(out.last == 0 &&
@@ -64,14 +74,22 @@ void main() {
         failures.add('handed on what was not sent: ${streamCase.text}');
       }
       final [plain, framed] = await Future.wait([
-        _serve(chunks, framed: false),
-        _serve(chunks, framed: true),
+        _serve(
+          takenOut ? _otherWord(chunks) : chunks,
+          framed: false,
+          endsLate: takenOut,
+        ),
+        _serve(chunks, framed: true, endsLate: takenOut),
       ]);
       if (framed.records.any((r) => r.startsWith('REFUSED'))) {
         refusals++;
       }
       failures.addAll(
-        _differences(streamCase, plain, framed).map(
+        _differences(
+          streamCase,
+          takenOut ? _withoutOtherWord(plain) : plain,
+          takenOut ? _withoutOtherWord(framed) : framed,
+        ).map(
           (failure) =>
               '$failure\n  stream: ${streamCase.text}\n'
               '  dart:io: ${plain.records}\n  framed: ${framed.records}',
@@ -84,6 +102,7 @@ void main() {
     expect(failures, isEmpty, reason: failures.take(5).join('\n\n'));
     // The streams do hold what it refuses.
     expect(refusals, greaterThan(100));
+    expect(ignoredUpgrades, greaterThan(100));
   }, timeout: const Timeout(Duration(minutes: 5)));
 
   test('a request that may be answered without dart:io is one that dart:io '
@@ -298,6 +317,71 @@ Iterable<String> _heads(Random random) sync* {
   );
 }
 
+/// [chunks], cut as they are, with `xpgrade` for each `upgrade` that a
+/// `Connection` names in a head without a WebSocket.
+List<Uint8List> _otherWord(List<Uint8List> chunks) {
+  final text = latin1.decode([for (final chunk in chunks) ...chunk]);
+  final changed = text
+      .split(RegExp(r'(?=(?<![A-Z])[A-Z]+ /[^ \r\n]* HTTP/1\.)'))
+      .map((request) {
+        final end = RegExp('\n\r?\n').firstMatch(request)?.end;
+        final head = request.substring(0, end);
+        if (RegExp(
+          '\nupgrade:[^\n]*websocket',
+          caseSensitive: false,
+        ).hasMatch(head)) {
+          return request;
+        }
+        return head.replaceAllMapped(
+              RegExp(
+                '\nconnection:[^\n]*(\n[ \t][^\n]*)*',
+                caseSensitive: false,
+              ),
+              (line) => line[0]!.replaceAll(
+                RegExp(
+                  '(?<=(^\nconnection:|,)\\s*)upgrade(?=\\s*(,|\$))',
+                  caseSensitive: false,
+                ),
+                'xpgrade',
+              ),
+            ) +
+            (end == null ? '' : request.substring(end));
+      })
+      .join();
+  final bytes = latin1.encode(changed);
+  var at = 0;
+  return [
+    for (final chunk in chunks)
+      Uint8List.sublistView(bytes, at, at += chunk.length),
+  ];
+}
+
+/// [served] without the word that [_otherWord] put in.
+_Served _withoutOtherWord(_Served served) => _Served(
+  [
+    for (final record in served.records)
+      record
+          .replaceAll('|xpgrade', '')
+          .replaceFirst('connection=xpgrade|', 'connection=')
+          .replaceFirst(RegExp('connection=xpgrade;?'), '')
+          // A body may hold that word too, with the text of a request.
+          .replaceFirstMapped(
+            RegExp(r'body=(\d+):\d+'),
+            (it) => 'body=${it[1]}',
+          )
+          .replaceAll('; body=', ' body='),
+  ],
+  served.output,
+  timedOut: served.timedOut,
+);
+
+/// Whether a `Connection` in [bytes] may name `upgrade` (a fold inside of the
+/// word makes it another).
+bool _asksForUpgrade(List<int> bytes) => RegExp(
+  'connection:[^\r\n]*(\r?\n[ \t][^\r\n]*)*upgrade',
+  caseSensitive: false,
+).hasMatch(latin1.decode(bytes));
+
 bool _startsWith(List<int> whole, List<int> prefix) {
   if (prefix.length > whole.length) {
     return false;
@@ -371,10 +455,18 @@ final class _Served {
 
 /// [chunks] sent on one connection to a `dart:io` server, [framed] through
 /// [RequestFramingSocket]: what it served, and what it answered.
-Future<_Served> _serve(List<Uint8List> chunks, {required bool framed}) async {
+///
+/// With [endsLate] the client leaves only once the server had many turns to
+/// read: a head that was held back comes in fewer pieces, and `dart:io` drops
+/// what it has not read when the end is there.
+Future<_Served> _serve(
+  List<Uint8List> chunks, {
+  required bool framed,
+  bool endsLate = false,
+}) async {
   // Destroyed by the server, which is closed below.
   // ignore: close_sinks
-  final socket = _FakeSocket(chunks);
+  final socket = _FakeSocket(chunks, endsLate: endsLate);
   final server = HttpServer.listenOn(
     _FakeServerSocket(framed ? RequestFramingSocket(socket) : socket),
   )..defaultResponseHeaders.clear();
@@ -450,9 +542,10 @@ int _hash(List<int> bytes) {
 }
 
 final class _FakeSocket extends Stream<Uint8List> implements Socket {
-  _FakeSocket(this.chunks);
+  _FakeSocket(this.chunks, {this.endsLate = false});
 
   final List<Uint8List> chunks;
+  final bool endsLate;
   final BytesBuilder written = BytesBuilder();
   final Completer<void> destroyed = Completer<void>();
   final Completer<void> _done = Completer<void>();
@@ -467,7 +560,16 @@ final class _FakeSocket extends Stream<Uint8List> implements Socket {
   }) {
     final controller = StreamController<Uint8List>();
     chunks.forEach(controller.add);
-    unawaited(controller.close());
+    var turns = endsLate ? 200 : 0;
+    void end() {
+      if (turns-- > 0) {
+        Timer.run(end);
+      } else {
+        unawaited(controller.close());
+      }
+    }
+
+    end();
     return controller.stream
         .where((_) => !_destroyed)
         .listen(

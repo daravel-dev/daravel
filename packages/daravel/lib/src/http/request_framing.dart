@@ -32,6 +32,13 @@ import 'stop_census.dart';
 /// them. Should a later SDK accept one of these, the connection stalls
 /// rather than going on unchecked. Only after an upgrade, when the
 /// connection is no longer HTTP, are the bytes handed on as they are.
+///
+/// `dart:io` takes a request for the last of its connection, and gives it no
+/// body, once its `Connection` names `upgrade`, whatever to. A server may
+/// ignore an upgrade (RFC 9110 §7.8), and only one to a WebSocket is served
+/// here: for any other, such as the `h2c` that Java's `HttpClient` asks for
+/// with its first request, `upgrade` is taken out of `Connection`. Until the
+/// head ends or names `websocket`, it is held back from that line on.
 final class RequestFraming {
   /// The header a refused head is handed on with: its name is drawn at
   /// random once per process, so a client cannot send it to be refused.
@@ -78,6 +85,7 @@ final class RequestFraming {
   static final Uint8List _contentLength = latin1.encode('content-length');
   static final Uint8List _connection = latin1.encode('connection');
   static final Uint8List _host = latin1.encode('host');
+  static final Uint8List _upgradeName = latin1.encode('upgrade');
 
   _Mode _mode = _Mode.requestLine;
 
@@ -104,7 +112,25 @@ final class RequestFraming {
   /// The first `Content-Length`, as dart:io reads it (-1: it fails).
   int _length = 0;
   bool _upgrade = false;
+  bool _webSocket = false;
   int _hosts = 0;
+
+  /// Where the line of the header being read begins in the chunk, when its
+  /// name is kept.
+  int _lineAt = 0;
+
+  /// The `Connection` lines of this head that name `upgrade`, by where they
+  /// are in the chunk, and what they are without it.
+  List<({int from, int to, Uint8List line})> _upgradeLines = const [];
+
+  /// Whether they are to be replaced: the head that ended asks for an
+  /// upgrade that is not served.
+  bool _ignoresUpgrade = false;
+
+  /// What is held back of a head, from the first of these lines on, in a
+  /// buffer that grows.
+  Uint8List? _heldHead;
+  int _heldLength = 0;
 
   /// Whether a header name began with a byte that no name may hold.
   bool _isNoName = false;
@@ -148,7 +174,7 @@ final class RequestFraming {
   }
 
   /// What of [chunk] to hand on to `dart:io`, in order: [chunk] itself as
-  /// long as nothing is refused, or `null` for nothing.
+  /// long as nothing is refused or taken out, or `null` for nothing.
   Uint8List? take(Uint8List chunk) {
     if (_mode == _Mode.pass) {
       return chunk;
@@ -161,8 +187,15 @@ final class RequestFraming {
     // Where the empty line that may end the head begins: an index in
     // [chunk], or -1 for the CR held back from the last chunk.
     var blank = -1;
-    final n = chunk.length;
     var i = 0;
+    if (_heldLength > 0) {
+      i = _heldLength;
+      chunk = _joinHeld(chunk);
+      if (_mode == _Mode.headEnding) {
+        blank = i - 1;
+      }
+    }
+    var n = chunk.length;
     ByteData? words;
     loop:
     while (i < n) {
@@ -250,7 +283,7 @@ final class RequestFraming {
             blank = i - 1;
             _headEnd();
           } else {
-            _startName(byte);
+            _startName(byte, i - 1);
           }
         case _Mode.otherName:
           final isToken = _isTokenByte;
@@ -336,7 +369,7 @@ final class RequestFraming {
             }
             break;
           }
-          _endHeader();
+          _endHeader(i - 1);
           if (byte == _cr) {
             blank = i - 1;
             _mode = _Mode.headEnding;
@@ -344,7 +377,7 @@ final class RequestFraming {
             blank = i - 1;
             _headEnd();
           } else {
-            _startName(byte);
+            _startName(byte, i - 1);
           }
         case _Mode.headEnding:
           if (chunk[i++] == _lf) {
@@ -421,6 +454,15 @@ final class RequestFraming {
         case _Mode.pass:
           break loop;
       }
+      if (_ignoresUpgrade) {
+        // The head ended just before i, behind all of these lines.
+        final whole = chunk.length;
+        chunk = _withoutUpgrade(chunk);
+        i += chunk.length - whole;
+        blank += blank < 0 ? 0 : chunk.length - whole;
+        n = chunk.length;
+        words = null;
+      }
     }
     if (_mode == _Mode.refused) {
       return _refuse(chunk, held, blank, n);
@@ -428,6 +470,15 @@ final class RequestFraming {
     if (_mode == _Mode.failed) {
       return _fail(chunk, held, n);
     }
+    if (_holdFrom case final from when from >= 0) {
+      if (n - from > _headLimit) {
+        _mode = _Mode.failed; // dart:io refuses a head this large
+        return _handOn(chunk, held, n);
+      }
+      _hold(chunk, from);
+      return _handOn(chunk, held, from);
+    }
+    _heldHead = null;
     var end = n;
     if (_mode == _Mode.headEnding) {
       // The chunk ends on a CR that may begin the empty line: held back.
@@ -438,6 +489,85 @@ final class RequestFraming {
       return chunk;
     }
     return _handOn(chunk, held, end);
+  }
+
+  /// From where on the head in the chunk is held back, whose end is still to
+  /// come: from its first line that names an upgrade nobody said is to a
+  /// WebSocket, or from the one being read if that may become such a line.
+  /// -1 for nothing.
+  int get _holdFrom {
+    if (_upgradeLines.isNotEmpty) {
+      return _upgradeLines.first.from;
+    }
+    if (_webSocket) {
+      return -1;
+    }
+    switch (_mode) {
+      case _Mode.name:
+        if (_nameLength > _connection.length) {
+          return -1;
+        }
+        for (var i = 0; i < _nameLength; i++) {
+          if (_name[i] != _connection[i]) {
+            return -1;
+          }
+        }
+        return _lineAt;
+      case _Mode.valueStart ||
+              _Mode.value ||
+              _Mode.foldOrEndCr ||
+              _Mode.foldOrEnd
+          when _header == _Header.connection:
+        return _lineAt;
+      default:
+        return -1;
+    }
+  }
+
+  /// Holds [chunk] back from [from] on; the places in it are counted from
+  /// there.
+  void _hold(Uint8List chunk, int from) {
+    final length = chunk.length - from;
+    if (from > 0 || _heldHead == null) {
+      _heldHead = Uint8List(max(256, length * 2))
+        ..setRange(0, length, chunk, from);
+      _lineAt -= from;
+      _upgradeLines = [
+        for (final it in _upgradeLines)
+          (from: it.from - from, to: it.to - from, line: it.line),
+      ];
+    }
+    _heldLength = length;
+  }
+
+  /// What was held back, with [chunk] behind it. The buffer is kept for the
+  /// case that this is held back again, whole ([_hold]).
+  Uint8List _joinHeld(Uint8List chunk) {
+    var buffer = _heldHead!;
+    final length = _heldLength + chunk.length;
+    if (length > buffer.length) {
+      buffer = Uint8List(length * 2)..setRange(0, _heldLength, buffer);
+      _heldHead = buffer;
+    }
+    buffer.setRange(_heldLength, length, chunk);
+    _heldLength = 0;
+    return Uint8List.sublistView(buffer, 0, length);
+  }
+
+  /// [chunk] with [_upgradeLines] replaced.
+  Uint8List _withoutUpgrade(Uint8List chunk) {
+    final out = BytesBuilder(copy: false);
+    var at = 0;
+    for (final (:from, :to, :line) in _upgradeLines) {
+      out
+        ..add(Uint8List.sublistView(chunk, at, from))
+        ..add(line);
+      at = to;
+    }
+    out.add(Uint8List.sublistView(chunk, at));
+    _upgradeLines = const [];
+    _ignoresUpgrade = false;
+    return out.takeBytes();
   }
 
   /// [_handOn] up to [end], where `dart:io` fails. It takes any byte as the
@@ -490,6 +620,11 @@ final class RequestFraming {
 
   /// What [take] held back at the end of the stream, or `null`.
   Uint8List? flush() {
+    if (_heldLength > 0) {
+      final held = Uint8List.sublistView(_heldHead!, 0, _heldLength);
+      _heldLength = 0;
+      return held;
+    }
     if (!_heldCr) {
       return null;
     }
@@ -497,20 +632,22 @@ final class RequestFraming {
     return Uint8List.fromList(const [_cr]);
   }
 
-  /// A header name starting with [byte]. Only names that start with `t`,
-  /// `c` or `h` are kept: the others are none of those read here.
-  void _startName(int byte) {
+  /// A header name starting with [byte], which is at [at] in the chunk. Only
+  /// names that start with `t`, `c`, `h` or `u` are kept: the others are none
+  /// of those read here.
+  void _startName(int byte, int at) {
     if (_isTokenByte[byte] == 0) {
       _isNoName = true;
       _mode = _Mode.failed;
       return;
     }
     final lower = _lower(byte);
-    if (lower != 0x74 && lower != 0x63 && lower != 0x68) {
+    if (lower != 0x74 && lower != 0x63 && lower != 0x68 && lower != 0x75) {
       _header = _Header.other;
       _mode = _Mode.otherName;
       return;
     }
+    _lineAt = at;
     _nameLength = 1;
     _name[0] = lower;
     _mode = _Mode.name;
@@ -541,6 +678,9 @@ final class RequestFraming {
     if (named(_host)) {
       _hosts++; // how many is all that counts here, not what they say
     }
+    if (named(_upgradeName)) {
+      return _Header.upgrade;
+    }
     return _Header.other;
   }
 
@@ -559,8 +699,8 @@ final class RequestFraming {
   }
 
   /// The header just read, as `dart:io` takes it (`_HttpParser`, at the end
-  /// of a header field).
-  void _endHeader() {
+  /// of a header field). The next line begins at [end] in the chunk.
+  void _endHeader(int end) {
     if (_header == _Header.other) {
       return;
     }
@@ -594,9 +734,23 @@ final class RequestFraming {
       case _Header.connection:
         if (_hasUpgrade(bytes, length)) {
           _upgrade = true;
+          if (!_webSocket) {
+            _upgradeLines = [
+              ..._upgradeLines,
+              (from: _lineAt, to: end, line: _lineWithoutUpgrade(length)),
+            ];
+          }
         }
         if (!_isKeepAlive(bytes, length)) {
           _plain = false;
+        }
+      case _Header.upgrade:
+        if (latin1
+            .decode(Uint8List.sublistView(bytes, 0, length))
+            .toLowerCase()
+            .contains('websocket')) {
+          _webSocket = true;
+          _upgradeLines = const [];
         }
       case _Header.other:
         break;
@@ -604,9 +758,21 @@ final class RequestFraming {
     _header = _Header.other;
   }
 
+  /// The `Connection` line whose value is in [_value] up to [length], without
+  /// `upgrade`: empty when it says nothing else.
+  Uint8List _lineWithoutUpgrade(int length) {
+    final rest = _tokens(
+      latin1.decode(Uint8List.sublistView(_value, 0, length)),
+    ).where((token) => token.toLowerCase() != 'upgrade');
+    return latin1.encode(
+      rest.isEmpty ? '' : 'Connection: ${rest.join(', ')}\r\n',
+    );
+  }
+
   /// The end of a head: on to its body, as `dart:io` frames it
   /// (`_HttpParser._headersEnd`), unless it is refused.
   void _headEnd() {
+    _ignoresUpgrade = _upgrade && !_webSocket;
     if (_transfer && _chunked && (_lengths > 0 || _chunkedCount > 1)) {
       _mode = _Mode.refused;
       return;
@@ -619,10 +785,11 @@ final class RequestFraming {
       _mode = _Mode.refused;
       return;
     }
-    if (_upgrade) {
+    if (_upgrade && !_ignoresUpgrade) {
       _mode = _Mode.pass; // the connection is no longer HTTP
       return;
     }
+
     if (_transfer) {
       _resetHead();
       _remaining = 0;
@@ -668,6 +835,7 @@ final class RequestFraming {
     _lengths = 0;
     _length = 0;
     _upgrade = false;
+    _webSocket = false;
     _hosts = 0;
   }
 
@@ -858,7 +1026,7 @@ enum _Mode {
   pass,
 }
 
-enum _Header { transferEncoding, contentLength, connection, other }
+enum _Header { transferEncoding, contentLength, connection, upgrade, other }
 
 /// A connection the engine's `dart:io` server reads through
 /// [RequestFraming]; everything else is the socket's.
