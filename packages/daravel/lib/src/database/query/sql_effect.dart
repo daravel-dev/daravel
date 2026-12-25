@@ -192,18 +192,39 @@ abstract final class SqlEffect {
               : dialect.isMySqlFamily
               ? EndStepKind.maySave
               : EndStepKind.none,
+          // Elsewhere one with nothing open undoes nothing.
+          hasRollback:
+              dialect == SqlDialect.postgres && EndSteps._hasRollback(rest),
         ),
       );
       return EndSteps(steps, rest: rest);
     }
     return EndSteps(
-      dialect.isMySqlFamily ? _withoutBlocks(steps, statements) : steps,
+      dialect.isMySqlFamily
+          ? [
+              ..._withoutBlocks(steps, statements),
+              if (isScript && _isComment(sql.substring(restAt), dialect))
+                const EndStep(EndStepKind.none),
+            ]
+          : steps,
       // `ROLLBACK /*!50000 AND CHAIN */`.
       rest: !isCertain && dialect.isMySqlFamily && statements.length == 1
           ? sql.substring(restAt)
           : null,
     );
   }
+
+  /// Whether [text], all that is behind the last statement of a script, is
+  /// nothing but comments: MySQL and MariaDB answer that as one more.
+  static bool _isComment(String text, SqlDialect dialect) {
+    if (!_openingComment.hasMatch(text)) {
+      return false;
+    }
+    final (statements, :isCertain, restAt: _) = _read(text, dialect);
+    return isCertain && statements.isEmpty;
+  }
+
+  static final RegExp _openingComment = RegExp(r'^\s*(?:#|--|/\*)');
 
   /// Whether a statement of [words] is about something that has statements of
   /// its own, which do not run now.
@@ -694,7 +715,7 @@ abstract final class SqlEffect {
   }
 
   /// The words of [_statements] up to where they stop being certain, and where
-  /// the statement begins in which they do.
+  /// the statement begins in which they do, or what is behind the last.
   static (List<List<_Word>>, {bool isCertain, int restAt}) _read(
     String sql,
     SqlDialect dialect,
@@ -784,12 +805,13 @@ abstract final class SqlEffect {
           at++; // Between the actions of the rule, which do not run now.
           continue;
         }
+        at++;
         if (words.isNotEmpty) {
           statements.add(words);
+          restAt = at;
         }
         words = [];
         parentheses = 0;
-        restAt = ++at;
         continue;
       }
       if (_word.matchAsPrefix(text, at) case final match?) {
@@ -1051,7 +1073,12 @@ enum EndStepKind {
 /// One statement of [EndSteps].
 final class EndStep {
   /// See the fields.
-  const EndStep(this.kind, {this.name, this.savepoint});
+  const EndStep(
+    this.kind, {
+    this.name,
+    this.savepoint,
+    this.hasRollback = false,
+  });
 
   final EndStepKind kind;
 
@@ -1061,6 +1088,10 @@ final class EndStep {
   /// The savepoint it sets, releases or goes back to, in lower case; null when
   /// it cannot be read. Not for an error: the application has named it.
   final String? savepoint;
+
+  /// Whether this is text that cannot be read, in which a `ROLLBACK` seems to
+  /// stand as a statement: the last end, also with nothing open before it.
+  final bool hasRollback;
 
   /// Whether it neither ends a transaction nor begins one.
   bool get endsNothing =>
@@ -1136,15 +1167,15 @@ final class EndSteps {
       if (one[1] != null) {
         continue;
       }
-      if (!onlyChained) {
-        return _opening.hasMatch(text.substring(one.end));
-      }
-      if (_chain.matchAsPrefix(text, one.end) != null) {
-        return true;
-      }
+      return (onlyChained ? _chain : _opening).hasMatch(
+        text.substring(one.end),
+      );
     }
     return false;
   }
+
+  static bool _hasRollback(String text) =>
+      _rollback.allMatches(text).any((one) => one[1] == null);
 
   /// A `ROLLBACK` at the begin of a statement: behind the end of another or of
   /// a comment, or within a comment that MySQL runs. Group 1 is there for one
@@ -1159,10 +1190,10 @@ final class EndSteps {
   static const String _blank =
       r'(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/|(?:--|#)[^\r\n]*[\r\n])';
 
-  /// Whatever stands before it in the same statement: this is for a text that
-  /// cannot be read.
+  /// Wherever it stands: a semicolon before it may be one of a comment, for this
+  /// is about a text that cannot be read.
   static final RegExp _chain = RegExp(
-    r'(?:(?!\bno\s+chain\b)[^;])*?\bchain\b',
+    r'(?<!\bno\s+)\bchain\b',
     caseSensitive: false,
   );
 

@@ -27,18 +27,26 @@ void main() {
   test('MySQL and the reader see the same statements in a script', () async {
     final asking = _open(url);
     addTearDown(asking.closeAll);
-    final [{'p': isOn}] = await asking.select(
-      'SELECT @@performance_schema AS p',
+    final [{'p': isOn, 'v': version}] = await asking.select(
+      'SELECT @@performance_schema AS p, VERSION() AS v',
     );
+    final isMariaDb = '$version'.contains('MariaDB');
     if ('$isOn' != '1') {
       markTestSkipped('performance_schema is off');
       return;
     }
-    // Off by itself on MariaDB.
+    // Most are off on MariaDB, where nobody has asked for them.
     await asking.statement(
       'UPDATE performance_schema.setup_consumers SET ENABLED = ? '
-      'WHERE NAME = ?',
-      ['YES', 'events_statements_history'],
+      'WHERE NAME IN (?, ?, ?, ?, ?)',
+      [
+        'YES',
+        'global_instrumentation',
+        'thread_instrumentation',
+        'statements_digest',
+        'events_statements_current',
+        'events_statements_history',
+      ],
     );
     final db = _open(url);
     addTearDown(db.closeAll);
@@ -47,50 +55,93 @@ void main() {
       scripts: 300, // Each writes to the disk several times.
       hears: (script) async {
         final [{'id': id}] = await db.select('SELECT CONNECTION_ID() AS id');
+        final from = await _lastOn(asking, id);
         await script();
-        return _ranOn(asking, id);
+        return _ranOn(asking, id, from, isMariaDb: isMariaDb);
       },
     );
   }, timeout: Timeout(Duration(seconds: (seconds ?? 0) * 2 + 120)));
 }
 
-/// What the connection with [id] has run since it was asked for that.
-Future<Ran> _ranOn(DatabaseManager asking, Object? id) async {
+/// The number of what the connection with [id] has run last.
+Future<int> _lastOn(DatabaseManager asking, Object? id) async {
+  final [{'last': last}] = await asking.select(
+    'SELECT c.EVENT_ID AS last FROM performance_schema.threads AS t '
+    'JOIN performance_schema.events_statements_current AS c '
+    'ON c.THREAD_ID = t.THREAD_ID WHERE t.PROCESSLIST_ID = ?',
+    [id],
+  );
+  return int.parse('$last');
+}
+
+/// What the connection with [id] has run behind the number [from].
+Future<Ran> _ranOn(
+  DatabaseManager asking,
+  Object? id,
+  int from, {
+  required bool isMariaDb,
+}) async {
   final watch = Stopwatch()..start();
   while (true) {
-    final all = await asking.select(
-      'SELECT e.EVENT_ID AS id, e.EVENT_NAME AS name, e.DIGEST_TEXT AS words, '
-      'e.MYSQL_ERRNO AS error, c.EVENT_ID AS last '
-      'FROM performance_schema.threads AS t '
-      'JOIN performance_schema.events_statements_current AS c '
-      'ON c.THREAD_ID = t.THREAD_ID '
-      'JOIN performance_schema.events_statements_history AS e '
-      'ON e.THREAD_ID = t.THREAD_ID '
-      'WHERE t.PROCESSLIST_ID = ? ORDER BY e.EVENT_ID',
-      [id],
-    );
-    final from = all.lastIndexWhere(
-      (one) => '${one['words']}'.contains('CONNECTION_ID'),
-    );
+    final all = [
+      for (final row in await asking.select(
+        'SELECT e.EVENT_ID AS id, e.EVENT_NAME AS name, e.DIGEST_TEXT AS words, '
+        'e.SQL_TEXT AS text, e.MYSQL_ERRNO AS error, c.EVENT_ID AS last '
+        'FROM performance_schema.threads AS t '
+        'JOIN performance_schema.events_statements_current AS c '
+        'ON c.THREAD_ID = t.THREAD_ID '
+        'JOIN performance_schema.events_statements_history AS e '
+        'ON e.THREAD_ID = t.THREAD_ID '
+        'WHERE t.PROCESSLIST_ID = ? ORDER BY e.EVENT_ID',
+        [id],
+      ))
+        (
+          id: int.parse('${row['id']}'),
+          name: '${row['name']}',
+          words: '${row['words']}',
+          text: '${row['text']}'.toLowerCase(),
+          isRefused: '${row['error']}' != '0',
+          isLast: '${row['id']}' == '${row['last']}',
+        ),
+    ];
     // The client has the answer to the last one before it is noted.
-    if (from >= 0 && all.last['id'] == all.last['last']) {
+    if (all.isNotEmpty && all.last.isLast) {
+      if (all.length >= 10 && all.first.id > from) {
+        return const Ran.unheard(); // It keeps ten: there may have been more.
+      }
       final ran = [
-        for (final one in all.skip(from + 1))
-          (
-            name: '${one['name']}'.split('/').last,
-            words: '${one['words']}',
-            isRefused: '${one['error']}' != '0',
-          ),
+        for (final one in all)
+          // Not what the client closes meanwhile.
+          if (one.id > from && one.name.startsWith(_sql))
+            (
+              name: one.name.substring(_sql.length),
+              words: one.words,
+              text: one.text,
+              isRefused: one.isRefused,
+            ),
       ];
+      if (isMariaDb &&
+          ran
+              .skip(1)
+              .any(
+                (one) =>
+                    (one.name == 'commit' || one.name == 'rollback') &&
+                    one.text.contains('chain'),
+              )) {
+        // It has the words of the first for all, so not whether that chains.
+        return const Ran.unheard();
+      }
       return Ran(
         [
-          for (final one in ran)
-            if (!one.isRefused) _kindOf(one.name, one.words),
+          for (final (i, one) in ran.indexed)
+            if (!one.isRefused)
+              _kindOf(one.name, isMariaDb && i > 0 ? '' : one.words),
         ],
         hasFailed: ran.any((one) => one.isRefused),
         writes: ran.any(
           (one) => !one.isRefused && !_harmless.contains(one.name),
         ),
+        empty: ran.where((one) => one.name == 'empty_query').length,
       );
     }
     if (watch.elapsed.inSeconds > 10) {
@@ -99,6 +150,8 @@ Future<Ran> _ranOn(DatabaseManager asking, Object? id) async {
     await Future<void>.delayed(const Duration(milliseconds: 1));
   }
 }
+
+const _sql = 'statement/sql/';
 
 EndStepKind _kindOf(String name, String words) {
   final chains = words.contains('AND CHAIN');

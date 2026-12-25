@@ -10,7 +10,15 @@ import 'sql_noise.dart';
 
 /// What a server has run of a script, by its own account.
 final class Ran {
-  const Ran(this.all, {required this.hasFailed, required this.writes});
+  const Ran(
+    this.all, {
+    required this.hasFailed,
+    required this.writes,
+    this.empty = 0,
+  });
+
+  /// Of a script that the server does not tell enough about.
+  const Ran.unheard() : this(const [], hasFailed: true, writes: false);
 
   /// What each statement was that it has answered well.
   final List<EndStepKind> all;
@@ -20,6 +28,9 @@ final class Ran {
 
   /// Whether one of them writes something but the end of a transaction.
   final bool writes;
+
+  /// How many of them are nothing but comments, which MySQL answers as well.
+  final int empty;
 
   @override
   String toString() =>
@@ -60,7 +71,7 @@ Future<void> noiseOnAServer(
 
   var row = 0;
   Future<(String?, Ran)> run(String sql) async {
-    late Ran ran;
+    Ran? heard;
     var runs = 0;
     Object? error;
     row--;
@@ -68,7 +79,7 @@ Future<void> noiseOnAServer(
       await db.transaction(() async {
         runs++;
         await db.table(table).insert({'n': row});
-        ran = await hears(() async {
+        heard = await hears(() async {
           try {
             await db.unprepared(sql);
           } on Object {
@@ -77,8 +88,12 @@ Future<void> noiseOnAServer(
         });
       }, attempts: 2);
     } on Object catch (thrown) {
+      if (heard == null) {
+        rethrow;
+      }
       error = thrown;
     }
+    final ran = heard!;
     final fault =
         _read(sql, dialect, ran) ??
         _told(sql, dialect, ran, error, tellsEach: tellsEach) ??
@@ -159,7 +174,7 @@ String? _read(String sql, SqlDialect dialect, Ran ran) {
     return 'taken apart: into ${read.length} statements, and it ran $ran';
   }
   // What else is asked of the text. Each may be wrong on one side only.
-  final isOne = ran.all.length == 1;
+  final isOne = ran.all.length - ran.empty == 1;
   final saves = ran.all.any(_saves);
   if (SqlEffect.onlyReads(sql, dialect) && (!isOne || ran.writes)) {
     return 'only reads: it does not, it ran $ran';
@@ -194,10 +209,14 @@ String? _told(
   Object? error, {
   required bool tellsEach,
 }) {
+  final isMySql = dialect.isMySqlFamily;
+  final isUnread = mayGiveUp(sql, dialect);
   var isOpen = true;
   EndStepKind? last;
   for (final kind in ran.all) {
-    if (_ends(kind, dialect) && (isOpen || _rollsBack(kind))) {
+    if (_ends(kind, dialect) &&
+        // With nothing open there is nothing to undo on MySQL, nor to be told.
+        (isOpen || _rollsBack(kind) && !(isMySql && isUnread))) {
       last = kind;
     }
     isOpen = switch (kind) {
@@ -215,15 +234,14 @@ String? _told(
   if (error == null && ran.hasFailed && dialect == SqlDialect.postgres) {
     return 'A FAILED SCRIPT IS TOLD AS SAVED: it ran $ran';
   }
-  // PostgreSQL has one tag for a ROLLBACK and for one to a savepoint, so there
-  // the text has to say which it was.
+  // PostgreSQL has one tag for a ROLLBACK and for one to a savepoint, and MySQL
+  // says that nothing is open, but not how it ended: there the text has to.
   final isUnsaid =
       !tellsEach ||
-      dialect == SqlDialect.postgres && ran.all.contains(EndStepKind.goesBack);
-  if (error != null &&
-      !isLost &&
-      !ran.hasFailed &&
-      !(isUnsaid && mayGiveUp(sql, dialect))) {
+      (isMySql
+          ? RegExp('rollback|call|execute', caseSensitive: false).hasMatch(sql)
+          : ran.all.contains(EndStepKind.goesBack));
+  if (error != null && !isLost && !ran.hasFailed && !(isUnsaid && isUnread)) {
     return 'saved work is told as lost: it ran $ran; $said';
   }
   return null;

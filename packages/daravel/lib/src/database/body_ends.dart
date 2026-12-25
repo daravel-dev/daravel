@@ -195,8 +195,13 @@ final class BodyEnds {
 
     for (final (i, step) in steps.all.indexed) {
       fits(world.copy()); // It failed at this one.
-      if (i == steps.read && !world.isOpen && steps.restMayBegin) {
-        fits(world.copy()..isOpen = true); // Or in one that it began here.
+      if (i == steps.read && !world.isOpen) {
+        if (steps.restMayBegin) {
+          fits(world.copy()..isOpen = true); // Or in one that it began here.
+        }
+        if (step.hasRollback) {
+          fits(world.copy()..end(BodyEnd.unknown, null)); // Or behind that.
+        }
       }
       if (world.isOpen && isOpen == false) {
         if (i == steps.read) {
@@ -299,6 +304,7 @@ final class BodyEnds {
         ? EndStepKind.mayEnd
         : EndStepKind.maySave,
     name: steps.firstWhere((step) => !step.endsNothing).name,
+    hasRollback: steps.any((step) => step.hasRollback),
   );
 
   /// The [answers] to each of [steps]: from the front to the first that may
@@ -471,6 +477,9 @@ final class _State {
           _unsure.add(step);
           isOpen = true;
           agree(isOpen: false);
+          isOpen = after;
+        } else if (!wasOpen && step.hasRollback) {
+          end(BodyEnd.unknown, step.name);
           isOpen = after;
         } else if (told != null) {
           isOpen = told;

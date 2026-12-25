@@ -163,6 +163,10 @@ enum _Act {
   /// SQLite: is refused, and what is open is rolled back with it.
   failsAndRollsBack('f'),
 
+  /// PostgreSQL: a text with a `ROLLBACK` that is none, which a client cannot
+  /// know that hears no tags. With nothing open it cannot say how it ended.
+  seemsToRollBack('?'),
+
   /// PostgreSQL: a procedure that ends the transaction it runs in, which is
   /// refused where the caller has begun it.
   endsWithin('p');
@@ -281,15 +285,17 @@ const _postgres = {
   r'SELECT $a$ $$ $a$; ROLLBACK': '. r',
   r"SELECT U&'\0061'; ROLLBACK": '. r',
   r'SELECT 1 AS a$b$; ROLLBACK; SELECT 2 AS c$b$': '. r .',
-  "SELECT E'a'\n'\\'; ROLLBACK; --'": '.',
+  "SELECT E'a'\n'\\'; ROLLBACK; --'": '?',
   'SELECT 1 AS \u00e9rollback; ROLLBACK': '. r',
   r'DO $$ BEGIN PERFORM 1; END $$; ROLLBACK': '. r',
   r'DO $$ BEGIN ROLLBACK; END $$': 'p',
   // Which the client does not read.
-  "SELECT '\\'; ROLLBACK; -- '": '. hr',
-  "SELECT 'a'\n'\\'; ROLLBACK; --'": '. hr',
-  r"SELECT '\'; ROLLBACK /* a /* b */ to */": '. hr',
-  r"SELECT '\'; ROLLBACK /* a /* b */ to */; BEGIN; {m}": '. hr b w',
+  "SELECT '\\'; ROLLBACK; -- '": '. r',
+  "SELECT 'a'\n'\\'; ROLLBACK; --'": '. r',
+  r"SELECT '\'; ROLLBACK /* a /* b */ to */": '. r',
+  r"SELECT '\'; ROLLBACK /* a /* b */ to */; BEGIN; {m}": '. r b w',
+  r"COMMIT; {m}; SELECT '\'; ROLLBACK": 'c w . r',
+  r"COMMIT; SELECT '\'; BEGIN; {m}; ROLLBACK": 'c . b w r',
   // It begins another where the client does not read any more.
   r"ROLLBACK; SELECT '\'; BEGIN; {m}": 'r . b w',
   r"{m}; ABORT; SELECT '\'; START TRANSACTION; {m}": 'w r . b w',
@@ -455,6 +461,12 @@ const _mysqlFamily = {
   // Which the client does not read.
   'SELECT 1 /* /* */; ROLLBACK': '. hr',
   'SELECT "a\\"; COMMIT; BEGIN; "; ROLLBACK': '. hr',
+  r"SELECT 'it\'s'; ROLLBACK /* ; */ AND CHAIN": '. R',
+  r"{m}; SELECT 'it\'s'; ROLLBACK AND # ;"
+          '\n CHAIN; {m}':
+      'w . R w',
+  'SELECT 1; {m}; COMMIT; -- the last': '. w c .',
+  '{m}; ROLLBACK; /* the last */;': 'w r .',
   '/*! ROLLBACK */': 'hr',
   '/*!50000 ROLLBACK */; {m}': 'hr w',
   '/*!50000 COMMIT */': 'hc',
@@ -819,6 +831,8 @@ final class _Model {
         _hasEndedBySql = hadEndedBySql;
       case _Act.hiddenCommit:
         _commit(_End.savedUnseen);
+      case _Act.seemsToRollBack:
+        isInDoubt = isInDoubt || server == _Server.postgresPackage && !isOpen;
       case _Act.hiddenRollback:
         if (isOpen) {
           _rollBack();
