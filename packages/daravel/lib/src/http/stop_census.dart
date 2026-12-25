@@ -565,6 +565,8 @@ final class TransportEnds {
       refused: _refused,
       upgraded: _upgraded,
       droppedHandling: _droppedHandling,
+      // Known, though the transport tells nothing of its own.
+      writeFailed: _notUpgraded == 0 ? null : _notUpgraded,
       unresolved: _unresolved,
     );
   }

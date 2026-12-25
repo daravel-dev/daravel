@@ -445,6 +445,9 @@ void main() {
       final census = engine.stopCensus!;
       expect(census.upgraded, 0);
       expect(census.open, knows == 'nothing' ? null : 1);
+      // Whatever the transport knows: this one got no answer.
+      expect(census.lost, 1);
+      expect(census.hasLosses, isTrue);
       if (knows == 'every end') {
         expect(census.writeFailed, 1);
         expect(census.unresolved, 0);
