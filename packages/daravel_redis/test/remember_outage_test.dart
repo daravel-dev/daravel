@@ -12,7 +12,9 @@ import 'support/fake_redis.dart';
 void main() {
   late FakeRedis redis;
   late RedisClient client;
-  const timeout = Duration(milliseconds: 300);
+  // Long enough that a machine that halts for a moment is not taken for a
+  // second command that timed out.
+  const timeout = Duration(seconds: 1);
   final lost = throwsA(isA<RedisConnectionException>());
 
   setUp(() async {
@@ -22,7 +24,7 @@ void main() {
         port: redis.port,
         commandTimeout: timeout,
         // Windows takes two seconds to refuse a connection.
-        connectTimeout: timeout,
+        connectTimeout: const Duration(milliseconds: 300),
       ),
     );
   });

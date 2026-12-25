@@ -813,9 +813,10 @@ void main() {
       const trip = Duration(milliseconds: 80);
       final server = _Server();
       await open(server);
+      var sent = 0;
       final driver = PostgresDriver(
         host: '127.0.0.1',
-        port: await farAway(server.port, trip),
+        port: await farAway(server.port, trip, onSent: () => sent++),
         database: 'd',
         username: 'u',
         maxConnections: 2,
@@ -828,14 +829,14 @@ void main() {
         await all([ask(driver, 1), ask(driver, 2)]);
       }
       server.asked.clear();
-      final watch = Stopwatch()..start();
+      sent = 0;
       expect(await all([for (var i = 0; i < 40; i++) ask(driver, i)]), [
         for (var i = 0; i < 40; i++) i,
       ]);
       expect(server.asked, hasLength(40));
       expect(server.cancels, 0);
-      // Alone they would take 20 trips.
-      expect(watch.elapsed, lessThan(trip * 10));
+      // Alone each would be sent after the answer before it: 40.
+      expect(sent, lessThan(20));
     });
 
     test('is left alone when the server has no other connection to give: there '
