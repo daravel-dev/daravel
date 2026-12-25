@@ -157,7 +157,7 @@ void main() {
         ..listen<CacheMissed>(heard.add);
       await cache.get<int>('a');
       await cache.get<int>('b');
-      await cache.has('a');
+      expect(await cache.has('a'), isTrue);
       await cache.many(['a', 'b']);
       await cache.remember('c', null, () => 3);
       await cache.flexible('d', (
@@ -186,6 +186,10 @@ void main() {
         const Duration(minutes: 2),
       ), () => 5);
       expect((heard.single as CacheHit).value, 4);
+
+      heard.clear();
+      expect(await cache.has('none'), isFalse);
+      expect(heard.single, isA<CacheMissed>());
 
       heard.clear();
       final tagged = cache.tags(['posts', 'users']);
