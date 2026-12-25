@@ -170,7 +170,7 @@ final class BodyEnds {
         _state.agree(isOpen: isOpen);
       }
     }
-    if (steps.mayReplace(onlyChained: answers != null)) {
+    if (aligned == null && steps.mayReplace) {
       _state.end(BodyEnd.unknown, null);
     }
   }
@@ -200,7 +200,11 @@ final class BodyEnds {
           fits(world.copy()..isOpen = true); // Or in one that it began here.
         }
         if (step.hasRollback) {
-          fits(world.copy()..end(BodyEnd.unknown, null)); // Or behind that.
+          final behind = world.copy()..end(BodyEnd.unknown, null);
+          fits(behind); // Or behind that.
+          if (steps.restMayBegin) {
+            fits(behind.copy()..isOpen = true); // Or in the one after it.
+          }
         }
       }
       if (world.isOpen && isOpen == false) {
@@ -220,7 +224,7 @@ final class BodyEnds {
       }
       world.run(step, dialect);
     }
-    if (steps.mayReplace()) {
+    if (steps.mayReplace) {
       fits(world.copy()..end(BodyEnd.unknown, null));
     }
     if (worlds.isEmpty) {
@@ -305,6 +309,7 @@ final class BodyEnds {
         : EndStepKind.maySave,
     name: steps.firstWhere((step) => !step.endsNothing).name,
     hasRollback: steps.any((step) => step.hasRollback),
+    mayChain: steps.any((step) => step.mayChain),
   );
 
   /// The [answers] to each of [steps]: from the front to the first that may
@@ -413,8 +418,10 @@ final class _State {
     final wasOpen = isOpen;
     var after = isOpen;
     var hasClosed = false;
+    var hasStayed = false;
     for (final state in states) {
       hasClosed = hasClosed || after && !state;
+      hasStayed = hasStayed || after && state;
       after = state;
     }
     final told = states.isEmpty ? null : after;
@@ -478,7 +485,7 @@ final class _State {
           isOpen = true;
           agree(isOpen: false);
           isOpen = after;
-        } else if (!wasOpen && step.hasRollback) {
+        } else if (!wasOpen && step.hasRollback || hasStayed && step.mayChain) {
           end(BodyEnd.unknown, step.name);
           isOpen = after;
         } else if (told != null) {

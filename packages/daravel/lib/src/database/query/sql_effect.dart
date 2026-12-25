@@ -118,7 +118,7 @@ abstract final class SqlEffect {
     if (!isScript && _plainWord(sql) != null) {
       return TransactionEffect.none; // Nearly all, and some are long.
     }
-    final (statements, :isCertain, restAt: _) = _read(sql, dialect);
+    final (statements, :isCertain, restAt: _, ended: _) = _read(sql, dialect);
     if (statements.isEmpty || isScript && !isCertain) {
       return TransactionEffect.unknown;
     }
@@ -162,7 +162,7 @@ abstract final class SqlEffect {
     SqlDialect dialect, {
     required bool isScript,
   }) {
-    final (statements, :isCertain, :restAt) = _read(sql, dialect);
+    final (statements, :isCertain, :restAt, :ended) = _read(sql, dialect);
     final steps = <EndStep>[];
     var isInBody = false;
     for (final (i, words)
@@ -172,7 +172,7 @@ abstract final class SqlEffect {
         isInBody = words.first.text != 'end';
         continue;
       }
-      final isRead = isCertain || i + 1 < statements.length;
+      final isRead = isCertain || i < ended;
       if (!isRead && isScript) {
         break;
       }
@@ -195,6 +195,7 @@ abstract final class SqlEffect {
           // Elsewhere one with nothing open undoes nothing.
           hasRollback:
               dialect == SqlDialect.postgres && EndSteps._hasRollback(rest),
+          mayChain: dialect.isMySqlFamily && EndSteps._mayChain(rest),
         ),
       );
       return EndSteps(steps, rest: rest);
@@ -220,7 +221,7 @@ abstract final class SqlEffect {
     if (!_openingComment.hasMatch(text)) {
       return false;
     }
-    final (statements, :isCertain, restAt: _) = _read(text, dialect);
+    final (statements, :isCertain, restAt: _, ended: _) = _read(text, dialect);
     return isCertain && statements.isEmpty;
   }
 
@@ -414,7 +415,11 @@ abstract final class SqlEffect {
           chains ? EndStepKind.rollsBackAndBegins : EndStepKind.rollsBack,
           name: name,
         ),
-        _ => EndStep(EndStepKind.mayEnd, name: name),
+        _ => EndStep(
+          EndStepKind.mayEnd,
+          name: name,
+          mayChain: isMySql && EndSteps._mayChain(sql),
+        ),
       };
     }
     if (first == 'commit' || first == 'end' && !isMySql) {
@@ -710,13 +715,13 @@ abstract final class SqlEffect {
   /// when it is not certain where a text or a comment in it ends, which the
   /// settings of the session decide too.
   static List<List<_Word>>? _statements(String sql, SqlDialect dialect) {
-    final (statements, :isCertain, restAt: _) = _read(sql, dialect);
+    final (statements, :isCertain, restAt: _, ended: _) = _read(sql, dialect);
     return isCertain && statements.isNotEmpty ? statements : null;
   }
 
   /// The words of [_statements] up to where they stop being certain, and where
   /// the statement begins in which they do, or what is behind the last.
-  static (List<List<_Word>>, {bool isCertain, int restAt}) _read(
+  static (List<List<_Word>>, {bool isCertain, int restAt, int ended}) _read(
     String sql,
     SqlDialect dialect,
   ) {
@@ -735,12 +740,13 @@ abstract final class SqlEffect {
 
     var restAt = 0;
 
-    (List<List<_Word>>, {bool isCertain, int restAt}) end({
+    (List<List<_Word>>, {bool isCertain, int restAt, int ended}) end({
       required bool isCertain,
     }) => (
       [...statements, if (words.isNotEmpty) words],
       isCertain: isCertain,
       restAt: restAt,
+      ended: statements.length,
     );
 
     /// After blanks and comments; null for a comment that may be more.
@@ -1078,6 +1084,7 @@ final class EndStep {
     this.name,
     this.savepoint,
     this.hasRollback = false,
+    this.mayChain = false,
   });
 
   final EndStepKind kind;
@@ -1092,6 +1099,11 @@ final class EndStep {
   /// Whether this is text that cannot be read, in which a `ROLLBACK` seems to
   /// stand as a statement: the last end, also with nothing open before it.
   final bool hasRollback;
+
+  /// Whether this is text that cannot be read, in which a `ROLLBACK AND CHAIN`
+  /// seems to stand: a transaction is open before that and behind it, and not
+  /// the same.
+  final bool mayChain;
 
   /// Whether it neither ends a transaction nor begins one.
   bool get endsNothing =>
@@ -1156,26 +1168,23 @@ final class EndSteps {
   bool get restMayBegin => _opening.hasMatch(rest ?? '');
 
   /// Whether [rest] looks as if it rolled back and began another transaction,
-  /// so that one is open before it and after it. With [onlyChained] in one
-  /// statement, for the state between two is known.
-  bool mayReplace({bool onlyChained = false}) {
-    final text = rest;
-    if (text == null) {
-      return false;
-    }
+  /// so that one is open before it and after it.
+  bool get mayReplace => _isBehindRollback(_opening, rest ?? '');
+
+  /// The same in one statement, where the state behind each is known.
+  static bool _mayChain(String text) => _isBehindRollback(_chain, text);
+
+  static bool _hasRollback(String text) => _isBehindRollback(_any, text);
+
+  /// Whether [what] stands behind a `ROLLBACK` that is not one to a savepoint.
+  static bool _isBehindRollback(RegExp what, String text) {
     for (final one in _rollback.allMatches(text)) {
-      if (one[1] != null) {
-        continue;
+      if (one[1] == null) {
+        return what.hasMatch(text.substring(one.end));
       }
-      return (onlyChained ? _chain : _opening).hasMatch(
-        text.substring(one.end),
-      );
     }
     return false;
   }
-
-  static bool _hasRollback(String text) =>
-      _rollback.allMatches(text).any((one) => one[1] == null);
 
   /// A `ROLLBACK` at the begin of a statement: behind the end of another or of
   /// a comment, or within a comment that MySQL runs. Group 1 is there for one
@@ -1190,12 +1199,11 @@ final class EndSteps {
   static const String _blank =
       r'(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/|(?:--|#)[^\r\n]*[\r\n])';
 
-  /// Wherever it stands: a semicolon before it may be one of a comment, for this
-  /// is about a text that cannot be read.
-  static final RegExp _chain = RegExp(
-    r'(?<!\bno\s+)\bchain\b',
-    caseSensitive: false,
-  );
+  /// Wherever it stands, and also as `NO CHAIN`: a semicolon or a `no` before it
+  /// may be one of a comment, for this is about a text that cannot be read.
+  static final RegExp _chain = RegExp(r'\bchain\b', caseSensitive: false);
+
+  static final RegExp _any = RegExp('');
 
   static final RegExp _opening = RegExp(
     r'\b(?:chain|begin|start|savepoint)\b',

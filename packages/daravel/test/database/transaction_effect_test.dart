@@ -436,10 +436,88 @@ void main() {
             isScript: true,
           );
           expect(steps.isRollbackTo(1), isFalse);
-          expect(steps.mayReplace(), behind.isNotEmpty);
+          expect(steps.mayReplace, behind.isNotEmpty);
         }
       },
     );
+
+    test('of an end before text that cannot be read, or in it', () {
+      for (final (sql, answers, end) in [
+        // The statement before it is over, so that one was read.
+        (
+          'ROLLBACK; /*!50000 SELECT 1 */',
+          [false, false],
+          'rolledBack ROLLBACK',
+        ),
+        ('COMMIT; /*!50000 SELECT 1 */', [false, false], 'saved COMMIT'),
+        // One is open before the ROLLBACK and behind it, and not the same.
+        ('SELECT 1 /*!+ 0 */; ROLLBACK AND CHAIN', [true, true], 'unknown'),
+        (
+          'SELECT 1 /*!+ 0 */; ROLLBACK AND -- no\nCHAIN',
+          [true, true],
+          'unknown',
+        ),
+        (
+          'SELECT 1 /*!+ 0 */; ROLLBACK /* ; */ AND CHAIN',
+          [true, true],
+          'unknown',
+        ),
+        // None is open, so nothing was begun there.
+        (
+          "COMMIT; SELECT 1 /*!+ 0 */; ROLLBACK; SELECT 'chain'",
+          [false, false, false, false],
+          'saved COMMIT',
+        ),
+      ]) {
+        expect(
+          of(sql, SqlDialect.mysql, isOpen: answers.last, answers: answers),
+          end,
+          reason: sql,
+        );
+      }
+      expect(
+        of(
+          'SELECT 1 /*!+ 0 */; ROLLBACK AND CHAIN; SELECT * FROM nowhere',
+          SqlDialect.mysql,
+          isOpen: true,
+          hasFailed: true,
+          answers: [true, true],
+        ),
+        'unknown',
+      );
+      // PostgreSQL runs a script in a transaction, which a ROLLBACK undoes.
+      const quote = r"SELECT '\'";
+      expect(of('COMMIT; $quote; ROLLBACK', pg, isOpen: false), 'unknown');
+      final failed = BodyEnds(pg)
+        ..ran('COMMIT', isScript: false, isOpen: false)
+        ..ran(
+          '$quote; BEGIN; INSERT INTO t VALUES (1); ROLLBACK; BEGIN; '
+          'SAVEPOINT s; SELECT 1/0',
+          isScript: true,
+          isOpen: true,
+          isFailed: true,
+          hasFailed: true,
+        );
+      expect(failed.last, BodyEnd.unknown);
+    });
+
+    test('a comment behind the last statement has an answer of MySQL', () {
+      for (final (sql, isOne) in [
+        ('ROLLBACK; -- the last', true),
+        ('ROLLBACK; /* the last */ ;', true),
+        ('ROLLBACK;', false),
+        ('ROLLBACK; ', false),
+        ('ROLLBACK -- the last', false),
+      ]) {
+        for (final dialect in SqlDialect.values) {
+          expect(
+            SqlEffect.endSteps(sql, dialect, isScript: true).all.length,
+            isOne && dialect.isMySqlFamily ? 2 : 1,
+            reason: '$dialect: $sql',
+          );
+        }
+      }
+    });
 
     test('of such a script behind a ROLLBACK', () {
       for (final (sql, end) in [

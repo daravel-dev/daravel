@@ -63,6 +63,15 @@ void oddEnds(Map<String, DatabaseManager Function()> open) {
             }
           }
         }
+        for (final all in _inARow(server)) {
+          final body = _Body([
+            for (final MapEntry(key: sql, value: acts) in all.entries)
+              (_Text(sql, acts), true),
+          ]);
+          if (await body.fault(db, table, server, outcomes) case final fault?) {
+            faults.add(fault);
+          }
+        }
         expect(faults, isEmpty, reason: '\n${faults.join('\n\n')}');
         expect(outcomes['done'], greaterThan(20), reason: '$outcomes');
         expect(outcomes['error'], greaterThan(50), reason: '$outcomes');
@@ -95,6 +104,31 @@ void oddEnds(Map<String, DatabaseManager Function()> open) {
     });
   }
 }
+
+/// Bodies whose fault takes more than one text: one fails, and the next goes on
+/// where it left off.
+List<Map<String, String>> _inARow(_Server server) => [
+  if (server.isPostgres)
+    {
+      r"COMMIT; SELECT $A$x$A$, $a$y$a$; BEGIN; {m}; ROLLBACK; BEGIN; "
+              'SAVEPOINT s; SELECT * FROM nowhere':
+          'c . b w r b s !',
+      'ROLLBACK TO s': 't',
+    },
+  if (server.isMySqlFamily) ...[
+    {
+      'SELECT 1 /*! + 0 */; {m}; ROLLBACK AND CHAIN; SELECT * FROM nowhere':
+          '. w hR !',
+      'SELECT 1': '.',
+    },
+    {
+      '{m}; COMMIT; BEGIN; {m}': 'w c b w',
+      'SELECT 1 /*! + 0 */; ROLLBACK AND CHAIN; SELECT * FROM nowhere':
+          '. hR !',
+      '{m}; COMMIT': 'w c',
+    },
+  ],
+];
 
 /// What answers, and through which client.
 enum _Server {
@@ -159,6 +193,7 @@ enum _Act {
   /// that there was one.
   hiddenCommit('hc'),
   hiddenRollback('hr'),
+  hiddenRollbackAndBegin('hR'),
 
   /// SQLite: is refused, and what is open is rolled back with it.
   failsAndRollsBack('f'),
@@ -461,12 +496,20 @@ const _mysqlFamily = {
   // Which the client does not read.
   'SELECT 1 /* /* */; ROLLBACK': '. hr',
   'SELECT "a\\"; COMMIT; BEGIN; "; ROLLBACK': '. hr',
-  r"SELECT 'it\'s'; ROLLBACK /* ; */ AND CHAIN": '. R',
+  r"SELECT 'it\'s'; ROLLBACK /* ; */ AND CHAIN": '. hR',
   r"{m}; SELECT 'it\'s'; ROLLBACK AND # ;"
           '\n CHAIN; {m}':
-      'w . R w',
+      'w . hR w',
   'SELECT 1; {m}; COMMIT; -- the last': '. w c .',
   '{m}; ROLLBACK; /* the last */;': 'w r .',
+  '{m}; ROLLBACK; /*!50000 SELECT 1 */': 'w r .',
+  '{m}; COMMIT; /*!50000 SELECT 1 */': 'w c .',
+  r"{m}; ROLLBACK; 'it\'s'": 'w r !',
+  r"{m}; COMMIT; 'it\'s'": 'w c !',
+  'SELECT 1 /*! + 0 */; ROLLBACK AND -- no\nCHAIN': '. hR',
+  'SELECT 1 /*! + 0 */; {m}; ROLLBACK AND CHAIN; SELECT * FROM nowhere':
+      '. w hR !',
+  "COMMIT; SELECT 1 /*! + 0 */; ROLLBACK; SELECT 'chain'": 'c . hr .',
   '/*! ROLLBACK */': 'hr',
   '/*!50000 ROLLBACK */; {m}': 'hr w',
   '/*!50000 COMMIT */': 'hc',
@@ -571,10 +614,10 @@ END;
           'DISABLE DO BEGIN DELETE FROM {t}_y; COMMIT; END; {m}':
       'd d w',
   // It cannot be read whether these chain, or what they do at all.
-  'ROLLBACK /*!50000 AND CHAIN */': 'R',
+  'ROLLBACK /*!50000 AND CHAIN */': 'hR',
   'ROLLBACK # x\nAND CHAIN': 'R',
-  '/*!50000 ROLLBACK */ AND CHAIN': 'R',
-  '/*!50000 ROLLBACK */ /* x */ AND /* x */ CHAIN; {m}': 'R w',
+  '/*!50000 ROLLBACK */ AND CHAIN': 'hR',
+  '/*!50000 ROLLBACK */ /* x */ AND /* x */ CHAIN; {m}': 'hR w',
   "SELECT 'İİİİİİİİİİİİ'; ROLLBACK; BEGIN; {m}; SELECT 'a\\''": '. r b w .',
   'COMMIT AND CHAIN': 'C',
   'COMMIT AND CHAIN; {m}': 'C w',
@@ -614,7 +657,7 @@ const _mariadb = {
   '$_new BEGIN SELECT 1; END; BEGIN; {m}; ROLLBACK; '
           'BEGIN NOT ATOMIC SELECT 1; END':
       'd d b w r .',
-  'ROLLBACK /*M!50000 AND CHAIN */': 'R',
+  'ROLLBACK /*M!50000 AND CHAIN */': 'hR',
   'CREATE OR REPLACE PROCEDURE {t}_new() BEGIN FOR i IN 1..2 DO SELECT i; '
           'END FOR; ROLLBACK; END; {m}':
       'd w',
@@ -837,6 +880,11 @@ final class _Model {
         if (isOpen) {
           _rollBack();
         }
+      case _Act.hiddenRollbackAndBegin:
+        if (isOpen) {
+          _rollBack();
+        }
+        isOpen = true;
       case _Act.failsAndRollsBack:
         if (isOpen) {
           _rollBack();
