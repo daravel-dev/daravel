@@ -102,8 +102,11 @@ void main() {
     addTearDown(a.close);
     addTearDown(b.close);
     const ttl = Duration(milliseconds: 30);
-    final workerA = ProcessRateLimitStore(a, leaseTtl: ttl);
-    final workerB = ProcessRateLimitStore(b, leaseTtl: ttl);
+    // As above: past it an attempt is let through uncounted, and hits that
+    // are given back are not taken.
+    const timeout = Duration(seconds: 10);
+    final workerA = ProcessRateLimitStore(a, leaseTtl: ttl, timeout: timeout);
+    final workerB = ProcessRateLimitStore(b, leaseTtl: ttl, timeout: timeout);
     for (var i = 0; i < 16; i++) {
       expect((await workerA.attempt('k', 60, decay)).allowed, isTrue);
     }
