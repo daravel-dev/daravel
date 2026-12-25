@@ -440,9 +440,10 @@ void main() {
 
     test('and is only far away is left alone', () async {
       const trip = Duration(milliseconds: 80);
+      var sent = 0;
       driver = MySqlDriver(
         host: '127.0.0.1',
-        port: await farAway(server.port, trip),
+        port: await farAway(server.port, trip, onSent: () => sent++),
         database: 'd',
         username: 'u',
         password: 'p',
@@ -455,15 +456,15 @@ void main() {
         await Future.wait([read(1), read(2)]);
       }
       server.asked.clear();
-      final watch = Stopwatch()..start();
+      sent = 0;
       expect(await Future.wait([for (var i = 0; i < 40; i++) read(i)]), [
         for (var i = 0; i < 40; i++) i,
       ]);
       expect(server.asked.nonNulls, hasLength(40));
       expect(server.kills, 0);
       expect(server.connections, 2);
-      // Alone they would take 20 trips.
-      expect(watch.elapsed, lessThan(trip * 10));
+      // Alone each would be sent after the answer before it: 40.
+      expect(sent, lessThan(20));
     });
 
     for (final stopped in [1, 2]) {
