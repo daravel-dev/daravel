@@ -1700,8 +1700,21 @@ final class Request {
     return converted is T ? converted : null;
   }
 
-  /// Whether [key] is present in the input (even if empty).
-  Future<bool> has(String key) async => _dig(await all(), key) != null;
+  /// Whether [key] is present in the input, even if it is empty or null.
+  Future<bool> has(String key) async {
+    final input = await all();
+    final dot = key.lastIndexOf('.');
+    final parent = dot < 0 ? input : _dig(input, key.substring(0, dot));
+    final last = key.substring(dot + 1);
+    if (parent is Map<Object?, Object?>) {
+      return parent.containsKey(last);
+    }
+    final index = int.tryParse(last);
+    return parent is List<Object?> &&
+        index != null &&
+        index >= 0 &&
+        index < parent.length;
+  }
 
   /// Typed route parameter. Supports `String`, `int`, `double`, `bool`.
   /// Throws [NotFoundHttpException] when missing or unparsable, so a route

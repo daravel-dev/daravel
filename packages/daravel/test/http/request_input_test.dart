@@ -77,6 +77,27 @@ void main() {
       expect(post.queryString('name'), 'Bo');
     });
 
+    test('has() is true for a key sent as null, as in Laravel', () async {
+      final body = Request.fake(
+        method: 'PATCH',
+        path: '/me',
+        body: '{"nickname": null, "address": {"line": null}, "tags": [null]}',
+        headers: const {'content-type': 'application/json'},
+      );
+      for (final key in ['nickname', 'address', 'address.line', 'tags.0']) {
+        expect(await body.has(key), isTrue, reason: key);
+      }
+      for (final key in [
+        'name',
+        'address.city',
+        'nickname.first',
+        'tags.1',
+        'tags.x',
+      ]) {
+        expect(await body.has(key), isFalse, reason: key);
+      }
+    });
+
     test('JSON values keep their types', () async {
       final json = Request.fake(
         method: 'POST',
