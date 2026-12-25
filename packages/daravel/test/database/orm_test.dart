@@ -258,6 +258,18 @@ void main() {
       },
     );
 
+    test('a bool in a column without a cast is read as the number the row '
+        'will hold', () async {
+      final member = Profile()..forceFill({'active': true});
+      expect(member.getAttr<int>('active'), 1);
+      expect(member.getAttr<int?>('active'), 1);
+      expect(member.getAttr<bool>('active'), isTrue);
+      expect(member.getAttr<Object?>('active'), isTrue);
+      member.setAttr('active', false);
+      expect(member.getAttr<num>('active'), 0);
+      expect(() => member.getAttr<String>('active'), throwsA(isA<TypeError>()));
+    });
+
     test(
       'dirty tracking, save, update, refresh, replicate, increment',
       () async {

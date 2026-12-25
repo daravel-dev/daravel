@@ -692,6 +692,10 @@ abstract base class Model extends _ModelHooks {
     if (value is String && value is! R && cast == null && _isTimestamp(key)) {
       return (castDateTime(value) ?? value) as R;
     }
+    // A bool just set is 0 or 1 once the row is read again (SQLite, MySQL).
+    if (value is bool && value is! R && 0 is R) {
+      return (value ? 1 : 0) as R;
+    }
     // Laravel's getDates and `datetime` casts give a Carbon; only an uncast
     // column keeps the driver's text.
     return (value is DatabaseDateTime && (cast != null || _isTimestamp(key))
