@@ -162,23 +162,41 @@ void main() {
         db,
         flushEvery: const Duration(milliseconds: 20),
       );
+      final isHeld = Completer<void>();
       final release = Completer<void>();
-      // Another holder of the one SQLite connection, for a second.
+      // Another holder of the one SQLite connection.
       final holding = app.run(
         () => DB.transaction(() async {
           await DB.table('horizon_monitored_tags').get();
+          isHeld.complete();
           await release.future;
         }),
       );
-      final watch = Stopwatch()..start();
-      for (var i = 0; i < 50; i++) {
-        await store.record(job('j$i'));
-        // The job path never waits for the write.
-        expect(watch.elapsed, lessThan(const Duration(milliseconds: 500)));
+      await isHeld.future;
+      final isWaiting = Completer<void>();
+      addTearDown(
+        db.obstruct((_, {required holdsConnection}) async {
+          if (!isWaiting.isCompleted) {
+            isWaiting.complete();
+          }
+        }),
+      );
+      var recorded = 0;
+      Future<void> record(int jobs) async {
+        for (var i = 0; i < jobs; i++) {
+          await store.record(job('j$recorded'));
+          recorded++;
+        }
       }
-      expect(watch.elapsed, lessThan(const Duration(milliseconds: 500)));
-      // The timer's flush is waiting on the lock meanwhile.
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      await record(1);
+      // The timer's flush comes to the database, and waits there.
+      await isWaiting.future;
+      // The job path never waits for the write. In turns of the event loop, as
+      // a clock counts a machine that halts.
+      unawaited(record(49));
+      await pumpEventQueue();
+      expect(recorded, 50);
       release.complete();
       await holding;
       await store.flush();
