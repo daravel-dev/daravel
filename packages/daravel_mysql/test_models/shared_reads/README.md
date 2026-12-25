@@ -1,0 +1,161 @@
+# The shared reads of MySQL and MariaDB, as a model
+
+TLA+ slices of `DB_MYSQL_SHARED_READS`: reads of several callers that go out in
+one write over one connection of the pool, the `KILL QUERY` for one that holds
+the others up, its second run, and the way of the connection back to the pool;
+and the prepared statements that a connection keeps. TLC tries every order of
+their steps within the bounds below.
+
+They are a drawing of the code, made by hand. What TLC says holds for the
+drawing, within the bounds. Whoever changes one of the functions changes the
+slice as well.
+
+`stamps.txt` names the code of each step, with a hash of it. When that code
+changes, `dart run tool/models.dart --check` (CI) is red and names the step:
+look whether it still does what the code does, change the slice if not, run
+`./check.sh`, then `--stamp=shared_reads`. A stamp says that somebody looked,
+not that the two agree.
+
+```sh
+./check.sh                    # every configuration
+./check.sh One                # one
+./check.sh One NextUserSafe   # one property of it, with a shortest trace if broken
+./mutants.sh                  # each guard is taken out once and must be missed
+./mutants.sh Kept             # those of one configuration
+```
+
+Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
+without it `check.sh` loads release v1.7.4 once into the user's cache. Either
+way its checksum must be a known one. `TLC_HEAP` (2g), `TLC_TIMEOUT` (300s) and
+`TLC_WORKERS` (2) can be set, and `JOBS` (2), how many mutants run at a time.
+
+## The slices
+
+`Shared.tla` has the callers, the connections and the KILL, `Kept.tla` the
+statements of one connection. W is a transaction or a write that wants a
+connection too. "Lost" is how many connections may end, the pool's, one that is
+being opened or that of a KILL; "odd" how often the server, or something in
+between, gives one answer too many or too few; "error" how many reads the server
+refuses; "gone" how many callers are cancelled.
+
+| Configuration | Distinct states | Bounds |
+| --- | ---: | --- |
+| `One` | 611,349 | a pool of one; 2 reads and W; lost 2, odd 1, error 1, gone 1 |
+| `Three` | 3,188,791 | a pool of one; 3 reads and W; lost 1, odd 1, error 1 |
+| `Two` | 1,597,698 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
+| `Live` | 65,170 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
+| `Kept` | 858,584 | 3 texts, 2 of them kept, 3 reads in a batch, 6 sends, 6 numbers; 4 ticks, of which 2 are the minute |
+
+Side by side, with two workers each, they took 67 seconds, which is the time of
+`Three`.
+
+## What holds, within those bounds
+
+`One`, `Three`, `Two`:
+
+- `OwnRows`: nobody gets the rows of another, also when an answer is missing or
+  there is one too many.
+- `ToldOnce`: each caller is told one thing, once.
+- `NextUserSafe`: a KILL stops nobody but a read of the batch it was for.
+- `NoForeignStop`: a read that was stopped for the others is not told so. It
+  runs once more.
+- `NoStaleSend`: nothing is sent for a caller that is gone, or was told
+  something already.
+- `BackOnce`, `NothingUnread`: a connection goes back to the pool once, with
+  nothing unread on it; so it does to the next that runs once more.
+- `AtMost`: no more connections are open, or being opened, than allowed.
+
+`Live`, when the client's own steps and timers come sooner or later, though the
+server may say nothing any more:
+
+- `Heard`: each caller that waits is told something.
+- `ComesBack`: each connection that is lent comes back.
+
+`Kept`:
+
+- `NotClosed`, `OwnText`: nothing runs under a number that was closed, or that
+  the server has given to another text since.
+- `WithinAMinute`: no statement runs that was a minute old when it, or the batch
+  it is in, was begun.
+- `Few`, `Once`: no more are kept than allowed, and each text once.
+- `NoneLeft`: the server holds none that the client neither keeps nor is about to
+  close.
+
+`mutants.sh` breaks each of them at least once.
+
+## What it has found
+
+`NextUserSafe` was broken: a KILL was sent, and its own connection ended before
+the answer. `_killRunningQuery` gave false, as for a KILL that was never sent,
+`_stop` did not look, and the connection went to the next caller, whose statement
+that KILL could stop. Now such a connection is closed (`_Kill.unknown`;
+`KillLost`, mutant `lost`; `shared_reads_test.dart`, "whose KILL was sent before
+its own connection ended"). One whose KILL was never sent is kept, as before.
+
+## Which code a step stands for
+
+By line as of 1.34.0; `stamps.txt` has them by name. *driver* is
+`lib/src/mysql_driver.dart`; *connection*, *pool* are files of
+`lib/src/wire/src/mysql_client/`.
+
+| Step of `Shared` | Code |
+| --- | --- |
+| `Ask` | driver 1728 `_withConnection`, 1772 `_onReady`, 1870 `_onNext`; pool 354 `takeReady` |
+| `Open`, `Live` | pool 383 `_getFreeConnection`, 712 `_mayOpen`, 750 `_wakeNextWaiter` |
+| `Opened`, `OpenFails` | pool 433 `_createAndTrackConnection`; driver 2407 `_whenFree` |
+| `WaitOver` | driver 2513 `_watchWaits` |
+| `Use`, `Together`, `Alone` | driver 2138 `_goTogether`, 2871 `_SharedRead.goInto`; connection 4215 `ReadBatch.send` |
+| `Read`, `Result` | connection 4312 `ReadBatch.packet`, 4343 `_answered`; driver 2326 `_finish`, 2860 `wasStopped` |
+| `Ended`, `Over`, `AfterKill` | connection 4391 `ReadBatch._end`; driver 2196 `ended` in `_goTogether` |
+| `Fail` | connection 4411 `ReadBatch.fail`, 3013 `_forceClose` |
+| `HandOn` | driver 1988 `_handOn` |
+| `Back` | pool 557 `_releaseConnection`, 583 `_returnConnection`, 690 `_retireConnection` |
+| `Look` | driver 2273 `_lookAtSent` |
+| `KillSent`, `KillRefused`, `KillSeen`, `KillLost` | connection 2549 `_killRunningQuery`, 4258 `ReadBatch.stop`; driver 1036 `_mayKill` |
+| `KillLate`, `Stopped` | driver 2309 `_stop` |
+| `Late` | connection 4274 `ReadBatch._tellLate`; driver 2187 `onLate`, 2894 `_SharedRead.next` |
+| `LateAlone` | connection 2484 `_stopCommand` |
+| `Grace` | connection 4302 `ReadBatch._tooLate` |
+| `Lost` | connection 3013 `_forceClose` |
+
+`Serve`, `Odd`, `KillRuns` and `StaleRuns` are the server's, `Gone` the
+application's.
+
+| Step of `Kept` | Code |
+| --- | --- |
+| `One` | connection 2277 `_getOrCreateAutoPreparedStmt`, 2307 `_knownStmt`, 3579 `_isOld` |
+| `Prepared` | connection 2277 `_getOrCreateAutoPreparedStmt` |
+| `Refused` | connection 2609 `_prepareMakingRoom` |
+| `Begin`, `Add` | connection 1399 `readTogether`, 4198 `ReadBatch.add` |
+| `Go` | connection 4215 `ReadBatch.send`, 1442 `_send` |
+| `Alter` | connection 2392 `_invalidateAutoPreparedStmts` |
+
+## What it takes for granted
+
+- A KILL that comes while the session waits for a command, or has only the PING
+  to answer, stops nothing.
+- When the server has answered the KILL, it has done it.
+- The number of a session is not given again while a KILL for it is on its way.
+- What comes behind the answer to the PING comes with it. An answer too many
+  that comes after that, when the next statement is out, is taken for its answer.
+- `DB_QUERY_TIMEOUT` is set. Without it nobody is told that a server says nothing
+  any more, and neither `Heard` nor `ComesBack` holds.
+- What the client does between two events is one step, as Dart runs it to its end
+  first.
+
+## What it does not say
+
+- Nothing about when a KILL is worth it (`_endSooner`, the budget, how long a
+  read has taken before): in the model it may come at any time, once for each
+  place in the batch.
+- Nothing about which reads may share. Those left behind, as their statement is
+  not prepared on that connection, can be any.
+- Nothing about the columns of an answer, by which the client can see sooner that
+  it is not the right one.
+- A read alone, or a transaction, is one statement here, and its own time limit
+  one step: its KILL is that of every statement, and older than the shared reads.
+- Nothing about the `SELECT 1` after an error and after a long rest, how old a
+  connection may be, the pause after a refusal, or closing the pool.
+- In `Kept`, nothing about a statement whose time is up while it is prepared, nor
+  about streamed rows. After a lost connection it begins anew.
+- No recorded run of the client has been put beside it.

@@ -1,0 +1,59 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel_mysql/lib/src/mysql_driver.dart
+  6900857e9f0e MySqlDriver._withConnection: Shared.Ask
+  1427f29b100d MySqlDriver._onReady: Shared.Ask Shared.Back
+  749fa186dc2b MySqlDriver._onNext: Shared.Ask Shared.Use Shared.HandOn
+  8bcc6d97486a MySqlDriver._handOn: Shared.HandOn
+  ae239e9f916f MySqlDriver._sharedRead: Shared.Use
+  4bc231f1f313 MySqlDriver._goTogether: Shared.Use Shared.Together Shared.Ended Shared.Over Shared.AfterKill Shared.Late
+  a2e379ef635f MySqlDriver._lookAtSent: Shared.Look
+  c36e745207d4 MySqlDriver._stop: Shared.Stopped Shared.KillLate Shared.KillLost
+  d3631aeb1fba MySqlDriver._finish: Shared.Result
+  5a3974400de7 MySqlDriver._dropReaders: Shared.Use
+  b04317e7c2c8 MySqlDriver._whenFree: Shared.Opened Shared.OpenFails Shared.Use
+  9863f66da703 MySqlDriver._watchWaits: Shared.WaitOver
+  1b6c6c278bc6 MySqlDriver._endWait: Shared.WaitOver
+  5c5eb9f67b70 MySqlDriver._mayKill: Shared.KillRefused
+  985176251ab0 _SharedRead.wasStopped: Shared.Result
+  c8e724c3232e _SharedRead.goInto: Shared.Use Shared.Together
+  6836d9b726a8 _SharedRead.next: Shared.Late Shared.HandOn
+  e4ee1c6b56f1 _SharedRead.checkTime: Shared.Late
+  556ab0d9a2d0 _SharedRead.within: Shared.LateAlone
+
+packages/daravel_mysql/lib/src/wire/src/mysql_client/connection.dart
+  04fc43ddf4fa ReadBatch.add: Kept.Add
+  9b8cacaa6da3 ReadBatch.send: Shared.Together Shared.Grace Kept.Go
+  9595e29779cf ReadBatch.stop: Shared.KillLost
+  f76789c1852c ReadBatch._tellLate: Shared.Late
+  80c49f38eabd ReadBatch._tooLate: Shared.Grace
+  c16d5204628a ReadBatch.packet: Shared.Read
+  242bf4c32313 ReadBatch._answered: Shared.Read
+  f7da35fc5f81 ReadBatch._end: Shared.Ended
+  3080bdd325b1 ReadBatch.fail: Shared.Fail
+  b0723f80e82b MySQLConnection.isFree: Shared.HandOn Shared.Use
+  c0a69cfd05cf MySQLConnection.readTogether: Kept.Begin
+  ad4e9d8915fb MySQLConnection._await: Shared.Alone Shared.Together
+  171303cb7698 MySQLConnection._onSocketData: Shared.Read Shared.Ended
+  ce6bcfc4b3d0 MySQLConnection._forceClose: Shared.Closed Shared.Lost Shared.Fail
+  fef5c5ebeb01 MySQLConnection._killRunningQuery: Shared.KillSent Shared.KillRefused Shared.KillSeen Shared.KillLost
+  ccaed7b29d4c MySQLConnection._stopCommand: Shared.LateAlone
+  43ae62c4fecf MySQLConnection._send: Kept.Send
+  328c86d6094d MySQLConnection._getOrCreateAutoPreparedStmt: Kept.One Kept.Prepared
+  df6b884540b3 MySQLConnection._knownStmt: Kept.One Kept.Add
+  50c95dfd360a MySQLConnection._prepareMakingRoom: Kept.Refused
+  9a300a64ca96 MySQLConnection._invalidateAutoPreparedStmts: Kept.Alter
+  d450e9ce9484 PreparedStmt._isOld: Kept.Old
+
+packages/daravel_mysql/lib/src/wire/src/mysql_client/pool.dart
+  4e4a125052df MySQLConnectionPool.takeReady: Shared.Ask
+  680944da0b37 MySQLConnectionPool._getFreeConnection: Shared.Open Shared.Opened
+  98a28f227082 MySQLConnectionPool._queue: Shared.Open
+  09346a9f492b MySQLConnectionPool._createAndTrackConnection: Shared.Opened Shared.OpenFails Shared.Lost
+  dba34f32fa44 MySQLConnectionPool._releaseConnection: Shared.Back
+  b762bb198fc3 MySQLConnectionPool._returnConnection: Shared.Back
+  e166738eeefd MySQLConnectionPool._retireConnection: Shared.Back
+  c124c38096df MySQLConnectionPool._nextWaiter: Shared.Back
+  f759c00e80b0 MySQLConnectionPool._wakeNextWaiter: Shared.Open
+  29e56ab64074 MySQLConnectionPool._mayOpen: Shared.Live
