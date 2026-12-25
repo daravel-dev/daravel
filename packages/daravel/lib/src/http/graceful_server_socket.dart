@@ -29,19 +29,51 @@ import 'server_engine.dart';
 /// load balancer, a reverse proxy).
 final class GracefulServerSocket extends StreamView<Socket>
     implements ServerSocket {
-  GracefulServerSocket._(this._inner, this._more, this._connections)
-    : super(_connections.stream);
+  GracefulServerSocket._(
+    this._inner,
+    this._more,
+    this._connections,
+    this._wrap, {
+    required this._backlog,
+    required this._listensLess,
+  }) : _others = _more.length,
+       super(_connections.stream);
 
-  /// How many times one isolate listens on a port it binds shared.
+  /// How many times one isolate listens at most on a port it binds shared.
   ///
-  /// `dart:io` accepts at most 16 connections for a listener before the
-  /// isolate has been through everything else that waits for it. With a
-  /// burst of requests to read that is a long way round, and the connections
-  /// arrive faster: the kernel's queue filled up and stayed full, where a
-  /// connection waits for seconds and nothing can refuse it, or is dropped.
-  /// Each listener adds 16. More of them than this accept connections
+  /// `dart:io` reports at most [_ofOne] connections to a listener before the
+  /// isolate has been through everything else that waits for it. Beside many
+  /// requests on kept connections that is a long way round, and the
+  /// connections arrive faster: they wait in the kernel's queue, for seconds,
+  /// where nothing can refuse them, or are dropped.
+  /// Each listener adds as many. More of them than this accept connections
   /// faster than the isolate can read their requests.
+  ///
+  /// Who has not much to do listens once (on Linux): there the event handler of
+  /// `dart:io` reports a connection until it is accepted, to one listener after
+  /// the other. So each of them asked the kernel four times for the one
+  /// connection, and that was a quarter to a third of what a new connection
+  /// costs. The others are bound and do not listen, which costs nothing, until
+  /// connections wait ([_look]).
+  ///
+  /// They are closed again, and not paused: `dart:io` goes on to accept
+  /// connections for a listener that is paused, and nobody gets to see them.
   static const int listeners = 4;
+
+  /// How many connections `dart:io` reports to one listener before that has
+  /// accepted one (the tokens of a listening socket in the SDK's
+  /// `eventhandler.h`).
+  static const int _ofOne = 4;
+
+  /// A turn of the event loop that is so long is a long way round.
+  ///
+  /// A [_pace] takes up to 2 ms by itself: with that all would listen nearly
+  /// all the time. With 4 ms the last hundredth of the new connections waited
+  /// half as long again beside 32 busy ones.
+  static const Duration _longTurn = Duration(milliseconds: 3);
+
+  /// How long nobody has to have waited until one listener is enough.
+  static const Duration _calm = Duration(milliseconds: 250);
 
   /// How many connections are handed on in one [_pace], unless [isHurried].
   ///
@@ -90,6 +122,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     bool shared = false,
     int backlog = ServeOptions.listenBacklog,
     Socket Function(Socket connection)? wrap,
+    @visibleForTesting bool? isLinux,
   }) async {
     // Bound first: nothing to leak if it fails.
     final inner = await ServerSocket.bind(
@@ -121,28 +154,119 @@ final class GracefulServerSocket extends StreamView<Socket>
     // Closed by finish() (or close(), which HttpServer.close calls).
     // ignore: close_sinks
     final connections = StreamController<Socket>();
-    final socket = GracefulServerSocket._(inner, more, connections);
-    for (final listener in [inner, ...more]) {
-      socket._subscriptions.add(
-        listener.listen(
-          (connection) {
-            socket._accepted++;
-            socket._arrived(wrap == null ? connection : wrap(connection));
-          },
-          onError: connections.addError,
-          onDone: () => socket._accepting = false,
-        ),
-      );
+    final socket = GracefulServerSocket._(
+      inner,
+      more,
+      connections,
+      wrap,
+      backlog: backlog,
+      listensLess: isLinux ?? Platform.isLinux,
+    );
+    socket._listenTo(inner, onDone: () => socket._accepting = false);
+    if (!socket._listensLess) {
+      socket._listenMore();
     }
     return socket;
   }
 
+  void _listenTo(ServerSocket listener, {void Function()? onDone}) {
+    final wrap = _wrap;
+    _subscriptions[listener] = listener.listen(
+      (connection) {
+        _accepted++;
+        _arrived(wrap == null ? connection : wrap(connection));
+      },
+      onError: _connections.addError,
+      onDone: onDone,
+    );
+  }
+
+  /// Has all [listeners] listen.
+  void _listenMore() {
+    _sinceWaiting
+      ..reset()
+      ..start();
+    if (_isMore || _others == 0 || _closing != null) {
+      return;
+    }
+    _isMore = true;
+    _more.forEach(_listenTo);
+  }
+
+  /// Has one listener listen, and binds the others for the next time.
+  ///
+  /// Who has connected stays in the kernel's queue, which is one for all.
+  Future<void> _listenLess() async {
+    _isMore = false;
+    for (final socket in _more) {
+      unawaited(_subscriptions.remove(socket)?.cancel());
+    }
+    _more.clear();
+    try {
+      while (_more.length < _others && _closing == null) {
+        final socket = await ServerSocket.bind(
+          address,
+          port,
+          shared: true,
+          backlog: _backlog,
+        );
+        _more.add(socket);
+        if (_isMore) {
+          _listenTo(socket);
+        }
+      }
+    } on Object {
+      // It has fewer, then: those that listen go on.
+    }
+  }
+
+  /// Looks at what came in the last turn of the event loop, or in [_pace] if
+  /// that was longer. As many as one listener is told of in a turn, and a long
+  /// one: others wait in the kernel.
+  void _look() {
+    final came = _accepted - _acceptedBefore;
+    if (came >= _ofOne && _turnTime.elapsed >= _longTurn) {
+      _listenMore();
+    } else if (_isMore &&
+        _listensLess &&
+        _binding == null &&
+        _sinceWaiting.elapsed >= _calm) {
+      _binding = _listenLess().whenComplete(() => _binding = null);
+    }
+  }
+
+  /// Begins what [_look] looks at, with [came] connections already.
+  void _startPortion({int came = 0}) {
+    _acceptedBefore = _accepted - came;
+    _turnTime
+      ..reset()
+      ..start();
+    _portion = Timer(_pace, _nextPortion);
+  }
+
+  int _acceptedBefore = 0;
+  final Stopwatch _turnTime = Stopwatch();
+  final Stopwatch _sinceWaiting = Stopwatch();
+
   final ServerSocket _inner;
 
-  /// The other [listeners] on the port of [_inner].
+  /// The other [listeners] on the port of [_inner], [_others] of them. They
+  /// listen while it [_isMore].
   final List<ServerSocket> _more;
+  final int _others;
+  bool _isMore = false;
+
+  /// Whether one listener is enough at times. Elsewhere than on Linux all
+  /// listen all the time: Windows accepts in another way, and on macOS nobody
+  /// has measured it.
+  final bool _listensLess;
+
+  /// While [_listenLess] binds.
+  Future<void>? _binding;
+  final int _backlog;
+  final Socket Function(Socket connection)? _wrap;
   final StreamController<Socket> _connections;
-  final List<StreamSubscription<Socket>> _subscriptions = [];
+  final Map<ServerSocket, StreamSubscription<Socket>> _subscriptions = {};
   bool _accepting = true;
   int _accepted = 0;
 
@@ -161,6 +285,9 @@ final class GracefulServerSocket extends StreamView<Socket>
   bool _isHurried = false;
   set isHurried(bool value) {
     _isHurried = value;
+    if (value) {
+      _listenMore();
+    }
     // Not at a stop: in its last call to refuse them takes the time in which
     // others connect, and it would not see its end; and after it
     // [refuseRest] is for that.
@@ -190,7 +317,9 @@ final class GracefulServerSocket extends StreamView<Socket>
       _connections.add(connection);
       return;
     }
-    _portion ??= Timer(_pace, _nextPortion);
+    if (_portion == null) {
+      _startPortion(came: 1);
+    }
     if (_handed < portion && _waiting.isEmpty) {
       _handed++;
       _connections.add(connection);
@@ -205,10 +334,11 @@ final class GracefulServerSocket extends StreamView<Socket>
   void _nextPortion() {
     _portion = null;
     _handed = 0;
+    _look();
     if (_waiting.isEmpty) {
       return;
     }
-    _portion = Timer(_pace, _nextPortion);
+    _startPortion();
     while (_handed < portion && _waiting.isNotEmpty) {
       _handed++;
       _connections.add(_waiting.removeFirst());
@@ -348,6 +478,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     _lookForRoom();
     _isLastCall = true;
     if (_waiting.length < _roomUntil) {
+      _listenMore();
       final half = within ~/ 2;
       await _takeIn(half < lastCall ? half : lastCall);
     }
@@ -470,17 +601,20 @@ final class GracefulServerSocket extends StreamView<Socket>
 
   /// How many connections `dart:io` reports to all of the [listeners] of an
   /// isolate before it has accepted one.
-  static const int _reported = 16;
+  static const int _reported = listeners * _ofOne;
 
   /// `kMinIssuedAccepts` in the SDK's `eventhandler_win.h`.
   static const int _acceptedAhead = 5;
 
   Future<void> _closeListeners() {
+    Future<void> close() => Future.wait([
+      _inner.close(),
+      for (final socket in _more) socket.close(),
+    ]);
+    // To bind the port while it is being closed could open it anew.
+    final binding = _binding;
     return _closing ??=
-        Future.wait([
-          _inner.close(),
-          for (final socket in _more) socket.close(),
-        ]).then<void>(
+        (binding == null ? close() : binding.then((_) => close())).then<void>(
           (_) {},
           // Closing a listening socket that is gone already changes nothing:
           // shared by every caller, this future never fails.
@@ -513,7 +647,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     _portion?.cancel();
     _letGo(); // The server closes them unread anyway.
     await _closeListeners();
-    for (final subscription in _subscriptions) {
+    for (final subscription in _subscriptions.values) {
       await subscription.cancel();
     }
     _subscriptions.clear();
