@@ -912,4 +912,26 @@ void activitylogTests({String? databaseUrl}) {
       expect(await activities(), isEmpty);
     });
   });
+
+  test('forceDelete is logged as deleted, of a trashed row too', () async {
+    final app = await migrated();
+    await app.run(() async {
+      for (final trashed in [false, true]) {
+        final post = await LoggedPost.definition.query().create({
+          'title': 'Force me',
+          'secret': 'hidden',
+        });
+        if (trashed) {
+          await post.delete();
+        }
+        await Activity.query().delete();
+        await post.forceDelete();
+        final logged = (await activities()).single;
+        expect(logged.event, 'deleted');
+        expect(logged.description, 'deleted');
+        expect(logged.subjectId, post.key);
+        expect(logged.properties['old'], containsPair('title', 'Force me'));
+      }
+    });
+  });
 }

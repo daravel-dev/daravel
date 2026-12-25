@@ -114,6 +114,11 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
   @override
   Future<bool?> deleting(T model) => _findCauser(model, 'deleted');
 
+  /// `deleted` for Spatie: Laravel fires `deleting` and `deleted` for a
+  /// `forceDelete()` too, Daravel events of their own.
+  @override
+  Future<bool?> forceDeleting(T model) => _findCauser(model, 'deleted');
+
   @override
   Future<bool?> restoring(T model) => _findCauser(model, 'restored');
 
@@ -143,6 +148,9 @@ final class ActivityLogObserver<T extends Model> extends ModelObserver<T> {
 
   @override
   Future<bool?> deleted(T model) => _record(model, 'deleted');
+
+  @override
+  Future<bool?> forceDeleted(T model) => _record(model, 'deleted');
 
   @override
   Future<bool?> restored(T model) => _record(model, 'restored');
