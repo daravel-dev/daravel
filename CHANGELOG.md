@@ -107,6 +107,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Resources: `additional({'meta': {...}})` adds to the `meta` of a paginator, and `{'links': {...}}` to its `links`, as in Laravel. It took their place, so `current_page`, `total` and `next` were missing from the answer. The same holds for `withMeta` and `additional` with a map under one key; of two plain values the one of `additional` stays.
 - PostgreSQL: a model or a row with a `time` or an `interval` column can be sent as JSON: `"03:04:05"`, `"1 day 02:03:04"`, the text of the server, as in Laravel. It was a `500` ("Converting object to an encodable object failed"). `Cast.string` reads that text too, and not `Time(03:04:05.000)`.
 - PostgreSQL: `Cast.json` reads a plain string from a `json` or `jsonb` column (`"hello"`), as it does from the other databases. It stored one and failed when it read it, with a `FormatException`.
+- The guide says what a raw cron expression with a step on `*` and a day of the week does: `0 0 */2 * 1` runs when the day matches both, as in cron, and not either as in Laravel.
 
 ## 1.33.1
 

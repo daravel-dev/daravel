@@ -820,7 +820,7 @@ loop yang menambahkan key baru setiap kali membuatnya terus membesar
 selama isolate hidup.
 
 ## Penjadwalan
-<!-- sha256:e64f8e73087a -->
+<!-- sha256:4173b1c40c34 -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -911,6 +911,12 @@ Seperti di cron dan Laravel, task yang membatasi tanggal dan juga hari dalam
 minggu berjalan pada setiap hari yang cocok dengan salah satunya:
 `monthlyOn(31).weekdays()` berjalan pada setiap hari kerja dan pada tanggal 31.
 Pakai `when(...)` untuk hari yang harus cocok dengan keduanya.
+
+Pengecualiannya adalah field ekspresi mentah yang diawali `*`: seperti di cron
+sendiri, harinya harus cocok dengan keduanya. `cronExpression('0 0 */2 * 1')`
+berjalan pada hari Senin yang bertanggal ganjil, sedangkan Laravel
+menjalankannya pada setiap tanggal ganjil dan setiap hari Senin. Tulis `1-31/2`
+sebagai ganti `*/2` untuk hari-hari seperti di Laravel.
 
 ### Task sub-menit
 <!-- sha256:a6c0b13bb4b3 -->

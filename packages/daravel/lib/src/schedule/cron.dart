@@ -54,9 +54,10 @@ final class CronExpression {
       _field(fields[2], 1, 31, const {}),
       _field(fields[3], 1, 12, _monthNames),
       _field(fields[4], 0, 7, _dayNames).map((d) => d == 7 ? 0 : d).toSet(),
-      // Vixie cron, and Laravel's cron-expression: when both day fields
-      // are restricted a day matches either of them, not both. `?` leaves
-      // its field unrestricted, as `*` does.
+      // When both day fields are restricted a day matches either of them, not
+      // both. `?` leaves its field unrestricted, as `*` does, and so does a
+      // step on it (`*/2`): as in Vixie cron, where Laravel's cron-expression
+      // takes `*/2` for a restriction.
       eitherDay: _restricted(fields[2]) && _restricted(fields[4]),
     );
   }
@@ -65,7 +66,7 @@ final class CronExpression {
       !field.startsWith('*') && field != '?';
 
   /// Whether [time]'s day satisfies the day-of-month and day-of-week
-  /// fields: both when one of them is `*`, either when both are set.
+  /// fields: both when one of them begins with `*`, either when both are set.
   bool _dayMatches(DateTime time) {
     final byDate = _days.contains(time.day);
     final byWeekday = _weekdays.contains(time.weekday % 7);

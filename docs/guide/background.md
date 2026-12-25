@@ -823,6 +823,11 @@ As in cron and Laravel, a task with both a day of the month and days of the week
 runs on every day that matches either: `monthlyOn(31).weekdays()` runs on each
 weekday and on the 31st. Use `when(...)` for a day that has to match both.
 
+A field of a raw expression that begins with `*` is the exception: as in cron
+itself, the day has to match both then. `cronExpression('0 0 */2 * 1')` runs on
+a Monday with an odd date, where Laravel runs it on every odd date and on every
+Monday. Write `1-31/2` instead of `*/2` for the days of Laravel.
+
 ### Sub-minute tasks
 
 As in Laravel 10.x and later, a task can run more than once a minute:
