@@ -234,13 +234,15 @@ String? _told(
   if (error == null && ran.hasFailed && dialect == SqlDialect.postgres) {
     return 'A FAILED SCRIPT IS TOLD AS SAVED: it ran $ran';
   }
-  // PostgreSQL has one tag for a ROLLBACK and for one to a savepoint, and MySQL
-  // says that nothing is open, but not how it ended: there the text has to.
+  // PostgreSQL has one tag for a ROLLBACK, for one that begins the next and for
+  // one to a savepoint, and MySQL says that nothing is open, but not how it
+  // ended: there the text has to.
   final isUnsaid =
       !tellsEach ||
       (isMySql
           ? RegExp('rollback|call|execute', caseSensitive: false).hasMatch(sql)
-          : ran.all.contains(EndStepKind.goesBack));
+          : ran.all.contains(EndStepKind.goesBack) ||
+                ran.all.contains(EndStepKind.rollsBackAndBegins));
   if (error != null && !isLost && !ran.hasFailed && !(isUnsaid && isUnread)) {
     return 'saved work is told as lost: it ran $ran; $said';
   }

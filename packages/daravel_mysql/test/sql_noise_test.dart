@@ -65,13 +65,19 @@ void main() {
 
 /// The number of what the connection with [id] has run last.
 Future<int> _lastOn(DatabaseManager asking, Object? id) async {
-  final [{'last': last}] = await asking.select(
-    'SELECT c.EVENT_ID AS last FROM performance_schema.threads AS t '
-    'JOIN performance_schema.events_statements_current AS c '
-    'ON c.THREAD_ID = t.THREAD_ID WHERE t.PROCESSLIST_ID = ?',
-    [id],
-  );
-  return int.parse('$last');
+  while (true) {
+    final rows = await asking.select(
+      'SELECT c.EVENT_ID AS last FROM performance_schema.threads AS t '
+      'JOIN performance_schema.events_statements_current AS c '
+      'ON c.THREAD_ID = t.THREAD_ID WHERE t.PROCESSLIST_ID = ? '
+      'ORDER BY c.EVENT_ID DESC LIMIT 1',
+      [id],
+    );
+    // The server leaves out a row that it is writing.
+    if (rows case [{'last': final last}]) {
+      return int.parse('$last');
+    }
+  }
 }
 
 /// What the connection with [id] has run behind the number [from].
