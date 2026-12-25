@@ -2646,8 +2646,17 @@ final class DateRule extends Rule {
     'format': 'date-time',
   };
   @override
-  String? passes(ValidationContext c) =>
-      parseDate(c.value) == null ? 'date' : null;
+  String? passes(ValidationContext c) {
+    final value = c.value;
+    if (parseDate(value) == null) {
+      return 'date';
+    }
+    // The years of PHP's `checkdate` begin at 1; [DateTime] knows a year 0.
+    final year = value is String
+        ? _dateFields.firstMatch(value.trim())?.group(1)
+        : null;
+    return year == null || int.parse(year) > 0 ? null : 'date';
+  }
 }
 
 // One part of a relative date, as `strtotime` reads it: a keyword, a

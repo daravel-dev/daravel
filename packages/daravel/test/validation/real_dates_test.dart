@@ -40,6 +40,19 @@ void main() {
     });
   }
 
+  test('there is no year 0, but a date of it can be compared, as in '
+      'Laravel', () async {
+    Future<bool> passes(String day, String rule) async =>
+        (await Validator({'day': day}, {'day': rule}).run()).isEmpty;
+    for (final day in ['0000-01-01', '0000-06-15 10:00', '-000001-01-01']) {
+      expect(await passes(day, 'date'), isFalse, reason: day);
+      expect(await passes(day, 'before:2025-01-01'), isTrue, reason: day);
+    }
+    for (final day in ['0001-01-01', '00010101', '+002026-01-01']) {
+      expect(await passes(day, 'date'), isTrue, reason: day);
+    }
+  });
+
   test('a typed read of the validated data does not turn it into another '
       'day', () async {
     final validator = Validator({'day': '2025-02-29'}, {'day': 'string'});
