@@ -110,4 +110,29 @@ void laravelRowsTests(DatabaseOpener open) {
       5,
     ]);
   });
+
+  group('a JSON path to a value that is no list', () {
+    setUp(() async {
+      await db.table('lr_users').where('id', 3).update({'meta': '{"a":"id"}'});
+      await db.table('lr_users').where('id', 1).update({
+        'meta': '{"a":["id","en"]}',
+      });
+    });
+
+    test('whereJsonContains looks at it', () async {
+      Future<List<Object?>> holding(Object? value) =>
+          ids(users().whereJsonContains('meta->a', value).orderBy('id'));
+      expect(await holding('id'), [1, 3]);
+      expect(await holding('null'), [5]);
+      expect(await holding(null), [2]);
+    });
+
+    test('whereJsonLength does not fail over a string', () async {
+      if (db.dialectOf() == SqlDialect.postgres) {
+        // "cannot get array length of a scalar", as with Laravel's SQL.
+        return;
+      }
+      expect(await ids(users().whereJsonLength('meta->a', 2)), [1]);
+    });
+  });
 }

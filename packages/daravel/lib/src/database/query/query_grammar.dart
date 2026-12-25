@@ -1617,9 +1617,6 @@ final class SqliteQueryGrammar extends QueryGrammar {
     bool not,
     Compilation c,
   ) {
-    if (kind == 'length') {
-      return 'json_array_length(${wrap(column)}) $operator ${c.bind(value)}';
-    }
     // With its path, not through `json_extract`, which gives a string as
     // bare text that is no JSON.
     final (target, path) = column.contains('->')
@@ -1628,12 +1625,15 @@ final class SqliteQueryGrammar extends QueryGrammar {
     final json = path.isEmpty
         ? target
         : "$target, '${QueryGrammar.jsonPath(path)}'";
+    if (kind == 'length') {
+      return 'json_array_length($json) $operator ${c.bind(value)}';
+    }
     final candidate = value is Map || value is List
         ? jsonDecode(jsonEncode(value))
         : value;
     // NULL where there is nothing to look in, as PostgreSQL and MySQL
     // answer: neither the condition nor its negation holds then.
-    return '${not ? 'NOT ' : ''}CASE WHEN ${wrap(column)} IS NOT NULL '
+    return '${not ? 'NOT ' : ''}CASE WHEN json_type($json) IS NOT NULL '
         'THEN ${_contains(json, 'json_type($json)', candidate, 0, c)} END';
   }
 
@@ -1807,11 +1807,15 @@ final class PostgresQueryGrammar extends QueryGrammar {
     bool not,
     Compilation c,
   ) {
+    // The JSON at the path, not its text: a string is no JSON as bare text.
+    final text = wrap(column);
+    final last = column.contains('->') ? text.lastIndexOf('->>') : -1;
+    final json = last < 0 ? text : text.replaceRange(last, last + 3, '->');
     if (kind == 'length') {
-      return 'jsonb_array_length((${wrap(column)})::jsonb) $operator ${c.bind(value)}';
+      return 'jsonb_array_length(($json)::jsonb) $operator ${c.bind(value)}';
     }
     final candidate = c.bind(jsonEncode(value));
-    return '${not ? 'NOT ' : ''}((${wrap(column)})::jsonb @> $candidate::jsonb)';
+    return '${not ? 'NOT ' : ''}(($json)::jsonb @> $candidate::jsonb)';
   }
 
   @override

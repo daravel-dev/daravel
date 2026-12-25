@@ -72,6 +72,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Query builder: `where` inside a join closure with `null` is `IS NULL`, and with `!=` or `<>` `IS NOT NULL`, as everywhere else and in Laravel: `join('posts', (j) => j.on(...).where('posts.deleted_at', '=', null))`. It was written `= NULL`, which holds for no row, so an inner join gave nothing and a left join empty columns. A `DB.raw` value there is written into the SQL; it was refused by the driver.
 - Query builder: `orWhere` with a map of several entries is one group, as in Laravel. `orWhere({'a': 1, 'b': 2}).where('c', 3)` was `a = 1 OR b = 2 AND c = 3`, where the last condition held for `b` alone; it is `(a = 1 OR b = 2) AND c = 3`.
 - MySQL and MariaDB: `whereNull('meta->a')` finds a JSON `null` too, and `whereNotNull` leaves it out, as in Laravel and as SQLite and PostgreSQL do. `{"a": null}` counted as a value.
+- PostgreSQL: `whereJsonContains('meta->lang', 'id')` works when the path holds a plain string in some row. The query failed with "invalid input syntax for type json" (22P02), since the value was read as text. SQLite: `whereJsonLength` over such a row no longer fails with "malformed JSON". On both, `whereJsonContains(path, null)` finds a JSON `null`, as on MySQL and in Laravel.
 
 ## 1.33.1
 
