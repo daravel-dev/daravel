@@ -2817,7 +2817,7 @@ sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
 
 ## Mengakhiri transaksi dengan SQL
-<!-- sha256:ec5a057291bc -->
+<!-- sha256:1809cf32dcb0 -->
 
 Selesaikan body `DB.transaction` untuk commit, dan lempar exception untuk
 rollback. Untuk rollback tanpa error bagi pemanggil, lempar exception buatan
@@ -2845,6 +2845,10 @@ itu
   `DB.afterRollback` berjalan, sebab yang sudah hilang tidak boleh dikira tersimpan.
   `COMMIT` tanpa transaksi yang terbuka tidak menyimpan apa pun: `ROLLBACK; COMMIT`
   dihitung sebagai `ROLLBACK`.
+
+Di MySQL dan MariaDB, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, dan sejenisnya sudah
+menyimpan yang dikerjakan sebelumnya, jadi `ROLLBACK` sesudahnya tidak menemukan
+apa pun untuk dibatalkan dan menjadi error itu walaupun pekerjaannya tersimpan.
 
 Error yang sama muncul setelah `COMMIT` yang dijawab PostgreSQL dengan `ROLLBACK`
 karena statement sebelumnya gagal, dan bila tidak ada yang tahu bagaimana

@@ -2806,6 +2806,10 @@ itu
   `COMMIT` tanpa transaksi yang terbuka tidak menyimpan apa pun: `ROLLBACK; COMMIT`
   dihitung sebagai `ROLLBACK`.
 
+Di MySQL dan MariaDB, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, dan sejenisnya sudah
+menyimpan yang dikerjakan sebelumnya, jadi `ROLLBACK` sesudahnya tidak menemukan
+apa pun untuk dibatalkan dan menjadi error itu walaupun pekerjaannya tersimpan.
+
 Error yang sama muncul setelah `COMMIT` yang dijawab PostgreSQL dengan `ROLLBACK`
 karena statement sebelumnya gagal, dan bila tidak ada yang tahu bagaimana
 transaksinya berakhir: bila diakhiri oleh procedure MySQL atau MariaDB, atau oleh

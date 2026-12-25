@@ -2645,6 +2645,10 @@ script of `DB.unprepared`, has ended the transaction itself. Then
   gone is not to be taken for saved. A `COMMIT` with nothing open saves nothing:
   `ROLLBACK; COMMIT` counts as the `ROLLBACK`.
 
+On MySQL and MariaDB a `CREATE`, `ALTER`, `DROP`, `TRUNCATE` and the like has saved
+what came before it, so a `ROLLBACK` behind it finds nothing to take back and is
+that error although the work is saved.
+
 The same error comes after a `COMMIT` that PostgreSQL answered with `ROLLBACK`,
 since a statement before it had failed, and where nobody can say how the
 transaction ended: when a procedure of MySQL or MariaDB ended it, or a block of
