@@ -82,7 +82,8 @@ final class _Proxy {
   String mode = 'whole';
 
   /// What becomes of a cancel request: `pass`, `refuse` (closed before it is
-  /// read), `swallow` (never handed on, never closed), `late` (handed on
+  /// read), `swallow` (never handed on, never closed), `held` (handed on when
+  /// the proxy is healed), `late` (handed on
   /// after [cancelWait]), `linger` (handed on, and its connection closed only
   /// after [cancelWait]).
   String cancel = 'pass';
@@ -236,6 +237,8 @@ final class _Link {
           end();
         case 'late':
           await Future<void>.delayed(proxy.cancelWait);
+        case 'held':
+          await Future.any([proxy.healed.future, _over.future]);
       }
       if (_ended) {
         return;

@@ -593,11 +593,14 @@ void main() {
 
   test('A cancel that comes when its read has ended, and hits the one behind '
       'it: that one runs once more, and nobody is told', () async {
+    // The reads 0 and 901 wait for a lock each, so nothing here depends on
+    // how fast anything is.
+    const locks = 7340, patience = Duration(seconds: 2);
     await admin.unprepared(
       'CREATE FUNCTION ${table}_nap(id bigint) RETURNS bigint '
-      'LANGUAGE plpgsql AS \$\$ BEGIN '
-      'PERFORM pg_sleep(CASE WHEN id = 0 THEN 0.09 WHEN id > 900 THEN 0.04 '
-      'ELSE 0 END); RETURN id; END \$\$; '
+      'LANGUAGE plpgsql AS \$\$ BEGIN IF id IN (0, 901) THEN '
+      'PERFORM pg_advisory_xact_lock_shared($locks, id::int); END IF; '
+      'RETURN id; END \$\$; '
       'CREATE VIEW ${table}_naps AS SELECT id, ${table}_nap(id) AS slept '
       'FROM (SELECT 0::bigint AS id UNION ALL SELECT id FROM $table) AS a;',
     );
@@ -606,38 +609,85 @@ void main() {
         'DROP VIEW ${table}_naps; DROP FUNCTION ${table}_nap(bigint);',
       ),
     );
+    final gate = await pg.Connection.open(
+      pg.Endpoint(
+        host: uri.host,
+        port: uri.port,
+        database: uri.path.substring(1),
+        username: username,
+        password: Uri.decodeComponent(secret),
+      ),
+      settings: const pg.ConnectionSettings(sslMode: pg.SslMode.disable),
+    );
+    addTearDown(gate.close);
+
+    /// The backend in which read [id] waits for its lock.
+    Future<int> waiting(int id) async {
+      final watch = Stopwatch()..start();
+      while (watch.elapsed < const Duration(seconds: 20)) {
+        final rows = await gate.execute(
+          "SELECT pid FROM pg_locks WHERE locktype = 'advisory' "
+          'AND classid = $locks AND objid = $id AND NOT granted',
+        );
+        if (rows.isNotEmpty) {
+          return rows.single.single! as int;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      fail('Read $id does not wait for its lock');
+    }
+
     final chaos = await ChaosProxy.start(uri.host, uri.port);
     addTearDown(chaos.stop);
     final driver = await open(through: chaos)
       ..poolWaits = (_) {};
-    // The read at 0 is given up after 50 ms and ends after 90.
-    await chaos.arm(const Chaos(cancel: 'late', cancelMs: 50));
-    var hits = 0;
-    for (var round = 0; round < 40 && hits < 3; round++) {
-      // Another text each time, for one that was long does not share.
-      final sql = 'SELECT slept AS s$round FROM ${table}_naps WHERE id = \$1';
-      Future<int> nap(int id) async {
-        final watch = Stopwatch()..start();
-        expect((await driver.select(sql, [id])).single, {'s$round': id});
-        return watch.elapsedMilliseconds;
-      }
-
-      for (var id = 1; id <= 3; id++) {
-        await nap(id);
-      }
+    const sql = 'SELECT slept FROM ${table}_naps WHERE id = \$1';
+    Future<Object?> nap(int id) async =>
+        (await driver.select(sql, [id])).single['slept'];
+    // Short by now, and both connections are open.
+    for (var i = 0; i < 5; i++) {
+      await Future.wait([nap(1), nap(2)]);
+    }
+    var isBehind = false;
+    for (var round = 0; round < 20 && !isBehind; round++) {
+      await gate.execute('SELECT pg_advisory_lock($locks, 0)');
+      await gate.execute('SELECT pg_advisory_lock($locks, 901)');
+      await chaos.arm(const Chaos(cancel: 'held'));
       final before = driver.poolUsage()!.readsSentAgain!;
-      final first = [nap(1), nap(2)];
+      // A read joins the connection with the fewest: 0 comes behind 1, and 901
+      // behind 0, unless 1 or 2 has ended by then.
+      final others = [nap(1), nap(2)];
       final slow = nap(0);
-      await Future.wait([
-        ...first,
-        for (var i = 0; i < 9; i++) nap(i.isEven ? 901 + i : 3 + i),
-      ]);
-      // It had its answer from its first run, so the cancel hit another.
-      if (await slow < 150 && driver.poolUsage()!.readsSentAgain! > before) {
-        hits++;
+      others.add(nap(3));
+      final behind = nap(901);
+      final backend = await waiting(0);
+      // The other connection goes on, so 0 is given up for those behind it.
+      final watch = Stopwatch()..start();
+      while ((await chaos.stats())['cancels'] == 0 &&
+          watch.elapsed < patience) {
+        others.add(nap(4));
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final isGivenUp = (await chaos.stats())['cancels'] != 0;
+      await gate.execute('SELECT pg_advisory_unlock($locks, 0)');
+      expect(await slow, 0);
+      isBehind = await waiting(901) == backend && isGivenUp;
+      // Only now the cancel goes on to the server.
+      await chaos.heal();
+      while (isBehind && driver.poolUsage()!.readsSentAgain! == before) {
+        expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      await gate.execute('SELECT pg_advisory_unlock($locks, 901)');
+      expect(await behind, 901);
+      await Future.wait(others);
+      if (!isBehind) {
+        // The statement was long just now: it does not share for a second.
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        await nap(1);
       }
     }
-    expect(hits, 3);
+    expect(isBehind, isTrue);
   });
 
   test('A big answer that nobody looks at holds up no other read', () async {
