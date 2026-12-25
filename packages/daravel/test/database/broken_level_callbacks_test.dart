@@ -169,6 +169,35 @@ void main() {
     });
   }, timeout: limit);
 
+  test('a savepoint that never ends leaves its callback to the transaction '
+      'around it', () async {
+    await app.run(() async {
+      final seen = <String>[];
+      final broken = Completer<void>();
+      await expectLater(
+        DB.transaction(() async {
+          DB.transaction(() async {
+            await expectLater(
+              DB.transaction(() async {
+                DB.afterRollback(
+                  () => DB.transaction(() async => seen.add('callback')),
+                );
+                await note('gone');
+              }),
+              throwsA(isA<QueryException>()),
+            );
+            broken.complete();
+            await Completer<void>().future;
+          }).ignore();
+          await broken.future;
+          seen.add('body');
+        }),
+        throwsStateError,
+      );
+      expect(seen, ['body', 'callback']);
+    });
+  }, timeout: limit);
+
   test('the unique lock on the database is given back, at once', () async {
     await app.run(() async {
       await expectLater(
