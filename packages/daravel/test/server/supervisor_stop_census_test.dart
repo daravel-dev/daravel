@@ -30,6 +30,19 @@ Application censusApp() =>
         )
         .create();
 
+/// Its release ends no sooner than a query that nobody answers.
+Application heldApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) =>
+              router..get('/held', (_) => Completer<void>().future),
+        )
+        .withShutdown((_) => Completer<void>().future)
+        .create();
+
 Application brokenApp() => throw StateError('broken release');
 
 /// A connection, and all that came on it.
@@ -185,6 +198,26 @@ void main() {
         'nothing is known of the connections of worker ${missing.single}',
       ),
     );
+  });
+
+  // A statement whose answer never comes holds the request, and after it the
+  // release of the database: it is the stop with something to tell.
+  test('a worker that is killed while it releases what it holds has told of '
+      'its connections', () async {
+    final supervisor = await supervised(
+      factory: heldApp,
+      shutdownTimeout: const Duration(seconds: 1),
+    );
+    await supervisor.start();
+    await clients(5, '/held');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await supervisor.stop();
+    final line = lines().single;
+    expect(line.level, LogLevel.warning);
+    expect(line.context, containsPair('missing_workers', isEmpty));
+    expect(line.context, containsPair('open', 5));
+    expect(line.context, containsPair('dropped_handling', 5));
+    expect(line.context, containsPair('timed_out', true));
   });
 
   test('no worker told: every number is unknown', () async {

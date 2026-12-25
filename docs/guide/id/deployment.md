@@ -1218,7 +1218,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ### Nasib setiap koneksi
-<!-- sha256:79c28f5e0280 -->
+<!-- sha256:89a8388c3fc7 -->
 
 Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
 setiap koneksi, dengan angkanya di field:
@@ -1265,7 +1265,8 @@ bila dijumlahkan sama dengan jumlah sisanya:
 `timed_out` berarti penghentian itu diakhiri oleh `SHUTDOWN_TIMEOUT`.
 `missing_workers` menyebut worker yang sempat melayani tetapi tidak pernah
 melapor: worker itu dimatikan paksa dua detik setelah `SHUTDOWN_TIMEOUT`, atau
-crash saat drain. Angka di baris itu lalu hanya milik worker yang lain.
+crash, sebelum servernya berhenti. Angka di baris itu lalu hanya milik worker
+yang lain.
 
 Yang perlu dilakukan bila ada yang hilang:
 
@@ -1294,9 +1295,10 @@ Yang perlu dilakukan bila ada yang hilang:
   akhiri stream itu saat server berhenti. Tanpa `timed_out`: klien yang pergi,
   atau body yang sumbernya gagal, yang punya warning sendiri.
 - **`missing_workers`.** Cari `Killing worker` atau `exited unexpectedly` di
-  atas baris itu. Worker yang dimatikan paksa sedang terblokir, biasanya oleh
-  handler yang menghitung tanpa jeda, atau tertahan oleh sesuatu yang dibiarkan
-  terbuka oleh aplikasi.
+  atas baris itu. Worker yang dimatikan paksa tanpa melapor sedang terblokir,
+  biasanya oleh handler yang menghitung tanpa jeda. Worker yang tertahan oleh
+  sesuatu yang dibiarkan terbuka oleh aplikasi, atau oleh statement yang tidak
+  pernah dijawab, sudah melapor.
 - **`unresolved`.** Biasanya penolakan yang masih dalam perjalanan saat proses
   berakhir. Beri waktu lebih lama bila jumlahnya banyak.
 

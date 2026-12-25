@@ -168,6 +168,18 @@ final class _TransportClosed {
   final int generation;
 }
 
+/// Sent by a worker once its server has stopped, with what became of its
+/// connections ([ServerEngine.stopCensus]). Before its [WorkerDrained]: the
+/// release of the application comes between them, which waits for a statement
+/// that nobody answers, and the worker may be killed in it.
+final class _ServerStopped {
+  const _ServerStopped(this.index, this.generation, this.census);
+
+  final int index;
+  final int generation;
+  final StopCensus? census;
+}
+
 /// Sent by a worker when the server sessions of its database connections
 /// change ([DatabaseManager.openSessions]): the supervisor ends them if
 /// it kills the worker or the worker dies, since a dead isolate's sockets
@@ -229,17 +241,13 @@ final class WorkerFailed {
 /// Sent by a worker after draining.
 final class WorkerDrained {
   /// Worker [index] finished its requests and stopped.
-  const WorkerDrained(this.index, {this.generation, this.census});
+  const WorkerDrained(this.index, {this.generation});
 
   /// The worker's index.
   final int index;
 
   /// Which spawn of it, as [WorkerFailed.generation].
   final int? generation;
-
-  /// What became of its connections ([ServerEngine.stopCensus]); null for one
-  /// that never served.
-  final StopCensus? census;
 }
 
 /// Sent by a worker whose application asked to be started again
@@ -802,8 +810,12 @@ final class Supervisor {
         if (worker != null &&
             (message.generation ?? worker.generation) == worker.generation) {
           worker.drained = true;
-          worker.census = message.census;
           _released(worker);
+        }
+      case _ServerStopped():
+        final worker = workerAt(message.index);
+        if (worker != null && worker.generation == message.generation) {
+          worker.census = message.census;
         }
       case WorkerSessions():
         final worker = workerAt(message.index);
@@ -1689,12 +1701,10 @@ final class Supervisor {
           app.markMemoryHigh(message == 'unready');
       }
     });
-    ServerEngine? served;
     try {
       await app.serve(
         options: engineOptions,
         onStarted: (engine) {
-          served = engine;
           final transport = engine.engineName == ServeOptions.ioEngine
               ? null
               : engine.engineName;
@@ -1707,17 +1717,22 @@ final class Supervisor {
               closesWithIsolate: engine.transportClosesWithIsolate,
             ),
           );
-          if (transport != null) {
-            unawaited(
-              engine.done.then((_) {
-                if (!engine.transportHeld) {
-                  spawn.supervisor.send(
-                    _TransportClosed(spawn.index, spawn.generation),
-                  );
-                }
-              }),
-            );
-          }
+          unawaited(
+            engine.done.then((_) {
+              spawn.supervisor.send(
+                _ServerStopped(
+                  spawn.index,
+                  spawn.generation,
+                  engine.stopCensus,
+                ),
+              );
+              if (transport != null && !engine.transportHeld) {
+                spawn.supervisor.send(
+                  _TransportClosed(spawn.index, spawn.generation),
+                );
+              }
+            }),
+          );
         },
       );
       if (app.restartRequested) {
@@ -1728,11 +1743,7 @@ final class Supervisor {
     } finally {
       reporting.cancel();
       spawn.supervisor.send(
-        WorkerDrained(
-          spawn.index,
-          generation: spawn.generation,
-          census: served?.stopCensus,
-        ),
+        WorkerDrained(spawn.index, generation: spawn.generation),
       );
       channel.close();
       control.close();

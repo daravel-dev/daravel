@@ -1168,8 +1168,8 @@ request, so on `dart:io` the two together are the sum of the rest:
 
 `timed_out` says that `SHUTDOWN_TIMEOUT` ended the stop. `missing_workers`
 names the workers that served and never reported: they were killed two seconds
-after `SHUTDOWN_TIMEOUT`, or crashed in the drain. The numbers are then those
-of the others only.
+after `SHUTDOWN_TIMEOUT`, or crashed, before their server had stopped. The
+numbers are then those of the others only.
 
 What to do when something was lost:
 
@@ -1194,8 +1194,9 @@ What to do when something was lost:
   stream when the server stops. Without it, clients that left, or a body whose
   source failed, which has a warning of its own.
 - **`missing_workers`.** Look for `Killing worker` or `exited unexpectedly`
-  above the line. A worker that is killed was blocked, mostly by a handler
-  that computes without pause, or held by something the application left open.
+  above the line. A worker that is killed without a report was blocked, mostly
+  by a handler that computes without pause. One that was held by something the
+  application left open, or by a statement that nobody answers, has reported.
 - **`unresolved`.** Mostly refusals that were still on their way when the
   process ended. Give the stop more time if there are many.
 
