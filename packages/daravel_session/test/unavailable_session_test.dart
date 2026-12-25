@@ -105,6 +105,17 @@ void main() {
       );
     });
 
+    test('a logout tells when the session could not be removed', () async {
+      final handler = CacheSessionHandler(
+        CacheRepository(_ThrowingStore()),
+        lifetime: const Duration(minutes: 1),
+      );
+      await expectLater(
+        handler.destroy('id'),
+        throwsA(isA<ServiceUnavailableHttpException>()),
+      );
+    });
+
     test('a session whose file is damaged has ended, and the id works '
         'again', () async {
       final dir = Directory.systemTemp.createTempSync('daravel_damaged');
@@ -517,6 +528,9 @@ final class _Broken implements SessionHandler {
 final class _ThrowingStore implements CacheStore {
   @override
   Future<Object?> get(String key) async => throw const SocketException('gone');
+
+  @override
+  Future<bool> forget(String key) async => throw const SocketException('gone');
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
