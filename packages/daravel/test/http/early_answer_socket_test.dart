@@ -142,6 +142,105 @@ void main() {
     }
   });
 
+  group('the last thing a server does is to write', () {
+    const post =
+        'POST /ping HTTP/1.1\r\nHost: x\r\nContent-Length: 900000\r\n\r\nab';
+    for (final (what, request, status, end) in [
+      ('a 503 that waits for no body', post, 503, 'refused'),
+      (
+        'a 503 to a request without a body',
+        'HEAD /ping HTTP/1.1\r\nHost: x\r\n\r\n',
+        503,
+        'refused',
+      ),
+      (
+        'a 503 to a request that dart:io never saw',
+        'GET /ping HTTP/1.1\r\nHost: x\r\n\r\n',
+        503,
+        'refused',
+      ),
+      (
+        'a 400',
+        'GET /ping HTTP/1.1\r\nHost: x\r\nHost: y\r\n\r\n',
+        400,
+        'answered',
+      ),
+      (
+        'a 431',
+        'GET /ping HTTP/1.1\r\nHost: x\r\nX-Long: ${'a' * 2000}\r\n\r\n',
+        431,
+        'answered',
+      ),
+    ]) {
+      for (final reads in [true, false]) {
+        test(
+          '$what: the stop waits ${reads ? 'until it is out' : 'for a '
+                    'second at most when nobody reads it'}',
+          () async {
+            final port = await serve();
+            final hold = status == 503 ? await _Client.connect(port) : null;
+            hold?.send('GET /hold HTTP/1.1\r\nHost: x\r\n\r\n');
+            await _until(() => held.length == (hold == null ? 0 : 1));
+            final client = await _Client.connect(port);
+            client.pause();
+            await _until(() => accepted.length == (hold == null ? 1 : 2));
+            // What the client was sent before fills the buffers of the system.
+            accepted.last
+              ..add(Uint8List(size))
+              ..done.ignore();
+            final stopping = engine.stop();
+            final watch = Stopwatch()..start();
+            client.send(request);
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            for (final hold in held) {
+              hold.complete();
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+            if (reads) {
+              client.resume();
+            }
+            await stopping;
+            expect(watch.elapsed, lessThan(const Duration(milliseconds: 1900)));
+            final said = ends();
+            if (hold != null) {
+              expect(await hold.status, 200);
+              said.update(
+                'answered',
+                (n) => n! as int == 1 ? 0 : (n as int) - 1,
+              );
+              said.removeWhere((_, n) => n == 0);
+            }
+            expect(said, {(reads ? end : 'write_failed'): 1});
+            if (reads) {
+              expect(await client.status, status);
+            }
+          },
+          testOn: 'linux',
+        );
+      }
+    }
+  });
+
+  test('a stop that is forced does not wait for a refusal', () async {
+    final port = await serve();
+    final client = await _Client.connect(port);
+    client.pause();
+    await _until(() => accepted.isNotEmpty);
+    accepted.last
+      ..add(Uint8List(size))
+      ..done.ignore();
+    final watch = Stopwatch()..start();
+    final stopping = engine.stop();
+    client.send('GET /ping HTTP/1.1\r\nHost: x\r\nHost: y\r\n\r\n');
+    // The grace is over, and the second for the answer has begun.
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(engine.stopCensus, isNull);
+    unawaited(engine.stop(force: true));
+    await stopping;
+    expect(watch.elapsed, lessThan(const Duration(milliseconds: 1000)));
+    expect(ends(), {'write_failed': 1});
+  }, testOn: 'linux');
+
   for (final (what, adds) in [('head', 0), ('body', 1)]) {
     for (final stops in [false, true]) {
       test(

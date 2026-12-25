@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
 
@@ -280,6 +281,48 @@ final class OpenConnections {
     _open.add(connection);
     if (_isCounting) {
       _accepted++;
+    }
+  }
+
+  /// The answers being written that no request in flight waits for, or that
+  /// `dart:io` has let go of, each with its connection.
+  final Map<Future<void>, RequestFramingSocket> _early = Map.identity();
+  Completer<void>? _earlyWritten;
+
+  /// [answer] is on its way to [connection]: see [earlyWritten].
+  void writes(RequestFramingSocket connection, Future<void> answer) {
+    _early[answer] = connection;
+    void end() {
+      _early.remove(answer);
+      if (_early.isEmpty) {
+        _earlyWritten?.complete();
+        _earlyWritten = null;
+      }
+    }
+
+    answer.then((_) => end(), onError: (Object _) => end());
+  }
+
+  /// Waits until the answers that [writes] was told of are written, or have
+  /// failed, but no longer than [within], and not once [unless] completes.
+  /// Whether none is left.
+  Future<bool> earlyWritten({
+    required Duration within,
+    required Future<void> unless,
+  }) async {
+    if (_early.isNotEmpty) {
+      final written = _earlyWritten = Completer<void>();
+      await Future.any([written.future, unless])
+          .timeout(within, onTimeout: () {});
+    }
+    return _early.isEmpty;
+  }
+
+  /// Closes the connections whose answers [writes] was told of and that are
+  /// not written.
+  void cutEarly() {
+    for (final connection in _early.values.toList()) {
+      connection.destroy();
     }
   }
 

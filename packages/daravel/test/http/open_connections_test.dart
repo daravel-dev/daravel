@@ -63,25 +63,45 @@ void main() {
     expect(ends(), {'write_failed': 1});
   });
 
-  // `dart:io` says so of the `close()` of a socket that is destroyed with
-  // something unsent.
-  test('an answer that was not sent when the connection was destroyed failed, '
-      'though its close went well', () async {
-    // It holds nothing.
-    // ignore: close_sinks
-    final inner = _Inner();
-    final socket = RequestFramingSocket(
-      inner,
-      connections: open,
-      refusal: (_) => latin1.encode('HTTP/1.1 503 \r\n\r\n'),
-      closes: () => true,
-    )..listen(null);
-    open.begin();
-    inner.receive(_get);
-    expect(inner.isClosing, isTrue);
-    socket.destroy();
-    await pumpEventQueue();
-    expect(ends(), {'write_failed': 1});
+  group('a refusal that dart:io never saw, still being written when that '
+      'closes the connection,', () {
+    late _Inner inner;
+    setUp(() {
+      inner = _Inner();
+      // It holds nothing.
+      // ignore: close_sinks
+      final socket = RequestFramingSocket(
+        inner,
+        connections: open,
+        refusal: (_) => latin1.encode('HTTP/1.1 503 \r\n\r\n'),
+        closes: () => true,
+      )..listen(null);
+      open.begin();
+      inner.receive(_get);
+      expect(inner.isClosing, isTrue);
+      socket.destroy();
+      expect(inner.isDestroyed, isFalse);
+    });
+
+    test('is written first', () async {
+      inner.written();
+      await pumpEventQueue();
+      expect(inner.isDestroyed, isTrue);
+      expect(ends(), {'refused': 1});
+    });
+
+    // `dart:io` says so of the `close()` of a socket that is destroyed with
+    // something unsent.
+    test('failed when the stop waits no more, though its close went '
+        'well', () async {
+      open
+        ..isCuttingOff = true
+        ..cutEarly()
+        ..isCuttingOff = false;
+      expect(inner.isDestroyed, isTrue);
+      await pumpEventQueue();
+      expect(ends(), {'write_failed': 1});
+    });
   });
 
   test('what was cut off in its handler stays so, whatever that says '
@@ -239,8 +259,14 @@ final class _Inner extends Stream<Uint8List> implements Socket {
     return _closed.future;
   }
 
+  /// The system has all that was added.
+  void written() => _closed.complete();
+
+  bool isDestroyed = false;
+
   @override
   void destroy() {
+    isDestroyed = true;
     if (!_closed.isCompleted) {
       _closed.complete();
     }

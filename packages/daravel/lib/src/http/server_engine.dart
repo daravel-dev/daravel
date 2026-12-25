@@ -1652,6 +1652,7 @@ final class ServerEngine {
     unawaited(server.close());
     _connections.isCuttingOff = true;
     try {
+      _connections.cutEarly();
       return server.close(force: true);
     } finally {
       _connections.isCuttingOff = false;
@@ -1779,9 +1780,11 @@ final class ServerEngine {
     required ConnectionEnd end,
   }) => _zone
       .run(
-        () => SharedResult<void>(
-          () => _writeDetached(httpRequest, response, end),
-        ),
+        () => SharedResult<void>(() {
+          final written = _writeDetached(httpRequest, response, end);
+          _early(httpRequest, written);
+          return written;
+        }),
       )
       .value;
 
@@ -1895,7 +1898,8 @@ final class ServerEngine {
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
       ..contentLength = _refusalBody.length;
     response.write(_refusalBody);
-    unawaited(
+    _early(
+      httpRequest,
       response.close().then<void>(
         (_) {
           connection?.answered(number);
@@ -1906,7 +1910,21 @@ final class ServerEngine {
           _ended(httpRequest, .writeFailed, connection: connection);
         },
       ),
+      connection: connection,
     );
+  }
+
+  /// An answer to [httpRequest] of [connection], if that is known, is on its
+  /// way that no request in flight waits for, or that `dart:io` has let go of:
+  /// a stop waits until it is [written].
+  void _early(
+    HttpRequest httpRequest,
+    Future<void> written, {
+    RequestFramingSocket? connection,
+  }) {
+    if (connection ?? RequestFramingSocket.of(httpRequest) case final one?) {
+      _connections.writes(one, written);
+    }
   }
 
   /// An answer is on its way that no request in flight waits for: [_ended]
@@ -2715,6 +2733,15 @@ final class ServerEngine {
               if (!force && !_forced && _inFlight > 0) {
                 await (_idle ??= Completer<void>()).future;
               }
+              // Nor for the answers that no such request stands for.
+              if (!force &&
+                  !_forced &&
+                  !await _connections.earlyWritten(
+                    within: _linger,
+                    unless: _force.future,
+                  )) {
+                await _cutOff(server);
+              }
             }).timeout(left.isNegative ? Duration.zero : left);
             if (_forced && !force) {
               await _cutOff(server);
@@ -2905,7 +2932,8 @@ final class ServerEngine {
         ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
       response.write(jsonEncode(<String, Object?>{'message': message}));
       _owes(httpRequest);
-      unawaited(
+      _early(
+        httpRequest,
         response.close().then<void>(
           (_) => _ended(httpRequest, .answered),
           // Client gone.
@@ -3016,7 +3044,8 @@ final class ServerEngine {
         }),
       );
       _owes(httpRequest);
-      unawaited(
+      _early(
+        httpRequest,
         response.close().then<void>(
           (_) => _ended(httpRequest, .answered),
           // Client gone.

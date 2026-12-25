@@ -1187,14 +1187,16 @@ What to do when something was lost:
   and never ends them.
 - **`write_failed`.** With `timed_out`, clients that read too slowly, or
   streams that do not end by themselves: raise `SHUTDOWN_TIMEOUT`, or end the
-  stream when the server stops. Without it, clients that left, or a body whose
-  source failed, which has a warning of its own.
+  stream when the server stops. Without it, clients that left, a client that did
+  not take a refusal or an answer to a body still on its way within a second, or a
+  body whose source failed, which has a warning of its own.
 - **`missing_workers`.** Look for `Killing worker` or `exited unexpectedly`
   above the line. A worker that is killed without a report was blocked, mostly
   by a handler that computes without pause. One that was held by something the
   application left open, or by a statement that nobody answers, has reported.
-- **`unresolved`.** Mostly refusals that were still on their way when the
-  process ended. Give the stop more time if there are many.
+- **`unresolved`.** On the native engine mostly refusals that were still on their
+  way when the process ended: give the stop more time if there are many. On
+  `dart:io` the stop waits for those, for a second at most.
 
 Three things the line cannot tell. A request that arrives at the very moment
 in which its connection is closed as `idle_closed` or `never_used` is not

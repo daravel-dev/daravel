@@ -1187,6 +1187,11 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// Whether the last request was refused, and the connection closed with it.
   bool _isRefusedForGood = false;
 
+  /// Whether `dart:io`, which knows of no answer, has closed the connection
+  /// while that refusal was being written: it closes behind it, or when the
+  /// stop waits no more ([OpenConnections.cutEarly]).
+  bool _isLeft = false;
+
   bool get _mayRefuse {
     final unseenUs = _unseenUs;
     return _unseen < _mostUnseen &&
@@ -1372,11 +1377,18 @@ final class RequestFramingSocket extends Stream<Uint8List>
                     if (closes) {
                       _isRefusedForGood = true;
                       owes();
-                      close().then(
-                        (_) => endedAs(.refused, isLast: true),
-                        onError: (Object _) =>
-                            endedAs(.writeFailed, isLast: true),
-                      );
+                      final written = close()
+                          .then<void>(
+                            (_) => endedAs(.refused, isLast: true),
+                            onError: (Object _) =>
+                                endedAs(.writeFailed, isLast: true),
+                          )
+                          .whenComplete(() {
+                            if (_isLeft) {
+                              destroy();
+                            }
+                          });
+                      _connections?.writes(this, written);
                     }
                     return;
                   }
@@ -1498,6 +1510,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
   @override
   void destroy() {
     _ending = true;
+    if (_isRefusedForGood && _isOwed && !(_connections?.isCuttingOff ?? true)) {
+      _isLeft = true;
+      return;
+    }
     _held.clear();
     if (_pending.isNotEmpty || _isOwed && _isClosing) {
       _isBroken = true;
