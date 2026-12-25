@@ -2740,7 +2740,7 @@ try {
 <!-- /include -->
 
 ## Saat server database mati
-<!-- sha256:ef5ef1b9ad4d -->
+<!-- sha256:a786151af6f6 -->
 
 Server database yang tidak bisa dijangkau adalah gangguan, bukan bug di aplikasi.
 Query, atau awal sebuah transaksi, saat itu melempar
@@ -2750,7 +2750,7 @@ di `previous`:
 | Server | Yang termasuk |
 |---|---|
 | semuanya | koneksi yang ditolak, di-reset, atau terputus, tidak ada rute ke host, login yang tidak selesai dalam `DB_CONNECT_TIMEOUT` |
-| PostgreSQL | `57P01`, `57P02`, `57P03` (sedang berhenti, crash, sedang mulai) |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (sedang berhenti, crash, sedang mulai); PgBouncer yang kehilangan servernya, atau mengakhiri query karena `query_timeout`, selagi sebuah statement berjalan |
 | MySQL, MariaDB | 1053 (sedang berhenti), 1927, 3169, dan 4031 (sesinya diakhiri), serta koneksi yang terputus, yang di klien C bernomor 2006 dan 2013 |
 | SQLite | tidak ada: SQLite tidak punya server. Database yang busy atau locked berarti ada transaksi lain (`attempts:`), dan file yang tidak bisa dibuka adalah kesalahan konfigurasi |
 

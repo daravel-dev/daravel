@@ -12,7 +12,7 @@ import '../postgres_infinity.dart';
 import '../query/transaction_effect.dart';
 import '../query_executor.dart' show SqlDialect;
 import '../statement_cache.dart';
-import 'pg_errors.dart' show unknownCommit;
+import 'pg_errors.dart' show isPoolerInDoubt, lostByPooler, unknownCommit;
 
 /// Runs statements on one PostgreSQL session: what the driver needs of a
 /// client. [PackagePool] gives it over `package:postgres`, `PgWirePool` over
@@ -378,6 +378,12 @@ final class _PackageSession implements PgSession {
     ),
   );
 
+  static Future<pg.Result> _sent(Future<pg.Result> Function() send) =>
+      send().onError<pg.ServerException>(
+        (error, stack) => Error.throwWithStackTrace(lostByPooler(error), stack),
+        test: isPoolerInDoubt,
+      );
+
   Future<pg.Result> _watched(
     String sql,
     Future<pg.Result> Function() send, {
@@ -385,10 +391,10 @@ final class _PackageSession implements PgSession {
   }) {
     final watch = _watch;
     if (watch == null) {
-      return send();
+      return _sent(send);
     }
     watch.sent(sql, isScript: isScript);
-    return send().then(
+    return _sent(send).then(
       (result) {
         watch.answered(sql, isScript: isScript);
         return result;

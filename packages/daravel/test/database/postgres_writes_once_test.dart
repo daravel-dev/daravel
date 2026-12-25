@@ -22,6 +22,12 @@ import 'support/test_databases.dart';
 /// is how long each test goes on instead, `DARAVEL_ONCE_SEED` what it chooses
 /// by; the order in which things happen is another one in each run all the
 /// same.
+///
+/// `DARAVEL_ONCE_PGBOUNCER` is the URL of one more PgBouncer, in transaction
+/// mode, to cut the connections between it and PostgreSQL: its server is this
+/// machine at its own port + 1, where the test puts a proxy
+/// (`server_login_retry = 1`, or it refuses clients for 15 s after each login
+/// that was cut).
 void main() {
   final environment = Platform.environment;
   final shared = environment['DARAVEL_TEST_PG'];
@@ -29,7 +35,6 @@ void main() {
     test('writes once (skipped: DARAVEL_TEST_PG not set)', () {}, skip: true);
     return;
   }
-  final pooler = environment['DARAVEL_TEST_PGBOUNCER'] ?? '';
   final seconds = int.tryParse(environment['DARAVEL_ONCE_SECONDS'] ?? '');
   final seed =
       int.tryParse(environment['DARAVEL_ONCE_SEED'] ?? '') ??
@@ -59,51 +64,65 @@ EXCEPTION WHEN duplicate_object THEN NULL; END \$\$''');
     url = await ownPostgresDatabase(shared, 'writes_once');
   });
 
-  for (final isPooled in [false, true]) {
-    for (final isCut in [false, true]) {
-      test(
-        'Each write runs once${isPooled ? ', through a pooler' : ''}'
-        '${isCut ? ', and one is in doubt only when its connection was '
-                  'cut' : ''}',
-        () async {
-          final database = Uri.parse(url).path;
-          var address = isPooled
-              // The pooler knows no role but that of its URL.
-              ? Uri.parse(pooler).replace(path: database)
-              : Uri.parse(url).replace(userInfo: '$role:secret');
-          ChaosProxy? proxy;
-          if (isCut) {
-            proxy = await ChaosProxy.start(address.host, address.port);
-            addTearDown(proxy.stop);
-            address = address.replace(host: proxy.host, port: proxy.port);
-          }
-          final writes = _Writes(
-            open: () => postgresFromUrl('$address', pool: 6),
-            admin: postgresFromUrl(url),
-            proxy: proxy,
-            seed: seed,
+  const direct = 'Each write runs once';
+  const cut = 'and one is in doubt only when its connection was cut';
+  const variable = 'DARAVEL_TEST_PGBOUNCER';
+  const behind = 'DARAVEL_ONCE_PGBOUNCER';
+  for (final (name, pooler, isCut) in [
+    (direct, null, false),
+    ('$direct, $cut', null, true),
+    ('$direct, through a pooler', variable, false),
+    ('$direct, through a pooler, $cut', variable, true),
+    ('$direct, through a pooler, $cut behind it', behind, true),
+  ]) {
+    test(
+      name,
+      () async {
+        final database = Uri.parse(url).path;
+        var address = pooler != null
+            // The pooler knows no role but that of its URL.
+            ? Uri.parse(environment[pooler]!).replace(path: database)
+            : Uri.parse(url).replace(userInfo: '$role:secret');
+        ChaosProxy? proxy;
+        if (pooler == behind) {
+          final server = Uri.parse(shared);
+          proxy = await ChaosProxy.start(
+            server.host,
+            server.port,
+            at: address.port + 1,
           );
-          addTearDown(writes.close);
-          await writes.prepare(role);
-          await writes.run(time);
-          final wrong = await writes.judge();
-          final told = 'DARAVEL_ONCE_SEED=$seed\n${writes.summary}';
-          printOnFailure(told);
-          if (seconds != null) {
-            print(told);
-          }
-          expect(wrong, isEmpty, reason: wrong.take(20).join('\n'));
-          expect(writes.count(_Told.success), greaterThan(100));
-          expect(writes.count(_Told.cancelled), greaterThan(0));
-          expect(writes.count(_Told.failure), greaterThan(0));
-          expect(writes.count(_Told.doubt), isCut ? greaterThan(0) : 0);
-        },
-        skip: isPooled && pooler.isEmpty
-            ? 'DARAVEL_TEST_PGBOUNCER not set'
-            : null,
-        timeout: Timeout(time * 2 + const Duration(minutes: 1)),
-      );
-    }
+          addTearDown(proxy.stop);
+        } else if (isCut) {
+          proxy = await ChaosProxy.start(address.host, address.port);
+          addTearDown(proxy.stop);
+          address = address.replace(host: proxy.host, port: proxy.port);
+        }
+        final writes = _Writes(
+          open: () => postgresFromUrl('$address', pool: 6),
+          admin: postgresFromUrl(url),
+          proxy: proxy,
+          seed: seed,
+        );
+        addTearDown(writes.close);
+        await writes.prepare(role);
+        await writes.run(time);
+        final wrong = await writes.judge();
+        final told = 'DARAVEL_ONCE_SEED=$seed\n${writes.summary}';
+        printOnFailure(told);
+        if (seconds != null) {
+          print(told);
+        }
+        expect(wrong, isEmpty, reason: wrong.take(20).join('\n'));
+        expect(writes.count(_Told.success), greaterThan(100));
+        expect(writes.count(_Told.cancelled), greaterThan(0));
+        expect(writes.count(_Told.failure), greaterThan(0));
+        expect(writes.count(_Told.doubt), isCut ? greaterThan(0) : 0);
+      },
+      skip: pooler != null && (environment[pooler] ?? '').isEmpty
+          ? '$pooler not set'
+          : null,
+      timeout: Timeout(time * 2 + const Duration(minutes: 1)),
+    );
   }
 }
 
@@ -416,14 +435,10 @@ GRANT ALL ON once_work, once_work_id_seq, once_row, once_log, once_dial TO $role
         when (code == 'P0001' || code == '42501') &&
             (trace ?? '').contains('once_trouble') =>
       true,
-    // The connection ended right behind such a refusal, or that of a stale
-    // statement, before the write could be sent again. Or these are the last
-    // words of the server or of the pooler, of a login that broke off
-    // (28P01) and of a server connection that had ended (08P01).
+    // The last words of the server or of the pooler, of a login that broke off
+    // (28P01) and of a statement that was not handed on (08P01).
     QueryException(previous: final pg.ServerException last) =>
-      proxy != null &&
-          (last.severity == pg.Severity.fatal ||
-              const {'42501', '26000', '0A000'}.contains(last.code)),
+      proxy != null && last.severity == pg.Severity.fatal,
     _ => false,
   };
 

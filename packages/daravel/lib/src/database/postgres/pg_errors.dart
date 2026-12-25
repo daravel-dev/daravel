@@ -131,6 +131,63 @@ bool endsConnection(Object error) =>
     (error.severity == pg.Severity.fatal ||
         error.severity == pg.Severity.panic);
 
+/// What PgBouncer (1.7 to 1.26) says to a client whose statement it has not
+/// handed on, as it begins: the client waits for a server connection, or is
+/// refused one, or its statement is.
+const List<String> _notHandedOn = [
+  'client_idle_timeout',
+  'idle transaction timeout',
+  'invalid server parameter',
+  'pause failed',
+  'pgbouncer cannot connect to server',
+  'PQexec disallowed',
+  'prepared statement did not exist',
+  'prepared statement name is already in use',
+  // Not `query timeout`, of one that runs.
+  'query_timeout',
+  'query_wait_timeout',
+  'server login failed: ',
+  'server login has been failing',
+  'server shutting down',
+  // It ran, and has begun a transaction that ends with the connection.
+  'transaction blocks not allowed in statement pooling mode',
+];
+
+/// Whether [error] answers a statement that PgBouncer may have handed on, and
+/// whose fate it cannot tell: `server conn crashed?`, `query timeout`, and
+/// every word of its own that is not known to come before.
+///
+/// PostgreSQL names the routine in each error, PgBouncer sends nothing but the
+/// severity, the code and the message. Its own code is 08P01; any other is
+/// that of a server that refused it a connection.
+bool isPoolerInDoubt(Object error) =>
+    error is pg.ServerException &&
+    error.code == '08P01' &&
+    error.routineName == null &&
+    !_notHandedOn.any(error.message.startsWith);
+
+/// The words of a PgBouncer that lost its server in the middle of a message:
+/// it has handed on the first part, and its own error follows where the rest
+/// should be. Null when `bytes[0..end)` has none.
+String? poolerWithin(Uint8List bytes, int end) {
+  final text = latin1.decode(Uint8List.sublistView(bytes, 0, end));
+  return RegExp('(?:FATAL|ERROR)\x00C08P01\x00M([^\x00]*)\x00\x00')
+      .allMatches(text)
+      .lastOrNull
+      ?.group(1);
+}
+
+/// [error], for which [isPoolerInDoubt], as the lost connection that it is.
+pg.PgException lostByPooler(Object error) => pg.PgException(
+  'The underlying socket to Postgres has been closed unexpectedly by a pooler: '
+  '$error',
+);
+
+/// What the caller of a statement is told that would have been sent once more,
+/// had the connection not ended: nothing of it has run.
+const String pgNotSentAgain =
+    'The connection was lost before the statement could be sent again';
+
 /// SQLSTATE 23505.
 final class PgUniqueViolation extends PgServerError
     implements pg.UniqueViolationException {

@@ -2551,7 +2551,7 @@ application. A query, or the start of a transaction, then throws
 | Server | What counts |
 |---|---|
 | every one | a refused, reset or lost connection, no route to the host, a login that did not end within `DB_CONNECT_TIMEOUT` |
-| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts) |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts); PgBouncer that loses its server, or ends a query for its `query_timeout`, while a statement runs |
 | MySQL, MariaDB | 1053 (it stops), 1927, 3169 and 4031 (the session was ended), and a lost connection, which the C client numbers 2006 and 2013 |
 | SQLite | nothing: it has no server. A busy or locked database is another transaction (`attempts:`), and a file that does not open is a mistake |
 

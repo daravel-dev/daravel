@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_errors.dart';
 import 'package:daravel/src/database/postgres/pg_plain_write.dart';
 import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:postgres/postgres.dart' as pg;
@@ -300,6 +301,44 @@ void main() {
       expect(server.ran, 5);
     });
 
+    test('its refusal is not told when the connection ends before the insert '
+        'can be sent again, nor that of an old statement', () async {
+      for (final (at, code) in [
+        ('plan', '42501'),
+        ('plan', '26000'),
+        (insert, '0A000'),
+        (insert, '26000'),
+      ]) {
+        final connection = await warm();
+        server
+          ..refuses[at] = code
+          ..hangsUp = true;
+        await expectLater(
+          connection.execute(insert, ['x']),
+          throwsA(
+            isA<pg.PgException>()
+                .having((e) => e, 'class', isNot(isA<pg.ServerException>()))
+                .having(
+                  (e) => e.message,
+                  'message',
+                  startsWith(pgNotSentAgain),
+                ),
+          ),
+          reason: '$at $code',
+        );
+        expect(server.ran, 4);
+      }
+      // An error of the insert itself is told, whatever comes after it.
+      final connection = await warm();
+      server
+        ..refuses[insert] = '23505'
+        ..hangsUp = true;
+      await expectLater(
+        connection.execute(insert, ['x']),
+        throwsA(isA<pg.UniqueViolationException>()),
+      );
+    });
+
     test('one that was stopped in front of the insert, or at it, does not run '
         'again', () async {
       for (final at in ['plan', insert]) {
@@ -393,6 +432,9 @@ final class _Server {
   final Completer<void> cancelled = Completer<void>();
   Future<void>? waits;
 
+  /// Whether it ends the connection right behind an error.
+  bool hangsUp = false;
+
   /// Called once an error is on its way.
   void Function()? then;
   bool isKey = true;
@@ -438,6 +480,11 @@ final class _Server {
           if (bound.isEmpty || refuses.containsKey(bound)) {
             batch.add(bound.isEmpty ? 'gone' : bound);
             out.addAll(Reply.error(refuses[bound] ?? '26000', 'no'));
+            if (hangsUp) {
+              session.send(out);
+              await session.socket.close();
+              return;
+            }
             out.addAll(Reply.ready(status));
             session.send(out);
             then?.call();

@@ -23,7 +23,7 @@ import 'postgres/pg_alarm.dart';
 import 'postgres/pg_auth.dart';
 import 'postgres/pg_client.dart';
 import 'postgres/pg_connection.dart';
-import 'postgres/pg_errors.dart' show hasNoConnectionLeft;
+import 'postgres/pg_errors.dart' show hasNoConnectionLeft, pgNotSentAgain;
 import 'postgres/pg_pool.dart';
 import 'postgres/pg_shared_reads.dart';
 import 'postgres/pg_writer.dart';
@@ -799,6 +799,7 @@ final class PostgresDriver
     'Attempting to execute query, but connection is not open',
     'Could not initialize SSL connection, connection closed during handshake',
     'The connection was closed: a read that shared it was not answered in time',
+    pgNotSentAgain,
   ];
 
   @override
@@ -813,11 +814,12 @@ final class PostgresDriver
   };
 
   /// What a client says before it sends a statement: its connection had been
-  /// closed by then.
+  /// closed by then. Or before it sends one again that has not run.
   static const List<String> _notSent = [
     'Connection is closing down',
     'Unable to send message: ',
     'Attempting to execute query, but connection is not open',
+    pgNotSentAgain,
   ];
 
   /// Every one of [unreachableCodes]: the server rolls the statement back

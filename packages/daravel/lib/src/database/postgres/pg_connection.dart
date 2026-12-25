@@ -796,7 +796,8 @@ final class PgWireConnection implements PgConnection {
     } on pg.PgException catch (error) {
       _shut(error);
     } catch (error) {
-      _shut(_unreadable('$error'));
+      final pooler = poolerWithin(_bytes, _end);
+      _shut(pooler == null ? _unreadable('$error') : lostByPooler(pooler));
     } finally {
       _isReading = false;
     }
@@ -899,7 +900,7 @@ final class PgWireConnection implements PgConnection {
               'behind a statement that was done: $error',
             );
           }
-          _shut(error);
+          _shut(isPoolerInDoubt(error) ? lostByPooler(error) : error);
           return;
         }
         if (_reads != null) {
@@ -1257,6 +1258,10 @@ final class PgWireConnection implements PgConnection {
     if (status != _idle && status != _inTransaction && status != _failed) {
       throw FormatException('It is ready in a state $status.');
     }
+    if (status == _failed && _status != _failed && call.error == null) {
+      // The `E` that begins the error of a pooler, for one.
+      throw const FormatException('A transaction has failed without an error.');
+    }
     _status = status;
     if (status == _idle) {
       _hasChangedTables = false;
@@ -1427,6 +1432,32 @@ final class PgWireConnection implements PgConnection {
       ..named = false
       ..reused = false;
     return _isSentAgain(call);
+  }
+
+  /// Whether [call], outside a transaction, was refused for what this client
+  /// keeps on the server or sends in front of it, and would be sent again once
+  /// the server is ready. A value that was refused may be at fault itself.
+  bool _wouldRunAgain(_Call<Object?> call) =>
+      call.transaction == null &&
+      !call.cancelled &&
+      call.error is PgServerError &&
+      !_isStopped(call) &&
+      (call.paying.isNotEmpty ||
+          !call.bound && !(_staleCode(call) ?? '22').startsWith('22'));
+
+  /// The error of [call] when the connection ended with [cause] before the
+  /// server was ready again: what it was refused with stays, unless that is
+  /// none of its own.
+  Object _errorOfLost(_Call<Object?> call, Object cause) {
+    final error = call.error;
+    return error == null
+        ? cause
+        : isPoolerInDoubt(error)
+        // Up to 1.12 it was no FATAL.
+        ? lostByPooler(error)
+        : _wouldRunAgain(call)
+        ? pg.PgException('$pgNotSentAgain: $cause')
+        : error;
   }
 
   /// Whether the server stopped [call], for its cancel or for another reason.
@@ -2651,10 +2682,12 @@ final class PgWireConnection implements PgConnection {
     final isLastWord = cause is PgServerError && cause.isEndOfSession;
     for (final call in lost) {
       if (!call.isDropped) {
+        final runsAgain = !call.answered && _wouldRunAgain(call);
         if (!call.answered) {
-          call.error ??= cause;
+          call.error = _errorOfLost(call, cause);
         }
-        if (_wasStopped(call) ||
+        if (runsAgain ||
+            _wasStopped(call) ||
             isLastWord && !call.bound && identical(call.error, cause)) {
           call.error = PgNotRun(cause, wasSent: true);
         }
@@ -2717,8 +2750,9 @@ final class PgWireConnection implements PgConnection {
     if (active == null || !active.hasCommitted) {
       _transaction?.failure ??= cause;
       // One that only waits for its cancel has its answer, and that stays.
-      if (active != null && !active.answered) {
-        active.error ??= cause;
+      // [_readsLost] sees to one that shares the connection.
+      if (active != null && !active.answered && _reads == null) {
+        active.error = _errorOfLost(active, cause);
       }
     }
     final waiting = _queue.toList();
