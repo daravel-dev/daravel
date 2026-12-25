@@ -1073,8 +1073,8 @@ most, so this lasts **up to a minute after a migration that**
   with a table of the same name. A kept statement reads the later one,
   and writes to it: the rows of an `INSERT` are missing in the new table.
 
-A kept statement that a transaction has run already stays as it is until that
-transaction ends: a longer one goes on with the table it began with.
+A kept statement that a transaction has run already is not prepared again before
+that transaction ends: a longer one goes on as it began.
 
 Where a minute of that does harm, stop the application and its workers for such
 a migration, or run them with `DB_STATEMENT_CACHE_SIZE=0` until it is done.

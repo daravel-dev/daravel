@@ -1138,9 +1138,9 @@ menit setelah migrasi yang**
   dan juga menulis ke sana: baris dari sebuah `INSERT` tidak ada di tabel yang
   baru.
 
-Statement tersimpan yang sudah dijalankan sebuah transaksi tidak berubah sampai
-transaksi itu berakhir: transaksi yang lebih lama tetap memakai tabel yang
-dipakainya sejak awal.
+Statement tersimpan yang sudah dijalankan sebuah transaksi tidak di-prepare lagi
+sebelum transaksi itu berakhir: transaksi yang lebih lama berjalan terus seperti
+sejak awal.
 
 Bila satu menit seperti itu merugikan, hentikan aplikasi dan worker-nya selama
 migrasi tersebut, atau jalankan dengan `DB_STATEMENT_CACHE_SIZE=0` sampai migrasi

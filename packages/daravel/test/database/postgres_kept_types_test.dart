@@ -490,45 +490,46 @@ void main() {
       });
     }
 
-    test('but one that a transaction has used stays as it is to its end, and '
-        'the next transaction has a new one', () async {
-      await other.unprepared(
-        'CREATE SCHEMA kept_a; CREATE SCHEMA kept_b; '
-        'CREATE TABLE kept_b.items (v text)',
-      );
+    // Which table it means then is not asked: when many tables change at once,
+    // the server looks for the names of all kept statements again by itself.
+    test('but one that a transaction has run is not prepared again to its end, '
+        'and is by the next transaction', () async {
+      await other.unprepared('CREATE TABLE kept_types.items (v text)');
       // One connection for the transaction, one beside it.
-      final two = await open(path: ['kept_a', 'kept_b'], pool: 2);
+      final two = await open(pool: 2);
       const insert = r'INSERT INTO "items" ("v") VALUES ($1)';
       const select = r'SELECT v FROM items WHERE v <> $1';
-      Future<int> work(QueryExecutor tx) async {
+      Future<List<String>> work(QueryExecutor tx) async {
         await tx.execute(insert, ['mine']);
-        return (await tx.select(select, [''])).length;
+        await tx.select(select, ['']);
+        return [
+          for (final row in await tx.select(
+            'SELECT prepare_time::text AS at FROM pg_prepared_statements '
+            "WHERE statement LIKE '%items%' AND statement NOT LIKE '%prepared%' "
+            'ORDER BY statement',
+          ))
+            '${row['at']}',
+        ];
       }
-
-      Future<List<int>> tables() async => [
-        for (final schema in ['kept_a', 'kept_b'])
-          (await other.select("SELECT v FROM $schema.items")).length,
-      ];
 
       // Never outside of one: only a transaction can renew them.
       for (var i = 0; i < 6; i++) {
         await two.transaction(work);
       }
-      await timeIsUp();
+      late List<String> kept;
       await two.transaction((tx) async {
-        expect(await work(tx), 7);
-        expect(await prepared(tx), containsAll([insert, select]));
-        await other.unprepared('CREATE TABLE kept_a.items (v text)');
-        await timeIsUp();
-        // Another connection finds that the time is up, and then this one.
-        await two.select(select, ['']);
-        expect(await work(tx), 8);
-        await timeIsUp();
-        expect(await work(tx), 9);
+        kept = await work(tx);
+        expect(kept, hasLength(2));
+        for (var i = 0; i < 2; i++) {
+          await timeIsUp();
+          // Another connection finds that the time is up, and then this one.
+          await two.select(select, ['']);
+          expect(await work(tx), kept);
+        }
       });
-      expect(await tables(), [0, 9]);
-      await two.transaction(work);
-      expect(await tables(), [1, 9]);
+      final next = await two.transaction(work);
+      expect(next, hasLength(2));
+      expect(next.toSet().intersection(kept.toSet()), isEmpty);
     });
 
     test('a key that is a date by now', () async {
