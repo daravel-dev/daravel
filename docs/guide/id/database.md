@@ -1048,7 +1048,7 @@ sampai kepada yang menunggu statement-nya: sisanya di-commit. Jadi pakai
 `await` pada setiap statement.
 
 ### Client PostgreSQL
-<!-- sha256:d04c706ae26c -->
+<!-- sha256:d762595f250b -->
 
 Query dan transaksi mencapai PostgreSQL lewat client yang menjadi bagian
 dari Daravel. Client itu mengirim satu query utuh dalam satu write dan
@@ -1068,9 +1068,10 @@ Koneksi me-prepare sebuah statement dengan nama setelah statement itu
 berjalan beberapa kali, dan sejak itu server tidak mem-parse atau
 mendeskripsikannya lagi. Setiap koneksi menyimpan paling banyak
 `DB_STATEMENT_CACHE_SIZE` statement (default 100); lewat dari itu, yang
-paling lama tidak dipakai ditutup. `0` berarti tidak menyimpan apa pun:
-setiap query di-parse saat datang, seperti sebelum 1.33. Kasus berikut tidak
-perlu Anda pikirkan:
+paling lama tidak dipakai ditutup. Bisa ada satu lagi milik Daravel sendiri,
+untuk [penulisan biasa](#apa-yang-disimpan-koneksi). `0` berarti tidak menyimpan
+apa pun: setiap query di-parse saat datang, seperti sebelum 1.33. Kasus berikut
+tidak perlu Anda pikirkan:
 
 - **PgBouncer dan pooler lain.** Query berikutnya bisa sampai ke proses
   server yang lain, jadi di sana tidak ada yang disimpan. Daravel
@@ -1106,7 +1107,7 @@ perlu Anda pikirkan:
   `DB_STATEMENT_CACHE_SIZE=0` bila Anda memakainya.
 
 #### Apa yang disimpan koneksi
-<!-- sha256:f17d644f02fa -->
+<!-- sha256:fde468d75dc1 -->
 
 PostgreSQL menentukan tipe setiap parameter saat me-prepare statement, lalu
 memegangnya terus. Teks yang dikirim untuk kolom `integer` yang sejak itu
@@ -1151,6 +1152,10 @@ menit setelah migrasi yang**
   yang sudah punya tabel bernama sama. Statement yang disimpan membaca tabel yang belakangan,
   dan juga menulis ke sana: baris dari sebuah `INSERT` tidak ada di tabel yang
   baru.
+
+Statement tersimpan yang sudah dijalankan sebuah transaksi tidak berubah sampai
+transaksi itu berakhir: transaksi yang lebih lama tetap memakai tabel yang
+dipakainya sejak awal.
 
 Bila satu menit seperti itu merugikan, hentikan aplikasi dan worker-nya selama
 migrasi tersebut, atau jalankan dengan `DB_STATEMENT_CACHE_SIZE=0` sampai migrasi
@@ -2822,7 +2827,7 @@ sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
 
 ## Mengakhiri transaksi dengan SQL
-<!-- sha256:1c75fadc7c39 -->
+<!-- sha256:3796f3b1df18 -->
 
 Selesaikan body `DB.transaction` untuk commit, dan lempar exception untuk
 rollback. Untuk rollback tanpa error bagi pemanggil, lempar exception buatan
@@ -2849,7 +2854,8 @@ itu
   `DB.transaction` melempar `StateError` yang menyebut statement-nya dan callback
   `DB.afterRollback` berjalan, sebab yang sudah hilang tidak boleh dikira tersimpan.
   `COMMIT` tanpa transaksi yang terbuka tidak menyimpan apa pun: `ROLLBACK; COMMIT`
-  dihitung sebagai `ROLLBACK`.
+  dihitung sebagai `ROLLBACK`. Begitu pula `COMMIT; ROLLBACK`, walaupun
+  `COMMIT`-nya sudah menyimpan.
 
 Di MySQL dan MariaDB, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, dan sejenisnya sudah
 menyimpan yang dikerjakan sebelumnya, jadi `ROLLBACK` sesudahnya tidak menemukan

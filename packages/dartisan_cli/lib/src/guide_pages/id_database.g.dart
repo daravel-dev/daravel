@@ -1054,9 +1054,10 @@ Koneksi me-prepare sebuah statement dengan nama setelah statement itu
 berjalan beberapa kali, dan sejak itu server tidak mem-parse atau
 mendeskripsikannya lagi. Setiap koneksi menyimpan paling banyak
 `DB_STATEMENT_CACHE_SIZE` statement (default 100); lewat dari itu, yang
-paling lama tidak dipakai ditutup. `0` berarti tidak menyimpan apa pun:
-setiap query di-parse saat datang, seperti sebelum 1.33. Kasus berikut tidak
-perlu Anda pikirkan:
+paling lama tidak dipakai ditutup. Bisa ada satu lagi milik Daravel sendiri,
+untuk [penulisan biasa](#apa-yang-disimpan-koneksi). `0` berarti tidak menyimpan
+apa pun: setiap query di-parse saat datang, seperti sebelum 1.33. Kasus berikut
+tidak perlu Anda pikirkan:
 
 - **PgBouncer dan pooler lain.** Query berikutnya bisa sampai ke proses
   server yang lain, jadi di sana tidak ada yang disimpan. Daravel
@@ -1136,6 +1137,10 @@ menit setelah migrasi yang**
   yang sudah punya tabel bernama sama. Statement yang disimpan membaca tabel yang belakangan,
   dan juga menulis ke sana: baris dari sebuah `INSERT` tidak ada di tabel yang
   baru.
+
+Statement tersimpan yang sudah dijalankan sebuah transaksi tidak berubah sampai
+transaksi itu berakhir: transaksi yang lebih lama tetap memakai tabel yang
+dipakainya sejak awal.
 
 Bila satu menit seperti itu merugikan, hentikan aplikasi dan worker-nya selama
 migrasi tersebut, atau jalankan dengan `DB_STATEMENT_CACHE_SIZE=0` sampai migrasi
@@ -2809,7 +2814,8 @@ itu
   `DB.transaction` melempar `StateError` yang menyebut statement-nya dan callback
   `DB.afterRollback` berjalan, sebab yang sudah hilang tidak boleh dikira tersimpan.
   `COMMIT` tanpa transaksi yang terbuka tidak menyimpan apa pun: `ROLLBACK; COMMIT`
-  dihitung sebagai `ROLLBACK`.
+  dihitung sebagai `ROLLBACK`. Begitu pula `COMMIT; ROLLBACK`, walaupun
+  `COMMIT`-nya sudah menyimpan.
 
 Di MySQL dan MariaDB, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, dan sejenisnya sudah
 menyimpan yang dikerjakan sebelumnya, jadi `ROLLBACK` sesudahnya tidak menemukan

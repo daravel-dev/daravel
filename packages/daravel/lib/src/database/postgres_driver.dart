@@ -1596,9 +1596,10 @@ final class PostgresDriver
   }
 
   /// Gives [connection] back, and then fails with [cause], or with what
-  /// [_neverSent] makes of it, and the trace of the code that ran [sql]: at once, unless the connection has to be reset
-  /// or closed. [told] is the future of that code: the closure that calls this
-  /// has to hold it, for the trace.
+  /// [_neverSent] makes of it, and the trace of the code that ran [sql]: at
+  /// once, unless the connection has to be reset or closed. [told] is the
+  /// future of that code: the closure that calls this has to hold it, for the
+  /// trace.
   FutureOr<T> _failedOn<T>(
     PgWirePool pool,
     PgWireConnection connection,

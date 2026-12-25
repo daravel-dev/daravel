@@ -998,7 +998,8 @@ does not help.
 A connection prepares a statement by name once it has run a few times, and
 the server then neither parses nor describes it again. Each connection
 keeps up to `DB_STATEMENT_CACHE_SIZE` of them (100 by default); past that
-many the least recently used one is closed. `0` keeps none: every query is
+many the least recently used one is closed. One more can be Daravel's own, for
+[plain writes](#what-a-connection-keeps). `0` keeps none: every query is
 then parsed as it comes, as before 1.33. You need not think of these cases:
 
 - **PgBouncer and other poolers.** The next query may reach another
@@ -1071,6 +1072,9 @@ most, so this lasts **up to a minute after a migration that**
 - creates a table in a schema that comes earlier in the `search_path` than one
   with a table of the same name. A kept statement reads the later one,
   and writes to it: the rows of an `INSERT` are missing in the new table.
+
+A kept statement that a transaction has run already stays as it is until that
+transaction ends: a longer one goes on with the table it began with.
 
 Where a minute of that does harm, stop the application and its workers for such
 a migration, or run them with `DB_STATEMENT_CACHE_SIZE=0` until it is done.
@@ -2645,7 +2649,8 @@ script of `DB.unprepared`, has ended the transaction itself. Then
   the `DB.afterCommit` callbacks run. After a `ROLLBACK`, it throws a `StateError`
   that names the statement, and the `DB.afterRollback` callbacks run, for what is
   gone is not to be taken for saved. A `COMMIT` with nothing open saves nothing:
-  `ROLLBACK; COMMIT` counts as the `ROLLBACK`.
+  `ROLLBACK; COMMIT` counts as the `ROLLBACK`. So does `COMMIT; ROLLBACK`,
+  although its `COMMIT` has saved.
 
 On MySQL and MariaDB a `CREATE`, `ALTER`, `DROP`, `TRUNCATE` and the like has saved
 what came before it, so a `ROLLBACK` behind it finds nothing to take back and is
