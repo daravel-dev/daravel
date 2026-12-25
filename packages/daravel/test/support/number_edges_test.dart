@@ -84,6 +84,14 @@ void main() {
     expect(Number.forHumans(double.negativeInfinity), '-∞');
   });
 
+  test('clamp gives the upper bound when the lower one is above it', () {
+    expect(Number.clamp(3, 1, 5), 3);
+    expect(Number.clamp(-2, 1, 5), 1);
+    expect(Number.clamp(9, 1, 5), 5);
+    expect(Number.clamp(0, 5, 1), 1);
+    expect(Number.clamp(9, 5, 1), 1);
+  });
+
   test('abbreviate at the ends of int', () {
     expect(Number.abbreviate(largest, precision: 2), '9.22KQ');
     expect(Number.abbreviate(smallest, precision: 2), '-9.22KQ');

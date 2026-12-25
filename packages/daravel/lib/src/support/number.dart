@@ -124,9 +124,12 @@ abstract final class Number {
     return '$number$suffix';
   }
 
-  /// [value] limited to [min]..[max] (`Number::clamp`).
-  static num clamp(num value, num min, num max) =>
-      value < min ? min : (value > max ? max : value);
+  /// [value] limited to [min]..[max] (`Number::clamp`); [max] when [min] is
+  /// above it.
+  static num clamp(num value, num min, num max) {
+    final raised = value < min ? min : value;
+    return raised > max ? max : raised;
+  }
 
   // -------------------------------------------------------------------------
 
