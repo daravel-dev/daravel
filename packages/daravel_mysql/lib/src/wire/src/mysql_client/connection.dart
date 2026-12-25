@@ -4188,8 +4188,8 @@ final class ReadBatch implements _Reply {
   /// has not run yet. Throws when a value of it cannot be written.
   bool add(BatchedRead read) {
     final values = _StmtParams.of(_connection, read.params);
-    final stmt = _connection
-        ._knownStmt((false, read.query, values.key), at: _since);
+    final stmt =
+        _connection._knownStmt((false, read.query, values.key), at: _since);
     if (stmt == null ||
         stmt._columns == null ||
         stmt.numOfParams != read.params.length) {
