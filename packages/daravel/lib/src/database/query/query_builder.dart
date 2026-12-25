@@ -213,7 +213,15 @@ final class QueryBuilder {
       return whereNested(column, boolean);
     }
     if (column is Map<String, Object?>) {
-      // `addArrayOfWheres`: each entry is `key = value`.
+      // `addArrayOfWheres`: each entry is `key = value`. Joined with OR they
+      // are one group, as in Laravel: a condition after them holds for all.
+      if (column.length > 1 && SqlTokens.boolean(boolean) == 'OR') {
+        return whereNested((query) {
+          for (final MapEntry(:key, :value) in column.entries) {
+            query.where(key, '=', value, boolean);
+          }
+        }, boolean);
+      }
       for (final entry in column.entries) {
         where(entry.key, '=', entry.value, boolean);
       }

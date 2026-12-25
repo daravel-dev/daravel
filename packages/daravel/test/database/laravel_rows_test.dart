@@ -88,4 +88,15 @@ void laravelRowsTests(DatabaseOpener open) {
       expect(await ids(query), [2]);
     });
   });
+
+  test('orWhere with a map is one group before the next condition', () async {
+    final query = users()
+        .where('id', 4)
+        .orWhere({'age': 20, 'id': 3})
+        .where('team', 1)
+        .orderBy('id');
+    // id = 4 OR ((age = 20 OR id = 3) AND team = 1)
+    expect(await ids(query), [1, 3, 4]);
+    expect(await ids(users().orWhere(const <String, Object?>{})), hasLength(5));
+  });
 }
