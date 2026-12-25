@@ -2299,13 +2299,13 @@ class MySQLConnection {
 
   /// Daravel: the auto-prepared statement of [key], which becomes the most
   /// recently used; null as well when it is to be prepared again for its age
-  /// ([PreparedStmt._isOld]).
-  PreparedStmt? _knownStmt(_StmtKey key) {
+  /// ([PreparedStmt._isOld]), as of [at], or now.
+  PreparedStmt? _knownStmt(_StmtKey key, {int? at}) {
     final known = _autoPreparedStmtCache.remove(key);
     if (known == null) {
       return null;
     }
-    if (known._isOld) {
+    if (known._isOld(at ?? ReadBatch.now)) {
       _deferPreparedStmtClose(known._preparedPacket.stmtID);
       return null;
     }
@@ -3567,8 +3567,8 @@ class PreparedStmt {
   /// for the type again; there it only costs that.)
   /// Also in the middle of a transaction: nobody else can change a table that
   /// it has used until it ends.
-  bool get _isOld =>
-      ReadBatch.now - _since >= (debugMaxAge?.inMicroseconds ?? _maxAge);
+  bool _isOld(int now) =>
+      now - _since >= (debugMaxAge?.inMicroseconds ?? _maxAge);
 
   static const int _maxAge = 60 * 1000000;
 
@@ -4167,6 +4167,11 @@ final class ReadBatch implements _Reply {
   final List<BatchedRead> _reads = [];
   final BytesBuilder _packets = BytesBuilder(copy: false);
 
+  /// Since when it has been made up, which decides how old its statements are.
+  /// The packets of those to be closed go out before all of its own: one that
+  /// became too old between two reads would be closed under the first.
+  final int _since = now;
+
   final _Turn _turn = _Turn();
   final Completer<void> _whole = Completer<void>();
   bool _isOver = false;
@@ -4183,7 +4188,8 @@ final class ReadBatch implements _Reply {
   /// has not run yet. Throws when a value of it cannot be written.
   bool add(BatchedRead read) {
     final values = _StmtParams.of(_connection, read.params);
-    final stmt = _connection._knownStmt((false, read.query, values.key));
+    final stmt = _connection
+        ._knownStmt((false, read.query, values.key), at: _since);
     if (stmt == null ||
         stmt._columns == null ||
         stmt.numOfParams != read.params.length) {

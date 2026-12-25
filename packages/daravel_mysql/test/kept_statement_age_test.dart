@@ -4,7 +4,8 @@ library;
 import 'dart:io';
 
 import 'package:daravel_mysql/daravel_mysql.dart';
-import 'package:daravel_mysql/src/wire/mysql_dart.dart' show PreparedStmt;
+import 'package:daravel_mysql/src/wire/mysql_dart.dart'
+    show BatchedRead, MySQLConnection, PreparedStmt;
 import 'package:test/test.dart';
 
 /// MySQL decides on the type of a parameter when it prepares a statement, and
@@ -100,6 +101,41 @@ void main() {
     expect(
       await Future.wait([for (var i = 0; i < 6; i++) day('2026-01-02')]),
       everyElement(isEmpty),
+    );
+  });
+
+  test('one that comes of age between two reads that go out together is not '
+      'closed under the first', () async {
+    final uri = Uri.parse(url);
+    final user = uri.userInfo.split(':');
+    final connection = await MySQLConnection.createConnection(
+      host: uri.host,
+      port: uri.hasPort ? uri.port : 3306,
+      userName: user.first,
+      password: Uri.decodeComponent(user.last),
+      databaseName: uri.path.replaceFirst('/', ''),
+      verifyServerCertificate: false,
+    );
+    await connection.connect();
+    addTearDown(connection.close);
+    const statements = ['SELECT ? AS n', 'SELECT ? AS n, 1 AS one'];
+    for (final sql in statements) {
+      await connection.execute(sql, [0]);
+    }
+    PreparedStmt.debugMaxAge = const Duration(seconds: 1);
+    final reads = [
+      for (final (i, sql) in [...statements, ...statements].indexed)
+        BatchedRead(sql, [i]),
+    ];
+    final batch = connection.readTogether();
+    expect(batch.add(reads.first), isTrue);
+    sleep(const Duration(milliseconds: 1100));
+    expect(reads.skip(1).map(batch.add), everyElement(isTrue));
+    await batch.send(grace: const Duration(seconds: 5));
+    expect([for (final read in reads) read.error], everyElement(isNull));
+    expect(
+      [for (final read in reads) '${read.result?.rows.single.colAt(0)}'],
+      ['0', '1', '2', '3'],
     );
   });
 
