@@ -29,15 +29,16 @@ Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_HEAP` (2g), `TLC_TIMEOUT` (300s) and
 `TLC_WORKERS` (2) can be set, and `JOBS` (2), how many mutants run at a time.
-`check.sh` takes half a minute, all of `mutants.sh` (33 mutants) two minutes on
-seven cores. `.github/workflows/models.yml` runs both every week, and for a
-pull request that changes a file here.
+`check.sh` takes less than a minute, all of `mutants.sh` (33 mutants) two
+minutes on eight cores. `.github/workflows/models.yml` runs both every week, and
+for a pull request that changes a file here. The two `*Trace.cfg` need a
+recorded run, see [below](#recorded-runs).
 
 ## The slices
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `Recovery` | 354,512 | one connection and the one that takes its place; A, with one write or a transaction of one statement, one savepoint and two attempts; then B, with one write; one cancel at a time |
+| `Recovery` | 457,234 | one connection and the one that takes its place; A, with one write or a transaction of one statement, one savepoint and two attempts; then B, with one write; one cancel at a time |
 | `Reads` | 24,377 | three short reads that share one connection, and the next to use it |
 | `Kept` | 5,858 | two connections, one statement, two changes of its table, five ticks, of which two are a minute |
 
@@ -84,6 +85,53 @@ the server has done what it was asked. The cancel arrives whenever it does.
   minute ago or longer.
 - `OwnAtOnce`: after an `ALTER` of this pool, and the end of its transaction, no
   statement of it does at all.
+
+## Recorded runs
+
+`RecoveryTrace.tla` and `ReadsTrace.tla` put a recorded run of the client beside
+the model: is there an order of the model's steps that writes, reads and tells
+the same, in the same order? What the server does in between is not seen; TLC
+has to find something that fits.
+
+`test/database/postgres_traces_test.dart` plays 31 stories with the real client
+and PostgreSQL. The recorder is a `RawSocket` that the test gives the client with
+`ClientSockets.use`: it writes down each statement as it is written, each word
+of the server as it is read, each cancel, each end, and what the callers are
+told. `lib` has nothing of it. Between the client and the server is a proxy that
+loses a request or an answer, and holds a cancel back or lets it go on late.
+
+```sh
+cd packages/daravel
+DARAVEL_TEST_PG=postgres://postgres:secret@127.0.0.1:5432/postgres \
+TLA2TOOLS=/path/to/tla2tools.jar \
+  dart test test/database/postgres_traces_test.dart
+```
+
+It is skipped where PostgreSQL, Java or the jar is missing. The user has to be a
+superuser: the test makes a role and a database of its own.
+
+A comparison that accepts everything would say nothing, so the test also takes
+guards away, and the model has to refuse the run at the step that it names:
+
+- in the proxy: the cancel's connection ends before the cancel is handed on (of
+  a write, and of a shared read), a write reaches the server twice, a tag says
+  `COMMIT` for `ROLLBACK`, an error is left out;
+- in the recorder, which shows the client something else than the server said and
+  writes down what it said (`Blind`): the client then does what it would do
+  without its guards `tag`, `poison`, `uncertain`, `detach`, `bound`, `channel`.
+  The code of the client is not changed for it;
+- by hand: nine histories that the client cannot be made to do.
+
+What the runs have corrected in the model so far: a session that has refused the
+front of a write gets none with the next one; a statement is not kept from its
+first run on; a connection is not used again after a cancel was sent and
+something else came than the stop, also when the cancel's connection has ended.
+
+A run that fits is one run. It says nothing about the others, nor that the model
+allows only what the client does: where the recorder sees nothing (when time was
+up, when the pool took the connection back), the model may do more. `RELEASE` of
+a savepoint is not recorded, and `Kept` has no recorded runs: for it there are
+`postgres_client_edges_test.dart` and `kept_twins.dart`.
 
 ## What we do not promise
 

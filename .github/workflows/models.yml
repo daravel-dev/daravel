@@ -2,8 +2,9 @@ name: Models
 
 # TLC on the models in TLA+ (packages/*/test_models): every configuration has
 # to hold (check.sh), and without any one of its guards the model has to fail
-# (mutants.sh). Of the Redis queue also whether recorded runs are in the model
-# (queue_traces_test.dart). For a pull request those models whose directory it
+# (mutants.sh). Of the Redis queue and the PostgreSQL client also whether
+# recorded runs are in the model (queue_traces_test.dart,
+# postgres_traces_test.dart). For a pull request those models whose directory it
 # changes, their stamps.txt included; every week all of them. That a change of
 # the code reaches a stamp is for ci.yml (tool/models.dart). Not a required
 # check.
@@ -12,6 +13,7 @@ on:
     paths:
       - "packages/*/test_models/**"
       - "packages/daravel_redis/test/**queue_trace*"
+      - "packages/daravel/test/database/**postgres_trace*"
       - ".github/workflows/models.yml"
   schedule:
     - cron: "41 3 * * 1"
@@ -51,6 +53,9 @@ jobs:
             if [ "$model" = packages/daravel_redis/test_models/queue ]; then
               of+=("packages/daravel_redis/test/*queue_trace*")
             fi
+            if [ "$model" = packages/daravel/test_models/postgres ]; then
+              of+=("packages/daravel/test/database/*postgres_trace*")
+            fi
             if [ "$EVENT" != pull_request ] ||
               ! git diff --quiet HEAD^1 HEAD -- "${of[@]}"; then
               picked+=("$model")
@@ -82,7 +87,7 @@ jobs:
         run: |
           java -version
           for cfg in *.cfg; do
-            # Needs a recorded run: the job below has them.
+            # Needs a recorded run: the jobs below have them.
             if [[ $cfg = *Trace.cfg ]]; then continue; fi
             echo "::group::${cfg%.cfg}"
             ./check.sh "${cfg%.cfg}"
@@ -138,3 +143,51 @@ jobs:
       - name: Each recorded run is in the model, and without a guard it is not
         working-directory: packages/daravel_redis
         run: dart test test/queue_traces_test.dart --run-skipped --reporter=expanded
+
+  postgres-traces:
+    name: Recorded runs of the PostgreSQL client
+    needs: pick
+    if: contains(fromJSON(needs.pick.outputs.models), 'packages/daravel/test_models/postgres')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DARAVEL_TEST_PG: postgres://postgres:secret@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+
+      - name: Resolve workspace
+        run: dart pub get
+
+      - name: SQLite library of package:sqlite3 (kept between runs, one retry)
+        uses: ./.github/actions/sqlite3-prebuilt
+
+      # As above; Kept is the shortest configuration.
+      - name: tla2tools.jar
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/tla
+        run: |
+          java -version
+          packages/daravel/test_models/postgres/check.sh Kept
+          jar=$(ls "$XDG_CACHE_HOME"/daravel/tla2tools-*.jar)
+          echo "TLA2TOOLS=$jar" >> "$GITHUB_ENV"
+
+      # --run-skipped: as above.
+      - name: Each recorded run is in the model, and without a guard it is not
+        working-directory: packages/daravel
+        run: dart test test/database/postgres_traces_test.dart --run-skipped --reporter=expanded

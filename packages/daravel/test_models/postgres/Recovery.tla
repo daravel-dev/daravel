@@ -48,6 +48,8 @@ Saves(m) == m.op \in {"Write","Commit","OwnCommit"}
 Cancellable == c.op \notin {"Commit","Rollback"}
 \* The cancel was sent, and the client has not heard that it was passed on.
 Underway == k.at \in {"sent","passed"} /\ ~k.heard
+\* That of this call was sent, whatever has become of it.
+WasSent == c.asked /\ k.at # "dial"
 
 -----------------------------------------------------------------------------
 \* The client.
@@ -85,12 +87,13 @@ Hand(m) ==
 Waits(d,m) ==
     [d EXCEPT !.pc = "wait", !.got = "-", !.tag = FALSE, !.bound = FALSE,
               !.reused = m.kept, !.paid = m.front = "off" /\ ~m.begins, !.begun = @ \/ m.begins]
-\* A kept statement has its front; one that is parsed anew has none.
+\* A kept statement has its front; one that is parsed anew has none, and none in
+\* a session that has refused it before.
 Send ==
     /\ c.pc = "queue"
     /\ ~(c.spent /\ Underway)                                    \* blocked fence
-    /\ LET m == [Message EXCEPT !.front = IF Message.kept THEN @ ELSE "off"] IN
-          Hand(m) /\ c' = Waits(c,m)
+    /\ \E front \in {"off"} \cup (IF Message.kept THEN {c.front} ELSE {}) :
+          LET m == [Message EXCEPT !.front = front] IN Hand(m) /\ c' = Waits(c,m)
 
 \* _deadlinePassed, a little after the time is up.
 TimeUp ==
@@ -178,7 +181,8 @@ Ready ==
                ELSE IF IsStopped(c.got)
                THEN IF Underway                                  \* cool fence
                     THEN c' = [c EXCEPT !.pc = "cool"] ELSE c' \in Answered
-               ELSE \E d \in Answered : c' = [d EXCEPT !.spent = @ \/ Underway]
+               \* Also when it was passed on: it may still hit what comes next.
+               ELSE \E d \in Answered : c' = [d EXCEPT !.spent = @ \/ WasSent]
 \* The server closes the cancel's connection once it has passed the cancel on.
 CancelEnds ==
     /\ Underway
@@ -295,12 +299,14 @@ Front ==
              open \in {s.open} \cup {s.m.sets} :
              s' = [Says(<<w>>,"sync") EXCEPT !.open = open, !.failed = open]
     /\ UNCHANGED <<c,k,h>>
+\* One that is parsed is kept from its third time on.
 Bind ==
     /\ s.srv = "run"
     /\ IF s.m.kept /\ s.kept = "stale"
        THEN s' = [Says(<<"42">>,"sync") EXCEPT !.failed = s.open] /\ UNCHANGED h
-       ELSE /\ s' = [Says(<<"bound">>,"work") EXCEPT
-                     !.kept = IF s.m.op \in {"Write","Work"} THEN "good" ELSE @]
+       ELSE /\ \E keeps \in IF s.m.kept THEN {"good"} ELSE {"good","none"} :
+                  s' = [Says(<<"bound">>,"work") EXCEPT
+                        !.kept = IF s.m.op \in {"Write","Work"} THEN keeps ELSE @]
             /\ h' = [h EXCEPT !.runs[i] = IF s.m.op = "Write" THEN @ + 1 ELSE @]
     /\ UNCHANGED <<c,k>>
 Refuses(words) ==
