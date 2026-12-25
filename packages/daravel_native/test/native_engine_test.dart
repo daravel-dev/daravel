@@ -1188,7 +1188,8 @@ void main() {
           port: 0,
           handleSignals: false,
           engine: 'native',
-          drainGrace: Duration(milliseconds: 300),
+          // A machine that halts must not end it before the late request.
+          drainGrace: Duration(seconds: 1),
         ),
       );
       final port = native.port!;
