@@ -28,6 +28,37 @@ void main() {
     );
   });
 
+  test('every day and month name is its own number', () {
+    const days = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+    for (final (at, name) in days.indexed) {
+      final cron = CronExpression.parse('0 0 * * $name');
+      // 4 January 2026 is a Sunday.
+      expect(
+        [
+          for (var day = 0; day < 7; day++)
+            if (cron.matches(DateTime.utc(2026, 1, 4 + day))) day,
+        ],
+        [at],
+        reason: name,
+      );
+    }
+    const months = [
+      'jan', 'feb', 'mar', 'apr', 'may', 'jun', //
+      'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+    ];
+    for (final (at, name) in months.indexed) {
+      final cron = CronExpression.parse('0 0 1 $name *');
+      expect(
+        [
+          for (var month = 1; month <= 12; month++)
+            if (cron.matches(DateTime.utc(2026, month))) month,
+        ],
+        [at + 1],
+        reason: name,
+      );
+    }
+  });
+
   test('rejects malformed expressions', () {
     for (final bad in [
       '* * * *',
