@@ -8,6 +8,7 @@ void main() {
       '::1',
       '2001:DB8::A',
       'fe80::f',
+      '2001:db8::9:0',
       '::ffff:10.0.0.1',
     ]) {
       final host = parseHostAuthority('[$address]:8080');
