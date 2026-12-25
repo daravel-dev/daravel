@@ -159,7 +159,7 @@ final class StopCensus {
       (unresolved ?? 0);
 
   /// Whether somebody may have got no answer: some are [lost], or requests
-  /// were cut off and the engine cannot say how many.
+  /// may have been cut off and the engine cannot say how many.
   bool get hasLosses => lost > 0 || droppedHandling == null;
 
   /// The sentence of the log line.
@@ -173,7 +173,11 @@ final class StopCensus {
         unresolved != null;
     return 'open ${many(open)}, accepted ${many(accepted)}: '
         'answered ${many(answered)}, refused ${many(refused)}, '
-        '${known ? 'lost' : 'known as lost'} $lost';
+        '${known
+            ? 'lost $lost'
+            : lost > 0
+            ? 'known as lost $lost'
+            : 'lost unknown'}';
   }
 
   /// Writes it to [logger] as one line that begins with [what], with [more]
@@ -329,9 +333,14 @@ final class OpenConnections {
 ///
 /// An answer counts as it is given to the transport whole, if it is the last
 /// on its connection.
+///
+/// The transport is asked in the middle of a stop and of an answer, and only
+/// for a line in the log. So one that throws is asked no more, neither the stop
+/// nor the answer hears of it, and nothing is known of its connections.
 @internal
 final class TransportEnds {
   ServerTransportCounted? _counted;
+  bool _hasThrown = false;
   bool _isCounting = false;
   int? _open;
   int _answered = 0;
@@ -346,21 +355,38 @@ final class TransportEnds {
     _isCounting = true;
     _upgraded = _webSockets = webSockets;
     if (listener is ServerTransportCounted) {
-      _counted = listener..stopBegins();
-      _open = listener.connections + webSockets;
+      _counted = listener;
+      _ask((counted) => counted.stopBegins());
+      _open = _ask((counted) => counted.connections + webSockets);
+    }
+  }
+
+  /// What [of] says, or `null` when there is nobody to ask, or it throws.
+  T? _ask<T>(T Function(ServerTransportCounted counted) of) {
+    final counted = _counted;
+    if (counted == null) {
+      return null;
+    }
+    try {
+      return of(counted);
+    } on Object {
+      _hasThrown = true;
+      _counted = null;
+      return null;
     }
   }
 
   /// The server's own `503` is about to answer [exchange].
   void refuses(ServerTransportExchange exchange) {
     if (_isCounting) {
-      _counted?.refuses(exchange);
+      _ask((counted) => counted.refuses(exchange));
     }
   }
 
   /// The last request of a connection, [exchange], ended as [end].
   void count(ServerTransportExchange exchange, ConnectionEnd end) {
-    if (!_isCounting || (_counted?.hasLeft(exchange) ?? false)) {
+    if (!_isCounting ||
+        (_ask((counted) => counted.hasLeft(exchange)) ?? false)) {
       return;
     }
     switch (end) {
@@ -376,13 +402,18 @@ final class TransportEnds {
   }
 
   /// All that is open yet is about to be closed, with [inFlight] requests
-  /// that have not ended.
-  void cutOff({required int inFlight}) {
+  /// that have not ended. It [isEarly] when the stop was forced or its time
+  /// was over: a transport that tells nothing may then hold requests that
+  /// nobody here has heard of.
+  void cutOff({required int inFlight, required bool isEarly}) {
     _isCounting = false;
-    if (_counted case final counted?) {
-      final unanswered = _droppedHandling = counted.unanswered;
-      _unresolved = max(0, counted.connections - unanswered);
-    } else if (inFlight == 0) {
+    if (_counted != null) {
+      final unanswered = _droppedHandling = _ask((of) => of.unanswered);
+      final connections = _ask((of) => of.connections);
+      if (unanswered != null && connections != null) {
+        _unresolved = max(0, connections - unanswered);
+      }
+    } else if (inFlight == 0 && !isEarly) {
       _droppedHandling = 0;
     }
   }
@@ -393,11 +424,20 @@ final class TransportEnds {
     required Duration elapsed,
     required bool isTimedOut,
   }) {
-    final counted = _counted?.stopCensus(
-      engine: engine,
-      elapsed: elapsed,
-      isTimedOut: isTimedOut,
+    final counted = _ask(
+      (counted) => counted.stopCensus(
+        engine: engine,
+        elapsed: elapsed,
+        isTimedOut: isTimedOut,
+      ),
     );
+    if (_hasThrown) {
+      return StopCensus(
+        engine: engine,
+        elapsed: elapsed,
+        isTimedOut: isTimedOut,
+      );
+    }
     if (counted != null) {
       // The WebSockets of before had left the transport.
       return StopCensus.sum([

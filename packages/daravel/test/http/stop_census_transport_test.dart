@@ -221,6 +221,54 @@ void main() {
     });
   }
 
+  /// The numbers are for a line in the log. Who asks for them must not take an
+  /// answer from a client, nor the end from a stop.
+  for (final (:member, :isCut) in [
+    (member: 'stopBegins', isCut: false),
+    (member: 'connections', isCut: false),
+    (member: 'refuses', isCut: false),
+    (member: 'hasLeft', isCut: false),
+    (member: 'unanswered', isCut: true),
+    (member: 'stopCensus', isCut: false),
+  ]) {
+    test('one whose $member throws serves and stops as ever, and nothing is '
+        'known of its connections', () async {
+      await serve(
+        drainDelay: const Duration(milliseconds: 300),
+        maxInFlight: 1,
+      );
+      transport.throwsIn = member;
+      final slow = transport.ask('/hold');
+      final stopping = engine.stop();
+      expect((await transport.ask('/ping')).status, 503);
+      if (isCut) {
+        await engine.stop(force: true);
+      }
+      held.single.complete();
+      expect((await slow).status, 200);
+      await stopping.timeout(const Duration(seconds: 10));
+      expect(transport.isForcedClosed, isTrue);
+      expect(said(.warning), {
+        ...unknown,
+        'engine': 'counted',
+        'timed_out': false,
+        'open': 'unknown',
+        'answered': 'unknown',
+        'refused': 'unknown',
+        'upgraded': 'unknown',
+        'dropped_handling': 'unknown',
+        'unresolved': 'unknown',
+      });
+      // No request heard of it.
+      expect(
+        log.records.where(
+          (record) => record.level.index > LogLevel.warning.index,
+        ),
+        isEmpty,
+      );
+    });
+  }
+
   test('one that does not count: unknown', () async {
     await serve(isCounted: false);
     final slow = transport.ask('/hold');
@@ -240,6 +288,50 @@ void main() {
       'dropped_handling': 0,
       'unresolved': 'unknown',
     });
+  });
+
+  for (final isForced in [true, false]) {
+    test(
+      'one that does not count, ${isForced ? 'forced to its end' : 'whose '
+                'time is over'} with no request in flight: a warning, for it may '
+      'hold what nobody has heard of',
+      () async {
+        await serve(
+          isCounted: false,
+          shutdownTimeout: const Duration(milliseconds: 200),
+        );
+        transport.closes = false;
+        await transport.ask('/ping');
+        await idle();
+        await engine.stop(force: isForced);
+        expect(
+          said(.warning),
+          allOf(
+            containsPair('timed_out', !isForced),
+            containsPair('dropped_handling', 'unknown'),
+          ),
+        );
+      },
+    );
+  }
+
+  test('what the sentence says of the losses', () {
+    String summary({int? handling, int? rest}) => StopCensus(
+      engine: 'x',
+      elapsed: Duration.zero,
+      isTimedOut: false,
+      droppedWaiting: rest,
+      droppedUnread: rest,
+      droppedHandling: handling,
+      writeFailed: rest,
+      unresolved: rest,
+    ).summary.split(', ').last;
+    expect(summary(handling: 0, rest: 0), 'lost 0');
+    expect(summary(handling: 2, rest: 0), 'lost 2');
+    expect(summary(handling: 2), 'known as lost 2');
+    // Not that there are none.
+    expect(summary(handling: 0), 'lost unknown');
+    expect(summary(), 'lost unknown');
   });
 
   test('one that does not count, with a request cut off: a warning, for '
@@ -274,6 +366,17 @@ final class _Transport implements ServerTransport {
   int stops = 0;
   final List<String> refused = [];
   StopCensus Function(String, Duration, {required bool isTimedOut})? census;
+
+  /// The member of its listener that fails, and whether that was closed.
+  String? throwsIn;
+  bool isForcedClosed = false;
+
+  void _fails(String member) {
+    if (member == throwsIn) {
+      throw StateError('$member failed');
+    }
+  }
+
   late void Function(ServerTransportExchange exchange) _onExchange;
 
   Future<ServerTransportResponse> ask(
@@ -331,7 +434,7 @@ base class _Listener implements ServerTransportListener {
       : Completer<void>().future;
 
   @override
-  Future<void> forceClose() async {}
+  Future<void> forceClose() async => transport.isForcedClosed = true;
 }
 
 final class _CountedListener extends _Listener
@@ -339,28 +442,44 @@ final class _CountedListener extends _Listener
   _CountedListener(super.transport);
 
   @override
-  int get connections => transport.connections;
+  int get connections {
+    transport._fails('connections');
+    return transport.connections;
+  }
 
   @override
-  int get unanswered => transport.open.length;
+  int get unanswered {
+    transport._fails('unanswered');
+    return transport.open.length;
+  }
 
   @override
-  bool hasLeft(ServerTransportExchange exchange) =>
-      (exchange as _Exchange).hasLeft;
+  bool hasLeft(ServerTransportExchange exchange) {
+    transport._fails('hasLeft');
+    return (exchange as _Exchange).hasLeft;
+  }
 
   @override
-  void stopBegins() => transport.stops++;
+  void stopBegins() {
+    transport._fails('stopBegins');
+    transport.stops++;
+  }
 
   @override
-  void refuses(ServerTransportExchange exchange) =>
-      transport.refused.add(exchange.target.path);
+  void refuses(ServerTransportExchange exchange) {
+    transport._fails('refuses');
+    transport.refused.add(exchange.target.path);
+  }
 
   @override
   StopCensus? stopCensus({
     required String engine,
     required Duration elapsed,
     required bool isTimedOut,
-  }) => transport.census?.call(engine, elapsed, isTimedOut: isTimedOut);
+  }) {
+    transport._fails('stopCensus');
+    return transport.census?.call(engine, elapsed, isTimedOut: isTimedOut);
+  }
 }
 
 final class _Exchange implements ServerTransportExchange {

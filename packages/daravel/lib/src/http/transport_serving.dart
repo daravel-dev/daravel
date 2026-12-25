@@ -125,7 +125,7 @@ extension _TransportServing on ServerEngine {
         stackTrace: stackTrace,
       );
     } finally {
-      _given.cutOff(inFlight: _inFlight);
+      _given.cutOff(inFlight: _inFlight, isEarly: _forced || _isOverdue);
       try {
         // Also at the end of the shutdown timeout: what it holds is released
         // only then. One that hangs is given up.

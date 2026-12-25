@@ -170,7 +170,8 @@ abstract interface class ServerTransportListener {
 
 /// A [ServerTransportListener] that knows its connections: what the engine
 /// asks as it stops, for [ServerEngine.stopCensus]. Without this it says
-/// `unknown` there.
+/// `unknown` there, and so it does once a member here has thrown: that one is
+/// asked no more, and the stop goes on.
 @experimental
 abstract interface class ServerTransportCounted
     implements ServerTransportListener {

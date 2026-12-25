@@ -2742,21 +2742,20 @@ final class ServerEngine {
   /// The stop has ended: see [stopCensus]. A supervisor writes the line of
   /// its workers itself.
   void _takeCensus() {
-    final elapsed = _sinceStop.elapsed;
-    final census = _census = _listener == null
-        ? _connections.end(elapsed: elapsed, isTimedOut: _isOverdue)
-        : _given.end(
-            engine: _transportName!,
-            elapsed: elapsed,
-            isTimedOut: _isOverdue,
-          );
-    if (app.supervised) {
-      return;
-    }
     try {
-      census.logTo(logger, 'Server stopped');
+      final elapsed = _sinceStop.elapsed;
+      final census = _census = _listener == null
+          ? _connections.end(elapsed: elapsed, isTimedOut: _isOverdue)
+          : _given.end(
+              engine: _transportName!,
+              elapsed: elapsed,
+              isTimedOut: _isOverdue,
+            );
+      if (!app.supervised) {
+        census.logTo(logger, 'Server stopped');
+      }
     } on Object {
-      // A log that fails keeps no stop from its end.
+      // Neither the count nor a log that fails keeps a stop from its end.
     }
   }
 
