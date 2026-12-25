@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/file_mutex.dart';
 import 'temporary_urls.dart';
 
 /// Raised for paths escaping the disk root or missing files.
@@ -250,13 +251,41 @@ final class LocalDisk implements Disk {
   Future<void> append(String path, String contents) async {
     final file = _file(path);
     await file.parent.create(recursive: true);
-    final needsNewline = await file.exists() && await file.length() > 0;
-    await file.writeAsString(
-      needsNewline ? '\n$contents' : contents,
-      mode: FileMode.append,
-      flush: true,
-    );
+    // `FileMode.append` looks for the end once, as it opens the file: of two
+    // that write at the same time one is overwritten. So they take turns,
+    // also with other isolates and processes.
+    final turns = await _appendTurn(file);
+    try {
+      final needsNewline = await file.exists() && await file.length() > 0;
+      await file.writeAsString(
+        needsNewline ? '\n$contents' : contents,
+        mode: FileMode.append,
+        flush: true,
+      );
+    } finally {
+      await turns?.close();
+    }
   }
+
+  /// The turn to append to [file], or null where the system gives no locks,
+  /// or when whoever has it was stopped in the middle: then without one.
+  static Future<FileMutex?> _appendTurn(File file) async {
+    FileMutex? turns;
+    try {
+      turns = await FileMutex.open(file, slot: _appendByte);
+      if (await turns.lock(const Duration(seconds: 30))) {
+        return turns;
+      }
+    } on FileSystemException {
+      // The write tells what is wrong with the file, if anything is.
+    }
+    await turns?.close();
+    return null;
+  }
+
+  /// The byte that is locked for a turn: behind the end of any file, and the
+  /// one that the daily log takes.
+  static const int _appendByte = 1 << 40;
 
   @override
   Future<String> get(String path) async =>
