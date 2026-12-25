@@ -277,7 +277,7 @@ final class ActivityLogger {
             : description,
         subject: _subject,
         causer: causer,
-        properties: _properties,
+        properties: activity.properties,
       ),
     );
     if (_subject case final LogsActivity subject) {

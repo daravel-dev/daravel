@@ -98,6 +98,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - A daily log file that a full disk or a kill cut off inside a line goes on with a line of its own. The first line written after that was joined to the torn one, so neither could be read as JSON.
 - `LOG_STACK=daily` keeps every line of a server with several isolates or processes. Each of them wrote where it had left off, over the lines of the others, without an error or a count: with two of them and 1,500 lines a second 37 to 48 % of the lines were missing in our test. The writers of a file take turns now. One isolate alone lost nothing.
 - Activity log: `forceDelete()` is logged, as `deleted` with the old values, as in Spatie. It left no activity: Laravel fires `deleted` for it too, Daravel events of its own.
+- Activity log: `:properties.*` in a description has the value that is stored, as in Spatie. What a `tap()` had added stayed the placeholder, and a date was written as `2026-01-02 03:04:05.000Z`, not as `2026-01-02T03:04:05.000000Z`.
 
 ## 1.33.1
 

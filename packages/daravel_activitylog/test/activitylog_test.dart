@@ -934,4 +934,23 @@ void activitylogTests({String? databaseUrl}) {
       }
     });
   });
+
+  test('placeholders read the properties as they are stored', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final logged = (await activity()
+          .withProperties({
+            'ip': '1.2.3.4',
+            'at': DateTime.utc(2026, 1, 2, 3, 4, 5),
+          })
+          .tap(
+            (activity) => activity.setAttr(
+              'properties',
+              jsonEncode({...activity.properties, 'added': 'yes'}),
+            ),
+          )
+          .log(':properties.ip :properties.added :properties.at'))!;
+      expect(logged.description, '1.2.3.4 yes 2026-01-02T03:04:05.000000Z');
+    });
+  });
 }
