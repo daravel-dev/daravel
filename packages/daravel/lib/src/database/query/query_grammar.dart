@@ -775,6 +775,11 @@ abstract class QueryGrammar {
     }
   }
 
+  /// Whether [column], a name or a JSON selector, is null.
+  @internal
+  String nullCheck(String column, {required bool not}) =>
+      '${wrap(column)}${not ? ' IS NOT NULL' : ' IS NULL'}';
+
   /// ` AND ` or ` OR `.
   static String _connector(String boolean) =>
       SqlTokens.boolean(boolean) == 'AND' ? ' AND ' : ' OR ';
@@ -855,9 +860,7 @@ abstract class QueryGrammar {
         }
         c._write(')');
       case NullWhere(:final column, :final not):
-        c
-          .._write(wrap(column))
-          .._write(not ? ' IS NOT NULL' : ' IS NULL');
+        c._write(nullCheck(column, not: not));
       case BetweenWhere(:final column, :final from, :final to, :final not):
         c
           .._write(wrap(column))
@@ -1867,6 +1870,21 @@ final class MySqlQueryGrammar extends QueryGrammar {
   @override
   String jsonSelector(String column, List<String> path) =>
       "json_unquote(json_extract($column, '${QueryGrammar.jsonPath(path)}'))";
+
+  // A JSON null is a value of its own here, and `json_unquote` makes the text
+  // `null` of it.
+  @internal
+  @override
+  String nullCheck(String column, {required bool not}) {
+    if (!column.contains('->')) {
+      return super.nullCheck(column, not: not);
+    }
+    final (name, path) = _jsonParts(column);
+    final value = "json_extract($name, '${QueryGrammar.jsonPath(path)}')";
+    return not
+        ? "($value IS NOT NULL AND json_type($value) <> 'NULL')"
+        : "($value IS NULL OR json_type($value) = 'NULL')";
+  }
 
   static String _jsonValue(String placeholder) =>
       "json_extract($placeholder, '${QueryGrammar.jsonPath(const [])}')";

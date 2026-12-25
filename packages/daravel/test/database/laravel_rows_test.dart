@@ -99,4 +99,15 @@ void laravelRowsTests(DatabaseOpener open) {
     expect(await ids(query), [1, 3, 4]);
     expect(await ids(users().orWhere(const <String, Object?>{})), hasLength(5));
   });
+
+  test('whereNull of a JSON path takes a JSON null too', () async {
+    expect(await ids(users().whereNull('meta->a').orderBy('id')), [2, 3, 4]);
+    expect(await ids(users().where('meta->a', null).orderBy('id')), [2, 3, 4]);
+    // The text "null" is a value.
+    expect(await ids(users().whereNotNull('meta->a').orderBy('id')), [1, 5]);
+    expect(await ids(users().where('meta->a', '!=', null).orderBy('id')), [
+      1,
+      5,
+    ]);
+  });
 }
