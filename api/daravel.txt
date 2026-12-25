@@ -157,6 +157,8 @@ ctor BindingResolutionException.new(scope:) optional String?
 ctor Blueprint.new generative
 ctor Blueprint.new(0) required String
 ctor Blueprint.new(alter:) optional bool = false
+ctor BodyEnds.new generative
+ctor BodyEnds.new(0) required SqlDialect
 ctor BodyLimits.new generative
 ctor BodyLimitsMiddleware.new const generative
 ctor BodyLimitsMiddleware.new(form:) optional int = BodyLimits.form
@@ -2379,6 +2381,7 @@ ctor SecurityHeadersMiddleware.new(referrerPolicy:) optional String = 'strict-or
 ctor Seeder.new const generative
 ctor SeederRegistry.new generative
 ctor SeederRegistry.new(0) required List<Seeder>
+ctor SeenEnds.new generative
 ctor SendQueuedMail.new generative
 ctor SendQueuedMail.new(0) required MailMessage
 ctor SendQueuedNotification.new const generative
@@ -4213,6 +4216,8 @@ lib database.dart phpJsonEncode
 lib database.dart relationTokenMembers
 lib database.dart rfc3986Query
 lib database.dart urlWindow
+lib database_driver.dart BodyEnd
+lib database_driver.dart BodyEnds
 lib database_driver.dart CellKind
 lib database_driver.dart ColumnRows
 lib database_driver.dart ColumnSelect
@@ -4226,6 +4231,7 @@ lib database_driver.dart ResultBuffer
 lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
 lib database_driver.dart SavepointExecutor
+lib database_driver.dart SeenEnds
 lib database_driver.dart StatementCache
 lib database_driver.dart TransactionEffect
 lib database_driver.dart TransactionLevel
@@ -5615,6 +5621,34 @@ member Blueprint.vector(dimensions:) optional int?
 member Blueprint.vectorIndex method -> void
 member Blueprint.vectorIndex(0) required String
 member Blueprint.vectorIndex(name:) optional String?
+member BodyEnd.none value
+member BodyEnd.rolledBack value
+member BodyEnd.saved value
+member BodyEnd.unknown value
+member BodyEnds.answered method -> void
+member BodyEnds.answered(isOpen:) required bool?
+member BodyEnds.begin method -> void
+member BodyEnds.dialect field final SqlDialect
+member BodyEnds.ended method -> void
+member BodyEnds.ended(0) required BodyEnd
+member BodyEnds.ended(1) required String?
+member BodyEnds.ended(isRefused:) optional bool = false
+member BodyEnds.giveUp method -> void
+member BodyEnds.hasDoubt getter -> bool
+member BodyEnds.isInDoubt getter -> bool
+member BodyEnds.isOpen getter -> bool
+member BodyEnds.isOpen= setter bool
+member BodyEnds.last getter -> BodyEnd
+member BodyEnds.ran method -> void
+member BodyEnds.ran(0) required String
+member BodyEnds.ran(answers:) optional List<bool>?
+member BodyEnds.ran(hasFailed:) optional bool = false
+member BodyEnds.ran(isFailed:) optional bool = false
+member BodyEnds.ran(isOpen:) required bool?
+member BodyEnds.ran(isScript:) required bool
+member BodyEnds.ran(mayBeOfCommit:) optional bool = false
+member BodyEnds.ran(mayBeRolledBack:) optional bool = false
+member BodyEnds.reason getter -> String?
 member BodyLimits.forType static method -> int?
 member BodyLimits.forType(0) required Request
 member BodyLimits.forType(form:) optional int?
@@ -15356,6 +15390,8 @@ member SeederRegistry.run method -> Future<List<String>>
 member SeederRegistry.run(all:) optional bool = false
 member SeederRegistry.run(name:) optional String?
 member SeederRegistry.seeders field final List<Seeder>
+member SeenEnds.ends abstract getter -> BodyEnds
+member SeenEnds.settleEnds abstract method -> Future<void>?
 member SendQueuedMail.backoff getter -> List<Duration>
 member SendQueuedMail.definition field static final JobDefinition
 member SendQueuedMail.displayName getter -> String
@@ -17410,6 +17446,8 @@ type BetweenWhere final class extends WhereClause
 type BindingKey final class
 type BindingResolutionException final class extends DaravelException
 type Blueprint final class
+type BodyEnd enum
+type BodyEnds final class
 type BodyLimits abstract final class
 type BodyLimitsMiddleware final class implements Middleware
 type BoolCast final class extends Cast
@@ -18124,6 +18162,7 @@ type ScopedFeatures final class
 type SecurityHeadersMiddleware final class implements Middleware
 type Seeder abstract class
 type SeederRegistry final class
+type SeenEnds abstract interface class
 type SendQueuedMail final class extends Job
 type SendQueuedNotification final class extends Job
 type SentMessage final class
@@ -18169,7 +18208,7 @@ type SqlDialect enum
 type SqlFragment extension type (String) implements String
 type SqlIdentifier extension type (String) implements String
 type SqlTextException sealed class implements Exception
-type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, MissingTableErrors, QueryErrors, RetryableErrors, UnpreparedExecutor
+type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, MissingTableErrors, QueryErrors, RetryableErrors, SeenEnds, UnpreparedExecutor
 type SqliteQueryGrammar final class extends QueryGrammar
 type SqliteReplicator final class
 type SqliteSchemaGrammar final class extends SchemaGrammar

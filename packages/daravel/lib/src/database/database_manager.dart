@@ -13,6 +13,7 @@ import '../foundation/wait_marks.dart';
 import '../logging/context.dart';
 import '../logging/logger.dart';
 import 'column_rows.dart';
+import 'body_ends.dart';
 import 'database_config.dart';
 import 'postgres_driver.dart';
 import 'query/query_ast.dart';
@@ -1462,6 +1463,16 @@ final class DatabaseManager {
         // `updateOrInsert`, the push of a dispatch.
         mayFollow = false;
         await _nextEvent();
+      } else if (scope._parent == null && scope.connection is SeenEnds) {
+        final driver = scope.connection as SeenEnds;
+        // Null but for a body that caught an error of a certain kind.
+        final asked = driver.settleEnds();
+        if (asked == null) {
+          scope.traffic.see(driver.ends);
+          break;
+        }
+        await asked;
+        mayFollow = true;
       } else {
         break;
       }
@@ -3556,66 +3567,62 @@ final class _Traffic {
 
   /// What it did that with, when the last end is not known to have saved what
   /// was open; null else.
-  String? get unsaved => switch (_end) {
-    null || TransactionEnd(hasSaved: true) => null,
-    TransactionEnd(:final name?) => name,
-    _ => 'a statement of its own',
-  };
-  TransactionEnd? _end;
+  String? get unsaved => _end == BodyEnd.saved ? null : _reason;
+  BodyEnd? _end;
+  String? _reason;
 
-  /// Whether a transaction is open as far as the texts say.
-  bool _isOpen = true;
+  /// Of a driver that does not see it: what the texts say.
+  BodyEnds? _read;
+
+  /// Whether its body is a migration's, which may end its own transaction, as a
+  /// dump with a `COMMIT` in it does.
+  bool _isOfMigration = false;
 
   /// Notes what [sql], which ran on [connection] or failed there, did to the
-  /// transaction. What the connection sees counts, and the text for the rest. A
-  /// migration may end its own, as a dump with a `COMMIT` in it does.
+  /// transaction. What its driver sees counts, and the text for the rest.
   void noteEnd(
     String sql,
     QueryExecutor connection, {
     required bool isScript,
     bool hasFailed = false,
   }) {
-    final (:end, :isOpen) = SqlEffect.lastEnd(
+    if (connection case final SeenEnds driver) {
+      see(driver.ends);
+      return;
+    }
+    if (Zone.current[#daravelMigration] != null) {
+      return;
+    }
+    final open = connection is OpenTransaction
+        ? connection as OpenTransaction
+        : null;
+    if (open != null && hasFailed && !open.hasEnded) {
+      return;
+    }
+    final ends = _read ??= BodyEnds(connection.dialect);
+    ends.ran(
       sql,
-      connection.dialect,
       isScript: isScript,
-      isOpen: _isOpen,
-    );
-    _isOpen = isOpen;
-    if (end == null || Zone.current[#daravelMigration] != null) {
-      return;
-    }
-    final seen = connection is SeenEnd
-        ? (connection as SeenEnd).bodyEnd
-        : BodyEnd.unseen;
-    final hasEnded = switch (connection) {
-      _ when seen != BodyEnd.unseen => seen != BodyEnd.none,
-      // It failed on its way: with one begun since, nobody sees how far it came.
-      final SqliteDriver driver when hasFailed =>
-        driver.rolledBackItself || end.isCertain && isOpen,
-      final SqliteDriver driver => end.isCertain || driver.rolledBackItself,
-      _ when end.isCertain && !hasFailed => true,
       // What it says does not go away again, so only of the first.
-      final OpenTransaction open =>
-        open.hasEnded && (end.isCertain || _end == null),
-      _ => hasFailed,
-    };
-    if (!hasEnded) {
+      isOpen: open != null && open.hasEnded && !hasFailed && !hasEnded
+          ? false
+          : null,
+      hasFailed: hasFailed,
+    );
+    see(ends);
+  }
+
+  /// Notes the last of [ends].
+  void see(BodyEnds ends) {
+    if (ends.last == BodyEnd.none || _isOfMigration) {
       return;
     }
-    _end = TransactionEnd(
-      name: switch (end.name) {
-        null => null,
-        final name when seen == BodyEnd.rolledBack && end.hasSaved == true =>
-          '$name as SQL, which the server answered with ROLLBACK',
-        final name => '$name as SQL',
-      },
-      hasSaved: switch (seen) {
-        BodyEnd.saved => true,
-        BodyEnd.rolledBack => false,
-        _ => hasFailed && end.mayHaveRolledBack ? null : end.hasSaved,
-      },
-    );
+    if (Zone.current[#daravelMigration] != null) {
+      _isOfMigration = true;
+      return;
+    }
+    _end = ends.last;
+    _reason = ends.reason;
   }
 
   /// The savepoints that roll back, until their callbacks have run.

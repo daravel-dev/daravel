@@ -54,7 +54,8 @@ void main() {
         (error) => error.message,
         'message',
         allOf(
-          contains('with $statement as SQL, so its work may be lost'),
+          contains('with $statement as SQL'),
+          contains(', so its work may be lost'),
           contains('throw in it to roll back'),
         ),
       ),

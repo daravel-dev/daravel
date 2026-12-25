@@ -11,6 +11,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../foundation/cancellation.dart';
 import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
+import 'body_ends.dart';
 import 'column_rows.dart';
 import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
@@ -38,7 +39,8 @@ final class SqliteDriver
         MissingTableErrors,
         RetryableErrors,
         AdvisoryLockingDriver,
-        UnpreparedExecutor {
+        UnpreparedExecutor,
+        SeenEnds {
   /// SQLITE_CONSTRAINT_UNIQUE (2067) and SQLITE_CONSTRAINT_PRIMARYKEY
   /// (1555), as Laravel matches "UNIQUE constraint failed".
   @override
@@ -215,6 +217,41 @@ final class SqliteDriver
       );
     }
   }
+
+  /// Notes that [sql] failed with [error].
+  void _noteFailed(String sql, SqliteException error, {bool isScript = false}) {
+    if (_activeDone != null) {
+      _ends.ran(
+        sql,
+        isScript: isScript,
+        isOpen: !rolledBackItself,
+        hasFailed: true,
+      );
+    }
+    _noteGone(error);
+  }
+
+  /// Notes that [sql] has run. In a transaction only statements of its body do:
+  /// all others wait ([_mustWait]). One statement cannot end it and begin
+  /// another here, so its text is not even looked at while one is open.
+  void _noteRan(String sql, {bool isScript = false}) {
+    if (_activeDone == null) {
+      return;
+    }
+    final isOpen = !_opened.autocommit;
+    if (isScript || !isOpen || !_ends.isOpen) {
+      _ends.ran(sql, isScript: isScript, isOpen: isOpen);
+    }
+  }
+
+  @internal
+  @override
+  BodyEnds get ends => _ends;
+  final BodyEnds _ends = BodyEnds(SqlDialect.sqlite);
+
+  @internal
+  @override
+  Future<void>? settleEnds() => null;
 
   /// Whether [error] only says that SQLite had ended the transaction before.
   bool _isOfGone(Object error) =>
@@ -469,6 +506,7 @@ final class SqliteDriver
       sql,
       () => _database.select(sql, _normalize(bindings)),
     );
+    _noteRan(sql);
     // sqlite3 wraps each row in an unmodifiable copy when iterated as a
     // map. Read the cells by position instead. As with Row[name], the last
     // column with a given name wins, in the first column's place.
@@ -493,6 +531,7 @@ final class SqliteDriver
       sql,
       () => _database.select(sql, _normalize(bindings)),
     );
+    _noteRan(sql);
     final names = result.columnNames;
     final kept = _tables[sql];
     if (kept != null && _sameNames(kept.names, names)) {
@@ -561,9 +600,10 @@ final class SqliteDriver
     try {
       db.execute(sql);
     } on SqliteException catch (error) {
-      _noteGone(error);
+      _noteFailed(sql, error, isScript: true);
       rethrow;
     }
+    _noteRan(sql, isScript: true);
   }
 
   /// Runs [sql] as one prepared statement. `Database.execute` without
@@ -589,11 +629,12 @@ final class SqliteDriver
     try {
       statement.execute(_normalize(bindings));
     } on SqliteException catch (error) {
-      _noteGone(error);
+      _noteFailed(sql, error);
       rethrow;
     } finally {
       statement.close();
     }
+    _noteRan(sql);
     return true;
   }
 
@@ -623,7 +664,7 @@ final class SqliteDriver
     try {
       return body();
     } on SqliteException catch (error) {
-      _noteGone(error);
+      _noteFailed(sql, error);
       rethrow;
     } on ArgumentError catch (error) {
       if (error.name == 'sql') {
@@ -669,6 +710,7 @@ final class SqliteDriver
             // never both upgrade.
             _database.execute('BEGIN IMMEDIATE');
             bodyHasSaved = false;
+            _ends.begin();
             try {
               final result = await runZoned(
                 () => body(this),

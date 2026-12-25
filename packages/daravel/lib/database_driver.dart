@@ -6,6 +6,7 @@
 /// ORM and may change in a minor release, with a note in the changelog.
 library;
 
+export 'src/database/body_ends.dart' show BodyEnd, BodyEnds, SeenEnds;
 export 'src/database/column_rows.dart'
     show ColumnRows, ColumnSelect, ColumnTable;
 export 'src/database/postgres/pg_alarm.dart' show PgAlarm, never, pgNow;

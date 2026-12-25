@@ -8,6 +8,7 @@ import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:postgres/postgres.dart' as pg;
 
 import '../../foundation/cancellation.dart';
+import '../body_ends.dart';
 import '../column_rows.dart';
 import '../postgres_driver.dart' show PostgresDriver;
 import '../postgres_infinity.dart';
@@ -16,7 +17,6 @@ import '../query/sql_effect.dart';
 import '../query/transaction_effect.dart';
 import '../result_buffer.dart';
 import '../row_buffer.dart';
-import '../savepoint_executor.dart';
 import '../transaction_level.dart';
 import 'pg_alarm.dart';
 import 'pg_auth.dart';
@@ -532,13 +532,14 @@ final class PgWireConnection implements PgConnection {
   bool _isInDoubt = false;
   bool _isOfCommit = false;
 
-  /// What the server answered last to a statement of the body that ends it.
+  /// What the server answered to the statements of the body that end it.
   @override
-  BodyEnd get bodyEnd => _bodyEnd;
-  BodyEnd _bodyEnd = BodyEnd.none;
+  final BodyEnds ends = BodyEnds(SqlDialect.postgres);
 
-  /// How many statements of the script that runs have been answered.
+  /// How many statements of the script that runs have been answered, and what
+  /// its text says of them, once that is asked.
   int _scriptAt = 0;
+  EndSteps? _steps;
 
   // --- Opening ------------------------------------------------------------
 
@@ -1163,13 +1164,8 @@ final class PgWireConnection implements PgConnection {
     call
       ..affected += affected
       ..tag = tag;
-    if (call.isOfBody && (tag == 'COMMIT' || tag == 'PREPARE TRANSACTION')) {
-      // `COMMIT AND CHAIN`, or a script that begins another one, is told by no
-      // state between two statements.
-      _hasEndedTransaction = true;
-      _bodyEnd = BodyEnd.saved;
-    } else if (call.isOfBody && (tag == 'ROLLBACK' || tag == 'RELEASE')) {
-      _noteRollback(call, tag);
+    if (call.isOfBody) {
+      _noteTag(call, tag);
     }
     _scriptAt++;
     if (tag == 'DISCARD ALL' || tag == 'DEALLOCATE ALL') {
@@ -1203,22 +1199,59 @@ final class PgWireConnection implements PgConnection {
     _session.commandComplete(tag, call.statement.hints);
   }
 
-  /// Notes a [tag] that `ROLLBACK`, `ROLLBACK TO` and `RELEASE` have, and a
-  /// `COMMIT` that was refused.
-  void _noteRollback(_Call<Object?> call, String tag) {
-    final sql = call.statement.sql;
-    if (!call.isOwn) {
-      // One of the application takes the savepoints set after its own along.
-      call.transaction!.mayHaveEnded = true;
-    }
-    if (tag == 'ROLLBACK' &&
-        call.effect != TransactionEffect.none &&
-        !(call.simple &&
-            (SqlEffect.isRollbackTo(sql, SqlDialect.postgres, _scriptAt) ??
-                true))) {
-      _bodyEnd = BodyEnd.rolledBack;
+  /// Notes what the [tag] of a statement of the body says of its transaction:
+  /// between two statements of a script no state tells it.
+  void _noteTag(_Call<Object?> call, String tag) {
+    switch (tag) {
+      case 'COMMIT' || 'PREPARE TRANSACTION':
+        _hasEndedTransaction = true;
+        final step = _stepOf(call);
+        if (ends.isOpen) {
+          ends.ended(BodyEnd.saved, step?.name ?? tag);
+        } // Else it did nothing, and the end before it stays the last.
+        ends.isOpen = step?.kind == EndStepKind.savesAndBegins;
+      case 'BEGIN' || 'START TRANSACTION':
+        ends.isOpen = true;
+      case 'ROLLBACK' || 'RELEASE':
+        if (!call.isOwn) {
+          // One of the application takes the savepoints set after its own
+          // along.
+          call.transaction!.mayHaveEnded = true;
+        }
+        if (tag == 'ROLLBACK' && call.effect != TransactionEffect.none) {
+          _noteRollback(call);
+        }
     }
   }
+
+  /// Notes the tag of a `ROLLBACK`, which one to a savepoint and a `COMMIT` that
+  /// was refused have as well.
+  void _noteRollback(_Call<Object?> call) {
+    final step = _stepOf(call);
+    final isTo = _steps!.isRollbackTo(call.simple ? _scriptAt : 0);
+    if (isTo ?? false) {
+      return;
+    }
+    final isCommit =
+        step?.kind == EndStepKind.saves ||
+        step?.kind == EndStepKind.savesAndBegins;
+    ends
+      ..ended(
+        isTo == null ? BodyEnd.unknown : BodyEnd.rolledBack,
+        step?.name ?? 'ROLLBACK',
+        isRefused: isCommit,
+      )
+      ..isOpen =
+          step?.kind == EndStepKind.savesAndBegins ||
+          step?.kind == EndStepKind.rollsBackAndBegins;
+  }
+
+  /// What the text says of the statement of [call] that was answered now.
+  EndStep? _stepOf(_Call<Object?> call) => (_steps ??= SqlEffect.endSteps(
+    call.statement.sql,
+    SqlDialect.postgres,
+    isScript: call.simple,
+  )).at(call.simple ? _scriptAt : 0);
 
   void _ready(_Call<Object?> call, int status) {
     if (status != _idle && status != _inTransaction && status != _failed) {
@@ -1236,10 +1269,12 @@ final class PgWireConnection implements PgConnection {
         _isInDoubt = false;
       } else if (_hasBegun || call.error == null) {
         _hasEndedTransaction = true;
-        if (_bodyEnd == BodyEnd.none || call.tag == 'ROLLBACK') {
-          _bodyEnd = BodyEnd.rolledBack; // A COMMIT has told its tag.
+        if (ends.isOpen) {
+          // No tag has told it: a COMMIT that failed.
+          ends.ended(BodyEnd.rolledBack, _stepOf(call)?.name);
         }
       }
+      ends.isOpen = status != _idle;
     }
     call.answered = true;
     _session.readyForQuery(inTransaction: status != _idle);
@@ -1691,6 +1726,7 @@ final class PgWireConnection implements PgConnection {
     final wasInDoubt = _isInDoubt;
     final wasOfCommit = _isOfCommit;
     _scriptAt = 0;
+    _steps = null;
     if (call.isOfBody && call.effect != TransactionEffect.none) {
       call.transaction!.mayHaveEnded = true;
     }
@@ -2789,7 +2825,7 @@ final class PgWireConnection implements PgConnection {
     final transaction = _transaction = _WireTransaction(this);
     _hasBegun = false;
     _hasEndedTransaction = false;
-    _bodyEnd = BodyEnd.none;
+    ends.begin();
     _isInDoubt = false;
     // The end of a transaction is not cancelled halfway: past this the
     // connection is closed.

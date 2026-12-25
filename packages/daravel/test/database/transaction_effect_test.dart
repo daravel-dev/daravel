@@ -208,30 +208,32 @@ void main() {
   });
 
   group('the last end of a transaction', () {
-    /// As `saved COMMIT`, `lost ROLLBACK`, `unknown CALL`, and with a `?` when
-    /// it is not certain that it ended.
+    /// As `saved COMMIT`, `rolledBack ROLLBACK` or `unknown CALL`, and null when
+    /// it has not ended. [isOpen] is what the server says of the state behind
+    /// it, and [answers] behind each answer; without them only the text counts.
     String? of(
       String sql,
       SqlDialect dialect, {
       bool isScript = true,
-      bool isOpen = true,
+      bool? isOpen,
+      bool hasFailed = false,
+      List<bool>? answers,
+      BodyEnds? after,
     }) {
-      final (:end, isOpen: _) = SqlEffect.lastEnd(
-        sql,
-        dialect,
-        isScript: isScript,
-        isOpen: isOpen,
-      );
-      if (end == null) {
-        return null;
-      }
-      final what = switch (end.hasSaved) {
-        true => 'saved',
-        false => 'lost',
-        null => 'unknown',
+      final ends = after ?? BodyEnds(dialect)
+        ..ran(
+          sql,
+          isScript: isScript,
+          isOpen: isOpen,
+          hasFailed: hasFailed,
+          answers: answers,
+        );
+      final name = ends.reason?.split(' as SQL').first;
+      return switch (ends.last) {
+        BodyEnd.none => null,
+        final how when name!.startsWith('a statement') => how.name,
+        final how => '${how.name} $name',
       };
-      return '$what${end.name == null ? '' : ' ${end.name}'}'
-          '${end.isCertain ? '' : '?'}';
     }
 
     void check(Map<String, String?> texts, List<SqlDialect> dialects) {
@@ -249,46 +251,61 @@ void main() {
         'SELECT 1': null,
         "INSERT INTO a VALUES ('; ROLLBACK')": null,
         'SAVEPOINT a; ROLLBACK TO a; ROLLBACK WORK TO SAVEPOINT a': null,
-        'ROLLBACK': 'lost ROLLBACK',
-        ' /* it */ rollback\nwork;': 'lost ROLLBACK WORK',
-        'SELECT 1; Rollback': 'lost ROLLBACK',
-        'ROLLBACK TO a; ROLLBACK AND NO CHAIN': 'lost ROLLBACK AND NO CHAIN',
+        'ROLLBACK': 'rolledBack ROLLBACK',
+        ' /* it */ rollback\nwork;': 'rolledBack ROLLBACK WORK',
+        'SELECT 1; Rollback': 'rolledBack ROLLBACK',
+        'ROLLBACK TO a; ROLLBACK AND NO CHAIN':
+            'rolledBack ROLLBACK AND NO CHAIN',
         'ROLLBACK; BEGIN; DELETE FROM a; COMMIT': 'saved COMMIT',
-        'COMMIT; ROLLBACK': 'lost ROLLBACK',
-        'CREATE TEMPORARY TABLE a (event TEXT); ROLLBACK': 'lost ROLLBACK',
+        'COMMIT; ROLLBACK': 'rolledBack ROLLBACK',
+        'CREATE TEMPORARY TABLE a (event TEXT); ROLLBACK':
+            'rolledBack ROLLBACK',
+        // Nothing is open that it could save.
+        'ROLLBACK; COMMIT': 'rolledBack ROLLBACK',
+        'ROLLBACK AND CHAIN; COMMIT': 'saved COMMIT',
         // Nothing of a text goes into an error.
-        "ROLLBACK 'secret' word": 'lost ROLLBACK',
+        "ROLLBACK 'secret' word": 'rolledBack ROLLBACK',
       }, SqlDialect.values);
     });
 
     test('of one statement only that counts', () {
       expect(of('SELECT 1; ROLLBACK', my, isScript: false), isNull);
-      expect(of('ROLLBACK; x', my, isScript: false), 'lost ROLLBACK');
+      expect(of('ROLLBACK; x', my, isScript: false), 'rolledBack ROLLBACK');
     });
 
     test('PostgreSQL and SQLite', () {
       check(
         {
           'BEGIN; CREATE TABLE a (event TEXT)': null,
-          'ROLLBACK /*! TO a */': 'lost ROLLBACK',
+          'END': 'saved END',
+          'ROLLBACK /*! TO a */': 'rolledBack ROLLBACK',
           'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END': null,
           'CREATE TRIGGER a AFTER INSERT ON b BEGIN DELETE FROM c; END; '
                   'ROLLBACK':
-              'lost ROLLBACK',
+              'rolledBack ROLLBACK',
         },
         [pg, SqlDialect.sqlite],
       );
       check(
         {
-          'ABORT': 'lost ABORT',
-          "PREPARE TRANSACTION 'a'": 'saved PREPARE?',
+          'ABORT': 'rolledBack ABORT',
           r'DO $$ BEGIN ROLLBACK; END $$': null,
-          '/* a /* b */ */ ROLLBACK': 'lost ROLLBACK',
-          '/* a /* b */ ROLLBACK': 'unknown?',
+          '/* a /* b */ */ ROLLBACK': 'rolledBack ROLLBACK',
+          // What cannot be read, and looks as if it began another one.
+          r"SELECT 'it\'s'; ROLLBACK; BEGIN": 'unknown',
+          r"SELECT 'it\'s'; ROLLBACK TO a; SAVEPOINT b": null,
+          r"SELECT 'it\'s a rollback; begin'": null,
         },
         [pg],
       );
-      check({'/* a /* b */ ROLLBACK': 'lost ROLLBACK'}, [SqlDialect.sqlite]);
+      expect(of("PREPARE TRANSACTION 'a'", pg, isOpen: false), 'saved PREPARE');
+      check(
+        {
+          '/* a /* b */ ROLLBACK': 'rolledBack ROLLBACK',
+          '\uFEFFROLLBACK': 'rolledBack ROLLBACK',
+        },
+        [SqlDialect.sqlite],
+      );
     });
 
     test('MySQL and MariaDB', () {
@@ -296,27 +313,159 @@ void main() {
         {
           'START TRANSACTION': 'saved START TRANSACTION',
           'DROP TABLE a': 'saved DROP',
-          'DROP TABLE a; ROLLBACK': 'lost ROLLBACK',
+          'DROP TABLE a; ROLLBACK': 'rolledBack ROLLBACK',
           // Nothing is open that it could commit.
-          'ROLLBACK; DROP TABLE a': 'lost ROLLBACK',
+          'ROLLBACK; DROP TABLE a': 'rolledBack ROLLBACK',
           'ROLLBACK; BEGIN; DROP TABLE a': 'saved DROP',
-          'CREATE TEMPORARY TABLE a (id INT)': 'saved CREATE?',
-          'SET autocommit = 1': 'saved SET?',
-          'CALL work()': 'unknown CALL?',
           'CALL work(); COMMIT': 'saved COMMIT',
-          // The body of what it makes, which does not run.
-          'CREATE DEFINER=a@b PROCEDURE a() BEGIN DELETE FROM b; ROLLBACK; END':
-              'saved?',
-          'ROLLBACK /*! TO a */': 'lost ROLLBACK?',
-          // What cannot be read has no word that rolls back, or has one.
-          '/*!40101 SET NAMES utf8 */; COMMIT': 'saved?',
-          '/*!40101 SET NAMES utf8 */; ROLLBACK': 'unknown?',
-          'COMMIT; /*!40101 SET NAMES utf8 */': 'saved COMMIT?',
-          'COMMIT; /*!40101 BEGIN */; ROLLBACK': 'unknown',
         },
         [my, SqlDialect.mariadb],
       );
-      expect(of('START TRANSACTION', my, isOpen: false), isNull);
+    });
+
+    test('that only the state tells', () {
+      for (final MapEntry(key: sql, value: end) in {
+        // Nothing here says that it ends anything.
+        'SELECT 1': 'unknown',
+        'CREATE TEMPORARY TABLE a (id INT)': 'saved CREATE',
+        'SET autocommit = 1': 'saved SET',
+        'CALL work()': 'unknown CALL',
+        // The body of what it makes, which does not run.
+        'CREATE DEFINER=a@b PROCEDURE a() BEGIN DELETE FROM b; ROLLBACK; END':
+            'saved CREATE',
+        'BEGIN NOT ATOMIC ROLLBACK; END': 'unknown BEGIN',
+        'BEGIN NOT ATOMIC COMMIT; END': 'saved BEGIN',
+        'IF 1 THEN ROLLBACK; END IF': 'unknown IF',
+        'ROLLBACK /*! TO a */': 'unknown',
+        // What cannot be read has no word that rolls back, or has one.
+        '/*!40101 SET NAMES utf8 */; COMMIT': 'saved',
+        '/*!40101 SET NAMES utf8 */; ROLLBACK': 'unknown',
+        'SELECT 5--1; ROLLBACK': 'unknown',
+      }.entries) {
+        for (final dialect in [my, SqlDialect.mariadb]) {
+          expect(of(sql, dialect, isOpen: false), end, reason: sql);
+          expect(of(sql, dialect, isOpen: true), isNull, reason: sql);
+          expect(of(sql, dialect), isNull, reason: sql);
+        }
+      }
+    });
+
+    test('with the state behind each answer', () {
+      for (final (sql, answers, end) in [
+        ('CALL a(); COMMIT', [false, false], 'unknown CALL'),
+        ('CALL a(); COMMIT', [true, false], 'saved COMMIT'),
+        // The procedure gives two results before its own answer.
+        ('CALL a(); COMMIT', [true, true, false, false], 'unknown CALL'),
+        ('CALL a(); COMMIT', [true, true, true, false], 'saved COMMIT'),
+        ('SELECT 1; CALL a(); BEGIN', [true, false, true], 'unknown CALL'),
+        (
+          'BEGIN NOT ATOMIC CALL a(); END; COMMIT',
+          [true, false],
+          'saved COMMIT',
+        ),
+        ('/*!50000 ROLLBACK */; BEGIN', [false, true], 'unknown'),
+        ('/*!50000 ROLLBACK AND CHAIN */', [true], 'unknown'),
+        ('/*!99999 ROLLBACK */; BEGIN', [true, true], null),
+      ]) {
+        expect(
+          of(sql, my, isOpen: answers.last, answers: answers),
+          end,
+          reason: '$sql $answers',
+        );
+      }
+    });
+
+    test('of a script that failed on its way', () {
+      for (final (sql, isOpen, end) in [
+        ('SELECT 1; ROLLBACK', true, null),
+        ('ROLLBACK; SELECT 1', true, null),
+        ('ROLLBACK; SELECT 1', false, 'rolledBack ROLLBACK'),
+        ('COMMIT; SELECT 1; SELECT 2', false, 'saved COMMIT'),
+        ('COMMIT; BEGIN; ROLLBACK; SELECT 1', false, 'a script'),
+        ('ROLLBACK; BEGIN; SELECT 1; COMMIT', true, 'a script'),
+        ('COMMIT; BEGIN; SELECT 1', true, 'saved COMMIT'),
+      ]) {
+        for (final dialect in [pg, SqlDialect.sqlite]) {
+          final ends = BodyEnds(dialect)
+            ..ran(sql, isScript: true, isOpen: isOpen, hasFailed: true);
+          if (end == 'a script') {
+            expect(ends.last, BodyEnd.unknown, reason: sql);
+            expect(ends.reason, contains('a script that failed'), reason: sql);
+          } else {
+            expect(
+              of(sql, dialect, isOpen: isOpen, hasFailed: true),
+              end,
+              reason: sql,
+            );
+          }
+        }
+      }
+    });
+
+    test('is none while the first is open, whatever a text looks like', () {
+      const looks = 'SELECT 1; ROLLBACK';
+      expect(of(looks, SqlDialect.sqlite, isOpen: true), isNull);
+      expect(of(looks, SqlDialect.sqlite, isOpen: false), isNotNull);
+      // With one that begins another nobody can tell.
+      expect(of('$looks; BEGIN', SqlDialect.sqlite, isOpen: true), isNotNull);
+      // Only a line feed ends the comment, but on PostgreSQL.
+      for (final dialect in SqlDialect.values) {
+        expect(
+          of('-- x\rROLLBACK', dialect),
+          dialect == pg ? 'rolledBack ROLLBACK' : isNull,
+        );
+      }
+    });
+
+    test('that an error leaves in doubt, until an answer', () {
+      BodyEnds failed(String sql, [List<bool> answers = const []]) =>
+          BodyEnds(my)..ran(
+            sql,
+            isScript: true,
+            isOpen: null,
+            hasFailed: true,
+            answers: answers,
+          );
+      final open = failed('CALL a()');
+      expect((open.last, open.isInDoubt), (BodyEnd.none, true));
+      open.answered(isOpen: true);
+      expect((open.last, open.isInDoubt), (BodyEnd.none, false));
+
+      expect(
+        (failed('CALL a()')..answered(isOpen: false)).last,
+        BodyEnd.unknown,
+      );
+      expect((failed('CALL a()')..giveUp()).last, BodyEnd.unknown);
+      expect(of('COMMIT', my, after: failed('CALL a()')), 'unknown CALL');
+      expect(of('BEGIN', my, after: failed('CALL a()')), 'unknown CALL');
+
+      // It commits before it fails: nothing to ask, either way.
+      final create = failed('CREATE TABLE a (id INT)');
+      expect((create.last, create.isInDoubt), (BodyEnd.none, false));
+      expect(create.hasDoubt, isTrue);
+      expect((create..answered(isOpen: false)).last, BodyEnd.saved);
+      expect(create.hasDoubt, isFalse);
+
+      // But after an end that lost something it makes the difference.
+      final lost = BodyEnds(my)
+        ..ran('ROLLBACK', isScript: false, isOpen: false)
+        ..ran('BEGIN', isScript: false, isOpen: true)
+        ..ran(
+          'CREATE TABLE a (id INT)',
+          isScript: false,
+          isOpen: null,
+          hasFailed: true,
+          answers: const [],
+        );
+      expect((lost.last, lost.isInDoubt), (BodyEnd.rolledBack, true));
+      expect((lost..answered(isOpen: false)).last, BodyEnd.saved);
+
+      // The server has told how far it came.
+      expect(failed('SELECT 1; SELECT x; ROLLBACK', [true]).isInDoubt, isFalse);
+      expect(
+        failed('ROLLBACK; SELECT x; COMMIT', [false]).last,
+        BodyEnd.rolledBack,
+      );
     });
   });
 

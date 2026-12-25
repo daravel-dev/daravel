@@ -15,6 +15,7 @@ import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
+import 'body_ends.dart';
 import 'column_rows.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
@@ -2115,7 +2116,7 @@ final class _PgExecutor
         UnpreparedExecutor,
         SavepointExecutor,
         OpenTransaction,
-        SeenEnd {
+        SeenEnds {
   _PgExecutor(this._session, this._queryTimeout, this._connection);
 
   final PgSession _session;
@@ -2129,7 +2130,11 @@ final class _PgExecutor
   bool get hasEnded => _connection.hasEndedTransaction;
 
   @override
-  BodyEnd get bodyEnd => _connection.bodyEnd;
+  BodyEnds get ends => _connection.ends;
+
+  // Each answer of PostgreSQL tells it, also an error.
+  @override
+  Future<void>? settleEnds() => null;
 
   Future<T> _run<T>(_Statement<T> run, {bool isScript = false}) =>
       _traced(() => _limited(run, isScript ? null : _queryTimeout));

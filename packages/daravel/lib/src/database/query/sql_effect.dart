@@ -118,7 +118,7 @@ abstract final class SqlEffect {
     if (!isScript && _plainWord(sql) != null) {
       return TransactionEffect.none; // Nearly all, and some are long.
     }
-    final (statements, :isCertain) = _read(sql, dialect);
+    final (statements, :isCertain, restAt: _) = _read(sql, dialect);
     if (statements.isEmpty || isScript && !isCertain) {
       return TransactionEffect.unknown;
     }
@@ -146,131 +146,178 @@ abstract final class SqlEffect {
     return effects.reduce((a, b) => a.index > b.index ? a : b);
   }
 
-  /// The last statement of [sql] that ends the transaction it is sent in, or
-  /// may; null when none does. With [isScript] the text may hold several.
-  /// [isOpen] says whether a transaction is open before it, and the answer
-  /// whether one is after it: with none, a change of the schema on MySQL has
-  /// nothing to commit.
-  static ({TransactionEnd? end, bool isOpen}) lastEnd(
+  /// Whether [sql] can neither end a transaction nor begin one, as its first
+  /// word says: nearly all can not, and some are long. [isScript] as in
+  /// [endSteps].
+  static bool isPlain(String sql, {required bool isScript}) =>
+      _plainWord(sql) != null && (!isScript || !sql.contains(';'));
+
+  /// What each statement of [sql] does to the transaction it is sent in. With
+  /// [isScript] the text may hold several.
+  ///
+  /// Where the text cannot be read any further, the last one stands for all
+  /// that is left ([EndSteps.rest]).
+  static EndSteps endSteps(
     String sql,
     SqlDialect dialect, {
     required bool isScript,
-    bool isOpen = true,
   }) {
-    if (_plainWord(sql) != null && (!isScript || !sql.contains(';'))) {
-      return (end: null, isOpen: isOpen); // Nearly all, and some are long.
-    }
-    final isMySql = dialect.isMySqlFamily;
-    final (statements, :isCertain) = _read(sql, dialect);
-    TransactionEnd? last;
-    TransactionEnd? possible;
+    final (statements, :isCertain, :restAt) = _read(sql, dialect);
+    final steps = <EndStep>[];
     var isInBody = false;
     for (final (i, words)
         in (isScript ? statements : statements.take(1)).indexed) {
-      final isRead = isCertain || i + 1 < statements.length;
-      final [first, ...rest] = [for (final word in words) word.text];
       if (isInBody) {
-        isInBody = first != 'end';
+        // The body of a trigger or a function, up to its END.
+        isInBody = words.first.text != 'end';
         continue;
       }
-      if ((first == 'create' || first == 'alter') &&
-          _holdsStatements(rest) &&
-          rest.contains('begin')) {
-        // What follows is the body of what it makes, and does not run.
-        if (!isMySql) {
-          isInBody = true;
-          continue;
-        }
-        possible ??= TransactionEnd(hasSaved: true, isFirst: i == 0);
+      final isRead = isCertain || i + 1 < statements.length;
+      if (!isRead && isScript) {
         break;
       }
-      if (first == 'rollback' || first == 'abort') {
-        if (_effectOf(words, sql, dialect, isCertain: isRead) !=
-            TransactionEffect.none) {
-          final named = rest.takeWhile(_ofEnd.contains).toList();
-          isOpen = named.contains('chain') && !named.contains('no');
-          last = TransactionEnd(
-            hasSaved: false,
-            name: [first, ...named].join(' ').toUpperCase(),
-            isCertain: isRead,
-            isFirst: i == 0,
-            mayHaveRolledBack: true,
-          );
-        }
+      if (!dialect.isMySqlFamily && _makesBody(words)) {
+        isInBody = true;
+        steps.add(const EndStep(EndStepKind.none));
         continue;
       }
-      final isBegin =
-          first == 'begin' && rest.firstOrNull != 'not' ||
-          first == 'start' && rest.firstOrNull == 'transaction';
-      if (first == 'commit' ||
-          first == 'end' ||
-          // These commit what is open.
-          isMySql &&
-              isOpen &&
-              (isBegin ||
-                  _changingSchema.contains(first) &&
-                      !rest.contains('temporary'))) {
-        final named = rest.takeWhile(_ofEnd.contains).toList();
-        isOpen = isBegin || named.contains('chain') && !named.contains('no');
-        last = TransactionEnd(
-          hasSaved: true,
-          name: [first, ...named].join(' ').toUpperCase(),
-          isCertain: isRead,
-          isFirst: i == 0,
-          mayHaveRolledBack: last?.mayHaveRolledBack ?? false,
-        );
-        continue;
-      }
-      if (isBegin) {
-        isOpen = true;
-        continue;
-      }
-      final effect = _effectOf(words, sql, dialect, isCertain: isRead);
-      if (effect != TransactionEffect.none) {
-        final saves = effect.commits;
-        possible ??= TransactionEnd(
-          hasSaved: saves ? true : null,
-          name: first.toUpperCase(),
-          isFirst: i == 0,
-          mayHaveRolledBack: !saves,
-        );
-      }
+      steps.add(_stepOf(words, sql, dialect, isCertain: isRead));
     }
     if (!isCertain && (isScript || statements.isEmpty)) {
-      // Only what these words are in can have rolled anything back.
-      final mayRollBack = _rollingBack.hasMatch(sql);
-      if (last == null) {
-        possible ??= TransactionEnd(
-          hasSaved: mayRollBack ? null : true,
-          mayHaveRolledBack: mayRollBack,
-        );
-      } else if (mayRollBack && last.hasSaved != false) {
-        last = const TransactionEnd(
-          hasSaved: null,
-          isCertain: true,
-          mayHaveRolledBack: true,
-        );
-      }
+      final rest = sql.substring(restAt);
+      steps.add(
+        EndStep(
+          _rollingBack.hasMatch(rest)
+              ? EndStepKind.mayEnd
+              : dialect.isMySqlFamily
+              ? EndStepKind.maySave
+              : EndStepKind.none,
+        ),
+      );
+      return EndSteps(steps, rest: rest);
     }
-    return (end: last ?? possible, isOpen: isOpen);
+    return EndSteps(
+      dialect.isMySqlFamily ? _withoutBlocks(steps, statements) : steps,
+    );
   }
 
-  /// Whether the statement at [index] of the script [sql] goes back to a
-  /// savepoint; null when the text cannot be read as far as that.
-  static bool? isRollbackTo(String sql, SqlDialect dialect, int index) {
-    final (statements, :isCertain) = _read(sql, dialect);
-    if (index >= statements.length ||
-        index + 1 == statements.length && !isCertain) {
-      return null;
-    }
-    final words = statements[index];
-    return const {'rollback', 'abort'}.contains(words.first.text) &&
-        _effectOf(words, sql, dialect, isCertain: true) ==
-            TransactionEffect.none;
+  /// Whether a statement of [words] makes something with statements of its own,
+  /// which do not run now.
+  static bool _makesBody(List<_Word> words) {
+    final [first, ...rest] = [for (final word in words) word.text];
+    return (first == 'create' || first == 'alter') &&
+        _holdsStatements(rest) &&
+        rest.contains('begin');
   }
+
+  /// [steps] of MySQL or MariaDB, with one step for each block: a procedure
+  /// that is made, or `BEGIN NOT ATOMIC ... END` and `IF ... END IF` of
+  /// MariaDB. Their statements cannot be told from those of the script, but a
+  /// statement that begins with `END` closes one, and nothing else. One without
+  /// a word that rolls back can only save.
+  static List<EndStep> _withoutBlocks(
+    List<EndStep> steps,
+    List<List<_Word>> statements,
+  ) {
+    final last = steps.length < statements.length
+        ? -1
+        : statements.lastIndexWhere((words) => words.first.text == 'end');
+    if (last < 0) {
+      return steps;
+    }
+    final first = steps.indexWhere(
+      (step) =>
+          step.kind == EndStepKind.mayEnd || step.kind == EndStepKind.maySave,
+    );
+    final from = first < 0 || first > last ? 0 : first;
+    return [
+      ...steps.take(from),
+      EndStep(
+        _makesBody(statements[from]) ||
+                !statements
+                    .getRange(from, last + 1)
+                    .expand((words) => words)
+                    .any((word) => _wordsBack.contains(word.text))
+            ? EndStepKind.maySave
+            : EndStepKind.mayEnd,
+        name: steps[from].name,
+      ),
+      ...steps.skip(last + 1),
+    ];
+  }
+
+  /// That of the statement with [words], one of [sql].
+  static EndStep _stepOf(
+    List<_Word> words,
+    String sql,
+    SqlDialect dialect, {
+    required bool isCertain,
+  }) {
+    final isMySql = dialect.isMySqlFamily;
+    final [first, ...rest] = [for (final word in words) word.text];
+    final named = rest.takeWhile(_ofEnd.contains).toList();
+    // Only words that this knows: nothing of a text goes into an error.
+    final name = [first, ...named].join(' ').toUpperCase();
+    final chains = named.contains('chain') && !named.contains('no');
+    if (first == 'rollback' || first == 'abort') {
+      return switch (_effectOf(words, sql, dialect, isCertain: isCertain)) {
+        TransactionEffect.none => const EndStep(EndStepKind.goesBack),
+        TransactionEffect.rollsBack => EndStep(
+          chains ? EndStepKind.rollsBackAndBegins : EndStepKind.rollsBack,
+          name: name,
+        ),
+        _ => EndStep(EndStepKind.mayEnd, name: name),
+      };
+    }
+    if (first == 'commit' || first == 'end' && !isMySql) {
+      return EndStep(
+        !isCertain
+            ? EndStepKind.maySave
+            : chains
+            ? EndStepKind.savesAndBegins
+            : EndStepKind.saves,
+        name: name,
+      );
+    }
+    if (first == 'begin' && rest.firstOrNull != 'not' ||
+        first == 'start' && rest.firstOrNull == 'transaction') {
+      return EndStep(EndStepKind.begins, name: name);
+    }
+    if (dialect == SqlDialect.sqlite) {
+      return EndStep(switch (first) {
+        'savepoint' => EndStepKind.setsSavepoint,
+        'release' => EndStepKind.releases,
+        _ => EndStepKind.none,
+      });
+    }
+    if (isMySql &&
+        isCertain &&
+        _changingSchema.contains(first) &&
+        !rest.contains('temporary') &&
+        !_makesBody(words)) {
+      return EndStep(EndStepKind.changesSchema, name: first.toUpperCase());
+    }
+    final effect = _effectOf(words, sql, dialect, isCertain: isCertain);
+    return effect == TransactionEffect.none
+        ? const EndStep(EndStepKind.none)
+        : EndStep(
+            // `BEGIN NOT ATOMIC` runs a block, and XA can roll back.
+            effect.commits &&
+                    first != 'begin' &&
+                    !(first == 'xa' && rest.contains('rollback'))
+                ? EndStepKind.maySave
+                : EndStepKind.mayEnd,
+            name: first.toUpperCase(),
+          );
+  }
+
+  /// The words of what can roll back.
+  static const Set<String> _wordsBack = {
+    'rollback', 'abort', 'call', 'execute', //
+  };
 
   static final RegExp _rollingBack = RegExp(
-    r'\b(?:rollback|abort|call|execute)\b',
+    '\\b(?:${_wordsBack.join('|')})\\b',
     caseSensitive: false,
   );
 
@@ -507,12 +554,13 @@ abstract final class SqlEffect {
   /// when it is not certain where a text or a comment in it ends, which the
   /// settings of the session decide too.
   static List<List<_Word>>? _statements(String sql, SqlDialect dialect) {
-    final (statements, :isCertain) = _read(sql, dialect);
+    final (statements, :isCertain, restAt: _) = _read(sql, dialect);
     return isCertain && statements.isNotEmpty ? statements : null;
   }
 
-  /// The words of [_statements] up to where they stop being certain.
-  static (List<List<_Word>>, {bool isCertain}) _read(
+  /// The words of [_statements] up to where they stop being certain, and where
+  /// the statement begins in which they do.
+  static (List<List<_Word>>, {bool isCertain, int restAt}) _read(
     String sql,
     SqlDialect dialect,
   ) {
@@ -525,22 +573,34 @@ abstract final class SqlEffect {
     var isMember = false;
     var at = 0;
 
-    (List<List<_Word>>, {bool isCertain}) end({required bool isCertain}) =>
-        ([...statements, if (words.isNotEmpty) words], isCertain: isCertain);
+    var restAt = 0;
+
+    (List<List<_Word>>, {bool isCertain, int restAt}) end({
+      required bool isCertain,
+    }) => (
+      [...statements, if (words.isNotEmpty) words],
+      isCertain: isCertain,
+      restAt: restAt,
+    );
 
     /// After blanks and comments; null for a comment that may be more.
     int? skipBlank(int from) {
       var i = from;
       while (i < text.length) {
-        if (text.codeUnitAt(i) <= 0x20) {
+        if (text.codeUnitAt(i) <= 0x20 ||
+            // A byte order mark, as an editor puts it in front of a dump.
+            text.codeUnitAt(i) == 0xfeff && dialect == SqlDialect.sqlite) {
           i++;
         } else if (text.startsWith('--', i)) {
           // Two minus signs to MySQL when no blank follows.
           if (isMySql && i + 2 < text.length && text.codeUnitAt(i + 2) > 0x20) {
             return null;
           }
-          // A carriage return ends it too on PostgreSQL.
-          final end = text.indexOf(isMySql ? '\n' : _lineEnd, i);
+          // A carriage return ends it too, but on PostgreSQL only.
+          final end = text.indexOf(
+            dialect == SqlDialect.postgres ? _lineEnd : '\n',
+            i,
+          );
           i = end < 0 ? text.length : end + 1;
         } else if (text.startsWith('/*', i)) {
           final end = dialect == SqlDialect.postgres
@@ -579,7 +639,7 @@ abstract final class SqlEffect {
           statements.add(words);
         }
         words = [];
-        at++;
+        restAt = ++at;
         continue;
       }
       if (_word.matchAsPrefix(text, at) case final match?) {
@@ -695,31 +755,150 @@ final class _Word {
   final bool isCalled;
 }
 
-/// How the body of a transaction ended it, as far as its text says
-/// ([SqlEffect.lastEnd]).
-final class TransactionEnd {
-  /// See the fields.
-  const TransactionEnd({
-    required this.hasSaved,
-    this.name,
-    this.isCertain = false,
-    this.isFirst = false,
-    this.mayHaveRolledBack = false,
-  });
+/// What a statement does to the transaction it is sent in, as its text says
+/// ([SqlEffect.endSteps]).
+enum EndStepKind {
+  /// Nothing.
+  none,
 
-  /// Whether it saved what was open; null when nobody can say.
-  final bool? hasSaved;
+  /// `COMMIT`; with none open it does nothing.
+  saves,
+
+  /// `COMMIT AND CHAIN`.
+  savesAndBegins,
+
+  /// `ROLLBACK`.
+  rollsBack,
+
+  /// `ROLLBACK AND CHAIN`.
+  rollsBackAndBegins,
+
+  /// `ROLLBACK TO` a savepoint.
+  goesBack,
+
+  /// `BEGIN`: MySQL and MariaDB commit what is open first.
+  begins,
+
+  /// A `CREATE` and the like on MySQL and MariaDB: it commits what is open.
+  changesSchema,
+
+  /// SQLite's `SAVEPOINT`, which begins a transaction where none is open.
+  setsSavepoint,
+
+  /// SQLite's `RELEASE`, which ends the transaction that a savepoint began.
+  releases,
+
+  /// It may end the transaction, and saves it then.
+  maySave,
+
+  /// It may end the transaction in either way: a procedure, or what cannot be
+  /// read.
+  mayEnd,
+}
+
+/// One statement of [EndSteps].
+final class EndStep {
+  /// See the fields.
+  const EndStep(this.kind, {this.name});
+
+  final EndStepKind kind;
 
   /// Its words in capitals; null when they cannot be read.
   final String? name;
 
-  /// Whether a transaction has ended for certain once the text has run.
-  final bool isCertain;
+  /// Whether it neither ends a transaction nor begins one.
+  bool get endsNothing =>
+      kind == EndStepKind.none || kind == EndStepKind.goesBack;
 
-  /// Whether no other statement stands before it.
-  final bool isFirst;
+  /// Whether a transaction may be open behind it that was not before.
+  bool get mayBegin => switch (kind) {
+    EndStepKind.savesAndBegins ||
+    EndStepKind.rollsBackAndBegins ||
+    EndStepKind.begins ||
+    EndStepKind.setsSavepoint ||
+    EndStepKind.maySave ||
+    EndStepKind.mayEnd => true,
+    _ => false,
+  };
 
-  /// Whether the text also has something that may roll back: when it fails on
-  /// its way, that may have been the last to run.
-  final bool mayHaveRolledBack;
+  /// Whether it can end a transaction in a way that saves nothing.
+  bool get mayRollBack => switch (kind) {
+    EndStepKind.rollsBack ||
+    EndStepKind.rollsBackAndBegins ||
+    EndStepKind.mayEnd => true,
+    _ => false,
+  };
+}
+
+/// See [SqlEffect.endSteps].
+final class EndSteps {
+  /// See the fields.
+  const EndSteps(this.all, {this.rest});
+
+  /// One for each statement, without those that are empty; a last one for
+  /// [rest].
+  final List<EndStep> all;
+
+  /// What could not be read; null when all was.
+  final String? rest;
+
+  /// Whether none of [all] ends a transaction or begins one.
+  bool get endNothing => all.every((step) => step.endsNothing);
+
+  /// How many of [all] stand for one statement each.
+  int get read => all.length - (rest == null ? 0 : 1);
+
+  /// That of the statement at [index], when it was read.
+  EndStep? at(int index) => index < read ? all[index] : null;
+
+  /// Whether the statement at [index] went back to a savepoint only, when the
+  /// server has answered it with the tag of a `ROLLBACK`. Null when nobody can
+  /// say.
+  bool? isRollbackTo(int index) {
+    if (at(index) case final step?) {
+      return step.kind == EndStepKind.goesBack;
+    }
+    // Mostly all that are left are of one kind.
+    final kinds = {
+      for (final one in _rollback.allMatches(rest ?? '')) one[1] != null,
+    };
+    return kinds.length == 1 ? kinds.single : null;
+  }
+
+  /// Whether [rest] looks as if it rolled back and began another transaction,
+  /// so that one is open before it and after it. With [onlyChained] in one
+  /// statement, for the state between two is known.
+  bool mayReplace({bool onlyChained = false}) {
+    final text = rest;
+    if (text == null) {
+      return false;
+    }
+    for (final one in _rollback.allMatches(text)) {
+      if (one[1] == null) {
+        return (onlyChained ? _chain : _opening).hasMatch(
+          text.substring(one.end),
+        );
+      }
+    }
+    return false;
+  }
+
+  /// A `ROLLBACK` at the begin of a statement: behind the end of another or of
+  /// a comment, or within a comment that MySQL runs. Group 1 is there for one
+  /// that goes back to a savepoint.
+  static final RegExp _rollback = RegExp(
+    r'(?:^|;|\*/|[\r\n]|/\*M?!\d*)\s*(?:rollback|abort)\b'
+    r'(\s+(?:(?:work|transaction)\s+)?to\b)?',
+    caseSensitive: false,
+  );
+
+  static final RegExp _chain = RegExp(
+    r'^\s*(?:work\s+)?and\s+chain\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _opening = RegExp(
+    r'\b(?:chain|begin|start|savepoint)\b',
+    caseSensitive: false,
+  );
 }

@@ -411,24 +411,37 @@ void unknownOutcomeTests(
       });
     }
 
-    test('a script that fails before its ROLLBACK, where the server tells how '
-        'far it came', () async {
-      final app = await boot();
-      final done = app.run(
-        () => DB.transaction(() async {
-          await insert('desk');
-          await DB.unprepared('SAVEPOINT mine');
-          await expectLater(
-            DB.unprepared('SELECT * FROM missing; ROLLBACK'),
-            throwsA(isA<QueryException>()),
+    for (final (script, tells) in [
+      // What is open behind it is still the first: nothing in it begins another.
+      ('SELECT * FROM missing; ROLLBACK', true),
+      (
+        'SELECT * FROM missing; ROLLBACK; BEGIN; SELECT 1',
+        env['DB_PGSQL_CLIENT'] != 'package',
+      ),
+    ]) {
+      test(
+        'a script that fails before its ROLLBACK, where '
+        '${tells ? 'somebody' : 'nobody'} tells how far it came: $script',
+        () async {
+          final app = await boot();
+          final done = app.run(
+            () => DB.transaction(() async {
+              await insert('desk');
+              await DB.unprepared('SAVEPOINT mine');
+              await expectLater(
+                DB.unprepared(script),
+                throwsA(isA<QueryException>()),
+              );
+              await DB.unprepared('ROLLBACK TO SAVEPOINT mine');
+            }),
           );
-          await DB.unprepared('ROLLBACK TO SAVEPOINT mine');
-        }),
+          tells
+              ? await done
+              : await expectLater(done, throwsA(isA<StateError>()));
+          expect(await count('desk'), tells ? 1 : 0);
+        },
       );
-      final tells = isPostgres && env['DB_PGSQL_CLIENT'] == 'daravel';
-      tells ? await done : await expectLater(done, throwsA(isA<StateError>()));
-      expect(await count('desk'), tells ? 1 : 0);
-    });
+    }
   });
 
   test('a migration may roll back what it runs in, and goes on', () async {
@@ -604,7 +617,9 @@ void unknownOutcomeTests(
                 await insert('desk');
                 await DB.unprepared('CALL ends_it()');
               }, attempts: 3),
-              saysItMayBeLost('CALL as SQL'),
+              saysItMayBeLost(
+                'CALL as SQL (it is not known whether that saved the work)',
+              ),
             );
             await DB.unprepared('DROP PROCEDURE ends_it');
           });

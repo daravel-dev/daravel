@@ -2929,6 +2929,7 @@ final class _MySqlExecutor
         ColumnSelect,
         UnpreparedExecutor,
         OpenTransaction,
+        SeenEnds,
         SavepointExecutor {
   _MySqlExecutor(
     this._connection,
@@ -3672,6 +3673,12 @@ final class _MySqlExecutor
 
   @override
   bool get hasEnded => _connection.hasEndedEarly;
+
+  @override
+  BodyEnds get ends => _connection.ends;
+
+  @override
+  Future<void>? settleEnds() => _connection.settleEnds();
 
   /// The savepoints the server took inside a transaction.
   final Set<String> _savepoints = <String>{};

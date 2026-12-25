@@ -6,12 +6,11 @@ import 'package:postgres/postgres.dart' as pg;
 
 import '../../foundation/cancellation.dart';
 import '../../foundation/clock.dart';
+import '../body_ends.dart';
 import '../column_rows.dart';
 import '../postgres_infinity.dart';
-import '../query/sql_effect.dart';
 import '../query/transaction_effect.dart';
 import '../query_executor.dart' show SqlDialect;
-import '../savepoint_executor.dart';
 import '../statement_cache.dart';
 import 'pg_errors.dart' show unknownCommit;
 
@@ -114,7 +113,7 @@ abstract interface class PgConnection implements PgSession {
   bool get hasEndedTransaction;
 
   /// How its body ended it last.
-  BodyEnd get bodyEnd;
+  BodyEnds get ends;
 }
 
 /// A pool of connections.
@@ -349,16 +348,17 @@ final class PackageColumns {
   }
 }
 
+/// Who is told of the statements of a transaction.
+abstract interface class _Watch {
+  void sent(String sql, {required bool isScript});
+  void answered(String sql, {required bool isScript, Object? error});
+}
+
 final class _PackageSession implements PgSession {
   _PackageSession(this._session, this._dateText, this._columns, [this._watch]);
 
   /// Told each statement of a transaction, before it is sent and after.
-  final void Function(
-    String sql, {
-    required bool isScript,
-    required bool isAnswered,
-  })?
-  _watch;
+  final _Watch? _watch;
 
   final pg.Session _session;
   final PgDateText _dateText;
@@ -387,9 +387,16 @@ final class _PackageSession implements PgSession {
     if (watch == null) {
       return send();
     }
-    watch(sql, isScript: isScript, isAnswered: false);
-    return send().whenComplete(
-      () => watch(sql, isScript: isScript, isAnswered: true),
+    watch.sent(sql, isScript: isScript);
+    return send().then(
+      (result) {
+        watch.answered(sql, isScript: isScript);
+        return result;
+      },
+      onError: (Object error, StackTrace stack) {
+        watch.answered(sql, isScript: isScript, error: error);
+        Error.throwWithStackTrace(error, stack);
+      },
     );
   }
 
@@ -535,7 +542,8 @@ final class _PackageSession implements PgSession {
 
 /// [PgConnection] over a connection of `package:postgres`; equal to another
 /// one over the same.
-final class PackageConnection extends _PackageSession implements PgConnection {
+final class PackageConnection extends _PackageSession
+    implements PgConnection, _Watch {
   /// Over a connection, with dates as the [PgDateText] writes them.
   PackageConnection(
     pg.Connection connection,
@@ -567,12 +575,28 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   /// Before each statement of the body, which begins when BEGIN has its answer:
   /// from then on an idle connection has ended it. That a transaction is open
   /// does not take away what the text of a statement before may have done: this
-  /// client tells no tags, and that state may still be the one before it.
-  void _watchEnd(
-    String sql, {
-    required bool isScript,
-    required bool isAnswered,
-  }) {
+  /// client tells no tags.
+  @override
+  void sent(String sql, {required bool isScript}) => _note(sql, isScript);
+
+  @override
+  void answered(String sql, {required bool isScript, Object? error}) {
+    _note(sql, isScript);
+    ends.ran(
+      sql,
+      isScript: isScript,
+      isOpen: !isIdle,
+      isFailed: _connection.transactionStatus == pg.TransactionStatus.error,
+      hasFailed: error != null,
+      // A deferred constraint, or a conflict of serializable transactions.
+      mayBeOfCommit:
+          error is pg.ServerException &&
+          ((error.code ?? '').startsWith('23') ||
+              (error.code ?? '').startsWith('40')),
+    );
+  }
+
+  void _note(String sql, bool isScript) {
     final effect = TransactionEffect.of(
       sql,
       SqlDialect.postgres,
@@ -580,26 +604,10 @@ final class PackageConnection extends _PackageSession implements PgConnection {
     );
     _mayHaveSaved = mayHaveSaved || effect.maySave;
     _hasEnded = hasEndedTransaction || effect.commits;
-    if (!isAnswered && effect != TransactionEffect.none) {
-      final (:end, isOpen: _) = SqlEffect.lastEnd(
-        sql,
-        SqlDialect.postgres,
-        isScript: isScript,
-      );
-      _isRefused =
-          _connection.transactionStatus == pg.TransactionStatus.error &&
-          end != null &&
-          end.isFirst &&
-          end.hasSaved == true;
-    }
   }
 
-  /// Whether the last end was the `COMMIT` of a transaction that had failed:
-  /// the server answers it with `ROLLBACK`, which this client does not tell.
-  bool _isRefused = false;
-
   @override
-  BodyEnd get bodyEnd => _isRefused ? BodyEnd.rolledBack : BodyEnd.unseen;
+  final BodyEnds ends = BodyEnds(SqlDialect.postgres);
 
   @override
   Object get identity => _connection;
@@ -616,13 +624,14 @@ final class PackageConnection extends _PackageSession implements PgConnection {
   @override
   Future<T> transaction<T>(Future<T> Function(PgSession tx) body) async {
     var commits = false;
-    _mayHaveSaved = _hasEnded = _isBodyOver = _isRefused = false;
+    _mayHaveSaved = _hasEnded = _isBodyOver = false;
+    ends.begin();
     try {
       return await _connection.runTx((session) async {
         final T result;
         try {
           result = await body(
-            _PackageSession(session, _dateText, _columns, _watchEnd),
+            _PackageSession(session, _dateText, _columns, this),
           );
         } finally {
           _mayHaveSaved = mayHaveSaved;
