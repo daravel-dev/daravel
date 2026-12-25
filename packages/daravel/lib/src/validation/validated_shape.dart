@@ -33,7 +33,7 @@ final class ValidatedShape {
   int _keys = 0;
 
   /// Adds a rule key. With [parent] its rules say of a map or list only that
-  /// it is one; with [leavesOut] they are `exclude` alone, which names what
+  /// it is one; with [leavesOut] one of them is `exclude`, which names what
   /// to leave out of the rest.
   void add(PathPattern pattern, {bool parent = false, bool leavesOut = false}) {
     var node = _root;

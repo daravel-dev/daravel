@@ -282,6 +282,11 @@ void main() {
           {'user': 'array', 'user.note': 'exclude'},
           named,
         ),
+        'a child left out by exclude beside other rules: the same': (
+          user,
+          {'user': 'array', 'user.note': 'nullable|exclude|string'},
+          named,
+        ),
         'a child left out beside a named one': (
           {
             'user': {'name': 'Ann', 'note': 'x', 'more': 1},

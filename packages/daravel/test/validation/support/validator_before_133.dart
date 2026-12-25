@@ -253,7 +253,8 @@ final class Validator {
       shape.add(
         PathPattern.parse(key),
         parent: list.any(_namesChildren),
-        leavesOut: list.isNotEmpty && list.every(_onlyExcludes),
+        // Not as it was: with other rules beside it too (1.34).
+        leavesOut: list.any(_leavesOut),
       );
     }
     for (final pattern in _nestedPatterns) {
@@ -262,7 +263,7 @@ final class Validator {
     return ValidatedData(shape.of(input));
   }
 
-  static bool _onlyExcludes(Rule rule) =>
+  static bool _leavesOut(Rule rule) =>
       rule is ExcludeRule && rule.name == 'exclude';
 
   /// Whether [rule] says of a map or list only that it is one, so rules
