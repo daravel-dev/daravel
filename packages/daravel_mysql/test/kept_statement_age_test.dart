@@ -103,6 +103,29 @@ void main() {
     );
   });
 
+  // So a statement may be prepared again in the middle of a transaction: it
+  // means there what it meant before.
+  test(
+    'a table that a transaction has used stays as it is to its end',
+    () async {
+      PreparedStmt.debugMaxAge = const Duration(milliseconds: 200);
+      late Future<void> change;
+      var isChanged = false;
+      await db.transaction((tx) async {
+        Future<List<Object?>> day() async => [
+          for (final row in await tx.select(ofDay, ['2026-01-02'])) row['id'],
+        ];
+        expect(await day(), [1]);
+        change = makeText().whenComplete(() => isChanged = true);
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        expect(await day(), [1]);
+        expect(isChanged, isFalse);
+      });
+      await change;
+      expect(await day('2026-01-02 00:00:00'), [1]);
+    },
+  );
+
   test('a younger one is not prepared again', () async {
     Future<int> prepares() async => int.parse(
       '${(await db.select("SHOW SESSION STATUS LIKE 'Com_stmt_prepare'")).single['Value']}',

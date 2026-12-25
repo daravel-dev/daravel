@@ -3565,6 +3565,8 @@ class PreparedStmt {
   /// text by now. It says nothing of that, and a connection can live for hours.
   /// To prepare a statement once a minute costs next to nothing. (MariaDB asks
   /// for the type again; there it only costs that.)
+  /// Also in the middle of a transaction: nobody else can change a table that
+  /// it has used until it ends.
   bool get _isOld =>
       ReadBatch.now - _since >= (debugMaxAge?.inMicroseconds ?? _maxAge);
 
