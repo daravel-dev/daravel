@@ -34,6 +34,12 @@ concurrency:
 permissions:
   contents: read
 
+# Named, so that GitHub sets pipefail: the code of storm.sh goes through `tee`,
+# and without it every soak is green.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   soak:
     name: Soak (${{ matrix.engine }})
