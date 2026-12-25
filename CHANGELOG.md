@@ -104,6 +104,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Excel: a control character that Excel escaped in a text of an XLSX file (`_x000B_`) is read as that character, as by Laravel Excel. The import got the escape as text. `_x0000_` stays text, since PostgreSQL stores no NUL.
 - Media library: an upload whose file name has a NUL is stored on PostgreSQL, without the NUL in `name`. It was a `500`.
 - Eager loading: `with_(['author.profile'])` works when several of the models have the same author. The second of them failed with "type 'Profile' is not a subtype of type 'List<Model>'", a `500`: so for every `HasOne`, `HasOneThrough` and `MorphOne` below a relation whose models share one.
+- Resources: `additional({'meta': {...}})` adds to the `meta` of a paginator, and `{'links': {...}}` to its `links`, as in Laravel. It took their place, so `current_page`, `total` and `next` were missing from the answer. The same holds for `withMeta` and `additional` with a map under one key; of two plain values the one of `additional` stays.
 
 ## 1.33.1
 

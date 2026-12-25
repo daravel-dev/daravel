@@ -159,11 +159,7 @@ abstract class JsonResource<T> implements JsonSerializable, Responsable {
     final payload = key == null || data.containsKey(key)
         ? <String, Object?>{...data}
         : <String, Object?>{key: data};
-    return <String, Object?>{
-      ...payload,
-      ...meta,
-      ..._filter(_additional, request),
-    };
+    return _merged(_merged(payload, meta), _filter(_additional, request));
   }
 
   @override
@@ -182,6 +178,22 @@ abstract class JsonResource<T> implements JsonSerializable, Responsable {
     JsonResource<T> Function(T item) factory,
   ) => ResourceCollection<T>(items, factory);
 }
+
+/// [data] with [more] beside it: a map under a key of both is merged too, so
+/// `additional({'meta': {...}})` adds to the `meta` of a paginator, as in
+/// Laravel. Of any other value the one of [more] stays.
+Map<String, Object?> _merged(
+  Map<String, Object?> data,
+  Map<String, Object?> more,
+) => <String, Object?>{
+  ...data,
+  for (final MapEntry(:key, :value) in more.entries)
+    key: switch ((data[key], value)) {
+      (final Map<String, Object?> old, final Map<String, Object?> added) =>
+        _merged(old, added),
+      _ => value,
+    },
+};
 
 Map<String, Object?> _filter(Map<String, Object?> data, Request? request) {
   final flat = List<Object?>.filled(data.length * 2, null);
@@ -318,7 +330,7 @@ final class ResourceCollection<T> implements JsonSerializable, Responsable {
     final extra = <String, Object?>{..._additional};
     final pagination = paginationMembers();
     if (pagination != null) {
-      return <String, Object?>{'data': data, ...pagination, ...extra};
+      return _merged(<String, Object?>{'data': data, ...pagination}, extra);
     }
     final key = ResourceWrapping.key;
     if (key == null && extra.isEmpty) {

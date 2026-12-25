@@ -247,4 +247,62 @@ void main() {
       );
     });
   });
+
+  test('additional() adds to the meta and links there are', () async {
+    await app.run(() async {
+      final page = await Author.definition.query().paginate(
+        perPage: 2,
+        path: '/a',
+      );
+      final paged = await body(
+        JsonResource.collection(page, AuthorResource.new)
+            .additional({
+              'meta': {'filter': 'new', 'total': 'three'},
+              'links': {'docs': '/d'},
+              'trace': 'x',
+            })
+            .toResponse(Request.fake()),
+      );
+      expect(paged.keys, ['data', 'links', 'meta', 'trace']);
+      expect(paged['data'], hasLength(2));
+      expect(paged['links'], {
+        'first': '/a?page=1',
+        'last': '/a?page=2',
+        'prev': null,
+        'next': '/a?page=2',
+        'docs': '/d',
+      });
+      final meta = paged['meta']! as Map<String, Object?>;
+      expect(meta['per_page'], 2);
+      expect(meta['filter'], 'new');
+      // Two plain values under one key: the one given last.
+      expect(meta['total'], 'three');
+
+      final author = (await Author.definition.query().find(1))!;
+      final one = await body(
+        _MetaResource(author)
+            .additional({
+              'meta': {'b': 2},
+              'data': {'more': true},
+            })
+            .toResponse(Request.fake()),
+      );
+      expect(one, {
+        'data': {'id': 1, 'more': true},
+        'meta': {'a': 1, 'b': 2},
+      });
+    });
+  });
+}
+
+final class _MetaResource extends JsonResource<Author> {
+  _MetaResource(super.resource);
+
+  @override
+  Map<String, Object?> toArray(Request? request) => {'id': resource.id};
+
+  @override
+  Map<String, Object?> withMeta(Request? request) => {
+    'meta': {'a': 1},
+  };
 }
