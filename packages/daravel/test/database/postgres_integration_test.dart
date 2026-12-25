@@ -183,15 +183,23 @@ void main() {
     expect(driver.poolUsage(), isNull, reason: 'not connected');
     await driver.connect();
     addTearDown(driver.close);
-    final held = driver.transaction((tx) => tx.select('SELECT pg_sleep(0.3)'));
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final isHeld = Completer<void>();
+    final release = Completer<void>();
+    final held = driver.transaction((tx) async {
+      await tx.select('SELECT 1 AS one');
+      isHeld.complete();
+      await release.future;
+    });
+    await isHeld.future;
     final queued = driver.select('SELECT 1 AS one');
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    var usage = driver.poolUsage()!;
-    expect((usage.inUse, usage.waiting, usage.idle), (1, 1, null));
+    // It waits for this long at least: more than is asked below.
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    final during = driver.poolUsage()!;
+    release.complete();
     await Future.wait([held, queued]);
-    usage = driver.poolUsage()!;
-    expect((usage.inUse, usage.waiting), (0, 0));
+    final after = driver.poolUsage()!;
+    expect((during.inUse, during.waiting, during.idle), (1, 1, null));
+    expect((after.inUse, after.waiting), (0, 0));
     // The transaction's wait, then the query's behind it.
     expect(waits, hasLength(2));
     expect(waits.first.inMilliseconds, lessThan(100));

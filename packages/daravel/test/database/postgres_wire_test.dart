@@ -534,31 +534,36 @@ void main() {
 
     test('a claim of 1 GB takes no memory before it comes', () async {
       const chunk = 10000;
-      final (connection, _) = await open(
-        (session, _) async {
-          session.send([
-            ...reply.take(5),
-            ...reply.skip(5).take(5), // Parsed and bound.
-            0x44, 0x3f, 0xff, 0xff, 0xff, 0, 1, //
-          ]);
-          for (var i = 0; i < 5; i++) {
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-            session.send(Uint8List(chunk));
-          }
-        },
-        queryTimeout: const Duration(milliseconds: 400),
-        connectTimeout: const Duration(milliseconds: 200),
-      );
+      var isSent = false;
+      final (connection, _) = await open((session, _) async {
+        session.send([
+          ...reply.take(5),
+          ...reply.skip(5).take(5), // Parsed and bound.
+          0x44, 0x3f, 0xff, 0xff, 0xff, 0, 1, //
+        ]);
+        for (var i = 0; i < 5; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          session.send(Uint8List(chunk));
+        }
+        isSent = true;
+      });
       var room = 0;
-      final watch = Timer.periodic(
-        const Duration(milliseconds: 5),
-        (_) => room = max(room, connection.room),
-      );
+      final hasCome = Completer<void>();
+      final watch = Timer.periodic(const Duration(milliseconds: 5), (_) {
+        room = max(room, connection.room);
+        if (isSent && room >= 5 * chunk && !hasCome.isCompleted) {
+          hasCome.complete();
+        }
+      });
       addTearDown(watch.cancel);
-      await expectLater(
+      final ended = expectLater(
         connection.select('select', const []),
         throwsA(isA<Exception>()),
       );
+      // The rest of it never comes.
+      await Future.any([hasCome.future, ended]);
+      await connection.close(force: true);
+      await ended;
       expect(room, inInclusiveRange(5 * chunk, 20 * chunk));
     });
   });
@@ -1675,11 +1680,17 @@ void main() {
         settings(
           server,
           maxConnections: 1,
-          connectTimeout: const Duration(milliseconds: 150),
+          // A machine that halts still connects the first within it.
+          connectTimeout: const Duration(seconds: 1),
         ),
       );
       final leave = Completer<void>();
-      final holder = pool.withConnection((_) => leave.future);
+      final isIn = Completer<void>();
+      final holder = pool.withConnection((_) {
+        isIn.complete();
+        return leave.future;
+      });
+      await Future.any<void>([isIn.future, holder]);
       await expectLater(
         pool.withConnection((_) async {}),
         throwsA(
