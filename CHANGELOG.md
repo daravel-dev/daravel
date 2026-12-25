@@ -167,6 +167,7 @@ These are the changes since 1.33.1. To upgrade, run `dartisan self-update` and t
 - Pagination: `withQueryString()` keeps every value of a list in the query. With `?tag[]=a&tag[]=b` the links to the other pages had only `tag[]=b`, so page 2 was that of another filter; they have `tag[0]=a&tag[1]=b` now, as Laravel's.
 - `dartisan pub:add`, `db:install` and `redis:install` put the project back as it was when `dart pub get` fails, as `dartisan upgrade` does: without a network, or while a release is on its way to pub.dev package by package. `bootstrap/app.dart` imported a package that was not there, so no `dartisan` command started any more, not even the same one again. A file that somebody has changed meanwhile is left as it is.
 - The Indonesian READMEs of `daravel_scout` and `daravel_session` link to the pages of their guide. Both links were a 404.
+- Uploads: the limits on the headers of a part (`HTTP_MULTIPART_MAX_PART_HEADER_BYTES`, `HTTP_MULTIPART_MAX_PART_HEADERS`) hold however the lines of those headers end. One that goes past them gets a `400` before it is kept in memory.
 
 ## 1.33.1
 

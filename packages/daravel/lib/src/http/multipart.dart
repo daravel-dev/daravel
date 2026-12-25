@@ -276,6 +276,10 @@ final class PartHeaderScanner {
   int _headerBytes = 0;
   int _headers = 0;
   int _lineBytes = 0;
+
+  /// Whether the last byte of a header block was a CR. Only a LF after one
+  /// ends a line; for `package:mime` any other LF is a byte of the header.
+  bool _afterCr = false;
   int _dashes = 0;
 
   /// Whether the closing delimiter has been read.
@@ -328,11 +332,14 @@ final class PartHeaderScanner {
             if (byte == 0x0a) {
               _state = _ScanState.headers;
               _lineBytes = 0;
+              _afterCr = false;
             }
           }
         case _ScanState.headers:
           _count();
-          if (byte == 0x0a) {
+          final endsLine = _afterCr && byte == 0x0a;
+          _afterCr = byte == 0x0d;
+          if (endsLine) {
             if (_lineBytes == 0) {
               // The blank line: the part's content starts.
               _state = _ScanState.data;

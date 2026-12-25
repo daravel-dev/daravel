@@ -102,6 +102,35 @@ void main() {
       );
     });
 
+    test('the limits hold however the lines of a block end', () {
+      for (final gap in ['\n', '\n\n', '\n\n\n', '\r\n \r\n ', 'y\n\ny']) {
+        // A block that package:mime reads to its end, as one header.
+        final text =
+            '--$boundary\r\n'
+            '$disposition\r\n'
+            'x: a$gap${'p' * 500}\r\n'
+            '\r\n'
+            'value\r\n'
+            '--$boundary--\r\n';
+        final block = blockOf + 4 + gap.length + 500 + 2;
+        for (final cuts in [
+          <int>[],
+          [for (var i = 1; i < text.length; i++) i],
+        ]) {
+          expect(
+            () => scan(split(text, cuts), maxBytes: block),
+            returnsNormally,
+            reason: jsonEncode(gap),
+          );
+          expect(
+            () => scan(split(text, cuts), maxBytes: block - 1),
+            throwsA(isA<BadRequestHttpException>()),
+            reason: jsonEncode(gap),
+          );
+        }
+      }
+    });
+
     test('content that looks like a delimiter without the CRLF is content', () {
       // `--XyZ-boundary` inside the value, not after CRLF, and a CR LF
       // followed by a near miss.
