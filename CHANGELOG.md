@@ -76,6 +76,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Query builder: `orderBy`, `limit` and `offset` from before the first `union` are those of the first query alone, as in Laravel: `a.orderBy('id').limit(5).union(b)` is the first five of `a` and all of `b`. They were taken for the whole union, which gave five rows in all, or an error when the column is not one of the result. For the whole union, call them after `union`. `reorder` drops both, and `cursorPaginate` without an order after the union goes by the one before it, as before.
 - Schedule: a frequency sets its own fields of the expression and leaves the others, as in Laravel. `weekdays().hourly()`, an example of the documentation of Laravel, ran at the weekend too, and `weekly().mondays().at('13:00')` on every day: each frequency replaced the whole expression, and a constraint counted only when it came last. A task that is given two frequencies keeps what the second does not set: `daily().hourly()` is `0 0 * * *`, as in Laravel.
 - `request.has('key')` is true for a key that was sent as `null`, as Laravel's: `{"nickname": null}`, or an empty field that `ConvertEmptyStringsToNull` made null. It was false, so an update that asks `has` first could not tell "make it empty" from "leave it" and left the old value.
+- `request.bearerToken()` reads `Authorization: bearer …` whatever the case of the scheme, as Laravel and as the guards here do. It gave `null` for anything but `Bearer`.
 
 ## 1.33.1
 

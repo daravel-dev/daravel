@@ -915,14 +915,16 @@ final class Request {
   bool get acceptsHtml =>
       (headers.first('accept') ?? '').toLowerCase().contains('text/html');
 
-  /// Token from an `Authorization: Bearer <token>` header.
+  /// Token from an `Authorization: Bearer <token>` header, the scheme in any
+  /// case.
   String? bearerToken() {
     final value = headers.first('authorization');
     if (value == null) {
       return null;
     }
-    const prefix = 'Bearer ';
-    if (!value.startsWith(prefix)) {
+    const prefix = 'bearer ';
+    if (value.length < prefix.length ||
+        value.substring(0, prefix.length).toLowerCase() != prefix) {
       return null;
     }
     final token = value.substring(prefix.length).trim();

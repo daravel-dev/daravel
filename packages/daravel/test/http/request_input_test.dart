@@ -98,6 +98,17 @@ void main() {
       }
     });
 
+    test('bearerToken() takes the scheme in any case, as the guards', () {
+      String? token(String header) =>
+          Request.fake(headers: {'authorization': header}).bearerToken();
+      expect(token('Bearer abc'), 'abc');
+      expect(token('bearer abc'), 'abc');
+      expect(token('BEARER abc'), 'abc');
+      expect(token('Basic abc'), isNull);
+      expect(token('Bearerabc'), isNull);
+      expect(token('Bearer'), isNull);
+    });
+
     test('JSON values keep their types', () async {
       final json = Request.fake(
         method: 'POST',
