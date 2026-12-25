@@ -1009,6 +1009,44 @@ void main() {
     });
   }
 
+  /// Ends the connection at the next [times] checks, and then no more.
+  void loseChecks(int times) {
+    var left = times;
+    server.other = (command, _) {
+      if (command == 0x7f && left > 0) {
+        left--;
+        server.drop();
+      }
+      return null;
+    };
+  }
+
+  test('a connection lost during its check says nothing about the server: '
+      'another is asked, and reads go on sharing', () async {
+    await open(make());
+    loseChecks(1);
+    server.drop();
+    await expectLater(read(1), throwsA(anything));
+    expect(await read(1), 1);
+    expect(warnings, isEmpty);
+    await runShort();
+    server.asked.clear();
+    final held = hold();
+    final answers = [for (var i = 0; i < 4; i++) read(i)];
+    held.complete();
+    await Future.wait(answers);
+    expect(warnings, isEmpty);
+    expect(server.asked, [0, 1, 2, 3, null]);
+  });
+
+  test('nor is it a fault of the configuration when it is the first', () async {
+    loseChecks(1);
+    driver = make();
+    await driver.connect();
+    expect(await read(1), 1);
+    expect(warnings, isEmpty);
+  });
+
   group('by default, with the native engine,', () {
     MySqlDriver from({String? engine = 'native', String? reads}) {
       final container = Container()

@@ -1402,8 +1402,9 @@ class MySQLConnection {
   /// their order. The second is unknown to every server, and a proxy that
   /// reads the commands answers it itself, before it has the first answer, or
   /// closes the connection. When this is false for a wrong order, the
-  /// connection can still be used.
-  Future<bool> answersInOrder(Duration limit) {
+  /// connection can still be used. Null when the connection ended, or nothing
+  /// came of it: a proxy may have closed it, or the network lost it.
+  Future<bool?> answersInOrder(Duration limit) {
     final order = _OrderCheck(this);
     _timeLimit.begin(limit, order.tooLate);
     _await(
@@ -4074,8 +4075,8 @@ final class _OrderCheck implements _Reply {
   _OrderCheck(this._connection);
 
   final MySQLConnection _connection;
-  final Completer<bool> _result = Completer<bool>();
-  Future<bool> get future => _result.future;
+  final Completer<bool?> _result = Completer<bool?>();
+  Future<bool?> get future => _result.future;
 
   /// What the answers were: rows, the number of an error, or 0.
   final List<Object> _answers = [];
@@ -4110,15 +4111,18 @@ final class _OrderCheck implements _Reply {
   }
 
   void tooLate() {
-    fail(const MySQLTimeoutException('No answer'));
+    // Whoever has answered one of them is there, and keeps the others.
+    _fail(_answers.isEmpty && _packets == 0 ? null : false);
     _connection._forceClose();
   }
 
   @override
-  void fail(Object error, [StackTrace? stackTrace]) {
+  void fail(Object error, [StackTrace? stackTrace]) => _fail(null);
+
+  void _fail(bool? result) {
     if (!_result.isCompleted) {
       _connection._timeLimit.end(tooLate);
-      _result.complete(false);
+      _result.complete(result);
     }
   }
 }

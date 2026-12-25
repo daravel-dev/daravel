@@ -911,7 +911,12 @@ final class MySqlDriver
   /// answers one after the other. When it is not, the first connection fails
   /// with a [ConfigException]; a later one, after a failover, ends the sharing
   /// with a warning. When it is only the default, it ends without a word.
+  ///
+  /// A connection that is lost during the check does not say what lost it.
+  /// ProxySQL closes every one that is asked, so another is asked, and the
+  /// second in a row that is lost is an answer.
   Future<void> _checkSharing(my.MySQLConnection connection) async {
+    final wasLostBefore = _isCheckLost;
     var isAurora = false;
     try {
       final version = await connection.execute('SELECT @@aurora_version');
@@ -922,17 +927,23 @@ final class MySqlDriver
     final String fault;
     if (isAurora) {
       fault = 'the server is Aurora, where this was not tried';
-    } else if (!await connection.answersInOrder(switch (_sharesByDefault
-        ? const Duration(seconds: 1)
-        : _orderLimit) {
-      final limit when connectTimeout < limit * 2 => connectTimeout ~/ 2,
-      final limit => limit,
-    })) {
+    } else {
+      final inOrder = await connection.answersInOrder(switch (_sharesByDefault
+          ? const Duration(seconds: 1)
+          : _orderLimit) {
+        final limit when connectTimeout < limit * 2 => connectTimeout ~/ 2,
+        final limit => limit,
+      });
+      _isCheckLost = inOrder == null;
+      if (inOrder ?? false) {
+        return;
+      }
+      if (inOrder == null && !wasLostBefore) {
+        throw const OpenAnotherException();
+      }
       fault =
           'three commands in one write did not get their answers in order, '
           'which happens behind ProxySQL and MaxScale';
-    } else {
-      return;
     }
     final setting =
         'DB_MYSQL_SHARED_READS=$sharedReads cannot be used with MySQL '
@@ -952,6 +963,9 @@ final class MySqlDriver
       throw const OpenAnotherException();
     }
   }
+
+  /// Whether the last connection that was asked by [_checkSharing] was lost.
+  bool _isCheckLost = false;
 
   /// How long a server has for the answers of [_checkSharing], and never more
   /// than half of the time for the opening they are part of.

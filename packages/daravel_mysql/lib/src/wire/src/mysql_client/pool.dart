@@ -438,12 +438,14 @@ class MySQLConnectionPool {
     var created = false;
     final closes = _closes;
     try {
-      MySQLConnection conn;
-      try {
-        conn = await _open(closes);
-      } on OpenAnotherException {
-        if (closes != _closes) rethrow;
-        conn = await _open(closes);
+      late final MySQLConnection conn;
+      for (var more = 2;; more--) {
+        try {
+          conn = await _open(closes);
+          break;
+        } on OpenAnotherException {
+          if (more == 0 || closes != _closes) rethrow;
+        }
       }
       _connecting.remove(conn);
       if (closes != _closes) {
