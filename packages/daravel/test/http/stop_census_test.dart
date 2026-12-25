@@ -60,6 +60,15 @@ void main() {
                   contentType: 'application/octet-stream',
                 ),
               )
+              ..post('/ignores/{size}', (request) async {
+                final hold = Completer<void>();
+                held.add(hold);
+                await hold.future;
+                return Response.bytes(
+                  Uint8List(int.parse(request.routeParams['size']!)),
+                  contentType: 'application/octet-stream',
+                );
+              })
               ..get('/defers', (request) {
                 request.defer(() {
                   final hold = Completer<void>();
@@ -632,6 +641,26 @@ void main() {
     await stopping;
     expect(ends(), {'refused': 3, 'answered': 4});
   });
+
+  // It leaves on a socket of its own, for the rest of the body still comes.
+  for (final size in [8, 32 << 20]) {
+    test('a stop ends no sooner than the last answer is written, also one that '
+        'did not wait for the body: $size bytes', () async {
+      final port = await serve();
+      final client = await _Client.connect(port)
+        ..send(
+          'POST /ignores/$size HTTP/1.1\r\nHost: x\r\n'
+          'Content-Length: 900000\r\n\r\nab',
+        );
+      await _until(() => held.length == 1);
+      final stopping = engine.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      held.single.complete();
+      await stopping;
+      expect(ends(), {'answered': 1});
+      expect(await client.status(), 200);
+    });
+  }
 
   test('who is sent away from the line is refused, not answered', () async {
     final port = await serve(

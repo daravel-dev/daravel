@@ -1771,8 +1771,8 @@ final class ServerEngine {
   /// so do the futures of its end: all of this runs in that zone, and its
   /// outcome is handed to the caller's (see [Response.writeTo]).
   ///
-  /// It returns when the response is on its way: [end] is what the connection
-  /// ends as once it is written.
+  /// It returns once the response is written, or was given up; [end] is what
+  /// the connection ends as when it is.
   Future<void> _writeClosing(
     HttpRequest httpRequest,
     Response response, {
@@ -1819,21 +1819,22 @@ final class ServerEngine {
     );
     socket.add(payload);
     // Sends the response and then FIN; reading continues.
-    unawaited(
-      socket.close().then<void>(
-        (_) => connection?.endedAs(answered, isLast: true),
-        onError: (Object _) {
-          connection?.giveUp();
-          end();
-        },
-      ),
+    final written = socket.close().then<void>(
+      (_) => connection?.endedAs(answered, isLast: true),
+      onError: (Object _) {
+        connection?.giveUp();
+        end();
+      },
     );
-    unawaited(
-      closed.future.timeout(_linger, onTimeout: () {}).whenComplete(() {
+    final gone = closed.future.timeout(_linger, onTimeout: () {}).whenComplete(
+      () {
         connection?.giveUp();
         socket.destroy();
-      }),
+      },
     );
+    // The request is over when its answer is out, as with any other: a stop
+    // that did not wait ended the process with a part of it unsent.
+    await Future.any([written, gone]);
   }
 
   /// Answers `503` without routing, scope or body read. A body-less
