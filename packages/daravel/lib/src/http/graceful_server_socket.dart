@@ -34,6 +34,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     this._more,
     this._connections,
     this._wrap, {
+    required this._heardAgain,
     required this._backlog,
     required this._listensLess,
   }) : _others = _more.length,
@@ -81,11 +82,18 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// all at once, a burst at a quiet worker puts its event loop behind by
   /// all the work it brings, and [ServeOptions.maxQueueDelay] refuses the
   /// end of it.
+  ///
+  /// The next come as soon as all of these were [heard], and each one that
+  /// was makes room for one more: the processor sets the pace.
   static const int portion = 16;
 
-  /// The least time between two [portion]s. A timer runs after what waits
-  /// for the event loop already, so it is as long as the requests of the
-  /// last one take, if that is longer.
+  /// The time between two [portion]s where not all of the last one have sent
+  /// something, or nobody says so ([heard]). And while requests come on kept
+  /// connections too: those wait for each new connection that is served, and
+  /// new ones without end would leave them little of the processor.
+  ///
+  /// A timer runs after what waits for the event loop already, so it is as
+  /// long as the requests of the last one take, if that is longer.
   static const Duration _pace = Duration(milliseconds: 1);
 
   /// How many connections wait at most to be handed on: with more, it is no
@@ -114,6 +122,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// Binds [address]:[port] ([ServerSocket.bind], [shared] as there, and
   /// then [listeners] times); each connection accepted is handed on through
   /// [wrap], if given.
+  /// [heardAgain] tells how many requests came on kept connections so far
+  /// ([portion]).
   /// Up to [backlog] connections wait in the kernel to be accepted (it caps
   /// the number: `net.core.somaxconn` on Linux).
   static Future<GracefulServerSocket> bind(
@@ -122,6 +132,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     bool shared = false,
     int backlog = ServeOptions.listenBacklog,
     Socket Function(Socket connection)? wrap,
+    int Function()? heardAgain,
     @visibleForTesting bool? isLinux,
   }) async {
     // Bound first: nothing to leak if it fails.
@@ -159,6 +170,7 @@ final class GracefulServerSocket extends StreamView<Socket>
       more,
       connections,
       wrap,
+      heardAgain: heardAgain ?? () => 0,
       backlog: backlog,
       listensLess: isLinux ?? Platform.isLinux,
     );
@@ -238,6 +250,8 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// Begins what [_look] looks at, with [came] connections already.
   void _startPortion({int came = 0}) {
     _acceptedBefore = _accepted - came;
+    _heardAgainBefore = _heardAgainLast;
+    _heardAgainLast = _heardAgain();
     _turnTime
       ..reset()
       ..start();
@@ -264,6 +278,7 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// While [_listenLess] binds.
   Future<void>? _binding;
   final int _backlog;
+  final int Function() _heardAgain;
   final Socket Function(Socket connection)? _wrap;
   final StreamController<Socket> _connections;
   final Map<ServerSocket, StreamSubscription<Socket>> _subscriptions = {};
@@ -277,6 +292,35 @@ final class GracefulServerSocket extends StreamView<Socket>
   /// of it were.
   Timer? _portion;
   int _handed = 0;
+
+  /// Runs once all of a [portion] were [heard] and others wait: after what
+  /// waits for the event loop already, and with no idle time before it.
+  Timer? _next;
+
+  /// How often a request came on a kept connection, as it was when this
+  /// [_pace] began and the one before.
+  int _heardAgainBefore = 0;
+  int _heardAgainLast = 0;
+
+  /// Something came, or the end, on a connection that was handed on: its
+  /// request, if it was whole, is being read. Called once for each, by who
+  /// wraps them (`wrap` of [bind]).
+  void heard() {
+    if (_handed == 0 || _heardAgain() != _heardAgainBefore) {
+      return;
+    }
+    if (--_handed == 0 && _waiting.isNotEmpty && _stopping == null) {
+      _next ??= Timer(Duration.zero, _handOnNext);
+    }
+  }
+
+  void _handOnNext() {
+    _next = null;
+    while (_handed < portion && _waiting.isNotEmpty) {
+      _handed++;
+      _connections.add(_waiting.removeFirst());
+    }
+  }
 
   /// Whether connections are handed on as they come and not in [portion]s:
   /// for a server that is refusing requests, so that whoever is refused
@@ -339,10 +383,8 @@ final class GracefulServerSocket extends StreamView<Socket>
       return;
     }
     _startPortion();
-    while (_handed < portion && _waiting.isNotEmpty) {
-      _handed++;
-      _connections.add(_waiting.removeFirst());
-    }
+    _next?.cancel();
+    _handOnNext();
   }
 
   void _handOnAll() {
@@ -474,6 +516,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     // deadline for all.
     _portion?.cancel();
     _portion = null;
+    _next?.cancel();
     _room = room;
     _lookForRoom();
     _isLastCall = true;
@@ -645,6 +688,7 @@ final class GracefulServerSocket extends StreamView<Socket>
     _accepting = false;
     _isFinishing.complete();
     _portion?.cancel();
+    _next?.cancel();
     _letGo(); // The server closes them unread anyway.
     await _closeListeners();
     for (final subscription in _subscriptions.values) {

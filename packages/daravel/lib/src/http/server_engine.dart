@@ -2162,10 +2162,12 @@ final class ServerEngine {
     }
     // Through a socket whose stream outlives its accepting, so a drain can
     // stop new connections and still answer those just accepted.
-    final socket = await GracefulServerSocket.bind(
+    late final GracefulServerSocket socket;
+    socket = await GracefulServerSocket.bind(
       options.host,
       options.port,
       shared: options.shared,
+      heardAgain: () => RequestFramingSocket.heardAgain,
       // Each connection's request framing is read before dart:io reads
       // it: see _handle.
       wrap: (connection) => RequestFramingSocket(
@@ -2175,6 +2177,7 @@ final class ServerEngine {
         closes: () => _stopping,
         onHeard: () => _heard++,
         connections: _connections,
+        onFirst: () => socket.heard(),
         idleTimeout: options.idleTimeout,
       ),
     );

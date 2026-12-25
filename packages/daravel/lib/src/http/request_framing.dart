@@ -875,6 +875,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     this._closes,
     this._onHeard,
     this._connections,
+    this._onFirst,
     Duration? idleTimeout,
   }) : _peer = _peerOf(_inner),
        _unseenUs = idleTimeout == null
@@ -1086,6 +1087,19 @@ final class RequestFramingSocket extends Stream<Uint8List>
   /// sending a little at a time.
   final void Function()? _onHeard;
   bool _isHeard = false;
+
+  /// Called with the first bytes, before they are read, or with the end of a
+  /// connection that sent none.
+  final void Function()? _onFirst;
+
+  bool _hasSent = false;
+
+  /// How often something came on a connection that had sent something before,
+  /// of all connections of this isolate. A number that whoever wants to know
+  /// looks at: to call somebody each time was 2 % of what a small request on a
+  /// kept connection costs.
+  static int get heardAgain => _heardAgain;
+  static int _heardAgain = 0;
 
   /// For how long `dart:io` may be shown nothing of a connection in use: it
   /// closes one that it takes for idle, and knows only of what it reads.
@@ -1311,6 +1325,12 @@ final class RequestFramingSocket extends Stream<Uint8List>
           StreamTransformer<Uint8List, Uint8List>.fromHandlers(
             handleData: (bytes, sink) {
               _bytes += bytes.length;
+              if (_hasSent) {
+                _heardAgain++;
+              } else {
+                _hasSent = true;
+                _onFirst?.call();
+              }
               if (!_isHeard && (_closes?.call() ?? false)) {
                 _isHeard = true;
                 _onHeard?.call();
@@ -1368,6 +1388,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
             },
             handleDone: (sink) {
               _hasLeft = true;
+              if (!_hasSent) {
+                _hasSent = true;
+                _onFirst?.call();
+              }
               if (_framing.flush() case final held?) {
                 sink.add(held);
               }
