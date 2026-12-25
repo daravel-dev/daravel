@@ -65,6 +65,8 @@ void main() {
 
   group('a refusal that dart:io never saw, still being written when that '
       'closes the connection,', () {
+    // It holds nothing.
+    // ignore: close_sinks
     late _Inner inner;
     setUp(() {
       inner = _Inner();
