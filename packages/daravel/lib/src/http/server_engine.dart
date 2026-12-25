@@ -2057,6 +2057,8 @@ final class ServerEngine {
       final String reason;
       if (_isTimeOver) {
         reason = 'the time of the stop is over (SHUTDOWN_TIMEOUT)';
+      } else if (_forced) {
+        reason = 'the stop is forced';
       } else if (limit != null && _inFlight >= limit) {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
       } else if (wasLate) {

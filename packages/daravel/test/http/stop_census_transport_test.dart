@@ -222,6 +222,34 @@ void main() {
     });
   }
 
+  for (final isForced in [true, false]) {
+    test(
+      'a request that comes after ${isForced ? 'a forced stop' : 'its time'} '
+      'gets its 503, and the log says why',
+      () async {
+        await serve(shutdownTimeout: const Duration(milliseconds: 200));
+        transport
+          ..connections = 1
+          ..closes = false;
+        final cut = transport.ask('/hold');
+        await engine.stop(force: isForced);
+        expect((await transport.ask('/ping')).status, 503);
+        expect(
+          log.records.map((record) => record.message),
+          contains(
+            startsWith(
+              'Load shedding: ${isForced ? 'the stop is forced' : 'the time of '
+                        'the stop is over (SHUTDOWN_TIMEOUT)'}; '
+              'refused GET /ping with 503',
+            ),
+          ),
+        );
+        held.single.complete();
+        await cut;
+      },
+    );
+  }
+
   /// The numbers are for a line in the log. Who asks for them must not take an
   /// answer from a client, nor the end from a stop.
   for (final (:member, :isCut) in [
