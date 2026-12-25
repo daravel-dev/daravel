@@ -715,6 +715,10 @@ const Map<String, String> _knownFutureFields = {
   'http/server_engine.dart:_grace':
       'completed with no error; awaited by the drain of stop() only',
   'http/server_engine.dart:_arrival': 'completed with no error',
+  'http/stop_census.dart:_early':
+      'looked up only; whoever writes the answer ends it in its own zone',
+  'http/stop_census.dart:_earlyWritten':
+      'completed with no error; awaited by the drain of stop() only',
   'logging/logger.dart:_idle': 'completed with no error',
   'mail/smtp.dart:_waiting': 'per connection, one owner',
   'queue/drivers.dart:_waiting': 'completed with no error',
