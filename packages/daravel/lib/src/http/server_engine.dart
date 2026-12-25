@@ -1057,7 +1057,13 @@ final class ServerEngine {
     RequestFramingSocket? connection,
   }) {
     if (_stopping) {
-      (connection ?? RequestFramingSocket.of(httpRequest))?.endedAs(end);
+      (connection ?? RequestFramingSocket.of(httpRequest))?.endedAs(
+        end,
+        // One of them said so.
+        isLast:
+            !httpRequest.response.persistentConnection ||
+            !httpRequest.persistentConnection,
+      );
     }
   }
 
@@ -3014,6 +3020,7 @@ final class ServerEngine {
     final arrived = ServeClock.read();
     final connection = RequestFramingSocket.handing;
     final number = connection?.number ?? 0;
+    (connection ?? RequestFramingSocket.of(httpRequest))?.gives();
     if (RequestFraming.isRefused(httpRequest)) {
       // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
       // next to a `Content-Length`, or `chunked` named twice) and was

@@ -118,7 +118,8 @@ final class StopCensus {
   /// Closed before the server began to read them.
   final int? droppedWaiting;
 
-  /// Closed with no whole request read: a part had come, or nothing had and
+  /// Closed before the server took a request up: a part of one had come, or
+  /// one behind an answer that did not say it was the last, or nothing had and
   /// the server did not look whether something waits. It does not when the
   /// time was over, the stop was forced or [ServeOptions.drainGrace] is zero.
   final int? droppedUnread;

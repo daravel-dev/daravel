@@ -79,6 +79,19 @@ void main() {
                   throw StateError('no more');
                 }(), contentType: 'text/plain'),
               )
+              ..get(
+                '/parts',
+                (_) => Response.stream(() async* {
+                  yield utf8.encode('begun');
+                  final hold = Completer<void>();
+                  held.add(hold);
+                  await hold.future;
+                  yield utf8.encode(' and done');
+                }(), contentType: 'text/plain'),
+              )
+              ..post('/reads', (request) async {
+                return '${(await request.bytes()).length}';
+              })
               ..ws('/ws', (socket, _) => socket.add('hello'));
           },
         )
@@ -461,6 +474,72 @@ void main() {
     expect(await Future.wait(codes), everyElement(WebSocketStatus.goingAway));
   });
 
+  test('a WebSocket that is there from before the stop to its end, and never '
+      'answers the close', () async {
+    final port = await serve(
+      shutdownTimeout: const Duration(milliseconds: 600),
+    );
+    final client = await _Client.connect(port)
+      ..send('GET /ws HTTP/1.1\r\n$_handshake');
+    expect(await client.status(), 101);
+    await _until(() => engine.openWebSockets == 1);
+    await engine.stop();
+    expect(ends(), {'upgraded': 1});
+    expect(engine.stopCensus!.open, 1);
+  });
+
+  test('a stop at any moment of an upgrade: the connection is in one '
+      'number', () async {
+    final seen = <String>{};
+    for (var turns = 0; turns < 24; turns++) {
+      final port = await serve();
+      final client = await _Client.connect(port);
+      await settled();
+      client.send('GET /ws HTTP/1.1\r\n$_handshake');
+      for (var n = 0; n < turns ~/ 2; n++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      if (turns.isOdd) {
+        await Future<void>.microtask(() {});
+      }
+      await engine.stop();
+      final said = ends();
+      expect(engine.stopCensus!.open, 1, reason: '$turns: $said');
+      seen.addAll(said.keys);
+      expect(await client.status(), 101);
+    }
+    expect(seen, {'upgraded'});
+  });
+
+  for (final isTaken in [true, false]) {
+    test(
+      'an upgrade that fails is none, ${isTaken ? 'and one that took the '
+                'socket sent no answer' : 'and has an answer'}',
+      () async {
+        addTearDown(() => ServerEngine.webSocketUpgradeOverride = null);
+        ServerEngine.webSocketUpgradeOverride =
+            (
+              request, {
+              compression = CompressionOptions.compressionDefault,
+              maxPayloadLength,
+            }) async {
+              if (isTaken) {
+                await request.response.detachSocket(writeHeaders: false);
+              }
+              throw const SocketException('no');
+            };
+        final port = await serve(drainGrace: const Duration(milliseconds: 300));
+        final client = await _Client.connect(port);
+        await settled();
+        final stopping = engine.stop();
+        client.send('GET /ws HTTP/1.1\r\n$_handshake');
+        expect(await client.status(), isTaken ? null : 400);
+        await stopping;
+        expect(ends(), {if (isTaken) 'write_failed': 1 else 'answered': 1});
+      },
+    );
+  }
+
   test('a handshake that is refused is an answered one', () async {
     final port = await serve(drainGrace: const Duration(milliseconds: 300));
     final client = await _Client.connect(port);
@@ -599,6 +678,101 @@ void main() {
     await stopping;
     expect(ends(), {'answered': 1});
     expect(await client.statuses(), [200, 200]);
+  });
+
+  group('behind an answer that began before the stop, and could not say that '
+      'it was the last', () {
+    for (final (:more, :said, :what) in [
+      (more: 0, said: '', what: 'nothing: it is answered'),
+      (more: 1, said: '', what: 'a request that dart:io has read ahead'),
+      (more: 3, said: '', what: 'requests that lie in the system as well'),
+      (
+        more: 1,
+        said: 'Connection: close\r\n',
+        what: 'a request of a client that said itself that it had no other',
+      ),
+    ]) {
+      test(what, () async {
+        final port = await serve();
+        final client = await _Client.connect(port)
+          ..send('GET /parts HTTP/1.1\r\nHost: x\r\n$said\r\n');
+        await _until(() => held.length == 1);
+        final stopping = engine.stop();
+        for (var n = 0; n < more; n++) {
+          client.get('/ping');
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        held.single.complete();
+        await stopping;
+        expect(await client.statuses(), [200]);
+        expect(client.isLast, said.isNotEmpty);
+        expect(ends(), {
+          more > 0 && said.isEmpty ? 'dropped_unread' : 'answered': 1,
+        });
+      });
+    }
+  });
+
+  test('a request that lies in the system when the stop is forced is no idle '
+      'connection', () async {
+    final port = await serve();
+    final clients = [for (var n = 0; n < 20; n++) await _Client.connect(port)];
+    // With a write of its own that does not wait for a turn of the event loop.
+    final raw = [
+      for (var n = 0; n < 20; n++)
+        await RawSocket.connect(InternetAddress.loopbackIPv4, port),
+    ];
+    final request = latin1.encode('GET /ping HTTP/1.1\r\nHost: x\r\n\r\n');
+    final got = [for (final _ in raw) StringBuffer()];
+    final gone = <Future<void>>[];
+    for (final (n, socket) in raw.indexed) {
+      addTearDown(socket.close);
+      final over = Completer<void>();
+      gone.add(over.future);
+      socket.listen(
+        (event) {
+          if (event == RawSocketEvent.read) {
+            if (socket.read() case final bytes?) {
+              got[n].write(latin1.decode(bytes));
+            }
+          } else if (event == RawSocketEvent.readClosed && !over.isCompleted) {
+            over.complete();
+          }
+        },
+        onError: (Object _) => over.isCompleted ? null : over.complete(),
+        onDone: () => over.isCompleted ? null : over.complete(),
+      );
+      socket.write(request);
+    }
+    int answers(StringBuffer got) => 'HTTP/1.1 200'.allMatches('$got').length;
+    for (final client in clients) {
+      expect(await client.ask('/ping'), 200);
+    }
+    await _until(() => got.every((got) => answers(got) == 1));
+    for (final socket in raw) {
+      socket.write(request);
+    }
+    await engine.stop(force: true);
+    await Future.wait(gone);
+    final unheard = got.where(
+      (got) => answers(got) < 2 && !'$got'.contains('connection: close'),
+    );
+    final said = ends();
+    expect(engine.stopCensus!.lost, unheard.length, reason: '$said');
+    expect(said['idle_closed'], 20);
+  }, testOn: 'linux');
+
+  test('a request as long as a read has none behind it', () async {
+    final port = await serve();
+    final client = await _Client.connect(port);
+    const head = 'POST /reads HTTP/1.1\r\nHost: x\r\nContent-Length: ';
+    // The number has five digits.
+    final length = (64 << 10) - head.length - 9;
+    client.send('$head$length\r\n\r\n${'b' * length}');
+    expect(await client.status(), 200);
+    await engine.stop();
+    expect(ends(), {'idle_closed': 1});
   });
 
   test('answered before the stop, with work left to do: idle', () async {

@@ -1218,7 +1218,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ### Nasib setiap koneksi
-<!-- sha256:a6ca52e74ea9 -->
+<!-- sha256:79c28f5e0280 -->
 
 Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
 setiap koneksi, dengan angkanya di field:
@@ -1257,7 +1257,7 @@ bila dijumlahkan sama dengan jumlah sisanya:
 | `gone` | diakhiri oleh klien, atau mengirim sesuatu yang bukan HTTP | tidak |
 | `upgraded` | sudah menjadi WebSocket | tidak |
 | `dropped_waiting` | sudah diterima, lalu ditutup sebelum server mulai membacanya | ya |
-| `dropped_unread` | ditutup sebelum ada request yang utuh: baru sebagian, atau belum ada apa-apa dan server tidak sempat memeriksanya | mungkin |
+| `dropped_unread` | ditutup sebelum server mengambil request-nya: baru sebagian yang tiba, atau menunggu di belakang jawaban yang tidak menyebut dirinya yang terakhir, atau belum ada apa-apa dan server tidak sempat memeriksanya | mungkin |
 | `dropped_handling` | ditutup saat request-nya sedang dikerjakan, atau menunggu handler | ya |
 | `write_failed` | ditutup di tengah jawabannya: waktunya habis, kliennya pergi, atau body-nya gagal | ya |
 | `unresolved` | masih terbuka saat server berakhir, dan akhirnya tidak diketahui | mungkin |
@@ -1276,10 +1276,13 @@ Yang perlu dilakukan bila ada yang hilang:
   walaupun klien melihat error. Pada penghentian paksa, memang inilah yang
   diminta.
 - **`dropped_waiting`.** Yang terhubung lebih banyak daripada yang sanggup
-  diterima selama penghentian, atau penghentiannya dipaksa. Keluarkan server
+  diterima selama penghentian, atau penghentiannya dipaksa; di engine native
+  juga bila sistem tidak mau mengawasi socket lagi untuk user ini
+  (`fs.epoll.max_user_watches`). Keluarkan server
   dari rotasi sebelum sinyal dikirim (`SHUTDOWN_DRAIN_DELAY`, jeda `preStop`),
   dan naikkan `SHUTDOWN_TIMEOUT`.
-- **`dropped_unread`.** Request yang baru sebagian, atau koneksi yang mungkin
+- **`dropped_unread`.** Request yang baru sebagian, request yang dikirim klien
+  selagi masih menerima jawaban dari sebelum penghentian, atau koneksi yang mungkin
   punya request yang sedang menunggu: penghentian yang dipaksa, kehabisan
   waktu, atau tanpa `ServeOptions.drainGrace` menutupnya tanpa memeriksa, dan
   yang handler-nya menghitung tanpa jeda tidak bisa memastikannya. Beri waktu
@@ -1299,7 +1302,10 @@ Yang perlu dilakukan bila ada yang hilang:
 
 Ada tiga hal yang tidak bisa diketahui baris ini. Request yang tiba tepat saat
 koneksinya ditutup sebagai `idle_closed` atau `never_used` tidak terlihat;
-klien mengulangi sendiri request seperti itu bila aman. Sebuah jawaban dihitung begitu
+klien mengulangi sendiri request seperti itu bila aman. (Di `dart:io` hanya
+Linux yang memberi tahu apa yang belum dibaca di dalam sistem. Di sistem lain,
+request yang tiba selagi sebuah jawaban dikirim juga bisa terlewat, begitu pula
+request di koneksi yang dihitung menganggur saat penghentian dipaksa.) Sebuah jawaban dihitung begitu
 sistem operasi memegang seluruhnya; apakah klien membacanya, hanya klien yang
 tahu. Dan koneksi yang masih menunggu di kernel saat port ditutup tidak pernah
 diterima, jadi tidak masuk ke angka mana pun.

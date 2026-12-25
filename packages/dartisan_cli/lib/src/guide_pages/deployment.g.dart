@@ -1161,7 +1161,7 @@ request, so on `dart:io` the two together are the sum of the rest:
 | `gone` | was ended by the client, or sent what is no HTTP | no |
 | `upgraded` | had become a WebSocket | no |
 | `dropped_waiting` | was accepted, and closed before the server began to read it | yes |
-| `dropped_unread` | was closed before a whole request had come: a part, or nothing and the server had no time to look | perhaps |
+| `dropped_unread` | was closed before the server took its request up: only a part had come, or it waited behind an answer that did not say it was the last, or nothing had come and the server had no time to look | perhaps |
 | `dropped_handling` | was closed while its request was handled, or waited for a handler | yes |
 | `write_failed` | was closed in the middle of its answer: the time was over, the client left, or the body failed | yes |
 | `unresolved` | was still open when the server ended, and nobody knows its end | perhaps |
@@ -1179,9 +1179,11 @@ What to do when something was lost:
   connection was closed, so the work may have been done although the client
   saw an error. After a stop with force this is what was asked for.
 - **`dropped_waiting`.** More had connected than the stop could take in, or it
-  was forced. Take the server out of rotation before the signal
+  was forced; on the native engine, the system watches no more sockets for
+  this user (`fs.epoll.max_user_watches`). Take the server out of rotation before the signal
   (`SHUTDOWN_DRAIN_DELAY`, a `preStop` sleep), and raise `SHUTDOWN_TIMEOUT`.
-- **`dropped_unread`.** Half a request, or a connection that may have had one
+- **`dropped_unread`.** Half a request, one that a client sent while it still
+  got an answer from before the stop, or a connection that may have had one
   waiting: a stop that is forced, out of time or without a
   `ServeOptions.drainGrace` closes it without a look, and one whose handlers
   compute without pause cannot tell. Give the stop time and keep the grace. If
@@ -1199,7 +1201,10 @@ What to do when something was lost:
 
 Three things the line cannot tell. A request that arrives at the very moment
 in which its connection is closed as `idle_closed` or `never_used` is not
-seen; clients repeat such a request by themselves if it is safe. An answer
+seen; clients repeat such a request by themselves if it is safe. (On `dart:io`
+only Linux tells what lies unread in the system. Elsewhere a request that came
+while an answer was under way may be missed as well, and at a forced stop one on
+a connection that is counted as idle.) An answer
 counts once the operating system has all of it; whether the client read it,
 only the client knows. And a connection that still waited in the kernel when
 the port closed was never accepted, so it is in no number.

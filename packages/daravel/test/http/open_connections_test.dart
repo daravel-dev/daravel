@@ -82,7 +82,9 @@ void main() {
     final socket = connect(inner: inner);
     open.begin();
     inner.receive('GET / HTTP/1.1\r\nHost: x\r\n\r\n');
-    socket.endedAs(.answered);
+    socket
+      ..gives()
+      ..endedAs(.answered);
     expect(socket.lastEnd, ConnectionEnd.answered);
     inner.receive('GET / HTTP/1.1\r\n');
     expect(socket.lastEnd, isNull);
@@ -90,6 +92,50 @@ void main() {
     await inner.leave();
     socket.destroy();
     expect(ends(), {'gone': 1});
+  });
+
+  /// A request, the answer to it, and what else there is as the connection
+  /// closes, which dart:io may do before the engine says how it ended.
+  for (final isLate in [false, true]) {
+    for (final (:more, :isLast, :end, :what) in [
+      (more: '', isLast: false, end: 'answered', what: 'nothing else'),
+      (more: _get, isLast: false, end: 'dropped_unread', what: 'one more'),
+      (more: 'GE', isLast: false, end: 'dropped_unread', what: 'a part of one'),
+      (more: _get, isLast: true, end: 'answered', what: 'one too many'),
+    ]) {
+      test('an answer, and $what${isLate ? ', told of late' : ''}', () {
+        // It holds nothing.
+        // ignore: close_sinks
+        final inner = _Inner();
+        final socket = connect(inner: inner);
+        open.begin();
+        inner.receive(_get);
+        socket.gives();
+        inner.receive(more);
+        if (isLate) {
+          socket.destroy();
+        }
+        socket.endedAs(.answered, isLast: isLast);
+        if (!isLate) {
+          socket.destroy();
+        }
+        expect(ends(), {end: 1});
+      });
+    }
+  }
+
+  test('an answer before the end of the body: the rest is no request', () {
+    // It holds nothing.
+    // ignore: close_sinks
+    final inner = _Inner();
+    final socket = connect(inner: inner);
+    open.begin();
+    inner.receive('POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nbo');
+    socket
+      ..gives()
+      ..endedAs(.answered)
+      ..destroy();
+    expect(ends(), {'answered': 1});
   });
 
   test('closed twice, it counts once', () {
@@ -134,6 +180,8 @@ void main() {
     expect(ends(), isEmpty);
   });
 }
+
+const String _get = 'GET / HTTP/1.1\r\nHost: x\r\n\r\n';
 
 final class _Inner extends Stream<Uint8List> implements Socket {
   final StreamController<Uint8List> _in = StreamController(sync: true);

@@ -914,7 +914,55 @@ final class RequestFramingSocket extends Stream<Uint8List>
 
   /// How its last request ended, unless that is not known or more came since.
   ConnectionEnd? get lastEnd =>
-      !_isOwed && (_endedAt < 0 || _endedAt == _read) ? _end : null;
+      !_isOwed && (_endedAt < 0 || _endedAt == _read && !_asksMore)
+      ? _end
+      : null;
+
+  /// How many of its requests `dart:io` handed on, or were refused here.
+  int _given = 0;
+
+  /// `dart:io` hands on one more of its requests.
+  void gives() => _given++;
+
+  /// How many bytes of it were read here.
+  int _bytes = 0;
+
+  /// Whether the client sent more than the server has begun to answer: it was
+  /// not told that its last answer was that, and closing the connection loses
+  /// a request. `dart:io` may have read it ahead, and reads nothing more until
+  /// the answer is done. What lies in the system only Linux tells.
+  bool get _asksMore =>
+      _askedMore ??
+      switch (_framing._whole - _given) {
+        // The rest of a body whose request was handed on is no other request.
+        < 0 => false,
+        0 => !_framing._isBetween || _waitsInSystem,
+        _ => true,
+      };
+
+  /// That, as it was when the connection closed during a stop.
+  bool? _askedMore;
+
+  bool get _waitsInSystem {
+    if (!Platform.isLinux) {
+      return false;
+    }
+    try {
+      final info = ByteData.sublistView(
+        _inner.getRawOption(RawSocketOption(_tcp, _tcpInfo, Uint8List(136))),
+      );
+      // `tcpi_bytes_received`, with the end of the client's side as one more:
+      // it has come in the state `CLOSE_WAIT`.
+      final came = info.getUint64(128, Endian.host);
+      return came - (info.getUint8(0) == _closeWait ? 1 : 0) > _bytes;
+    } on Object {
+      return false; // No TCP, an older system, or the socket is gone.
+    }
+  }
+
+  static const int _tcp = 6;
+  static const int _tcpInfo = 11;
+  static const int _closeWait = 8;
 
   /// The answer to its request is being written, and nobody waits for that:
   /// [endedAs] will tell. Until then it has no end, also when it closes.
@@ -928,7 +976,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
   }
 
   /// Its last request ended as [end]; with [isLast] nothing that comes after
-  /// it is served. An answer is one once it is written: `dart:io` may have
+  /// it is served, and the client knows. An answer is one once it is written: `dart:io` may have
   /// closed the connection by then, whose end was guessed.
   ///
   /// `dart:io` keeps the failure of a flush to itself when the client is to
@@ -945,8 +993,10 @@ final class RequestFramingSocket extends Stream<Uint8List>
     _end = said;
     _endedAt = isLast ? -1 : _read;
     if (list == null) {
-      connections.count(said, before: _counted);
-      _counted = said;
+      final isOutrun = !isLast && _asksMore && said != .writeFailed;
+      final counted = isOutrun ? ConnectionEnd.droppedUnread : said;
+      connections.count(counted, before: _counted);
+      _counted = counted;
     }
   }
 
@@ -962,6 +1012,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
       _isFinal = true;
       return;
     }
+    _askedMore = _isListenedTo && _endedAt >= 0 && _asksMore;
     final ConnectionEnd? end;
     if (!_isListenedTo) {
       _isFinal = true;
@@ -978,6 +1029,8 @@ final class RequestFramingSocket extends Stream<Uint8List>
       // In the middle of a request there is no answer to come.
       _isFinal = !_framing._isBetween;
       end = .gone;
+    } else if (_asksMore) {
+      end = .droppedUnread;
     } else if (_framing._isBetween && _framing._whole > 0) {
       // Or its answer was the last, which the engine tells in a moment.
       end = .idleClosed;
@@ -1257,6 +1310,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
         .transform(
           StreamTransformer<Uint8List, Uint8List>.fromHandlers(
             handleData: (bytes, sink) {
+              _bytes += bytes.length;
               if (!_isHeard && (_closes?.call() ?? false)) {
                 _isHeard = true;
                 _onHeard?.call();
@@ -1285,6 +1339,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
                   if (refusal(bytes) case final answer?) {
                     _unseen++;
                     _answers++;
+                    _given++;
                     // Client gone.
                     _inner.done.ignore();
                     _inner.add(answer);
