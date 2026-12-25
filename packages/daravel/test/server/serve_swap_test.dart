@@ -114,7 +114,9 @@ void swapUnderLoad(
 
       await logged('processes listening', const Duration(minutes: 4));
       if (banner != null) {
-        expect(output, contains(contains(banner)));
+        // That line is the parent's and this one its children's: they answer
+        // before they log it, and nothing orders the lines of two processes.
+        await logged(banner, const Duration(minutes: 1));
       }
       final proxy = await _Proxy.start([for (var i = 0; i < 4; i++) port + i]);
       addTearDown(proxy.close);
