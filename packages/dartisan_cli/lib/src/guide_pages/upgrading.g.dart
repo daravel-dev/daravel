@@ -2,32 +2,48 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/upgrading.md`.
-const String pageUpgrading = r"""# Upgrading to 1.33
+const String pageUpgrading = r"""# Upgrading to 1.34
 
-This page is for an application that runs on Daravel 1.32.x and moves to
-1.33. It names every breaking change of 1.33. Each item begins with what to
+This page is for an application that runs on Daravel 1.33.x and moves to
+1.34. It names every breaking change of 1.34. Each item begins with what to
 do, and concerns you only when you use what it names. The complete list is
 the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.33 requires Dart 3.14 or later, as 1.32 does. An application still on 1.31
-does [Upgrading to 1.32](#upgrading-to-132) below first; you can then move to
-1.33 in one step, once you have gone through both.
+1.34 requires Dart 3.14 or later, as 1.33 does. An application still on 1.32
+does [Upgrading to 1.33](#upgrading-to-133) below first; you can then move to
+1.34 in one step, once you have gone through both.
 
-Look at one thing first, whatever your application uses: **a singleton that
-takes something of one request** no longer does so silently
-([below](#a-singleton-takes-nothing-of-one-request)). `dartisan doctor` finds
-them.
+Look at one thing first: **a body of `DB.transaction` that ends its transaction
+itself**, with `ROLLBACK` or `COMMIT` as SQL
+([below](#what-changes-in-134)). `dartisan upgrade` names the files with such SQL.
+1.34 has no setting that you must change, and `dart fix` has nothing to do for it.
 
-An application on 1.33 that moves to 1.34 needs only the next section.
+## The steps
 
-## Upgrading to 1.34
+1. Update the tool, move the packages, and let the tools find what they can:
 
-Move every Daravel package together: do steps 1, 2, 4 and 5 of
-[The steps](#the-steps) with 1.34 in place of 1.33 (by hand `^1.34.0`), and go
-through the list here in place of step 3. 1.34 has no migration and no setting that
-you must change, and `dart fix` has nothing to do for it. The way back is that of
-[Back to 1.32](#back-to-132), with 1.33 as the previous release. Servers and workers
-of both versions can run side by side on one database and one Redis while you change
-over, and while you go back.
+   ```bash
+   dartisan self-update     # the notes of `upgrade` are those of its own version
+   dartisan upgrade         # moves every Daravel package, names what to look at
+   dart fix --apply
+   dart analyze
+   dart test
+   dartisan doctor
+   ```
+
+   By hand, name `^1.34.0` in `pubspec.yaml` for `daravel` and for every other
+   Daravel package, all of them together, and run `dart pub upgrade`.
+2. Repair what `dart test` and `dartisan doctor` name. `doctor` makes every
+   singleton of the application, so run it where the database and Redis of your
+   `.env` answer.
+3. Go through the list below. The searches are `git grep`, which works the same
+   in every shell and looks at the files git tracks. A search that finds nothing
+   means the item does not concern you, unless the item says otherwise.
+4. If your project has an `AGENTS.md` made by Daravel, run
+   `dartisan mcp:install` again: the file names the version the project uses.
+5. Run `dartisan doctor --production` with the settings of the server before the
+   deploy. 1.34 has no migration of its own.
+
+## What changes in 1.34
 
 - **Roll back a transaction by throwing in its body, not with `ROLLBACK` as SQL.**
   A body of `DB.transaction` that sent `ROLLBACK` or `ABORT`, also in a script or as
@@ -40,13 +56,19 @@ over, and while you go back.
   ([Database](database.md#ending-a-transaction-with-sql)). On SQLite most such bodies
   got an error before too, "cannot commit - no transaction is active".
 
-  To find them, also in lower case and in scripts of several lines:
+  `dartisan upgrade` names the files. To find the lines, also in lower case and in
+  scripts of several lines:
 
   ```bash
   git grep -niwE "rollback|abort|commit" -- '*.dart' '*.sql'
+  git grep -niE '(\([^a-z]|; *)end(;|[^(a-z][,)]|$| (transaction|work|and))|^ *end *;' -- '*.dart' '*.sql'
+  git grep -niE '(\(.|^ *|; *)execute ([a-z0-9_]+([^a-z0-9_ (]|$| using)|immediate)' -- '*.dart' '*.sql'
   ```
 
-  Most of what it shows will be comments and names. Look at SQL in your packages
+  Most of what the first one shows will be comments and names. The second finds
+  `END`, another word for `COMMIT` on PostgreSQL and SQLite, and also shows the end of
+  a trigger or a function. The third finds a prepared statement of MySQL and MariaDB,
+  of which nobody can say how it ended the transaction. Look at SQL in your packages
   too, and at each `catch` that sends a `ROLLBACK` and throws an error to have
   `attempts:` try again: such a body is not run again.
 - **Rows written after `ROLLBACK AND CHAIN` or `ROLLBACK; BEGIN` are no longer saved**
@@ -72,6 +94,11 @@ over, and while you go back.
 - **SQLite: a body that ends with `COMMIT` as SQL is a success.** The row was saved
   before too, but the caller got "cannot commit - no transaction is active". After
   `COMMIT; BEGIN`, `attempts:` no longer runs the body again.
+- **PostgreSQL behind PgBouncer: a read that PgBouncer cut off is a `503`**
+  (`DatabaseUnreachableException`), no longer a `500`, and so is a transaction. A
+  write outside a transaction that was cut off throws an `UnknownWriteException`: it
+  may have happened, so look at the data before you repeat it
+  ([Database](database.md#when-the-server-is-gone)).
 - **PostgreSQL: a `DB.transaction` inside another fails when its savepoint is gone**,
   after `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN`, or a `ROLLBACK TO` or `RELEASE` of a
   savepoint that you set before it. Only 1.33.0 told it success: it is an error
@@ -97,33 +124,38 @@ over, and while you go back.
   `SavepointExecutor`. Rename yours, or hide them in the import (`hide BodyEnd`),
   where `dart analyze` reports a clash.
 
-## The steps
+## Back to 1.33
 
-1. Update the tool, move the packages, and let the tools find what they can:
+What this page asks for works with 1.33 too, so that code can stay.
 
-   ```bash
-   dartisan self-update     # the notes of `upgrade` are those of its own version
-   dartisan upgrade         # moves every Daravel package, names what to look at
-   dart fix --apply
-   dart analyze
-   dart test
-   dartisan doctor
-   ```
+- **On the server**, point `current` at the previous release and restart the
+  server, the workers and the scheduler ([Deployment](deployment.md#vps-with-systemd-and-caddy)).
+- **In the project**, put back `pubspec.yaml` and `pubspec.lock` from before the
+  upgrade, and run `dart pub get --enforce-lockfile`. A bundle built with 1.34 must
+  not be deployed any more: build again.
 
-   By hand, name `^1.33.0` in `pubspec.yaml` for `daravel` and for every other
-   Daravel package, all of them together, and run `dart pub upgrade`.
-2. Repair what `dart test` and `dartisan doctor` name. `doctor` makes every
-   singleton of the application, so run it where the database and Redis of your
-   `.env` answer.
-3. Go through the lists below. The searches are `git grep`, which works the same
-   in every shell and looks at the files git tracks. A search that finds nothing
-   means the item does not concern you, unless the item says otherwise.
-4. If your project has an `AGENTS.md` made by Daravel, run
-   `dartisan mcp:install` again: the file names the version the project uses.
-5. Run `dartisan doctor --production` with the settings of the server before the
-   deploy. 1.33 has no migration of its own.
+1.34 has no migration of its own, so there is none to roll back. Servers and workers
+of both versions can run side by side on one database and one Redis while you change
+over, and while you go back.
 
-## What can stop the start
+## Upgrading to 1.33
+
+This part is for an application that runs on Daravel 1.32.x, whether it stops at
+1.33 or goes on to 1.34. It names every breaking change of 1.33. Each item begins
+with what to do, and concerns you only when you use what it names. 1.33 requires
+Dart 3.14 or later, as 1.32 does. An application still on 1.31 does
+[Upgrading to 1.32](#upgrading-to-132) below first.
+
+The steps are [those above](#the-steps). To stop at 1.33, name
+`">=1.33.0 <1.34.0"` for every Daravel package by hand and run `dart pub upgrade`:
+`^1.33.0` takes 1.34 too. 1.33 has no migration of its own.
+
+Look at one thing first, whatever your application uses: **a singleton that
+takes something of one request** no longer does so silently
+([below](#a-singleton-takes-nothing-of-one-request)). `dartisan doctor` finds
+them.
+
+### 1.33: what can stop the start
 
 - **S3: fill in the `AWS_*` values of a default disk with a name of its own.**
   With `withS3(disk: 'media')` and `FILESYSTEM_DISK=media`, the application does
@@ -141,7 +173,7 @@ over, and while you go back.
   ignored; now it wins over `DB_HOST`, and over the host of a `DB_URL`. Leave it empty
   to stay with TCP.
 
-## What fails while it runs
+### 1.33: what fails while it runs
 
 - **Register a service that takes something of one request with `scoped`**, or
   let the singleton keep the container
@@ -218,7 +250,7 @@ over, and while you go back.
 - **In a test, `assertRedirect('/login')` fails without a `Location` header.**
   `assertRedirect()` asks for the status only.
 
-## What gives another result, without an error
+### 1.33: what gives another result, without an error
 
 - **Jobs, broadcasts and `DB.afterCommit` wait for a transaction on a named
   connection too** (`git grep -n "connection: '"`), and a rollback drops them.
@@ -298,7 +330,7 @@ over, and while you go back.
 
   [Daravel's own core](deployment.md#daravels-own-core) has the whole list.
 
-## New names
+### 1.33: new names
 
 Rename yours, or hide the package's name in the import, where `dart analyze`
 reports a clash:
@@ -313,7 +345,7 @@ reports a clash:
 - `package:daravel_native`: `nativeTransport`
 - `package:daravel_session`: `RenewingSessionHandler`
 
-## A singleton takes nothing of one request
+### A singleton takes nothing of one request
 
 A singleton is made once in each isolate, by the first request that needs it. When
 its factory took the tenant, the user or the session, every later request got
@@ -357,7 +389,7 @@ final failed = await app.buildSingletons();
 expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
 ```
 
-## A transaction inside one on another connection
+### A transaction inside one on another connection
 
 Concerns you only when a `DB.transaction(..., connection: 'legacy')` runs inside a
 `DB.transaction` on the default connection, or the other way round.
@@ -377,7 +409,7 @@ Concerns you only when a `DB.transaction(..., connection: 'legacy')` runs inside
   database: a lock in the database goes with the rollback of the outer
   transaction, though the job is queued already.
 
-## Tables on a connection of their own
+### Tables on a connection of their own
 
 The migration of each of these features now makes its tables on the connection that
 the feature is set to. It made them on the default one, where the feature did not
@@ -402,7 +434,7 @@ rows. `migrate:rollback` and `migrate:reset` drop the tables on the other connec
 only when they are empty, those of Pulse too, and the log names the statement for
 the others.
 
-## Back to 1.32
+### Back to 1.32
 
 Your code goes back together with the packages, since code that uses something new,
 such as `keepsScoped:`, does not compile with 1.32.
@@ -427,7 +459,8 @@ While servers of both versions run, as in a rolling deploy:
 ## Upgrading to 1.32
 
 This part is for an application that runs on Daravel 1.31.x, whether it
-stops at 1.32 or goes on to 1.33. It names every breaking change of 1.32. Each item begins with what to
+stops at 1.32 or goes on to a later one. It names every breaking change of
+1.32. Each item begins with what to
 do, and concerns you only when you use what it names. The complete list is
 the [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
 1.32 requires Dart 3.14 or later, as 1.31 does. An application still on 1.30
