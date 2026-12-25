@@ -1484,9 +1484,10 @@ and probes of both engines found them:
   `HTTP/1.1`; one that asks for `Connection: keep-alive` keeps its connection,
   any other is answered with `Connection: close`, where `dart:io` answers
   `HTTP/1.0` and closes. `Content-Type` goes out as the response has it, as on
-  `dart:io`. A response field value with a control character (DEL included,
-  which `dart:io` sends), or a body longer or shorter than its
-  `Content-Length`, is a failed write: logged, counted, and the connection is
+  `dart:io`. A response field value with a control character is an error of
+  the route, answered with a `500`, as on `dart:io`; DEL is one of them here,
+  where `dart:io` sends it. A body longer or shorter than its
+  `Content-Length` is a failed write: logged, counted, and the connection is
   dropped (the engine answers a plain `500` instead when the request has a
   streamed body the route left unread). A response body held in memory (text,
   JSON) is handed to the native library whole, so a client that resets the
@@ -1601,12 +1602,15 @@ isolate for itself. What it does otherwise, on purpose:
 - **After a `413` the connection closes**, always.
 - **`Connection: upgrade` changes nothing about the body.** A request that asks
   for an upgrade the route does not make is read like any other, and the
-  connection goes on; `dart:io` gives the route no body, answers and closes.
+  connection goes on. `dart:io` does the same for any protocol but
+  `websocket`, and the route does not see the word `upgrade` in `Connection`;
+  for `websocket` it gives the route no body, answers and closes.
 - **The connection goes on** after a request of HTTP/1.0 with `Connection:
   keep-alive`, and after a chunked body that came with its head and that the
   route did not read. `dart:io` closes it.
 - **The limit on the head** (`HTTP_MAX_HEADER_BYTES`) counts a target that is a
-  whole URL without its scheme and host.
+  whole URL without its scheme and host. `dart:io` counts a head without the
+  `upgrade` it ignores (256 bytes at most).
 - **A response held in memory counts as sent** once the core has it, so a
   client that leaves before it read the answer is not a failed write.
 - **A burst that is read in one go is admitted together**, so

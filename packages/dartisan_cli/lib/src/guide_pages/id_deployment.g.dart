@@ -1588,8 +1588,10 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   koneksinya, yang lain dijawab dengan `Connection: close`, sedangkan
   `dart:io` menjawab `HTTP/1.0` dan menutup koneksi. `Content-Type` dikirim
   apa adanya, seperti di `dart:io`. Nilai field respons yang berisi karakter
-  kontrol (termasuk DEL, yang dikirim `dart:io`), atau body yang lebih panjang
-  atau lebih pendek dari `Content-Length`-nya, adalah penulisan yang gagal:
+  kontrol adalah kesalahan route-nya dan dijawab dengan `500`, seperti di
+  `dart:io`; di sini DEL termasuk, sedangkan `dart:io` mengirimnya. Body yang
+  lebih panjang atau lebih pendek dari `Content-Length`-nya adalah penulisan
+  yang gagal:
   dicatat di log, dihitung, dan koneksinya diputus (jika request-nya punya
   body yang dialirkan dan tidak dibaca route, engine ini justru menjawab
   dengan `500` miliknya, berupa teks biasa). Body respons yang ada di memori
@@ -1712,13 +1714,16 @@ menghitung sendiri. Yang sengaja berbeda:
 - **Setelah `413` koneksinya selalu ditutup.**
 - **`Connection: upgrade` tidak mengubah apa pun pada body.** Request yang
   meminta upgrade yang tidak dilakukan route-nya dibaca seperti request lain,
-  dan koneksinya berlanjut; `dart:io` tidak memberi route-nya body, menjawab,
-  lalu menutup koneksi.
+  dan koneksinya berlanjut. `dart:io` berlaku sama untuk protokol apa pun
+  selain `websocket`, dan route-nya tidak melihat kata `upgrade` di
+  `Connection`; untuk `websocket`, `dart:io` tidak memberi route-nya body,
+  menjawab, lalu menutup koneksi.
 - **Koneksinya berlanjut** setelah request HTTP/1.0 dengan `Connection:
   keep-alive`, dan setelah body chunked yang tiba bersama head-nya dan tidak
   dibaca route-nya. `dart:io` menutupnya.
 - **Batas untuk head** (`HTTP_MAX_HEADER_BYTES`) menghitung target berupa URL
-  utuh tanpa skema dan host-nya.
+  utuh tanpa skema dan host-nya. `dart:io` menghitung head tanpa `upgrade`
+  yang diabaikannya (paling banyak 256 byte).
 - **Respons yang ada di memori dianggap terkirim** begitu core menerimanya,
   jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
 - **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi

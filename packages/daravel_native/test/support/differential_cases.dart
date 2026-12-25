@@ -835,6 +835,14 @@ final List<Case> cases = [
     post('Connection: upgrade\r\nContent-Length: 5\r\n', 'hello'),
   ),
   Case.text(
+    'upgrade that puts the head over its limit',
+    get(
+      '/limit',
+      'Host: a\r\nConnection: upgrade\r\nUpgrade: h2c\r\n'
+          'X1: ${'v' * 150}\r\nX2: ${'v' * 150}\r\nX3: ${'v' * 60}\r\n',
+    ),
+  ),
+  Case.text(
     'upgrade with a body that never comes',
     // The second request ends its head.
     'POST /first HTTP/1.1\r\nContent-Length: 5\r\nConnection: upgrade\r\nX: ',

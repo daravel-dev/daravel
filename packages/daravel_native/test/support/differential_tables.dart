@@ -2,6 +2,7 @@
 // dart:io on purpose. What it does not know is a failure.
 import 'dart:convert';
 
+import 'differential.dart';
 import 'differential_cases.dart';
 import 'differential_judge.dart';
 
@@ -67,6 +68,10 @@ final class Sent {
       for (final word in value.split(',')) word.trim().toLowerCase(),
   ];
   late final bool asksToUpgrade = connection.contains('upgrade');
+
+  /// Whether a protocol asked for is a WebSocket.
+  late final bool asksForWebSocket = values('upgrade')
+      .any((value) => value.toLowerCase().contains('websocket'));
 
   /// What is odd in the chunks, up to where nobody can read on.
   late final Set<Odd> chunks = isChunked ? _readChunks() : const {};
@@ -341,14 +346,51 @@ final List<Reason> intended = [
         d.coreAnswer?.version == '1.1',
   ),
   Reason(
-    'the body of a request that asks for an upgrade',
+    'the word upgrade in Connection',
+    'RFC 9110, 7.8: a server may ignore the Upgrade. dart:io would stop '
+        'reading HTTP at that word, so for any protocol but websocket it is '
+        'taken out before dart:io reads the head. The core gives the field '
+        'as received.',
+    (sent, d) {
+      if (d.kind != Kind.headers || d.header != 'connection') return false;
+      if (!sent.asksToUpgrade || sent.asksForWebSocket) return false;
+      List<String> others(List<String>? values) => [
+        for (final word in (values ?? const <String>[]).join(',').split(','))
+          if (word.trim().toLowerCase() case final it
+              when it.isNotEmpty && it != 'upgrade')
+            it,
+      ];
+      return others(d.io!.headers[d.header]).join(',') ==
+          others(d.core!.headers[d.header]).join(',');
+    },
+  ),
+  Reason(
+    'the word upgrade counts in the head',
+    'The limits on a head count what the application gets: for dart:io '
+        'without the word upgrade, and what goes with it, 256 bytes at most. '
+        'Said in the guide.',
+    (sent, d) =>
+        _refuses(d) &&
+        sent.asksToUpgrade &&
+        !sent.asksForWebSocket &&
+        d.coreAnswer?.status == 431 &&
+        sent.fields.fold(
+              sent.requestLine.length,
+              (size, field) => size + field.$1.length + field.$2.length,
+            ) <=
+            maxHeadBytes + 256,
+  ),
+  Reason(
+    'the body of a request that asks for a WebSocket',
     'RFC 9110, 7.8 and RFC 9112, 6.3: a request has the body its head '
         'names, whatever it asks for, and a server may ignore the Upgrade. '
         'So the core reads the body, and the next request where it begins. '
         'For dart:io the connection is no longer HTTP once Connection says '
-        'upgrade: no body, no next request.',
+        'upgrade: no body, no next request. That is left as it is for a '
+        'WebSocket alone.',
     (sent, d) =>
         sent.asksToUpgrade &&
+        sent.asksForWebSocket &&
         switch (d.kind) {
           Kind.body => d.io!.body == '',
           // Read ahead of its turn behind two requests, dart:io drops it.
