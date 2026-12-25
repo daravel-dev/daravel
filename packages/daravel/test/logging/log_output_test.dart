@@ -84,6 +84,33 @@ void main() {
       );
     });
 
+    test('several writers of one file, as the isolates and processes of a '
+        'server are, keep all their lines', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final writers = [for (var i = 0; i < 4; i++) DailyFileHandler(dir.path)];
+      // Each has the file open before the others go on.
+      for (final (i, writer) in writers.indexed) {
+        writer.handle(record(day, '$i: first'));
+        await writer.flush();
+      }
+      for (var line = 0; line < 50; line++) {
+        for (final (i, writer) in writers.indexed) {
+          writer.handle(record(day, '$i: $line'));
+        }
+        await Future<void>.delayed(Duration.zero);
+      }
+      await Future.wait([for (final writer in writers) writer.close()]);
+      expect(
+        messagesIn(File(writers.first.pathFor(day))),
+        unorderedEquals([
+          for (var i = 0; i < 4; i++) ...[
+            '$i: first',
+            for (var line = 0; line < 50; line++) '$i: $line',
+          ],
+        ]),
+      );
+    });
+
     test('memory waiting for the disk is bounded: lines past the limit are '
         'dropped and counted', () async {
       const limit = 64 * 1024;

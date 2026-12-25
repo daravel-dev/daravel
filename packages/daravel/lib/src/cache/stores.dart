@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
+import '../foundation/file_mutex.dart';
 import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
 
@@ -23,7 +24,6 @@ import '../logging/logger.dart';
 import '../server/coordinator.dart';
 import '../server/coordinator_ops.dart';
 import 'cache.dart';
-import 'file_mutex.dart';
 import 'tags.dart';
 
 final class _Entry {

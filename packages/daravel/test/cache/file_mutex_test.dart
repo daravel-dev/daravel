@@ -4,7 +4,7 @@ library;
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:daravel/src/cache/file_mutex.dart';
+import 'package:daravel/src/foundation/file_mutex.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 

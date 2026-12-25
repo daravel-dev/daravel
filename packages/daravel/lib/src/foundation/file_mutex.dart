@@ -159,6 +159,9 @@ abstract base class FileMutex {
     return true;
   }
 
+  /// Gives the mutex up, and keeps the file open for the next turn.
+  Future<void> unlock() => _unlock(_mutexByte);
+
   /// Gives the mutex up, if it is held, and closes the file.
   Future<void> close();
 

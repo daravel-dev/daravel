@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:daravel/src/cache/file_mutex.dart';
+import 'package:daravel/src/foundation/file_mutex.dart';
 import 'package:test/test.dart';
 
 /// The mutex of Windows, by what the system answers when a lock is asked for.

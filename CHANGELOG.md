@@ -82,6 +82,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - An upload whose body goes on after its end, if only by one more line break, is answered at once. Depending on where the network cut the body, it could wait until the request timed out (30 seconds) and get a `503`. A body that ends right after its last boundary, without the line break there, is read too, as by PHP; it got a `400`.
 - An upload with a part header that is not UTF-8, such as a file name with an accent in Latin-1, gets a `400` that says so. It was a `500`, reported as an error of the application.
 - A daily log file that a full disk or a kill cut off inside a line goes on with a line of its own. The first line written after that was joined to the torn one, so neither could be read as JSON.
+- `LOG_STACK=daily` keeps every line of a server with several isolates or processes. Each of them wrote where it had left off, over the lines of the others, without an error or a count: with two of them and 1,500 lines a second 37 to 48 % of the lines were missing in our test. The writers of a file take turns now. One isolate alone lost nothing.
 
 ## 1.33.1
 

@@ -12,6 +12,7 @@ import 'context.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/file_mutex.dart';
 import '../foundation/loggable.dart';
 import '../foundation/url_redaction.dart';
 
@@ -548,6 +549,7 @@ final class DailyFileHandler implements LogHandler {
   }
 
   RandomAccessFile? _file;
+  FileMutex? _turns;
   String? _currentDate;
   DateTime? _retryAt;
   bool _failing = false;
@@ -590,6 +592,7 @@ final class DailyFileHandler implements LogHandler {
       path = p.join(place, p.basename(path));
     }
     var file = _file;
+    var opened = false;
     if (file == null || path != _currentDate) {
       final retryAt = _retryAt;
       if (retryAt != null && DateTime.now().isBefore(retryAt)) {
@@ -600,9 +603,8 @@ final class DailyFileHandler implements LogHandler {
       try {
         await Directory(p.dirname(path)).create(recursive: true);
         file = await File(path).open(mode: FileMode.append);
-        if (await _endsTorn(file)) {
-          bytes = Uint8List.fromList([0x0a, ...bytes]);
-        }
+        _turns = await _turnsOf(file.path);
+        opened = true;
         if (_root != null) {
           _follow();
         }
@@ -620,13 +622,57 @@ final class DailyFileHandler implements LogHandler {
       _prune(p.dirname(path));
     }
     try {
-      await file.writeFrom(bytes);
+      await _atTheEnd(file, bytes, opened: opened);
     } catch (error) {
       _fail(path, error);
       await _closeFile();
       rethrow;
     }
   }
+
+  /// Writes [bytes] behind what is in [file] now. [FileMode.append] goes to
+  /// the end once, when the file is opened, and the other isolates and
+  /// processes of the server write the same file: without a turn for each,
+  /// they write over the lines of one another.
+  Future<void> _atTheEnd(
+    RandomAccessFile file,
+    Uint8List bytes, {
+    required bool opened,
+  }) async {
+    final turns = _turns;
+    var mine = false;
+    try {
+      mine = turns != null && await turns.lock(_turnTimeout);
+    } on FileSystemException {
+      // No locks to be had here (some network file systems): without one.
+    }
+    try {
+      if (opened && await _endsTorn(file)) {
+        bytes = Uint8List.fromList([0x0a, ...bytes]);
+      }
+      await file.setPosition(await file.length());
+      await file.writeFrom(bytes);
+    } finally {
+      if (mine) {
+        await turns!.unlock();
+      }
+    }
+  }
+
+  static Future<FileMutex?> _turnsOf(String path) async {
+    try {
+      return await FileMutex.open(File(path), slot: _turnByte);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// The byte of the log file that is locked for a turn: behind any log.
+  static const int _turnByte = 1 << 40;
+
+  /// Who waits longer for its turn, since another process was stopped in the
+  /// middle of its own, writes without one.
+  static const Duration _turnTimeout = Duration(seconds: 2);
 
   /// Whether [file] ends inside a line: a full disk or a kill cut the last
   /// write short. The next line would continue it, and be lost as well.
@@ -692,9 +738,12 @@ final class DailyFileHandler implements LogHandler {
 
   Future<void> _closeFile() async {
     final file = _file;
+    final turns = _turns;
     _file = null;
+    _turns = null;
     _currentDate = null;
     try {
+      await turns?.close();
       await file?.close();
     } catch (_) {
       // Already broken; nothing more to flush.
