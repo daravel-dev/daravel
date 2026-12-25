@@ -132,6 +132,12 @@ void main() {
     );
   });
 
+  test('crc32b is the CRC-32 of PHP', () {
+    // The check value of CRC-32/ISO-HDLC.
+    expect(crc32b('123456789'.codeUnits), 'cbf43926');
+    expect(crc32b(const []), '00000000');
+  });
+
   test('constant time comparison and random strings', () {
     expect(constantTimeEquals('abc', 'abc'), isTrue);
     expect(constantTimeEquals('abc', 'abd'), isFalse);
