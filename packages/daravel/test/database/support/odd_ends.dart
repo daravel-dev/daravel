@@ -404,6 +404,11 @@ const _sqlite = {
   // Which names are the same.
   'SAVEPOINT s; {m}; RELEASE s; ROLLBACK TRANSACTION "to"': 's w l r',
   'ROLLBACK TRANSACTION "to"': 'r',
+  'SAVEPOINT s; {m}; ROLLBACK TRANSACTION x TO SAVEPOINT s; {m}; COMMIT':
+      's w t w c',
+  'SAVEPOINT s; {m}; ROLLBACK TRANSACTION "x" TO [s]; {m}': 's w t w',
+  'ROLLBACK; SAVEPOINT [a[b]; SAVEPOINT "a[[b"; {m}; RELEASE [a[[b]':
+      'r s s w l',
   '{m}; ROLLBACK TRANSACTION [savepoint]; BEGIN; {m}': 'w r b w',
   'ROLLBACK; SAVEPOINT "Ä"; {m}; SAVEPOINT "ä"; RELEASE "Ä"; SAVEPOINT b':
       'r s w s l l s',

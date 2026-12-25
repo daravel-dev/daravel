@@ -172,6 +172,7 @@ void main() {
         'select * from `a` where json_contains(`b`, ?) lock in share mode',
         'SHOW TABLES',
         'select match(`a`) against (? in boolean mode), year(`b`) from `c`',
+        'select 1 # it\'s\n',
       ]) {
         expect(explained(sql, dialect: mysql), isOutage, reason: sql);
       }
@@ -226,7 +227,7 @@ void main() {
       for (final sql in [
         'select 1 /*! into outfile "x" */',
         'select 1 /*M! , f() */',
-        'select 1 # it\'s\n',
+        'select 1 # it\'s\n; delete from a',
         'select 1--f()',
         'select pg_sleep(1)',
         r"select 'a\' or f() or 'b'",

@@ -541,9 +541,10 @@ abstract final class SqlEffect {
     bool has(String word) => words.any((one) => one.text == word);
     bool names(String word) => sql.toLowerCase().contains(word);
     if (first == 'rollback' || first == 'abort') {
-      // `ROLLBACK TO SAVEPOINT a`, `ROLLBACK WORK TO a`.
+      // `ROLLBACK TO SAVEPOINT a`, `ROLLBACK WORK TO a`, and SQLite's
+      // `ROLLBACK TRANSACTION name TO a`.
       final next = words.skip(1).map((word) => word.text);
-      return next.firstOrNull == 'to' || next.skip(1).firstOrNull == 'to'
+      return next.take(dialect == SqlDialect.sqlite ? 3 : 2).contains('to')
           ? TransactionEffect.none
           : isCertain
           ? TransactionEffect.rollsBack
@@ -838,7 +839,10 @@ abstract final class SqlEffect {
               _onSavepoints.contains(words.firstOrNull?.text) &&
               _beforeSavepoint.contains(words.last.text)) {
             final name = text.substring(at + 1, close - 1);
-            words.add(_Word(name.replaceAll('$char$char', char)));
+            // Brackets know no doubled sign.
+            words.add(
+              _Word(char == '[' ? name : name.replaceAll('$char$char', char)),
+            );
           }
           at = close;
           // A function whose name is quoted.

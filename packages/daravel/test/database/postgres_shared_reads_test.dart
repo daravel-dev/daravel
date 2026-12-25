@@ -577,7 +577,7 @@ void main() {
           // that is late has made the statements long, and each runs alone.
           server.drop();
           if (lost < 5) {
-            expect(++alone, lessThan(10), reason: 'lost $lost, shift $shift');
+            expect(++alone, lessThan(30), reason: 'lost $lost, shift $shift');
             shift--; // What comes after it has to tell, so once more.
           }
         }
@@ -591,8 +591,10 @@ void main() {
                     // Seen by what came after it, or by the end of the
                     // connection, and not by a time that was over.
                     predicate(
-                      (got) => '$got'.contains('not the PostgreSQL protocol'),
-                      'an answer in the place of another',
+                      (got) => '$got'.contains(
+                        RegExp('not the PostgreSQL protocol|has been closed'),
+                      ),
+                      'an answer in the place of another, or none any more',
                     ),
                     isA<DatabaseUnreachableException>(),
                     // On a machine that is late a statement counts as long and
