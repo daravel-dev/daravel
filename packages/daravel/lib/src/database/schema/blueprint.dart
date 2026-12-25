@@ -263,7 +263,7 @@ final class ColumnDefinition {
     return this;
   }
 
-  /// A comment on the column (`->comment('...')`).
+  /// A comment on the column (`->comment('...')`). SQLite keeps none.
   ColumnDefinition comment(String text) {
     _comment = text;
     return this;

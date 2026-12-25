@@ -210,6 +210,42 @@ void laravelRowsTests(DatabaseOpener open) {
     });
   });
 
+  test('comment() writes the comment of a column', () async {
+    if (db.dialectOf() == SqlDialect.sqlite) {
+      return; // SQLite keeps no comments.
+    }
+    final schema = SchemaBuilder(await db.executor());
+    await schema.dropIfExists('lr_told');
+    addTearDown(() => schema.dropIfExists('lr_told'));
+    await schema.create('lr_told', (table) {
+      table.id().comment('the key');
+      table.string('name').unique().comment(r"it's a\b, 50%");
+      table.integer('hits').defaultTo(0);
+    });
+    await schema.table('lr_told', (table) {
+      table.text('note').nullable().comment('added');
+      table.bigInteger('hits').defaultTo(0).comment('changed').change();
+    });
+    final rows = await db.select(
+      db.dialectOf() == SqlDialect.postgres
+          ? 'SELECT attname AS name, col_description(attrelid, attnum) AS told '
+                "FROM pg_attribute WHERE attrelid = 'lr_told'::regclass "
+                'AND attnum > 0 AND NOT attisdropped ORDER BY attnum'
+          : 'SELECT column_name AS name, column_comment AS told '
+                'FROM information_schema.columns WHERE table_schema = DATABASE() '
+                "AND table_name = 'lr_told' ORDER BY ordinal_position",
+    );
+    expect(
+      {for (final row in rows) row['name']: row['told']},
+      {
+        'id': 'the key',
+        'name': r"it's a\b, 50%",
+        'hits': 'changed',
+        'note': 'added',
+      },
+    );
+  });
+
   test('Cast.json reads the plain string it stored', () async {
     final query = _JsonUser.definition.query(db: db);
     final user = (await query.find(1))!;

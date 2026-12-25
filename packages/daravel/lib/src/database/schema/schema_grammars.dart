@@ -234,6 +234,25 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
         'ALTER TABLE $t ALTER COLUMN $c DROP DEFAULT',
     ];
   }
+
+  @override
+  List<String> compileCreate(Blueprint blueprint) => <String>[
+    ...super.compileCreate(blueprint),
+    ..._comments(blueprint.table, blueprint.columns),
+  ];
+
+  @override
+  List<String> compileAlter(Blueprint blueprint) => <String>[
+    ...super.compileAlter(blueprint),
+    ..._comments(blueprint.table, blueprint.addedColumns),
+    ..._comments(blueprint.table, blueprint.changedColumns),
+  ];
+
+  Iterable<String> _comments(String table, List<ColumnDefinition> columns) => [
+    for (final column in columns)
+      if (column.commentText case final text?)
+        'COMMENT ON COLUMN ${wrap(table)}.${wrap(column.name)} IS ${literal(text)}',
+  ];
 }
 
 /// MySQL/MariaDB DDL grammar.
@@ -463,6 +482,15 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   @override
   String compileRename(String from, String to) =>
       'RENAME TABLE ${wrap(from)} TO ${wrap(to)}';
+
+  @override
+  String compileColumn(ColumnDefinition column) {
+    final compiled = super.compileColumn(column);
+    final text = column.commentText;
+    return text == null
+        ? compiled
+        : '$compiled COMMENT ${literal(text.replaceAll(r'\', r'\\'))}';
+  }
 
   @override
   List<String> compileChange(String table, ColumnDefinition column) => <String>[

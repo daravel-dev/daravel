@@ -108,6 +108,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - PostgreSQL: a model or a row with a `time` or an `interval` column can be sent as JSON: `"03:04:05"`, `"1 day 02:03:04"`, the text of the server, as in Laravel. It was a `500` ("Converting object to an encodable object failed"). `Cast.string` reads that text too, and not `Time(03:04:05.000)`.
 - PostgreSQL: `Cast.json` reads a plain string from a `json` or `jsonb` column (`"hello"`), as it does from the other databases. It stored one and failed when it read it, with a `FormatException`.
 - A `MorphTo` whose type column holds an empty text loads as null, as in Laravel: tables whose morph columns are `NOT NULL` hold that where there is no owner. `with_` and `load` failed for the whole list with "Cannot resolve the morph type []", a `500`.
+- Schema: `comment()` of a column writes the comment to PostgreSQL, MySQL and MariaDB. It was taken and never sent.
 - The guide says what a raw cron expression with a step on `*` and a day of the week does: `0 0 */2 * 1` runs when the day matches both, as in cron, and not either as in Laravel.
 
 ## 1.33.1
