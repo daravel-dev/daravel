@@ -251,16 +251,30 @@ void main() {
   });
 
   test('it says how long each took and how big it was', () async {
-    server.before = (value) => value == 2
-        ? Future<void>.delayed(const Duration(milliseconds: 60))
-        : Future<void>.value();
     final batch = reads([1, 2, 3]);
+    final held = <int>[];
+    server.before = (value) async {
+      if (value == 2) {
+        // Not before the first answer is read.
+        while (batch[0].ended == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+        held.add(ReadBatch.now);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        held.add(ReadBatch.now);
+      }
+    };
+    final before = ReadBatch.now;
     await sendTogether(batch);
-    int took(int i) => batch[i].ended - batch[i].begun;
-    expect(took(1), greaterThan(50000));
-    expect(took(0), lessThan(50000));
-    expect(took(2), lessThan(50000));
-    expect(batch[1].size, MySqlReply.row([2]).length);
+    // All the time that it was held is the second's, and none the others'.
+    final [first, second, third] = batch;
+    final times = [
+      ...[before, first.begun, first.ended, ...held, second.ended],
+      ...[third.ended, ReadBatch.now],
+    ];
+    expect(times, [...times]..sort());
+    expect([second.begun, third.begun], [first.ended, second.ended]);
+    expect(second.size, MySqlReply.row([2]).length);
   });
 
   test('who has waited too long is told, and the others get theirs', () async {

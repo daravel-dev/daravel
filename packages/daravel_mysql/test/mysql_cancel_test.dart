@@ -811,13 +811,14 @@ void main() {
 
     test('a request cancelled while it waits for a connection runs nothing '
         'once it gets one', () async {
-      final release = Completer<void>();
+      final release = Completer<void>(), held = Completer<void>();
       app = await start(
         routes: (router) {
           router.get(
             '/hold',
             (_) => DB.transaction(() async {
               await _sleep(0);
+              held.complete();
               await release.future;
               return 'done';
             }),
@@ -831,7 +832,7 @@ void main() {
       final sql = <String>[];
       final begun = <Object>[];
       final hold = status('/hold');
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await held.future.timeout(const Duration(seconds: 10));
       final (stopQueries, stopTransactions) = await app.run(
         () async => (
           DB.listen((event) => sql.add(event.sql)),
