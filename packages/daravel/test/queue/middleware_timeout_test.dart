@@ -191,7 +191,9 @@ void main() {
     await app.run(() async {
       const most = Duration(milliseconds: 200);
       _middleware = _Middleware((next) async {
-        await Future<void>.delayed(most);
+        // Busy and not waiting: on a machine that halts here the job's timer
+        // would come first, and the handler would not begin.
+        sleep(most);
         await next();
       });
       _during = (ctx) async {
