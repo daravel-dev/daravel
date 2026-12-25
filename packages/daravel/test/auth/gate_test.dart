@@ -51,6 +51,7 @@ final class PostPolicy extends Policy<Post> {
   @override
   Map<String, GateCallback> get extra => {
     'publish': (user, args) => user is FakeUser && user.admin,
+    'postIn': (user, args) => args.single == 'news',
   };
 }
 
@@ -118,6 +119,12 @@ void main() {
     expect(gate.policyFor(post), isA<PostPolicy>());
     expect(await gate.allows('update', [post]), isTrue);
     expect(await gate.allows('update', [const Draft(1)]), isFalse);
+  });
+
+  test('an ability of a policy gets what is behind the type', () async {
+    final gate = gateFor(owner);
+    expect(await gate.allows('postIn', [Post, 'news']), isTrue);
+    expect(await gate.allows('postIn', [Post, 'staff']), isFalse);
   });
 
   test('inspect carries message and code; authorize throws 403', () async {
