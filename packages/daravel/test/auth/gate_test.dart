@@ -54,6 +54,22 @@ final class PostPolicy extends Policy<Post> {
   };
 }
 
+final class Invoice {
+  const Invoice();
+}
+
+final class InvoicePolicy extends Policy<Invoice> {
+  const InvoicePolicy();
+
+  @override
+  Object? view(Authenticatable? user, Invoice model) => user != null;
+}
+
+/// Nobody updates a draft.
+final class DraftPolicy extends Policy<Draft> {
+  const DraftPolicy();
+}
+
 void main() {
   const owner = FakeUser(1);
   const stranger = FakeUser(2);
@@ -80,6 +96,28 @@ void main() {
     );
     // Subclasses match through the `is` check.
     expect(await gate.allows('update', [const Draft(1)]), isTrue);
+  });
+
+  test('with several policies, each model is asked of its own', () async {
+    final gate = gateFor(stranger)..policy<Invoice>(const InvoicePolicy());
+    const invoice = Invoice();
+    expect(gate.policyFor(invoice), isA<InvoicePolicy>());
+    expect(gate.policyFor(Invoice), isA<InvoicePolicy>());
+    expect(gate.policyFor(post), isA<PostPolicy>());
+    expect(gate.policyFor(const Draft(1)), isA<PostPolicy>());
+    expect(gate.policyFor('no model'), isNull);
+    expect(await gate.allows('viewAny', [Post]), isTrue);
+    expect(await gate.allows('viewAny', [Invoice]), isFalse);
+    expect(await gate.allows('view', [invoice]), isTrue);
+    expect(await gate.allows('view', [post]), isFalse);
+  });
+
+  test('a policy of the subclass goes before that of its superclass', () async {
+    final gate = gateFor(owner)..policy<Draft>(const DraftPolicy());
+    expect(gate.policyFor(const Draft(1)), isA<DraftPolicy>());
+    expect(gate.policyFor(post), isA<PostPolicy>());
+    expect(await gate.allows('update', [post]), isTrue);
+    expect(await gate.allows('update', [const Draft(1)]), isFalse);
   });
 
   test('inspect carries message and code; authorize throws 403', () async {
