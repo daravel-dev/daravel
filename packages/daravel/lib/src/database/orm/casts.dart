@@ -1057,9 +1057,19 @@ final class JsonCast extends Cast {
   @override
   Object? get(Object? raw) => switch (raw) {
     null => null,
-    String() => raw.isEmpty ? null : jsonDecode(raw),
+    String() => raw.isEmpty ? null : _decoded(raw),
     _ => raw,
   };
+
+  /// [text] decoded. PostgreSQL gives a string held in a `json` or `jsonb`
+  /// column decoded already, so what is no JSON is that string.
+  static Object? _decoded(String text) {
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return text;
+    }
+  }
 
   /// A string is kept when it is JSON text (`'[1,2]'`) and encoded as a
   /// JSON string otherwise (`'hello'` is stored as `"hello"`, as Laravel

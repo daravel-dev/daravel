@@ -210,6 +210,24 @@ void laravelRowsTests(DatabaseOpener open) {
     });
   });
 
+  test('Cast.json reads the plain string it stored', () async {
+    final query = _JsonUser.definition.query(db: db);
+    final user = (await query.find(1))!;
+    for (final value in [
+      'hello',
+      'it is "so"',
+      {
+        'a': [1, null],
+      },
+    ]) {
+      user.setAttr('meta', value);
+      expect(await user.save(), isTrue);
+      final again = (await _JsonUser.definition.query(db: db).find(1))!;
+      expect(again.getAttr<Object?>('meta'), value);
+      expect(again.toJson()['meta'], value);
+    }
+  });
+
   group('A relation of one, of an owner that several models share', () {
     setUp(() async {
       await db.statement('DROP TABLE IF EXISTS lr_notes');
@@ -255,6 +273,18 @@ void laravelRowsTests(DatabaseOpener open) {
       });
     }
   });
+}
+
+final class _JsonUser extends Model {
+  static final ModelDefinition<_JsonUser> definition =
+      ModelDefinition<_JsonUser>(
+        table: 'lr_users',
+        factory: _JsonUser.new,
+        timestamps: false,
+        casts: {'meta': Cast.json},
+      );
+  @override
+  ModelDefinition<_JsonUser> get modelDefinition => definition;
 }
 
 final class _User extends Model {
