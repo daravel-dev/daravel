@@ -114,6 +114,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `Cache.lock`, `add`, `increment`, `put`, `forget` and the rest of the `database` cache store try a statement of their own again when the database ended it for a deadlock, ten times at most. MySQL and MariaDB do so even to two inserts of one key, and the caller got the error 1213 ("Deadlock found when trying to get lock") instead of an answer. In a `DB.transaction` of the application the error is still that of the transaction, for its `attempts:`.
 - MySQL and MariaDB with `DB_MYSQL_SHARED_READS`: a connection that is lost while the driver finds out whether the server answers in order no longer ends the sharing of the whole process, with a warning that names ProxySQL, nor the start of the application with a `ConfigException`. Another connection is asked, and only a second loss in a row counts as a proxy.
 - PostgreSQL with `DB_PGSQL_CLIENT=package`, and `DB.listen` with either client: a connection that is reset under a statement fails that statement, and nothing else. The driver waited for the end of the connection without a word on what to do when that fails, so the same `SocketException` came a second time as an unhandled error, which ends a command or a queue worker.
+- Cache: a lock in the database (`Cache.lock`, unique jobs, `onOneServer`, `withoutOverlapping`) no longer ends up to one second before its time, while its owner may still be working.
 
 ## 1.33.1
 

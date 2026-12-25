@@ -2375,6 +2375,13 @@ final class DatabaseStore
       ? foreverExpiration
       : _now + (ttl.inMilliseconds / 1000).ceil();
 
+  /// The first whole second in which a lock of [ttl] from now is over. Rounded
+  /// up, unlike [_expiration] and Laravel's own: from the second that has begun
+  /// a lock would end up to one second before its owner's work may, and
+  /// another would hold it as well.
+  static int _lockEnd(Duration ttl) =>
+      (Clock.now().toUtc().add(ttl).microsecondsSinceEpoch / 1000000).ceil();
+
   Future<Map<String, Object?>?> _row(String key, {bool lock = false}) async {
     final query = db.table(table, connection: connection).where('key', key);
     final row = await (lock ? query.lockForUpdate() : query).first();
@@ -3005,7 +3012,7 @@ final class DatabaseStore
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     await _lotteryPrune(lockTable);
-    final expiration = _now + (ttl.inMilliseconds / 1000).ceil();
+    final expiration = _lockEnd(ttl);
     if (await _insertNew(lockTable, <String, Object?>{
       'key': name,
       'owner': owner,
@@ -3046,7 +3053,7 @@ final class DatabaseStore
   @override
   Future<bool> refreshLock(String name, String owner, Duration ttl) async {
     final now = _now;
-    final expiration = now + (ttl.inMilliseconds / 1000).ceil();
+    final expiration = _lockEnd(ttl);
     QueryBuilder held() => db
         .table(lockTable, connection: connection)
         .where('key', name)
