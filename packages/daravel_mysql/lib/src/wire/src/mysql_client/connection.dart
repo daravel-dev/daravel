@@ -2298,13 +2298,19 @@ class MySQLConnection {
   }
 
   /// Daravel: the auto-prepared statement of [key], which becomes the most
-  /// recently used.
+  /// recently used; null as well when it is to be prepared again for its age
+  /// ([PreparedStmt._isOld]).
   PreparedStmt? _knownStmt(_StmtKey key) {
     final known = _autoPreparedStmtCache.remove(key);
-    if (known != null) {
-      _autoPreparedCacheHits++;
-      _autoPreparedStmtCache[key] = known;
+    if (known == null) {
+      return null;
     }
+    if (known._isOld) {
+      _deferPreparedStmtClose(known._preparedPacket.stmtID);
+      return null;
+    }
+    _autoPreparedCacheHits++;
+    _autoPreparedStmtCache[key] = known;
     return known;
   }
 
@@ -3547,6 +3553,25 @@ class PreparedStmt {
   /// [ReadBatch]. What the server says when it prepares a
   /// statement can be different: it does not know the values yet.
   ResultColumns? _columns;
+
+  /// Daravel: when it was prepared, by [ReadBatch.now].
+  final int _since = ReadBatch.now;
+
+  /// Daravel: whether a connection has kept it for a minute.
+  ///
+  /// MySQL gives a parameter the type of the column it is compared with when
+  /// the statement is prepared, and keeps to it when another process changes
+  /// that column: `at = ?` finds the date `2026-01-02` in a column that is a
+  /// text by now. It says nothing of that, and a connection can live for hours.
+  /// To prepare a statement once a minute costs next to nothing. (MariaDB asks
+  /// for the type again; there it only costs that.)
+  bool get _isOld =>
+      ReadBatch.now - _since >= (debugMaxAge?.inMicroseconds ?? _maxAge);
+
+  static const int _maxAge = 60 * 1000000;
+
+  /// Daravel: for a test that cannot wait for a minute.
+  static Duration? debugMaxAge;
 
   PreparedStmt._({
     required MySQLPacketStmtPrepareOK preparedPacket,

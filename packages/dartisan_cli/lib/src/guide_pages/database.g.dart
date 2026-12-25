@@ -935,13 +935,16 @@ The server also reads the text of a statement by the `sql_mode` it was prepared
 under (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). After a `SET` of `sql_mode` with
 `DB.unprepared` or `DB.statement`, each is prepared again.
 
-**On MySQL, restart the application, workers included, after a migration that
-makes a number or a date column a text or a `BIT`** (`DECIMAL` to `VARCHAR`). MySQL itself
-goes on with the type a parameter had when another process changes the column:
-`code <= ?` still compares numbers, without an error, until the connections are
-new. In the same way `? / price`, a parameter divided by a `DECIMAL`, is rounded
-to four decimals after any change of the table. A wider number or a `DATE` made
-a `DATETIME` needs no restart otherwise, and MariaDB does not have this.
+MySQL gives a parameter the type of the column it is compared with when it
+prepares the statement, and holds on to it when another process changes the
+column. A kept statement is prepared again after a minute at most, so this lasts
+**up to a minute after a migration that makes a number or a date column a text or
+a `BIT`** (`DECIMAL` to `VARCHAR`): until then `code <= ?` still compares numbers,
+without an error, and a `DELETE` can take a row that it should leave. In the same
+way `? / price`, a parameter divided by a `DECIMAL`, is rounded to four decimals
+after any change of the table. Where a minute of that does harm, stop the
+application and its workers for such a migration. A wider number or a `DATE` made
+a `DATETIME` is safe otherwise, and MariaDB does not have this.
 
 To see what prepares cost, read the server's counters twice under
 traffic, a minute apart:
@@ -958,8 +961,8 @@ is what the server holds now, against `max_prepared_stmt_count`. With
 `db_statement_prepares_total` (every prepare it sent),
 `db_statement_cache_misses_total` (queries whose statement was not kept)
 and `db_statement_cache_evictions_total` (statements closed to make room),
-with a `connection` label (`{connection="mysql"}`). A steady rate of
-misses while `Prepared_stmt_count` stays well below the limit says a
+with a `connection` label (`{connection="mysql"}`). Each kept statement in
+use is missed once a minute, for its age. A higher steady rate of misses while `Prepared_stmt_count` stays well below the limit says a
 larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
 both when you build the driver yourself.
 

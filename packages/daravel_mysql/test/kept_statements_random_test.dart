@@ -16,8 +16,9 @@ import '../../daravel/test/database/support/kept_twins.dart';
 /// one that prepares each anew. `{db}` in a step is the database of the
 /// application, `{db}_2` another one with tables of the same names.
 ///
-/// Left out is what the guide asks a restart for: on MySQL, not on MariaDB, a
-/// number or a date that another process has made a text or a `BIT`.
+/// Left out is what the guide says can last for a minute: on MySQL, not on
+/// MariaDB, a number or a date that another process has made a text or a `BIT`
+/// (`kept_statement_age_test.dart`).
 ///
 /// Runs when `DARAVEL_TEST_MYSQL_ROOT` is set, a user that may create
 /// databases, with the same few seeds each time. `DARAVEL_KEPT_SECONDS` runs

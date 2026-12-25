@@ -258,8 +258,10 @@ final class MySqlDriver
   /// connection of every process and instance shares the server's
   /// `max_prepared_stmt_count` (16382 by default): the pool warns when it
   /// alone could hold more than a quarter of it ([statementLimitWarning]).
-  /// A prepare the server refuses at that limit (error 1461) closes the
-  /// least recently used half of the connection's statements and is tried
+  /// One that has been kept for a minute is prepared again, for MySQL does
+  /// not say when another process has changed the type of a column. A prepare
+  /// the server refuses at that limit (error 1461) closes the least recently
+  /// used half of the connection's statements and is tried
   /// once more.
   final int statementCacheSize;
 

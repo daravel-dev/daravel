@@ -1,0 +1,3 @@
+### Fixed
+
+- MySQL: a statement that a connection keeps is prepared again after a minute at most. When another process makes a number or a date column a text or a `BIT`, MySQL goes on with the type a parameter had and gives no error, so a kept statement compared with the old type for as long as its connection lived: `WHERE code <= ?` found other rows, and a `DELETE` could take a row that it should leave. Now that ends within a minute, without a restart. MariaDB was not affected. `db_statement_cache_misses_total` goes up by one a minute for each kept statement in use. See [Database](docs/guide/database.md#prepared-statements-on-mysql-and-mariadb).

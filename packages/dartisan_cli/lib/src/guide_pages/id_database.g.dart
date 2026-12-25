@@ -980,15 +980,18 @@ Server juga membaca teks statement menurut `sql_mode` yang berlaku saat ia
 di-prepare (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). Setelah `SET` untuk `sql_mode`
 lewat `DB.unprepared` atau `DB.statement`, setiap statement di-prepare lagi.
 
-**Di MySQL, jalankan ulang aplikasi, termasuk worker, setelah migrasi yang
+MySQL menentukan tipe sebuah parameter dari kolom yang dibandingkan dengannya
+pada saat statement di-prepare, dan tetap memakai tipe itu ketika proses lain
+mengubah kolomnya. Statement yang disimpan di-prepare lagi paling lambat setelah
+satu menit, jadi keadaan ini berlangsung **sampai satu menit setelah migrasi yang
 mengubah kolom angka atau tanggal menjadi teks atau `BIT`** (`DECIMAL` menjadi
-`VARCHAR`).
-Bila proses lain mengubah kolomnya, MySQL sendiri tetap memakai tipe parameter
-yang lama: `code <= ?` masih membandingkan angka, tanpa error, sampai koneksinya
-baru. Begitu pula `? / price`, parameter yang dibagi kolom `DECIMAL`: hasilnya
-dibulatkan ke empat desimal setelah perubahan apa pun pada tabelnya. Selain itu,
-angka yang lebih lebar atau `DATE` yang menjadi `DATETIME` tidak perlu
-diikuti jalankan ulang, dan MariaDB tidak berperilaku begini.
+`VARCHAR`): selama itu `code <= ?` masih membandingkan angka, tanpa error, dan
+`DELETE` bisa menghapus baris yang seharusnya tidak dihapus. Begitu pula
+`? / price`, parameter yang dibagi kolom `DECIMAL`: hasilnya dibulatkan ke empat
+desimal setelah perubahan apa pun pada tabelnya. Bila satu menit seperti itu
+merugikan, hentikan aplikasi dan worker-nya selama migrasi tersebut. Selain itu,
+angka yang lebih lebar atau `DATE` yang menjadi `DATETIME` tidak bermasalah, dan
+MariaDB tidak berperilaku begini.
 
 Untuk melihat biaya prepare, baca counter server dua kali saat ada trafik,
 berjarak satu menit:
@@ -1006,7 +1009,8 @@ koneksi: `db_statement_prepares_total` (setiap prepare yang dikirimnya),
 `db_statement_cache_misses_total` (query yang statement-nya tidak
 tersimpan) dan `db_statement_cache_evictions_total` (statement yang ditutup
 untuk memberi tempat), dengan label `connection` (`{connection="mysql"}`).
-Laju miss yang terus-menerus sementara `Prepared_stmt_count` jauh di bawah
+Setiap statement yang disimpan dan dipakai mengalami satu miss per menit karena
+umurnya. Laju miss yang terus-menerus lebih tinggi dari itu, sementara `Prepared_stmt_count` jauh di bawah
 batas menandakan cache yang lebih besar akan membantu.
 `MySqlDriver(statementCacheSize:, metrics:)` mengatur keduanya bila Anda
 membuat driver sendiri.
