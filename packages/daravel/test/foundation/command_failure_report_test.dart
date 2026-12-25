@@ -27,6 +27,29 @@ void main() {
       ),
       isNull,
     );
+    expect(
+      commandFailureReport(
+        QueryException(
+          'sqlite',
+          'SELECT * FROM users',
+          const [],
+          'no such table: users',
+        ),
+        trace,
+        const [],
+        environment: const {},
+      ),
+      'Error: no such table: users (Connection: sqlite, SQL: SELECT * FROM users)',
+    );
+    expect(
+      commandFailureReport(
+        DatabaseUnreachableException('pgsql', 'Connection refused'),
+        trace,
+        const [],
+        environment: const {},
+      ),
+      'Error: Connection refused (Connection: pgsql)',
+    );
   });
 
   test('DARAVEL_DEBUG=true, in any case, or --verbose keeps the stack '

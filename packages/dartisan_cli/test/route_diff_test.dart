@@ -153,7 +153,31 @@ void main() {
       () => DartisanRunner(createApp).run(['route:diff']),
       throwsA(isA<UsageException>()),
     );
+
+    final missing = p.join(dir.path, 'missing.json');
+    final err = StringBuffer();
+    final missingCode = await IOOverrides.runZoned(
+      () =>
+          DartisanRunner(createApp)
+              .run(['route:diff', '--laravel-json=$missing']),
+      stderr: () => _CaptureErr(err),
+    );
+    expect(missingCode, 1);
+    expect('$err', contains('Could not read $missing'));
+    expect('$err', isNot(contains('#0')));
   });
+}
+
+/// Collects what a command writes to stderr.
+final class _CaptureErr implements Stdout {
+  _CaptureErr(this.buffer);
+  final StringBuffer buffer;
+
+  @override
+  void writeln([Object? object = '']) => buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 /// Collects what a command writes to stdout.

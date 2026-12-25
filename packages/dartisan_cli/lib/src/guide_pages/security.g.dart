@@ -205,8 +205,9 @@ dartisan security:audit --format=sarif --output=reports/audit.sarif
 Only content that proves a leak counts (a served `.env` must contain
 `APP_KEY=` or similar), so a catch-all page that answers 200 is not a
 finding. `--only=003,011` runs some checks. The command exits 1 when a
-finding reaches `--severity` (`high` by default), so it can gate a
-deployment; a SARIF report shows the findings in GitHub code scanning:
+finding reaches `--severity` (`high` by default), and when no check could run
+at all (nothing answered), so it can gate a deployment; a SARIF report shows
+the findings in GitHub code scanning:
 
 ```yaml
 - run: dart run bin/dartisan.dart security:audit --target=https://staging.example.com --format=sarif --output=audit.sarif

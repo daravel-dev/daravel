@@ -438,7 +438,6 @@ final class {{ class }} extends Policy<Object> {
 ''';
 
 const String _queryFilter = r'''
-import 'package:daravel/daravel.dart';
 import 'package:daravel_teorion/daravel_teorion.dart';
 import '{{ modelImport }}';
 

@@ -535,31 +535,33 @@ final class SecurityAudit {
   );
 
   Future<_Outcome> _errorDetails(ProbeTransport send) async {
-    final probes = <(String, Future<ProbeResponse>)>[
-      ('/__daravel_audit_missing__', send('GET', '/__daravel_audit_missing__')),
+    final probes = <(String, Future<ProbeResponse> Function())>[
+      (
+        '/__daravel_audit_missing__',
+        () => send('GET', '/__daravel_audit_missing__'),
+      ),
       (
         '/',
-        send(
+        () => send(
           'POST',
           '/',
           headers: const {'content-type': 'application/json'},
           body: utf8.encode('{"broken": '),
         ),
       ),
-    ];
-    if (jsonPath case final path?) {
-      probes.add((
-        path,
-        send(
-          'POST',
+      if (jsonPath case final path?)
+        (
           path,
-          headers: const {'content-type': 'application/json'},
-          body: utf8.encode('{"broken": '),
+          () => send(
+            'POST',
+            path,
+            headers: const {'content-type': 'application/json'},
+            body: utf8.encode('{"broken": '),
+          ),
         ),
-      ));
-    }
-    for (final (path, pending) in probes) {
-      final response = await pending;
+    ];
+    for (final (path, request) in probes) {
+      final response = await request();
       if (_stackTrace.hasMatch(response.body)) {
         return _Found([
           AuditFinding(

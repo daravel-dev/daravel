@@ -295,8 +295,9 @@ void main() {
   route-nya saja.
 - Exit code dan stderr sama dengan `dartisan`: usage error (opsi atau
   command yang tidak ada) menjadi exit code 64 dengan usage-nya; error
-  framework (`DaravelException`), `StateError`, `ArgumentError`, atau
-  `TimeoutException` menjadi exit code 1 dengan `Error: ` dan pesannya
+  framework (`DaravelException`), query yang gagal (`QueryException`),
+  `StateError`, `ArgumentError`, atau `TimeoutException` menjadi exit code 1
+  dengan `Error: ` dan pesannya
   (beserta stack trace dengan `--verbose` atau `DARAVEL_DEBUG=true`).
   Exception lain yang dilempar command menggagalkan test dengan stack
   trace-nya.

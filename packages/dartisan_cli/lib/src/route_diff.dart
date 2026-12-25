@@ -247,7 +247,14 @@ final class RouteDiffCommand extends DaravelCommand {
     }
     String json;
     if (file != null) {
-      json = File(file).readAsStringSync();
+      try {
+        json = File(file).readAsStringSync();
+      } on FileSystemException catch (error) {
+        stderr.writeln(
+          'Could not read $file: ${error.osError?.message ?? error.message}.',
+        );
+        return 1;
+      }
     } else {
       final ProcessResult result;
       try {

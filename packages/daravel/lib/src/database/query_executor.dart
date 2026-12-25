@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 
 import '../foundation/cancellation.dart';
+import '../foundation/one_line_error.dart';
 import '../foundation/wait_marks.dart';
 import 'column_rows.dart';
 import 'query/sql_effect.dart';
@@ -616,7 +617,7 @@ abstract interface class QueryErrors {
 /// data, are in [bindings], away from logs and error trackers. The
 /// database's own words may still name a conflicting value (MySQL's
 /// `Duplicate entry '...'`, PostgreSQL's detail), as in Laravel.
-class QueryException implements Exception {
+class QueryException implements Exception, OneLineError {
   /// The error [previous] of [sql] with [bindings] on [connectionName].
   QueryException(this.connectionName, this.sql, this.bindings, this.previous);
 
@@ -634,6 +635,7 @@ class QueryException implements Exception {
   final Object previous;
 
   /// The driver's first line of error, with the connection and the SQL.
+  @override
   String get message =>
       '${'$previous'.split('\n').first.trim()} '
       '(Connection: $connectionName, SQL: $sql)';

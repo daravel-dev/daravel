@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 
 import 'container.dart';
+import 'one_line_error.dart';
 
 /// Base class for every exception raised by the framework itself.
 abstract class DaravelException implements Exception {
@@ -19,8 +20,9 @@ abstract class DaravelException implements Exception {
 
 /// The text `dartisan` writes to stderr, before it exits with code 1, for
 /// [error] that a command threw: `Error: ` and one line for a framework
-/// error (a [DaravelException]: configuration, a refused command), a
-/// [StateError], an [ArgumentError] or a [TimeoutException], followed by
+/// error (a [DaravelException]: configuration, a refused command), a query
+/// that failed (`QueryException`: no such table, no server), a [StateError],
+/// an [ArgumentError] or a [TimeoutException], followed by
 /// [stackTrace] when [args] hold `--verbose` or `DARAVEL_DEBUG` is `true`
 /// (in any case) in [environment] (default: the process's own). Null means
 /// the error is not reported this way: it keeps its stack trace and the
@@ -34,6 +36,7 @@ String? commandFailureReport(
 }) {
   final message = switch (error) {
     DaravelException(:final message) => message,
+    OneLineError(:final message) => message,
     TimeoutException(:final message) => message ?? '$error',
     StateError() ||
     ArgumentError() => '$error'.replaceFirst(RegExp(r'^\w+: '), ''),

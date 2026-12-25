@@ -117,6 +117,7 @@ void main() {
         filter,
         contains('final class PostQueryFilter extends QueryFilter<Post> {'),
       );
+      expect(filter, isNot(contains("import 'package:daravel/daravel.dart';")));
       expect(filter, contains("import 'package:demo/app/models/post.dart';"));
       final registry = File(paths.queryFiltersRegistry).readAsStringSync();
       expect(

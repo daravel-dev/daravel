@@ -24,7 +24,7 @@ options.
 | `key:generate [--show] [--force]` | Writes a new `APP_KEY` |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | Encrypted `.env` files, see [Configuration](configuration.md) |
 | `adopt <laravel-path> [--check]` | Shares the database and keys of a Laravel app, see [Migrating from Laravel](migrating-from-laravel.md) |
-| `down [--secret] [--retry]`, `up` | Maintenance mode, see [Deployment](deployment.md#maintenance-mode) |
+| `down [--secret] [--with-secret] [--retry] [--refresh] [--status] [--except]`, `up` | Maintenance mode, see [Deployment](deployment.md#maintenance-mode) |
 | `stub:publish` | Copies the generator templates into `stubs/` |
 | `check [--fix [--force]] [--json] [--no-tests]` | Everything a change must pass, see [below](#checking-a-change) |
 | `lint [--json] [--enable=rule] [--disable=rule] [--fix [--dry-run] [--force]]` | `daravel_lints` rules and registry checks; opt-in rules from `diagnostics:` in `analysis_options.yaml`. `--fix` applies the fixes the rules offer (the editor quick fixes), formats the files it changed, and undoes a file the fix broke; `--dry-run` prints the changes; it refuses files with uncommitted changes, or a project outside git, without `--force` |
@@ -227,7 +227,7 @@ mechanical, and `dart analyze` finds the rest.
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
 `make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
-`make:provider`, `make:command` and `make:test`. Each one writes the file
+`make:provider`, `make:command`, `make:test` and `make:e2e`. Each one writes the file
 from a template and adds it to the matching registry in `bootstrap/`.
 
 The global `dartisan` runs them, and `stub:publish`, in the project's own
