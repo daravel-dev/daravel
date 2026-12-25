@@ -3600,15 +3600,16 @@ final class _Traffic {
       return;
     }
     final ends = _read ??= BodyEnds(connection.dialect);
-    ends.ran(
-      sql,
-      isScript: isScript,
-      // What it says does not go away again, so only of the first.
-      isOpen: open != null && open.hasEnded && !hasFailed && !hasEnded
-          ? false
-          : null,
-      hasFailed: hasFailed,
-    );
+    ends.ran(sql, isScript: isScript, isOpen: null, hasFailed: hasFailed);
+    if (open != null &&
+        open.hasEnded &&
+        !hasFailed &&
+        ends.last == BodyEnd.none) {
+      // The text does not tell that it ended, as a procedure's does not. Where
+      // it does, another one may be open by now (`COMMIT AND CHAIN`), of which
+      // [OpenTransaction.hasEnded] says nothing.
+      ends.answered(isOpen: false);
+    }
     see(ends);
   }
 
