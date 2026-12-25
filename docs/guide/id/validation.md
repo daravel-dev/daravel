@@ -629,7 +629,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Apa yang diterima sebuah rule
-<!-- sha256:a06fcddf8c95 -->
+<!-- sha256:36cea90bb2b4 -->
 
 Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
 batas yang diketahui:
@@ -638,7 +638,8 @@ batas yang diketahui:
   `between`, `gt`, dan sejenisnya) mengukur angka JSON menurut nilainya, dan
   pesannya menyebut apa yang dikirim, untuk list "items". Laravel mengukur
   panjang angka itu sebagai teks, sehingga `min:1` menerima `0` di sana, dan
-  menulis "characters" kecuali field-nya punya rule untuk tipenya.
+  menulis "characters" kecuali field-nya punya rule untuk tipenya. `true`,
+  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu.
 - **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
   `encoding` menolak angka JSON; Laravel membacanya sebagai teks. `integer`
   menolak `true`, yang di Laravel dianggap `1`.

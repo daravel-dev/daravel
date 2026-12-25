@@ -591,7 +591,8 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
   `size`, `between`, `gt` and the like) measures a JSON number by its value,
   and its message speaks of what was sent, a list of "items". Laravel measures
   the length of the number as text, so `min:1` takes `0` there, and writes
-  "characters" unless the field has a rule for its type.
+  "characters" unless the field has a rule for its type. `true`, `false` and
+  `null` have no size here and fail such a rule.
 - **Text only:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json` and
   `encoding` refuse a JSON number; Laravel reads it as text. `integer` refuses
   `true`, which Laravel takes for `1`.
