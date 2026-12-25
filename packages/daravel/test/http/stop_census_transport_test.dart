@@ -33,7 +33,8 @@ void main() {
               held.add(hold);
               await hold.future;
               return 'held';
-            }),
+            })
+            ..ws('/ws', (_, _) {}),
         )
         .create();
     await app.boot();
@@ -334,6 +335,95 @@ void main() {
     expect(summary(), 'lost unknown');
   });
 
+  test('what one worker knows as lost stays so beside one that knows '
+      'nothing', () {
+    // One serves through a transport that does not count, and the other with
+    // `dart:io`, as when the transport cannot bind there.
+    const silent = StopCensus(
+      engine: 'x',
+      elapsed: Duration.zero,
+      isTimedOut: false,
+      droppedHandling: 0,
+    );
+    const io = StopCensus(
+      engine: 'io',
+      elapsed: Duration.zero,
+      isTimedOut: false,
+      droppedWaiting: 0,
+      droppedUnread: 3,
+      droppedHandling: 0,
+      writeFailed: 0,
+      unresolved: 0,
+    );
+    for (final parts in [
+      [silent, io],
+      [io, silent],
+    ]) {
+      final sum = StopCensus.sum(parts);
+      expect(sum.droppedUnread, isNull);
+      expect(sum.lost, 3);
+      expect(sum.hasLosses, isTrue);
+      expect(sum.summary, endsWith(', known as lost 3'));
+      // Also in the sum of sums.
+      expect(StopCensus.sum([sum, silent]).lost, 3);
+    }
+    expect(StopCensus.sum([io, io]).lost, 6);
+  });
+
+  for (final knows in ['nothing', 'its connections', 'every end']) {
+    test('an upgrade that fails after the stop came into it is none, on a '
+        'transport that knows $knows', () async {
+      addTearDown(() => ServerEngine.webSocketUpgradeOverride = null);
+      final taken = Completer<void>();
+      final fails = Completer<void>();
+      ServerEngine.webSocketUpgradeOverride =
+          (
+            request, {
+            compression = CompressionOptions.compressionDefault,
+            maxPayloadLength,
+          }) async {
+            await request.response.detachSocket();
+            taken.complete();
+            await fails.future;
+            throw const SocketException('no');
+          };
+      await serve(isCounted: knows != 'nothing');
+      if (knows == 'every end') {
+        transport.census = (engine, elapsed, {required isTimedOut}) =>
+            StopCensus(
+              engine: engine,
+              elapsed: elapsed,
+              isTimedOut: isTimedOut,
+              open: 0,
+              accepted: 0,
+              answered: 0,
+              refused: 0,
+              idleClosed: 0,
+              neverUsed: 0,
+              gone: 0,
+              upgraded: 0,
+              droppedWaiting: 0,
+              droppedUnread: 0,
+              droppedHandling: 0,
+              writeFailed: 0,
+              unresolved: 0,
+            );
+      }
+      await transport.upgrade('/ws');
+      await taken.future;
+      final stopping = engine.stop();
+      fails.complete();
+      await stopping;
+      final census = engine.stopCensus!;
+      expect(census.upgraded, 0);
+      expect(census.open, knows == 'nothing' ? null : 1);
+      if (knows == 'every end') {
+        expect(census.writeFailed, 1);
+        expect(census.unresolved, 0);
+      }
+    });
+  }
+
   test('one that does not count, with a request cut off: a warning, for '
       'nobody knows', () async {
     await serve(isCounted: false);
@@ -393,6 +483,18 @@ final class _Transport implements ServerTransport {
     open.add(exchange);
     _onExchange(exchange);
     return exchange.answer.future;
+  }
+
+  /// Asks for a WebSocket on [target], on a connection of the system.
+  Future<void> upgrade(String target) async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final client = await Socket.connect(server.address, server.port);
+    addTearDown(client.destroy);
+    client.done.ignore();
+    // Closed by the server.
+    // ignore: close_sinks
+    final socket = await server.first;
+    _onExchange(_Handshake(this, Uri.parse(target), socket));
   }
 
   @override
@@ -527,4 +629,23 @@ final class _Exchange implements ServerTransportExchange {
 
   @override
   void abort() {}
+}
+
+final class _Handshake extends _Exchange implements ServerTransportUpgradable {
+  _Handshake(super.transport, super.target, this._socket)
+    : super(hasLeft: false, fails: false);
+
+  final Socket _socket;
+
+  @override
+  Headers get headers => Headers(const {
+    'host': 'localhost',
+    'connection': 'Upgrade',
+    'upgrade': 'websocket',
+    'sec-websocket-version': '13',
+    'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+  });
+
+  @override
+  Socket detach(List<int> head) => _socket..add(head);
 }

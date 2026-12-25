@@ -44,8 +44,8 @@ final class StopCensus {
   });
 
   /// That of all [parts] together: a number that one of them does not know is
-  /// not known. They stopped at the same time, so the longest took as long as
-  /// all.
+  /// not known, but what the others know as [lost] stays so. They stopped at
+  /// the same time, so the longest took as long as all.
   factory StopCensus.sum(Iterable<StopCensus> parts) {
     int? sum(int? Function(StopCensus part) of) {
       var all = 0;
@@ -59,7 +59,8 @@ final class StopCensus {
       return all;
     }
 
-    return StopCensus(
+    return _Sum(
+      lost: parts.fold(0, (all, part) => all + part.lost),
       engine: {for (final part in parts) part.engine}.join(', '),
       elapsed: parts.fold(
         Duration.zero,
@@ -230,6 +231,33 @@ final class StopCensus {
   }
 }
 
+/// [StopCensus.sum]. Its numbers do not tell what is [lost]: that of a worker
+/// which knows is in none of them when another one does not.
+final class _Sum extends StopCensus {
+  const _Sum({
+    required this.lost,
+    required super.engine,
+    required super.elapsed,
+    required super.isTimedOut,
+    super.open,
+    super.accepted,
+    super.answered,
+    super.refused,
+    super.idleClosed,
+    super.neverUsed,
+    super.gone,
+    super.upgraded,
+    super.droppedWaiting,
+    super.droppedUnread,
+    super.droppedHandling,
+    super.writeFailed,
+    super.unresolved,
+  });
+
+  @override
+  final int lost;
+}
+
 /// How a connection ended: see the fields of [StopCensus].
 @internal
 enum ConnectionEnd {
@@ -394,6 +422,9 @@ final class TransportEnds {
   /// Those that have left the transport to become WebSockets, and are none of
   /// the server's yet. A stop may begin in between.
   final Set<ServerTransportExchange> _leaving = {};
+
+  /// How many of them, counted as upgraded when the stop began, became none.
+  int _notUpgraded = 0;
   int? _droppedHandling;
   int? _unresolved;
 
@@ -443,6 +474,11 @@ final class TransportEnds {
 
   /// The last request of a connection, [exchange], ended as [end].
   void count(ServerTransportExchange exchange, ConnectionEnd end) {
+    if (_isCounting && end != .upgraded && _leaving.contains(exchange)) {
+      _upgraded--;
+      _notUpgraded++;
+      return;
+    }
     if (!_isCounting ||
         (_ask((counted) => counted.hasLeft(exchange)) ?? false)) {
       return;
@@ -511,11 +547,11 @@ final class TransportEnds {
           idleClosed: 0,
           neverUsed: 0,
           gone: 0,
-          upgraded: _webSockets,
+          upgraded: _webSockets - _notUpgraded,
           droppedWaiting: 0,
           droppedUnread: 0,
           droppedHandling: 0,
-          writeFailed: 0,
+          writeFailed: _notUpgraded,
           unresolved: 0,
         ),
       ]);
