@@ -271,7 +271,7 @@ final class ActivityLogger {
     }
     activity.setAttr(
       'description',
-      _replacePlaceholders(
+      await _replacePlaceholders(
         activity.hasAttribute('description')
             ? activity.description
             : description,
@@ -310,31 +310,53 @@ final class ActivityLogger {
     }
   }
 
+  static final RegExp _placeholder = RegExp(
+    r':[a-z0-9._-]+(?<![.])',
+    caseSensitive: false,
+  );
+
   /// `:subject.name`, `:causer.email`, `:properties.ip`: Spatie's pattern,
   /// left as it is when the value is missing.
-  static String _replacePlaceholders(
+  static Future<String> _replacePlaceholders(
     String description, {
     Model? subject,
     Model? causer,
     Map<String, Object?> properties = const {},
-  }) => description.replaceAllMapped(
-    RegExp(r':[a-z0-9._-]+(?<![.])', caseSensitive: false),
-    (match) {
+  }) async {
+    final values = <String, Object?>{};
+    for (final match in _placeholder.allMatches(description)) {
       final text = match[0]!;
-      final dot = text.indexOf('.');
-      if (dot < 0) {
-        return text;
+      final path = text.substring(1).split('.');
+      if (path.length > 1 && !values.containsKey(text)) {
+        values[text] = await _valueAt(switch (path.first) {
+          'subject' => subject,
+          'causer' => causer,
+          'properties' => properties,
+          _ => null,
+        }, path.sublist(1));
       }
-      final root = switch (text.substring(1, dot)) {
-        'subject' => subject,
-        'causer' => causer,
-        'properties' => properties,
-        _ => null,
-      };
-      final value = dataGet(root, text.substring(dot + 1));
-      return value == null ? text : '$value';
-    },
-  );
+    }
+    return description.replaceAllMapped(
+      _placeholder,
+      (match) => '${values[match[0]] ?? match[0]}',
+    );
+  }
+
+  /// The value at [path] of [root]. A relation on the way
+  /// (`:subject.author.name`) is loaded when it was not, as reading it does
+  /// in Laravel.
+  static Future<Object?> _valueAt(Object? root, List<String> path) async {
+    var holder = root;
+    var at = 0;
+    while (holder is Model &&
+        at < path.length - 1 &&
+        holder.modelDefinition.relationNames.contains(path[at])) {
+      final relation = path[at++];
+      await holder.loadMissing([relation]);
+      holder = holder.related<Object?>(relation);
+    }
+    return dataGet(holder, path.sublist(at).join('.'));
+  }
 }
 
 /// [properties] as Spatie's `collection` cast stores them: an empty

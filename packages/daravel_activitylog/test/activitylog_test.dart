@@ -953,4 +953,24 @@ void activitylogTests({String? databaseUrl}) {
       expect(logged.description, '1.2.3.4 yes 2026-01-02T03:04:05.000000Z');
     });
   });
+
+  test('placeholders load the relations they name', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final ana = await User.definition.query().create({'name': 'Ana'});
+      final exam = await assessment({'title': 'Exam', 'author_id': ana.id});
+      final orphan = await assessment({'title': 'Exam'});
+      Future<String?> log(Assessment subject, String text) async =>
+          (await activity().performedOn(subject).log(text))?.description;
+      expect(await log(exam, 'by :subject.author.name'), 'by Ana');
+      expect(
+        await log(orphan, 'by :subject.author.name'),
+        'by :subject.author.name',
+      );
+      expect(
+        await log(exam, 'by :subject.nobody.name'),
+        'by :subject.nobody.name',
+      );
+    });
+  });
 }

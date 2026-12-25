@@ -99,6 +99,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `LOG_STACK=daily` keeps every line of a server with several isolates or processes. Each of them wrote where it had left off, over the lines of the others, without an error or a count: with two of them and 1,500 lines a second 37 to 48 % of the lines were missing in our test. The writers of a file take turns now. One isolate alone lost nothing.
 - Activity log: `forceDelete()` is logged, as `deleted` with the old values, as in Spatie. It left no activity: Laravel fires `deleted` for it too, Daravel events of its own.
 - Activity log: `:properties.*` in a description has the value that is stored, as in Spatie. What a `tap()` had added stayed the placeholder, and a date was written as `2026-01-02 03:04:05.000Z`, not as `2026-01-02T03:04:05.000000Z`.
+- Activity log: a placeholder may go through a relation (`:subject.author.name`), as in Spatie. The description kept the placeholder. The relation is loaded when it was not, and the model holds it afterwards, as in Laravel.
 
 ## 1.33.1
 
