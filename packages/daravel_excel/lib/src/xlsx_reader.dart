@@ -142,7 +142,7 @@ final class XlsxReader {
               // Once for each `<si>`: no copy of the text for a lone `</si>`.
               case 'si' when inItem:
                 inItem = false;
-                shared.add(text.toString());
+                shared.add(unescapeControls(text.toString()));
               case 'rPh':
                 phonetic--;
               case 't':

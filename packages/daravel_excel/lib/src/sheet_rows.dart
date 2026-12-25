@@ -198,7 +198,7 @@ final class SheetRows {
             ? _shared[index]
             : null;
       case 'inlineStr':
-        return _inline.toString();
+        return unescapeControls(_inline.toString());
       case 'str' || 'e':
         return raw;
       case 'b':
@@ -235,3 +235,16 @@ final class SheetRows {
 
   static bool _isDigit(int c) => c >= 0x30 && c <= 0x39;
 }
+
+final RegExp _escapedControl = RegExp(r'_x00(0[1-8BCEF]|1[0-9A-F])_');
+
+/// [text] of a shared or an inline string with the control characters that XML
+/// cannot hold, which Excel writes as `_x000B_`. Those that PhpSpreadsheet
+/// reads (its `controlCharacterOOXML2PHP`), but for the NUL: PostgreSQL stores
+/// none, so `_x0000_` stays text.
+String unescapeControls(String text) => text.contains('_x00')
+    ? text.replaceAllMapped(
+        _escapedControl,
+        (match) => String.fromCharCode(int.parse(match[1]!, radix: 16)),
+      )
+    : text;

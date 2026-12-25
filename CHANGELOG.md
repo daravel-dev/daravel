@@ -101,6 +101,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Activity log: `:properties.*` in a description has the value that is stored, as in Spatie. What a `tap()` had added stayed the placeholder, and a date was written as `2026-01-02 03:04:05.000Z`, not as `2026-01-02T03:04:05.000000Z`.
 - Activity log: a placeholder may go through a relation (`:subject.author.name`), as in Spatie. The description kept the placeholder. The relation is loaded when it was not, and the model holds it afterwards, as in Laravel.
 - Excel: a text of more than 32,767 characters or a sheet title of more than 31 that would be cut in the middle of an emoji is cut in front of it. The file had a broken character there.
+- Excel: a control character that Excel escaped in a text of an XLSX file (`_x000B_`) is read as that character, as by Laravel Excel. The import got the escape as text. `_x0000_` stays text, since PostgreSQL stores no NUL.
 
 ## 1.33.1
 
