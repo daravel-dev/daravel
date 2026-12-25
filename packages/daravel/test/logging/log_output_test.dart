@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
@@ -14,6 +15,15 @@ LogRecord record(DateTime time, String message) => LogRecord(
   message: message,
   channel: 'daily',
 );
+
+Future<void> _logMany(String directory, DateTime day, int isolate) async {
+  final handler = DailyFileHandler(directory);
+  for (var i = 0; i < 100; i++) {
+    handler.handle(record(day, '$isolate-$i'));
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+  await handler.close();
+}
 
 List<String> messagesIn(File file) => [
   for (final line in file.readAsLinesSync())
@@ -72,16 +82,32 @@ void main() {
       handler
         ..handle(record(day, 'kept 1'))
         ..handle(record(day, 'kept 2'));
+      await handler.flush();
+      // By another process, while this one has the file open.
+      file.writeAsStringSync('{"mess', mode: FileMode.append);
+      handler.handle(record(day, 'kept 3'));
       await handler.close();
       final lines = file.readAsLinesSync();
       expect(lines.take(2), ['{"message":"whole"}', '{"message":"to']);
+      expect(lines.removeAt(4), '{"mess');
       expect(
         [
           for (final line in lines.skip(2))
             (jsonDecode(line) as Map<String, Object?>)['message'],
         ],
-        ['kept 1', 'kept 2'],
+        ['kept 1', 'kept 2', 'kept 3'],
       );
+    });
+
+    test('isolates that write to one file lose no line', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final path = dir.path;
+      await Future.wait([
+        for (var i = 0; i < 4; i++) Isolate.run(() => _logMany(path, day, i)),
+      ]);
+      final lines = messagesIn(File(DailyFileHandler(path).pathFor(day)));
+      expect(lines, hasLength(400));
+      expect(lines.toSet(), hasLength(400));
     });
 
     test('several writers of one file, as the isolates and processes of a '

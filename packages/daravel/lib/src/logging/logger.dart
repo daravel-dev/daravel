@@ -592,7 +592,6 @@ final class DailyFileHandler implements LogHandler {
       path = p.join(place, p.basename(path));
     }
     var file = _file;
-    var opened = false;
     if (file == null || path != _currentDate) {
       final retryAt = _retryAt;
       if (retryAt != null && DateTime.now().isBefore(retryAt)) {
@@ -604,7 +603,6 @@ final class DailyFileHandler implements LogHandler {
         await Directory(p.dirname(path)).create(recursive: true);
         file = await File(path).open(mode: FileMode.append);
         _turns = await _turnsOf(file.path);
-        opened = true;
         if (_root != null) {
           _follow();
         }
@@ -622,7 +620,7 @@ final class DailyFileHandler implements LogHandler {
       _prune(p.dirname(path));
     }
     try {
-      await _atTheEnd(file, bytes, opened: opened);
+      await _atTheEnd(file, bytes);
     } catch (error) {
       _fail(path, error);
       await _closeFile();
@@ -634,11 +632,7 @@ final class DailyFileHandler implements LogHandler {
   /// the end once, when the file is opened, and the other isolates and
   /// processes of the server write the same file: without a turn for each,
   /// they write over the lines of one another.
-  Future<void> _atTheEnd(
-    RandomAccessFile file,
-    Uint8List bytes, {
-    required bool opened,
-  }) async {
+  Future<void> _atTheEnd(RandomAccessFile file, Uint8List bytes) async {
     final turns = _turns;
     var mine = false;
     try {
@@ -647,11 +641,13 @@ final class DailyFileHandler implements LogHandler {
       // No locks to be had here (some network file systems): without one.
     }
     try {
-      if (opened && await _endsTorn(file)) {
+      final end = await file.length();
+      if (end != _end && await _isTorn(file, end)) {
         bytes = Uint8List.fromList([0x0a, ...bytes]);
       }
-      await file.setPosition(await file.length());
+      await file.setPosition(end);
       await file.writeFrom(bytes);
+      _end = end + bytes.length;
     } finally {
       if (mine) {
         await turns!.unlock();
@@ -674,19 +670,19 @@ final class DailyFileHandler implements LogHandler {
   /// middle of its own, writes without one.
   static const Duration _turnTimeout = Duration(seconds: 2);
 
-  /// Whether [file] ends inside a line: a full disk or a kill cut the last
-  /// write short. The next line would continue it, and be lost as well.
-  static Future<bool> _endsTorn(RandomAccessFile file) async {
-    try {
-      final length = await file.length();
-      if (length == 0) {
-        return false;
-      }
-      await file.setPosition(length - 1);
-      return await file.readByte() != 0x0a;
-    } on FileSystemException {
-      return false; // no plain file: nothing to read back
+  /// Where the last write of this handler ended. When [_file] ends elsewhere
+  /// now, somebody else wrote the last line.
+  int? _end;
+
+  /// Whether [file] ends at [end] inside a line: a full disk or a kill cut
+  /// the last write short. The next line would continue it, and be lost as
+  /// well.
+  static Future<bool> _isTorn(RandomAccessFile file, int end) async {
+    if (end == 0) {
+      return false;
     }
+    await file.setPosition(end - 1);
+    return await file.readByte() != 0x0a;
   }
 
   static String? _name(RandomAccessFile? file) =>
@@ -741,6 +737,7 @@ final class DailyFileHandler implements LogHandler {
     final turns = _turns;
     _file = null;
     _turns = null;
+    _end = null;
     _currentDate = null;
     try {
       await turns?.close();
