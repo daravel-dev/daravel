@@ -153,6 +153,7 @@ Unlike those above, these change what the client does.
 | `src/mysql_client/pool.dart`, `exception.dart` | When `onConnectionOpen` throws `OpenAnotherException`, the pool opens a second connection in the same place, once (`_open`; `shared_reads_test.dart`, Daravel's own). | What the driver asks a new connection can end it behind a proxy, and the query that needed it failed. |
 | `src/mysql_client/pool.dart` | `SET time_zone` and `onConnectionOpen` of a new connection have `timeoutMs` as well; past it, its socket is closed (`opening_that_hangs_test.dart`, Daravel's own). | A server that stopped answering after the login kept the place in the pool for ever. |
 | `src/mysql_client/pool.dart` | A connection whose `SET time_zone` or `onConnectionOpen` throws is closed (`_open`; `opening_that_fails_test.dart`, Daravel's own). | Upstream kept its socket open, in no list: each attempt left one more session on the server. |
+| `src/mysql_client/pool.dart` | The `SELECT 1` that a connection is asked after `idleTestThreshold` has `timeoutMs`, as the one after an error had (`rested_connection_hangs_test.dart`, Daravel's own). | A server that says nothing any more would keep the connection's place in the pool. |
 | `src/mysql_client/pool.dart` | The new `closeForGood()`: `close()`, after which the pool opens nothing (`shared_reads_test.dart`, Daravel's own). | A task that still waited when the pool closed was given a new connection, which nobody closed. Upstream's `close()` lets the pool be used again. |
 
 ### Tests (`test/wire/`)

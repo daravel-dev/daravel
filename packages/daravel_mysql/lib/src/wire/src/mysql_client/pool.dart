@@ -661,7 +661,11 @@ class MySQLConnectionPool {
 
     if (pooled.idleAge >= idleTestThreshold) {
       try {
-        await pooled.connection.execute('SELECT 1');
+        // Daravel: with a limit, as after an error. A server that says nothing
+        // would keep this place of the pool.
+        await pooled.connection
+            .execute('SELECT 1')
+            .timeout(Duration(milliseconds: timeoutMs));
         pooled.lastUsed = DateTime.now();
       } catch (_) {
         return false;
