@@ -917,6 +917,27 @@ void main() {
     );
     expect(columnIndex('aaa'), 702);
   });
+
+  test(
+    'a text or a title that is too long is not cut inside an emoji',
+    () async {
+      final writer = XlsxWriter()
+        ..startSheet('😀' * 20)
+        ..addRow(['${'a' * 32766}😀'])
+        ..startSheet('😀' * 20);
+      writer.finish();
+      final reader = await XlsxReader.open(
+        RandomAccessSource.bytes([for (final chunk in writer.take()) ...chunk]),
+      );
+      expect(
+        [for (final sheet in reader.sheets) sheet.name],
+        ['😀' * 15, '${'😀' * 14} 1'],
+      );
+      final rows = await reader.rows(reader.sheets.first).toList();
+      expect(rows.single.cells.single, 'a' * 32766);
+      await reader.close();
+    },
+  );
 }
 
 /// An XLSX of [rows] written by the package (the interop script checks
