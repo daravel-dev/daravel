@@ -15,6 +15,9 @@ void main() {
     app = createApp(
       env: {
         'APP_ENV': 'testing',
+        // An .env made from the example turns it on, and then no
+        // application of production starts.
+        'APP_DEBUG': 'false',
         'DB_DATABASE': ':memory:',
         'QUEUE_CONNECTION': 'database',
         'HORIZON_ALLOW_SQLITE': 'true',
