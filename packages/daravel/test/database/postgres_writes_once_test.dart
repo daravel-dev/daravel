@@ -436,8 +436,10 @@ GRANT ALL ON once_work, once_work_id_seq, once_row, once_log, once_dial TO $role
             (trace ?? '').contains('once_trouble') =>
       true,
     // The last words of the server or of the pooler, of a login that broke off
-    // (28P01) and of a statement that was not handed on (08P01).
-    QueryException(previous: final pg.ServerException last) =>
+    // (28P01) and of a statement that was not handed on (08P01). Of the first
+    // login of an application they come as they are.
+    QueryException(previous: final pg.ServerException last) ||
+    final pg.ServerException last =>
       proxy != null && last.severity == pg.Severity.fatal,
     _ => false,
   };
