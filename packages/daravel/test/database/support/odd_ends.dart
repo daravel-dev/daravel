@@ -331,6 +331,10 @@ const _sqlite = {
   'COMMIT; SAVEPOINT a; {m}; ROLLBACK TO a; RELEASE a': 'c s w t l',
   'COMMIT; SAVEPOINT a; {m}; ROLLBACK': 'c s w r',
   'ROLLBACK; SAVEPOINT a; {m}; RELEASE a': 'r s w l',
+  'ROLLBACK; SAVEPOINT a; {m}; ROLLBACK TO a; RELEASE a': 'r s w t l',
+  'ROLLBACK; SAVEPOINT a; SAVEPOINT b; {m}; RELEASE b': 'r s s w l',
+  'ROLLBACK; SAVEPOINT a; SAVEPOINT b; {m}; RELEASE b; RELEASE a':
+      'r s s w l l',
   'SAVEPOINT a; RELEASE a; {m}': 's l w',
   'SAVEPOINT a; COMMIT; BEGIN; {m}': 's c b w',
 };
@@ -653,7 +657,7 @@ final class _Model {
         }
         _savepoints.removeLast();
         if (_isOfSavepoint && _savepoints.isEmpty) {
-          _close(isSaved: true);
+          _commit(_End.saved);
         }
     }
     return true;

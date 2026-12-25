@@ -4,7 +4,8 @@ import 'query_executor.dart';
 /// `DB.transaction`, and not left to guess it by the text of a statement, which
 /// an application may send as well. Daravel's PostgreSQL client sends them with
 /// the statement that comes next; the MySQL driver knows what became of them
-/// when a `CREATE` has committed.
+/// when a `CREATE` has committed, and SQLite's that none of them is an end by
+/// the body.
 abstract interface class SavepointExecutor {
   /// `SAVEPOINT` [name].
   Future<void> savepoint(String name);

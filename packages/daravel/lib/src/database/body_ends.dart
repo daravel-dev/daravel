@@ -225,7 +225,9 @@ final class BodyEnds {
     } else {
       _state = lost.lastOrNull ?? ended.lastOrNull ?? worlds.last;
     }
-    _state.isOpen = isOpen ?? _state.isOpen;
+    if (isOpen != null) {
+      _state.agree(isOpen: isOpen); // As it has it already.
+    }
   }
 
   /// The statement behind those with [answers] has failed.
@@ -447,11 +449,11 @@ final class _State {
       final kinds = {for (final step in _unsure) step.kind};
       if (kinds.contains(EndStepKind.mayEnd) || kinds.isEmpty) {
         end(BodyEnd.unknown, _unsure.lastOrNull?.name);
-      } else if (kinds.contains(EndStepKind.maySave)) {
+      } else {
+        // Also the RELEASE of a savepoint that has begun one on SQLite: it
+        // saves, as the COMMIT behind a BEGIN does.
         end(BodyEnd.saved, _unsure.last.name);
       }
-      // Else one that a savepoint of SQLite began was released: the end before
-      // it stays the last.
     }
     _unsure.clear();
     this.isOpen = isOpen;

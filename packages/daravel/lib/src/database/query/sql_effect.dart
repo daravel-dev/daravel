@@ -284,11 +284,11 @@ abstract final class SqlEffect {
       return EndStep(EndStepKind.begins, name: name);
     }
     if (dialect == SqlDialect.sqlite) {
-      return EndStep(switch (first) {
-        'savepoint' => EndStepKind.setsSavepoint,
-        'release' => EndStepKind.releases,
-        _ => EndStepKind.none,
-      });
+      return switch (first) {
+        'savepoint' => const EndStep(EndStepKind.setsSavepoint),
+        'release' => const EndStep(EndStepKind.releases, name: 'RELEASE'),
+        _ => const EndStep(EndStepKind.none),
+      };
     }
     if (isMySql &&
         isCertain &&
@@ -785,7 +785,8 @@ enum EndStepKind {
   /// SQLite's `SAVEPOINT`, which begins a transaction where none is open.
   setsSavepoint,
 
-  /// SQLite's `RELEASE`, which ends the transaction that a savepoint began.
+  /// SQLite's `RELEASE`, which saves and ends the transaction that a savepoint
+  /// began.
   releases,
 
   /// It may end the transaction, and saves it then.

@@ -16,6 +16,7 @@ import 'column_rows.dart';
 import 'database_config.dart';
 import 'orm/casts.dart' show formatDateTime;
 import 'query_executor.dart';
+import 'savepoint_executor.dart';
 import 'statement_cache.dart';
 import 'transaction_level.dart';
 
@@ -40,6 +41,7 @@ final class SqliteDriver
         RetryableErrors,
         AdvisoryLockingDriver,
         UnpreparedExecutor,
+        SavepointExecutor,
         SeenEnds {
   /// SQLITE_CONSTRAINT_UNIQUE (2067) and SQLITE_CONSTRAINT_PRIMARYKEY
   /// (1555), as Laravel matches "UNIQUE constraint failed".
@@ -616,7 +618,15 @@ final class SqliteDriver
   /// SQL holding no statement (empty, blanks, a comment, `;`) without
   /// bindings does nothing, as `sqlite3_exec` did; the result is whether a
   /// statement ran.
-  bool _runOne(Database db, String sql, List<Object?> bindings) {
+  ///
+  /// With [isOwn] it sets, releases or goes back to a savepoint of
+  /// `DB.transaction`.
+  bool _runOne(
+    Database db,
+    String sql,
+    List<Object?> bindings, {
+    bool isOwn = false,
+  }) {
     final PreparedStatement statement;
     try {
       statement = _oneStatement(sql, () => db.prepare(sql, checkNoTail: true));
@@ -629,14 +639,45 @@ final class SqliteDriver
     try {
       statement.execute(_normalize(bindings));
     } on SqliteException catch (error) {
-      _noteFailed(sql, error);
+      isOwn ? _noteGone(error) : _noteFailed(sql, error);
       rethrow;
     } finally {
       statement.close();
     }
-    _noteRan(sql);
+    isOwn ? _noteOwn() : _noteRan(sql);
     return true;
   }
+
+  /// Notes that a statement for a savepoint of `DB.transaction` has run. Behind an
+  /// end that the body has sent it begins a transaction as well, and ends it;
+  /// but that is no end by the body, whose last one stays what counts.
+  void _noteOwn() {
+    if (_activeDone != null) {
+      _ends.isOpen = !_opened.autocommit;
+    }
+  }
+
+  Future<void> _runOwn(String sql) async {
+    if (_mustWait) {
+      await _waitTurn();
+    }
+    _ensureWanted();
+    _runOne(_database, sql, const [], isOwn: true);
+  }
+
+  @internal
+  @override
+  Future<void> savepoint(String name) => _runOwn('SAVEPOINT $name');
+
+  @internal
+  @override
+  Future<void> releaseSavepoint(String name) =>
+      _runOwn('RELEASE SAVEPOINT $name');
+
+  @internal
+  @override
+  Future<void> rollbackToSavepoint(String name) =>
+      _runOwn('ROLLBACK TO SAVEPOINT $name');
 
   /// Refuses [sql] holding a NUL character before `package:sqlite3` sees
   /// it: its statement loop stopped advancing at the NUL and spun for ever

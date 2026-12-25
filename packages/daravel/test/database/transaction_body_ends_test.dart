@@ -62,12 +62,113 @@ void main() {
           reason: '$body',
         );
       }
-      // The end before it stays the last.
-      expect(
-        await bodyEnd(db, 'ends', ['ROLLBACK; $both']),
-        'ended [2] undone',
-      );
     });
+
+    test('a savepoint behind a ROLLBACK saves with its RELEASE, as a BEGIN does '
+        'with its COMMIT', () async {
+      const insert = 'INSERT INTO {t} VALUES (2)';
+      for (final (body, end) in [
+        (['ROLLBACK; BEGIN; $insert; COMMIT'], 'done [2] committed'),
+        (['ROLLBACK; SAVEPOINT a; $insert; RELEASE a'], 'done [2] committed'),
+        (
+          ['ROLLBACK', 'SAVEPOINT a', insert, 'RELEASE a'],
+          'done [2] committed',
+        ),
+        (
+          [
+            for (final sql in ['ROLLBACK', 'SAVEPOINT a', insert, 'RELEASE a'])
+              'one: $sql',
+          ],
+          'done [2] committed',
+        ),
+        // One in another: only the outer one saves, by its own RELEASE.
+        (
+          ['ROLLBACK; SAVEPOINT a; SAVEPOINT b; $insert; RELEASE b; RELEASE a'],
+          'done [2] committed',
+        ),
+        (
+          ['ROLLBACK; SAVEPOINT a; SAVEPOINT b', insert, 'RELEASE a'],
+          'done [2] committed',
+        ),
+        (
+          ['ROLLBACK; SAVEPOINT a; SAVEPOINT b; $insert; RELEASE b'],
+          'ended [] undone',
+        ),
+        // Going back ends nothing.
+        (
+          ['ROLLBACK; BEGIN; SAVEPOINT a; $insert; ROLLBACK TO a; COMMIT'],
+          'done [] committed',
+        ),
+        (
+          ['ROLLBACK; SAVEPOINT a; $insert; ROLLBACK TO a; RELEASE a'],
+          'done [] committed',
+        ),
+        (['ROLLBACK; SAVEPOINT a; $insert; ROLLBACK TO a'], 'ended [] undone'),
+        // The last end counts here too.
+        (['ROLLBACK; SAVEPOINT a; $insert; ROLLBACK'], 'ended [] undone'),
+        (
+          ['ROLLBACK; SAVEPOINT a; $insert; RELEASE a; BEGIN; ROLLBACK'],
+          'ended [2] undone',
+        ),
+        // Of the transaction itself it is only a savepoint.
+        (['SAVEPOINT a; $insert; RELEASE a; ROLLBACK'], 'ended [] undone'),
+      ]) {
+        expect(await bodyEnd(db, 'ends', body), end, reason: '$body');
+      }
+    });
+
+    test(
+      'the savepoint of a DB.transaction within is none of the body',
+      () async {
+        Future<String> end(Future<void> Function() body) async {
+          await db.table('ends').delete();
+          final heard = <String>[];
+          String end;
+          try {
+            await db.transaction(() async {
+              await db.afterCommit(() => heard.add('committed'));
+              db.afterRollback(() => heard.add('undone'));
+              await db.table('ends').insert({'n': 1});
+              await body();
+            });
+            end = 'done';
+          } on StateError {
+            end = 'ended';
+          }
+          final rows = [
+            for (final row in await db.table('ends').get()) row['n'],
+          ];
+          return '$end $rows ${heard.join(', ')}';
+        }
+
+        Future<void> within() =>
+            db.transaction(() => db.table('ends').insert({'n': 2}));
+
+        // Nobody has asked for the loss of the first row to be a success.
+        expect(
+          await end(() async {
+            await db.unprepared('ROLLBACK');
+            await within();
+          }),
+          'ended [2] undone',
+        );
+        expect(
+          await end(() async {
+            await db.unprepared('COMMIT');
+            await within();
+          }),
+          'done [1, 2] committed',
+        );
+        expect(
+          await end(() async {
+            await db.unprepared('ROLLBACK; SAVEPOINT a');
+            await within();
+            await db.unprepared('RELEASE a');
+          }),
+          'done [2] committed',
+        );
+      },
+    );
 
     test('a ROLLBACK that SQLite refuses is an error as elsewhere', () async {
       for (final body in [

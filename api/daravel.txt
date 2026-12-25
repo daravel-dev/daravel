@@ -18208,7 +18208,7 @@ type SqlDialect enum
 type SqlFragment extension type (String) implements String
 type SqlIdentifier extension type (String) implements String
 type SqlTextException sealed class implements Exception
-type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, MissingTableErrors, QueryErrors, RetryableErrors, SeenEnds, UnpreparedExecutor
+type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, MissingTableErrors, QueryErrors, RetryableErrors, SavepointExecutor, SeenEnds, UnpreparedExecutor
 type SqliteQueryGrammar final class extends QueryGrammar
 type SqliteReplicator final class
 type SqliteSchemaGrammar final class extends SchemaGrammar
