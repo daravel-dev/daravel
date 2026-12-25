@@ -331,6 +331,32 @@ void main() {
     });
   });
 
+  test(
+    'a job of an unknown name has its record before the worker goes on',
+    () async {
+      await app.run(() async {
+        final store = _Records(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        final processor = JobProcessor(
+          registry: JobRegistry(const []),
+          events: EventDispatcher(),
+          failedJobs: store,
+          container: app.container,
+        );
+        await Queue.push(const Once());
+        final queue = Queue.connection();
+        final outcome = await processor.process(
+          queue,
+          (await queue.pop('default'))!,
+        );
+        expect(outcome, JobOutcome.failed);
+        expect(await store.all(), hasLength(1));
+        expect(await queue.size('default'), 0);
+      });
+    },
+  );
+
   test('an error that stays ends the tries of that transaction soon: the job '
       'keeps its row and has no record without it', () async {
     await app.run(() => Queue.push(const Broken()));

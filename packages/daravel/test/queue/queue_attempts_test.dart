@@ -129,6 +129,74 @@ final class Limited extends Job {
       log.add('limited:${ctx.attempt}');
 }
 
+/// One a second; each other one waits ten minutes, not for that second.
+final class LimitedLong extends Job {
+  const LimitedLong();
+  @override
+  String get jobName => 'limited-long';
+  @override
+  int get tries => 4;
+  @override
+  List<JobMiddleware> get middleware => const [
+    RateLimitedJob(
+      'long',
+      maxAttempts: 1,
+      decay: Duration(seconds: 1),
+      releaseAfter: Duration(minutes: 10),
+    ),
+  ];
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async => log.add('limited-long');
+}
+
+/// Its id is free again once it ran.
+final class UniqueForGood extends Job {
+  const UniqueForGood();
+  @override
+  String get jobName => 'unique-for-good';
+  @override
+  String? get uniqueId => 'x';
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async {}
+}
+
+/// Fails four times, a minute apart.
+final class BackingOff extends Job {
+  const BackingOff();
+  @override
+  String get jobName => 'backing-off';
+  @override
+  int get tries => 4;
+  @override
+  List<Duration> get backoff => const [Duration(minutes: 1)];
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async {
+    log.add('backing-off:${ctx.attempt}');
+    throw StateError('not yet');
+  }
+}
+
+/// Its id is free again ten minutes after a push, run or not.
+final class UniqueForAWhile extends Job {
+  const UniqueForAWhile();
+  @override
+  String get jobName => 'unique-for-a-while';
+  @override
+  String? get uniqueId => 'x';
+  @override
+  Duration get uniqueFor => const Duration(minutes: 10);
+  @override
+  Map<String, Object?> toJson() => const {};
+  @override
+  Future<void> handle(JobContext ctx) async {}
+}
+
 /// Runs for two minutes at most: longer than a small retry_after.
 final class Long extends Job {
   const Long();
@@ -226,6 +294,10 @@ final List<JobDefinition> definitions = [
   JobDefinition('throwing', (_) => const Throwing()),
   JobDefinition('deadline', (_) => const Deadline()),
   JobDefinition('limited', (_) => const Limited()),
+  JobDefinition('limited-long', (_) => const LimitedLong()),
+  JobDefinition('unique-for-a-while', (_) => const UniqueForAWhile()),
+  JobDefinition('unique-for-good', (_) => const UniqueForGood()),
+  JobDefinition('backing-off', (_) => const BackingOff()),
   JobDefinition('long', (_) => const Long()),
   JobDefinition('plain', (j) => Plain(j['name']! as String)),
   JobDefinition('impossible', (_) => const Impossible()),
@@ -281,6 +353,67 @@ void main() {
       gate.complete();
       expect(await lateOutcome.future, isA<OperationCancelledException>());
       expect(await DB.table('notes').count(), 0);
+    });
+  });
+
+  test('a rate-limited job with releaseAfter waits that long', () async {
+    addTearDown(Clock.restore);
+    await boot('memory');
+    await app!.run(() async {
+      await Queue.push(const LimitedLong());
+      await Queue.push(const LimitedLong());
+      const untilEmpty = WorkerOptions(stopWhenEmpty: true);
+      await QueueWorker(Queue.manager).run(untilEmpty);
+      expect(log, ['limited-long']);
+      Clock.travel(const Duration(minutes: 9));
+      await QueueWorker(Queue.manager).run(untilEmpty);
+      expect(log, hasLength(1), reason: 'not yet');
+      Clock.travel(const Duration(minutes: 2));
+      await QueueWorker(Queue.manager).run(untilEmpty);
+      expect(log, hasLength(2));
+    });
+  });
+
+  test('uniqueFor frees the id of a job that never ran', () async {
+    addTearDown(Clock.restore);
+    await boot('memory');
+    await app!.run(() async {
+      Future<int> queued() async {
+        await Queue.push(const UniqueForAWhile());
+        return Queue.connection().size('default');
+      }
+
+      expect(await queued(), 1);
+      Clock.travel(const Duration(minutes: 9));
+      expect(await queued(), 1, reason: 'still the only one');
+      Clock.travel(const Duration(minutes: 2));
+      expect(await queued(), 2);
+    });
+  });
+
+  test('without uniqueFor the id stays taken while the job waits', () async {
+    addTearDown(Clock.restore);
+    await boot('memory');
+    await app!.run(() async {
+      await Queue.push(const UniqueForGood());
+      Clock.travel(const Duration(days: 2));
+      await Queue.push(const UniqueForGood());
+      expect(await Queue.connection().size('default'), 1);
+    });
+  });
+
+  test('the last backoff counts for every further try', () async {
+    addTearDown(Clock.restore);
+    await boot('memory');
+    await app!.run(() async {
+      await Queue.push(const BackingOff());
+      for (var attempt = 1; attempt <= 4; attempt++) {
+        await QueueWorker(Queue.manager)
+            .run(const WorkerOptions(stopWhenEmpty: true));
+        expect(log, hasLength(attempt));
+        Clock.travel(const Duration(seconds: 61));
+      }
+      expect(await failedJobs(), hasLength(1));
     });
   });
 

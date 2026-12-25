@@ -299,6 +299,18 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
       // Whatever it is called.
       const laravelName = r'{"job":"App\\Jobs\\Send@handle","data":{}}';
       expect(DatabaseQueue.isForeignPayload(laravelName), isTrue);
+      // Either sign of a PHP class is enough.
+      for (final name in [r'App\\Jobs\\Send', 'send@handle']) {
+        expect(
+          DatabaseQueue.isForeignPayload('{"job":"$name","data":{}}'),
+          isTrue,
+          reason: name,
+        );
+      }
+      expect(
+        DatabaseQueue.isForeignPayload('{"job":"send","data":{}}'),
+        isFalse,
+      );
       expect(
         DatabaseQueue.isForeignPayload(
           laravelName,
