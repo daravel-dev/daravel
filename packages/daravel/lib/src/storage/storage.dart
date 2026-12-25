@@ -313,6 +313,22 @@ final class LocalDisk implements Disk {
     }
     final target = _file(to);
     await target.parent.create(recursive: true);
+    // Beside the target and then in its place, like put: `File.copy` writes
+    // into a file that is there, which a killed process leaves half written,
+    // and deletes it when the disk is full.
+    final copy = _temporary(target);
+    try {
+      await source.copy(copy.path);
+      if (await _replaced(target, copy)) {
+        return;
+      }
+    } on PathAccessException {
+      // No write rights on the directory; the target may still have them.
+    } on Object {
+      await _discard(copy);
+      rethrow;
+    }
+    await _discard(copy);
     await source.copy(target.path);
   }
 

@@ -68,6 +68,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `dart:io`: a stop waits until an answer that did not wait for the body of its request is written, as it does for any other, up to the second such a connection is kept for. When it was the last thing the server did, the process ended with it on its way: of an answer of 32 MB the client got 11. So it does for the server's own `503`, `400` and `431`: a client that was still reading an earlier answer lost them, and the line at the end of the stop counted the connection as `unresolved`. One that does not read them within a second is counted as `write_failed`.
 - SQLite: `attempts:` does not run a body again that has sent `COMMIT; BEGIN` when the database is busy after it. What was saved by the `COMMIT` was written a second time. PostgreSQL, MySQL and MariaDB have that since 1.33.0.
 - SQLite: a body of `DB.transaction` whose last statement is a `COMMIT` is told success. The work was saved, and the caller got "cannot commit - no transaction is active".
+- `Storage.copy` on a local disk leaves the file it is to replace as it was until the copy is whole, as `Storage.put` does. A process that was killed while it copied left half of a file or an empty one there, and a disk that was full lost the old file.
 
 ## 1.33.1
 
