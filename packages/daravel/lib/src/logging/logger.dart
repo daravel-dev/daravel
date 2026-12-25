@@ -642,10 +642,12 @@ final class DailyFileHandler implements LogHandler {
     }
     try {
       final end = await file.length();
-      if (end != _end && await _isTorn(file, end)) {
-        bytes = Uint8List.fromList([0x0a, ...bytes]);
+      if (end != _end) {
+        if (await _isTorn(file, end)) {
+          bytes = Uint8List.fromList([0x0a, ...bytes]);
+        }
+        await file.setPosition(end);
       }
-      await file.setPosition(end);
       await file.writeFrom(bytes);
       _end = end + bytes.length;
     } finally {
