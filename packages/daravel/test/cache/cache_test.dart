@@ -47,6 +47,14 @@ void main() {
       expect(await store.get('k1'), 1);
     });
 
+    test('the repository stores many values at once, with their ttl', () async {
+      final cache = CacheRepository(store);
+      await cache.putMany({'a': 1, 'b': 2}, ttl: const Duration(minutes: 1));
+      expect(await cache.many(['a', 'b']), {'a': 1, 'b': 2});
+      now = now.add(const Duration(minutes: 2));
+      expect(await cache.many(['a', 'b']), {'a': null, 'b': null});
+    });
+
     test('locks respect owner and ttl', () async {
       expect(
         await store.acquireLock('L', 'a', const Duration(seconds: 5)),
