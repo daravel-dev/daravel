@@ -2817,7 +2817,7 @@ sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
 
 ## Mengakhiri transaksi dengan SQL
-<!-- sha256:5bbcf6683f51 -->
+<!-- sha256:ec5a057291bc -->
 
 Selesaikan body `DB.transaction` untuk commit, dan lempar exception untuk
 rollback. Untuk rollback tanpa error bagi pemanggil, lempar exception buatan
@@ -2843,21 +2843,28 @@ itu
   berhasil dan callback `DB.afterCommit` berjalan. Setelah `ROLLBACK`,
   `DB.transaction` melempar `StateError` yang menyebut statement-nya dan callback
   `DB.afterRollback` berjalan, sebab yang sudah hilang tidak boleh dikira tersimpan.
+  `COMMIT` tanpa transaksi yang terbuka tidak menyimpan apa pun: `ROLLBACK; COMMIT`
+  dihitung sebagai `ROLLBACK`.
 
-Error yang sama muncul bila tidak ada yang tahu bagaimana transaksinya berakhir:
-setelah `COMMIT` yang dijawab PostgreSQL dengan `ROLLBACK` karena statement
-sebelumnya gagal; setelah procedure MySQL atau MariaDB yang mengakhiri
-transaksinya; dan bila body menangkap error dari skrip yang berisi `ROLLBACK`.
-Sampai di mana skrip itu berjalan tidak diberitahukan oleh MySQL, MariaDB, dan
-`DB_PGSQL_CLIENT=package`, juga tidak oleh SQLite bila ada `BEGIN` setelah
-`ROLLBACK`-nya. Jadi di sana error itu muncul juga bila `ROLLBACK`-nya belum
+Error yang sama muncul setelah `COMMIT` yang dijawab PostgreSQL dengan `ROLLBACK`
+karena statement sebelumnya gagal, dan bila tidak ada yang tahu bagaimana
+transaksinya berakhir: bila diakhiri oleh procedure MySQL atau MariaDB, atau oleh
+blok MariaDB (`BEGIN NOT ATOMIC ... END`) yang berisi `ROLLBACK`.
+
+Bila skrip gagal di tengah jalan dan body menangkap error-nya, yang menentukan
+adalah sampai di mana skrip itu berjalan. Hanya SQLite dan
+`DB_PGSQL_CLIENT=package` yang tidak memberitahukannya. Jadi di sana, bila skripnya
+berisi `ROLLBACK` dan `BEGIN`, error itu muncul juga bila `ROLLBACK`-nya belum
 tercapai.
 
 **`StateError` itu dan callback `DB.afterRollback` tidak berarti bahwa tidak ada yang
 tersimpan.** Yang disimpan oleh `COMMIT` sebelumnya tetap ada, begitu juga yang
 dikerjakan skrip setelah `ROLLBACK`-nya, dan penulisan di koneksi lain. Periksa
-datanya sebelum mengerjakan ulang. Laporan berhasil pun tidak berarti semuanya ada:
-dari `ROLLBACK; BEGIN; ...; COMMIT` hanya bagian kedua yang tersimpan.
+datanya sebelum mengerjakan ulang. Hal yang sama berlaku di PostgreSQL dan SQLite
+bila sebuah statement gagal setelah `COMMIT` milik body itu sendiri: pemanggilannya
+berakhir dengan error itu, juga bila body menangkapnya. Laporan berhasil pun tidak
+berarti semuanya ada: dari `ROLLBACK; BEGIN; ...; COMMIT` hanya bagian kedua yang
+tersimpan.
 
 `ROLLBACK TO` ke savepoint Anda sendiri tidak mengakhiri apa pun, tetapi savepoint
 yang dibuat sesudahnya ikut hilang. Bila ada `DB.transaction` yang dimulai di

@@ -2642,20 +2642,25 @@ script of `DB.unprepared`, has ended the transaction itself. Then
 - the last end counts. After a `COMMIT`, `DB.transaction` reports success, and
   the `DB.afterCommit` callbacks run. After a `ROLLBACK`, it throws a `StateError`
   that names the statement, and the `DB.afterRollback` callbacks run, for what is
-  gone is not to be taken for saved.
+  gone is not to be taken for saved. A `COMMIT` with nothing open saves nothing:
+  `ROLLBACK; COMMIT` counts as the `ROLLBACK`.
 
-The same error comes where nobody can say how it ended: after a `COMMIT` that
-PostgreSQL answered with `ROLLBACK`, since a statement before it had failed; after
-a procedure of MySQL or MariaDB that ended the transaction; and when the body
-catches the error of a script with a `ROLLBACK` in it. How far such a script came,
-MySQL, MariaDB and `DB_PGSQL_CLIENT=package` do not tell, nor SQLite when it has a
-`BEGIN` after the `ROLLBACK`. So there the error also comes when the `ROLLBACK` was
-not reached.
+The same error comes after a `COMMIT` that PostgreSQL answered with `ROLLBACK`,
+since a statement before it had failed, and where nobody can say how the
+transaction ended: when a procedure of MySQL or MariaDB ended it, or a block of
+MariaDB (`BEGIN NOT ATOMIC ... END`) with a `ROLLBACK` in it.
+
+When a script fails on its way and the body catches the error, what counts is how
+far the script came. Only SQLite and `DB_PGSQL_CLIENT=package` do not tell that. So
+there, when the script has a `ROLLBACK` and a `BEGIN`, the error also comes when the
+`ROLLBACK` was not reached.
 
 **The `StateError` and the `DB.afterRollback` callbacks do not say that nothing was
 saved.** What an earlier `COMMIT` saved stays, and so does what the script did
 after its `ROLLBACK`, and a write on another connection. Look at the data before
-you do the work again. Nor does success say that all is there: of
+you do the work again. The same holds on PostgreSQL and SQLite when a statement
+fails after the body's own `COMMIT`: the call ends with that error, also when the
+body caught it. Nor does success say that all is there: of
 `ROLLBACK; BEGIN; ...; COMMIT` only the second part is.
 
 A `ROLLBACK TO` a savepoint of your own ends nothing, but takes the savepoints set
