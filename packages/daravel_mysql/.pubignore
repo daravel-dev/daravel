@@ -5,6 +5,7 @@ coverage/
 .dart_tool/
 test/broken_level_locks_test.dart
 test/database_stores_test.dart
+test/byte_cuts_test.dart
 test/debounce_lock_test.dart
 test/debounce_undo_test.dart
 test/nested_connections_test.dart
