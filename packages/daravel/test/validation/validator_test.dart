@@ -986,4 +986,47 @@ void numericSizeTests() {
       expect(data.maybeInteger('a'), isNull, reason: text);
     }
   });
+
+  test('the spaces of Unicode are text for the rules', () async {
+    Future<bool> passes(Object? value, String rules) async {
+      final known = await Validator({'a': value, 'b': 'x'}, {'a': rules}).run();
+      for (var i = 0; i < 2; i++) {
+        // The second time by the short way of rules that are known texts.
+        final request = Request.fake(
+          method: 'POST',
+          path: '/',
+          body: jsonEncode({'a': value, 'b': 'x'}),
+          headers: {'content-type': 'application/json'},
+        );
+        if (known.isEmpty) {
+          await request.validate({'a': rules});
+        } else {
+          await expectLater(
+            request.validate({'a': rules}),
+            throwsA(isA<ValidationException>()),
+          );
+        }
+      }
+      return known.isEmpty;
+    }
+
+    for (final text in ['\u00a0', '\ufeff', '\u3000 ', '\u2003', '\u0085']) {
+      for (final rules in [
+        'integer', 'email', 'in:a,b', 'min:3', 'nullable|boolean', //
+        'prohibited', 'prohibited_if:b,x', 'prohibits:b',
+        // An invisible text is still no answer to `required`.
+        'required', 'filled',
+      ]) {
+        final reason = '$rules of ${text.codeUnits}';
+        expect(await passes(text, rules), isFalse, reason: reason);
+      }
+      expect(await passes(text, 'string|max:3'), isTrue);
+    }
+    for (final text in ['', ' ', '\t\n', '\r\v ']) {
+      for (final rules in ['integer', 'email', 'prohibited', 'prohibits:b']) {
+        expect(await passes(text, rules), isTrue, reason: rules);
+      }
+      expect(await passes(text, 'required'), isFalse);
+    }
+  });
 }

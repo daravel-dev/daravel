@@ -357,8 +357,23 @@ final class BailRule extends Rule {
   String? passes(ValidationContext context) => null;
 }
 
-/// Whether [value] counts as empty for `required` (Laravel semantics).
-bool isEmptyValue(Object? value) => switch (value) {
+/// Whether [value] counts as empty for `required`. The spaces of Unicode do
+/// too, which Laravel's `required` takes: nobody sees an answer in them.
+bool isEmptyValue(Object? value) {
+  if (value is! String) {
+    return holdsNothing(value);
+  }
+  if (value.isEmpty) {
+    return true;
+  }
+  // Nearly every text is told by its first character.
+  final first = value.codeUnitAt(0);
+  return (first <= 0x20 || first >= 0x7F) && value.trim().isEmpty;
+}
+
+/// Whether [value] is nothing that a `prohibited` field may not hold.
+@internal
+bool holdsNothing(Object? value) => switch (value) {
   null => true,
   String() => isBlank(value),
   List<Object?>() => value.isEmpty,
@@ -366,12 +381,16 @@ bool isEmptyValue(Object? value) => switch (value) {
   _ => false,
 };
 
-/// `text.trim().isEmpty`, for nearly every text by its first character.
+/// Whether [text] is nothing but the white space that PHP's `trim` takes
+/// off, so that only the implicit rules run on it. A no-break space and the
+/// other spaces of Unicode are text, as in Laravel. (So is a NUL here.)
 @internal
 bool isBlank(String text) {
-  if (text.isEmpty) {
-    return true;
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit != 0x20 && (unit < 0x09 || unit > 0x0D || unit == 0x0C)) {
+      return false;
+    }
   }
-  final first = text.codeUnitAt(0);
-  return (first <= 0x20 || first >= 0x7F) && text.trim().isEmpty;
+  return true;
 }

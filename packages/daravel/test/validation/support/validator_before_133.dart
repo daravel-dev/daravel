@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/input_path.dart';
+import 'package:daravel/src/validation/rule.dart' show isBlank;
 import 'package:daravel/src/validation/validated_shape.dart';
 
 /// One attribute and the rules it runs, once `when`, `unless` and `forEach`
@@ -493,7 +494,8 @@ final class Validator {
     if (sometimes && !present) {
       return null;
     }
-    final isEmptyString = value is String && value.trim().isEmpty;
+    // Not as it was: the spaces of Unicode are text for the rules (1.34).
+    final isEmptyString = value is String && isBlank(value);
 
     bool ends(String? failure, ValidationContext context, Rule rule) {
       if (failure != null && ExcludeRule.names.contains(rule.name)) {

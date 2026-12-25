@@ -702,7 +702,7 @@ final class ProhibitedRule extends Rule {
   bool get implicit => true;
   @override
   String? passes(ValidationContext c) =>
-      c.present && !isEmptyValue(c.value) ? 'prohibited' : null;
+      c.present && !holdsNothing(c.value) ? 'prohibited' : null;
 }
 
 /// `required_if`: see [Rules.requiredIf] and [Rules.requiredIfIn].
@@ -3430,8 +3430,8 @@ final class DependentRule extends Rule {
       'present_unless' => !matches && !c.present ? name : null,
       'missing_if' => matches && c.present ? name : null,
       'missing_unless' => !matches && c.present ? name : null,
-      'prohibited_if' => matches && !isEmptyValue(c.value) ? name : null,
-      _ => !matches && !isEmptyValue(c.value) ? name : null,
+      'prohibited_if' => matches && !holdsNothing(c.value) ? name : null,
+      _ => !matches && !holdsNothing(c.value) ? name : null,
     };
   }
 }
@@ -3512,8 +3512,10 @@ final class AcceptanceConditionRule extends Rule {
     if (!on) {
       return null;
     }
-    final empty = isEmptyValue(c.value);
-    return (name == 'required_if_declined' ? empty : !empty) ? name : null;
+    final fails = name == 'required_if_declined'
+        ? isEmptyValue(c.value)
+        : !holdsNothing(c.value);
+    return fails ? name : null;
   }
 }
 
@@ -3558,7 +3560,7 @@ final class ProhibitsRule extends Rule {
   };
   @override
   String? passes(ValidationContext c) =>
-      !isEmptyValue(c.value) && others.any((o) => !isEmptyValue(c.root(o)))
+      !holdsNothing(c.value) && others.any((o) => !holdsNothing(c.root(o)))
       ? 'prohibits'
       : null;
 }

@@ -137,7 +137,7 @@ export 'src/validation/dns.dart' show DnsResolver, SystemDnsResolver;
 export 'src/validation/messages.dart';
 export 'src/validation/object_rules.dart';
 export 'src/validation/php_date_format.dart' hide phpDateFromFormat;
-export 'src/validation/rule.dart' hide isBlank;
+export 'src/validation/rule.dart' hide holdsNothing, isBlank;
 export 'src/validation/schema.dart';
 export 'src/validation/rule_parser.dart';
 export 'src/validation/rule_builder.dart';
