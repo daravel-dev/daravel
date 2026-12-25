@@ -39,6 +39,14 @@ void main() {
         3,
       ]);
       expect(
+        (Blueprint('t')
+              ..timestamps()
+              ..softDeletes())
+            .columns
+            .map((c) => c.precision),
+        [0, 0, 0],
+      );
+      expect(
         (Blueprint('t')..softDeletes('removed_at', 2)).columns.single.precision,
         2,
       );
