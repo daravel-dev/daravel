@@ -925,7 +925,8 @@ final class Supervisor {
 
   /// [worker] has ended: what it said of its connections goes into the line
   /// of the stop ([_logCensus]), or into one of its own when it ends alone. Of
-  /// one that crashed there is nothing to say but that.
+  /// one that crashed there is nothing to say but that, and
+  /// [_onWorkerExit] does, unless a restart was asked for.
   void _takeCensus(_Worker worker) {
     if (!worker.isServing) {
       return;
@@ -946,10 +947,10 @@ final class Supervisor {
         'Worker ${worker.index} stopped',
         more: {'worker': worker.index},
       );
-    } else if (worker.killed) {
+    } else if (worker.killed || worker.restarting) {
       logger.warning(
-        'Worker ${worker.index} was killed before it could say what became '
-        'of its connections.',
+        'Worker ${worker.index} ${worker.killed ? 'was killed' : 'ended'} '
+        'before it could say what became of its connections.',
         {'worker': worker.index},
       );
     }

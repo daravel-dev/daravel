@@ -23,6 +23,11 @@ Application censusApp() =>
               return 'slow';
             })
             ..get('/crash', (_) => Isolate.exit())
+            // In the middle of its drain.
+            ..get('/dies', (_) async {
+              await Future<void>.delayed(const Duration(milliseconds: 400));
+              Isolate.exit();
+            })
             // Nothing else of this isolate runs any more, its drain neither.
             ..get('/stuck', (_) {
               while (true) {}
@@ -277,10 +282,55 @@ void main() {
     expect(lines().single.context, containsPair('missing_workers', isEmpty));
   });
 
+  test('a worker that dies while a rolling restart drains it: a warning, as '
+      'nobody else says so', () async {
+    final supervisor = await supervised();
+    await supervisor.start();
+    await clients(1, '/dies');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final result = await supervisor.rollingRestart();
+    expect(result.completed, isTrue);
+    expect(lines(), hasLength(1), reason: 'that of the other worker');
+    final dead = log.records.singleWhere(
+      (record) => record.message.contains('before it could say'),
+    );
+    expect(dead.level, LogLevel.warning);
+    expect(dead.context['worker'], isNot(lines().single.context['worker']));
+  });
+
+  test('a log that throws at the line keeps neither a restart nor the stop '
+      'from its end', () async {
+    final supervisor = await supervised();
+    final broken = _BrokenHandler();
+    supervisor.logger.addHandler(broken);
+    await supervisor.start();
+    final result = await supervisor.rollingRestart();
+    expect(result.completed, isTrue);
+    await supervisor.stop();
+    expect(supervisor.exitCode, 0);
+    expect(broken.asked, 3);
+  });
+
   test('none has served: no line', () async {
     final supervisor = await supervised(factory: brokenApp);
     await expectLater(supervisor.start(), throwsStateError);
     await supervisor.stop();
     expect(lines(), isEmpty);
   });
+}
+
+/// Fails at every line of a census.
+final class _BrokenHandler implements LogHandler {
+  int asked = 0;
+
+  @override
+  void handle(LogRecord record) {
+    if (record.context.containsKey('dropped_handling')) {
+      asked++;
+      throw StateError('no log');
+    }
+  }
+
+  @override
+  Future<void> close() async {}
 }
