@@ -73,7 +73,7 @@ mutant Live grace TRUE FALSE ComesBack
 
 # Statements that are kept.
 mutant Kept since 'b.at' now NotClosed
-mutant Kept room 'half + 1' 1 OwnText
+mutant Kept room 'half + 1' 1 OwnNumber
 mutant Kept age 'at - e.since >= Minute' FALSE WithinAMinute
 mutant Kept cap 'Len(line) > Cap' FALSE Few
 mutant Kept leak 'closes \o IdsOf(SubSeq(all, 1, out))' closes NoneLeft

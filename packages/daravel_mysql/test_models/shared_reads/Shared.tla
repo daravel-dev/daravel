@@ -5,7 +5,9 @@ EXTENDS Naturals, Sequences, FiniteSets
    and W, a transaction or a write, which wants a connection meanwhile.
      r     each caller: where it is, what it was told and how often
      c     each connection: who has it, what the server has still to do (srv),
-           what it has answered and nobody has read (ans), the KILL for it
+           what it has answered and nobody has read (ans), the KILL for it, how
+           many may still come of which nobody knows (stale), and whether one of
+           these is of an earlier use of the connection (old)
      q     who waits for a connection, in the order they came
      left  how much may still go wrong
    What the client does between two events is one step: Dart runs it to its end
@@ -18,8 +20,8 @@ Callers == Reads \cup {W}
 
 Free == [st |-> "none", open |-> FALSE, lent |-> FALSE, mode |-> "-", by |-> P,
          line |-> <<>>, got |-> <<>>, srv |-> <<>>, ans |-> <<>>, again |-> <<>>,
-         kill |-> "-", at |-> 0, ever |-> FALSE, may |-> FALSE, stale |-> FALSE,
-         sig |-> FALSE]
+         kill |-> "-", at |-> 0, ever |-> FALSE, may |-> FALSE, stale |-> 0,
+         old |-> FALSE, sig |-> FALSE]
 Init ==
     s = [r |-> [i \in Callers |-> [st |-> "new", told |-> "-", n |-> 0,
                                    gone |-> FALSE, solo |-> i = W]],
@@ -35,7 +37,7 @@ Tell(t, i, what) == [t EXCEPT !.r[i].st = "told", !.r[i].told = what, !.r[i].n =
 Note(t, what, if) == IF if THEN [t EXCEPT !.bad = @ \cup {what}] ELSE t
 Unread(t, k) == t.c[k].open /\ (t.c[k].srv # <<>> \/ t.c[k].ans # <<>>)
 Closed(t, k) == [t EXCEPT !.c[k] = [@ EXCEPT !.open = FALSE, !.srv = <<>>,
-                                    !.ans = <<>>, !.stale = FALSE, !.sig = FALSE]]
+                                    !.ans = <<>>, !.stale = 0, !.sig = FALSE]]
 
 -----------------------------------------------------------------------------
 \* The pool.
@@ -51,7 +53,8 @@ Back(t, k) ==
     LET u == Note(Note(t, "twice", ~t.c[k].lent), "unread", Unread(t,k))
         waits == SelectSeq(t.q, LAMBDA i : ~Opening(t,i))
         clean == [Free EXCEPT !.st = "idle", !.open = TRUE, !.stale = t.c[k].stale,
-                                !.kill = t.c[k].kill]
+                                !.kill = t.c[k].kill,
+                                !.old = t.c[k].kill # "-" \/ t.c[k].stale > 0]
     IN IF ~t.c[k].open THEN [u EXCEPT !.c[k] = Free]
        ELSE IF waits # <<>>
        THEN Give([u EXCEPT !.c[k] = [clean EXCEPT !.lent = TRUE]], k, Head(waits))
@@ -90,12 +93,12 @@ Open ==
 Opened(k) ==
     /\ s.c[k].st = "opening"
     /\ LET t == [s EXCEPT !.c[k] = [@ EXCEPT !.st = "used", !.open = TRUE, !.lent = TRUE]]
-       IN s' = IF s.r[s.c[k].by].st = "queue"                    \* over fence
+       IN s' = IF s.c[k].by # P /\ s.r[s.c[k].by].st = "queue"   \* over fence
                THEN Give(t, k, s.c[k].by) ELSE Back(t, k)
 OpenFails(k) ==
     /\ s.c[k].st = "opening" /\ s.left.loss > 0
     /\ LET t == [s EXCEPT !.c[k] = Free, !.left.loss = @ - 1]  i == s.c[k].by IN
-       s' = IF s.r[i].st = "queue" THEN Tell(t, i, "unreachable") ELSE t
+       s' = IF i # P /\ s.r[i].st = "queue" THEN Tell(t, i, "unreachable") ELSE t
 \* _watchWaits, after DB_CONNECT_TIMEOUT.
 WaitOver(i) == s.r[i].st = "queue" /\ s' = Tell(s, i, "exhausted")
 
@@ -106,13 +109,19 @@ Alone(t, k, i) ==
                    !.c[k] = [@ EXCEPT !.mode = "alone", !.srv = <<i>>]],
          "late", t.r[i].gone \/ t.r[i].st = "told")
 \* _goTogether: mates, in the order they came. Those whose statement is not
-\* prepared here stay behind, which can be any.
+\* prepared here stay behind, which can be any. A connection that is being
+\* opened for one of them is for nobody then: the wait for it is over, and one
+\* that has to wait again waits anew.
 Together(t, k, line) ==
     [t EXCEPT
        !.r = [i \in Callers |-> IF i \in Range(line) THEN [t.r[i] EXCEPT !.st = "sent"]
                                 ELSE t.r[i]],
        !.q = Without(@, Range(line)),
-       !.c[k] = [@ EXCEPT !.mode = "batch", !.line = line, !.srv = Append(line, P)],
+       !.c = [m \in Conns |->
+                IF m = k THEN [t.c[k] EXCEPT !.mode = "batch", !.line = line,
+                                             !.srv = Append(line, P)]
+                ELSE IF t.c[m].st = "opening" /\ t.c[m].by \in Range(line)
+                THEN [t.c[m] EXCEPT !.by = P] ELSE t.c[m]],
        !.bad = @ \cup (IF \E i \in Range(line) : t.r[i].gone THEN {"late"} ELSE {})]
 RECURSIVE Refuse(_,_)
 Refuse(t, set) == IF set = {} THEN t
@@ -205,7 +214,10 @@ Stopped(t, k) ==
 \* The server does it. It hits what runs then, or nothing.
 Hit(t, k) ==
     LET runs == t.c[k].srv # <<>> /\ Head(t.c[k].srv) # P IN
-    Note([t EXCEPT !.c[k].sig = runs], "hit", runs /\ t.c[k].mode # "batch")
+    Note([t EXCEPT !.c[k].sig = runs], "hit",
+         runs /\ (t.c[k].mode # "batch" \/ t.c[k].old))
+\* 1 when the KILL can still come to a session that is there.
+Doubt(k, done) == IF s.c[k].open /\ s.c[k].kill # done THEN 1 ELSE 0
 KillSent(k) == s.c[k].kill = "dial" /\ s' = [s EXCEPT !.c[k].kill = "way"]
 KillRuns(k) == s.c[k].kill = "way" /\ s' = Hit([s EXCEPT !.c[k].kill = "done"], k)
 \* No connection for it, or _mayKill says no: it was not sent.
@@ -216,14 +228,14 @@ KillSeen(k) == s.c[k].kill = "done" /\ s' = Stopped(s, k)
 KillLost(k) ==
     /\ s.c[k].kill \in {"way","done"} /\ s.left.loss > 0
     /\ s' = Stopped([s EXCEPT !.left.loss = @ - 1,
-                       !.c[k].stale = s.c[k].open /\ s.c[k].kill = "way",
+                       !.c[k].stale = @ + Doubt(k, "done"),
                        !.c[k].may = TRUE], k)                    \* lost fence
 \* _orderLimit has passed: it may still come.
 KillLate(k) ==
     /\ s.c[k].kill # "-"
     /\ s' = Stopped([s EXCEPT !.c[k] = [@ EXCEPT !.may = TRUE,
-                       !.stale = s.c[k].open /\ s.c[k].kill # "done"]], k)
-StaleRuns(k) == s.c[k].stale /\ s' = Hit([s EXCEPT !.c[k].stale = FALSE], k)
+                       !.stale = @ + Doubt(k, "done")]], k)
+StaleRuns(k) == s.c[k].stale > 0 /\ s' = Hit([s EXCEPT !.c[k].stale = @ - 1], k)
 
 -----------------------------------------------------------------------------
 \* The caller is gone: its request was cancelled. Nobody is woken by it.

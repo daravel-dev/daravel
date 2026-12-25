@@ -40,13 +40,13 @@ refuses; "gone" how many callers are cancelled.
 
 | Configuration | Distinct states | Bounds |
 | --- | ---: | --- |
-| `One` | 611,349 | a pool of one; 2 reads and W; lost 2, odd 1, error 1, gone 1 |
-| `Three` | 3,188,791 | a pool of one; 3 reads and W; lost 1, odd 1, error 1 |
-| `Two` | 1,597,698 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
-| `Live` | 65,170 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
-| `Kept` | 858,584 | 3 texts, 2 of them kept, 3 reads in a batch, 6 sends, 6 numbers; 4 ticks, of which 2 are the minute |
+| `One` | 627,729 | a pool of one; 2 reads and W; lost 2, odd 1, error 1, gone 1 |
+| `Three` | 3,327,039 | a pool of one; 3 reads and W; lost 1, odd 1, error 1 |
+| `Two` | 1,632,320 | a pool of two; 2 reads and W; lost 1, error 1, gone 1 |
+| `Live` | 66,010 | a pool of one; 2 reads and W; lost 1, gone 1; that everything ends |
+| `Kept` | 6,006,164 | 3 texts, 2 of them kept, 3 reads in a batch, 6 sends, 6 numbers; 4 ticks, of which 2 are the minute |
 
-Side by side, with two workers each, they took 67 seconds, which is the time of
+Side by side, with two workers each, they took 85 seconds, which is the time of
 `Three`.
 
 ## What holds, within those bounds
@@ -62,8 +62,11 @@ Side by side, with two workers each, they took 67 seconds, which is the time of
 - `NoStaleSend`: nothing is sent for a caller that is gone, or was told
   something already.
 - `BackOnce`, `NothingUnread`: a connection goes back to the pool once, with
-  nothing unread on it; so it does to the next that runs once more.
-- `AtMost`: no more connections are open, or being opened, than allowed.
+  nothing unread on it; so it does to the next that runs once more. (A second
+  time is seen where nobody waits for it: whoever waits has it at once, and
+  then it looks like theirs.)
+- `AtMost`: no more connections of the pool are open, or being opened, than
+  allowed. That of a KILL is not one of the pool, and comes on top.
 
 `Live`, when the client's own steps and timers come sooner or later, though the
 server may say nothing any more:
@@ -73,11 +76,12 @@ server may say nothing any more:
 
 `Kept`:
 
-- `NotClosed`, `OwnText`: nothing runs under a number that was closed, or that
-  the server has given to another text since.
+- `NotClosed`, `OwnNumber`: nothing runs under a number that was closed, or that
+  the server has given to another statement since, one of the same text included.
 - `WithinAMinute`: no statement runs that was a minute old when it, or the batch
   it is in, was begun.
-- `Few`, `Once`: no more are kept than allowed, and each text once.
+- `Few`, `Once`: no more are kept than allowed, and each text once. (A
+  text is here the SQL with the types of its values, by which one is kept.)
 - `NoneLeft`: the server holds none that the client neither keeps nor is about to
   close.
 
@@ -92,6 +96,12 @@ that KILL could stop. Now such a connection is closed (`_Kill.unknown`;
 `KillLost`, mutant `lost`; `shared_reads_test.dart`, "whose KILL was sent before
 its own connection ended"). One whose KILL was never sent is kept, as before.
 
+Something else came up when the model was compared with the code once more, in
+what it leaves out: the pool asked a connection that had rested for a minute
+`SELECT 1` without a limit, and one whose server says nothing any more kept its
+place in the pool. Now it has the limit that the same question has after an error
+(`rested_connection_hangs_test.dart`).
+
 ## Which code a step stands for
 
 By line as of 1.34.0; `stamps.txt` has them by name. *driver* is
@@ -101,7 +111,7 @@ By line as of 1.34.0; `stamps.txt` has them by name. *driver* is
 | Step of `Shared` | Code |
 | --- | --- |
 | `Ask` | driver 1728 `_withConnection`, 1772 `_onReady`, 1870 `_onNext`; pool 354 `takeReady` |
-| `Open`, `Live` | pool 383 `_getFreeConnection`, 712 `_mayOpen`, 750 `_wakeNextWaiter` |
+| `Open`, `Live` | pool 383 `_getFreeConnection`, 716 `_mayOpen`, 754 `_wakeNextWaiter` |
 | `Opened`, `OpenFails` | pool 433 `_createAndTrackConnection`; driver 2407 `_whenFree` |
 | `WaitOver` | driver 2513 `_watchWaits` |
 | `Use`, `Together`, `Alone` | driver 2138 `_goTogether`, 2871 `_SharedRead.goInto`; connection 4215 `ReadBatch.send` |
@@ -109,7 +119,7 @@ By line as of 1.34.0; `stamps.txt` has them by name. *driver* is
 | `Ended`, `Over`, `AfterKill` | connection 4391 `ReadBatch._end`; driver 2196 `ended` in `_goTogether` |
 | `Fail` | connection 4411 `ReadBatch.fail`, 3013 `_forceClose` |
 | `HandOn` | driver 1988 `_handOn` |
-| `Back` | pool 557 `_releaseConnection`, 583 `_returnConnection`, 690 `_retireConnection` |
+| `Back` | pool 557 `_releaseConnection`, 583 `_returnConnection`, 694 `_retireConnection` |
 | `Look` | driver 2273 `_lookAtSent` |
 | `KillSent`, `KillRefused`, `KillSeen`, `KillLost` | connection 2549 `_killRunningQuery`, 4258 `ReadBatch.stop`; driver 1036 `_mayKill` |
 | `KillLate`, `Stopped` | driver 2309 `_stop` |
@@ -136,6 +146,9 @@ application's.
   to answer, stops nothing.
 - When the server has answered the KILL, it has done it.
 - The number of a session is not given again while a KILL for it is on its way.
+- The answers come in the order of the questions, and nothing in between makes up
+  an OK. Two answers with the same columns that change places are not noticed,
+  nor is an OK that comes before that of the PING.
 - What comes behind the answer to the PING comes with it. An answer too many
   that comes after that, when the next statement is out, is taken for its answer.
 - `DB_QUERY_TIMEOUT` is set. Without it nobody is told that a server says nothing
