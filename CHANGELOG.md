@@ -111,6 +111,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Schema: `comment()` of a column writes the comment to PostgreSQL, MySQL and MariaDB. It was taken and never sent.
 - `Cast.decimalString(2)` reads a double that is written with an exponent, such as the `5.55e-17` that `0.1 + 0.2 - 0.3` leaves in a `double` column: `"0.00"`, as in Laravel. It failed with "Unable to cast value to a decimal", a `500` for the whole list.
 - The guide says what a raw cron expression with a step on `*` and a day of the week does: `0 0 */2 * 1` runs when the day matches both, as in cron, and not either as in Laravel.
+- `Cache.lock`, `add`, `increment`, `put`, `forget` and the rest of the `database` cache store try a statement of their own again when the database ended it for a deadlock, ten times at most. MySQL and MariaDB do so even to two inserts of one key, and the caller got the error 1213 ("Deadlock found when trying to get lock") instead of an answer. In a `DB.transaction` of the application the error is still that of the transaction, for its `attempts:`.
 
 ## 1.33.1
 
