@@ -21,7 +21,8 @@ abstract final class Str {
   /// `fooBar` / `Foo Bar` → `foo_bar` (Laravel `Str::snake`).
   static String snake(String value, [String delimiter = '_']) {
     // Without space, a text in lower case is its own answer.
-    if (value.toLowerCase() == value && !value.contains(_whitespace)) {
+    if (value.toLowerCase() == value &&
+        (_isPlain(value) || !value.contains(_whitespace))) {
       return value;
     }
     final joined = ucwords(value).replaceAll(_whitespace, '');
@@ -30,6 +31,18 @@ abstract final class Str {
       (m) => '${m[1]}$delimiter',
     );
     return separated.toLowerCase();
+  }
+
+  // Whether [value] is ASCII without a space, as nearly every name is: this
+  // is much cheaper than to look for one with a pattern.
+  static bool _isPlain(String value) {
+    for (var i = 0; i < value.length; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit <= 0x20 || unit >= 0x7F) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// `foo_bar` / `foo-bar` / `foo bar` → `FooBar`.

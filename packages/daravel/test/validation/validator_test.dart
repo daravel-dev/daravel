@@ -891,7 +891,9 @@ void numericSizeTests() {
       'http://example.com/a\nb', 'http://example.com/\u0000',
       'http://example.com/<b>', 'http://example.com/"a"',
       r'http://example.com\a', 'http://example.com/{a|b}',
-      'http://example.com/%zz', 'http://example.com/%',
+      'http://example.com/%zz', 'http://example.com/%', //
+      'http://example.com/%4', 'http://example.com/%g1',
+      'http://example.com/a\u00a0b', 'http://example.com/a\u0085',
     ]) {
       expect(await errorsOf({'u': value}, {'u': 'url'}), {
         'u': ['The u field must be a valid URL.'],

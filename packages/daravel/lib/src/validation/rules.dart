@@ -1481,19 +1481,35 @@ final class UrlRule extends Rule {
     'format': 'uri',
   };
 
-  // What has no place in a URL as written: [Uri.tryParse] escapes it.
-  static final RegExp _unescaped = RegExp(
-    r'[\s\x00-\x1F\x7F"<>\\^`{|}]|%(?![0-9A-Fa-f]{2})',
-  );
+  /// Whether nothing in [url] has to be escaped first: spaces, control
+  /// characters, any of ``"<>\^`{|}`` or a lone `%`. [Uri.tryParse] escapes
+  /// them itself.
+  static bool _isEscaped(String url) {
+    bool isHex(int at) {
+      final unit = at < url.length ? url.codeUnitAt(at) | 0x20 : 0;
+      return unit >= 0x30 && unit <= 0x39 || unit >= 0x61 && unit <= 0x66;
+    }
+
+    for (var i = 0; i < url.length; i++) {
+      switch (url.codeUnitAt(i)) {
+        case <= 0x20 || 0x22 || 0x3C || 0x3E || 0x5C || 0x5E || 0x60:
+        case 0x7B || 0x7C || 0x7D || 0x7F:
+          return false;
+        case 0x25 when !isHex(i + 1) || !isHex(i + 2):
+          return false;
+        case > 0x7F when url[i].trim().isEmpty:
+          return false;
+      }
+    }
+    return true;
+  }
 
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
     // Longer than any URL a browser or server accepts (RFC 9110 suggests
     // supporting 8000 octets); rejecting early bounds parse time (§9.3).
-    if (value is! String ||
-        value.length > maxLength ||
-        value.contains(_unescaped)) {
+    if (value is! String || value.length > maxLength || !_isEscaped(value)) {
       return 'url';
     }
     final uri = Uri.tryParse(value);
@@ -2659,6 +2675,8 @@ final class DateRule extends Rule {
     'type': 'string',
     'format': 'date-time',
   };
+  static final RegExp _oddYear = RegExp(r'\s*[-+0]');
+
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
@@ -2666,9 +2684,11 @@ final class DateRule extends Rule {
       return 'date';
     }
     // The years of PHP's `checkdate` begin at 1; [DateTime] knows a year 0.
-    final year = value is String
-        ? _dateFields.firstMatch(value.trim())?.group(1)
-        : null;
+    // Such a text begins with a zero or a sign.
+    if (value is! String || !value.startsWith(_oddYear)) {
+      return null;
+    }
+    final year = _dateFields.firstMatch(value.trim())?.group(1);
     return year == null || int.parse(year) > 0 ? null : 'date';
   }
 }
