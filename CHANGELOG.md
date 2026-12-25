@@ -73,6 +73,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Query builder: `orWhere` with a map of several entries is one group, as in Laravel. `orWhere({'a': 1, 'b': 2}).where('c', 3)` was `a = 1 OR b = 2 AND c = 3`, where the last condition held for `b` alone; it is `(a = 1 OR b = 2) AND c = 3`.
 - MySQL and MariaDB: `whereNull('meta->a')` finds a JSON `null` too, and `whereNotNull` leaves it out, as in Laravel and as SQLite and PostgreSQL do. `{"a": null}` counted as a value.
 - PostgreSQL: `whereJsonContains('meta->lang', 'id')` works when the path holds a plain string in some row. The query failed with "invalid input syntax for type json" (22P02), since the value was read as text. SQLite: `whereJsonLength` over such a row no longer fails with "malformed JSON". On both, `whereJsonContains(path, null)` finds a JSON `null`, as on MySQL and in Laravel.
+- Query builder: `orderBy`, `limit` and `offset` from before the first `union` are those of the first query alone, as in Laravel: `a.orderBy('id').limit(5).union(b)` is the first five of `a` and all of `b`. They were taken for the whole union, which gave five rows in all, or an error when the column is not one of the result. For the whole union, call them after `union`. `reorder` drops both, and `cursorPaginate` without an order after the union goes by the one before it, as before.
 
 ## 1.33.1
 

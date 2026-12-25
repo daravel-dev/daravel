@@ -1475,7 +1475,11 @@ final class ModelQuery<T extends Model> {
     keep(scoped.builder);
     final query = scoped._compiled();
     final ast = query.ast;
-    if (ast.limit != null || ast.offset != null) {
+    if (ast.limit != null ||
+        ast.offset != null ||
+        // Set before the union.
+        ast.firstLimit != null ||
+        ast.firstOffset != null) {
       if (ast.unions.isNotEmpty || ast.lock != LockMode.none) {
         throw UnsupportedError(
           'An eager-load constraint of [${definition.table}] with a limit or '

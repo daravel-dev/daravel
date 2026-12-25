@@ -470,7 +470,18 @@ abstract class QueryGrammar {
 
   void _union(QueryAst query, Compilation c, void Function()? extra) {
     c._again = false;
-    c._write(wrapUnion(c._taken(() => _rows(query, c, extra))));
+    c._write(
+      wrapUnion(
+        c._taken(() {
+          _rows(query, c, extra);
+          if (query.firstOrders.isNotEmpty) {
+            c._write(' ORDER BY ');
+            _list(query.firstOrders, c, _order);
+          }
+          _limitOffset(query.firstLimit, query.firstOffset, c);
+        }),
+      ),
+    );
     for (final union in query.unions) {
       c._write(union.all ? ' UNION ALL ' : ' UNION ');
       c._write(wrapUnion(c._taken(() => _select(union.query, c))));

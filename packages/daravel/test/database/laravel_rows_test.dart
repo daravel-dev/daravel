@@ -135,4 +135,60 @@ void laravelRowsTests(DatabaseOpener open) {
       expect(await ids(users().whereJsonLength('meta->a', 2)), [1]);
     });
   });
+
+  group('an order and a limit before union()', () {
+    QueryBuilder youngest() => users().select(['id']).orderBy('age').limit(1);
+    QueryBuilder oldest() => users().select(['id']).orderByDesc('age').limit(2);
+
+    test('hold for the first query alone', () async {
+      expect(
+        await ids(youngest().where('team', 1).unionAll(oldest())),
+        unorderedEquals([1, 5, 4]),
+      );
+      // The rows of a UNION have no order of their own.
+      expect(
+        await ids(oldest().offset(1).union(youngest().where('id', 2))),
+        unorderedEquals([4, 3, 2]),
+      );
+    });
+
+    test('and those after it for all rows', () async {
+      final query = oldest().unionAll(users().select(['id']).where('id', 1));
+      expect(await ids(query.orderBy('id').limit(2)), [1, 4]);
+      expect(await ids(query.offset(1)), [4, 5]);
+    });
+
+    test('count() and paginate() keep them', () async {
+      QueryBuilder query() =>
+          oldest().unionAll(users().select(['id']).where('team', 1));
+      expect(await query().count(), 5);
+      final page = await query().orderBy('id').paginate(perPage: 2);
+      expect(page.total, 5);
+      expect([for (final row in page.items) row['id']], [1, 3]);
+    });
+
+    test('reorder() drops both', () async {
+      final query = users()
+          .select(['id'])
+          .orderByDesc('age')
+          .unionAll(users().select(['id']).where('id', 0))
+          .reorder('id');
+      expect(await ids(query), [1, 2, 3, 4, 5]);
+      expect(query.toSql(), isNot(contains('age')));
+    });
+
+    test('cursorPaginate() goes by the order before it', () async {
+      final query = users()
+          .where('team', 1)
+          .orderBy('id')
+          .union(users().where('team', 2));
+      final first = await query.cursorPaginate(perPage: 3);
+      expect([for (final row in first.items) row['id']], [1, 2, 3]);
+      final next = await query.cursorPaginate(
+        perPage: 3,
+        cursor: first.nextCursor,
+      );
+      expect([for (final row in next.items) row['id']], [4, 5]);
+    });
+  });
 }

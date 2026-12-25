@@ -496,6 +496,19 @@ final class QueryAst {
   /// The queries appended with `UNION`.
   final List<UnionClause> unions = <UnionClause>[];
 
+  /// The order, the limit and the offset that were there before the first of
+  /// [unions]: those of the first query alone, as in Laravel.
+  @internal
+  final List<OrderClause> firstOrders = <OrderClause>[];
+
+  /// See [firstOrders].
+  @internal
+  int? firstLimit;
+
+  /// See [firstOrders].
+  @internal
+  int? firstOffset;
+
   /// The aggregate the query computes, when it is an aggregate query.
   AggregateClause? aggregate;
 
@@ -533,6 +546,8 @@ final class QueryAst {
       ..distinct = distinct
       ..limit = limit
       ..offset = offset
+      ..firstLimit = firstLimit
+      ..firstOffset = firstOffset
       ..groupLimit = groupLimit
       ..rowAddress = rowAddress
       ..lock = lock
@@ -553,6 +568,7 @@ final class QueryAst {
     copy.havings.addAll(havings);
     copy.orders.addAll(orders);
     copy.unions.addAll(unions);
+    copy.firstOrders.addAll(firstOrders);
     return copy;
   }
 }

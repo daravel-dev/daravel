@@ -285,6 +285,10 @@ void main() {
           multiLine: true,
         ).allMatches(all).map((m) => m[1]!).toSet()..removeAll([
           'table',
+          // Nothing without a union.
+          'firstOrders',
+          'firstLimit',
+          'firstOffset',
           // Of a write alone.
           'rowAddress',
         ]);

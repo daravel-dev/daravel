@@ -1083,7 +1083,9 @@ final class QueryBuilder {
 
   /// Drops every ordering, then orders by [column] when given.
   QueryBuilder reorder([Object? column, String direction = 'asc']) {
-    _ast.orders.clear();
+    _ast
+      ..orders.clear()
+      ..firstOrders.clear();
     return column == null ? this : orderBy(column, direction);
   }
 
@@ -1125,7 +1127,19 @@ final class QueryBuilder {
   }
 
   /// Appends `UNION` [other]; [all] keeps duplicates.
+  ///
+  /// As in Laravel, an order, a limit and an offset from before the first
+  /// union are those of this query alone, and those after it of all rows.
   QueryBuilder union(QueryBuilder other, {bool all = false}) {
+    if (_ast.unions.isEmpty) {
+      _ast
+        ..firstOrders.addAll(_ast.orders)
+        ..firstLimit = _ast.limit
+        ..firstOffset = _ast.offset
+        ..orders.clear()
+        ..limit = null
+        ..offset = null;
+    }
     _ast.unions.add(UnionClause(other._ast.clone(), all: all));
     return this;
   }
@@ -1977,7 +1991,8 @@ final class QueryBuilder {
       ..limit = null
       ..offset = null;
     final over = QueryAst('union_rows')..fromSubQuery = rows;
-    for (final order in _ast.orders) {
+    // Without an order of all rows, that of the first query, as in Laravel.
+    for (final order in _ast.orders.isEmpty ? _ast.firstOrders : _ast.orders) {
       final column = order.column;
       over.orders.add(
         order.raw == null && column is String
