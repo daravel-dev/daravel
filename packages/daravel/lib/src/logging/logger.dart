@@ -580,6 +580,9 @@ final class DailyFileHandler implements LogHandler {
   /// Runs in the queue's loop only, one call at a time.
   Future<void> _writeTo(Uint8List bytes, Object? target) async {
     var path = target! as String;
+    if (_file case final open? when await _isMoved(open)) {
+      await _closeFile();
+    }
     if (_root != null) {
       final place = await _place(opening: p.basename(path) != _name(_file));
       if (place == null) {
@@ -612,6 +615,9 @@ final class DailyFileHandler implements LogHandler {
       }
       _file = file;
       _currentDate = path;
+      _looked
+        ..reset()
+        ..start();
       _retryAt = null;
       if (_failing) {
         _failing = false;
@@ -655,6 +661,34 @@ final class DailyFileHandler implements LogHandler {
         await turns!.unlock();
       }
     }
+  }
+
+  /// Since the last look at whether [_file] is still where it was opened.
+  final Stopwatch _looked = Stopwatch();
+
+  /// Whether the path of [file], the open one, leads to it no more: somebody
+  /// deleted it, or a `logrotate` moved it away. It would take every line until
+  /// the next day, and nobody would read them. Looked at once a second at most.
+  Future<bool> _isMoved(RandomAccessFile file) async {
+    if (_looked.elapsed < const Duration(seconds: 1)) {
+      return false;
+    }
+    _looked.reset();
+    // Nothing here tells two files apart but their lengths. This one only
+    // grows, by the lines of the other writers too; a wrong guess opens the
+    // same file again.
+    final int before, after;
+    final FileStat there;
+    try {
+      before = await file.length();
+      there = await File(file.path).stat();
+      after = await file.length();
+    } on FileSystemException {
+      return true;
+    }
+    return there.type == FileSystemEntityType.notFound ||
+        // Windows does not keep the length of an open file up to date there.
+        !Platform.isWindows && (there.size < before || there.size > after);
   }
 
   static Future<FileMutex?> _turnsOf(String path) async {

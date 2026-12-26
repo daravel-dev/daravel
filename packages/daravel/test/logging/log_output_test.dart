@@ -99,6 +99,44 @@ void main() {
       );
     });
 
+    test('a file that was deleted, or moved away by logrotate, takes no more '
+        'lines: they go to a new one', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final logs = Directory('${dir.path}/logs');
+      final handler = DailyFileHandler(logs.path);
+      final file = File(handler.pathFor(day));
+      Future<void> log(String message) async {
+        // The file is looked at once a second at most.
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        handler.handle(record(day, message));
+        await handler.flush();
+      }
+
+      handler.handle(record(day, 'first'));
+      await log('second');
+      final moved = file.renameSync('${file.path}.1');
+      await log('after the move');
+      expect(messagesIn(moved), ['first', 'second']);
+      expect(messagesIn(file), ['after the move']);
+
+      // As logrotate with `create`.
+      file.renameSync('${file.path}.2');
+      file.createSync();
+      await log('after the next move');
+      expect(messagesIn(file), ['after the next move']);
+
+      // As logrotate with `copytruncate`.
+      file.writeAsStringSync('');
+      await log('after the cut');
+      expect(messagesIn(file), ['after the cut']);
+
+      logs.deleteSync(recursive: true);
+      await log('after the deletion');
+      await handler.close();
+      expect(messagesIn(file), ['after the deletion']);
+      expect(handler.dropped, 0);
+    }, testOn: '!windows');
+
     test('isolates that write to one file lose no line', () async {
       final day = DateTime.utc(2026, 11, 6, 12);
       final path = dir.path;
