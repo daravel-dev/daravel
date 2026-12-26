@@ -1508,7 +1508,10 @@ final class RedisSubscription {
 
   /// Completes once the server confirmed the first subscription, and with a
   /// [RedisConnectionException] when the subscription is cancelled ([cancel],
-  /// or the client closes) before that.
+  /// or the client closes) before that. With a [RedisCommandException] when
+  /// the server refuses it: an ACL user without the right to the channel, a
+  /// wrong password, a server without `SSUBSCRIBE`. It goes on asking then,
+  /// and [messages] has what comes once it may subscribe.
   Future<void> get ready => _ready.future;
 
   void _run() => unawaited(_loop());
@@ -1543,6 +1546,12 @@ final class RedisSubscription {
         }
         backoff = const Duration(milliseconds: 100);
         await connection.done;
+      } on RedisCommandException catch (error) {
+        if (_isRefusal(error) && !_ready.isCompleted) {
+          // Nobody has to wait for it: then it is no uncaught error.
+          _ready.future.ignore();
+          _ready.completeError(error);
+        }
       } on Object {
         // Reconnect below.
       }
@@ -1571,8 +1580,18 @@ final class RedisSubscription {
     }
   }
 
+  /// Whether [error] stays until somebody changes the server or the settings,
+  /// unlike a shard that moved or a server that has too many clients.
+  static bool _isRefusal(RedisCommandException error) =>
+      const {'NOPERM', 'NOAUTH', 'WRONGPASS'}.contains(error.code) ||
+      error.message.startsWith('ERR unknown command');
+
   void _onMessage(List<Object?> message, Completer<void> confirmed) {
     switch (message) {
+      case [RespError(:final message)]:
+        if (!confirmed.isCompleted) {
+          confirmed.completeError(RedisUnavailableException.ofReply(message));
+        }
       case ['subscribe' || 'psubscribe' || 'ssubscribe', ...]:
         if (!confirmed.isCompleted) {
           confirmed.complete();

@@ -89,4 +89,4 @@ packages/daravel_redis/lib/src/broadcasting.dart
   6f815fff4efe RedisChannelState._forget: Lease.Again Lease.Leave
   2ac543faa116 RedisChannelState._write: Lease.Write Presence.Allocate Presence.Write Presence.Members
   33843a1f0a71 RedisChannelState._leave: Lease.Leave Lease.LeaveRead Lease.LeaveDelete Lease.OtherLeaves Presence.LeaveRead Presence.Delete Presence.Others
-  542530260e23 RedisBroadcastRelay.start: Lease.Beat Lease.Put Lease.Drop
+  e896c33567a9 RedisBroadcastRelay.start: Lease.Beat Lease.Put Lease.Drop

@@ -904,7 +904,15 @@ final class RedisBroadcastRelay implements BroadcastRelay {
         deliver('${data['c']}', '${data['f']}');
       }
     });
-    await subscription.ready;
+    try {
+      await subscription.ready;
+    } on Object {
+      // Refused, or closed: the next start begins anew.
+      if (identical(_subscription, subscription)) {
+        await close();
+      }
+      rethrow;
+    }
   }
 
   @override
