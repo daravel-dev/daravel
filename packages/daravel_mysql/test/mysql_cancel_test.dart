@@ -218,7 +218,8 @@ void main() {
               connections: {
                 'mysql': ConnectionConfig(
                   driver: 'mysql',
-                  host: uri.host,
+                  // A [_Proxy] listens here, wherever the server is.
+                  host: port == null ? uri.host : '127.0.0.1',
                   port: port ?? uri.port,
                   database: uri.pathSegments.first,
                   username: Uri.decodeComponent(user.first),
