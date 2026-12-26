@@ -109,6 +109,18 @@ void main() {
     },
   );
 
+  test('and so does one with a quote and a carriage return', () async {
+    writeLaravel(
+      'APP_KEY=$key\nDB_CONNECTION=mysql\n'
+      r'''DB_PASSWORD="it's a\rb"''',
+    );
+    await runner.run(['adopt', laravel.path, '--skip-database']);
+    final env = Env.parse(
+      File(p.join(daravel.path, '.env')).readAsStringSync(),
+    );
+    expect(env['DB_PASSWORD'], "it's a\rb");
+  });
+
   test('DB_SOCKET is taken over, and one of this project does not win over the '
       'host of Laravel', () async {
     final env = File(p.join(daravel.path, '.env'));
