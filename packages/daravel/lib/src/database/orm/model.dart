@@ -2111,7 +2111,7 @@ abstract base class Model extends _ModelHooks {
       final owner = switch (relation) {
         BelongsTo<Model>() => await relation.queryFor(this, database).first(),
         MorphTo()
-            when attributes[relation.morphType] != null &&
+            when (attributes[relation.morphType] ?? '') != '' &&
                 attributes[relation.foreignKey] != null =>
           await relation.queryFor(this, database).first(),
         _ => null,

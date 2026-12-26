@@ -384,6 +384,19 @@ void polymorphicTests(DatabaseOpener open) {
       );
     });
 
+    test('a model without an owner is saved, its type null or empty', () async {
+      for (final type in [null, '']) {
+        final alone = Comment.definition.newInstance({
+          'body': 'alone',
+          'commentable_type': type,
+          'commentable_id': 0,
+        }, db);
+        expect(await alone.save(), isTrue, reason: '"$type"');
+        alone.setAttr('body', 'still alone');
+        expect(await alone.save(), isTrue, reason: '"$type"');
+      }
+    });
+
     test('the morph map stores and resolves aliases', () async {
       Relation.morphMap({
         'post': () => Post.definition,
