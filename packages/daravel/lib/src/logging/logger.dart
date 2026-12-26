@@ -580,7 +580,9 @@ final class DailyFileHandler implements LogHandler {
   /// Runs in the queue's loop only, one call at a time.
   Future<void> _writeTo(Uint8List bytes, Object? target) async {
     var path = target! as String;
-    if (_file case final open? when await _isMoved(open)) {
+    // That of the day before is closed below, wherever it is now.
+    if (_file case final open?
+        when p.basename(path) == _name(open) && await _isMoved(open)) {
       await _letGo(open.path);
     }
     if (_root != null) {

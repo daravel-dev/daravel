@@ -137,6 +137,27 @@ void main() {
       expect(handler.dropped, 0);
     }, testOn: '!windows');
 
+    test('the file of the day before, moved away in the night, does not come '
+        'back empty', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final handler = DailyFileHandler(dir.path, days: 2);
+      final older = File(handler.pathFor(day.subtract(const Duration(days: 1))))
+        ..writeAsStringSync('{"message":"older"}\n');
+      handler.handle(record(day, 'first'));
+      await handler.flush();
+      final file = File(handler.pathFor(day));
+      final moved = file.renameSync('${file.path}.1');
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      final next = day.add(const Duration(days: 1));
+      handler.handle(record(next, 'the next day'));
+      await handler.close();
+      expect(file.existsSync(), isFalse);
+      expect(messagesIn(moved), ['first']);
+      expect(messagesIn(File(handler.pathFor(next))), ['the next day']);
+      // One of the two days that are kept: an empty file took its place.
+      expect(older.existsSync(), isTrue);
+    }, testOn: '!windows');
+
     test('a file whose path cannot be opened again takes the lines as long as '
         'it is open', () async {
       final day = DateTime.utc(2026, 11, 6, 12);
