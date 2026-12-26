@@ -359,18 +359,41 @@ final class ModelShowCommand extends DaravelCommand {
 /// a consistent copy even while the server writes (unlike copying the file,
 /// which can catch a write half done), checked with `PRAGMA
 /// integrity_check`. Returns the backup's size in bytes.
+///
+/// It has another name until it is whole and checked: what a full disk or a
+/// kill cut short is no `*.sqlite`, which [pruneBackups] would count.
 Future<int> backupSqlite(DatabaseManager db, String target) async {
   final file = File(target);
   if (file.existsSync()) {
     throw StateError('$target exists; backups never overwrite a file.');
   }
   file.parent.createSync(recursive: true);
-  await db.statement('VACUUM INTO ?', [file.absolute.path]);
+  final part = File('$target.$pid.part');
+  try {
+    await _copyAndCheck(db, part, target);
+    if (file.existsSync()) {
+      throw StateError('$target exists; backups never overwrite a file.');
+    }
+    part.renameSync(file.path);
+  } catch (_) {
+    try {
+      part.deleteSync();
+    } on FileSystemException {
+      // Never made, or it cannot be deleted either.
+    }
+    rethrow;
+  }
+  return file.lengthSync();
+}
+
+/// Copies the database to [part], which becomes [target].
+Future<void> _copyAndCheck(DatabaseManager db, File part, String target) async {
+  await db.statement('VACUUM INTO ?', [part.absolute.path]);
   final check = DatabaseManager(
     DatabaseConfig(
       defaultConnection: 'backup',
       connections: {
-        'backup': ConnectionConfig(driver: 'sqlite', database: file.path),
+        'backup': ConnectionConfig(driver: 'sqlite', database: part.path),
       },
     ),
   );
@@ -386,7 +409,6 @@ Future<int> backupSqlite(DatabaseManager db, String target) async {
   } finally {
     await check.closeAll();
   }
-  return file.lengthSync();
 }
 
 /// Deletes all but the newest [keep] `*.sqlite` backups in [directory]

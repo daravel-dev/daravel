@@ -79,6 +79,31 @@ void main() {
     },
   );
 
+  test('a backup that fails leaves nothing that --keep takes for one', () async {
+    var db = open(path);
+    await db.transaction(() async {
+      for (var i = 0; i < 400; i++) {
+        await db.table('orders').insert({'note': '$i' * 1000});
+      }
+    });
+    await db.closeAll();
+    // A damaged page near the end: the copy is under way when SQLite meets it,
+    // as with a disk that gets full.
+    final file = File(path).openSync(mode: FileMode.append);
+    file
+      ..setPositionSync(file.lengthSync() - 40 * 4096)
+      ..writeFromSync(List.filled(30 * 4096, 0xff))
+      ..closeSync();
+    db = open(path);
+    addTearDown(db.closeAll);
+    final backups = Directory(p.join(root.path, 'backups'));
+    await expectLater(
+      backupSqlite(db, p.join(backups.path, 'one.sqlite')),
+      throwsA(isA<QueryException>()),
+    );
+    expect(backups.listSync(), isEmpty);
+  });
+
   test('pruneBackups keeps the newest N', () {
     final dir = Directory(p.join(root.path, 'backups'))..createSync();
     for (final day in ['01', '02', '03', '04']) {
