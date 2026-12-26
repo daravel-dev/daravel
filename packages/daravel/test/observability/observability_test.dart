@@ -200,6 +200,20 @@ void main() {
       );
     });
 
+    test('a process that may open no more files still has its metrics, all '
+        'but the memory, which takes a file to read', () async {
+      final child = await Process.run('sh', [
+        '-c',
+        r'ulimit -n 256 && exec "$0" "$1"',
+        Platform.resolvedExecutable,
+        p.join('test', 'observability', 'metrics_no_files_main.dart'),
+      ]);
+      expect(child.stderr, isEmpty);
+      expect(child.exitCode, 0);
+      expect(child.stdout, contains('http_requests_total{route="kept"} 1'));
+      expect(child.stdout, isNot(contains('\nprocess_resident_memory_bytes ')));
+    }, testOn: 'linux');
+
     test('maxSeries caps every metric and counts the overflow (#149)', () {
       final r = MetricsRegistry(maxSeries: 3);
       final counter = r.counter('hits_total', 'Hits.');
