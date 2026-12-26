@@ -704,6 +704,7 @@ const Map<String, String> _knownFutureFields = {
   'http/middleware/maintenance_mode.dart:_reading':
       'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
+  'http/multipart.dart:writing': 'per file of an upload, one zone',
   'http/realtime.dart:_closeDone': 'completed with no error, never with one',
   'http/request_framing.dart:_pending':
       'per write, made in the zone of its writer, which alone awaits it',
