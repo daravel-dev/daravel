@@ -130,6 +130,10 @@ and `cursor`. The others are what was mended with it: `unchanged`, `name`,
 
 ## What it does not say
 
+- Nothing about the isolates of one server that shares its list with no other.
+  Their coordinator sends `member_added` and `member_removed` in the step that
+  changes the list (`ChannelMembershipService`), so there a join cannot overtake
+  a leave; `presence_order_test.dart` plays that.
 - Nothing about servers of 1.32 beside these. They delete the members of a
   server they take for dead in two statements and leave its heartbeat; the
   tests play that.

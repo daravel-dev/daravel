@@ -46,15 +46,15 @@ packages/daravel/lib/src/broadcasting/cluster.dart
 packages/daravel/lib/src/broadcasting/pusher_server.dart
   85e78654a7b7 PusherServer._send: Presence.SendJoined Presence.SendRemoved
   b21e627e3e37 _Frame._member: Presence.SendJoined Presence.SendRemoved
-  842a6ed0c2f7 _Connection._deliver: Presence.SendJoined
+  7f84d5cf7b09 _Connection._deliver: Presence.SendJoined
   4f20854cb4cd _Connection._peerLeft: Presence.PeerLeft
   7e0cf4097442 _Connection.receive/_over: Presence.PeerLeft Presence.LeaveRead
-  af5cfb5ad446 _Connection._subscribe: Presence.Allocate Presence.Members Presence.PeerLeft Presence.SendJoined
-  d6141086324b _Connection._sendJoined: Presence.SendJoined
-  49f74e1b537a _Connection._unsubscribe: Presence.LeaveRead Lease.Leave
-  c51a6be9876f _Connection._leave: Presence.SendRemoved Lease.LeaveTell Lease.OtherTells
+  63e627ae963c _Connection._subscribe: Presence.Allocate Presence.Members Presence.PeerLeft Presence.SendJoined
+  fa0748dc8ffe _Connection._sendJoined: Presence.SendJoined
+  a18adc0dc771 _Connection._unsubscribe: Presence.LeaveRead Lease.Leave
+  5e23572329a5 _Connection._leave: Presence.SendRemoved Lease.LeaveTell Lease.OtherTells
   1d4d4a850dc8 _Connection._leaveAgain: Presence.LostReply
-  b39b31cb49f8 _Connection.close: Presence.PeerLeft Presence.LeaveRead
+  9ed215c473c8 _Connection.close: Presence.PeerLeft Presence.LeaveRead
   2ebac9229360 _Connection._leaveAll: Presence.LostReply Presence.LeaveRead
 
 packages/daravel_redis/lib/src/broadcasting.dart

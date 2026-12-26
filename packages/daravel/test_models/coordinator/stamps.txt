@@ -105,7 +105,7 @@ packages/daravel/lib/src/server/broadcast.dart
   f05b2dc07729 BroadcastService.forgetWorker: Cleanup.forgetWorker
 
 packages/daravel/lib/src/server/channels.dart
-  76ddb411efb9 ChannelMembershipService.forgetWorker: Cleanup.forgetWorker
+  ef006e71bd72 ChannelMembershipService.forgetWorker: Cleanup.forgetWorker
 
 packages/daravel/lib/src/server/worker_reports.dart
   5b64d4bc1ea5 WorkerReportService.forgetWorker: Cleanup.forgetWorker

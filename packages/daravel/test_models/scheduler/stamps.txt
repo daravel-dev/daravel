@@ -12,6 +12,6 @@ packages/daravel/lib/src/cache/cache.dart
   ead6ae4843b0 Lock.release: Schedule.Release Schedule.GiveBack
 packages/daravel/lib/src/cache/stores.dart
   3f06bdb37fa4 DatabaseStore._now: Schedule.Tick
-  05d088a914b4 DatabaseStore._lockEnd: Schedule.Tick Schedule.Overlap
+  d263fa0e0573 DatabaseStore._lockEnd: Schedule.Tick Schedule.Overlap
   1c4a3753a180 DatabaseStore.acquireLock: Schedule.Claim Schedule.Overlap
   b09e1f4ea233 DatabaseStore.releaseLock: Schedule.Release Schedule.GiveBack
