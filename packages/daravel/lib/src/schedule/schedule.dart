@@ -454,7 +454,14 @@ final class ScheduledTask {
         if (best != null && wall.subtract(offset + window).isAfter(best)) {
           break;
         }
-        for (final guess in {offset, _offsetAt(wall.subtract(offset))}) {
+        // Months ahead, today's offset may already be the one after a
+        // fall back. Try the offset before the candidate's transition too.
+        final instant = wall.subtract(offset);
+        for (final guess in {
+          offset,
+          _offsetAt(instant),
+          _offsetAt(instant.subtract(window)),
+        }) {
           final candidate = wall.subtract(guess);
           if (candidate.isAfter(utc) &&
               isDue(candidate) &&

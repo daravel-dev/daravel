@@ -103,6 +103,16 @@ void main() {
     expect(schedule.tasks, hasLength(9));
   });
 
+  test('an annual task lists the first occurrence of a repeated time', () {
+    final task = Schedule()
+        .call(() {})
+        .cronExpression('30 1 1 11 *')
+        .timezone('America/New_York');
+    final first = DateTime.utc(2026, 11, 1, 5, 30);
+    expect(task.nextRun(DateTime.utc(2026)), first);
+    expect(task.nextRun(first), DateTime.utc(2026, 11, 1, 6, 30));
+  });
+
   test('IANA zones follow daylight saving time', () {
     final schedule = Schedule();
     final ny = schedule

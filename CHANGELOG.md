@@ -50,6 +50,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 ### Fixed
 
 - Database queue: a job that fails is recorded and removed in one transaction also when only one of the two tables names the default connection explicitly. A refused removal could leave the job in both `jobs` and `failed_jobs`, ready to be retried twice.
+- Schedule: `nextRun` lists the first of two runs when the clocks go back, even from months away. Asked in January, it gave the second for a yearly task at 01:30 on 1 November 2026 in New York.
 - Validation: `integer` takes a text only as PHP and Laravel read a whole number. `"007"`, `"00"`, `"0x1A"` and a number such as `1e20`, which passed until now, are refused with a 422. For a code with zeros in front use `digits:3`; `integer('code')` of the validated data still reads `"007"` as 7. A JSON number too large for a `double` (`1e400`) made the rule throw, a 500; it is refused too.
 - Validation: `url` refuses what has to be escaped in a URL, as Laravel does: a space (also in front or behind), a line break, a control character, `"`, `<`, `>`, `\`, `^`, a backtick, `{`, `|`, `}`, and a `%` without two hexadecimal digits. Such a value passed until now and went into the validated data as it was.
 - Validation: `date` refuses a date of the year 0 (`0000-01-01`), as Laravel does. It passed until now.
