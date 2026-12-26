@@ -140,6 +140,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Presence channels: a connection that subscribed again as another user while it was the only member was in nobody's list, not even its own, and nobody heard it leave.
 - Presence channels: a member whose `channel_data` has no `user_info` is `{}` in the list a client gets when it subscribes, as from Laravel Reverb. It was `null`, on which the callback of Echo's `here()` failed when it read a field.
 - Presence channels: a client that subscribes at the moment another connection of the same user leaves is no longer told that its own user left (Echo's `leaving`), after which it was missing in its own list until it subscribed again.
+- Presence channels on a server with several isolates: a user who left on one isolate and was there again on another at that moment (a reload while many come and go, a second tab) stayed missing in the lists of the others until the next change. The leave and the join are now told in the order they happened. Between servers joined by `REVERB_SCALING_ENABLED` that order is still not certain.
 
 ## 1.33.1
 

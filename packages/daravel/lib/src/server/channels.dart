@@ -96,8 +96,9 @@ final class ChannelMembershipService
         :final userInfo,
         :final worker,
         :final maxMembers,
+        :final announce,
       ):
-        return _join(
+        final joined = _join(
           channel,
           socket,
           userId,
@@ -105,8 +106,19 @@ final class ChannelMembershipService
           worker,
           maxMembers ?? 0,
         );
-      case LeaveChannel(:final channel, :final socket):
-        return _leave(channel, socket);
+        return announce != null && joined['added'] == true
+            ? _announced(channel, announce, joined)
+            : joined;
+      case LeaveChannel(:final channel, :final socket, :final announce):
+        final left = _leave(channel, socket);
+        final removed = left['removed'];
+        return announce && removed is String
+            ? _announced(
+                channel,
+                '$socket\n${_memberRemoved(channel, removed)}',
+                left,
+              )
+            : left;
       case DescribeChannel(:final channel):
         return _info(channel);
       case ListChannels(:final prefix):
@@ -155,6 +167,32 @@ final class ChannelMembershipService
         return cached.$1;
     }
   }
+
+  /// Publishes [message] to [channel] in the same step as the change it tells
+  /// of, and says so in [answer]. Published by the isolate that asked, once it
+  /// had the answer, the leave of a user on one isolate came after the join of
+  /// the same user on another, and the others lost who was there.
+  Map<String, Object?> _announced(
+    String channel,
+    String message,
+    Map<String, Object?> answer,
+  ) {
+    final broadcast = this.broadcast;
+    if (broadcast == null) {
+      return answer;
+    }
+    broadcast.handle('publish', {'channel': channel, 'message': message});
+    return {...answer, 'announced': true};
+  }
+
+  /// The frame the Pusher server sends when [userId]'s last connection
+  /// leaves. [channel] is the broadcaster's topic: another application's is
+  /// `<app id>:<channel>`, and its clients know it by the channel alone.
+  static String _memberRemoved(String channel, String userId) => jsonEncode({
+    'event': 'pusher_internal:member_removed',
+    'data': jsonEncode({'user_id': userId}),
+    'channel': channel.substring(channel.indexOf(':') + 1),
+  });
 
   Map<String, Object?> _join(
     String channel,
@@ -298,16 +336,8 @@ final class ChannelMembershipService
       return;
     }
     for (final (channel, userId) in removed) {
-      // `<except>\n<frame>` with no socket excepted, the frame the Pusher
-      // server sends when a connection leaves.
-      // The channel is the broadcaster's topic: another application's is
-      // `<app id>:<channel>`, and its clients know it by the channel alone.
-      final colon = channel.indexOf(':');
-      final frame = jsonEncode({
-        'event': 'pusher_internal:member_removed',
-        'data': jsonEncode({'user_id': userId}),
-        'channel': colon < 0 ? channel : channel.substring(colon + 1),
-      });
+      // `<except>\n<frame>` with no socket excepted.
+      final frame = _memberRemoved(channel, userId);
       broadcast.handle('publish', {'channel': channel, 'message': '\n$frame'});
     }
   }

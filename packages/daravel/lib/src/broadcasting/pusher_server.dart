@@ -1308,6 +1308,7 @@ final class _Connection {
       _subscriptions[channel] = subscription;
     }
     final Map<Object?, Object?> joined;
+    final watch = Stopwatch()..start();
     try {
       joined =
           (await _server._call(
@@ -1319,6 +1320,10 @@ final class _Connection {
                   worker: Isolate.current.debugName,
                   maxMembers: presence
                       ? _server.config.maxPresenceMembers
+                      : null,
+                  // Not with a relay: the other servers are told by it.
+                  announce: userId != null && _server.relay == null
+                      ? '$id\n${jsonEncode(_memberAdded(channel, userId, userInfo))}'
                       : null,
                 ),
               ))!
@@ -1365,7 +1370,9 @@ final class _Connection {
     if (_over) {
       // Told to the others all the same: the leave that follows is, and
       // another connection of this user has joined as the second one.
-      if (joined['added'] == true) {
+      if (joined['announced'] == true) {
+        _server.observer.published(_app.id, watch.elapsed);
+      } else if (joined['added'] == true) {
         await _sendJoined(channel, userId, userInfo);
       }
       return;
@@ -1436,7 +1443,9 @@ final class _Connection {
         _deliver(channel, frame);
       }
     }
-    if (joined['added'] == true) {
+    if (joined['announced'] == true) {
+      _server.observer.published(_app.id, watch.elapsed);
+    } else if (joined['added'] == true) {
       await _sendJoined(channel, userId, userInfo);
     }
   }
@@ -1445,14 +1454,20 @@ final class _Connection {
   Future<void> _sendJoined(String channel, String? userId, Object? userInfo) =>
       _server._send(
         _topic(channel),
-        {
-          'event': 'pusher_internal:member_added',
-          'data': jsonEncode({'user_id': userId, 'user_info': ?userInfo}),
-          'channel': channel,
-        },
+        _memberAdded(channel, userId, userInfo),
         id,
         internal: true,
       );
+
+  static Map<String, Object?> _memberAdded(
+    String channel,
+    String? userId,
+    Object? userInfo,
+  ) => {
+    'event': 'pusher_internal:member_added',
+    'data': jsonEncode({'user_id': userId, 'user_info': ?userInfo}),
+    'channel': channel,
+  };
 
   Future<void> _unsubscribe(String channel) async {
     final subscription = _subscriptions.remove(channel);
@@ -1477,8 +1492,20 @@ final class _Connection {
   /// user's last connection left.
   Future<void> _leave(String channel) async {
     final topic = _topic(channel);
+    final watch = Stopwatch()..start();
     final left =
-        (await _server._call(LeaveChannel(channel: topic, socket: id)))! as Map;
+        (await _server._call(
+              LeaveChannel(
+                channel: topic,
+                socket: id,
+                announce: _server.relay == null,
+              ),
+            ))!
+            as Map;
+    if (left['announced'] == true) {
+      _server.observer.published(_app.id, watch.elapsed);
+      return;
+    }
     final removed = left['removed'];
     if (removed != null) {
       await _server._send(
