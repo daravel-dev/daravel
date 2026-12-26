@@ -806,6 +806,11 @@ final class _Connection {
   /// never hears that a member it has joined.
   final Map<String, Set<String>> _members = {};
 
+  /// The user this connection is on each presence channel. While it is on
+  /// the channel its user is: a `member_removed` for it is that of another
+  /// connection that left as this one joined, and comes too late.
+  final Map<String, String> _selves = {};
+
   void _deliver(String channel, _Frame frame) {
     final early = _early[channel];
     if (early != null) {
@@ -821,6 +826,9 @@ final class _Connection {
     final members = _members[channel];
     if (members != null) {
       if (frame.member case (:final userId, :final joined)) {
+        if (!joined && userId == _selves[channel]) {
+          return;
+        }
         final fresh = joined ? members.add(userId) : members.remove(userId);
         if (!fresh) {
           return;
@@ -1323,6 +1331,7 @@ final class _Connection {
         // shared state (a reply that timed out), so leave it there.
         _subscriptions.remove(channel);
         _members.remove(channel);
+        _selves.remove(channel);
         // As close(): a leave that fails is tried once more, then
         // reported, so a join that landed late leaves no member behind.
         try {
@@ -1341,6 +1350,7 @@ final class _Connection {
       if (created != null) {
         _subscriptions.remove(channel);
         _members.remove(channel);
+        _selves.remove(channel);
         await created.cancel();
       }
       _server._rejected('presence_limit', _app);
@@ -1390,6 +1400,11 @@ final class _Connection {
     );
     if (presence) {
       _members[channel] = {for (final key in members?.keys ?? const []) '$key'};
+      if (userId != null) {
+        _selves[channel] = userId;
+      } else {
+        _selves.remove(channel);
+      }
     }
     if (PusherServer.isCacheChannel(channel)) {
       // An event is kept before it is published: those that wait by now are
@@ -1443,6 +1458,7 @@ final class _Connection {
     final subscription = _subscriptions.remove(channel);
     _early.remove(channel);
     _members.remove(channel);
+    _selves.remove(channel);
     if (subscription == null) {
       return;
     }
@@ -1549,6 +1565,7 @@ final class _Connection {
       _server._outlives(subscribing.done.future);
       final channel = subscribing.channel;
       _members.remove(channel);
+      _selves.remove(channel);
       final subscription = _subscriptions.remove(channel);
       if (_joined.remove(channel)) {
         _server.observer.unsubscribed(_app.id, channel);

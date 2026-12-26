@@ -139,6 +139,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - The guide: the JSON:API example and the one beside it can stand in one application, and the WebSocket example names the guard that `dartisan new` makes.
 - Presence channels: a connection that subscribed again as another user while it was the only member was in nobody's list, not even its own, and nobody heard it leave.
 - Presence channels: a member whose `channel_data` has no `user_info` is `{}` in the list a client gets when it subscribes, as from Laravel Reverb. It was `null`, on which the callback of Echo's `here()` failed when it read a field.
+- Presence channels: a client that subscribes at the moment another connection of the same user leaves is no longer told that its own user left (Echo's `leaving`), after which it was missing in its own list until it subscribed again.
 
 ## 1.33.1
 

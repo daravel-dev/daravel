@@ -506,6 +506,38 @@ void main() {
     await teo.close();
   });
 
+  test('a client on a presence channel is not told that it left', () async {
+    // The user's other connection left as this one joined, and its
+    // member_removed arrives after the list that holds the user again.
+    final teo = await connect();
+    final (_, teoAuth) = await authorize(
+      teo.socketId,
+      'presence-chat.1',
+      token: 'user-1',
+    );
+    await teo.subscribe(
+      'presence-chat.1',
+      auth: teoAuth['auth']! as String,
+      channelData: teoAuth['channel_data']! as String,
+    );
+    final broadcaster = app.container.make<Broadcaster>();
+    void late(String event, String userId) => broadcaster.deliverLocally(
+      'presence-chat.1',
+      '\n${jsonEncode({
+        'event': 'pusher_internal:$event',
+        'data': jsonEncode({'user_id': userId}),
+        'channel': 'presence-chat.1',
+      })}',
+    );
+
+    late('member_removed', '1');
+    late('member_added', '4');
+    final next = await teo.next();
+    expect(next['event'], 'pusher_internal:member_added');
+    expect((jsonDecode(next['data']! as String) as Map)['user_id'], '4');
+    await teo.close();
+  });
+
   test('one publish on a presence channel is read once, however many '
       'connections get it, and each still hears what is new to it', () async {
     const room = 'presence-chat.1';
