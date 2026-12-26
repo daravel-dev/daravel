@@ -1313,7 +1313,11 @@ final class Scheduler {
           ttl: task._withoutOverlapping ?? const Duration(hours: 24),
         );
         if (!await lock.acquire()) {
-          return (skipped: await _skipped(task, 'overlap'), execution: null);
+          if (!_stop || claimed == null) {
+            return (skipped: await _skipped(task, 'overlap'), execution: null);
+          }
+          // Return the minute below. The overlap lock is someone else's.
+          lock = null;
         }
       }
     }
