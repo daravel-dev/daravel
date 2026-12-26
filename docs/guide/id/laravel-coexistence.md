@@ -68,7 +68,7 @@ tersebut dalam UTC, seperti Laravel menulis `created_at` yang diformat
 ISO-8601 UTC (`Carbon::toJSON()`).
 
 ## Apa yang dibagi, dan bagaimana
-<!-- sha256:02ecae3ed688 -->
+<!-- sha256:68063d204d2c -->
 
 | Area | Kontrak |
 | :-- | :-- |
@@ -77,7 +77,7 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 | `cache`, `cache_locks` | skema Laravel 13, termasuk index `expiration`. Nilainya tidak dibagi: lihat di bawah |
 | `jobs`, `job_batches`, `failed_jobs` | skema Laravel 13 |
 | `personal_access_tokens` | skema Sanctum 4; token `{id}\|{40 karakter}{crc32b}`, yang disimpan SHA-256-nya; `tokenable_type` = `App\Models\User` |
-| `notifications` | skema Laravel 13; `type` `App\Notifications\...`, `notifiable_type` adalah `morphClass` model, `data` JSON ([Mail](mail.md)) |
+| `notifications` | skema Laravel 13; `type` `App\Notifications\...`, `notifiable_type` adalah alias morph atau `morphClass` model, `data` JSON ([Mail](mail.md)) |
 | `features` | skema dan serialisasi scope Pennant ([Feature flag](feature-flags.md)) |
 | Broadcasting | protokol Pusher dari Laravel Reverb: Echo terhubung ke Daravel, `/broadcasting/auth` menandatangani seperti Laravel, Laravel mem-broadcast lewat Daravel dan Daravel lewat Reverb, notifikasi di `private-App.Models.User.{id}` ([Broadcasting](broadcasting.md)) |
 | Password | bcrypt `$2y$` dua arah (hash argon2id butuh dukungan argon2 di PHP) |
@@ -125,7 +125,7 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 | UI reflektif yang dikendalikan server (Livewire, Filament, Nova) | Bergantung pada hydration property secara reflektif | Flutter (web, mobile, desktop) atau SPA di atas API JSON |
 
 ## Yang belum dibagi
-<!-- sha256:80c2cda140af -->
+<!-- sha256:c411d3e23810 -->
 
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain
@@ -179,5 +179,11 @@ queue sendiri, misalnya `Queue.dispatch(job).onQueue('daravel')` dengan
 `dartisan queue:work --queue=daravel`, dan biarkan `queue:work` Laravel di
 queue miliknya.
 [Tabel paritas](../parity.md) mencantumkan setiap API yang dipetakan dan apa
-yang belum ada. Untuk memindahkan aplikasi endpoint demi endpoint, lihat
+yang belum ada.
+
+**Event model.** Observer atau listener berjalan di aplikasi yang menulis. Yang
+dilakukan satu aplikasi saat `created` atau `deleted` tidak terjadi untuk baris
+yang ditulis aplikasi lain.
+
+Untuk memindahkan aplikasi endpoint demi endpoint, lihat
 [Migrasi dari Laravel](migrating-from-laravel.md).

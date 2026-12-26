@@ -228,7 +228,8 @@ dibuat bila belum ada, jadi database yang sudah dimigrasi Laravel bisa
 dipakai apa adanya. Baris ditulis seperti Laravel menulisnya:
 
 - `type` adalah `App\Notifications\InvoicePaid` (timpa `databaseType`);
-- `notifiable_type` adalah `morphClass` milik model (`App\Models\User`);
+- `notifiable_type` adalah alias model di `Relation.morphMap`, atau bila tidak
+  ada, `morphClass`-nya (`App\Models\User`);
 - `data` berupa JSON;
 - setiap penerima mendapat UUID-nya sendiri.
 

@@ -76,7 +76,7 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 | `cache`, `cache_locks` | skema Laravel 13, termasuk index `expiration`. Nilainya tidak dibagi: lihat di bawah |
 | `jobs`, `job_batches`, `failed_jobs` | skema Laravel 13 |
 | `personal_access_tokens` | skema Sanctum 4; token `{id}\|{40 karakter}{crc32b}`, yang disimpan SHA-256-nya; `tokenable_type` = `App\Models\User` |
-| `notifications` | skema Laravel 13; `type` `App\Notifications\...`, `notifiable_type` adalah `morphClass` model, `data` JSON ([Mail](mail.md)) |
+| `notifications` | skema Laravel 13; `type` `App\Notifications\...`, `notifiable_type` adalah alias morph atau `morphClass` model, `data` JSON ([Mail](mail.md)) |
 | `features` | skema dan serialisasi scope Pennant ([Feature flag](feature-flags.md)) |
 | Broadcasting | protokol Pusher dari Laravel Reverb: Echo terhubung ke Daravel, `/broadcasting/auth` menandatangani seperti Laravel, Laravel mem-broadcast lewat Daravel dan Daravel lewat Reverb, notifikasi di `private-App.Models.User.{id}` ([Broadcasting](broadcasting.md)) |
 | Password | bcrypt `$2y$` dua arah (hash argon2id butuh dukungan argon2 di PHP) |
@@ -175,6 +175,12 @@ queue sendiri, misalnya `Queue.dispatch(job).onQueue('daravel')` dengan
 `dartisan queue:work --queue=daravel`, dan biarkan `queue:work` Laravel di
 queue miliknya.
 [Tabel paritas](../parity.md) mencantumkan setiap API yang dipetakan dan apa
-yang belum ada. Untuk memindahkan aplikasi endpoint demi endpoint, lihat
+yang belum ada.
+
+**Event model.** Observer atau listener berjalan di aplikasi yang menulis. Yang
+dilakukan satu aplikasi saat `created` atau `deleted` tidak terjadi untuk baris
+yang ditulis aplikasi lain.
+
+Untuk memindahkan aplikasi endpoint demi endpoint, lihat
 [Migrasi dari Laravel](migrating-from-laravel.md).
 ''';

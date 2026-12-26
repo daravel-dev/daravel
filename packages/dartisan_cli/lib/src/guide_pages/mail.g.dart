@@ -225,7 +225,8 @@ is created only when missing, so a database Laravel already migrated works
 as it is. Rows are written as Laravel writes them:
 
 - `type` is `App\Notifications\InvoicePaid` (override `databaseType`);
-- `notifiable_type` is the model's `morphClass` (`App\Models\User`);
+- `notifiable_type` is the model's alias in `Relation.morphMap`, else its
+  `morphClass` (`App\Models\User`);
 - `data` is JSON;
 - each recipient gets its own UUID.
 

@@ -145,6 +145,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `null` in the `.env` of Laravel, as its `.env.example` has it, is no value here either: `REDIS_PASSWORD=null` was sent as the password `null`, which a Redis without a password refuses, and so were `MAIL_USERNAME`, `MAIL_PASSWORD` and `DB_PASSWORD`; `MAIL_SCHEME=null` turned the TLS of port 465 off.
 - `Crypt.encrypt` and sessions: a map key of digits that is too large for a 64-bit number (`'9999999999999999999'`) is written as text, as PHP does. Laravel could not read the value, and lost a session that had one.
 - Signed URLs: a relative URL that Laravel signed for a path with a `|` in it (`/files/a|b.pdf`) verifies. It was answered with `403`.
+- Notifications: the `database` channel writes and reads a model under its alias in `Relation.morphMap`, as Laravel does. With `'user'` in the morph map of both, neither application saw the notifications of the other. Rows under the class name are still found.
 
 ## 1.33.1
 

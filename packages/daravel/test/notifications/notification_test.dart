@@ -249,6 +249,25 @@ void main() {
     expect(stored.createdAt, DateTime.utc(2026, 10, 26, 8));
   });
 
+  test(
+    'a model with a morph alias is stored under it, as by Laravel',
+    () async {
+      await teo.notify(const InvoicePaid(1, channels: ['database']));
+      Relation.morphMap({'user': () => teo.modelDefinition});
+      addTearDown(() => Relation.morphMap({}, false));
+      await teo.notify(const InvoicePaid(2, channels: ['database']));
+      final rows = await DB.table('notifications').orderBy('data').get();
+      expect(
+        [for (final row in rows) row['notifiable_type']],
+        [r'App\Models\User', 'user'],
+      );
+      // The row from before the alias counts too.
+      expect(await Notifications.unreadCount(teo), 2);
+      expect(await Notifications.markAsRead(teo), 2);
+      expect(await Notifications.unreadCount(ana), 0);
+    },
+  );
+
   test('the table matches Laravel\'s notifications stub', () async {
     final columns = {
       for (final c in await (await Schema.builder()).getColumns(
