@@ -1,0 +1,91 @@
+import 'package:daravel/daravel.dart';
+import 'package:test/test.dart';
+
+/// `lazy()` loads the relations of the rows of a page together, as `chunk`
+/// does and as Laravel does, and not once for each row.
+final class Author extends Model {
+  static final ModelDefinition<Author> definition = ModelDefinition<Author>(
+    table: 'authors',
+    factory: Author.new,
+    guarded: [],
+    timestamps: false,
+    relations: {
+      'books': () =>
+          HasMany<Book>(() => Book.definition, foreignKey: 'author_id'),
+    },
+  );
+
+  @override
+  ModelDefinition<Author> get modelDefinition => definition;
+}
+
+final class Book extends Model {
+  static final ModelDefinition<Book> definition = ModelDefinition<Book>(
+    table: 'books',
+    factory: Book.new,
+    guarded: [],
+    timestamps: false,
+  );
+
+  @override
+  ModelDefinition<Book> get modelDefinition => definition;
+}
+
+void main() {
+  late DatabaseManager db;
+  late List<String> queries;
+
+  setUp(() async {
+    db = DatabaseManager(
+      const DatabaseConfig(
+        defaultConnection: 'sqlite',
+        connections: {
+          'sqlite': ConnectionConfig(driver: 'sqlite', database: ':memory:'),
+        },
+      ),
+    );
+    await db.statement('CREATE TABLE authors (id INTEGER PRIMARY KEY)');
+    await db.statement(
+      'CREATE TABLE books (id INTEGER PRIMARY KEY, author_id INTEGER)',
+    );
+    await db.table('authors').insert([
+      for (var id = 1; id <= 25; id++) {'id': id},
+    ]);
+    await db.table('books').insert([
+      for (var id = 1; id <= 50; id++) {'id': id, 'author_id': (id + 1) ~/ 2},
+    ]);
+    queries = [];
+    db.listen((query) => queries.add(query.sql));
+  });
+  tearDown(() => db.closeAll());
+
+  test('the relations of a page are loaded with one query', () async {
+    final seen = <Object?, List<Object?>>{};
+    final authors = Author.definition
+        .query(db: db)
+        .with_(['books'])
+        .orderBy('id');
+    await for (final author in authors.lazy(10)) {
+      seen[author.key] = [
+        for (final book in author.relations['books']! as List<Book>) book.key,
+      ];
+    }
+    expect(seen, {
+      for (var id = 1; id <= 25; id++) id: [id * 2 - 1, id * 2],
+    });
+    expect(queries.where((sql) => sql.contains('books')), hasLength(3));
+    expect(queries, hasLength(6));
+  });
+
+  test('a page that nobody reads on to is not read', () async {
+    final authors = Author.definition
+        .query(db: db)
+        .with_(['books'])
+        .orderBy('id');
+    final first = await authors.lazy(10).take(10).toList();
+    expect(first.map((author) => author.key), [
+      for (var id = 1; id <= 10; id++) id,
+    ]);
+    expect(queries, hasLength(2));
+  });
+}

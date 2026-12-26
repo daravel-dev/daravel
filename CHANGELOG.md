@@ -138,6 +138,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Models: a `bool` set in a column without a cast is read as `1` or `0` where a number is asked for, as the row gives it on SQLite and MySQL: `Post.create({'published': true})` and then `int get published`, as `model:sync` writes it, was a `TypeError`.
 - S3: `get` from a bucket that does not exist throws an `S3Exception` with the code `NoSuchBucket`. It was told as a file that does not exist.
 - Scout: a search for a text does not compare a counting primary key that `toSearchableArray()` lists, as the example of the guide does. PostgreSQL refused the query (`42883`, no operator `bigint ~~*`).
+- Models: `lazy()` of a query with `with_` loads the relations of a page together, as `chunk` does and as in Laravel. It sent a query for each model: 100,101 for 100,000 of them, where it is 201 now.
 - The guide: the JSON:API example and the one beside it can stand in one application, and the WebSocket example names the guard that `dartisan new` makes.
 - Presence channels: a connection that subscribed again as another user while it was the only member was in nobody's list, not even its own, and nobody heard it leave.
 - Presence channels: a member whose `channel_data` has no `user_info` is `{}` in the list a client gets when it subscribes, as from Laravel Reverb. It was `null`, on which the callback of Echo's `here()` failed when it read a field.
