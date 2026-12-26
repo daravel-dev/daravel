@@ -747,9 +747,15 @@ final class RequestFraming {
             final line = _lineWithoutUpgrade(length);
             _takenOut += max(0, end - _lineAt - line.length);
             _keepsUpgrade = _takenOut > _takenOutLimit;
-            _upgradeLines = _keepsUpgrade
-                ? const []
-                : [..._upgradeLines, (from: _lineAt, to: end, line: line)];
+            if (_keepsUpgrade) {
+              _upgradeLines = const [];
+            } else {
+              // Added to, not copied: a head may be made of such lines.
+              if (_upgradeLines.isEmpty) {
+                _upgradeLines = [];
+              }
+              _upgradeLines.add((from: _lineAt, to: end, line: line));
+            }
           }
         }
         if (!_isKeepAlive(bytes, length)) {

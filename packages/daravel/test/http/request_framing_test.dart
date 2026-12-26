@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -623,6 +624,22 @@ void main() {
         handOn('${head(most)}${head(most)}', const []),
         '${head(0)}${head(0)}',
       );
+    });
+
+    test('a head made of lines with upgrade costs no more than its length', () {
+      // Nothing is taken out of such a line: ", " stands for each ",".
+      final line = 'Connection:upgrade${',a' * 8}\r\n';
+      final head = latin1.encode(
+        'GET /a HTTP/1.1\r\n${line * (1024 * 1024 ~/ line.length)}',
+      );
+      final framing = RequestFraming();
+      final taken = Stopwatch()..start();
+      for (var at = 0; at < head.length; at += 16384) {
+        framing.take(
+          Uint8List.sublistView(head, at, min(at + 16384, head.length)),
+        );
+      }
+      expect(taken.elapsed, lessThan(const Duration(seconds: 4)));
     });
 
     test('a head that is held back is not held without an end', () {
