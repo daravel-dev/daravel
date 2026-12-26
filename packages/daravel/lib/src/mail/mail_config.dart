@@ -28,8 +28,8 @@ final class MailConfig implements ConfigSection {
   /// `MAIL_ENCRYPTION=ssl` / `tls` is read too; `tls` requires STARTTLS.
   factory MailConfig.fromEnv(Env env) {
     final port = env.integer('MAIL_PORT', 2525);
-    final scheme = env.maybeString('MAIL_SCHEME')?.toLowerCase();
-    final encryption = env.maybeString('MAIL_ENCRYPTION')?.toLowerCase();
+    final scheme = _orNull(env, 'MAIL_SCHEME')?.toLowerCase();
+    final encryption = _orNull(env, 'MAIL_ENCRYPTION')?.toLowerCase();
     final implicit =
         scheme == 'smtps' ||
         (scheme == null &&
@@ -47,12 +47,12 @@ final class MailConfig implements ConfigSection {
       ),
       host: env.string('MAIL_HOST', '127.0.0.1'),
       port: port,
-      username: env.maybeString('MAIL_USERNAME'),
-      password: env.maybeString('MAIL_PASSWORD'),
+      username: _orNull(env, 'MAIL_USERNAME'),
+      password: _orNull(env, 'MAIL_PASSWORD'),
       implicitTls: implicit,
       requireTls: !implicit && encryption == 'tls',
       localDomain:
-          env.maybeString('MAIL_EHLO_DOMAIN') ??
+          _orNull(env, 'MAIL_EHLO_DOMAIN') ??
           (Uri.tryParse(appUrl)?.host.isNotEmpty ?? false
               ? Uri.parse(appUrl).host
               : 'localhost'),
@@ -112,3 +112,12 @@ final class MailConfig implements ConfigSection {
     'scheme': implicitTls ? 'smtps' : 'smtp',
   };
 }
+
+/// The value of [key], or null where `env()` of Laravel reads none: its
+/// `.env.example` has `MAIL_USERNAME=null`.
+String? _orNull(Env env, String key) => switch (env.maybeString(key)) {
+  final value? when !_nulls.contains(value.toLowerCase()) => value,
+  _ => null,
+};
+
+const _nulls = {'null', '(null)'};

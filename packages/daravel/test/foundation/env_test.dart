@@ -32,8 +32,95 @@ MISSING_REF=${NOPE}x
 
   test('rejects malformed lines', () {
     expect(() => Env.parse('NOT A LINE'), throwsA(isA<EnvException>()));
-    expect(() => Env.parse('1BAD=x'), throwsA(isA<EnvException>()));
+    expect(() => Env.parse('BAD-NAME=x'), throwsA(isA<EnvException>()));
+    expect(() => Env.parse('=x'), throwsA(isA<EnvException>()));
     expect(() => Env.parse('A="unterminated'), throwsA(isA<EnvException>()));
+  });
+
+  // Each expectation is what Laravel 12.75 reads from the same line.
+  test('reads what phpdotenv reads', () {
+    expect(
+      Env.parse(r'''
+DOLLAR="p\$ss"
+KEPT="\${DOLLAR}"
+FEEDS="a\fb\vc"
+NONE= # nothing here
+TAB=x	# a comment
+2FA_KEY=two
+app.name=dotted
+ÜBER=letters
+"QUOTED"=name
+B=OLLAR
+NESTED=${D${B}}
+GONE=x
+GONE
+'''),
+      {
+        'DOLLAR': r'p$ss',
+        'KEPT': r'${DOLLAR}',
+        'FEEDS': 'a\fb\vc',
+        'NONE': '',
+        'TAB': 'x',
+        '2FA_KEY': 'two',
+        'app.name': 'dotted',
+        'ÜBER': 'letters',
+        'QUOTED': 'name',
+        'B': 'OLLAR',
+        'NESTED': r'p$ss',
+      },
+    );
+    expect(Env.parse('A="one  \ntwo"\rB=3'), {'A': 'one  \ntwo', 'B': '3'});
+  });
+
+  test('a reference takes the process environment before the file', () async {
+    final dir = await Directory.systemTemp.createTemp('daravel_env');
+    addTearDown(() => dir.delete(recursive: true));
+    final path = Platform.environment['PATH']!;
+    await File(p.join(dir.path, '.env'))
+        .writeAsString('PATH=of-the-file\nSEEN="${r'${PATH}'}"\n');
+    final env = await Env.load(basePath: dir.path);
+    expect(env.string('PATH'), path);
+    expect(env.string('SEEN'), path);
+  });
+
+  test('knows the words that env() of Laravel knows', () {
+    final env = Env.fromMap({
+      'A': '(true)',
+      'B': '(false)',
+      'C': '(null)',
+      'D': 'empty',
+      'E': '(empty)',
+    });
+    expect(env.boolean('A'), isTrue);
+    for (final key in ['B', 'C', 'D', 'E']) {
+      expect(env.boolean(key, true), isFalse, reason: key);
+    }
+  });
+
+  test('null in the .env of Laravel is no user, password or URL', () {
+    for (final none in ['null', '(null)', 'NULL']) {
+      final env = Env.fromMap({
+        'DB_URL': none,
+        'DB_USERNAME': none,
+        'DB_PASSWORD': none,
+        'DB_SOCKET': none,
+        'MAIL_PORT': '465',
+        'MAIL_SCHEME': none,
+        'MAIL_ENCRYPTION': none,
+        'MAIL_USERNAME': none,
+        'MAIL_PASSWORD': none,
+      });
+      final config = DatabaseConfig.fromEnv(env, basePath: '/app');
+      for (final name in ['pgsql', 'mysql', 'mariadb']) {
+        expect(config.connections[name]!.username, isNull);
+        expect(config.connections[name]!.password, isNull);
+      }
+      expect(config.connections['mysql']!.options['unix_socket'], isNull);
+      final mail = MailConfig.fromEnv(env);
+      expect(mail.username, isNull);
+      expect(mail.password, isNull);
+      expect(mail.implicitTls, isTrue, reason: 'port 465 and no scheme');
+    }
   });
 
   test('typed accessors', () {

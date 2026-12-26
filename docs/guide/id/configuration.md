@@ -3,7 +3,7 @@
 # Konfigurasi
 
 ## File environment
-<!-- sha256:230081959cc5 -->
+<!-- sha256:094c224c9c1a -->
 
 Konfigurasi berasal dari environment, dibaca dengan urutan ini (yang
 belakangan menang):
@@ -18,6 +18,10 @@ tunggal dan ganda, escape di dalam kutip ganda, nilai berkutip ganda yang
 membentang beberapa baris, dan referensi `${NAME}`. `$NAME` tanpa kurung
 kurawal tetap seperti yang ditulis, jadi password seperti `p$ss` terbaca
 sama di Laravel dan Daravel.
+
+Beri tanda kutip pada nilai yang berisi `#`. Tanpa kutip, Laravel mengakhiri
+nilai di `#` mana pun (`ab#cd` menjadi `ab`), sedangkan Daravel hanya di `#`
+yang didahului spasi atau tab, jadi keduanya membaca nilai yang berbeda.
 
 `dartisan key:generate` menulis `APP_KEY` baru. Tanpa `.env`, `APP_ENV`
 default-nya `production`. Dengan `APP_ENV=production`, server (`serve`,

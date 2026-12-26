@@ -721,8 +721,8 @@ final class DatabaseConfig implements ConfigSection {
         database: database ?? 'daravel',
         host: env.string('DB_HOST', '127.0.0.1'),
         port: env.integer('DB_PORT', 5432),
-        username: env.maybeString('DB_USERNAME'),
-        password: env.maybeString('DB_PASSWORD'),
+        username: _orNull(env, 'DB_USERNAME'),
+        password: _orNull(env, 'DB_PASSWORD'),
         options: <String, Object?>{
           'pool': env.integer('DB_POOL_SIZE', 10),
           // Unset stays null: with a CA and no mode, the driver verifies.
@@ -762,12 +762,12 @@ final class DatabaseConfig implements ConfigSection {
           database: database ?? 'daravel',
           host: env.string('DB_HOST', '127.0.0.1'),
           port: env.integer('DB_PORT', 3306),
-          username: env.maybeString('DB_USERNAME'),
-          password: env.maybeString('DB_PASSWORD'),
+          username: _orNull(env, 'DB_USERNAME'),
+          password: _orNull(env, 'DB_PASSWORD'),
           options: <String, Object?>{
             'pool': env.integer('DB_POOL_SIZE', 10),
             // The file of the server's Unix socket, in place of the host.
-            'unix_socket': env.maybeString('DB_SOCKET'),
+            'unix_socket': _orNull(env, 'DB_SOCKET'),
             // Unset stays null: with a CA and no mode, the driver verifies
             // the server, as PDO MySQL does with MYSQL_ATTR_SSL_CA.
             'sslmode': env.maybeString('DB_SSLMODE'),
@@ -809,7 +809,7 @@ final class DatabaseConfig implements ConfigSection {
         ),
     };
     // Laravel 12 gives every connection `'url' => env('DB_URL')`.
-    final url = env.maybeString('DB_URL');
+    final url = _orNull(env, 'DB_URL');
     return DatabaseConfig(
       defaultConnection: defaultConnection,
       logConnections: env.boolean('DB_LOG_CONNECTIONS', false),
@@ -885,3 +885,12 @@ final class DatabaseConfig implements ConfigSection {
     },
   };
 }
+
+/// The value of [key], or null where `env()` of Laravel reads none: many a
+/// `.env` has `DB_PASSWORD=null`.
+String? _orNull(Env env, String key) => switch (env.maybeString(key)) {
+  final value? when !_nulls.contains(value.toLowerCase()) => value,
+  _ => null,
+};
+
+const _nulls = {'null', '(null)'};

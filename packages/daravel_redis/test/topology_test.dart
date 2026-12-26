@@ -127,6 +127,21 @@ void main() {
       expect(config.node('m', 6379).database, 3);
     });
 
+    test('null in the .env of Laravel is no user, password or URL', () {
+      for (final none in ['null', '(null)']) {
+        final config = RedisConnectionConfig.fromEnv(
+          Env.fromMap({
+            'REDIS_URL': none,
+            'REDIS_USERNAME': none,
+            'REDIS_PASSWORD': none,
+          }),
+        );
+        expect(config.host, '127.0.0.1');
+        expect(config.username, isNull);
+        expect(config.password, isNull);
+      }
+    });
+
     test('a cluster always uses database 0', () {
       final config = RedisConnectionConfig.fromEnv(
         Env.fromMap({'REDIS_URL': 'redis+cluster://n:7000'}),

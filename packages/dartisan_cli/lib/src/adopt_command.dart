@@ -528,7 +528,7 @@ final class AdoptCommand extends Command<int> {
     if (!value.contains("'") && !value.contains('\n')) {
       return "'$value'";
     }
-    return '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"').replaceAll('\n', r'\n')}"';
+    return '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"').replaceAll(r'$', r'\$').replaceAll('\n', r'\n')}"';
   }
 }
 
