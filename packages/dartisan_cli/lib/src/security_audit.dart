@@ -306,6 +306,10 @@ final class SecurityAudit {
     ];
     final findings = <AuditFinding>[];
     final skipped = <String, String>{};
+    // Where the finding goes when nested JSON gets no answer: only a server
+    // that answers otherwise says something by that.
+    int? nestedAt;
+    var answered = selected.length == 1;
     final transport = _transport ?? _httpTransport;
     for (final check in selected) {
       try {
@@ -314,17 +318,11 @@ final class SecurityAudit {
           skipped[check.id] = reason;
         } else if (result case _Found(findings: final found)) {
           findings.addAll(found);
+          answered = answered || check != plainHttp;
         }
       } on TimeoutException {
         if (check == jsonDepth) {
-          findings.add(
-            AuditFinding(
-              check,
-              AuditSeverity.medium,
-              'No answer within ${timeout.inSeconds} s to deeply nested JSON.',
-              path: jsonPath,
-            ),
-          );
+          nestedAt = findings.length;
         } else {
           skipped[check.id] = 'no answer within ${timeout.inSeconds} s';
         }
@@ -337,6 +335,19 @@ final class SecurityAudit {
       } on HttpException catch (error) {
         skipped[check.id] = 'HTTP error: ${error.message}';
       }
+    }
+    if (nestedAt != null && answered) {
+      findings.insert(
+        nestedAt,
+        AuditFinding(
+          jsonDepth,
+          AuditSeverity.medium,
+          'No answer within ${timeout.inSeconds} s to deeply nested JSON.',
+          path: jsonPath,
+        ),
+      );
+    } else if (nestedAt != null) {
+      skipped[jsonDepth.id] = 'no answer within ${timeout.inSeconds} s';
     }
     return AuditResult(target, selected, findings, skipped);
   }

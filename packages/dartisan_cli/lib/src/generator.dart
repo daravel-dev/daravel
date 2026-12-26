@@ -1225,9 +1225,11 @@ final class Generator {
           '^\\s*${RegExp.escape(modelName)}\\s*:',
           multiLine: true,
         ).hasMatch(registryFile.readAsStringSync());
+    // On one line, or wrapped as `dart format` does with a long one.
     final sameEntry =
-        registryFile.existsSync() &&
-        registryFile.readAsStringSync().contains('$modelName: $className.new,');
+        existingKey &&
+        RegExp('\\b$modelName\\s*:\\s*$className\\s*\\.new\\b')
+            .hasMatch(registryFile.readAsStringSync());
     if (existingKey && !sameEntry) {
       if (!file.skipped && updateRegistries) {
         warnings.add(

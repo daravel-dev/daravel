@@ -150,6 +150,21 @@ void main() {
       expect(gen.warnings.single, contains('already registers a query filter'));
     });
 
+    test('make:query-filter --force knows its own entry when dart format has '
+        'wrapped it', () {
+      const model = 'ProfessionalContinuingEducationCertificate';
+      Generator(paths).queryFilter(model);
+      final registry = File(paths.queryFiltersRegistry);
+      final wrapped = registry.readAsStringSync().replaceFirst(
+        '  $model: ${model}QueryFilter.new,',
+        '  $model:\n      ${model}QueryFilter.new,',
+      );
+      registry.writeAsStringSync(wrapped);
+      final again = Generator(paths, force: true)..queryFilter(model);
+      expect(again.warnings, isEmpty);
+      expect(registry.readAsStringSync(), wrapped);
+    });
+
     test('make:migration --force reuses an existing file of the same name', () {
       var tick = DateTime.utc(2026, 12, 25, 10, 0, 0);
       Generator(

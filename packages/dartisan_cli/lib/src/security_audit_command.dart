@@ -106,7 +106,7 @@ final class SecurityAuditCommand extends DaravelCommand {
     if (asked.isNotEmpty &&
         asked.every((it) => result.skipped.containsKey(it.id))) {
       stderr.writeln(
-        'Nothing was audited: $target answered no check '
+        'Nothing was audited: no check of $target could run '
         '(${result.skipped.values.toSet().join('; ')}).',
       );
       return 1;

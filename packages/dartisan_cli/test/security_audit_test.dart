@@ -293,6 +293,30 @@ void main() {
     expect(await dartisan(['--only=003', '--format=json']), 1);
   });
 
+  test('a server that takes connections and never answers was not audited; '
+      'its silence to nested JSON alone is a finding', () async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final sockets = <Socket>[];
+    server.listen(sockets.add);
+    addTearDown(() {
+      for (final socket in sockets) {
+        socket.destroy();
+      }
+    });
+    Future<AuditResult> audit(Set<String>? only) => SecurityAudit(
+      Uri.parse('http://127.0.0.1:${server.port}'),
+      timeout: const Duration(milliseconds: 100),
+      jsonPath: '/api/echo',
+    ).run(only: only);
+
+    final all = await audit(null);
+    expect(all.findings, isEmpty);
+    expect(all.skipped, contains(SecurityAudit.jsonDepth.id));
+    final alone = await audit({'008'});
+    expect(alone.findings.single.check, SecurityAudit.jsonDepth);
+  });
+
   test('a server that is not there: every check is skipped, and no probe is '
       'left behind with its error', () async {
     final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
