@@ -553,7 +553,8 @@ final Map<String, _Story> _stories = {
     act: 'slow',
     told: ('stopped', 'success'),
     saved: (0, 1),
-    steps: ['cancel', 'handed', 'read 57014', 'cancelEnd', 'told A stopped'],
+    // The server may close the cancel's connection before it says 57014.
+    steps: ['cancel', 'handed', 'read 57014', 'told A stopped'],
   ),
   'late-cancel': _Story(
     'the cancel is late: the write has its answer, and B a connection that the '
@@ -675,7 +676,7 @@ final Map<String, _Story> _stories = {
     body: _insert,
     told: ('aborted', 'success'),
     saved: (0, 1),
-    steps: ['cancel', 'read 57014', 'cancelEnd', 'send A Rollback'],
+    steps: ['cancel', 'read 57014', 'send A Rollback'],
   ),
   'cancel-hangs': _Story(
     'nobody says that the cancel was passed on: nothing is sent after it, and '
