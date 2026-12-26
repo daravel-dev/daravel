@@ -45,7 +45,9 @@ the `private-` or `presence-` prefix, `{placeholders}` that match up to the
 next dot and arrive as strings (`final {'orderId': orderId} = params;` is
 PHP's `['orderId' => $orderId] = $params;`), and a callback that returns
 `false` to refuse, `true` for a private channel, or the user's public
-details for a presence channel. The routes:
+details for a presence channel. As in Laravel an empty answer (`null`, an
+empty list, map or text, `0`) admits nobody: the next pattern that matches
+is asked. The routes:
 
 | Route | Purpose |
 | :-- | :-- |

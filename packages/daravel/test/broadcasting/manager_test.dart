@@ -130,6 +130,43 @@ void main() {
     expect(ChannelRegistry.normalize('private-encrypted-x'), 'x');
   });
 
+  test('an empty answer admits nobody, and the next pattern decides, as in '
+      'Laravel', () async {
+    const user = Viewer(1);
+    for (final Object? empty in [
+      null,
+      const <Object?>[],
+      const <String, Object?>{},
+      '',
+      '0',
+      0,
+      0.0,
+    ]) {
+      final channels = ChannelRegistry()..channel('r.{x}', (_, _) => empty);
+      expect(
+        await channels.authorize(user, 'private-r.1'),
+        isNull,
+        reason: '"$empty"',
+      );
+      channels.channel('r.{x}', (_, _) => true);
+      expect(
+        await channels.authorize(user, 'private-r.1'),
+        isTrue,
+        reason: '"$empty"',
+      );
+    }
+    for (final Object answer in [
+      1,
+      '0.0',
+      ' ',
+      const [0],
+      const {'id': 0},
+    ]) {
+      final channels = ChannelRegistry()..channel('r.{x}', (_, _) => answer);
+      expect(await channels.authorize(user, 'private-r.1'), answer);
+    }
+  });
+
   test('channel membership counts users, not connections', () {
     final service = ChannelMembershipService();
     Map<Object?, Object?> join(String socket, String? user) =>
