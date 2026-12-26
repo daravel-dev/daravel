@@ -146,6 +146,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - `Crypt.encrypt` and sessions: a map key of digits that is too large for a 64-bit number (`'9999999999999999999'`) is written as text, as PHP does. Laravel could not read the value, and lost a session that had one.
 - Signed URLs: a relative URL that Laravel signed for a path with a `|` in it (`/files/a|b.pdf`) verifies. It was answered with `403`.
 - Notifications: the `database` channel writes and reads a model under its alias in `Relation.morphMap`, as Laravel does. With `'user'` in the morph map of both, neither application saw the notifications of the other. Rows under the class name are still found.
+- Pagination: `withQueryString()` keeps every value of a list in the query. With `?tag[]=a&tag[]=b` the links to the other pages had only `tag[]=b`, so page 2 was that of another filter; they have `tag[0]=a&tag[1]=b` now, as Laravel's.
 
 ## 1.33.1
 
