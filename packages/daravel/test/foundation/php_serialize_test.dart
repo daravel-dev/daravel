@@ -5,6 +5,22 @@ import 'package:test/test.dart';
 /// `serialize_precision = -1`).
 void main() {
   group('phpSerialize', () {
+    // serialize() of PHP 8.4; unserialize() refuses `i:9223372036854775808;`.
+    test('a key of digits that no int holds stays a string', () {
+      expect(
+        phpSerialize({
+          '9223372036854775807': 1,
+          '9223372036854775808': 2,
+          '-9223372036854775808': 3,
+          '-9223372036854775809': 4,
+          '12345678901234567890': 5,
+        }),
+        'a:5:{i:9223372036854775807;i:1;s:19:"9223372036854775808";i:2;'
+        'i:-9223372036854775808;i:3;s:20:"-9223372036854775809";i:4;'
+        's:20:"12345678901234567890";i:5;}',
+      );
+    });
+
     test('scalars', () {
       expect(phpSerialize(null), 'N;');
       expect(phpSerialize(true), 'b:1;');

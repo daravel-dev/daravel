@@ -220,7 +220,11 @@ final RegExp _canonicalInt = RegExp(r'^(0|-?[1-9]\d{0,18})$');
 
 /// Most keys are names: their first character says no, without the pattern.
 bool _isCanonicalInt(String key) =>
-    key.isNotEmpty && key.codeUnitAt(0) <= 0x39 && _canonicalInt.hasMatch(key);
+    key.isNotEmpty &&
+    key.codeUnitAt(0) <= 0x39 &&
+    _canonicalInt.hasMatch(key) &&
+    // More digits than an int holds stay a string: `i:` of them is not read.
+    int.tryParse(key) != null;
 
 void _writeString(StringBuffer out, String value) {
   out

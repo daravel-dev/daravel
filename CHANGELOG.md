@@ -143,6 +143,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Presence channels on a server with several isolates: a user who left on one isolate and was there again on another at that moment (a reload while many come and go, a second tab) stayed missing in the lists of the others until the next change. The leave and the join are now told in the order they happened. Between servers joined by `REVERB_SCALING_ENABLED` that order is still not certain.
 - `.env`: a file that Laravel reads is read the same way. `"p\$ss"` is `p$ss`, `"\${A}"` stays `${A}`, `\f` and `\v` are the control characters, `KEY= # comment` is empty (it was `# comment`), `${A_${B}}` resolves from the inside, and a name may have a dot, a letter outside ASCII or a digit in front, or stand without `=`: the application did not start. A `${NAME}` that the process environment sets too takes that value, as everywhere else; it took the one of the file. `Env.boolean` knows `(true)`, `(false)`, `(null)`, `empty` and `(empty)`.
 - `null` in the `.env` of Laravel, as its `.env.example` has it, is no value here either: `REDIS_PASSWORD=null` was sent as the password `null`, which a Redis without a password refuses, and so were `MAIL_USERNAME`, `MAIL_PASSWORD` and `DB_PASSWORD`; `MAIL_SCHEME=null` turned the TLS of port 465 off.
+- `Crypt.encrypt` and sessions: a map key of digits that is too large for a 64-bit number (`'9999999999999999999'`) is written as text, as PHP does. Laravel could not read the value, and lost a session that had one.
 
 ## 1.33.1
 
