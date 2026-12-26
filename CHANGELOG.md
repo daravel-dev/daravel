@@ -23,6 +23,8 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## 1.34.0
 
+These are the changes since 1.33.1. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project (the notes at its end are those of the `dartisan` that runs), or name `^1.34.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.34 requires Dart 3.14 or later, as 1.33 does.
+
 ### Added
 
 - `SavepointExecutor` in `package:daravel/database_driver.dart`, for a database driver of a package: `DB.transaction` sets, releases and goes back to its savepoints through it, so that the driver does not have to tell them by their text from those of the application.
