@@ -1307,7 +1307,8 @@ final class JobProcessor {
     if (driver is DatabaseQueue &&
         failed is DatabaseFailedJobProvider &&
         identical(driver.db, failed.db) &&
-        driver.connection == failed.connection) {
+        (driver.connection ?? driver.db.config.defaultConnection) ==
+            (failed.connection ?? failed.db.config.defaultConnection)) {
       var released = false;
       try {
         return await driver.db.transaction(

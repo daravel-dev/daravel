@@ -64,7 +64,7 @@ packages/daravel/lib/src/queue/queue_manager.dart
   d73b0243d94f JobProcessor._release: Queue.Release
   6f2600f158f0 JobProcessor._finish: Queue.DeleteOwned Queue.ReservationOf Queue.LostDelete
   f6dd3588e615 JobProcessor._isLost: Queue.ReservationOf Queue.LostState
-  fa7d898960e8 JobProcessor._recordThenFinish: Queue.Owns Queue.Log Queue.Last Queue.DeleteOwned Queue.TakeBack Queue.LostDelete Queue.ReservationOf Queue.LostState
+  2c7ef1b38d79 JobProcessor._recordThenFinish: Queue.Owns Queue.Log Queue.Last Queue.DeleteOwned Queue.TakeBack Queue.LostDelete Queue.ReservationOf Queue.LostState
   588f0c5f0034 JobProcessor._fail: Queue.Announce
   7194d26f5b01 QueueManager.retryFailed: Queue.RetryFind
   8dd08addbe26 QueueManager._retryPayload: Queue.RetryPush

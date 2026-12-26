@@ -558,6 +558,35 @@ void databaseQueueRq2Tests(DatabaseOpener open) {
       expect(await db.table(failedTable).count(), 1);
     });
 
+    test('naming the default connection on the queue alone still rolls back '
+        'the record when removal fails', () async {
+      final q = DatabaseQueue(
+        db,
+        table: table,
+        connection: db.config.defaultConnection,
+      );
+      final failed = DatabaseFailedJobProvider(db, table: failedTable);
+      await q.push(JobPayload.forJob(const Fails()), queue: 'default');
+      final job = (await q.pop('default'))!;
+      const guard = 'rq2_keep_job';
+      final schema = await freshSchema(db, [guard]);
+      await schema.create(guard, (t) {
+        t.foreignId('job_id').constrained(table);
+      });
+      try {
+        await db.table(guard).insert({'job_id': job.id});
+        try {
+          await processor(failed).process(q, job);
+        } on QueryException {
+          // The database refused the DELETE.
+        }
+        expect(await rows(), 1);
+        expect(await failed.all(), isEmpty, reason: 'no copy to retry');
+      } finally {
+        await schema.dropIfExists(guard);
+      }
+    });
+
     test('on the queue connection: a record that fails rolls the removal '
         'back', () async {
       final q = queue();
