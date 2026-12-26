@@ -212,7 +212,7 @@ bertitik), `keyBy`, `groupBy`, `chunk`, `unique([by])`, `sumBy`, `avgBy`,
 menggantikannya.
 
 ## Perbedaan Daravel dari Laravel
-<!-- sha256:92b5ee11f4b3 -->
+<!-- sha256:b02249c3cfa8 -->
 
 Dibandingkan dengan Laravel 12.75.0; semua ini disengaja, atau batas yang
 diketahui:
@@ -220,8 +220,9 @@ diketahui:
 - **Huruf:** perubahan huruf besar dan kecil memberi satu huruf untuk satu
   huruf (`ß` tetap `ß`, Laravel menulis `SS`; `Σ` di akhir kata menjadi `σ`),
   dan `Str.camel`, `Str.studly`, serta `Str.lcfirst` mengubah huruf pertama
-  dari aksara apa pun. `Str.ascii` dan `Str.slug` hanya mengenal huruf Latin
-  beraksen: teks Yunani atau Kiril memberi slug kosong.
+  dari aksara apa pun. `Str.ascii` dan `Str.slug` hanya mengenal huruf beraksen
+  Eropa Barat (Latin-1 dan `œ`): `ł`, `ž`, atau `ẵ` hilang, dan teks Yunani
+  atau Kiril memberi slug kosong.
 - **Kata:** `Str.wordCount` menghitung kata dari setiap aksara, dan
   `Str.words` dengan jumlah di bawah 1 tidak menyisakan apa pun.
   `Str.headline` mempertahankan kata `0`.

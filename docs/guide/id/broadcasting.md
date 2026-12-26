@@ -377,7 +377,7 @@ await Broadcast.send('price.updated', ['prices'], {'sku': 'A1', 'price': 12});
   `.notification()` di Echo ([Mail dan notifikasi](mail.md#broadcast)).
 
 ## Tujuan event
-<!-- sha256:3245db67c19c -->
+<!-- sha256:9e2e138f7132 -->
 
 `BROADCAST_CONNECTION` memilih tujuannya:
 

@@ -410,7 +410,7 @@ Laravel broadcasts through Daravel the same way: `BROADCAST_CONNECTION=reverb`
 with `REVERB_HOST` pointing at the Daravel server, and the same app id, key
 and secret. Daravel checks the request signatures as Pusher does, and also
 refuses requests whose timestamp is more than ten minutes off, so a captured
-request cannot be replayed (Reverb does not check the time).
+request cannot be replayed (Laravel Reverb 1.15 has the same limit).
 
 ## Cache and encrypted channels
 

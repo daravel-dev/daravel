@@ -200,8 +200,9 @@ Compared with Laravel 12.75.0; these are meant, or known limits:
 - **Letters:** a change of case gives one letter for one (`ß` stays `ß`,
   Laravel writes `SS`; `Σ` at the end of a word is `σ`), and `Str.camel`,
   `Str.studly` and `Str.lcfirst` change the first letter of any script.
-  `Str.ascii` and `Str.slug` know the accented letters of Latin only: a text
-  in Greek or Cyrillic gives an empty slug.
+  `Str.ascii` and `Str.slug` know the accented letters of Western Europe only
+  (Latin-1 and `œ`): `ł`, `ž` or `ẵ` drop out, and a text in Greek or
+  Cyrillic gives an empty slug.
 - **Words:** `Str.wordCount` counts words of every script, and `Str.words`
   with a count below 1 keeps none. `Str.headline` keeps a word `0`.
 - **Plurals:** `Str.plural` leaves a word that does not end in a letter of
