@@ -96,14 +96,13 @@ void main() {
       test('gets the whole of an answer that did not wait for that'
           '${stops ? ', also from a server that stops' : ''}', () async {
         final port = await serve();
-        final client = await _Client.connect(port)
+        final client = await _Client.connect(port, readsOn: false)
           ..send(
             'POST /large HTTP/1.1\r\nHost: x\r\n'
             'Content-Length: 900000\r\n\r\nab',
           );
         // The answer has begun, and is more than the system takes.
         await _until(() => client.length > 0);
-        client.pause();
         final stopping = stops ? engine.stop() : null;
         client.send('c' * 899998);
         await client.halfClose();
@@ -123,13 +122,12 @@ void main() {
     ]) {
       test('and then $what: it holds a stop for a second at most', () async {
         final port = await serve();
-        final client = await _Client.connect(port)
+        final client = await _Client.connect(port, readsOn: false)
           ..send(
             'POST /large HTTP/1.1\r\nHost: x\r\n'
             'Content-Length: 900000\r\n\r\nab',
           );
         await _until(() => client.length > 0);
-        client.pause();
         final watch = Stopwatch()..start();
         final stopping = engine.stop();
         await client.halfClose();
@@ -344,9 +342,12 @@ final class _FailsToWrite extends StreamView<Uint8List> implements Socket {
 }
 
 final class _Client {
-  _Client._(this._socket) {
+  _Client._(this._socket, {required bool readsOn}) {
     _reading = _socket.listen(
       (bytes) {
+        if (!readsOn && length == 0) {
+          pause();
+        }
         length += bytes.length;
         // The bytes before the answer are zeros.
         for (final byte in bytes) {
@@ -361,12 +362,15 @@ final class _Client {
     _socket.done.ignore();
   }
 
-  static Future<_Client> connect(int port) async {
+  /// Unless it [readsOn], it stops with the first bytes. A test that sees them
+  /// and stops it then is late: it may have read so much that the system takes
+  /// the rest.
+  static Future<_Client> connect(int port, {bool readsOn = true}) async {
     // Closed by the tear-down.
     // ignore: close_sinks
     final socket = await Socket.connect('127.0.0.1', port);
     addTearDown(socket.destroy);
-    return _Client._(socket);
+    return _Client._(socket, readsOn: readsOn);
   }
 
   final Socket _socket;

@@ -10,11 +10,12 @@ import 'differential_judge.dart';
 /// its own, neither dart:io's nor the core's: it only names what is odd.
 final class Sent {
   /// [bytes] with the second request behind them, which a broken one may
-  /// swallow, and [before] requests in front of them on the connection.
-  Sent(List<int> bytes, {int before = 0})
-    : this._(latin1.decode([...bytes, ...second]), before);
+  /// swallow, and [before] requests in front of them on the connection, the
+  /// first of them with a body when it [beginsWithBody].
+  Sent(List<int> bytes, {int before = 0, bool beginsWithBody = false})
+    : this._(latin1.decode([...bytes, ...second]), before, beginsWithBody);
 
-  Sent._(this.text, this.before) {
+  Sent._(this.text, this.before, this.beginsWithBody) {
     final end = RegExp(r'\r?\n\r?\n').firstMatch(text);
     head = end == null ? text : text.substring(0, end.start);
     body = end == null ? '' : text.substring(end.end);
@@ -32,6 +33,7 @@ final class Sent {
 
   final String text;
   final int before;
+  final bool beginsWithBody;
   late final String head, body, requestLine;
 
   /// Whether a line of the head, or the empty one behind it, ends with LF
@@ -97,7 +99,7 @@ final class Sent {
   /// it was sent.
   late final Sent? next = behind.isEmpty || behind == latin1.decode(second)
       ? null
-      : Sent._(behind, before + 1);
+      : Sent._(behind, before + 1, before == 0 ? hasBody : beginsWithBody);
 
   int _end = -1;
 
@@ -177,6 +179,22 @@ bool _takesBody(Difference d) =>
     d.kind == Kind.answer &&
         (d.ioAnswer?.isCutOff ?? true) &&
         !(d.coreAnswer?.isCutOff ?? true);
+
+/// The one that may concern the plain requests in front too.
+final Reason _readAhead = Reason(
+  'read ahead of a WebSocket',
+  'RFC 9112, 9.3.2: the requests of a connection are answered in order. '
+      'dart:io has read those behind the first when it answers that and it '
+      'had a body, and those behind a later one always. Is one of them for a '
+      'WebSocket, dart:io closes the connection behind that answer. No client '
+      'sends one before it has its other answers. The core answers all.',
+  (sent, d) =>
+      sent.asksToUpgrade &&
+      sent.asksForWebSocket &&
+      d.kind == Kind.acceptsMore &&
+      d.io == null &&
+      d.at > (sent.beginsWithBody ? 0 : 1),
+);
 
 /// Every intended difference. The first ones are how the core refuses, the
 /// next what it refuses and dart:io does not, the last what the
@@ -393,9 +411,7 @@ final List<Reason> intended = [
         sent.asksForWebSocket &&
         switch (d.kind) {
           Kind.body => d.io!.body == '',
-          // Read ahead of its turn behind two requests, dart:io drops it.
-          Kind.acceptsMore =>
-            d.at > sent.before || sent.before > 1 && d.io == null,
+          Kind.acceptsMore => d.at > sent.before,
           // It waits for the body that dart:io does not look for.
           Kind.waits => d.at > sent.before || d.io?.body == '' && sent.hasBody,
           Kind.goesOn => d.at > sent.before,
@@ -403,6 +419,7 @@ final List<Reason> intended = [
           _ => false,
         },
   ),
+  _readAhead,
   Reason(
     'a length from 10^15 on of a body nobody reads',
     'dart:io does not read a length of 16 digits. The core gives the '
@@ -465,9 +482,10 @@ bool _isUtf8(String text) {
 
 /// Why [difference] is there, or `null` when the table does not know it.
 Reason? reasonFor(Sent sent, Difference difference) {
-  // The plain requests in front are read alike, whatever follows them.
+  // The plain requests in front are read alike, whatever follows them, but
+  // for a WebSocket.
   if (difference.kind != Kind.goAhead && difference.at < sent.before) {
-    return null;
+    return _readAhead.fits(sent, difference) ? _readAhead : null;
   }
   for (final reason in intended) {
     if (reason.fits(sent, difference)) return reason;
