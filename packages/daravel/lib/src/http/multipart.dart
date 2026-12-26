@@ -469,8 +469,12 @@ final class _Parts {
   }
 
   /// Passes every chunk of [part] to [onChunk] until the part ends; fails
-  /// with what [onChunk] throws or with the body's failure.
-  Future<void> read(MimeMultipart part, void Function(List<int>) onChunk) {
+  /// with what [onChunk] throws or with the body's failure. No more of the
+  /// body is read while a future that [onChunk] gives is not done.
+  Future<void> read(
+    MimeMultipart part,
+    FutureOr<void> Function(List<int>) onChunk,
+  ) {
     final done = Completer<void>();
     late final StreamSubscription<List<int>> subscription;
     void finish([Object? error, StackTrace? stack]) {
@@ -492,7 +496,10 @@ final class _Parts {
     subscription = part.listen(
       (chunk) {
         try {
-          onChunk(chunk);
+          final busy = onChunk(chunk);
+          if (busy is Future<void>) {
+            subscription.pause(busy.then((_) {}, onError: finish));
+          }
         } catch (error, stack) {
           finish(error, stack);
         }
@@ -591,6 +598,9 @@ Future<String> _readField(_Parts parts, MimeMultipart part, int limit) async {
   return utf8.decode(builder.takeBytes(), allowMalformed: true);
 }
 
+/// How many bytes of an upload may wait in memory for the disk.
+const int _mostUnwritten = 1024 * 1024;
+
 /// Streams [part] to a temporary file; the file is deleted when the part
 /// or the write fails.
 Future<UploadedFile> _writeFile(
@@ -604,6 +614,10 @@ Future<UploadedFile> _writeFile(
   final sink = File(path).openWrite();
   final header = BytesBuilder();
   var size = 0;
+  // What the disk has not taken yet is held in memory: a body that comes
+  // faster waits for it.
+  var unwritten = 0;
+  Future<void>? writing;
   Object? failure;
   StackTrace? failureStack;
   try {
@@ -614,10 +628,24 @@ Future<UploadedFile> _writeFile(
         final room = UploadedFile.headerLength - header.length;
         header.add(chunk.length <= room ? chunk : chunk.sublist(0, room));
       }
+      unwritten += chunk.length;
+      if (unwritten < _mostUnwritten) {
+        return null;
+      }
+      unwritten = 0;
+      return writing = sink.flush();
     });
   } catch (error, stack) {
     failure = error;
     failureStack = stack;
+  }
+  try {
+    // The part may have failed meanwhile, and a sink that is being flushed
+    // cannot be closed.
+    await writing;
+  } catch (error, stack) {
+    failure ??= error;
+    failureStack ??= stack;
   }
   try {
     await sink.close();
