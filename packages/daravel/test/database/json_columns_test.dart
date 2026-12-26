@@ -212,6 +212,27 @@ void main() {
         expect([for (final r in rows) r['id']], [1, 2]);
       });
 
+      test('pluck of a path gives its values, also as the keys', () async {
+        QueryBuilder rows() => db.table('json_rows').orderBy('id');
+        expect(await rows().pluck('meta->lang'), ['id', 'en']);
+        expect(await rows().pluck('json_rows.meta->lang'), ['id', 'en']);
+        expect(await rows().pluck('meta->lang as l'), ['id', 'en']);
+        expect(await rows().pluck('meta->lang', 'id'), {1: 'id', 2: 'en'});
+        expect(await rows().pluck('name', 'meta->lang'), {
+          'id': 'a',
+          'en': 'b',
+        });
+        // Two paths, which PostgreSQL gives one and the same name.
+        expect(await rows().pluck('meta->n->x', 'meta->lang'), {
+          'id': anyOf(1, '1'),
+          'en': null,
+        });
+        expect(await rows().pluck('meta->lang', 'meta->lang'), {
+          'id': 'id',
+          'en': 'en',
+        });
+      });
+
       test('update keeps the other keys, and the JSON types', () async {
         await db.table('json_rows').where('id', 1).update({
           'name': 'z',

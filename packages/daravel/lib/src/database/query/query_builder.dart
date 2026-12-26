@@ -1388,14 +1388,23 @@ final class QueryBuilder {
   }
 
   Future<Object> _pluck(String column, String? key) async {
-    final rows = await clone().select([column, ?key])._get();
-    final columnName = column.split(' as ').last.split('.').last;
-    if (key == null) {
+    final value = _namedPath(column, 'pluck_value');
+    final by = key == null ? null : _namedPath(key, 'pluck_key');
+    final rows = await clone().select([value, ?by])._get();
+    final columnName = value.split(' as ').last.split('.').last;
+    if (by == null) {
       return [for (final row in rows) row[columnName]];
     }
-    final keyName = key.split(' as ').last.split('.').last;
+    final keyName = by.split(' as ').last.split('.').last;
     return {for (final row in rows) row[keyName]: row[columnName]};
   }
+
+  /// [column] as [name] when it is a JSON path (`meta->lang`) without an
+  /// alias: each database names the column of a path in its own way.
+  static String _namedPath(String column, String name) =>
+      column.contains('->') && !column.contains(' as ')
+      ? '$column as $name'
+      : column;
 
   /// Whether any row matches.
   Future<bool> exists() async {
