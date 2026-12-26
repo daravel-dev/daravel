@@ -123,6 +123,15 @@ void main() {
     expect(await ids(Scout.search(Post.definition, '12')), [12]);
   });
 
+  test('a non-numeric query skips LIKE on an autoInt primary key', () async {
+    await app.run(() async {
+      final (_, _, queries) = await DB.withQueryCount(
+        () => Scout.search(Post.definition, 'laravel').get(),
+      );
+      expect(queries.single.sql, isNot(contains('"posts"."id" LIKE')));
+    });
+  });
+
   test('an empty query lists everything', () async {
     expect(await ids(Scout.search(Post.definition)), [12, 3, 2, 1]);
   });

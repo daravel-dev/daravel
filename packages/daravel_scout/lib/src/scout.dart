@@ -350,7 +350,8 @@ final class ScoutBuilder<T extends Model> {
         group.orWhere(_qualify(key), int.parse(text));
       }
       for (final column in columns) {
-        if (fullText.contains(column) || (searchKey && column == key)) {
+        if (fullText.contains(column) ||
+            (column == key && definition.keyType == .autoInt)) {
           continue;
         }
         group.orWhere(
