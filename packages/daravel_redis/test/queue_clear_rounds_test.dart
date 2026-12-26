@@ -1,0 +1,76 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_redis/daravel_redis.dart';
+import 'package:test/test.dart';
+
+import 'support/fake_redis.dart';
+
+final class _Job extends Job {
+  const _Job();
+
+  @override
+  String get jobName => 'job';
+
+  @override
+  Map<String, Object?> toJson() => const {};
+
+  @override
+  Future<void> handle(JobContext ctx) async {}
+}
+
+/// `clear` deletes a thousand jobs with each script. One script for all of a
+/// long queue held up the server for everybody, and with a million jobs it
+/// took longer than the client waits for an answer.
+void main() {
+  test('a long queue is cleared in rounds', () async {
+    final server = await FakeRedis.listen();
+    addTearDown(server.stop);
+    final client = RedisClient(RedisConnectionConfig.fromUrl(server.url));
+    addTearDown(client.close);
+    final answers = [':1000', ':1000', ':3'];
+    server.answer = (args, _) =>
+        args.first.toUpperCase() == 'EVALSHA' ? answers.removeAt(0) : null;
+
+    expect(await RedisQueue(client).clear('default'), 2003);
+    expect(answers, isEmpty);
+  });
+
+  final url = Platform.environment['DARAVEL_TEST_REDIS'];
+  for (final engine in RedisQueueEngine.values) {
+    test(
+      '${engine.name}: every job goes, waiting, delayed or reserved',
+      () async {
+        final prefix = 'test_${Random().nextInt(1 << 32)}_';
+        final client = RedisClient(RedisConnectionConfig.fromUrl(url!));
+        addTearDown(client.close);
+        final queue = RedisQueue(client, prefix: prefix, engine: engine);
+        addTearDown(queue.stopWaiting);
+        Future<void> push(int count, String name, [Duration? delay]) =>
+            Future.wait([
+              for (var i = 0; i < count; i++)
+                queue.push(
+                  JobPayload.forJob(const _Job()),
+                  queue: name,
+                  delay: delay,
+                ),
+            ]);
+        await push(700, 'default');
+        await push(700, 'default');
+        await push(900, 'default', const Duration(minutes: 5));
+        for (var i = 0; i < 50; i++) {
+          expect(await queue.pop('default'), isNotNull);
+        }
+        await push(2, 'other');
+
+        expect(await queue.clear('default'), 2300);
+        expect(await queue.size('default'), 0);
+        expect(await queue.size('other'), 2);
+        expect(await queue.clear('other'), 2);
+        expect(await client.scan(match: '$prefix*').toList(), isEmpty);
+      },
+      skip: url == null || url.isEmpty ? 'needs DARAVEL_TEST_REDIS' : false,
+    );
+  }
+}
