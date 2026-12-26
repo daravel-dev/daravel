@@ -21,7 +21,7 @@ final class Post extends Model with Searchable {
 final posts = await Scout.search(Post.definition, 'laravel').take(10).get();
 ```
 
-Lihat [panduannya](https://daravel.dev/id/scout.html).
+Lihat [panduannya](https://daravel.dev/docs/1.x/id/scout.html).
 
 ## Rerank
 <!-- sha256:eb8a16659cfd -->
