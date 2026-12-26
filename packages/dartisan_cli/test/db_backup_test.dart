@@ -104,6 +104,16 @@ void main() {
     expect(backups.listSync(), isEmpty);
   });
 
+  test('a name that is taken while the copy is made stays as it is', () async {
+    final db = open(path);
+    addTearDown(db.closeAll);
+    final target = File(p.join(root.path, 'backups', 'one.sqlite'));
+    db.listen((_) => target.writeAsStringSync('of another'));
+    await expectLater(backupSqlite(db, target.path), throwsStateError);
+    expect(target.readAsStringSync(), 'of another');
+    expect(target.parent.listSync(), hasLength(1));
+  });
+
   test('pruneBackups keeps the newest N', () {
     final dir = Directory(p.join(root.path, 'backups'))..createSync();
     for (final day in ['01', '02', '03', '04']) {

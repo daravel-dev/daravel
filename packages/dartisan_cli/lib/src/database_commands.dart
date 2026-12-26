@@ -369,17 +369,25 @@ Future<int> backupSqlite(DatabaseManager db, String target) async {
   }
   file.parent.createSync(recursive: true);
   final part = File('$target.$pid.part');
+  final made = [part];
   try {
     await _copyAndCheck(db, part, target);
-    if (file.existsSync()) {
+    try {
+      // Another backup may have taken the name since: a rename would replace
+      // it without a word.
+      file.createSync(exclusive: true);
+    } on PathExistsException {
       throw StateError('$target exists; backups never overwrite a file.');
     }
+    made.add(file);
     part.renameSync(file.path);
   } catch (_) {
-    try {
-      part.deleteSync();
-    } on FileSystemException {
-      // Never made, or it cannot be deleted either.
+    for (final file in made) {
+      try {
+        file.deleteSync();
+      } on FileSystemException {
+        // Never made, or it cannot be deleted either.
+      }
     }
     rethrow;
   }
