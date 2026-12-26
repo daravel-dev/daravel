@@ -101,7 +101,11 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
       'AND a.attname = c.column_name) ELSE c.data_type END AS type, '
       'c.is_nullable AS nullable, c.column_default AS dflt, '
       'c.is_generated AS generated, c.generation_expression AS expression, '
-      'c.is_identity AS identity '
+      'c.is_identity AS identity, '
+      'EXISTS (SELECT 1 FROM pg_index i '
+      'JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) '
+      "WHERE i.indisprimary AND i.indrelid = format('%I.%I', c.table_schema, c.table_name)::regclass "
+      'AND a.attname = c.column_name) AS pkey '
       r'FROM information_schema.columns c WHERE c.table_schema = COALESCE($1::text, current_schema()) AND c.table_name = $2::text ORDER BY c.ordinal_position';
 
   /// The generated columns of a table and their `pg_attribute.attgenerated`
@@ -171,6 +175,7 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     return ColumnInfo(
       name: row['name'] as String,
       type: row['type'] as String,
+      primary: row['pkey'] == true,
       nullable: row['nullable'] == 'YES',
       defaultValue: dflt,
       defaultIsExpression:
