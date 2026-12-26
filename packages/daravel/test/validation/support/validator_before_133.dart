@@ -470,11 +470,8 @@ final class Validator {
       if (index != null) {
         return last
             ? ListWithGaps.at(source, index)
-            : ListWithGaps.replaced(
-                source,
-                index,
-                _without(source[index], path, at + 1),
-              );
+            : (ListWithGaps.copy(source)
+                ..[index] = _without(source[index], path, at + 1));
       }
     }
     return source;

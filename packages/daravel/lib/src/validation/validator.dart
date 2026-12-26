@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:meta/meta.dart';
 
@@ -151,7 +152,8 @@ final class Validator {
       _nestedPatterns = const {};
       _parents = const {};
       _unnamed = const {};
-      _input = data;
+      _input = _left = data;
+      _own = const {};
       _memo = {};
       final plan = _planned();
       final waiting = _next(plan);
@@ -381,6 +383,12 @@ final class Validator {
   /// a later rule sees them as missing. [data] itself stays as given.
   late Map<String, Object?> _input = data;
 
+  /// What [_input] shows, and the maps and lists of it that [_without] has made
+  /// in this run. It changes them in place: a list of which each element loses
+  /// a field would be copied for each of them otherwise.
+  late Map<String, Object?> _left = data;
+  Set<Object> _own = const {};
+
   // ValidationContext.memo, one per run.
   Map<Object, Object?> _memo = const {};
 
@@ -548,34 +556,49 @@ final class Validator {
 
   void _exclude(InputPath path) {
     _excluded = _with(_excluded, path);
-    _input = _without(_input, path, 0) as Map<String, Object?>;
+    if (!_left.containsKey(path.segments.first.key)) {
+      return;
+    }
+    if (_own.isEmpty) {
+      _own = Set.identity();
+    }
+    _left = _without(_left, path, 0) as Map<String, Object?>;
+    // An object of its own each time: a rule keeps what it has worked out for
+    // an input under that input ([ValidationContext.memo]).
+    _input = MapView(_left);
   }
 
   /// Copies [source] along [path] from its segment [at] on, so nothing the
   /// caller holds changes. An element of a list leaves a gap, or the
   /// indexes after it would shift.
-  static Object? _without(Object? source, InputPath path, int at) {
+  Object? _without(Object? source, InputPath path, int at) {
     final segment = path.segments[at];
     final last = at == path.length - 1;
     if (source is Map<String, Object?> && source.containsKey(segment.key)) {
-      final copy = {...source};
+      final own = _own.contains(source) ? source : {...source};
+      _own.add(own);
       if (last) {
-        copy.remove(segment.key);
+        own.remove(segment.key);
       } else {
-        copy[segment.key] = _without(source[segment.key], path, at + 1);
+        own[segment.key] = _without(own[segment.key], path, at + 1);
       }
-      return copy;
+      return own;
     }
     if (source is List<Object?>) {
       final index = segment.indexIn(source.length);
+      if (index != null && last) {
+        final left = ListWithGaps.at(source, index);
+        // It has the elements of [source], whoever they belong to.
+        if (_own.remove(source)) {
+          _own.add(left);
+        }
+        return left;
+      }
       if (index != null) {
-        return last
-            ? ListWithGaps.at(source, index)
-            : ListWithGaps.replaced(
-                source,
-                index,
-                _without(source[index], path, at + 1),
-              );
+        final own = _own.contains(source) ? source : ListWithGaps.copy(source);
+        _own.add(own);
+        own[index] = _without(own[index], path, at + 1);
+        return own;
       }
     }
     return source;

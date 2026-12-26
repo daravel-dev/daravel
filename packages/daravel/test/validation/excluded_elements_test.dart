@@ -1,5 +1,15 @@
+import 'dart:convert';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
+
+import '../support/growth.dart';
+
+typedef _Case = (
+  String name,
+  Map<String, Object?> Function(int n) input,
+  Map<String, Object> rules,
+);
 
 /// An element of a list that an exclude rule left out is not there for the
 /// rules after it, nor in `validated()`, as a key of a map is not. The
@@ -174,6 +184,79 @@ void main() {
         isEmpty,
       );
     });
+
+    test('the caller\'s own maps and lists stay as given', () async {
+      final data = {
+        'items': [
+          for (var i = 0; i < 4; i++)
+            {
+              'a': i,
+              'b': [1, 2, 3],
+            },
+        ],
+        'meta': {'x': 1, 'y': 2},
+      };
+      final before = jsonEncode(data);
+      final validator = Validator(data, {
+        'items': 'array',
+        'items.*.a': 'exclude',
+        'items.*.b.1': 'exclude',
+        'items.2': 'exclude',
+        'meta': 'array',
+        'meta.*': 'exclude_if:meta.x,1|integer',
+      });
+      for (var run = 0; run < 2; run++) {
+        expect((await validator.validate()).toMap(), {
+          'items': [
+            {
+              'b': [1, null, 3],
+            },
+            {
+              'b': [1, null, 3],
+            },
+            null,
+            {
+              'b': [1, null, 3],
+            },
+          ],
+          'meta': <String, Object?>{'y': 2},
+        });
+        expect(jsonEncode(data), before);
+      }
+    });
+
+    for (final (name, input, rules) in <_Case>[
+      (
+        'a field of each element of a list',
+        (n) => {
+          'items': [
+            for (var i = 0; i < n; i++) {'a': i},
+          ],
+        },
+        {'items.*.a': 'exclude'},
+      ),
+      (
+        'each element of a list',
+        (n) => {
+          'items': [for (var i = 0; i < n; i++) i],
+        },
+        {'items.*': 'exclude'},
+      ),
+      (
+        'each key of a map',
+        (n) => {
+          'items': {for (var i = 0; i < n; i++) 'k$i': i},
+        },
+        {'items.*': 'exclude'},
+      ),
+    ]) {
+      test('the time grows with their number: $name', () async {
+        await expectLinear(20000, (n) {
+          final data = input(n);
+          return () => Validator(data, rules).validate();
+        });
+      });
+    }
 
     test('the list still counts its places, as in Laravel', () async {
       expect(

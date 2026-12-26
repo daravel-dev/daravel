@@ -76,18 +76,10 @@ final class ListWithGaps extends ListBase<Object?> {
     return ListWithGaps._(source._values, gaps, gaps.length);
   }
 
-  /// [source] with [value] at [index], its gaps kept.
-  static List<Object?> replaced(
-    List<Object?> source,
-    int index,
-    Object? value,
-  ) => source is ListWithGaps
-      ? ListWithGaps._(
-          [...source._values]..[index] = value,
-          source._gaps,
-          source._count,
-        )
-      : ([...source]..[index] = value);
+  /// A list with the elements and the gaps of [source], to be changed.
+  static List<Object?> copy(List<Object?> source) => source is ListWithGaps
+      ? ListWithGaps._([...source._values], source._gaps, source._count)
+      : [...source];
 
   /// Whether [list] has a gap at [index].
   static bool isGap(List<Object?> list, int index) =>
