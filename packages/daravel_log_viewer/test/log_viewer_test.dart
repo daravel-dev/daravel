@@ -39,6 +39,13 @@ void main() {
       File(p.join(dir.path, name))..writeAsStringSync(content);
 
   group('entries', () {
+    test('a Laravel JSON level number has its name for filtering', () {
+      const text = '{"level":400,"level_name":"ERROR","message":"two"}';
+      final entry = LogEntry.parse(text, 0, text.length);
+      expect(entry.level, 'error');
+      expect(const LogFilter(levels: {'error'}).matches(entry), isTrue);
+    });
+
     test('a Daravel JSON line', () {
       final entry = LogEntry.parse(
         jsonLine(1, level: 'error', context: {'request_id': 'r-1'}),
