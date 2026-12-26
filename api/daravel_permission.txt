@@ -129,6 +129,8 @@ member HasRoles.checkPermissionTo method -> Future<bool>
 member HasRoles.checkPermissionTo(0) required String
 member HasRoles.checkPermissionTo(guard:) optional String?
 member HasRoles.checkPermissionTo(team:) optional Object? = PermissionRegistrar.currentTeam
+member HasRoles.delete method -> Future<bool>
+member HasRoles.forceDelete method -> Future<bool>
 member HasRoles.getAllPermissions method -> Future<List<String>>
 member HasRoles.getAllPermissions(guard:) optional String?
 member HasRoles.getPermissionNames method -> Future<List<String>>
@@ -174,6 +176,8 @@ member HasRoles.syncPermissions method -> Future<void>
 member HasRoles.syncPermissions(0) required Object
 member HasRoles.syncRoles method -> Future<void>
 member HasRoles.syncRoles(0) required Object
+member HasRoles.withoutEvents method <R> -> Future<R>
+member HasRoles.withoutEvents(0) required Future<R> Function()
 member Permission.create static method -> Future<Permission>
 member Permission.create(0) required String
 member Permission.create(guard:) optional String?
