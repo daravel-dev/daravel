@@ -181,6 +181,11 @@ final class DecimalStringCast extends Cast {
   /// [text] without its exponent: a double close to 0 or of 22 digits is
   /// written with one (`5.5e-17`).
   static String _plain(String text) {
+    // Nearly every number is without one, and this is much cheaper to see
+    // than with a pattern.
+    if (!text.contains('e') && !text.contains('E')) {
+      return text;
+    }
     final match = _exponent.firstMatch(text);
     if (match == null) {
       return text;
@@ -246,7 +251,7 @@ final class StringCast extends Cast {
   /// The string cast; use [Cast.string].
   const StringCast();
   @override
-  Object? get(Object? raw) => raw == null ? null : pgTimeText(raw) ?? '$raw';
+  Object? get(Object? raw) => raw is String? ? raw : pgTimeText(raw) ?? '$raw';
   @override
   Object? set(Object? value) => get(value);
 }
