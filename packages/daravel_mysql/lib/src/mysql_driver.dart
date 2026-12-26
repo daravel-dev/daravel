@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert' show utf8;
 import 'dart:math' show Random, max, min;
 import 'dart:io'
     show InternetAddress, InternetAddressType, SecurityContext, stderr;
@@ -13,6 +14,7 @@ import 'mysql_plain_read.dart';
 import 'mysql_rows.dart';
 import 'wire/exception.dart';
 import 'wire/mysql_dart.dart' as my;
+import 'wire/src/mysql_protocol/mysql_packet.dart' show sha1;
 
 /// MySQL and MariaDB driver (ADR-019), on the pure Dart `mysql_dart` client
 /// (4.0.1, vendored into this package since 1.29.0).
@@ -1510,9 +1512,8 @@ final class MySqlDriver
     required Duration wait,
     void Function()? onWait,
   }) async {
-    String named(String name) =>
-        "CONCAT('daravel:$name:', LEFT(SHA1(DATABASE()), 32))";
-    final lockName = named(AdvisoryLock.checkedName(name));
+    AdvisoryLock.checkedName(name);
+    late final String lockName;
     final connection = await my.MySQLConnection.createConnection(
       host: _address,
       port: port,
@@ -1555,8 +1556,10 @@ final class MySqlDriver
       await connection.execute(
         'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
       );
+      final current = await connection.execute('SELECT DATABASE() AS name');
+      lockName = _lockName(name, current.rows.first.colByName('name'));
       final taken = await AdvisoryLock.poll(
-        () => isOne('GET_LOCK($lockName, 0)'),
+        () => isOne("GET_LOCK('$lockName', 0)"),
         wait: wait,
         onWait: onWait,
       );
@@ -1569,13 +1572,11 @@ final class MySqlDriver
       rethrow;
     }
     return AdvisoryLock(
-      check: () => isOne('IS_USED_LOCK($lockName) = CONNECTION_ID()'),
+      check: () => isOne("IS_USED_LOCK('$lockName') = CONNECTION_ID()"),
       join: (tx) async {
-        // As text: the migration may move its session to another database.
-        final work =
-            (await tx.select('SELECT ${named('$name+')} AS name'))
-                    .single['name']!
-                as String;
+        // Asked now: the migration may move its session to another database.
+        final current = await tx.select('SELECT DATABASE() AS name');
+        final work = _lockName('$name+', current.single['name']);
         final rows = await tx.select("SELECT GET_LOCK('$work', 0) AS taken");
         if ('${rows.single['taken']}' != '1') {
           return false;
@@ -1585,6 +1586,17 @@ final class MySqlDriver
       },
       release: end,
     );
+  }
+
+  /// The name of the lock [name] of [database]: `daravel:migrate:` and 32
+  /// digits of the SHA-1 of its name, for the server takes 64 characters. Not
+  /// by the server's `SHA1()`, which MySQL 9.7 has only with a component.
+  static String _lockName(String name, Object? database) {
+    final hash = [
+      for (final byte in sha1(utf8.encode('$database')).take(16))
+        byte.toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return 'daravel:$name:$hash';
   }
 
   /// The lock [AdvisoryLock.join] took on the session of a transaction that
