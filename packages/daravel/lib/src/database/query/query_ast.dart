@@ -497,9 +497,11 @@ final class QueryAst {
   final List<UnionClause> unions = <UnionClause>[];
 
   /// The order, the limit and the offset that were there before the first of
-  /// [unions]: those of the first query alone, as in Laravel.
+  /// [unions]: those of the first query alone, as in Laravel. Never changed,
+  /// only replaced: a query without a union, as nearly every one is, needs no
+  /// list of its own.
   @internal
-  final List<OrderClause> firstOrders = <OrderClause>[];
+  List<OrderClause> firstOrders = const <OrderClause>[];
 
   /// See [firstOrders].
   @internal
@@ -546,6 +548,7 @@ final class QueryAst {
       ..distinct = distinct
       ..limit = limit
       ..offset = offset
+      ..firstOrders = firstOrders
       ..firstLimit = firstLimit
       ..firstOffset = firstOffset
       ..groupLimit = groupLimit
@@ -568,7 +571,6 @@ final class QueryAst {
     copy.havings.addAll(havings);
     copy.orders.addAll(orders);
     copy.unions.addAll(unions);
-    copy.firstOrders.addAll(firstOrders);
     return copy;
   }
 }

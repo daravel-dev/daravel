@@ -216,11 +216,7 @@ final class QueryBuilder {
       // `addArrayOfWheres`: each entry is `key = value`. Joined with OR they
       // are one group, as in Laravel: a condition after them holds for all.
       if (column.length > 1 && SqlTokens.boolean(boolean) == 'OR') {
-        return whereNested((query) {
-          for (final MapEntry(:key, :value) in column.entries) {
-            query.where(key, '=', value, boolean);
-          }
-        }, boolean);
+        return _whereGroup(column, boolean);
       }
       for (final entry in column.entries) {
         where(entry.key, '=', entry.value, boolean);
@@ -230,6 +226,14 @@ final class QueryBuilder {
     final (operator, actual) = _operatorAndValue(operatorOrValue, value);
     return _add(whereClause(column, operator, actual, boolean: boolean));
   }
+
+  // Of its own: a closure in [where] costs each call of it, not only this one.
+  QueryBuilder _whereGroup(Map<String, Object?> values, String boolean) =>
+      whereNested((query) {
+        for (final MapEntry(:key, :value) in values.entries) {
+          query.where(key, '=', value, boolean);
+        }
+      }, boolean);
 
   /// The condition `where(column, operator, value)` adds: `IS [NOT] NULL`
   /// for a null [value] with `=`, `!=`, `<>`, `IS` or `IS NOT` (MySQL takes no
@@ -1085,7 +1089,7 @@ final class QueryBuilder {
   QueryBuilder reorder([Object? column, String direction = 'asc']) {
     _ast
       ..orders.clear()
-      ..firstOrders.clear();
+      ..firstOrders = const <OrderClause>[];
     return column == null ? this : orderBy(column, direction);
   }
 
@@ -1133,7 +1137,7 @@ final class QueryBuilder {
   QueryBuilder union(QueryBuilder other, {bool all = false}) {
     if (_ast.unions.isEmpty) {
       _ast
-        ..firstOrders.addAll(_ast.orders)
+        ..firstOrders = <OrderClause>[..._ast.orders]
         ..firstLimit = _ast.limit
         ..firstOffset = _ast.offset
         ..orders.clear()
