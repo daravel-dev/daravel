@@ -1835,7 +1835,9 @@ final class PostgresQueryGrammar extends QueryGrammar {
     final last = column.contains('->') ? text.lastIndexOf('->>') : -1;
     final json = last < 0 ? text : text.replaceRange(last, last + 3, '->');
     if (kind == 'length') {
-      return 'jsonb_array_length(($json)::jsonb) $operator ${c.bind(value)}';
+      // A JSON null has no length: PostgreSQL would refuse the whole query.
+      return "jsonb_array_length(nullif(($json)::jsonb, 'null')) "
+          '$operator ${c.bind(value)}';
     }
     final candidate = c.bind(jsonEncode(value));
     return '${not ? 'NOT ' : ''}(($json)::jsonb @> $candidate::jsonb)';

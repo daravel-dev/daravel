@@ -191,6 +191,29 @@ void main() {
         }
       });
 
+      test(
+        'whereJsonLength where a row has null, or nothing, at the path',
+        () async {
+          await db.table('json_rows').insert([
+            for (final (id, meta) in [
+              (3, '{"tags":["a","b"]}'),
+              (4, '{"tags":null}'),
+              (5, '{"tags":[]}'),
+            ])
+              {'id': id, 'name': 'n$id', 'meta': meta},
+          ]);
+          Future<Object> ids(String operator, int length) => db
+              .table('json_rows')
+              .whereJsonLength('meta->tags', operator, length)
+              .orderBy('id')
+              .pluck('id');
+          expect(await ids('>', 1), [3]);
+          // To SQLite and Laravel's query for it a null is a list of none; on
+          // MySQL it is one value.
+          expect(await ids('=', 0), contains(5));
+        },
+      );
+
       test('a key named null', () async {
         await db.table('json_rows').where('id', 1).update({
           'meta->null': 'x',
