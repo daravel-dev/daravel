@@ -1464,17 +1464,17 @@ class MySQLConnection {
         payloadLength: 0,
       ).encode();
 
-  static Uint8List _executePacket(PreparedStmt stmt, _StmtParams params) {
-    final sendTypes = stmt._shouldSendParamTypes(params.types);
-    final packet = MySQLPacketCommStmtExecute(
-      stmtID: stmt._preparedPacket.stmtID,
-      params: params.values,
-      paramTypeCodes: params.types,
-      sendTypes: sendTypes,
-    ).encodePacket(0);
-    stmt._updateParamTypeCache(params.types, sendTypes);
-    return packet;
-  }
+  /// Daravel: with the types of [params] each time, also when they are those
+  /// of the last time. The server keeps them for each statement, but a proxy
+  /// (ProxySQL) keeps them for each text: of two statements with one text it
+  /// read the values of one by the types of the other.
+  static Uint8List _executePacket(PreparedStmt stmt, _StmtParams params) =>
+      MySQLPacketCommStmtExecute(
+        stmtID: stmt._preparedPacket.stmtID,
+        params: params.values,
+        paramTypeCodes: params.types,
+        sendTypes: true,
+      ).encodePacket(0);
 
   /// Daravel: fails with [error] in the turn of a command that cannot be sent
   /// because of it: in a transaction it counts as that command's error.
@@ -3565,8 +3565,6 @@ class PreparedStmt {
   final MySQLPacketStmtPrepareOK _preparedPacket;
   final MySQLConnection _connection;
   final bool _iterable;
-  Uint8List? _lastParamTypeCodes;
-  bool _hasSentParamTypes = false;
 
   /// Daravel: the columns of its last result, for the check of
   /// [ReadBatch]. What the server says when it prepares a
@@ -3603,34 +3601,6 @@ class PreparedStmt {
         _iterable = iterable;
 
   int get numOfParams => _preparedPacket.numOfParams;
-
-  bool _shouldSendParamTypes(Uint8List paramTypeCodes) {
-    if (!_hasSentParamTypes) {
-      return true;
-    }
-
-    final last = _lastParamTypeCodes;
-    if (last == null || last.length != paramTypeCodes.length) {
-      return true;
-    }
-
-    for (var i = 0; i < paramTypeCodes.length; i++) {
-      if (last[i] != paramTypeCodes[i]) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  void _updateParamTypeCache(Uint8List paramTypeCodes, bool sendTypes) {
-    if (!sendTypes) {
-      return;
-    }
-
-    _lastParamTypeCodes = Uint8List.fromList(paramTypeCodes);
-    _hasSentParamTypes = true;
-  }
 
   /// Executes this prepared statement with given [params]
   Future<IResultSet> execute(List<dynamic> params) async {
