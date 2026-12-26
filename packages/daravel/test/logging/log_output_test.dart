@@ -137,6 +137,32 @@ void main() {
       expect(handler.dropped, 0);
     }, testOn: '!windows');
 
+    test('a file whose path cannot be opened again takes the lines as long as '
+        'it is open', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final logs = Directory('${dir.path}/logs');
+      final handler = DailyFileHandler(logs.path)..handle(record(day, 'first'));
+      await handler.flush();
+      final file = File(handler.pathFor(day));
+      // As a directory that another user took over: no way to the file now.
+      final aside = logs.renameSync('${dir.path}/aside');
+      final inTheWay = File(logs.path)..createSync();
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      handler.handle(record(day, 'second'));
+      await handler.flush();
+      expect(handler.dropped, 0);
+      expect(messagesIn(File('${aside.path}/${p.basename(file.path)}')), [
+        'first',
+        'second',
+      ]);
+
+      inTheWay.deleteSync();
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      handler.handle(record(day, 'third'));
+      await handler.close();
+      expect(messagesIn(file), ['third']);
+    }, testOn: '!windows');
+
     test('isolates that write to one file lose no line', () async {
       final day = DateTime.utc(2026, 11, 6, 12);
       final path = dir.path;

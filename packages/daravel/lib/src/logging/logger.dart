@@ -581,7 +581,7 @@ final class DailyFileHandler implements LogHandler {
   Future<void> _writeTo(Uint8List bytes, Object? target) async {
     var path = target! as String;
     if (_file case final open? when await _isMoved(open)) {
-      await _closeFile();
+      await _letGo(open.path);
     }
     if (_root != null) {
       final place = await _place(opening: p.basename(path) != _name(_file));
@@ -689,6 +689,32 @@ final class DailyFileHandler implements LogHandler {
     return there.type == FileSystemEntityType.notFound ||
         // Windows does not keep the length of an open file up to date there.
         !Platform.isWindows && (there.size < before || there.size > after);
+  }
+
+  bool _astray = false;
+
+  /// Closes the file that is no longer at [path], once a new one can be opened
+  /// there. Until then it takes the lines: it may be there still, in a
+  /// directory that belongs to somebody else now.
+  Future<void> _letGo(String path) async {
+    final root = _root;
+    if (root == null || await Directory(root).exists()) {
+      try {
+        await Directory(p.dirname(path)).create(recursive: true);
+        await (await File(path).open(mode: FileMode.append)).close();
+      } on FileSystemException catch (error) {
+        if (!_astray) {
+          _astray = true;
+          _notice(
+            '[daravel] Cannot open log file $path again: $error. Log lines go '
+            'on to the file that was opened there before.',
+          );
+        }
+        return;
+      }
+    }
+    _astray = false;
+    await _closeFile();
   }
 
   static Future<FileMutex?> _turnsOf(String path) async {
