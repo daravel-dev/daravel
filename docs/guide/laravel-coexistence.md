@@ -87,6 +87,10 @@ them). Dates without a format stay ISO-8601 UTC (`Carbon::toJSON()`).
 | :-- | :-- | :-- |
 | `HASH_VERIFY` rejects any other driver | accepts bcrypt and argon2id across a switch | Lets `rehashPasswordIfRequired` upgrade old hashes (see [Hashing](auth.md#hashing)) |
 | JSON escapes `/` and non-ASCII (`\/`, `é`) | plain UTF-8 | Equivalent after decoding; cursors use PHP's escaping |
+| Every `api/*` route answers other origins (`Access-Control-Allow-Origin: *`) | none, until `CorsMiddleware` names them | A browser client on another origin needs it before its endpoint moves ([Security](security.md)) |
+| Every response has `Cache-Control: no-cache, private` unless it sets its own | only what the handler or `cache.headers` sets | A proxy or browser in front may store what it did not store before |
+| A JSON body that does not parse is no input (then a 422, or nothing) | `400` | The client learns what is wrong |
+| Redirects to a path of the application are absolute (`http://shop.test/me`) | as written (`/me`) | Clients resolve both to the same URL |
 | `$model->with(...)` | `with_(...)` | `with` is reserved in Dart |
 | URL rule accepts any length | rejects > 8 192 chars | Bounded validation time (security suite) |
 | `QueryException` writes the bindings into its message | keeps the `?` placeholders | Values (password hashes, emails) stay out of logs; they are in `bindings` |

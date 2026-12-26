@@ -94,6 +94,10 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 | :-- | :-- | :-- |
 | `HASH_VERIFY` menolak driver lain | menerima bcrypt dan argon2id saat driver diganti | Agar `rehashPasswordIfRequired` bisa meng-upgrade hash lama (lihat [Hashing](auth.md#hashing)) |
 | JSON meng-escape `/` dan non-ASCII (`\/`, `é`) | UTF-8 apa adanya | Setara setelah di-decode; cursor memakai escaping PHP |
+| Setiap route `api/*` menjawab origin lain (`Access-Control-Allow-Origin: *`) | tidak ada, sampai `CorsMiddleware` menyebutnya | Client browser di origin lain memerlukannya sebelum endpoint-nya pindah ([Keamanan](security.md)) |
+| Setiap respons berisi `Cache-Control: no-cache, private` kecuali diatur sendiri | hanya yang diatur handler atau `cache.headers` | Proxy atau browser di depannya bisa menyimpan yang sebelumnya tidak disimpan |
+| Body JSON yang tidak bisa diurai dianggap tanpa input (lalu 422, atau tidak apa-apa) | `400` | Client tahu apa yang salah |
+| Redirect ke path aplikasi bersifat absolut (`http://shop.test/me`) | seperti yang ditulis (`/me`) | Client menafsirkan keduanya sebagai URL yang sama |
 | `$model->with(...)` | `with_(...)` | `with` adalah kata kunci Dart |
 | Rule URL menerima panjang berapa pun | menolak > 8 192 karakter | Waktu validasi yang terbatas (suite keamanan) |
 | `QueryException` menulis binding ke pesannya | mempertahankan placeholder `?` | Nilai (hash password, email) tidak masuk log; nilainya ada di `bindings` |
