@@ -641,6 +641,9 @@ final class _RefusingFile implements File {
   Future<bool> exists() => file.exists();
 
   @override
+  Future<FileStat> stat() => file.stat();
+
+  @override
   Future<File> rename(String newPath) async =>
       switch (_error('rename', newPath)) {
         final error? => throw error,

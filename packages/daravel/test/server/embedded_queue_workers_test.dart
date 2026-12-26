@@ -433,14 +433,17 @@ void main() {
         await waitFor(
           (marks) => marks.contains('a:started') && marks.contains('b:started'),
         );
+        // Long enough to tell one budget from two when the timer is seconds
+        // late: the suites beside this one, in the same process, can put it
+        // behind a later one (see late_timer_test.dart).
         final stopwatch = Stopwatch()..start();
-        await embedded.stop(timeout: const Duration(seconds: 3));
+        await embedded.stop(timeout: const Duration(seconds: 8));
         final elapsed = stopwatch.elapsed;
         expect(
           elapsed,
-          greaterThanOrEqualTo(const Duration(milliseconds: 2900)),
+          greaterThanOrEqualTo(const Duration(milliseconds: 7900)),
         );
-        expect(elapsed, lessThan(const Duration(milliseconds: 5000)));
+        expect(elapsed, lessThan(const Duration(milliseconds: 15500)));
         final killed = [
           for (final record in log.matching(
             LogLevel.warning,
