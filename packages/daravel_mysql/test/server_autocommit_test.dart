@@ -42,20 +42,21 @@ void main() {
     return made;
   }
 
-  for (final (name, set, reset) in [
-    ('autocommit', '0', '1'),
-    ('init_connect', "'SET autocommit = 0'", "''"),
+  for (final (name, set) in [
+    ('autocommit', '0'),
+    ('init_connect', "'SET autocommit = 0'"),
   ]) {
     group('a server with $name = $set', () {
       setUp(() async {
         final root = await open(rootUrl);
         await root.execute('DROP TABLE IF EXISTS server_autocommit');
         await root.execute('CREATE TABLE server_autocommit (n INT)');
+        addTearDown(() => root.execute('DROP TABLE server_autocommit'));
+        final [before] = await root.select('SELECT @@GLOBAL.$name AS was');
         await root.execute('SET GLOBAL $name = $set');
-        addTearDown(() async {
-          await root.execute('SET GLOBAL $name = $reset');
-          await root.execute('DROP TABLE server_autocommit');
-        });
+        addTearDown(
+          () => root.execute('SET GLOBAL $name = ?', [before['was']]),
+        );
       });
 
       Future<int> rows() async {

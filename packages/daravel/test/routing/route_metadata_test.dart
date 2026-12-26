@@ -92,8 +92,8 @@ void main() {
       final properties =
           rulesToJsonSchema({
                 'tags': 'array|in:a,b',
-                'ids': 'array|in:1,2',
-                'ids.*': 'integer',
+                'ids': 'array|in:c,d',
+                'ids.*': 'string',
                 'name': 'in:a,b',
               })['properties']!
               as Map<String, Object?>;
@@ -109,8 +109,8 @@ void main() {
       expect(properties['ids'], {
         'type': 'array',
         'items': {
-          'enum': ['1', '2'],
-          'type': 'integer',
+          'enum': ['c', 'd'],
+          'type': 'string',
         },
       });
       expect(properties['name'], {

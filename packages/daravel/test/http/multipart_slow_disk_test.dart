@@ -100,13 +100,14 @@ void main() {
   });
 
   test('a body that fails while the upload waits for the disk', () async {
+    const lost = SocketException('Connection reset');
     Stream<List<int>> cut() async* {
-      yield* upload(100);
-      throw const FormatException('cut');
+      yield* upload(100).take(90);
+      throw lost;
     }
 
     await expectLater(
-      parse(cut().take(90)),
+      parse(cut()),
       throwsA(isA<Exception>()),
     ).timeout(const Duration(seconds: 20));
   });
