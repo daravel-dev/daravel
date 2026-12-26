@@ -127,6 +127,34 @@ void main() {
   );
 
   test(
+    'a stop during the checks of a swap starts no new child',
+    timeout: const Timeout(Duration(minutes: 8)),
+    () async {
+      final log = MemoryHandler();
+      final manager = ProcessSupervisor(
+        executable: Platform.resolvedExecutable,
+        arguments: [script],
+        options: ServeOptions(
+          host: '127.0.0.1',
+          port: await freePort(),
+          readyTimeout: const Duration(seconds: 180),
+        ),
+        processes: 1,
+        logger: Logger(handlers: [log]),
+        handleSignals: false,
+      );
+      addTearDown(manager.stop);
+      await manager.start();
+      // swap yields at the executable check, before any launch.
+      final swapping = manager.swap();
+      await manager.stop();
+      expect(await swapping, isA<SwapRolledBack>());
+      final starts = log.matching(LogLevel.info, 'Process 0 (pid');
+      expect(starts.map((r) => r.message), hasLength(1));
+    },
+  );
+
+  test(
     'a child that exits is started again',
     timeout: const Timeout(Duration(minutes: 8)),
     () async {

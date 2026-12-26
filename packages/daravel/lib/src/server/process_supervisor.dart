@@ -1012,6 +1012,10 @@ final class ProcessSupervisor {
         return SwapRolledBack('port $at of bank $bank is in use');
       }
     }
+    // A stop during the checks above had no incoming generation to cancel.
+    if (_stopping) {
+      return const SwapRolledBack('the server is stopping');
+    }
     final token = _newToken();
     final failed = _incomingFailed = Completer<String>();
     try {
