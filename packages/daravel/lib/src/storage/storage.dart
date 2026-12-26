@@ -225,8 +225,18 @@ final class LocalDisk implements Disk {
         (_) => alphabet.codeUnitAt(random.nextInt(alphabet.length)),
       ),
     );
-    return File('${file.path}.$name.tmp');
+    final own = p.basename(file.path);
+    if (utf8.encode(own).length <= _longestName) {
+      return File('${file.path}.$name.tmp');
+    }
+    // As much of the name as fits, for who finds the file after a crash.
+    final part = String.fromCharCodes(own.runes.take(_longestName ~/ 4));
+    return File(p.join(file.parent.path, '$part.$name.tmp'));
   }
+
+  /// How many bytes a name may have for [_temporary] to add its own 21: file
+  /// systems take 255.
+  static const int _longestName = 234;
 
   /// Deletes [temp] after a failure. Never throws: the caller rethrows that
   /// failure. Windows refuses for a moment while another handle, such as a
@@ -348,7 +358,7 @@ final class LocalDisk implements Disk {
     final copy = _temporary(target);
     try {
       await source.copy(copy.path);
-      if (await _replaced(target, copy)) {
+      if (await _standsFor(copy, target) && await _replaced(target, copy)) {
         return;
       }
     } on PathAccessException {
@@ -417,6 +427,21 @@ final class LocalDisk implements Disk {
     }
     await _discard(copy);
     await _discard(aside);
+  }
+
+  /// Whether [copy] in the place of [target] would change its contents alone.
+  /// A link would be gone, and with another mode others could read or write
+  /// it than before: `File.copy` keeps both, and nothing here can set a mode.
+  static Future<bool> _standsFor(File copy, File target) async {
+    if (Platform.isWindows) {
+      return true;
+    }
+    if (await FileSystemEntity.isLink(target.path)) {
+      return false;
+    }
+    final old = await target.stat();
+    return old.type == FileSystemEntityType.notFound ||
+        old.mode == (await copy.stat()).mode;
   }
 
   /// Renames [copy] over [target]; false where access is denied.

@@ -43,6 +43,44 @@ void main() {
     ]);
   });
 
+  test(
+    'a file whose name leaves no room for more is written and copied',
+    () async {
+      for (final name in ['${'a' * 251}.txt', '${'ü' * 125}.txt']) {
+        await disk.put(name, 'x');
+        await disk.putStream(name, Stream.value([0x79]));
+        await disk.copy(name, 'b.txt');
+        await disk.copy('b.txt', name);
+        expect(await disk.get(name), 'y');
+        await disk.delete(name);
+      }
+      expect(await disk.allFiles(), ['b.txt']);
+    },
+  );
+
+  test(
+    'a copy onto a file keeps its mode, and writes through a link',
+    () async {
+      await disk.put('new.txt', 'new');
+      await disk.put('old.txt', 'old');
+      final old = File(p.join(disk.root, 'old.txt'));
+      expect(Process.runSync('chmod', ['600', old.path]).exitCode, 0);
+      final mode = old.statSync().mode;
+      await disk.copy('new.txt', 'old.txt');
+      expect(old.readAsStringSync(), 'new');
+      expect(old.statSync().mode, mode);
+
+      final shared = File(p.join(parent.path, 'shared.txt'))
+        ..writeAsStringSync('old');
+      final link = Link(p.join(disk.root, 'link.txt'))..createSync(shared.path);
+      await disk.copy('new.txt', 'link.txt');
+      expect(shared.readAsStringSync(), 'new');
+      expect(FileSystemEntity.isLinkSync(link.path), isTrue);
+      expect(await disk.allFiles(), isNot(contains(endsWith('.tmp'))));
+    },
+    testOn: '!windows',
+  );
+
   test('ReadThroughDisk: moving a file onto itself keeps it on the '
       'fallback, and does not promote it', () async {
     final primary = MemoryDisk('primary');
