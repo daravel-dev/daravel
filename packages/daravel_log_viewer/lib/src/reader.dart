@@ -264,12 +264,18 @@ final class ReverseLogReader {
         }
         pending.add((offset, bytes));
         pendingBytes += _weight(bytes);
+        if (pendingBytes >= maxEntryBytes) {
+          return emit();
+        }
+        // A Laravel header has no fixed length: the channel comes before
+        // the level. Only a line starting with '[' needs the full probe.
         final probe = utf8.decode(
-          bytes.length > 64 ? Uint8List.sublistView(bytes, 0, 64) : bytes,
+          bytes.length > 64 && bytes.first != 0x5B
+              ? Uint8List.sublistView(bytes, 0, 64)
+              : bytes,
           allowMalformed: true,
         );
-        return (LogEntry.startsEntry(probe) || pendingBytes >= maxEntryBytes) &&
-            emit();
+        return LogEntry.startsEntry(probe) && emit();
       }
 
       var lineEnd = position;

@@ -56,6 +56,7 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Pulse: the 24-hour request count in memory keeps the first minute until the whole minute is out of the window, as the database does. A request could disappear up to 59 seconds early.
 - Horizon: when there are enough workers, automatic balancing gives each queue with waiting jobs at least one. With three workers and queues needing four, one and one, the last queue got none.
 - Log viewer: the error filter finds a Laravel JSON entry with `level: 400` and `level_name: ERROR`. Its level was read as `400`.
+- Log viewer: a Laravel entry whose header takes more than 64 bytes is listed on its own. It was shown as part of the previous entry's stack trace.
 - Validation: `integer` takes a text only as PHP and Laravel read a whole number. `"007"`, `"00"`, `"0x1A"` and a number such as `1e20`, which passed until now, are refused with a 422. For a code with zeros in front use `digits:3`; `integer('code')` of the validated data still reads `"007"` as 7. A JSON number too large for a `double` (`1e400`) made the rule throw, a 500; it is refused too.
 - Validation: `url` refuses what has to be escaped in a URL, as Laravel does: a space (also in front or behind), a line break, a control character, `"`, `<`, `>`, `\`, `^`, a backtick, `{`, `|`, `}`, and a `%` without two hexadecimal digits. Such a value passed until now and went into the validated data as it was.
 - Validation: `date` refuses a date of the year 0 (`0000-01-01`), as Laravel does. It passed until now.
