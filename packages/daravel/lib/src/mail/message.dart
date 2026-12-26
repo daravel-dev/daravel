@@ -269,7 +269,13 @@ final class MailMessage {
     if (replyTo.isNotEmpty) {
       header('Reply-To', replyTo.map((a) => a.header).join(', '));
     }
-    header('Subject', _isAscii(subject) ? subject : encodeHeaderWord(subject));
+    // SMTP allows 1000 bytes including the field name and CRLF.
+    header(
+      'Subject',
+      subject.length <= 998 - 'Subject: '.length && _isAscii(subject)
+          ? subject
+          : encodeHeaderWord(subject),
+    );
     header('Date', formatMailDate(date));
     header('Message-ID', '<$messageId>');
     for (final MapEntry(:key, :value) in headers.entries) {
