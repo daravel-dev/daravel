@@ -263,10 +263,18 @@ final class DbInstallCommand extends Command<int> {
       usageException('Name one driver: ${driverPackages.keys.join(', ')}.');
     }
     final root = ProjectPaths.locate().root;
-    return undoUnlessInstalled(root, const [], () => _install(root, driver));
+    return undoUnlessInstalled(
+      root,
+      const [],
+      (written) => _install(root, driver, written),
+    );
   }
 
-  Future<int> _install(String root, DriverPackage driver) async {
+  Future<int> _install(
+    String root,
+    DriverPackage driver,
+    void Function() written,
+  ) async {
     final changed = <String>[];
 
     final pubspec = File(p.join(root, 'pubspec.yaml'));
@@ -336,6 +344,7 @@ final class DbInstallCommand extends Command<int> {
       stdout.writeln('Updated $line');
     }
     if (argResults!['get'] == true) {
+      written();
       final dart = Platform.resolvedExecutable;
       final get = await Process.run(dart, [
         'pub',

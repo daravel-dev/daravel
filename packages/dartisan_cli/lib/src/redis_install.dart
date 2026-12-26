@@ -112,10 +112,14 @@ final class RedisInstallCommand extends Command<int> {
   @override
   Future<int> run() {
     final root = ProjectPaths.locate().root;
-    return undoUnlessInstalled(root, composeFiles, () => _install(root));
+    return undoUnlessInstalled(
+      root,
+      composeFiles,
+      (written) => _install(root, written),
+    );
   }
 
-  Future<int> _install(String root) async {
+  Future<int> _install(String root, void Function() written) async {
     final changed = <String>[];
     void update(String path, String Function(String text) change, String why) {
       final file = File(p.join(root, path));
@@ -199,6 +203,7 @@ final class RedisInstallCommand extends Command<int> {
       stdout.writeln('Updated $line');
     }
     if (argResults!['get'] == true) {
+      written();
       final dart = Platform.resolvedExecutable;
       final get = await Process.run(dart, [
         'pub',

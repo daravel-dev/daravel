@@ -165,7 +165,7 @@ These are the changes since 1.33.1. To upgrade, run `dartisan self-update` and t
 - Signed URLs: a relative URL that Laravel signed for a path with a `|` in it (`/files/a|b.pdf`) verifies. It was answered with `403`.
 - Notifications: the `database` channel writes and reads a model under its alias in `Relation.morphMap`, as Laravel does. With `'user'` in the morph map of both, neither application saw the notifications of the other. Rows under the class name are still found.
 - Pagination: `withQueryString()` keeps every value of a list in the query. With `?tag[]=a&tag[]=b` the links to the other pages had only `tag[]=b`, so page 2 was that of another filter; they have `tag[0]=a&tag[1]=b` now, as Laravel's.
-- `dartisan pub:add`, `db:install` and `redis:install` put the project back as it was when `dart pub get` fails, as `dartisan upgrade` does: without a network, or while a release is on its way to pub.dev package by package. `bootstrap/app.dart` imported a package that was not there, so no `dartisan` command started any more, not even the same one again.
+- `dartisan pub:add`, `db:install` and `redis:install` put the project back as it was when `dart pub get` fails, as `dartisan upgrade` does: without a network, or while a release is on its way to pub.dev package by package. `bootstrap/app.dart` imported a package that was not there, so no `dartisan` command started any more, not even the same one again. A file that somebody has changed meanwhile is left as it is.
 - The Indonesian READMEs of `daravel_scout` and `daravel_session` link to the pages of their guide. Both links were a 404.
 
 ## 1.33.1

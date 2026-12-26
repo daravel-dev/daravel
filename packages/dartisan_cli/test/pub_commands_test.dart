@@ -174,9 +174,11 @@ dependency_overrides:
     late Directory project;
     late List<List<String>> dartCalls;
     late int pubExit;
+    void Function()? duringPub;
 
     setUp(() async {
       pubExit = 0;
+      duringPub = null;
       project = await Directory.systemTemp.createTemp('pub_add_');
       final files = newProjectFiles(
         package: 'shop',
@@ -222,7 +224,11 @@ dependency_overrides:
             prompter: prompter ?? FakePrompter(interactive: false),
             dart: (arguments, {workingDirectory}) async {
               dartCalls.add(arguments);
-              return arguments.first == 'pub' ? pubExit : 0;
+              if (arguments.first != 'pub') {
+                return 0;
+              }
+              duringPub?.call();
+              return pubExit;
             },
           ),
         );
@@ -329,6 +335,33 @@ dependency_overrides:
       final (again, _) = await dartisan(['pub:add', 'rbac', 's3']);
       expect(again, 0);
       expect(read('pubspec.yaml'), contains('daravel_s3: ^$daravelVersion'));
+    });
+
+    test('and what somebody has written to it meanwhile', () async {
+      const mine = '\n// mine\n';
+      final app = read('bootstrap/app.dart');
+      final pubspec = read('pubspec.yaml');
+      final commands = read('bootstrap/commands.dart');
+      void write(String path) =>
+          File(p.join(project.path, path))
+              .writeAsStringSync(mine, mode: FileMode.append);
+      pubExit = 69;
+
+      // A file that the installation has nothing to do with.
+      duringPub = () => write('bootstrap/commands.dart');
+      final (code, output) = await dartisan(['pub:add', 's3']);
+      expect(code, 69);
+      expect(read('bootstrap/commands.dart'), '$commands$mine');
+      expect(read('bootstrap/app.dart'), app);
+      expect(read('pubspec.yaml'), pubspec);
+      expect(output, isNot(contains('changed meanwhile')));
+
+      // One that it had changed.
+      duringPub = () => write('bootstrap/app.dart');
+      final (_, said) = await dartisan(['pub:add', 's3']);
+      expect(read('bootstrap/app.dart'), allOf(contains('S3'), endsWith(mine)));
+      expect(read('pubspec.yaml'), pubspec);
+      expect(said, contains('app.dart: changed meanwhile'));
     });
 
     test('so do db:install and redis:install', () async {
