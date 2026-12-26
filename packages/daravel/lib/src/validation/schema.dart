@@ -292,7 +292,14 @@ final class _Node {
 
   Map<String, Object?> toSchema({bool isRoot = false}) {
     final schema = <String, Object?>{};
+    final isArray = rules.any((r) => r is ArrayRule);
+    List<Object?>? elements;
     for (final rule in rules) {
+      if (rule is InRule && isArray && !rule.negate) {
+        // With `array` beside it, `in` is about each element.
+        elements = rule.values;
+        continue;
+      }
       // Size rules hint every bound; the type decides which one applies.
       final sized =
           rule is MinRule ||
@@ -336,9 +343,20 @@ final class _Node {
       schema['type'] = 'array';
       schema['items'] = itemNode.toSchema();
     }
-    if (schema['type'] == null && rules.any((r) => r is ArrayRule)) {
+    if (schema['type'] == null && isArray) {
       // Laravel's `array` is a JSON array or object.
       schema['type'] = ['array', 'object'];
+    }
+    if (elements != null) {
+      for (final each in [
+        if (schema['type'] != 'object') 'items',
+        if (schema['type'] is List) 'additionalProperties',
+      ]) {
+        schema[each] = <String, Object?>{
+          'enum': elements,
+          ...?schema[each] as Map<String, Object?>?,
+        };
+      }
     }
     _applyBounds(schema);
     if (!_neverNull && rules.any(_canBe<NullableRule>)) {
