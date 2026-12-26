@@ -44,6 +44,35 @@ void main() {
       expect(request.fullUrl, 'https://shop.example.com:8443/orders?page=2');
     });
 
+    test(
+      'a forwarded port has at most five digits and is at most 65535',
+      () async {
+        for (final (sent, seen) in const [
+          ('54321', ':54321'),
+          ('65535', ':65535'),
+          ('65536', ''),
+          ('100000', ''),
+          ('1e3', ''),
+        ]) {
+          final request = Request.fake(
+            path: '/x',
+            headers: {
+              'x-forwarded-proto': 'https',
+              'x-forwarded-host': 'shop.example.com',
+              'x-forwarded-port': sent,
+            },
+          );
+          await TrustProxiesMiddleware(proxies: ['127.0.0.1'])
+              .handle(request, (r) async => Response.text('ok'));
+          expect(
+            request.fullUrl,
+            'https://shop.example.com$seen/x',
+            reason: sent,
+          );
+        }
+      },
+    );
+
     test('fullUrlWithoutQuery removes a top-level key with a dot as it is '
         'before reading the dot as a path, as Arr::forget', () {
       final request = Request.fake(

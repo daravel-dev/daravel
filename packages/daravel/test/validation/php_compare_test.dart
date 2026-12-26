@@ -6,6 +6,12 @@ import 'package:daravel/src/validation/php_compare.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('text with an unpaired surrogate equals nothing, ignoring case', () {
+    final index = PhpValueIndex(['a', 'A', '\ud800']);
+    expect(index.caseInsensitive('a'), 2);
+    expect(index.caseInsensitive('\ud800'), 0);
+  });
+
   // `distinct:ignore_case` compares the values as PHP writes them, and
   // PHP's (string) of a float keeps 14 significant digits (`precision`):
   // `0.1 + 0.2` is '0.3', `-0.0` is '-0', `1e14` is '1.0E+14', and an

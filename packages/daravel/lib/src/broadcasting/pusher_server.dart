@@ -806,6 +806,11 @@ final class _Connection {
   /// never hears that a member it has joined.
   final Map<String, Set<String>> _members = {};
 
+  /// The user this connection is on each presence channel. While it is on
+  /// the channel its user is: a `member_removed` for it is that of another
+  /// connection that left as this one joined, and comes too late.
+  final Map<String, String> _selves = {};
+
   void _deliver(String channel, _Frame frame) {
     final early = _early[channel];
     if (early != null) {
@@ -821,6 +826,9 @@ final class _Connection {
     final members = _members[channel];
     if (members != null) {
       if (frame.member case (:final userId, :final joined)) {
+        if (!joined && userId == _selves[channel]) {
+          return;
+        }
         final fresh = joined ? members.add(userId) : members.remove(userId);
         if (!fresh) {
           return;
@@ -1300,6 +1308,7 @@ final class _Connection {
       _subscriptions[channel] = subscription;
     }
     final Map<Object?, Object?> joined;
+    final watch = Stopwatch()..start();
     try {
       joined =
           (await _server._call(
@@ -1312,6 +1321,10 @@ final class _Connection {
                   maxMembers: presence
                       ? _server.config.maxPresenceMembers
                       : null,
+                  // Not with a relay: the other servers are told by it.
+                  announce: userId != null && _server.relay == null
+                      ? '$id\n${jsonEncode(_memberAdded(channel, userId, userInfo))}'
+                      : null,
                 ),
               ))!
               as Map;
@@ -1323,6 +1336,7 @@ final class _Connection {
         // shared state (a reply that timed out), so leave it there.
         _subscriptions.remove(channel);
         _members.remove(channel);
+        _selves.remove(channel);
         // As close(): a leave that fails is tried once more, then
         // reported, so a join that landed late leaves no member behind.
         try {
@@ -1341,6 +1355,7 @@ final class _Connection {
       if (created != null) {
         _subscriptions.remove(channel);
         _members.remove(channel);
+        _selves.remove(channel);
         await created.cancel();
       }
       _server._rejected('presence_limit', _app);
@@ -1355,7 +1370,9 @@ final class _Connection {
     if (_over) {
       // Told to the others all the same: the leave that follows is, and
       // another connection of this user has joined as the second one.
-      if (joined['added'] == true) {
+      if (joined['announced'] == true) {
+        _server.observer.published(_app.id, watch.elapsed);
+      } else if (joined['added'] == true) {
         await _sendJoined(channel, userId, userInfo);
       }
       return;
@@ -1374,7 +1391,13 @@ final class _Connection {
                   'presence': {
                     'count': members?.length ?? 0,
                     'ids': members?.keys.toList() ?? const [],
-                    'hash': members ?? const {},
+                    // As Reverb: `{}` for a member without user_info, whose
+                    // fields Echo's here() would read from null.
+                    'hash': {
+                      for (final MapEntry(:key, :value)
+                          in (members ?? const {}).entries)
+                        '$key': value ?? const <String, Object?>{},
+                    },
                   },
                 }
               : <String, Object?>{},
@@ -1384,6 +1407,11 @@ final class _Connection {
     );
     if (presence) {
       _members[channel] = {for (final key in members?.keys ?? const []) '$key'};
+      if (userId != null) {
+        _selves[channel] = userId;
+      } else {
+        _selves.remove(channel);
+      }
     }
     if (PusherServer.isCacheChannel(channel)) {
       // An event is kept before it is published: those that wait by now are
@@ -1415,7 +1443,9 @@ final class _Connection {
         _deliver(channel, frame);
       }
     }
-    if (joined['added'] == true) {
+    if (joined['announced'] == true) {
+      _server.observer.published(_app.id, watch.elapsed);
+    } else if (joined['added'] == true) {
       await _sendJoined(channel, userId, userInfo);
     }
   }
@@ -1424,19 +1454,26 @@ final class _Connection {
   Future<void> _sendJoined(String channel, String? userId, Object? userInfo) =>
       _server._send(
         _topic(channel),
-        {
-          'event': 'pusher_internal:member_added',
-          'data': jsonEncode({'user_id': userId, 'user_info': ?userInfo}),
-          'channel': channel,
-        },
+        _memberAdded(channel, userId, userInfo),
         id,
         internal: true,
       );
+
+  static Map<String, Object?> _memberAdded(
+    String channel,
+    String? userId,
+    Object? userInfo,
+  ) => {
+    'event': 'pusher_internal:member_added',
+    'data': jsonEncode({'user_id': userId, 'user_info': ?userInfo}),
+    'channel': channel,
+  };
 
   Future<void> _unsubscribe(String channel) async {
     final subscription = _subscriptions.remove(channel);
     _early.remove(channel);
     _members.remove(channel);
+    _selves.remove(channel);
     if (subscription == null) {
       return;
     }
@@ -1455,8 +1492,20 @@ final class _Connection {
   /// user's last connection left.
   Future<void> _leave(String channel) async {
     final topic = _topic(channel);
+    final watch = Stopwatch()..start();
     final left =
-        (await _server._call(LeaveChannel(channel: topic, socket: id)))! as Map;
+        (await _server._call(
+              LeaveChannel(
+                channel: topic,
+                socket: id,
+                announce: _server.relay == null,
+              ),
+            ))!
+            as Map;
+    if (left['announced'] == true) {
+      _server.observer.published(_app.id, watch.elapsed);
+      return;
+    }
     final removed = left['removed'];
     if (removed != null) {
       await _server._send(
@@ -1543,6 +1592,7 @@ final class _Connection {
       _server._outlives(subscribing.done.future);
       final channel = subscribing.channel;
       _members.remove(channel);
+      _selves.remove(channel);
       final subscription = _subscriptions.remove(channel);
       if (_joined.remove(channel)) {
         _server.observer.unsubscribed(_app.id, channel);

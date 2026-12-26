@@ -270,19 +270,15 @@ void main() {
   test('security:audit exits 1 at the severity and writes SARIF', () async {
     final server = await vulnerableServer();
     addTearDown(() => server.close(force: true));
+    final port = server.port;
     final dir = Directory.systemTemp.createTempSync('daravel_audit_');
     addTearDown(() => deleteTempDirectory(dir));
-    Future<int?> dartisan(List<String> args) =>
-        DartisanRunner(
-          () =>
-              Application.configure(basePath: dir.path)
-                  .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
-                  .create(),
-        ).run([
-          'security:audit',
-          '--target=http://127.0.0.1:${server.port}',
-          ...args,
-        ]);
+    Future<int?> dartisan(List<String> args) => DartisanRunner(
+      () =>
+          Application.configure(basePath: dir.path)
+              .withEnv({'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+              .create(),
+    ).run(['security:audit', '--target=http://127.0.0.1:$port', ...args]);
 
     expect(await dartisan(['--only=011', '--severity=high']), 0);
     expect(await dartisan(['--only=011', '--severity=medium']), 1);
@@ -291,5 +287,47 @@ void main() {
     final written = jsonDecode(File(sarif).readAsStringSync()) as Map;
     expect(written['version'], '2.1.0');
     expect(await dartisan(['--timeout=0']), 64);
+    // A gate must not open because nothing answered.
+    await server.close(force: true);
+    expect(await dartisan([]), 1);
+    expect(await dartisan(['--only=003', '--format=json']), 1);
+  });
+
+  test('a server that takes connections and never answers was not audited; '
+      'its silence to nested JSON alone is a finding', () async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final sockets = <Socket>[];
+    server.listen(sockets.add);
+    addTearDown(() {
+      for (final socket in sockets) {
+        socket.destroy();
+      }
+    });
+    Future<AuditResult> audit(Set<String>? only) => SecurityAudit(
+      Uri.parse('http://127.0.0.1:${server.port}'),
+      timeout: const Duration(milliseconds: 100),
+      jsonPath: '/api/echo',
+    ).run(only: only);
+
+    final all = await audit(null);
+    expect(all.findings, isEmpty);
+    expect(all.skipped, contains(SecurityAudit.jsonDepth.id));
+    final alone = await audit({'008'});
+    expect(alone.findings.single.check, SecurityAudit.jsonDepth);
+  });
+
+  test('a server that is not there: every check is skipped, and no probe is '
+      'left behind with its error', () async {
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = socket.port;
+    await socket.close();
+    final result = await SecurityAudit(Uri.parse('http://127.0.0.1:$port'))
+        .run(only: {'007'});
+    expect(result.findings, isEmpty);
+    expect(
+      result.skipped[SecurityAudit.errorDetails.id],
+      contains('connection failed'),
+    );
   });
 }

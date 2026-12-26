@@ -129,8 +129,56 @@ Application createStormApp() =>
             (request) => Limit.perMinute(1 << 30).by(request.ip),
           ),
         )
+        .withMiddleware((middleware) {
+          if (Platform.environment['STORM_PLANT'] case final names?) {
+            middleware.use([Planted(names)]);
+          }
+        })
         .withRouting(health: '/up', apiPrefix: '/api', web: _web, api: _api)
         .create();
+
+/// Faults that a soak has to find (`STORM_PLANT`, several with a comma): each
+/// request leaves an entry in a `map` or a `listener` on a stream, every
+/// thousandth leaves open one of the `files` or one of the `connections` of the
+/// database, or a request takes a microsecond longer (`latency`) for each ten
+/// before it.
+final class Planted implements Middleware {
+  Planted(String names) : _names = names.split(',').toSet();
+
+  final Set<String> _names;
+  final Map<int, int> _map = {};
+  // ignore: close_sinks, it is there as long as the server
+  final StreamController<int> _events = StreamController.broadcast();
+  final List<Object> _open = [];
+  int _requests = 0;
+
+  @override
+  Future<Response> handle(Request request, Next next) async {
+    final number = _requests++;
+    if (_names.contains('map')) {
+      _map[number] = number;
+    }
+    if (_names.contains('listener')) {
+      _events.stream.listen((_) {});
+    }
+    if (number % 1000 == 999) {
+      if (_names.contains('files')) {
+        _open.add(await File(Platform.resolvedExecutable).open());
+      }
+      if (_names.contains('connections')) {
+        // PostgreSQL alone: its image lets everybody in from this address.
+        final socket = await Socket.connect('127.0.0.1', 5432);
+        const names = 'user\x00postgres\x00database\x00storm\x00\x00';
+        socket.add([0, 0, 0, 8 + names.length, 0, 3, 0, 0, ...names.codeUnits]);
+        _open.add(socket..listen((_) {}));
+      }
+    }
+    if (_names.contains('latency')) {
+      await Future<void>.delayed(Duration(microseconds: number ~/ 10));
+    }
+    return next(request);
+  }
+}
 
 void _web(Router r) {
   r.post('/login', (req) async {

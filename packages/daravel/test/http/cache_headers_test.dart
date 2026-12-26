@@ -62,6 +62,20 @@ void main() {
             router.get('/dated', (_) => Response.text('hello')).middleware(
               const ['cache.headers:public;last_modified=1792836000'],
             );
+            for (final (has, gets) in [
+              ('private', 'public'),
+              ('public', 'private'),
+            ]) {
+              router
+                  .get(
+                    '/was-$has',
+                    (_) => Response.text(
+                      'hello',
+                      headers: {'cache-control': '$has, max-age=5'},
+                    ),
+                  )
+                  .middleware(['cache.headers:$gets;max_age=60']);
+            }
             router.get('/big', (_) => big);
             router.get('/small', (_) => {'ok': true});
             router.get(
@@ -160,6 +174,18 @@ void main() {
       matches(RegExp(r'^"[0-9a-f]{32}"$')),
     );
   });
+
+  test(
+    'public takes the place of private, and private that of public',
+    () async {
+      for (final (path, value) in const [
+        ('/api/was-private', 'max-age=60, public'),
+        ('/api/was-public', 'max-age=60, private'),
+      ]) {
+        (await client.get(path)).assertHeader('cache-control', value);
+      }
+    },
+  );
 
   test('only successful GET responses with a body are touched', () async {
     (await client.post(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
@@ -251,6 +252,25 @@ void main() {
         expect(closed, isTrue);
         expect(followed, 0);
       });
+    }
+  });
+
+  test('an upgrade to HTTP/2, as Java asks for it: the body arrives, and the '
+      'connection goes on', () async {
+    for (final split in [null, 1]) {
+      final engine = await serve();
+      final (text, _) = await exchange(
+        engine,
+        latin1.encode(
+          'POST /echo HTTP/1.1\r\nConnection: Upgrade, HTTP2-Settings\r\n'
+          'Content-Length: 5\r\nHost: a\r\n'
+          'HTTP2-Settings: AAEAAEAAAAIAAAABAAMAAABkAAQBAAAAAAUAAEAA\r\n'
+          'Upgrade: h2c\r\n\r\nhello$follow',
+        ),
+        split: split,
+      );
+      expect(statuses(text), ['200', '200'], reason: text);
+      expect(text, contains('hello'));
     }
   });
 
@@ -517,6 +537,121 @@ void main() {
       ]) {
         expect(handOn(stream, const []), stream);
       }
+    });
+
+    test('an upgrade to anything but a WebSocket is taken out of '
+        'Connection, wherever the network cuts the head', () {
+      const rest = 'Content-Length: 5\r\nHost: a\r\nHTTP2-Settings: AAE\r\n';
+      for (final (sent, handed) in [
+        // As Java's HttpClient sends it.
+        (
+          'POST /echo HTTP/1.1\r\nConnection: Upgrade, HTTP2-Settings\r\n'
+              '${rest}Upgrade: h2c\r\n\r\nhello$follow',
+          'POST /echo HTTP/1.1\r\nConnection: HTTP2-Settings\r\n'
+              '${rest}Upgrade: h2c\r\n\r\nhello$follow',
+        ),
+        (
+          '${post}Upgrade: TLS/1.0\r\nCookie: c=1\r\nconnection:UPGRADE\r\n'
+              'Transfer-Encoding: chunked\r\n\r\n$chunkedBody$follow',
+          '${post}Upgrade: TLS/1.0\r\nCookie: c=1\r\n'
+              'Transfer-Encoding: chunked\r\n\r\n$chunkedBody$follow',
+        ),
+        (
+          'GET /a HTTP/1.1\nConnection: a, upgrade\n ,b\nX: 1\n'
+              'Connection: keep-alive\nConnection: upgrade\n\n'
+              'GET /b HTTP/1.1\r\nConnection: Upgrade\r\n\r\n$follow',
+          'GET /a HTTP/1.1\nConnection: a, b\r\nX: 1\n'
+              'Connection: keep-alive\n\n'
+              'GET /b HTTP/1.1\r\n\r\n$follow',
+        ),
+      ]) {
+        final cuts = [for (var at = 1; at < sent.length; at++) at];
+        expect(handOn(sent, const []), handed);
+        expect(handOn(sent, cuts), handed);
+        for (final cut in cuts) {
+          expect(handOn(sent, [cut]), handed, reason: 'cut at $cut');
+          expect(handOn(sent, [cut, sent.length - 1]), handed);
+        }
+      }
+      // To a WebSocket: handed on as it came, in any order.
+      for (final sent in [
+        'GET /ws HTTP/1.1\r\nConnection: keep-alive, Upgrade\r\nX: 1\r\n'
+            'Upgrade: WebSocket\r\n\r\n\x81\x00',
+        'GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+            '\r\n\x81\x00',
+      ]) {
+        final cuts = [for (var at = 1; at < sent.length; at++) at];
+        expect(handOn(sent, cuts), sent);
+        for (final cut in cuts) {
+          expect(handOn(sent, [cut]), sent, reason: 'cut at $cut');
+        }
+      }
+      // Ambiguous framing is refused all the same.
+      const refused =
+          '${post}Connection: Upgrade\r\nUpgrade: h2c\r\n'
+          'Transfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n';
+      final whole = handOn('$refused$chunkedBody$follow', const []);
+      expect(
+        whole,
+        '${post}Upgrade: h2c\r\nTransfer-Encoding: chunked\r\n'
+        'Content-Length: 3\r\n$marker\r\n0\r\n\r\n',
+      );
+      for (var cut = 1; cut < refused.length; cut++) {
+        expect(handOn('$refused$chunkedBody$follow', [cut]), whole);
+      }
+      // A head that ends nowhere: what was held back goes on.
+      const open = 'GET /a HTTP/1.1\r\nConnection: Upgrade\r\nX: 1';
+      expect(handOn(open, const [30]), open);
+    });
+
+    test('no more than 256 bytes are taken out of a head with upgrade', () {
+      const line = 'Connection: upgrade\r\n';
+      String head(int lines) =>
+          'GET /a HTTP/1.1\r\n${line * lines}Upgrade: h2c\r\n\r\n';
+      const most = 256 ~/ line.length;
+      expect(handOn(head(most), const []), head(0));
+      expect(handOn(head(most + 1), const []), head(most + 1));
+      expect(
+        handOn(head(most + 1), [
+          for (var at = 1; at < head(most + 1).length; at++) at,
+        ]),
+        head(most + 1),
+      );
+      final one = 'GET /a HTTP/1.1\r\nConnection: ${'upgrade,' * 40}\r\n\r\n';
+      expect(handOn(one, const []), one);
+      // The next head of the connection starts anew.
+      expect(
+        handOn('${head(most)}${head(most)}', const []),
+        '${head(0)}${head(0)}',
+      );
+    });
+
+    test('a head made of lines with upgrade costs no more than its length', () {
+      // Nothing is taken out of such a line: ", " stands for each ",".
+      final line = 'Connection:upgrade${',a' * 8}\r\n';
+      final head = latin1.encode(
+        'GET /a HTTP/1.1\r\n${line * (1024 * 1024 ~/ line.length)}',
+      );
+      final framing = RequestFraming();
+      final taken = Stopwatch()..start();
+      for (var at = 0; at < head.length; at += 16384) {
+        framing.take(
+          Uint8List.sublistView(head, at, min(at + 16384, head.length)),
+        );
+      }
+      expect(taken.elapsed, lessThan(const Duration(seconds: 4)));
+    });
+
+    test('a head that is held back is not held without an end', () {
+      final framing = RequestFraming();
+      final line = latin1.encode('X-Long: ${'a' * 65000}\r\n');
+      var handed = 0;
+      framing.take(latin1.encode('GET /a HTTP/1.1\r\nConnection: Upgrade\r\n'));
+      for (var sent = 0; sent < 1024 * 1024; sent += line.length) {
+        handed += framing.take(line)?.length ?? 0;
+      }
+      expect(handed, greaterThan(1024 * 1024));
+      expect(framing.take(line), isNull);
     });
 
     test('fails closed where dart:io fails: nothing after that byte is '

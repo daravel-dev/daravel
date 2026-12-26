@@ -1217,6 +1217,127 @@ beri waktu untuk mengeluarkan server dari rotasi sebelum sinyal dikirim
 health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
+### Nasib setiap koneksi
+<!-- sha256:6f1d62b43596 -->
+
+Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
+setiap koneksi, dengan angkanya di field:
+
+```text
+Server stopped: open 812, accepted 96: answered 604, refused 41, lost 3
+```
+
+```json
+{"engine": "io", "elapsed_ms": 1840, "timed_out": false,
+ "open": 812, "accepted": 96,
+ "answered": 604, "refused": 41, "idle_closed": 230, "never_used": 18,
+ "gone": 9, "upgraded": 3,
+ "dropped_waiting": 0, "dropped_unread": 3, "dropped_handling": 0,
+ "write_failed": 0, "unresolved": 0,
+ "workers": 4, "missing_workers": []}
+```
+
+Levelnya `info` bila tidak ada yang hilang, dan `warning` bila ada. Dengan
+beberapa isolate, supervisor menulisnya untuk semuanya sekaligus; dengan
+[beberapa proses](#beberapa-proses), tiap proses menulis barisnya
+sendiri. Worker yang di-restart sendirian (rolling restart, `reverb:restart`)
+punya barisnya sendiri, `Worker 1 stopped: …`.
+
+`open` adalah jumlah koneksi yang terbuka saat penghentian dimulai, `accepted`
+jumlah yang diterima sesudahnya. Setiap koneksi berakhir sebagai tepat satu
+dari yang berikut, menurut request terakhirnya. Jadi di `dart:io`, keduanya
+bila dijumlahkan sama dengan jumlah sisanya:
+
+| Field | Koneksinya | Hilang? |
+|---|---|---|
+| `answered` | menerima jawaban terakhirnya secara utuh, apa pun statusnya | tidak |
+| `refused` | menerima `503` dengan `Retry-After` dari server sendiri, secara utuh | tidak |
+| `idle_closed` | pernah dipakai, dan sedang menunggu request berikutnya | tidak |
+| `never_used` | dibuka lebih dulu, seperti yang dilakukan browser dan proxy, dan tidak pernah dikirimi apa-apa | tidak |
+| `gone` | diakhiri oleh klien, atau mengirim sesuatu yang bukan HTTP | tidak |
+| `upgraded` | sudah menjadi WebSocket | tidak |
+| `dropped_waiting` | sudah diterima, lalu ditutup sebelum server mulai membacanya | ya |
+| `dropped_unread` | ditutup sebelum server mengambil request-nya: baru sebagian yang tiba, atau menunggu di belakang jawaban yang tidak menyebut dirinya yang terakhir, atau belum ada apa-apa dan server tidak sempat memeriksanya | mungkin |
+| `dropped_handling` | ditutup saat request-nya sedang dikerjakan, atau menunggu handler | ya |
+| `write_failed` | ditutup di tengah jawabannya: waktunya habis, kliennya pergi, atau body-nya gagal | ya |
+| `unresolved` | masih terbuka saat server berakhir, dan akhirnya tidak diketahui | mungkin |
+
+`timed_out` berarti penghentian itu diakhiri oleh `SHUTDOWN_TIMEOUT`.
+`missing_workers` menyebut worker yang sempat melayani tetapi tidak pernah
+melapor: worker itu dimatikan paksa dua detik setelah `SHUTDOWN_TIMEOUT`, atau
+crash, sebelum servernya berhenti. Angka di baris itu lalu hanya milik worker
+yang lain.
+
+Yang perlu dilakukan bila ada yang hilang:
+
+- **`dropped_handling`.** Handler berjalan lebih lama daripada waktu yang
+  tersedia. Naikkan `SHUTDOWN_TIMEOUT` (beserta stop timeout platform), atau
+  pindahkan pekerjaan yang lambat ke [antrean](background.md#queue). Handler tetap
+  berjalan setelah koneksinya ditutup, jadi pekerjaannya mungkin selesai
+  walaupun klien melihat error. Pada penghentian paksa, memang inilah yang
+  diminta.
+- **`dropped_waiting`.** Yang terhubung lebih banyak daripada yang sanggup
+  diterima selama penghentian, atau penghentiannya dipaksa; di engine native
+  juga bila sistem tidak mau mengawasi socket lagi untuk user ini
+  (`fs.epoll.max_user_watches`). Keluarkan server
+  dari rotasi sebelum sinyal dikirim (`SHUTDOWN_DRAIN_DELAY`, jeda `preStop`),
+  dan naikkan `SHUTDOWN_TIMEOUT`.
+- **`dropped_unread`.** Request yang baru sebagian, request yang dikirim klien
+  selagi masih menerima jawaban dari sebelum penghentian, atau koneksi yang mungkin
+  punya request yang sedang menunggu: penghentian yang dipaksa, kehabisan
+  waktu, atau tanpa `ServeOptions.drainGrace` menutupnya tanpa memeriksa, dan
+  yang handler-nya menghitung tanpa jeda tidak bisa memastikannya. Beri waktu
+  yang cukup dan pertahankan grace itu. Bila selalu ada beberapa padahal
+  bukan karena itu, ada klien yang mengirim request sepotong-sepotong dan
+  tidak pernah menyelesaikannya.
+- **`write_failed`.** Bersama `timed_out`: klien yang membaca terlalu lambat,
+  atau stream yang tidak berakhir sendiri. Naikkan `SHUTDOWN_TIMEOUT`, atau
+  akhiri stream itu saat server berhenti. Tanpa `timed_out`: klien yang pergi,
+  klien yang dalam satu detik belum menerima penolakan atau jawaban atas body
+  yang masih dikirimnya, atau body yang sumbernya gagal, yang punya warning
+  sendiri.
+- **`missing_workers`.** Cari `Killing worker` atau `exited unexpectedly` di
+  atas baris itu. Worker yang dimatikan paksa tanpa melapor sedang terblokir,
+  biasanya oleh handler yang menghitung tanpa jeda. Worker yang tertahan oleh
+  sesuatu yang dibiarkan terbuka oleh aplikasi, atau oleh statement yang tidak
+  pernah dijawab, sudah melapor.
+- **`unresolved`.** Pada engine native biasanya penolakan yang masih dalam
+  perjalanan saat proses berakhir: beri waktu lebih lama bila jumlahnya banyak.
+  Pada `dart:io` server menunggu penolakan itu, paling lama satu detik.
+
+Ada tiga hal yang tidak bisa diketahui baris ini. Request yang tiba tepat saat
+koneksinya ditutup sebagai `idle_closed` atau `never_used` tidak terlihat;
+klien mengulangi sendiri request seperti itu bila aman. (Di `dart:io` hanya
+Linux yang memberi tahu apa yang belum dibaca di dalam sistem. Di sistem lain,
+request yang tiba selagi sebuah jawaban dikirim juga bisa terlewat, begitu pula
+request di koneksi yang dihitung menganggur saat penghentian dipaksa.) Sebuah jawaban dihitung begitu
+sistem operasi memegang seluruhnya; apakah klien membacanya, hanya klien yang
+tahu. Dan koneksi yang masih menunggu di kernel saat port ditutup tidak pernah
+diterima, jadi tidak masuk ke angka mana pun.
+
+Di [engine native](#engine-http-native-eksperimental) isinya bergantung pada
+library-nya, dan baris itu menulis `"unknown"` alih-alih menebak. Core milik
+Daravel memberi semuanya sejak versi 0.2.0-nya, dan memeriksa tiap koneksi saat
+menutupnya: di sana hanya koneksi yang masih berisi sesuatu yang menjadi
+`dropped_unread`, juga pada penghentian paksa. Yang ditolak core itu sendiri
+(`400`, `408`, `431`) masuk ke `answered`, begitu pula `503` dari sebelum
+penghentian yang masih dikirim saat penghentian dimulai. Core 0.1.0 memberi
+`open`, `answered`, `refused`, `upgraded`, `dropped_handling`, dan
+`unresolved`; `relic` memberi `answered`, `refused`, dan `upgraded`, serta
+`dropped_handling` hanya bila nilainya 0 dan penghentiannya selesai sendiri
+tepat waktu. Pada keduanya sebuah jawaban dihitung saat library-nya sudah
+menerima seluruhnya, jadi jawaban yang masih dikirim ketika waktunya habis
+masuk ke `answered` dan juga ke `unresolved`. Yang ditolak library itu sendiri
+tidak masuk ke angka mana pun.
+
+Pada keduanya, baris itu berakhir dengan `lost unknown` bila tidak ada
+kehilangan yang diketahui: `info` di sana tidak berarti tidak ada yang hilang.
+`warning` di sana juga berarti mungkin ada request yang terputus dan jumlahnya
+tidak diketahui. Bila core native itu sendiri gagal selama penghentian lalu
+memulai ulang, yang dicatatnya di log, koneksinya sudah hilang: apa pun
+versinya, baris itu menjadi `warning` dan menulis `unknown` untuk semuanya,
+kecuali mungkin `open`.
+
 ## Engine HTTP native (eksperimental)
 <!-- sha256:731b7a761110 -->
 
@@ -1388,7 +1509,7 @@ proxy, 30 sampai 40 pasangan yang diselang-seling, di mesin yang juga
 mengerjakan hal lain. Latensi dan platform lain tidak diukur.
 
 ### Perbedaan dengan dart:io
-<!-- sha256:afb2cea33c99 -->
+<!-- sha256:5c7ca010e3d8 -->
 
 Ini daftar untuk `relic`; daftar untuk core ada
 [di bawah](#core-milik-daravel-sendiri). Aplikasi yang sama memberi respons yang
@@ -1491,8 +1612,10 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   koneksinya, yang lain dijawab dengan `Connection: close`, sedangkan
   `dart:io` menjawab `HTTP/1.0` dan menutup koneksi. `Content-Type` dikirim
   apa adanya, seperti di `dart:io`. Nilai field respons yang berisi karakter
-  kontrol (termasuk DEL, yang dikirim `dart:io`), atau body yang lebih panjang
-  atau lebih pendek dari `Content-Length`-nya, adalah penulisan yang gagal:
+  kontrol adalah kesalahan route-nya dan dijawab dengan `500`, seperti di
+  `dart:io`; di sini DEL termasuk, sedangkan `dart:io` mengirimnya. Body yang
+  lebih panjang atau lebih pendek dari `Content-Length`-nya adalah penulisan
+  yang gagal:
   dicatat di log, dihitung, dan koneksinya diputus (jika request-nya punya
   body yang dialirkan dan tidak dibaca route, engine ini justru menjawab
   dengan `500` miliknya, berupa teks biasa). Body respons yang ada di memori
@@ -1524,7 +1647,9 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   melihat koneksi tertutup sebelum ada respons, yang bagi klien yang mengulang
   request idempoten menjadi alasan untuk mengulang. `dart:io` berhenti
   menerima lebih dulu. `/up/ready` menjawab `503` sejak awal drain di kedua
-  engine, jadi arahkan load balancer ke sana seperti di atas.
+  engine, jadi arahkan load balancer ke sana seperti di atas. Baris di akhir
+  penghentian berisi [`unknown`](#nasib-setiap-koneksi) untuk yang tidak
+  disampaikan library itu.
 - **Log.** Baris log server di dalam engine ini dibuang: baris itu memuat path
   dan query, yang bisa berisi signature dari signed URL. `print` milik
   aplikasi tetap keluar ke tempat yang sama seperti di `dart:io`. Library
@@ -1534,7 +1659,7 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
   ditindaklanjuti.
 
 ### Core milik Daravel sendiri
-<!-- sha256:6e0b46cfb6e0 -->
+<!-- sha256:bac74c0fef70 -->
 
 Core ini adalah library native yang ditulis Daravel sendiri. Ia membaca dan
 menulis HTTP/1.1, dan membawa koneksi TCP biasa milik klien MySQL, MariaDB,
@@ -1614,13 +1739,16 @@ menghitung sendiri. Yang sengaja berbeda:
 - **Setelah `413` koneksinya selalu ditutup.**
 - **`Connection: upgrade` tidak mengubah apa pun pada body.** Request yang
   meminta upgrade yang tidak dilakukan route-nya dibaca seperti request lain,
-  dan koneksinya berlanjut; `dart:io` tidak memberi route-nya body, menjawab,
-  lalu menutup koneksi.
+  dan koneksinya berlanjut. `dart:io` berlaku sama untuk protokol apa pun
+  selain `websocket`, dan route-nya tidak melihat kata `upgrade` di
+  `Connection`; untuk `websocket`, `dart:io` tidak memberi route-nya body,
+  menjawab, lalu menutup koneksi.
 - **Koneksinya berlanjut** setelah request HTTP/1.0 dengan `Connection:
   keep-alive`, dan setelah body chunked yang tiba bersama head-nya dan tidak
   dibaca route-nya. `dart:io` menutupnya.
 - **Batas untuk head** (`HTTP_MAX_HEADER_BYTES`) menghitung target berupa URL
-  utuh tanpa skema dan host-nya.
+  utuh tanpa skema dan host-nya. `dart:io` menghitung head tanpa `upgrade`
+  yang diabaikannya (paling banyak 256 byte).
 - **Respons yang ada di memori dianggap terkirim** begitu core menerimanya,
   jadi klien yang pergi sebelum membacanya bukan penulisan yang gagal.
 - **Lonjakan request yang terbaca sekaligus diterima bersama**, jadi

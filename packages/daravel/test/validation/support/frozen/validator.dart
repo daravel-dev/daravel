@@ -14,7 +14,14 @@ import 'package:daravel/src/validation/messages.dart';
 import 'object_rules.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
-import 'rules.dart' show BooleanRule, ExcludeRule, IntegerRule, NumericRule;
+import 'rules.dart'
+    show
+        ArrayRule,
+        BooleanRule,
+        DecimalRule,
+        ExcludeRule,
+        IntegerRule,
+        NumericRule;
 
 import 'validated_data.dart';
 
@@ -87,8 +94,13 @@ final class Validator {
   }
 
   /// Adds a literal error message for [attribute].
-  void addError(String attribute, String message) =>
-      (_errors ??= {}).putIfAbsent(attribute, () => []).add(message);
+  void addError(String attribute, String message) {
+    // FROZEN: a message an attribute has already is not said again (1.34).
+    final messages = (_errors ??= {}).putIfAbsent(attribute, () => []);
+    if (!messages.contains(message)) {
+      messages.add(message);
+    }
+  }
 
   /// Errors from the last [run] (empty when valid).
   Map<String, List<String>> get errors => Map.unmodifiable(_errors ?? const {});
@@ -325,7 +337,10 @@ final class Validator {
     final bail = ruleList.any((r) => r is BailRule);
     // Laravel's hasRule($attribute, $this->numericRules): size rules then
     // measure a string by its numeric value.
-    final numeric = ruleList.any((r) => r is NumericRule || r is IntegerRule);
+    // FROZEN: beside `decimal` too (1.34).
+    final numeric = ruleList.any(
+      (r) => r is NumericRule || r is IntegerRule || r is DecimalRule,
+    );
 
     if (sometimes && !present) {
       return;
@@ -359,6 +374,8 @@ final class Validator {
         container: container,
         locale: locale,
         numeric: numeric,
+        // FROZEN: `in` beside `array` is about each element (1.34).
+        isArray: ruleList.any((r) => r is ArrayRule),
         booleans: _booleans,
         attributeNames: attributes,
         memo: _memos[_errors!] ??= {},

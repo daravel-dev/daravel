@@ -423,6 +423,74 @@ base mixin HasRoles on Model {
   /// The names of the user's permissions, through roles too.
   Future<List<String>> getPermissionNames({String? guard}) =>
       getAllPermissions(guard: guard);
+
+  /// Whether [withoutEvents] runs, as in [deleteQuietly].
+  bool _quiet = false;
+
+  @override
+  Future<R> withoutEvents<R>(Future<R> Function() body) async {
+    final previous = _quiet;
+    _quiet = true;
+    try {
+      return await super.withoutEvents(body);
+    } finally {
+      _quiet = previous;
+    }
+  }
+
+  /// Also takes away the roles and the direct permissions of the model, in
+  /// every team, as Spatie does, so that a later model with the same key
+  /// starts without them. A soft delete keeps them for [restore], and so do
+  /// [deleteQuietly] and a delete by a query, as in Laravel.
+  @override
+  Future<bool> delete() => modelDefinition.softDeletes
+      ? super.delete()
+      : _deleteWithGrants(super.delete);
+
+  /// [delete], which a soft deleted model needs to lose its roles.
+  @override
+  Future<bool> forceDelete() => _deleteWithGrants(super.forceDelete);
+
+  Future<bool> _deleteWithGrants(Future<bool> Function() delete) =>
+      CancellationToken.unbroken(() async {
+        // The row delete() removes, whatever key the model holds now.
+        final id = keyForSaveQuery;
+        final quiet = _quiet;
+        if (!await delete()) {
+          return false;
+        }
+        final registrar = Container.currentOrNull
+            ?.tryMake<PermissionRegistrar>();
+        if (quiet || registrar == null || !await _hasTables(registrar)) {
+          return true;
+        }
+        var taken = 0;
+        for (final table in ['model_has_roles', 'model_has_permissions']) {
+          taken += await DB
+              .table(table)
+              .where('model_type', _type)
+              .where('model_id', id)
+              .delete();
+        }
+        if (taken > 0) {
+          await registrar.forgetCachedPermissions();
+        }
+        return true;
+      });
+
+  /// Whether the tables are there, asked until they are: an error for a
+  /// missing one would end the caller's transaction on PostgreSQL.
+  static Future<bool> _hasTables(PermissionRegistrar registrar) async {
+    if (_withTables[registrar] ?? false) {
+      return true;
+    }
+    final schema = await Schema.builder();
+    return _withTables[registrar] =
+        await schema.hasTable('model_has_roles') &&
+        await schema.hasTable('model_has_permissions');
+  }
+
+  static final Expando<bool> _withTables = Expando<bool>();
 }
 
 /// What a role check looks for ([HasRoles.hasRole]): a role by its id or

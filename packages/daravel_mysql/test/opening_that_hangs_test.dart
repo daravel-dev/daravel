@@ -45,4 +45,19 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 1500));
     expect((await driver.select('SELECT ? AS n', [3])).single['n'], 3);
   }, timeout: const Timeout(Duration(seconds: 20)));
+
+  test('a session time that is never told gives its place back', () async {
+    var asked = 0;
+    server.other = (_, text) =>
+        text.contains('session_offset') && asked++ == 0 ? [] : null;
+    await open();
+    expect(asked, 1);
+    expect(
+      (await driver
+              .select('SELECT ? AS n', [1])
+              .timeout(const Duration(seconds: 5)))
+          .single['n'],
+      1,
+    );
+  }, timeout: const Timeout(Duration(seconds: 20)));
 }

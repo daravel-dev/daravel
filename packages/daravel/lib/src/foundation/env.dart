@@ -21,7 +21,16 @@ final class Env {
 
   final Map<String, String> _values;
 
-  static final RegExp _keyPattern = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
+  // The names phpdotenv 5 (Laravel) takes: digits first, dots and letters
+  // outside ASCII too.
+  static final RegExp _keyPattern = RegExp(
+    r'^[\p{Ll}\p{Lu}\p{M}\p{N}_.]+$',
+    unicode: true,
+  );
+  static final RegExp _exportPattern = RegExp(r'^export\s+(?=[^\s=])');
+  static final RegExp _linePattern = RegExp(r'\r\n|\n|\r');
+  static final RegExp _commentPattern = RegExp(r'[ \t]#');
+  static final RegExp _blankCommentPattern = RegExp(r'[ \t]+#');
   // phpdotenv 5 (Laravel) resolves only `${NAME}`; a bare `$` is literal.
   static final RegExp _expansionPattern = RegExp(r'\$\{([a-zA-Z0-9_.]+)\}');
 
@@ -59,7 +68,9 @@ final class Env {
     Future<void> loadLevel(String name, Map<String, String> context) async {
       final plain = File(p.join(basePath, name));
       if (await plain.exists()) {
-        values.addAll(parse(await plain.readAsString(), context: context));
+        values.addAll(
+          _parse(await plain.readAsString(), context: context, os: platform),
+        );
       }
       final encrypted = File(p.join(basePath, '$name.encrypted'));
       if (decrypt != null &&
@@ -75,7 +86,9 @@ final class Env {
             '$error',
           );
         }
-        values.addAll(parse(contents, context: {...values, ...context}));
+        values.addAll(
+          _parse(contents, context: {...values, ...context}, os: platform),
+        );
       }
     }
 
@@ -90,58 +103,71 @@ final class Env {
     return Env._(values);
   }
 
-  /// Parses dotenv [contents] (Laravel/dotenv compatible subset: comments,
-  /// `export` prefix, single/double quotes, `\n`/`\t`/`\"`/`\\` escapes in
-  /// double quotes, `${VAR}` expansion (a bare `$VAR` stays literal, as in phpdotenv) in unquoted and double quoted
-  /// values, inline ` # comments` after unquoted values).
+  /// Parses dotenv [contents] as Laravel's phpdotenv does: comments, the
+  /// `export` prefix, single and double quotes, the escapes `\n`, `\r`, `\t`,
+  /// `\f`, `\v`, `\"`, `\\` and `\$` in double quotes, `${VAR}` expansion (a
+  /// bare `$VAR` stays literal) in unquoted and double quoted values, and
+  /// inline ` # comments` after a value. A name without `=` is not set.
   static Map<String, String> parse(
     String contents, {
     Map<String, String> context = const {},
+  }) => _parse(contents, context: context, os: const {});
+
+  /// [parse], where a `${VAR}` that [os] has is that of [os]: the process
+  /// environment wins over the file there too, as in Laravel.
+  static Map<String, String> _parse(
+    String contents, {
+    required Map<String, String> context,
+    required Map<String, String> os,
   }) {
     final values = <String, String>{};
-    final lines = contents.split('\n');
+    String? lookup(String name) => os[name] ?? values[name] ?? context[name];
+    final lines = contents.split(_linePattern);
     for (var lineNumber = 0; lineNumber < lines.length; lineNumber++) {
-      var line = lines[lineNumber].trimRight();
-      if (line.endsWith('\r')) {
-        line = line.substring(0, line.length - 1);
-      }
-      final trimmed = line.trim();
-      if (trimmed.isEmpty || trimmed.startsWith('#')) {
+      // The blanks at its end belong to a value that goes on in the next line.
+      final line = lines[lineNumber].trimLeft();
+      if (line.isEmpty || line.startsWith('#')) {
         continue;
       }
-      var statement = trimmed;
-      if (statement.startsWith('export ')) {
-        statement = statement.substring('export '.length).trim();
-      }
+      final statement = line.replaceFirst(_exportPattern, '');
       final separator = statement.indexOf('=');
-      if (separator <= 0) {
-        throw EnvException(
-          'Invalid .env line ${lineNumber + 1}: expected KEY=VALUE.',
-        );
+      var key = separator < 0
+          ? statement.trimRight()
+          : statement.substring(0, separator).trim();
+      if (key.length > 2 &&
+          (key[0] == '"' || key[0] == "'") &&
+          key[key.length - 1] == key[0]) {
+        key = key.substring(1, key.length - 1);
       }
-      final key = statement.substring(0, separator).trim();
       if (!_keyPattern.hasMatch(key)) {
         throw EnvException(
-          'Invalid .env key "$key" on line ${lineNumber + 1}.',
+          separator <= 0
+              ? 'Invalid .env line ${lineNumber + 1}: expected KEY=VALUE.'
+              : 'Invalid .env key "$key" on line ${lineNumber + 1}.',
         );
       }
-      var rawValue = statement.substring(separator + 1).trim();
+      if (separator < 0) {
+        values.remove(key);
+        continue;
+      }
+      var rawValue = statement.substring(separator + 1);
+      // A blank in front of it makes a `#` a comment, not the value.
+      rawValue = rawValue.startsWith(_blankCommentPattern)
+          ? ''
+          : rawValue.trimLeft();
       final startLine = lineNumber + 1;
       // A double-quoted value may span lines, as in phpdotenv (PEM keys).
       if (rawValue.startsWith('"') && !_closesQuote(rawValue, 1)) {
         while (lineNumber + 1 < lines.length) {
           lineNumber++;
-          var next = lines[lineNumber];
-          if (next.endsWith('\r')) {
-            next = next.substring(0, next.length - 1);
-          }
+          final next = lines[lineNumber];
           rawValue = '$rawValue\n$next';
           if (_closesQuote(next, 0)) {
             break;
           }
         }
       }
-      values[key] = _parseValue(rawValue, values, context, startLine);
+      values[key] = _parseValue(rawValue.trimRight(), lookup, startLine);
     }
     return values;
   }
@@ -160,8 +186,7 @@ final class Env {
 
   static String _parseValue(
     String raw,
-    Map<String, String> values,
-    Map<String, String> context,
+    String? Function(String name) lookup,
     int lineNumber,
   ) {
     if (raw.isEmpty) {
@@ -169,6 +194,8 @@ final class Env {
     }
     if (raw.startsWith('"')) {
       final buffer = StringBuffer();
+      // Where a `$` of the text may begin a reference; an escaped one may not.
+      final references = <int>[];
       var index = 1;
       var closed = false;
       while (index < raw.length) {
@@ -182,10 +209,12 @@ final class Env {
               buffer.write('\t');
             case 'r':
               buffer.write('\r');
-            case '"':
-              buffer.write('"');
-            case r'\':
-              buffer.write(r'\');
+            case 'f':
+              buffer.write('\f');
+            case 'v':
+              buffer.write('\v');
+            case '"' || r'\' || r'$':
+              buffer.write(next);
             default:
               buffer
                 ..write(r'\')
@@ -198,6 +227,9 @@ final class Env {
           closed = true;
           break;
         }
+        if (char == r'$') {
+          references.add(buffer.length);
+        }
         buffer.write(char);
         index++;
       }
@@ -206,7 +238,7 @@ final class Env {
           'Unterminated double quote on .env line $lineNumber.',
         );
       }
-      return _expand(buffer.toString(), values, context);
+      return _expand(buffer.toString(), references, lookup);
     }
     if (raw.startsWith("'")) {
       final end = raw.indexOf("'", 1);
@@ -217,23 +249,35 @@ final class Env {
       }
       return raw.substring(1, end);
     }
-    var value = raw;
-    final commentIndex = value.indexOf(' #');
-    if (commentIndex != -1) {
-      value = value.substring(0, commentIndex).trimRight();
-    }
-    return _expand(value, values, context);
+    final comment = raw.indexOf(_commentPattern);
+    final value = comment < 0 ? raw : raw.substring(0, comment).trimRight();
+    return _expand(value, [
+      for (var i = 0; i < value.length; i++)
+        if (value[i] == r'$') i,
+    ], lookup);
   }
 
+  /// Resolves the [references] of [value], the last one first, as phpdotenv:
+  /// `${A_${B}}` is the variable that `A_` and the value of `B` name.
   static String _expand(
     String value,
-    Map<String, String> values,
-    Map<String, String> context,
-  ) => value.replaceAllMapped(_expansionPattern, (match) {
-    final name = match.group(1)!;
-    // Unknown references stay as written, as in phpdotenv.
-    return values[name] ?? context[name] ?? match.group(0)!;
-  });
+    List<int> references,
+    String? Function(String name) lookup,
+  ) {
+    var text = value;
+    for (final start in references.reversed) {
+      final match = _expansionPattern.matchAsPrefix(text, start);
+      // Unknown references stay as written, as in phpdotenv.
+      if (match != null) {
+        text = text.replaceRange(
+          start,
+          match.end,
+          lookup(match.group(1)!) ?? match.group(0)!,
+        );
+      }
+    }
+    return text;
+  }
 
   // ---------------------------------------------------------------------------
   // Typed accessors
@@ -283,7 +327,8 @@ final class Env {
     return parsed;
   }
 
-  /// Parses [key] as a boolean (`true/false/1/0/yes/no/on/off`, case
+  /// Parses [key] as a boolean (`true/false/1/0/yes/no/on/off`, and what
+  /// `env()` of Laravel knows: `(true)`, `(false)`, `null`, `empty`; case
   /// insensitive), or returns [fallback].
   bool boolean(String key, [bool fallback = false]) {
     final raw = _values[key];
@@ -292,15 +337,20 @@ final class Env {
     }
     switch (raw.trim().toLowerCase()) {
       case 'true':
+      case '(true)':
       case '1':
       case 'yes':
       case 'on':
         return true;
       case 'false':
+      case '(false)':
       case '0':
       case 'no':
       case 'off':
       case 'null':
+      case '(null)':
+      case 'empty':
+      case '(empty)':
       case '':
         return false;
       default:

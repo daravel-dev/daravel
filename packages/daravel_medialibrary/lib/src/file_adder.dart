@@ -848,9 +848,12 @@ final class FileAdder {
     }
   }
 
+  /// The default name of the media. Without a NUL, which a client can send
+  /// (`filename*=UTF-8''a%00.txt`) and PostgreSQL does not store.
   static String _withoutExtension(String fileName) {
-    final dot = fileName.lastIndexOf('.');
-    return dot <= 0 ? fileName : fileName.substring(0, dot);
+    final name = fileName.replaceAll('\x00', '');
+    final dot = name.lastIndexOf('.');
+    return dot <= 0 ? name : name.substring(0, dot);
   }
 }
 

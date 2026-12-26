@@ -12,6 +12,7 @@ import '../foundation/application.dart';
 import '../foundation/serve_guard.dart';
 import '../http/rate_limiter.dart';
 import '../http/server_engine.dart';
+import '../http/stop_census.dart';
 import '../logging/logger.dart';
 import '../observability/metrics.dart';
 import 'broadcast.dart';
@@ -167,6 +168,18 @@ final class _TransportClosed {
   final int generation;
 }
 
+/// Sent by a worker once its server has stopped, with what became of its
+/// connections ([ServerEngine.stopCensus]). Before its [WorkerDrained]: the
+/// release of the application comes between them, which waits for a statement
+/// that nobody answers, and the worker may be killed in it.
+final class _ServerStopped {
+  const _ServerStopped(this.index, this.generation, this.census);
+
+  final int index;
+  final int generation;
+  final StopCensus? census;
+}
+
 /// Sent by a worker when the server sessions of its database connections
 /// change ([DatabaseManager.openSessions]): the supervisor ends them if
 /// it kills the worker or the worker dies, since a dead isolate's sockets
@@ -301,6 +314,12 @@ final class _Worker {
   /// one of an earlier isolate, come in after the respawn, is told apart.
   /// Incremented once per spawn, in [Supervisor._spawn].
   int generation = 0;
+
+  /// Whether it has connections: from its [WorkerReady] to its end.
+  bool isServing = false;
+
+  /// What it said of them as it stopped.
+  StopCensus? census;
 
   /// Its last report of the sessions and SQLite files it holds.
   WorkerSessions? report;
@@ -560,6 +579,7 @@ final class Supervisor {
     worker.restarting = false;
     worker.report = null;
     worker.killed = false;
+    worker.census = null;
     worker.transport = null;
     worker.sharesListener = true;
     final generation = ++worker.generation;
@@ -744,6 +764,7 @@ final class Supervisor {
         worker.port = message.port;
         worker.transport = message._shared;
         worker.sharesListener = message.transport == null;
+        worker.isServing = true;
         if (_unready) {
           message.control.send('unready');
         }
@@ -791,6 +812,11 @@ final class Supervisor {
           worker.drained = true;
           _released(worker);
         }
+      case _ServerStopped():
+        final worker = workerAt(message.index);
+        if (worker != null && worker.generation == message.generation) {
+          worker.census = message.census;
+        }
       case WorkerSessions():
         final worker = workerAt(message.index);
         if (worker != null && worker.generation == message.generation) {
@@ -820,6 +846,7 @@ final class Supervisor {
     }
     worker.exitPort?.close();
     worker.errorPort?.close();
+    _takeCensus(worker);
     if (worker.killed || !worker.drained) {
       // Killed (a rolling restart whose drain timed out: its server may
       // have stopped, but a request still held its transaction) or
@@ -886,6 +913,77 @@ final class Supervisor {
       unawaited(_respawn(worker));
     });
     _respawns.add(timer);
+  }
+
+  /// What the workers that ended in the stop said of their connections.
+  final List<StopCensus> _censuses = <StopCensus>[];
+
+  /// Those that served, and ended in the stop without a word of it.
+  final List<int> _silent = <int>[];
+  bool _killedSilent = false;
+  final Stopwatch _sinceStop = Stopwatch();
+
+  /// [worker] has ended: what it said of its connections goes into the line
+  /// of the stop ([_logCensus]), or into one of its own when it ends alone. Of
+  /// one that crashed there is nothing to say but that, and
+  /// [_onWorkerExit] does, unless a restart was asked for.
+  void _takeCensus(_Worker worker) {
+    if (!worker.isServing) {
+      return;
+    }
+    worker.isServing = false;
+    final census = worker.census;
+    worker.census = null;
+    if (_stopping) {
+      if (census != null) {
+        _censuses.add(census);
+      } else {
+        _silent.add(worker.index);
+        _killedSilent = _killedSilent || worker.killed;
+      }
+    } else if (census != null) {
+      census.logTo(
+        logger,
+        'Worker ${worker.index} stopped',
+        more: {'worker': worker.index},
+      );
+    } else if (worker.killed || worker.restarting) {
+      logger.warning(
+        'Worker ${worker.index} ${worker.killed ? 'was killed' : 'ended'} '
+        'before it could say what became of its connections.',
+        {'worker': worker.index},
+      );
+    }
+  }
+
+  /// The line of the stop: what became of the connections of all workers.
+  /// The numbers are of those that told; the others are named.
+  void _logCensus() {
+    if (_censuses.isEmpty && _silent.isEmpty) {
+      return; // None has served.
+    }
+    _silent.sort();
+    final census = _censuses.isEmpty
+        ? StopCensus(
+            engine: 'unknown',
+            elapsed: _sinceStop.elapsed,
+            isTimedOut: _killedSilent,
+          )
+        : StopCensus.sum(_censuses);
+    try {
+      census.logTo(
+        logger,
+        'Server stopped',
+        more: {
+          'workers': _censuses.length + _silent.length,
+          'missing_workers': _silent,
+          if (_killedSilent) 'timed_out': true,
+        },
+        missing: _silent,
+      );
+    } on Object {
+      // A log that fails keeps no stop from its end.
+    }
   }
 
   /// Has the coordinator forget [worker], whose isolate has ended. Its
@@ -1191,6 +1289,7 @@ final class Supervisor {
       return done;
     }
     _stopping = true;
+    _sinceStop.start();
     _memory.stop();
     // A timer left would keep the program running after [done].
     for (final timer in _respawns) {
@@ -1236,6 +1335,7 @@ final class Supervisor {
         for (final worker in _workers) {
           if (worker.isolate != null) {
             worker.isolate = null;
+            _takeCensus(worker);
             _forget(worker);
           }
         }
@@ -1446,6 +1546,7 @@ final class Supervisor {
       return;
     }
     _finished = true;
+    _logCensus();
     _finishing.complete();
     _inbox.close();
     for (final port in _ending) {
@@ -1617,17 +1718,22 @@ final class Supervisor {
               closesWithIsolate: engine.transportClosesWithIsolate,
             ),
           );
-          if (transport != null) {
-            unawaited(
-              engine.done.then((_) {
-                if (!engine.transportHeld) {
-                  spawn.supervisor.send(
-                    _TransportClosed(spawn.index, spawn.generation),
-                  );
-                }
-              }),
-            );
-          }
+          unawaited(
+            engine.done.then((_) {
+              spawn.supervisor.send(
+                _ServerStopped(
+                  spawn.index,
+                  spawn.generation,
+                  engine.stopCensus,
+                ),
+              );
+              if (transport != null && !engine.transportHeld) {
+                spawn.supervisor.send(
+                  _TransportClosed(spawn.index, spawn.generation),
+                );
+              }
+            }),
+          );
         },
       );
       if (app.restartRequested) {

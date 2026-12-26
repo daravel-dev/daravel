@@ -13,6 +13,22 @@ void main() {
   });
 
   group('recorder', () {
+    test('keeps a request while its minute overlaps the last day', () {
+      Clock.fake(DateTime.utc(2026, 1, 1, 0, 0, 59));
+      final recorder = PulseRecorder()
+        ..recordRequest(
+          method: 'GET',
+          route: '/',
+          status: 500,
+          duration: Duration.zero,
+          slow: false,
+        );
+      Clock.fake(DateTime.utc(2026, 1, 2, 0, 0, 1));
+      expect(recorder.takeChanges()['minutes'], hasLength(1));
+      Clock.travel(const Duration(seconds: 59));
+      expect(recorder.report()['minutes'], isEmpty);
+    });
+
     test('requests by minute; slow ones grouped by route', () {
       Clock.fake(DateTime.utc(2026, 10, 29, 8));
       final recorder = PulseRecorder(worker: 'w0');

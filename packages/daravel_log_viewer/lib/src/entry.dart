@@ -67,11 +67,14 @@ final class LogEntry {
     if (trimmed.startsWith('{')) {
       try {
         if (jsonDecode(trimmed) case final Map<String, Object?> json) {
+          final level = json['level'];
+          final name = json['level_name'];
           return LogEntry(
             offset: offset,
             length: length,
-            level: '${json['level'] ?? json['level_name'] ?? 'unknown'}'
-                .toLowerCase(),
+            level: level is num && name is String
+                ? name.toLowerCase()
+                : '${level ?? name ?? 'unknown'}'.toLowerCase(),
             message: _string(json['message']) ?? '',
             time: (json['time'] ?? json['datetime'])?.toString(),
             channel: json['channel']?.toString(),

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../foundation/config.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/file_mutex.dart';
 import 'temporary_urls.dart';
 
 /// Raised for paths escaping the disk root or missing files.
@@ -224,8 +225,18 @@ final class LocalDisk implements Disk {
         (_) => alphabet.codeUnitAt(random.nextInt(alphabet.length)),
       ),
     );
-    return File('${file.path}.$name.tmp');
+    final own = p.basename(file.path);
+    if (utf8.encode(own).length <= _longestName) {
+      return File('${file.path}.$name.tmp');
+    }
+    // As much of the name as fits, for who finds the file after a crash.
+    final part = String.fromCharCodes(own.runes.take(_longestName ~/ 4));
+    return File(p.join(file.parent.path, '$part.$name.tmp'));
   }
+
+  /// How many bytes a name may have for [_temporary] to add its own 21: file
+  /// systems take 255.
+  static const int _longestName = 234;
 
   /// Deletes [temp] after a failure. Never throws: the caller rethrows that
   /// failure. Windows refuses for a moment while another handle, such as a
@@ -250,13 +261,41 @@ final class LocalDisk implements Disk {
   Future<void> append(String path, String contents) async {
     final file = _file(path);
     await file.parent.create(recursive: true);
-    final needsNewline = await file.exists() && await file.length() > 0;
-    await file.writeAsString(
-      needsNewline ? '\n$contents' : contents,
-      mode: FileMode.append,
-      flush: true,
-    );
+    // `FileMode.append` looks for the end once, as it opens the file: of two
+    // that write at the same time one is overwritten. So they take turns,
+    // also with other isolates and processes.
+    final turns = await _appendTurn(file);
+    try {
+      final needsNewline = await file.exists() && await file.length() > 0;
+      await file.writeAsString(
+        needsNewline ? '\n$contents' : contents,
+        mode: FileMode.append,
+        flush: true,
+      );
+    } finally {
+      await turns?.close();
+    }
   }
+
+  /// The turn to append to [file], or null where the system gives no locks,
+  /// or when whoever has it was stopped in the middle: then without one.
+  static Future<FileMutex?> _appendTurn(File file) async {
+    FileMutex? turns;
+    try {
+      turns = await FileMutex.open(file, slot: _appendByte);
+      if (await turns.lock(const Duration(seconds: 30))) {
+        return turns;
+      }
+    } on FileSystemException {
+      // The write tells what is wrong with the file, if anything is.
+    }
+    await turns?.close();
+    return null;
+  }
+
+  /// The byte that is locked for a turn: behind the end of any file, and the
+  /// one that the daily log takes.
+  static const int _appendByte = 1 << 40;
 
   @override
   Future<String> get(String path) async =>
@@ -313,6 +352,22 @@ final class LocalDisk implements Disk {
     }
     final target = _file(to);
     await target.parent.create(recursive: true);
+    // Beside the target and then in its place, like put: `File.copy` writes
+    // into a file that is there, which a killed process leaves half written,
+    // and deletes it when the disk is full.
+    final copy = _temporary(target);
+    try {
+      await source.copy(copy.path);
+      if (await _standsFor(copy, target) && await _replaced(target, copy)) {
+        return;
+      }
+    } on PathAccessException {
+      // No write rights on the directory; the target may still have them.
+    } on Object {
+      await _discard(copy);
+      rethrow;
+    }
+    await _discard(copy);
     await source.copy(target.path);
   }
 
@@ -372,6 +427,21 @@ final class LocalDisk implements Disk {
     }
     await _discard(copy);
     await _discard(aside);
+  }
+
+  /// Whether [copy] in the place of [target] would change its contents alone.
+  /// A link would be gone, and with another mode others could read or write
+  /// it than before: `File.copy` keeps both, and nothing here can set a mode.
+  static Future<bool> _standsFor(File copy, File target) async {
+    if (Platform.isWindows) {
+      return true;
+    }
+    if (await FileSystemEntity.isLink(target.path)) {
+      return false;
+    }
+    final old = await target.stat();
+    return old.type == FileSystemEntityType.notFound ||
+        old.mode == (await copy.stat()).mode;
   }
 
   /// Renames [copy] over [target]; false where access is denied.

@@ -323,10 +323,21 @@ const Set<String> zeroDecimalCurrencies = {
 };
 
 /// [amount] in the smallest unit of [currency].
-int toMinorUnits(num amount, String currency) =>
-    zeroDecimalCurrencies.contains(currency.toUpperCase())
-    ? amount.round()
-    : (amount * 100).round();
+int toMinorUnits(num amount, String currency) {
+  if (zeroDecimalCurrencies.contains(currency.toUpperCase())) {
+    return amount.round();
+  }
+  // Round the decimal sent to the order's DECIMAL(15,2) column. Scaling
+  // the binary value first can turn 1.005 into 100.49999999999999.
+  if (amount is double && amount.abs() >= 0.001 && amount.abs() < 1e13) {
+    final parts = amount.abs().toString().split('.');
+    final fraction = parts[1].padRight(3, '0');
+    final thousandths = int.parse(parts[0] + fraction.substring(0, 3));
+    final rounded = (thousandths + 5) ~/ 10;
+    return amount.isNegative ? -rounded : rounded;
+  }
+  return (amount * 100).round();
+}
 
 /// [minor] back in the main unit of [currency].
 num fromMinorUnits(int minor, String currency) =>

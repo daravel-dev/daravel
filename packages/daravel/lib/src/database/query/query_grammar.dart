@@ -470,7 +470,18 @@ abstract class QueryGrammar {
 
   void _union(QueryAst query, Compilation c, void Function()? extra) {
     c._again = false;
-    c._write(wrapUnion(c._taken(() => _rows(query, c, extra))));
+    c._write(
+      wrapUnion(
+        c._taken(() {
+          _rows(query, c, extra);
+          if (query.firstOrders.isNotEmpty) {
+            c._write(' ORDER BY ');
+            _list(query.firstOrders, c, _order);
+          }
+          _limitOffset(query.firstLimit, query.firstOffset, c);
+        }),
+      ),
+    );
     for (final union in query.unions) {
       c._write(union.all ? ' UNION ALL ' : ' UNION ');
       c._write(wrapUnion(c._taken(() => _select(union.query, c))));
@@ -756,10 +767,40 @@ abstract class QueryGrammar {
     for (var i = 0; i < join.conditions.length; i++) {
       final cond = join.conditions[i];
       c._write(i == 0 ? ' ON ' : _connector(cond.boolean));
+      final operator = SqlTokens.operator(cond.operator);
+      // As `where` does: `= NULL` and `<> NULL` hold for no row.
+      if (cond.isValue && cond.second == null) {
+        final not = switch (operator) {
+          '=' || 'IS' => false,
+          '<>' || 'IS NOT' => true,
+          _ => null,
+        };
+        if (not != null) {
+          if (cond.first case final String column) {
+            nullCheck(column, c, not: not);
+          } else {
+            _name(cond.first, c);
+            c._write(not ? ' IS NOT NULL' : ' IS NULL');
+          }
+          continue;
+        }
+      }
       _name(cond.first, c);
-      _operator(SqlTokens.operator(cond.operator), c);
-      c._write(cond.isValue ? c.bind(cond.second) : wrap(cond.second!));
+      _operator(operator, c);
+      c._write(
+        cond.isValue
+            ? _value(_operand(cond.first, cond.second), c)
+            : wrap(cond.second!),
+      );
     }
+  }
+
+  /// Writes whether [column], a name or a JSON selector, is null.
+  @internal
+  void nullCheck(String column, Compilation c, {required bool not}) {
+    c
+      .._write(wrap(column))
+      .._write(not ? ' IS NOT NULL' : ' IS NULL');
   }
 
   /// ` AND ` or ` OR `.
@@ -842,9 +883,7 @@ abstract class QueryGrammar {
         }
         c._write(')');
       case NullWhere(:final column, :final not):
-        c
-          .._write(wrap(column))
-          .._write(not ? ' IS NOT NULL' : ' IS NULL');
+        nullCheck(column, c, not: not);
       case BetweenWhere(:final column, :final from, :final to, :final not):
         c
           .._write(wrap(column))
@@ -1601,9 +1640,6 @@ final class SqliteQueryGrammar extends QueryGrammar {
     bool not,
     Compilation c,
   ) {
-    if (kind == 'length') {
-      return 'json_array_length(${wrap(column)}) $operator ${c.bind(value)}';
-    }
     // With its path, not through `json_extract`, which gives a string as
     // bare text that is no JSON.
     final (target, path) = column.contains('->')
@@ -1612,12 +1648,15 @@ final class SqliteQueryGrammar extends QueryGrammar {
     final json = path.isEmpty
         ? target
         : "$target, '${QueryGrammar.jsonPath(path)}'";
+    if (kind == 'length') {
+      return 'json_array_length($json) $operator ${c.bind(value)}';
+    }
     final candidate = value is Map || value is List
         ? jsonDecode(jsonEncode(value))
         : value;
     // NULL where there is nothing to look in, as PostgreSQL and MySQL
     // answer: neither the condition nor its negation holds then.
-    return '${not ? 'NOT ' : ''}CASE WHEN ${wrap(column)} IS NOT NULL '
+    return '${not ? 'NOT ' : ''}CASE WHEN json_type($json) IS NOT NULL '
         'THEN ${_contains(json, 'json_type($json)', candidate, 0, c)} END';
   }
 
@@ -1791,11 +1830,17 @@ final class PostgresQueryGrammar extends QueryGrammar {
     bool not,
     Compilation c,
   ) {
+    // The JSON at the path, not its text: a string is no JSON as bare text.
+    final text = wrap(column);
+    final last = column.contains('->') ? text.lastIndexOf('->>') : -1;
+    final json = last < 0 ? text : text.replaceRange(last, last + 3, '->');
     if (kind == 'length') {
-      return 'jsonb_array_length((${wrap(column)})::jsonb) $operator ${c.bind(value)}';
+      // A JSON null has no length: PostgreSQL would refuse the whole query.
+      return "jsonb_array_length(nullif(($json)::jsonb, 'null')) "
+          '$operator ${c.bind(value)}';
     }
     final candidate = c.bind(jsonEncode(value));
-    return '${not ? 'NOT ' : ''}((${wrap(column)})::jsonb @> $candidate::jsonb)';
+    return '${not ? 'NOT ' : ''}(($json)::jsonb @> $candidate::jsonb)';
   }
 
   @override
@@ -1854,6 +1899,24 @@ final class MySqlQueryGrammar extends QueryGrammar {
   @override
   String jsonSelector(String column, List<String> path) =>
       "json_unquote(json_extract($column, '${QueryGrammar.jsonPath(path)}'))";
+
+  // A JSON null is a value of its own here, and `json_unquote` makes the text
+  // `null` of it.
+  @internal
+  @override
+  void nullCheck(String column, Compilation c, {required bool not}) {
+    if (!column.contains('->')) {
+      super.nullCheck(column, c, not: not);
+      return;
+    }
+    final (name, path) = _jsonParts(column);
+    final value = "json_extract($name, '${QueryGrammar.jsonPath(path)}')";
+    c._write(
+      not
+          ? "($value IS NOT NULL AND json_type($value) <> 'NULL')"
+          : "($value IS NULL OR json_type($value) = 'NULL')",
+    );
+  }
 
   static String _jsonValue(String placeholder) =>
       "json_extract($placeholder, '${QueryGrammar.jsonPath(const [])}')";

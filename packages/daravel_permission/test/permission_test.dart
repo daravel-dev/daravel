@@ -36,6 +36,19 @@ final class Admin extends Model with AuthenticatableModel, HasRoles {
   String get guardName => 'admin';
 }
 
+/// A user of the same table that is soft deleted.
+final class SoftUser extends Model with AuthenticatableModel, HasRoles {
+  static final ModelDefinition<SoftUser> definition = ModelDefinition<SoftUser>(
+    table: 'users',
+    factory: SoftUser.new,
+    fillable: ['name'],
+    softDeletes: true,
+  );
+
+  @override
+  ModelDefinition<SoftUser> get modelDefinition => SoftUser.definition;
+}
+
 final class CreateUsers extends Migration {
   const CreateUsers();
 
@@ -47,6 +60,7 @@ final class CreateUsers extends Migration {
     table.id();
     table.string('name');
     table.timestamps();
+    table.softDeletes();
   });
 
   @override
@@ -1088,6 +1102,76 @@ void permissionTests({String? databaseUrl}) {
         () => wildcardImplies(['posts..edit'], 'posts'),
         throwsFormatException,
       );
+    });
+  });
+
+  group('a deleted model', () {
+    Future<List<Object?>> holders(String table) async => [
+      for (final row in await DB.table(table).orderBy('model_id').get())
+        row['model_id'],
+    ];
+
+    test('takes its roles and permissions along', () async {
+      final app = await migrated();
+      await app.run(() async {
+        await Role.create('writer');
+        await Permission.create('posts.edit');
+        final ana = await user('Ana');
+        final budi = await user('Budi');
+        final kept = await SoftUser.definition.query().create({'name': 'Kept'});
+        for (final one in <HasRoles>[ana, budi, kept]) {
+          await one.assignRole('writer');
+          await one.givePermissionTo('posts.edit');
+        }
+        expect(await ana.hasRole('writer'), isTrue);
+
+        expect(await ana.delete(), isTrue);
+        expect(await holders('model_has_roles'), [budi.key, kept.key]);
+        expect(await holders('model_has_permissions'), [budi.key, kept.key]);
+
+        // Another with the same key starts without them.
+        await DB.table('users').insert({'id': ana.key, 'name': 'Another'});
+        final another = await User.definition.query().findOrFail(ana.key!);
+        expect(await another.hasRole('writer'), isFalse);
+        expect(await another.hasPermissionTo('posts.edit'), isFalse);
+
+        // A soft delete keeps them, for restore().
+        await kept.delete();
+        expect(await holders('model_has_roles'), [budi.key, kept.key]);
+        await kept.forceDelete();
+        expect(await holders('model_has_roles'), [budi.key]);
+        expect(await holders('model_has_permissions'), [budi.key]);
+      });
+    });
+
+    test('without events leaves them, as in Laravel', () async {
+      final app = await migrated();
+      await app.run(() async {
+        await Role.create('writer');
+        final ana = await user('Ana');
+        await ana.assignRole('writer');
+        expect(await ana.deleteQuietly(), isTrue);
+        expect(await holders('model_has_roles'), [ana.key]);
+      });
+    });
+
+    test('needs no permission tables', () async {
+      final app = await migrated();
+      await app.run(() async {
+        final schema = await Schema.builder();
+        await schema.dropIfExists('model_has_roles');
+        await schema.dropIfExists('model_has_permissions');
+        final ana = await user('Ana');
+        expect(await ana.delete(), isTrue);
+        expect(await User.definition.query().count(), 0);
+        // In a transaction too, which goes on.
+        final budi = await user('Budi');
+        await DB.transaction(() async {
+          await budi.delete();
+          await user('Cici');
+        });
+        expect(await User.definition.query().count(), 1);
+      });
     });
   });
 }

@@ -76,8 +76,8 @@ final class PostResource extends JsonResource<Post> {
 content type `application/vnd.api+json`.
 
 ```dart
-final class PostResource extends JsonApiResource<Post> {
-  PostResource(super.resource);
+final class PostJsonApiResource extends JsonApiResource<Post> {
+  PostJsonApiResource(super.resource);
 
   @override
   String toType(Request? request) => 'posts';
@@ -87,21 +87,22 @@ final class PostResource extends JsonApiResource<Post> {
 
   @override
   Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
-    'author': JsonApiRelationship<User>(UserResource.new),
+    'author': JsonApiRelationship<User>(UserJsonApiResource.new),
   };
 }
 
+// di mana UserJsonApiResource extends JsonApiResource<User>
 router.get(
   '/posts/{post}',
   (request) async =>
-      PostResource(await Post.findOrFail(request.param<int>('post'))),
+      PostJsonApiResource(await Post.findOrFail(request.param<int>('post'))),
 );
 
 router.get(
   '/posts',
   (request) async => JsonApiResource.collection(
     await Post.query().paginate(perPage: 20),
-    PostResource.new,
+    PostJsonApiResource.new,
   ),
 );
 ```
@@ -482,7 +483,7 @@ router
       socket.listen((message) => socket.add('echo: $message'));
     })
     .middleware([
-      Mw.auth(['sanctum']),
+      Mw.auth(['token']),
     ]);
 ```
 

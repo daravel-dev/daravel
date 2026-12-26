@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:postgres/postgres.dart' as pg;
 
 import '../column_rows.dart';
@@ -10,7 +11,9 @@ import '../query_executor.dart' show SqlDialect;
 import '../result_buffer.dart';
 import '../row_buffer.dart';
 import '../statement_cache.dart';
+import 'pg_alarm.dart' show pgNow;
 import 'pg_kept_types.dart';
+import 'pg_plain_write.dart';
 import 'pg_session_state.dart';
 import 'pg_shared_reads.dart';
 
@@ -123,6 +126,10 @@ final class PgStatement {
     }
   }
 
+  /// For [sql] that the client itself sends in front of another statement: a
+  /// fixed text that leaves nothing behind in the session, whatever it calls.
+  PgStatement.ofWire(this.sql) : hints = SqlSessionHints.none, hasStar = false;
+
   /// The text.
   final String sql;
 
@@ -170,6 +177,9 @@ final class PgStatement {
   /// Whether it may share a connection with others, as its text says.
   late final bool isRead = isPlainRead(sql);
 
+  /// What one plan for any values is good for; null for most statements.
+  late final PgPlainWrite? plainWrite = PgPlainWrite.of(sql);
+
   /// What its runs were like, kept only while reads share connections.
   final PgReadHistory history = PgReadHistory();
 
@@ -200,8 +210,48 @@ final class PgStatements {
 
   /// Goes up when a table may have changed: what a connection prepared before
   /// is prepared again. A change made by another process is found out by the
-  /// error of the first statement that meets it.
-  int generation = 0;
+  /// error of the first statement that meets it, or by nothing ([now]).
+  int get generation => _generation;
+  int _generation = 0;
+
+  /// The [generation] that began because a table may have changed, not for its
+  /// age.
+  int _changed = 0;
+
+  /// A table may have changed.
+  void changed() => _changed = ++_generation;
+
+  /// Whether a statement prepared in [prepared] is still good for one that
+  /// takes all since [since]: the [generation] of now, or in a transaction the
+  /// one in which it began to use what is kept.
+  bool isGood(int prepared, int since) =>
+      prepared >= since && prepared >= _changed;
+
+  /// When [generation] went up for its age, as [pgNow] counts.
+  int _since = pgNow();
+
+  /// The [generation], and another one when this one is a minute old.
+  ///
+  /// Another process can change a table so that a kept statement goes on
+  /// without an error, and wrongly: it creates one that hides it in the
+  /// `search_path`, or makes a `timestamp` a `date`, with which the statement
+  /// still compares the time of day. The server says nothing of either, and a
+  /// connection can live for hours. To prepare a statement once a minute costs
+  /// next to nothing.
+  int now() {
+    final now = pgNow();
+    if (now - _since >= (debugMaxAge?.inMicroseconds ?? _maxAge)) {
+      _since = now;
+      _generation++;
+    }
+    return _generation;
+  }
+
+  static const int _maxAge = 60 * 1000000;
+
+  /// For a test that cannot wait for a minute.
+  @visibleForTesting
+  static Duration? debugMaxAge;
 
   /// The way to the server and back.
   final PgRoundTrip roundTrip = PgRoundTrip();

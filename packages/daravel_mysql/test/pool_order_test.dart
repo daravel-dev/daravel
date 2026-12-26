@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:daravel/database_driver.dart' show SavepointExecutor;
 import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:daravel_mysql/src/wire/mysql_dart.dart'
     show MySQLConnectionPool;
@@ -36,9 +37,9 @@ final _uses = <String, _Use>{
       driver.transaction((tx) => tx.execute('SET foreign_key_checks = 0')),
   'closed for a transaction opened again': (driver) =>
       driver.transaction<Object?>((tx) async {
-        await tx.execute('SAVEPOINT daravel_sp_2');
+        await SavepointExecutor.set(tx, 'daravel_sp_2');
         await tx.execute('CREATE TABLE IF NOT EXISTS pool_order (n INT)');
-        await tx.execute('SAVEPOINT daravel_sp_3');
+        await SavepointExecutor.set(tx, 'daravel_sp_3');
         return tx.execute('SET foreign_key_checks = 0');
       }),
   'closed for autocommit': (driver) => driver.execute('SET autocommit = 0'),

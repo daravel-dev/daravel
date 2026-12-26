@@ -7,6 +7,7 @@ import '../foundation/env.dart';
 import 'headers.dart';
 import 'http_exceptions.dart';
 import 'server_engine.dart';
+import 'stop_census.dart';
 
 /// An HTTP/1.1 server other than `dart:io`'s that a [ServerEngine] can
 /// serve through, chosen with `DARAVEL_ENGINE=<name>`
@@ -165,6 +166,43 @@ abstract interface class ServerTransportListener {
   /// the transport holds. Called after [close], also when [close] did not
   /// complete in time.
   Future<void> forceClose();
+}
+
+/// A [ServerTransportListener] that knows its connections: what the engine
+/// asks as it stops, for [ServerEngine.stopCensus]. Without this it says
+/// `unknown` there, and so it does once a member here has thrown: that one is
+/// asked no more, and the stop goes on.
+@experimental
+abstract interface class ServerTransportCounted
+    implements ServerTransportListener {
+  /// How many connections are open, the idle ones too; none that left HTTP
+  /// ([ServerTransportUpgradable.detach]), and none once it was closed.
+  int get connections;
+
+  /// How many of its requests have no whole answer yet, and a client that
+  /// waits for it.
+  int get unanswered;
+
+  /// Whether the client of [exchange] left before it had its answer.
+  bool hasLeft(ServerTransportExchange exchange);
+
+  /// The server begins to stop: what [stopCensus] tells is counted from now
+  /// on.
+  void stopBegins();
+
+  /// The answer that comes next on [exchange] is the server's own `503`: its
+  /// connection ends as [StopCensus.refused], and not as an answered one.
+  void refuses(ServerTransportExchange exchange);
+
+  /// How every connection has ended since [stopBegins], with those that are
+  /// open; asked once [forceClose] has ended. `null` for a transport that does
+  /// not follow each to its end: the engine then says what it knows from the
+  /// other members, and `unknown` for the rest.
+  StopCensus? stopCensus({
+    required String engine,
+    required Duration elapsed,
+    required bool isTimedOut,
+  });
 }
 
 /// One request a [ServerTransport] read, and the way back for its

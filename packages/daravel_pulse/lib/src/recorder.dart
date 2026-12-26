@@ -335,7 +335,9 @@ final class PulseRecorder {
 
   void _prune(DateTime now) {
     final oldest = now.subtract(retention).millisecondsSinceEpoch;
-    while (_minutes.isNotEmpty && _minutes.firstKey()! * 60000 < oldest) {
+    // As in PulseSnapshot, drop a minute only once it ends.
+    final firstMinute = oldest ~/ 60000;
+    while (_minutes.isNotEmpty && _minutes.firstKey()! < firstMinute) {
       _minutes.remove(_minutes.firstKey());
     }
     while (_buckets.isNotEmpty &&
@@ -344,7 +346,7 @@ final class PulseRecorder {
     }
     // The marks go with what they mark: without a storage nothing takes
     // them.
-    _changedMinutes.removeWhere((minute) => minute * 60000 < oldest);
+    _changedMinutes.removeWhere((minute) => minute < firstMinute);
     _changedBuckets.removeWhere(
       (start) => start + bucket.inMilliseconds <= oldest,
     );

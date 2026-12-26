@@ -413,20 +413,19 @@ const Map<String, (int, String)> _knownDotReaders = {
     '`schema.table`, the table of `unique` and `exists` (_table)',
   ),
   'rules.dart: int.tryParse': (
-    3,
-    'values, not parts of a path: the input of `integer`, the id that '
-        '`unique` ignores, the denominator of a `dimensions` ratio',
+    2,
+    'values, not parts of a path: the id that `unique` ignores, the '
+        'denominator of a `dimensions` ratio',
   ),
   'rules.dart: int.parse': (
-    3,
-    'the fields of a date that `DateTime.tryParse` read, the exponent of a '
-        'decimal string the decimal pattern matched, the count of a relative '
-        'date of `after` (`+1 day`)',
+    4,
+    'the fields of a date that `DateTime.tryParse` read, and its year, the '
+        'exponent of a decimal string the decimal pattern matched, the count '
+        'of a relative date of `after` (`+1 day`)',
   ),
   'rules.dart: num.tryParse': (
-    4,
-    'values and rule parameters: the input of `numeric` and of the size '
-        'rules, a `dimensions` constraint',
+    1,
+    'a rule parameter: a `dimensions` constraint',
   ),
   'rule_parser.dart: int.parse': (1, 'an integer parameter of the DSL'),
   'rule_parser.dart: num.parse': (1, 'a number parameter of the DSL'),
@@ -685,6 +684,8 @@ const Map<String, String> _knownFutureFields = {
       'per connection, one zone; its errors are absorbed',
   'http/websocket_guard.dart:_closed':
       'per connection, completed with no error',
+  'http/graceful_server_socket.dart:_binding':
+      'never fails (_bindMore catches it all); awaited only by the stop',
   'http/graceful_server_socket.dart:_stopping':
       'the server socket, one owner (stop, HttpServer.close); never fails',
   'http/graceful_server_socket.dart:_closing':
@@ -702,6 +703,7 @@ const Map<String, String> _knownFutureFields = {
   'http/middleware/maintenance_mode.dart:_reading':
       'shared read of the maintenance state, detached; never fails',
   'http/multipart.dart:_changed': 'per request body, one zone',
+  'http/multipart.dart:writing': 'per file of an upload, one zone',
   'http/realtime.dart:_closeDone': 'completed with no error, never with one',
   'http/request_framing.dart:_pending':
       'per write, made in the zone of its writer, which alone awaits it',
@@ -713,6 +715,10 @@ const Map<String, String> _knownFutureFields = {
   'http/server_engine.dart:_grace':
       'completed with no error; awaited by the drain of stop() only',
   'http/server_engine.dart:_arrival': 'completed with no error',
+  'http/stop_census.dart:_early':
+      'looked up only; whoever writes the answer ends it in its own zone',
+  'http/stop_census.dart:_earlyWritten':
+      'completed with no error; awaited by the drain of stop() only',
   'logging/logger.dart:_idle': 'completed with no error',
   'mail/smtp.dart:_waiting': 'per connection, one owner',
   'queue/drivers.dart:_waiting': 'completed with no error',

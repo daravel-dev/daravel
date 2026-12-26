@@ -13,6 +13,7 @@ import '../foundation/wait_marks.dart';
 import '../logging/context.dart';
 import '../logging/logger.dart';
 import 'column_rows.dart';
+import 'body_ends.dart';
 import 'database_config.dart';
 import 'postgres_driver.dart';
 import 'query/query_ast.dart';
@@ -1020,6 +1021,9 @@ final class DatabaseManager {
   /// (or waits for its turn) rolls back too and throws a [StateError] that
   /// names the savepoint, because the nested work has no outcome yet.
   ///
+  /// To roll back, throw. A [body] that sent a `ROLLBACK` as SQL and returns
+  /// gets a [StateError] that names the statement, and is not run again.
+  ///
   /// With a [timeout], a body still running when it passes is given up: its
   /// transaction (or savepoint) rolls back, the connection goes back to the
   /// pool, the call throws [TransactionTimeoutException] (not retried), and
@@ -1110,10 +1114,12 @@ final class DatabaseManager {
         // again. Their errors are logged; the transaction's is the one the
         // caller sees.
         final isOwn = !_isOfAnother(connectionName, error);
-        final hasEnded = switch (attemptScope?.connection) {
-          final OpenTransaction open => open.hasEnded,
-          _ => false,
-        };
+        final hasEnded =
+            (attemptScope?.traffic.hasEnded ?? false) ||
+            switch (attemptScope?.connection) {
+              final OpenTransaction open => open.hasEnded,
+              _ => false,
+            };
         final again =
             attempt < attempts &&
             isOwn &&
@@ -1457,6 +1463,16 @@ final class DatabaseManager {
         // `updateOrInsert`, the push of a dispatch.
         mayFollow = false;
         await _nextEvent();
+      } else if (scope._parent == null && scope.connection is SeenEnds) {
+        final driver = scope.connection as SeenEnds;
+        // Null but for a body that caught an error of a certain kind.
+        final asked = driver.settleEnds();
+        if (asked == null) {
+          scope.traffic.see(driver.ends);
+          break;
+        }
+        await asked;
+        mayFollow = true;
       } else {
         break;
       }
@@ -1493,6 +1509,21 @@ final class DatabaseManager {
       );
       scope.close(error);
       throw error;
+    }
+    if (scope._parent == null && scope.traffic.hasEnded) {
+      if (scope.traffic.unsaved case final statement?) {
+        final error = StateError(
+          'The body of DB.transaction ended the transaction itself, with '
+          '$statement, so its work may be lost, all of it or a part. Look what '
+          'is saved before you run it again. Return from the body to commit, '
+          'and throw in it to roll back.',
+        );
+        scope.close(error);
+        throw error;
+      }
+      if (scope.connection case final SqliteDriver driver) {
+        driver.bodyHasSaved = true;
+      }
     }
     // In the same turn as the check: late work must not open one now.
     scope.close();
@@ -2873,7 +2904,7 @@ final class _TransactionScope implements GivenUpLevel {
       !traffic.apart.outlastsRollback &&
       switch (connection) {
         final OpenTransaction open => open.isStillOpen,
-        _ => true,
+        _ => !traffic.hasEnded,
       };
 
   /// Whether a callback of a savepoint started this one, and the function
@@ -3298,8 +3329,9 @@ final class _TransactionScope implements GivenUpLevel {
   Future<R> send<R>(
     String sql,
     List<Object?> bindings,
-    Future<R> Function() run,
-  ) async {
+    Future<R> Function() run, {
+    bool isScript = false,
+  }) async {
     _ensureTakes(sql);
     _statements++;
     try {
@@ -3324,7 +3356,12 @@ final class _TransactionScope implements GivenUpLevel {
       }
       traffic.begin();
       try {
-        return await asLevel(run);
+        final result = await asLevel(run);
+        traffic.noteEnd(sql, connection, isScript: isScript);
+        return result;
+      } catch (_) {
+        traffic.noteEnd(sql, connection, isScript: isScript, hasFailed: true);
+        rethrow;
       } finally {
         traffic.end();
       }
@@ -3523,6 +3560,71 @@ final class _Traffic {
 
   void noteWrite(String sql, SqlDialect dialect) =>
       hasWritten = hasWritten || DatabaseManager._writes(sql, dialect);
+
+  /// Whether its body has ended the transaction with SQL of its own, also when
+  /// another one is open by now.
+  bool get hasEnded => _end != null;
+
+  /// What it did that with, when the last end is not known to have saved what
+  /// was open; null else.
+  String? get unsaved => _end == BodyEnd.saved ? null : _reason;
+  BodyEnd? _end;
+  String? _reason;
+
+  /// Of a driver that does not see it: what the texts say.
+  BodyEnds? _read;
+
+  /// Whether its body is a migration's, which may end its own transaction, as a
+  /// dump with a `COMMIT` in it does.
+  bool _isOfMigration = false;
+
+  /// Notes what [sql], which ran on [connection] or failed there, did to the
+  /// transaction. What its driver sees counts, and the text for the rest.
+  void noteEnd(
+    String sql,
+    QueryExecutor connection, {
+    required bool isScript,
+    bool hasFailed = false,
+  }) {
+    if (connection case final SeenEnds driver) {
+      see(driver.ends);
+      return;
+    }
+    if (Zone.current[#daravelMigration] != null) {
+      return;
+    }
+    final open = connection is OpenTransaction
+        ? connection as OpenTransaction
+        : null;
+    if (open != null && hasFailed && !open.hasEnded) {
+      return;
+    }
+    final ends = _read ??= BodyEnds(connection.dialect);
+    ends.ran(sql, isScript: isScript, isOpen: null, hasFailed: hasFailed);
+    if (open != null &&
+        open.hasEnded &&
+        !hasFailed &&
+        ends.last == BodyEnd.none) {
+      // The text does not tell that it ended, as a procedure's does not. Where
+      // it does, another one may be open by now (`COMMIT AND CHAIN`), of which
+      // [OpenTransaction.hasEnded] says nothing.
+      ends.answered(isOpen: false);
+    }
+    see(ends);
+  }
+
+  /// Notes the last of [ends].
+  void see(BodyEnds ends) {
+    if (ends.last == BodyEnd.none || _isOfMigration) {
+      return;
+    }
+    if (Zone.current[#daravelMigration] != null) {
+      _isOfMigration = true;
+      return;
+    }
+    _end = ends.last;
+    _reason = ends.reason;
+  }
 
   /// The savepoints that roll back, until their callbacks have run.
   final Set<Completer<void>> rollbacks = {};
@@ -3723,6 +3825,7 @@ final class _ScopedExecutor implements ColumnSelect, UnpreparedExecutor {
     sql,
     const <Object?>[],
     () => UnpreparedExecutor.run(_scope.connection, sql),
+    isScript: true,
   );
 }
 

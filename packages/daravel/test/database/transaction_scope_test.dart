@@ -44,6 +44,203 @@ void main() {
     }
   });
 
+  group('a body that ends its transaction with SQL', () {
+    Future<List<Object?>> names() async => [
+      for (final row in await db.select('SELECT name FROM items')) row['name'],
+    ];
+
+    Matcher saying(String statement) => throwsA(
+      isA<StateError>().having(
+        (error) => error.message,
+        'message',
+        allOf(
+          contains('with $statement as SQL'),
+          contains(', so its work may be lost'),
+          contains('throw in it to roll back'),
+        ),
+      ),
+    );
+
+    for (final (text, statement) in [
+      ('ROLLBACK', 'ROLLBACK'),
+      ('rollback transaction; BEGIN', 'ROLLBACK TRANSACTION'),
+      ('SELECT 1; ROLLBACK', 'ROLLBACK'),
+    ]) {
+      test('is told no success after $text', () async {
+        var runs = 0;
+        final heard = <String>[];
+        await expectLater(
+          db.transaction(() async {
+            runs++;
+            await db.afterCommit(() => heard.add('commit'));
+            db.afterRollback(() => heard.add('rollback'));
+            await db.statement("INSERT INTO items VALUES ('a')");
+            await db.unprepared(text);
+          }, attempts: 3),
+          saying(statement),
+        );
+        expect(runs, 1);
+        expect(heard, ['rollback']);
+        expect(await names(), isEmpty);
+        await db.transaction(
+          () => db.statement("INSERT INTO items VALUES ('b')"),
+        );
+        expect(await names(), ['b']);
+      });
+    }
+
+    test('goes on after a ROLLBACK TO', () async {
+      await db.transaction(() async {
+        await db.statement("INSERT INTO items VALUES ('a')");
+        await db.unprepared(
+          "SAVEPOINT mine; INSERT INTO items VALUES ('b'); ROLLBACK TO mine",
+        );
+      });
+      expect(await names(), ['a']);
+    });
+
+    for (final (name, script, fails, saved, rows) in [
+      ('a COMMIT', 'COMMIT', false, true, ['a']),
+      ('a COMMIT and another', 'COMMIT; BEGIN', false, true, ['a']),
+      (
+        'a COMMIT of what came after its ROLLBACK',
+        "ROLLBACK; BEGIN; INSERT INTO items VALUES ('b'); COMMIT",
+        false,
+        true,
+        ['b'],
+      ),
+      (
+        'work that ran alone after its ROLLBACK',
+        "ROLLBACK; INSERT INTO items VALUES ('b')",
+        false,
+        false,
+        ['b'],
+      ),
+      (
+        'a ROLLBACK after its COMMIT',
+        "COMMIT; BEGIN; INSERT INTO items VALUES ('b'); ROLLBACK",
+        false,
+        false,
+        ['a'],
+      ),
+      (
+        'a script that failed in the transaction it had begun',
+        'ROLLBACK; BEGIN; SELECT * FROM missing',
+        true,
+        false,
+        <String>[],
+      ),
+      (
+        'a script that failed after its ROLLBACK',
+        'SELECT 1; ROLLBACK; SELECT * FROM missing',
+        true,
+        false,
+        <String>[],
+      ),
+      (
+        'a script that failed before its ROLLBACK',
+        'SELECT * FROM missing; ROLLBACK',
+        true,
+        true,
+        ['a'],
+      ),
+      (
+        'a column named event before its ROLLBACK',
+        'CREATE TABLE audit (event TEXT); ROLLBACK; BEGIN',
+        false,
+        false,
+        <String>[],
+      ),
+      (
+        'a trigger with an END before its ROLLBACK',
+        'CREATE TRIGGER t AFTER INSERT ON items BEGIN SELECT 1; END; ROLLBACK',
+        false,
+        false,
+        <String>[],
+      ),
+    ]) {
+      test('is told ${saved ? 'success' : 'an error'} after $name', () async {
+        final heard = <String>[];
+        final done = db.transaction(() async {
+          await db.afterCommit(() => heard.add('commit'));
+          db.afterRollback(() => heard.add('rollback'));
+          await db.statement("INSERT INTO items VALUES ('a')");
+          final ran = db.unprepared(script);
+          fails
+              ? await expectLater(ran, throwsA(isA<QueryException>()))
+              : await ran;
+        });
+        saved ? await done : await expectLater(done, saying('ROLLBACK'));
+        expect(heard, [saved ? 'commit' : 'rollback']);
+        expect(await names(), rows);
+      });
+    }
+
+    test(
+      'is not run again when the database is busy after its COMMIT',
+      () async {
+        final second = db.forConnection(
+          'main',
+          ConnectionConfig(
+            driver: 'sqlite',
+            database: db.config.connections['main']!.database,
+            options: {'busy_timeout': 0},
+          ),
+        );
+        addTearDown(second.closeAll);
+        var runs = 0;
+        await expectLater(
+          second.transaction(() async {
+            runs++;
+            await second.statement("INSERT INTO items VALUES ('a')");
+            await second.unprepared('COMMIT; BEGIN');
+            final executor = await db.executor();
+            await (executor as UnpreparedExecutor).unprepared(
+              'BEGIN IMMEDIATE',
+            );
+            try {
+              await second.statement("INSERT INTO items VALUES ('b')");
+            } finally {
+              await (executor as UnpreparedExecutor).unprepared('ROLLBACK');
+            }
+          }, attempts: 3),
+          throwsA(
+            isA<QueryException>().having(
+              (error) => '$error',
+              'message',
+              contains('database is locked'),
+            ),
+          ),
+        );
+        expect(runs, 1);
+        expect(await names(), ['a']);
+      },
+    );
+
+    test('throws its own error, if it has one', () async {
+      final mine = StateError('mine');
+      await expectLater(
+        db.transaction(() async {
+          await db.statement('ROLLBACK');
+          throw mine;
+        }),
+        throwsA(same(mine)),
+      );
+    });
+
+    test('is a savepoint in the wrapper of a test', () async {
+      await db.rollbackAfter(() async {
+        await db.statement("INSERT INTO items VALUES ('a')");
+        await db.transaction(
+          () => db.statement("INSERT INTO items VALUES ('b')"),
+        );
+        // The end of the wrapper itself, which says nothing of it.
+        await db.statement('ROLLBACK');
+      });
+      expect(await names(), isEmpty);
+    });
+  });
+
   test('whatever a body throws comes out as it is', () async {
     for (final thrown in <Object>[
       'sold out',

@@ -222,7 +222,7 @@ final class User extends Model implements RoutesNotifications {
 ```
 
 ### Tabel notifications
-<!-- sha256:dcc07d882c9d -->
+<!-- sha256:314b7968965a -->
 
 Tambahkan `CreateNotificationsTable()` ke `bootstrap/migrations.dart`. Ini
 tabel yang dibuat `make:notifications-table` di Laravel (`id` UUID, `type`,
@@ -231,7 +231,8 @@ dibuat bila belum ada, jadi database yang sudah dimigrasi Laravel bisa
 dipakai apa adanya. Baris ditulis seperti Laravel menulisnya:
 
 - `type` adalah `App\Notifications\InvoicePaid` (timpa `databaseType`);
-- `notifiable_type` adalah `morphClass` milik model (`App\Models\User`);
+- `notifiable_type` adalah alias model di `Relation.morphMap`, atau bila tidak
+  ada, `morphClass`-nya (`App\Models\User`);
 - `data` berupa JSON;
 - setiap penerima mendapat UUID-nya sendiri.
 

@@ -9,6 +9,7 @@ publisher `framework.daravel.dev`.
 
 | Version | Highlights |
 | :-- | :-- |
+| `1.34.0` | Daravel 1.34.0. A DB.transaction whose SQL rolls it back is no success any more, each stop of the server says what became of every connection, plain writes on PostgreSQL keep their plan, and dart:io takes in new connections up to about twice as fast |
 | `1.33.1` | Daravel 1.33.1. A server that stops under load answers or refuses all who had connected and keeps its deadline, no handler begins after the end of its server, and a nested transaction on PostgreSQL whose savepoint is gone fails again as in 1.32 |
 | `1.33.0` | Daravel 1.33.0. Less CPU for each request and for the database, a PostgreSQL client of Daravel's own, singletons that refuse to keep what belongs to one request, a 503 with Retry-After while the database is gone, transactions that roll back when a query they did not wait for fails, UnknownCommitException, DB_REQUIRE_AUTH, DB_SOCKET for MySQL and MariaDB, short reads that share a connection, presence channels that tell who left when a server dies, an experimental native core of Daravel's own for DARAVEL_ENGINE=native, and many repairs |
 | `1.32.1` | Excel imports whose rows cost what their own cells cost, with a limit for one row of a sheet or a CSV; several server-sent events at once reach a client whose writes end late, as on Windows; a stop during a long start ends with exit code 0; an answer of an S3 server is read in a time that grows with its length |

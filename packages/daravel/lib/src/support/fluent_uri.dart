@@ -1,6 +1,7 @@
 import '../http/request.dart';
 import '../foundation/slashes.dart';
 import '../http/response.dart';
+import 'data_path.dart';
 import 'php_query.dart';
 
 /// `Illuminate\Support\Uri`: an immutable URI to read and change one part at
@@ -120,19 +121,40 @@ final class DaravelUri {
     });
   }
 
-  /// Adds [value], or a list of them, to the list at [key]. A value already
-  /// in the list stays once.
+  /// Adds [value], or a list of them, to the list at [key], into which dots
+  /// reach as in [withQuery]. A value already in the list stays once. The
+  /// keys of a map are kept (`{'k': 'v'}` onto `a` is `a[k]=v`).
   DaravelUri pushOntoQuery(String key, Object? value) {
-    final current = query[key];
-    final added = value is List ? value : [value];
-    return withQuery({
-      key: switch (current) {
-        final List<Object?> list => {...list, ...added}.toList(),
-        null => added,
-        final other => [other, ...added],
-      },
-    });
+    final current = readDataPath(query, key.split('.'));
+    final added = value is List || value is Map ? value! : [?value];
+    if (current is List<Object?>) {
+      // Compared as the query holds them, in which 1 is '1'.
+      final seen = <String>{};
+      return withQuery({
+        key: [
+          for (final item in [...current, ..._entries(added).values])
+            if (seen.add('$item')) item,
+        ],
+      });
+    }
+    // PHP's `[...$current, ...$added]`, which numbers what has no name anew.
+    final all = <String, Object?>{};
+    var next = 0;
+    for (final part in [
+      current is Map ? current : [?current],
+      added,
+    ]) {
+      for (final MapEntry(key: name, :value) in _entries(part).entries) {
+        all[int.tryParse('$name') == null ? '$name' : '${next++}'] = value;
+      }
+    }
+    return withQuery({key: all});
   }
+
+  static Map<Object?, Object?> _entries(Object listOrMap) =>
+      listOrMap is List<Object?>
+      ? listOrMap.asMap()
+      : listOrMap as Map<Object?, Object?>;
 
   /// Removes a key, or a list of them.
   DaravelUri withoutQuery(Object keys) {

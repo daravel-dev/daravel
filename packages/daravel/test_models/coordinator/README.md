@@ -9,6 +9,14 @@ They are a drawing of the code, made by hand. What TLC says holds for the
 drawing, within the bounds. Whoever changes one of the functions changes the
 slice as well.
 
+`stamps.txt` names the code of each step, with a hash of it. When that code
+changes, `dart run tool/models.dart --check` (CI) is red and names the step:
+look whether it still does what the code does, change the slice if not, run
+`./check.sh`, then `--stamp=coordinator`. A function that a listed one calls
+has a line of its own: a new one needs it too. A stamp says that somebody
+looked, not that the two agree. (`test_models/pool` in daravel is of the other
+kind: it runs the code itself.)
+
 ## Running it
 
 ```sh
@@ -23,7 +31,8 @@ Java 11 or later is needed. `TLA2TOOLS` names a `tla2tools.jar` you have;
 without it `check.sh` loads release v1.7.4 once into the user's cache. Either
 way its checksum must be a known one. `TLC_HEAP` (1g) and `TLC_TIMEOUT` (100s)
 can be set. All of `mutants.sh` (29 mutants) takes half a minute on two cores.
-No test suite and no CI job runs any of this.
+`.github/workflows/models.yml` runs `check.sh` and `mutants.sh` every week, and
+for a pull request that changes a file here; no test suite does.
 
 ## The slices
 

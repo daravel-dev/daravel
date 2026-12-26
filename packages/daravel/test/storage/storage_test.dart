@@ -551,6 +551,61 @@ void moveTests() {
       );
       expect(all(), before);
     }, testOn: 'windows');
+
+    /// Copies `in/a.txt` onto `out/b.txt`, with [refuse] asked before each
+    /// step.
+    Future<void> copy(_Refuse refuse) {
+      final outside = Zone.current;
+      return IOOverrides.runZoned(
+        () => disk.copy('in/a.txt', 'out/b.txt'),
+        createFile: (path) =>
+            _RefusingFile(outside.run(() => File(path)), refuse, dir.path),
+      );
+    }
+
+    const copied = {'in/a.txt': 'new', 'out/b.txt': 'new'};
+
+    test('a copy onto a file does not write into it, where a process that '
+        'is killed leaves half of one', () async {
+      await copy(
+        (step, _, onto) => step == 'copy' && onto == 'out/b.txt' ? full : null,
+      );
+      expect(all(), copied);
+    });
+
+    test(
+      'a copy to a disk that is full: the error, and the old file',
+      () async {
+        await expectLater(
+          copy((step, _, _) => step == 'copy' ? full : null),
+          throwsA(same(full)),
+        );
+        expect(all(), before);
+      },
+    );
+
+    test('a copy onto a file that can be written and not replaced, or beside '
+        'which no file can be made: written', () async {
+      for (final refused in ['rename', 'copy']) {
+        File(p.join(dir.path, 'out', 'b.txt')).writeAsStringSync('old');
+        await copy(
+          (step, _, onto) =>
+              step == refused && (step == 'rename' || onto != 'out/b.txt')
+              ? denied
+              : null,
+        );
+        expect(all(), copied, reason: refused);
+      }
+    });
+
+    test('who reads a file while another is copied onto it reads the old '
+        'one to its end', () async {
+      final open = File(p.join(dir.path, 'out', 'b.txt')).openSync();
+      addTearDown(open.closeSync);
+      await disk.copy('in/a.txt', 'out/b.txt');
+      expect(utf8.decode(open.readSync(10)), 'old');
+      expect(all(), copied);
+    }, testOn: '!windows');
   });
 }
 
@@ -584,6 +639,9 @@ final class _RefusingFile implements File {
 
   @override
   Future<bool> exists() => file.exists();
+
+  @override
+  Future<FileStat> stat() => file.stat();
 
   @override
   Future<File> rename(String newPath) async =>

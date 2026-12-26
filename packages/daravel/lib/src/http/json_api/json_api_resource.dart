@@ -1,6 +1,7 @@
 import '../../database/orm/model.dart';
 import '../../database/orm/model_collection.dart';
 import '../../database/orm/relations.dart';
+import '../merged_members.dart';
 import '../request.dart';
 import '../resources.dart';
 import '../response.dart';
@@ -393,12 +394,11 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     final query = JsonApiRequest.of(request);
     final data = resolve(request);
     final included = _unique(_resolveIncludes(query));
-    return {
+    return mergedMembers({
       'data': data,
       if (included.isNotEmpty) 'included': included,
       if (jsonApiInformation.isNotEmpty) 'jsonapi': jsonApiInformation,
-      ...filtered(additionalData, request),
-    };
+    }, filtered(additionalData, request));
   }
 
   /// Wraps [items], an `Iterable` or any paginator, with [factory].
@@ -457,14 +457,13 @@ final class JsonApiCollection<T>
     final included = JsonApiResource._unique([
       for (final resource in _resources) ...resource._resolveIncludes(query),
     ]);
-    return {
+    return mergedMembers({
       'data': data,
       ...?_source.paginationMembers(),
       if (included.isNotEmpty) 'included': included,
       if (JsonApiResource.jsonApiInformation.isNotEmpty)
         'jsonapi': JsonApiResource.jsonApiInformation,
-      ..._additional,
-    };
+    }, _additional);
   }
 
   @override

@@ -266,6 +266,9 @@ impl Core {
     pub fn closing(&self) -> usize {
         0
     }
+    pub fn census(&self) -> [u64; 1] {
+        [0]
+    }
 }
 
 impl Drop for Core {

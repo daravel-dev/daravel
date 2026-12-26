@@ -272,11 +272,14 @@ final class DatabaseTransfer {
     }
     final names = [for (final c in shared) c.name];
     final keys = [
-      for (final c in shared)
+      for (final c in from)
         if (c.primary) c,
     ];
     // Keyset pages on a single integer key; offsets otherwise.
-    final key = keys.length == 1 && _isInteger(keys.single.type)
+    final key =
+        keys.length == 1 &&
+            _isInteger(keys.single.type) &&
+            names.contains(keys.single.name)
         ? keys.single.name
         : null;
     final batch = (30000 ~/ names.length).clamp(1, chunk);
@@ -291,9 +294,13 @@ final class DatabaseTransfer {
           query = query.where(key, '>', last);
         }
       } else {
-        query = query
-            .orderBy(keys.isEmpty ? names.first : keys.first.name)
-            .offset(offset);
+        for (final column in keys) {
+          query = query.orderBy(column.name);
+        }
+        if (keys.isEmpty) {
+          query = query.orderByRaw(_anyOrder(from));
+        }
+        query = query.offset(offset);
       }
       final rows = await query.limit(chunk).get();
       if (rows.isEmpty) {
@@ -320,6 +327,43 @@ final class DatabaseTransfer {
       }
     }
   }
+
+  /// An order for the pages of a table of the source without a primary key,
+  /// whose columns are [from]. It leaves no two rows equal that differ: a
+  /// server may turn such rows round between two pages, and then one is
+  /// copied twice and the other never.
+  String _anyOrder(List<ColumnInfo> from) {
+    final names = {for (final column in from) column.name.toLowerCase()};
+    switch (source.dialectOf()) {
+      case SqlDialect.postgres:
+        return 'tableoid, ctid'; // Each partition counts its own.
+      case SqlDialect.sqlite:
+        for (final address in const ['_rowid_', 'rowid', 'oid']) {
+          if (!names.contains(address)) {
+            return address;
+          }
+        }
+      case SqlDialect.mysql || SqlDialect.mariadb:
+        break;
+    }
+    final grammar = source.grammarFor(null);
+    return [
+      for (final column in from)
+        // MySQL compares texts by their collation, and only the beginning of
+        // a long one.
+        _isPlain(column.type) || !source.dialectOf().isMySqlFamily
+            ? grammar.wrap(column.name)
+            : 'MD5(${grammar.wrap(column.name)})',
+    ].join(', ');
+  }
+
+  /// Whether MySQL compares all of a value of [type], and as it is: a number
+  /// or a date.
+  static bool _isPlain(String type) => RegExp(
+    r'^((tiny|small|medium|big)?int|decimal|numeric|float|double|real|bit|'
+    'date|time|year)',
+    caseSensitive: false,
+  ).hasMatch(type);
 
   static bool _isInteger(String type) {
     final t = type.toLowerCase();

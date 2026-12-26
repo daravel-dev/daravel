@@ -68,7 +68,7 @@ tersebut dalam UTC, seperti Laravel menulis `created_at` yang diformat
 ISO-8601 UTC (`Carbon::toJSON()`).
 
 ## Apa yang dibagi, dan bagaimana
-<!-- sha256:02ecae3ed688 -->
+<!-- sha256:68063d204d2c -->
 
 | Area | Kontrak |
 | :-- | :-- |
@@ -77,7 +77,7 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 | `cache`, `cache_locks` | skema Laravel 13, termasuk index `expiration`. Nilainya tidak dibagi: lihat di bawah |
 | `jobs`, `job_batches`, `failed_jobs` | skema Laravel 13 |
 | `personal_access_tokens` | skema Sanctum 4; token `{id}\|{40 karakter}{crc32b}`, yang disimpan SHA-256-nya; `tokenable_type` = `App\Models\User` |
-| `notifications` | skema Laravel 13; `type` `App\Notifications\...`, `notifiable_type` adalah `morphClass` model, `data` JSON ([Mail](mail.md)) |
+| `notifications` | skema Laravel 13; `type` `App\Notifications\...`, `notifiable_type` adalah alias morph atau `morphClass` model, `data` JSON ([Mail](mail.md)) |
 | `features` | skema dan serialisasi scope Pennant ([Feature flag](feature-flags.md)) |
 | Broadcasting | protokol Pusher dari Laravel Reverb: Echo terhubung ke Daravel, `/broadcasting/auth` menandatangani seperti Laravel, Laravel mem-broadcast lewat Daravel dan Daravel lewat Reverb, notifikasi di `private-App.Models.User.{id}` ([Broadcasting](broadcasting.md)) |
 | Password | bcrypt `$2y$` dua arah (hash argon2id butuh dukungan argon2 di PHP) |
@@ -90,12 +90,16 @@ ISO-8601 UTC (`Carbon::toJSON()`).
 | Signed URL | yang relatif (`absolute: false`, `signed:relative`): HMAC-SHA256 dari path dan query dengan kunci `APP_KEY` apa adanya; `APP_PREVIOUS_KEYS` ikut memverifikasi ([Routing](routing.md#signed-url)) |
 
 ## Perbedaan yang disengaja
-<!-- sha256:8db4abf52040 -->
+<!-- sha256:4530ace2be11 -->
 
 | Laravel | Daravel | Alasannya |
 | :-- | :-- | :-- |
 | `HASH_VERIFY` menolak driver lain | menerima bcrypt dan argon2id saat driver diganti | Agar `rehashPasswordIfRequired` bisa meng-upgrade hash lama (lihat [Hashing](auth.md#hashing)) |
 | JSON meng-escape `/` dan non-ASCII (`\/`, `é`) | UTF-8 apa adanya | Setara setelah di-decode; cursor memakai escaping PHP |
+| Setiap route `api/*` menjawab origin lain (`Access-Control-Allow-Origin: *`) | tidak ada, sampai `CorsMiddleware` menyebutnya | Client browser di origin lain memerlukannya sebelum endpoint-nya pindah ([Keamanan](security.md)) |
+| Setiap respons berisi `Cache-Control: no-cache, private` kecuali diatur sendiri | hanya yang diatur handler atau `cache.headers` | Proxy atau browser di depannya bisa menyimpan yang sebelumnya tidak disimpan |
+| Body JSON yang tidak bisa diurai dianggap tanpa input (lalu 422, atau tidak apa-apa) | `400` | Client tahu apa yang salah |
+| Redirect ke path aplikasi bersifat absolut (`http://shop.test/me`) | seperti yang ditulis (`/me`) | Client menafsirkan keduanya sebagai URL yang sama |
 | `$model->with(...)` | `with_(...)` | `with` adalah kata kunci Dart |
 | Rule URL menerima panjang berapa pun | menolak > 8 192 karakter | Waktu validasi yang terbatas (suite keamanan) |
 | `QueryException` menulis binding ke pesannya | mempertahankan placeholder `?` | Nilai (hash password, email) tidak masuk log; nilainya ada di `bindings` |
@@ -125,14 +129,15 @@ bertipe statis. Daravel mempertahankan tujuannya dan mengubah mekanismenya:
 | UI reflektif yang dikendalikan server (Livewire, Filament, Nova) | Bergantung pada hydration property secara reflektif | Flutter (web, mobile, desktop) atau SPA di atas API JSON |
 
 ## Yang belum dibagi
-<!-- sha256:90d756b8317c -->
+<!-- sha256:c411d3e23810 -->
 
 **Nilai cache.** Kedua framework bisa memakai satu tabel `cache`, tetapi Laravel
 menyimpan teks `serialize()` dan Daravel menyimpan JSON. Nilai tulisan pihak lain
 dibaca sebagai cache miss di sini (di bawah key denylist JWT atau `.idempotent()`,
 yang hanya ditulis Daravel, request-nya ditolak; entri maintenance mode
-[dibaca](deployment.md#beberapa-server)), dan dengan key yang sama keduanya
-akan saling menimpa. Lock job di queue (job unik, `WithoutOverlapping`, debounce)
+[dibaca](deployment.md#beberapa-server)), tetapi Laravel menjawab nilai tulisan
+Daravel dengan error (`unserialize(): Error at offset 0`), dan dengan key yang
+sama keduanya akan saling menimpa. Lock job di queue (job unik, `WithoutOverlapping`, debounce)
 juga entri cache, dengan nama key Laravel (`laravel_unique_job:<job>:<id>` sesudah
 awalan), dan kedua aplikasi hanya melihat lock satu sama lain bila
 `CACHE_PREFIX`-nya sama. Jadi untuk saat ini awalan adalah pilihan. Awalan berbeda
@@ -178,5 +183,11 @@ queue sendiri, misalnya `Queue.dispatch(job).onQueue('daravel')` dengan
 `dartisan queue:work --queue=daravel`, dan biarkan `queue:work` Laravel di
 queue miliknya.
 [Tabel paritas](../parity.md) mencantumkan setiap API yang dipetakan dan apa
-yang belum ada. Untuk memindahkan aplikasi endpoint demi endpoint, lihat
+yang belum ada.
+
+**Event model.** Observer atau listener berjalan di aplikasi yang menulis. Yang
+dilakukan satu aplikasi saat `created` atau `deleted` tidak terjadi untuk baris
+yang ditulis aplikasi lain.
+
+Untuk memindahkan aplikasi endpoint demi endpoint, lihat
 [Migrasi dari Laravel](migrating-from-laravel.md).

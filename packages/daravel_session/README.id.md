@@ -65,7 +65,7 @@ await session.invalidate();        // logout
   begitu password-nya diganti, seperti `AuthenticateSession` milik Laravel. Tanpa
   itu session tersebut tetap berjalan; `dartisan install session` menuliskannya.
 
-Panduan: [Session, cookie, dan CSRF](https://daravel.dev/id/sessions.html).
+Panduan: [Session, cookie, dan CSRF](https://daravel.dev/docs/1.x/id/sessions.html).
 Belum tercakup: driver `cookie`, `ViewErrorBag`, dan session blocking. Route
 polling bisa memakai session read-only sebagai ganti blocking:
 `.middleware(['session.read'])` memuat session dan tidak menulis apa pun

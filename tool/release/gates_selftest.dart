@@ -134,6 +134,17 @@ Future<void> main() async {
       'fail: the dearest of 1 routes +3.10% against v1.30.0 (GET /a)',
     ),
     (
+      'perf: more memory',
+      perfOutcome(
+        ended(1, ''),
+        '{"routes":[{"route":"GET /a","change":0.001}],'
+        '"memory":{"regressions":["GET /a"]}}',
+        base: 'v1.30.0',
+      ),
+      'fail: the dearest of 1 routes +0.10% against v1.30.0 (GET /a), '
+          '1 over a limit of memory',
+    ),
+    (
       'perf: it could not measure',
       perfOutcome(ended(2, 'x\nperf gate: no valgrind\n'), null, base: 'v1'),
       'not-run: no valgrind',

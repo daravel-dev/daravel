@@ -44,15 +44,16 @@ void main() {
     var attempts = 0;
     await db.transaction(() async {
       if (++attempts == 1) {
+        await db.statement('SAVEPOINT mine');
         await db.transaction(() async {
           // The first connection holds SQLite's write lock. Use the
           // second to get a real retryable error, then lose the savepoint
-          // as on a MySQL deadlock.
+          // with the one around it, as on a MySQL deadlock.
           try {
             await second.statement('CREATE TABLE busy (id INTEGER)');
             fail('expected SQLITE_BUSY');
           } on QueryException catch (error) {
-            await db.statement('ROLLBACK');
+            await db.statement('RELEASE SAVEPOINT mine');
             throw PulseTransactionEndedException(['main'], error);
           }
         });

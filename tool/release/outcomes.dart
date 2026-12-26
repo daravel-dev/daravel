@@ -311,8 +311,9 @@ Outcome perfOutcome(Ended ended, String? json, {required String base}) {
         ? unreadable('tool/perf_gate.dart', ended)
         : Outcome.notRun(said[1]!);
   }
+  final document = jsonDecode(json);
   final routes = <({String route, num change})>[
-    if (jsonDecode(json) case {'routes': final List<Object?> list})
+    if (document case {'routes': final List<Object?> list})
       for (final entry in list)
         if (entry case {
           'route': final String route,
@@ -328,12 +329,23 @@ Outcome perfOutcome(Ended ended, String? json, {required String base}) {
   final number =
       'the dearest of ${routes.length} routes ${percent(routes.first.change)} '
       'against $base (${routes.first.route})';
+  final memory = [
+    if (document case {
+      'memory': {'regressions': final List<Object?> regressions},
+    })
+      ...regressions,
+  ];
   return ended.code == 0
       ? Outcome.pass(number)
-      : Outcome.fail(number, {
-          for (final (:route, :change) in routes)
-            '$route ${percent(change)}': '',
-        });
+      : Outcome.fail(
+          '$number${memory.isEmpty ? '' : ', '
+                    '${memory.length} over a limit of memory'}',
+          {
+            for (final route in memory) '$route: memory': '',
+            for (final (:route, :change) in routes)
+              '$route ${percent(change)}': '',
+          },
+        );
 }
 
 /// The newest release among [tags] (`v1.30.0`), pre-releases aside. A

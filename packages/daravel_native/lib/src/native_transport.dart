@@ -283,7 +283,14 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
   String get method => _wire.method.value;
 
   @override
-  Uri get target => _wire.url;
+  Uri get target {
+    // `Uri` would read a `\` in the path as a `/`. One that ends the host
+    // relic refuses itself.
+    if (_wire.target.path.contains(r'\')) {
+      throw const FormatException('A path has no backslash');
+    }
+    return _wire.url;
+  }
 
   @override
   late final daravel.Headers headers = () {

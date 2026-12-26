@@ -239,6 +239,14 @@ final class ServerProxy {
     }
   }
 
+  /// Whether the client says [text] in [bytes]; `commit` is not said by the
+  /// `autocommit` that a new connection of MySQL sets.
+  static bool _says(List<int> bytes, String text) => latin1
+      .decode(bytes)
+      .toLowerCase()
+      .replaceAll('@@autocommit', '')
+      .contains(text.toLowerCase());
+
   void _forward(
     Socket from,
     Socket to, {
@@ -254,26 +262,19 @@ final class ServerProxy {
       if (silent || _held.contains(from)) {
         return;
       }
-      if (holdAt case final text?
-          when toServer &&
-              latin1.decode(bytes).toLowerCase().contains(text.toLowerCase())) {
+      if (holdAt case final text? when toServer && _says(bytes, text)) {
         holdAt = null;
         _held.add(from);
         onHeld?.call();
         return;
       }
       to.add(bytes);
-      if (silentAfter case final text?
-          when toServer &&
-              latin1.decode(bytes).toLowerCase().contains(text.toLowerCase())) {
+      if (silentAfter case final text? when toServer && _says(bytes, text)) {
         silentAfter = null;
         silent = true;
       }
       final text = cutAfter;
-      if (toServer &&
-          text != null &&
-          latin1.decode(bytes).toLowerCase().contains(text.toLowerCase()) &&
-          passes-- <= 0) {
+      if (toServer && text != null && _says(bytes, text) && passes-- <= 0) {
         cutAfter = null;
         // Not `destroy` at once, which drops what the server is still to get.
         to.flush().whenComplete(_cut).ignore();

@@ -20,6 +20,7 @@ import '../routing/route_entry.dart';
 import '../support/php_query.dart';
 import '../support/request_id.dart';
 import '../support/trace_context.dart';
+import '../validation/php_compare.dart';
 import '../validation/rule_plan.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
@@ -915,14 +916,16 @@ final class Request {
   bool get acceptsHtml =>
       (headers.first('accept') ?? '').toLowerCase().contains('text/html');
 
-  /// Token from an `Authorization: Bearer <token>` header.
+  /// Token from an `Authorization: Bearer <token>` header, the scheme in any
+  /// case.
   String? bearerToken() {
     final value = headers.first('authorization');
     if (value == null) {
       return null;
     }
-    const prefix = 'Bearer ';
-    if (!value.startsWith(prefix)) {
+    const prefix = 'bearer ';
+    if (value.length < prefix.length ||
+        value.substring(0, prefix.length).toLowerCase() != prefix) {
       return null;
     }
     final token = value.substring(prefix.length).trim();
@@ -1686,12 +1689,13 @@ final class Request {
     final value = raw.trim();
     bool wants<X>() => T == X || T == _type<X?>();
     final lower = value.toLowerCase();
+    // Numbers as PHP reads them: `NaN`, `Infinity` and `0x1A` are none.
     final Object? converted = wants<int>()
-        ? int.tryParse(value) ?? _finiteInt(double.tryParse(value))
+        ? _finiteInt(phpNumeric(value))
         : wants<double>()
-        ? double.tryParse(value)
+        ? phpNumeric(value)?.toDouble()
         : wants<num>()
-        ? num.tryParse(value)
+        ? phpNumeric(value)
         : wants<bool>()
         ? (_truthy.contains(lower)
               ? true
@@ -1700,8 +1704,22 @@ final class Request {
     return converted is T ? converted : null;
   }
 
-  /// Whether [key] is present in the input (even if empty).
-  Future<bool> has(String key) async => _dig(await all(), key) != null;
+  /// Whether [key] is present in the input, even if it is empty or null.
+  Future<bool> has(String key) async {
+    final input = await all();
+    final dot = key.lastIndexOf('.');
+    final parent = dot < 0 ? input : _dig(input, key.substring(0, dot));
+    final last = key.substring(dot + 1);
+    if (parent is Map<Object?, Object?>) {
+      return parent.containsKey(last);
+    }
+    final index = int.tryParse(last);
+    return parent is List<Object?> &&
+        index != null &&
+        '$index' == last &&
+        index >= 0 &&
+        index < parent.length;
+  }
 
   /// Typed route parameter. Supports `String`, `int`, `double`, `bool`.
   /// Throws [NotFoundHttpException] when missing or unparsable, so a route
@@ -1740,8 +1758,11 @@ final class Request {
     }
     final Object? parsed = switch (T) {
       const (String) => raw,
-      const (int) => int.tryParse(raw),
-      const (double) => double.tryParse(raw),
+      const (int) => switch (phpNumeric(raw)) {
+        final int number => number,
+        _ => null,
+      },
+      const (double) => phpNumeric(raw)?.toDouble(),
       const (bool) => switch (raw.toLowerCase()) {
         'true' || '1' => true,
         'false' || '0' => false,

@@ -425,7 +425,13 @@ Unix socket-nya, dan itu lebih ringan daripada TCP ke `127.0.0.1`: tidak ada
 paket yang dibuat lalu dibongkar lagi. Pekerjaan database dan Daravel sendiri
 tetap sama. Dalam pengukuran kami, request dengan satu sampai tiga statement
 pendek memakai CPU aplikasi 5 sampai 10 % lebih sedikit, baik di PostgreSQL
-maupun MySQL.
+maupun MySQL. Untuk request yang masing-masing menambahkan satu baris (satu
+isolate dengan pool berisi 20 koneksi, 64 request bersamaan, dua core untuk
+database, datanya di disk), socket melayani 8 % lebih banyak request per detik di
+PostgreSQL 16 dan MySQL 8.4, dan 10 % lebih banyak di MariaDB 11.8. Itu hasil di
+satu mesin, bukan janji untuk aplikasi Anda.
+[Kapan pool berisi 20 koneksi menguntungkan](operations.md#kapan-pool-berisi-20-koneksi-menguntungkan)
+adalah pertanyaan tersendiri.
 
 ```dotenv
 # PostgreSQL: direktori socket-nya, atau file di dalamnya
@@ -974,15 +980,18 @@ Server juga membaca teks statement menurut `sql_mode` yang berlaku saat ia
 di-prepare (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). Setelah `SET` untuk `sql_mode`
 lewat `DB.unprepared` atau `DB.statement`, setiap statement di-prepare lagi.
 
-**Di MySQL, jalankan ulang aplikasi, termasuk worker, setelah migrasi yang
+MySQL menentukan tipe sebuah parameter dari kolom yang dibandingkan dengannya
+pada saat statement di-prepare, dan tetap memakai tipe itu ketika proses lain
+mengubah kolomnya. Statement yang disimpan di-prepare lagi paling lambat setelah
+satu menit, jadi keadaan ini berlangsung **sampai satu menit setelah migrasi yang
 mengubah kolom angka atau tanggal menjadi teks atau `BIT`** (`DECIMAL` menjadi
-`VARCHAR`).
-Bila proses lain mengubah kolomnya, MySQL sendiri tetap memakai tipe parameter
-yang lama: `code <= ?` masih membandingkan angka, tanpa error, sampai koneksinya
-baru. Begitu pula `? / price`, parameter yang dibagi kolom `DECIMAL`: hasilnya
-dibulatkan ke empat desimal setelah perubahan apa pun pada tabelnya. Selain itu,
-angka yang lebih lebar atau `DATE` yang menjadi `DATETIME` tidak perlu
-diikuti jalankan ulang, dan MariaDB tidak berperilaku begini.
+`VARCHAR`): selama itu `code <= ?` masih membandingkan angka, tanpa error, dan
+`DELETE` bisa menghapus baris yang seharusnya tidak dihapus. Begitu pula
+`? / price`, parameter yang dibagi kolom `DECIMAL`: hasilnya dibulatkan ke empat
+desimal setelah perubahan apa pun pada tabelnya. Bila satu menit seperti itu
+merugikan, hentikan aplikasi dan worker-nya selama migrasi tersebut. Selain itu,
+angka yang lebih lebar atau `DATE` yang menjadi `DATETIME` tidak bermasalah, dan
+MariaDB tidak berperilaku begini.
 
 Untuk melihat biaya prepare, baca counter server dua kali saat ada trafik,
 berjarak satu menit:
@@ -1000,7 +1009,8 @@ koneksi: `db_statement_prepares_total` (setiap prepare yang dikirimnya),
 `db_statement_cache_misses_total` (query yang statement-nya tidak
 tersimpan) dan `db_statement_cache_evictions_total` (statement yang ditutup
 untuk memberi tempat), dengan label `connection` (`{connection="mysql"}`).
-Laju miss yang terus-menerus sementara `Prepared_stmt_count` jauh di bawah
+Setiap statement yang disimpan dan dipakai mengalami satu miss per menit karena
+umurnya. Laju miss yang terus-menerus lebih tinggi dari itu, sementara `Prepared_stmt_count` jauh di bawah
 batas menandakan cache yang lebih besar akan membantu.
 `MySqlDriver(statementCacheSize:, metrics:)` mengatur keduanya bila Anda
 membuat driver sendiri.
@@ -1044,9 +1054,10 @@ Koneksi me-prepare sebuah statement dengan nama setelah statement itu
 berjalan beberapa kali, dan sejak itu server tidak mem-parse atau
 mendeskripsikannya lagi. Setiap koneksi menyimpan paling banyak
 `DB_STATEMENT_CACHE_SIZE` statement (default 100); lewat dari itu, yang
-paling lama tidak dipakai ditutup. `0` berarti tidak menyimpan apa pun:
-setiap query di-parse saat datang, seperti sebelum 1.33. Kasus berikut tidak
-perlu Anda pikirkan:
+paling lama tidak dipakai ditutup. Bisa ada satu lagi milik Daravel sendiri,
+untuk [penulisan biasa](#apa-yang-disimpan-koneksi). `0` berarti tidak menyimpan
+apa pun: setiap query di-parse saat datang, seperti sebelum 1.33. Kasus berikut
+tidak perlu Anda pikirkan:
 
 - **PgBouncer dan pooler lain.** Query berikutnya bisa sampai ke proses
   server yang lain, jadi di sana tidak ada yang disimpan. Daravel
@@ -1112,22 +1123,28 @@ menentukan cara pembagiannya dihitung. Query builder tidak pernah menulis yang
 seperti itu, dan setiap `?` atau `:name` di `DB.select` adalah parameter
 tersendiri.
 
-Masih ada perubahan dari proses lain, selagi aplikasi berjalan, yang tidak
-memunculkan error. **Jalankan ulang aplikasi, termasuk worker, setelah migrasi
-yang**
+Ada perubahan dari proses lain, selagi aplikasi berjalan, yang tidak memunculkan
+error dan tidak terlihat oleh statement yang disimpan. Statement itu di-prepare
+lagi paling lambat setelah satu menit, jadi keadaan ini berlangsung **sampai satu
+menit setelah migrasi yang**
 
 - mempersempit kolom atau memberinya jenis tipe lain: `timestamp` menjadi `date`,
   `numeric` menjadi `integer`, `json` menjadi `jsonb` atau `text`, `text` menjadi
-  `jsonb`, `citext`, atau array. Sampai
-  koneksinya baru, statement yang disimpan membandingkan dan menghitung dengan
-  tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
+  `jsonb`, `citext`, atau array. Statement yang disimpan membandingkan dan
+  menghitung dengan tipe lama: `at < $1` pada kolom yang kini `date` masih melihat jam dari
   `DateTime`-nya, sehingga `DELETE` bisa menghapus satu hari terlalu banyak.
 - membuat tabel di skema yang letaknya lebih awal di `search_path` daripada skema
-  yang sudah punya tabel bernama sama. Sampai saat itu tabel yang belakanganlah
-  yang dibaca.
+  yang sudah punya tabel bernama sama. Statement yang disimpan membaca tabel yang belakangan,
+  dan juga menulis ke sana: baris dari sebuah `INSERT` tidak ada di tabel yang
+  baru.
 
-Dengan `DB_STATEMENT_CACHE_SIZE=0` selama migrasi seperti itu, tidak ada yang
-perlu dijalankan ulang.
+Statement tersimpan yang sudah dijalankan sebuah transaksi tidak di-prepare lagi
+sebelum transaksi itu berakhir: transaksi yang lebih lama berjalan terus seperti
+sejak awal.
+
+Bila satu menit seperti itu merugikan, hentikan aplikasi dan worker-nya selama
+migrasi tersebut, atau jalankan dengan `DB_STATEMENT_CACHE_SIZE=0` sampai migrasi
+selesai.
 
 PostgreSQL sendiri beralih ke satu rencana untuk semua nilai (*generic plan*)
 setelah statement yang disimpan berjalan lima kali, dan untuk nilai yang
@@ -1137,6 +1154,32 @@ itu koneksi yang menyimpan statement mengatur `plan_cache_mode` ke
 berjalan, statement direncanakan untuk nilai yang sedang dipakai, sama seperti
 tanpa statement yang disimpan. `plan_cache_mode` yang Anda atur untuk role
 atau database-nya tetap berlaku.
+
+Penulisan biasa adalah pengecualiannya: nilainya tidak berpengaruh pada cara
+menjalankannya, dan bagi server merencanakannya kira-kira semahal
+menjalankannya. Karena itu penulisan seperti ini dikirim dengan
+`plan_cache_mode` bernilai `auto`, yaitu default PostgreSQL, hanya untuk
+penulisan itu sendiri; pengaturannya berakhir bersamanya, juga bila ia gagal. Ini
+berlaku di luar transaksi, dalam bentuk yang ditulis query builder dan model,
+untuk
+
+- `INSERT` berisi nilai, satu baris atau beberapa, tanpa `ON CONFLICT`,
+- `UPDATE` atau `DELETE` yang syaratnya hanya primary key dengan satu nilai.
+  Apakah kolom itu memang primary key, ditanyakan ke server satu kali untuk
+  setiap statement. Tabel yang diwarisi tabel lain (`INHERITS`) tidak termasuk,
+  karena primary key-nya tidak berlaku di tabel-tabel itu.
+
+Yang dipicu oleh penulisan itu juga berjalan dengan `auto`: pemeriksaan foreign
+key, dan query di dalam trigger. Setelah lima kali berjalan, PostgreSQL
+memutuskan menurut perkiraannya apakah satu rencana untuk semua nilai sudah
+cukup. Bila trigger Anda memerlukan rencana untuk setiap nilai, berikan
+pengaturannya pada fungsinya:
+`ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan`. Fungsi yang
+membaca pengaturan itu lalu mengembalikannya dengan `set_config(..., false)`
+membuat seluruh sesi tetap pada `auto`; klausa ini tidak, begitu pula
+`SET LOCAL`. Log server
+dan `pg_stat_statements` menampilkan `set_config` di depan setiap penulisan
+seperti itu.
 
 Transaksi driver yang body-nya selesai saat masih ada statement yang berjalan
 tetap utuh: yang berhasil memiliki semuanya, yang gagal tidak memiliki apa
@@ -1434,7 +1477,8 @@ MariaDB, dan PostgreSQL. Statement berikutnya gagal dan tidak dikirim, kecuali
 bila itu `START TRANSACTION` atau `BEGIN` di MySQL dan MariaDB. Di PostgreSQL
 hanya skrip yang sama yang bisa memulai transaksi baru (`COMMIT; BEGIN`), dan
 tanpa itu `DB.transaction`-nya ikut gagal. Untuk commit, biarkan isinya selesai;
-untuk rollback, lempar exception.
+untuk rollback, lempar exception
+([Mengakhiri transaksi dengan SQL](#mengakhiri-transaksi-dengan-sql)).
 
 Hanya satu proses pada satu waktu yang memigrasi sebuah database. `migrate`,
 `migrate:rollback`, `migrate:reset`, dan `migrate:fresh` memegang lock
@@ -2676,7 +2720,7 @@ di `previous`:
 | Server | Yang termasuk |
 |---|---|
 | semuanya | koneksi yang ditolak, di-reset, atau terputus, tidak ada rute ke host, login yang tidak selesai dalam `DB_CONNECT_TIMEOUT` |
-| PostgreSQL | `57P01`, `57P02`, `57P03` (sedang berhenti, crash, sedang mulai) |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (sedang berhenti, crash, sedang mulai); PgBouncer yang kehilangan servernya, atau mengakhiri query karena `query_timeout`, selagi sebuah statement berjalan |
 | MySQL, MariaDB | 1053 (sedang berhenti), 1927, 3169, dan 4031 (sesinya diakhiri), serta koneksi yang terputus, yang di klien C bernomor 2006 dan 2013 |
 | SQLite | tidak ada: SQLite tidak punya server. Database yang busy atau locked berarti ada transaksi lain (`attempts:`), dan file yang tidak bisa dibuka adalah kesalahan konfigurasi |
 
@@ -2742,6 +2786,86 @@ dihentikan ikut membawa namanya.
 penanganan lain, misalnya menampilkan isi cache yang masih ada. Driver buatan
 sendiri mengimplementasikan `UnreachableErrors` untuk menyatakan error mana saja
 yang berarti demikian.
+
+## Mengakhiri transaksi dengan SQL
+
+Selesaikan body `DB.transaction` untuk commit, dan lempar exception untuk
+rollback. Untuk rollback tanpa error bagi pemanggil, lempar exception buatan
+sendiri dan tangkap di luar transaksinya:
+
+```dart
+try {
+  await DB.transaction(() async {
+    // ...
+    if (isDryRun) throw const DryRun();
+  });
+} on DryRun {
+  // Rolled back.
+}
+```
+
+Body yang mengirim `COMMIT` atau `ROLLBACK` (`ABORT` di PostgreSQL) sebagai SQL,
+juga di dalam skrip `DB.unprepared`, sudah mengakhiri transaksinya sendiri. Sesudah
+itu
+
+- `attempts:` tidak mengulang body itu, apa pun error yang muncul kemudian,
+- akhir yang terakhir yang menentukan. Setelah `COMMIT`, `DB.transaction` melaporkan
+  berhasil dan callback `DB.afterCommit` berjalan. Setelah `ROLLBACK`,
+  `DB.transaction` melempar `StateError` yang menyebut statement-nya dan callback
+  `DB.afterRollback` berjalan, sebab yang sudah hilang tidak boleh dikira tersimpan.
+  `COMMIT` tanpa transaksi yang terbuka tidak menyimpan apa pun: `ROLLBACK; COMMIT`
+  dihitung sebagai `ROLLBACK`. Begitu pula `COMMIT; ROLLBACK`, walaupun
+  `COMMIT`-nya sudah menyimpan.
+
+Di MySQL dan MariaDB, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, dan sejenisnya sudah
+menyimpan yang dikerjakan sebelumnya, jadi `ROLLBACK` sesudahnya tidak menemukan
+apa pun untuk dibatalkan dan menjadi error itu walaupun pekerjaannya tersimpan.
+
+Error yang sama muncul setelah `COMMIT` yang dijawab PostgreSQL dengan `ROLLBACK`
+karena statement sebelumnya gagal, dan bila tidak ada yang tahu bagaimana
+transaksinya berakhir: bila diakhiri oleh procedure MySQL atau MariaDB, atau oleh
+blok MariaDB (`BEGIN NOT ATOMIC ... END`) yang berisi `ROLLBACK`.
+
+Bila skrip gagal di tengah jalan dan body menangkap error-nya, yang menentukan
+adalah sampai di mana skrip itu berjalan. Hanya SQLite dan
+`DB_PGSQL_CLIENT=package` yang tidak memberitahukannya. Jadi di sana, bila skripnya
+berisi `ROLLBACK` dan `BEGIN`, error itu muncul juga bila `ROLLBACK`-nya belum
+tercapai.
+
+**`StateError` itu dan callback `DB.afterRollback` tidak berarti bahwa tidak ada yang
+tersimpan.** Yang disimpan oleh `COMMIT` sebelumnya tetap ada, begitu juga yang
+dikerjakan skrip setelah `ROLLBACK`-nya, dan penulisan di koneksi lain. Hanya yang
+ditulis di transaksi yang dimulai sendiri oleh body itu dan dibiarkan terbuka
+(`ROLLBACK AND CHAIN`, `ROLLBACK; BEGIN`) yang dibatalkan bersama error-nya. Periksa
+datanya sebelum mengerjakan ulang. Hal yang sama berlaku di PostgreSQL dan SQLite
+bila sebuah statement gagal setelah `COMMIT` milik body itu sendiri: pemanggilannya
+berakhir dengan error itu, juga bila body menangkapnya. Laporan berhasil pun tidak
+berarti semuanya ada: dari `ROLLBACK; BEGIN; ...; COMMIT` hanya bagian kedua yang
+tersimpan.
+
+`ROLLBACK TO` ke savepoint Anda sendiri tidak mengakhiri apa pun, tetapi savepoint
+yang dibuat sesudahnya ikut hilang. Bila ada `DB.transaction` yang dimulai di
+antaranya, transaksi itu gagal. Di `DB.transaction` yang berada di dalam
+`DB.transaction` lain, `COMMIT` atau `ROLLBACK` sebagai SQL juga mengakhiri
+transaksi luarnya, jadi keduanya gagal.
+
+Empat hal tidak terlihat atau tidak ditolak:
+
+- Procedure yang mengakhiri transaksi lalu memulai yang baru tampak seolah tidak
+  berbuat apa-apa. Begitu juga `ROLLBACK AND CHAIN` di dalam teks yang dijalankan
+  `EXECUTE` di MySQL dan MariaDB. Body-nya bisa dilaporkan berhasil, dan bisa
+  diulang.
+- Yang ditulis body setelah `COMMIT` atau `ROLLBACK`-nya sendiri, tanpa `BEGIN` di
+  antaranya, langsung tersimpan dengan `DB_PGSQL_CLIENT=package` dan di SQLite.
+  Data itu tetap ada walaupun body atau `DB.transaction` kemudian melempar error.
+  Client PostgreSQL milik Daravel dan driver untuk MySQL dan MariaDB menolak
+  penulisan seperti itu.
+- Migrasi boleh mengakhiri transaksinya dan tetap berjalan ([di atas](#migrasi)).
+  Migrasi itu tetap dicatat, juga bila `ROLLBACK`-nya membuang baris. Itu berlaku
+  juga untuk `DB.transaction` di koneksi lain yang dibukanya.
+- Di test yang berjalan di dalam transaksi, setiap `DB.transaction` milik aplikasi
+  adalah savepoint. Yang mengirim `COMMIT` atau `ROLLBACK` gagal di sana, dengan
+  error yang berbeda dari di server.
 
 ## Mengulang transaksi
 

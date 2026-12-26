@@ -1,20 +1,21 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Tests of the shell `.github/workflows/release.yml` runs, in CI:
-/// `dart run tool/release_workflows_selftest.dart`. Each step is taken from
+/// Tests of the shell `.github/workflows/release.yml` and `soak.yml` run, in
+/// CI: `dart run tool/release_workflows_selftest.dart`. Each step is taken from
 /// the file as it is and run here:
 ///
 /// - "Release notes from CHANGELOG.md", in a directory with a changelog of
 ///   this program's own;
 /// - "Fast-forward the release line branch", with a `git` that only writes
-///   down what it is called with.
+///   down what it is called with;
+/// - "Soak", with a `storm.sh` that only ends with the code it is told.
 ///
-/// The workflow runs on Linux, and so does this: elsewhere it says so and
+/// The workflows run on Linux, and so does this: elsewhere it says so and
 /// passes.
 Future<void> main() async {
   if (!Platform.isLinux) {
-    stdout.writeln('skip: the release workflow runs on Linux');
+    stdout.writeln('skip: these workflows run on Linux');
     return;
   }
   var failures = 0;
@@ -35,6 +36,12 @@ Future<void> main() async {
     ).readAsStringSync();
     _releaseNotes(workflow, temporary, check);
     _releaseLine(workflow, temporary, check);
+    _soak(
+      File('${Directory(tool).parent.path}/.github/workflows/soak.yml')
+          .readAsStringSync(),
+      temporary,
+      check,
+    );
   } finally {
     temporary.deleteSync(recursive: true);
   }
@@ -216,4 +223,51 @@ void _releaseLine(String workflow, Directory temporary, _Check check) {
   );
   check('a release candidate does not', pushes('v1.28.0-rc.1'), '0 []');
   check('nor another pre-release', pushes('v1.28.0-beta-1'), '0 []');
+}
+
+void _soak(String workflow, Directory temporary, _Check check) {
+  final directory = Directory('${temporary.path}/soak')..createSync();
+  final script = File('${directory.path}/step.sh')
+    ..writeAsStringSync(_stepScript(workflow, 'Soak'));
+  final storm = File('${directory.path}/bench/storm/storm.sh')
+    ..createSync(recursive: true)
+    ..writeAsStringSync(
+      '#!/usr/bin/env bash\n'
+      'echo "| Scene | Promise |"\necho "\$*"\nexit "\$STORM_CODE"\n',
+    );
+  Process.runSync('chmod', ['+x', storm.path]);
+  final summary = File('${directory.path}/summary.md');
+
+  /// The code of the step when that of the storm is [code].
+  int step(int code) {
+    summary.writeAsStringSync('');
+    return Process.runSync(
+      'bash',
+      // As GitHub calls it: only a workflow that names its shell gets
+      // `pipefail`.
+      workflow.contains('\ndefaults:\n  run:\n    shell: bash\n')
+          ? ['--noprofile', '--norc', '-eo', 'pipefail', script.path]
+          : ['-e', script.path],
+      workingDirectory: directory.path,
+      environment: {
+        'STORM_CODE': '$code',
+        'MINUTES': '60',
+        'PLANT': '',
+        'ENGINE': 'io',
+        'WORK': '${directory.path}/work',
+        'RUNNER_TEMP': directory.path,
+        'GITHUB_STEP_SUMMARY': summary.path,
+      },
+    ).exitCode;
+  }
+
+  check('a soak that holds is green', step(0), 0);
+  check('one that breaks a promise is red', step(1), 1);
+  check(
+    'and its summary has the table',
+    summary.readAsStringSync().contains(
+      '| Scene | Promise |\n--engine io --scenes 5 --soak-minutes 60 ',
+    ),
+    true,
+  );
 }

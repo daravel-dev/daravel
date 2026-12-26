@@ -1828,12 +1828,22 @@ final class InvalidValidationRule extends LintRule {
   @override
   void check(CompilationUnit unit, void Function(AstNode, String) report) {
     forEachRuleString(unit, (literal, dsl) {
+      if (literal.parent is ListLiteral && _onePattern.hasMatch(dsl)) {
+        return;
+      }
       final problem = problemIn(dsl);
       if (problem != null) {
         report(literal, problem);
       }
     });
   }
+
+  // One `regex:/…/` of a list, whose `|` are the pattern's
+  // (`RuleParser.parseValue` of `package:daravel`).
+  static final RegExp _onePattern = RegExp(
+    r'^\s*(?:not_)?regex:/(?:[^/\\]|\\.)*/[A-Za-z]*\s*$',
+    dotAll: true,
+  );
 
   /// Calls [found] with each string rule list of [unit] (`'required|email'`
   /// in a `rules()`/`validate()`/`Validator(...)` map, alone or in a list)

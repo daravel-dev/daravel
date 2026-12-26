@@ -3,6 +3,7 @@ import 'package:meta/meta.dart';
 import '../database/orm/model.dart';
 import '../database/query/paginator.dart';
 import 'entry_map.dart';
+import 'merged_members.dart';
 import 'request.dart';
 import 'response.dart';
 
@@ -159,11 +160,10 @@ abstract class JsonResource<T> implements JsonSerializable, Responsable {
     final payload = key == null || data.containsKey(key)
         ? <String, Object?>{...data}
         : <String, Object?>{key: data};
-    return <String, Object?>{
-      ...payload,
-      ...meta,
-      ..._filter(_additional, request),
-    };
+    return mergedMembers(
+      mergedMembers(payload, meta),
+      _filter(_additional, request),
+    );
   }
 
   @override
@@ -318,7 +318,10 @@ final class ResourceCollection<T> implements JsonSerializable, Responsable {
     final extra = <String, Object?>{..._additional};
     final pagination = paginationMembers();
     if (pagination != null) {
-      return <String, Object?>{'data': data, ...pagination, ...extra};
+      return mergedMembers(<String, Object?>{
+        'data': data,
+        ...pagination,
+      }, extra);
     }
     final key = ResourceWrapping.key;
     if (key == null && extra.isEmpty) {

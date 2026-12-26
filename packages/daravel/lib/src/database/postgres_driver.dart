@@ -15,6 +15,7 @@ import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
 import 'advisory_lock.dart';
+import 'body_ends.dart';
 import 'column_rows.dart';
 import 'connection_waits.dart';
 import 'database_config.dart';
@@ -22,7 +23,7 @@ import 'postgres/pg_alarm.dart';
 import 'postgres/pg_auth.dart';
 import 'postgres/pg_client.dart';
 import 'postgres/pg_connection.dart';
-import 'postgres/pg_errors.dart' show hasNoConnectionLeft;
+import 'postgres/pg_errors.dart' show hasNoConnectionLeft, pgNotSentAgain;
 import 'postgres/pg_pool.dart';
 import 'postgres/pg_shared_reads.dart';
 import 'postgres/pg_writer.dart';
@@ -798,6 +799,7 @@ final class PostgresDriver
     'Attempting to execute query, but connection is not open',
     'Could not initialize SSL connection, connection closed during handshake',
     'The connection was closed: a read that shared it was not answered in time',
+    pgNotSentAgain,
   ];
 
   @override
@@ -812,11 +814,12 @@ final class PostgresDriver
   };
 
   /// What a client says before it sends a statement: its connection had been
-  /// closed by then.
+  /// closed by then. Or before it sends one again that has not run.
   static const List<String> _notSent = [
     'Connection is closing down',
     'Unable to send message: ',
     'Attempting to execute query, but connection is not open',
+    pgNotSentAgain,
   ];
 
   /// Every one of [unreachableCodes]: the server rolls the statement back
@@ -903,14 +906,18 @@ final class PostgresDriver
   /// it does one that is not. By itself it goes over to a plan for any value
   /// after five runs; with a value that is rare in the table that plan can
   /// take a hundred times as long. A role or a database with a setting of its
-  /// own keeps it. PostgreSQL before 12 has no such setting.
+  /// own keeps it. PostgreSQL before 12 has no such setting. A write that one
+  /// plan serves for any values gets it all the same ([pgPlanAsUsual]).
   Future<void> _planEachTime(PgConnection connection) async {
     try {
-      await connection.execute(
+      final set = await connection.execute(
         "SELECT set_config('plan_cache_mode', 'force_custom_plan', false) "
         "WHERE current_setting('plan_cache_mode', true) = 'auto'",
         const [],
       );
+      if (set == 1) {
+        connection.plansEachTime();
+      }
     } on pg.ServerException catch (error) {
       if (error.severity != pg.Severity.error ||
           !connection.isOpen ||
@@ -1124,9 +1131,10 @@ final class PostgresDriver
           }
           // Listed with the pool's, so that a killed worker's LISTEN
           // session is ended too.
-          await _identify(PackageConnection(opened, dateText));
+          final session = PackageConnection(opened, dateText);
+          await _identify(session);
           unawaited(
-            opened.closed.whenComplete(() {
+            session.closed.whenComplete(() {
               if (!out.isClosed) {
                 unawaited(out.close());
               }
@@ -1478,6 +1486,7 @@ final class PostgresDriver
           pool,
           connection,
           asked,
+          sql,
           bindings,
           run,
           isScript ? null : queryTimeout,
@@ -1501,6 +1510,7 @@ final class PostgresDriver
     PgWirePool pool,
     PgWireConnection connection,
     int since,
+    String sql,
     List<Object?> bindings,
     _Query<T> run,
     Duration? limit,
@@ -1520,7 +1530,17 @@ final class PostgresDriver
       );
     } catch (error, stack) {
       return Future<T>.sync(
-        () => _failedOn(pool, connection, since, ended, error, stack, null),
+        () => _failedOn(
+          pool,
+          connection,
+          since,
+          ended,
+          sql,
+          bindings,
+          error,
+          stack,
+          null,
+        ),
       );
     }
     // Leads a trace taken in a callback on to who awaits the query.
@@ -1531,7 +1551,17 @@ final class PostgresDriver
         try {
           _checkIdle(connection);
         } catch (error, stack) {
-          return _failedOn(pool, connection, since, ended, error, stack, told);
+          return _failedOn(
+            pool,
+            connection,
+            since,
+            ended,
+            sql,
+            bindings,
+            error,
+            stack,
+            told,
+          );
         }
         _lent--;
         final retiring = pool.giveBack(connection, since, null);
@@ -1542,8 +1572,17 @@ final class PostgresDriver
         queryWaited?.call(Duration.zero);
         return result;
       },
-      onError: (Object error, StackTrace stack) =>
-          _failedOn<T>(pool, connection, since, ended, error, stack, told),
+      onError: (Object error, StackTrace stack) => _failedOn<T>(
+        pool,
+        connection,
+        since,
+        ended,
+        sql,
+        bindings,
+        error,
+        stack,
+        told,
+      ),
     );
   }
 
@@ -1557,22 +1596,26 @@ final class PostgresDriver
     return result;
   }
 
-  /// Gives [connection] back, and then fails with [error] and the trace of the
-  /// code that ran the query: at once, unless the connection has to be reset
-  /// or closed. [told] is the future of that code: the closure that calls this
-  /// has to hold it, for the trace.
+  /// Gives [connection] back, and then fails with [cause], or with what
+  /// [_neverSent] makes of it, and the trace of the code that ran [sql]: at
+  /// once, unless the connection has to be reset or closed. [told] is the
+  /// future of that code: the closure that calls this has to hold it, for the
+  /// trace.
   FutureOr<T> _failedOn<T>(
     PgWirePool pool,
     PgWireConnection connection,
     int since,
     void Function({required bool connected})? ended,
-    Object error,
+    String sql,
+    List<Object?> bindings,
+    Object cause,
     StackTrace stack,
     Future<Object?>? told,
   ) {
     _lent--;
-    final failure = error is Exception ? error : null;
+    final failure = cause is Exception ? cause : null;
     final retiring = pool.giveBack(connection, since, failure);
+    final error = _neverSent(cause, sql, bindings) ?? cause;
     if (retiring != null) {
       return _failedAfter(retiring, ended, error, stack);
     }
@@ -1826,8 +1869,10 @@ final class PostgresDriver
     int began,
     PgNotRun stopped,
   ) async {
-    // The same cancel can hit it once more, and then not again.
-    for (var runs = 2; runs <= 3; runs++) {
+    // The same cancel can hit it once more, and then not again. When others
+    // were sent on this connection and never passed on, each of them can.
+    final most = max(3, 1 + connection.cancelsUnderWay);
+    for (var runs = 2; runs <= most; runs++) {
       try {
         return await connection.again(began + queryTimeout.inMicroseconds, () {
           TransactionLevel.throwIfGivenUp();
@@ -2110,7 +2155,8 @@ final class _PgExecutor
         ColumnSelect,
         UnpreparedExecutor,
         SavepointExecutor,
-        OpenTransaction {
+        OpenTransaction,
+        SeenEnds {
   _PgExecutor(this._session, this._queryTimeout, this._connection);
 
   final PgSession _session;
@@ -2122,6 +2168,13 @@ final class _PgExecutor
 
   @override
   bool get hasEnded => _connection.hasEndedTransaction;
+
+  @override
+  BodyEnds get ends => _connection.ends;
+
+  // Each answer of PostgreSQL tells it, also an error.
+  @override
+  Future<void>? settleEnds() => null;
 
   Future<T> _run<T>(_Statement<T> run, {bool isScript = false}) =>
       _traced(() => _limited(run, isScript ? null : _queryTimeout));

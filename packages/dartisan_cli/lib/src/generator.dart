@@ -712,6 +712,9 @@ final class Generator {
   /// Manual follow-up steps printed after generation.
   final List<String> hints = <String>[];
 
+  /// Warnings printed to stderr after generation.
+  final List<String> warnings = <String>[];
+
   String get _package => paths.packageName;
 
   /// The template for [name]: the project's `stubs/<name>.stub` when it
@@ -933,7 +936,24 @@ final class Generator {
   /// A migration creating or changing a table (`make:migration`).
   GeneratedFile migration(String name, {String? create, String? table}) {
     final snake = Naming.snake(name);
-    final stamp = Naming.timestamp(_clock());
+    var stamp = Naming.timestamp(_clock());
+    final migrationsDir = Directory(paths.migrations);
+    if (migrationsDir.existsSync()) {
+      final existing = RegExp(
+        '^m_(\\d{4}_\\d{2}_\\d{2}_\\d{6})_${RegExp.escape(snake)}\\.dart\$',
+      );
+      final matches =
+          migrationsDir
+              .listSync()
+              .whereType<File>()
+              .map((f) => existing.firstMatch(p.basename(f.path)))
+              .nonNulls
+              .toList()
+            ..sort((a, b) => a.group(1)!.compareTo(b.group(1)!));
+      if (matches.isNotEmpty) {
+        stamp = matches.first.group(1)!;
+      }
+    }
     final className = Naming.pascal(snake);
     final stubName = create != null
         ? 'migration.create'
@@ -987,15 +1007,17 @@ final class Generator {
 
   /// A model factory (`make:factory`).
   GeneratedFile factory(String name, {String? model}) {
+    final baseName = Naming.baseName(name);
+    final factoryName = Naming.withSuffix(baseName, 'Factory');
     final modelName = Naming.pascal(
-      Naming.baseName(model ?? name.replaceAll(RegExp(r'Factory$'), '')),
+      Naming.baseName(model ?? baseName.replaceAll(RegExp(r'Factory$'), '')),
     );
     return _render(
-      p.join(paths.factories, '${Naming.snake(modelName)}_factory.dart'),
+      p.join(paths.factories, '${Naming.snake(factoryName)}.dart'),
       'factory',
       {
         ..._modelValues(modelName),
-        'function': '${Naming.camel(modelName)}Factory',
+        'function': Naming.camel(factoryName),
         'package': _package,
       },
     );
@@ -1196,6 +1218,29 @@ final class Generator {
       'query-filter',
       {'class': className, ..._modelValues(modelName), 'package': _package},
     );
+    final registryFile = File(paths.queryFiltersRegistry);
+    final existingKey =
+        registryFile.existsSync() &&
+        RegExp(
+          '^\\s*${RegExp.escape(modelName)}\\s*:',
+          multiLine: true,
+        ).hasMatch(registryFile.readAsStringSync());
+    // On one line, or wrapped as `dart format` does with a long one.
+    final sameEntry =
+        existingKey &&
+        RegExp('\\b$modelName\\s*:\\s*$className\\s*\\.new\\b')
+            .hasMatch(registryFile.readAsStringSync());
+    if (existingKey && !sameEntry) {
+      if (!file.skipped && updateRegistries) {
+        warnings.add(
+          'bootstrap/query_filters.dart already registers a query filter for '
+          '$modelName; leaving it unchanged. Pass $className() explicitly '
+          '(e.g. filterAndPaginate(request, $className())) or replace the '
+          'entry in bootstrap/query_filters.dart.',
+        );
+      }
+      return file;
+    }
     _register(
       file,
       paths.queryFiltersRegistry,

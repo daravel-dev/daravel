@@ -204,7 +204,8 @@ void main() {
         ..room = 1;
       final db = full.driver(pool: 3, connectTimeout: connectTimeout);
       await db.connect();
-      full.work = const Duration(milliseconds: 100);
+      // The server is gone before it answers, on a machine under load too.
+      full.work = const Duration(seconds: 5);
       final asked = [
         for (var i = 0; i < 6; i++)
           db

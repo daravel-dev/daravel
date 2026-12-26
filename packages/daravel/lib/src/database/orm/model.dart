@@ -17,6 +17,7 @@ import '../../http/request.dart';
 import '../../http/response.dart';
 import '../column_rows.dart';
 import '../database_manager.dart';
+import '../postgres/pg_time_text.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
 import '../result_buffer.dart';
@@ -690,6 +691,10 @@ abstract base class Model extends _ModelHooks {
     // model holds a DateTime until the row is read again.
     if (value is String && value is! R && cast == null && _isTimestamp(key)) {
       return (castDateTime(value) ?? value) as R;
+    }
+    // A bool just set is 0 or 1 once the row is read again (SQLite, MySQL).
+    if (value is bool && value is! R && 0 is R) {
+      return (value ? 1 : 0) as R;
     }
     // Laravel's getDates and `datetime` casts give a Carbon; only an uncast
     // column keeps the driver's text.
@@ -2106,7 +2111,7 @@ abstract base class Model extends _ModelHooks {
       final owner = switch (relation) {
         BelongsTo<Model>() => await relation.queryFor(this, database).first(),
         MorphTo()
-            when attributes[relation.morphType] != null &&
+            when (attributes[relation.morphType] ?? '') != '' &&
                 attributes[relation.foreignKey] != null =>
           await relation.queryFor(this, database).first(),
         _ => null,
@@ -2720,7 +2725,8 @@ abstract base class Model extends _ModelHooks {
         key: _serialize(value),
     },
     Iterable<Object?>() => [for (final item in value) _serialize(item)],
-    _ => value,
+    null || String() || num() || bool() => value,
+    _ => pgTimeText(value) ?? value,
   };
 
   @override

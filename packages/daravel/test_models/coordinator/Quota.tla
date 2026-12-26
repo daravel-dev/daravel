@@ -34,7 +34,7 @@ acquireSync(i) ==
      /\ UNCHANGED <<t,cleared,old,wrong,batch>>
 
 \* One hit is spent: the first as the answer comes (_acquire), the others from
-\* the lease (_attempt).
+\* the lease (_leased).
 spend(i) ==
   LET a == w[i]
       first == a.phase = "reply"

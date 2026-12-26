@@ -1088,6 +1088,7 @@ member Generator.test method -> GeneratedFile
 member Generator.test(0) required String
 member Generator.test(unit:) optional bool = false
 member Generator.updateRegistries field final bool
+member Generator.warnings field final List<String>
 member GitSource.dependency method -> String
 member GitSource.dependency(0) required String
 member GitSource.ref field final String

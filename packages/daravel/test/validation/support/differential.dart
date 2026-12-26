@@ -910,7 +910,8 @@ final class Probe extends RuleSpec {
   }
 
   // The keys of [memo] in its order, each with the type of its value; the
-  // input a key holds is `data` when it is the one the rule is shown.
+  // input a key holds is `data` when it is the one the rule is shown. An
+  // earlier one is not looked at: an exclusion may have changed it since.
   static List<String> _memoKeys(
     Map<Object, Object?>? memo,
     Map<String, Object?> data,
@@ -921,7 +922,7 @@ final class Probe extends RuleSpec {
       for (final MapEntry(:key, :value) in memo.entries)
         '${switch (key) {
           Type() => 'type $key',
-          (final String a, final Map<Object?, Object?> b, final String c) => '($a, ${identical(b, data) ? 'data' : describe(b)}, $c)',
+          (final String a, final Map<Object?, Object?> b, final String c) => '($a, ${identical(b, data) ? 'data' : 'earlier'}, $c)',
           (final String a, final String b) => '($a, $b)',
           _ => 'other ${key.runtimeType}',
         }}: ${'${value.runtimeType}'.split('<').first}',

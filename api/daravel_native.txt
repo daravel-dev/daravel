@@ -89,6 +89,8 @@ member NativeCore.answer(3) required Uint8List
 member NativeCore.answer(close:) required bool
 member NativeCore.answer(contentLength:) required int?
 member NativeCore.answer(inParts:) optional bool = false
+member NativeCore.answer(isRefusal:) optional bool = false
+member NativeCore.census method -> CoreCensus?
 member NativeCore.close method -> void
 member NativeCore.closeSocket method -> void
 member NativeCore.closeSocket(0) required int

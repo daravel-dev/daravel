@@ -130,6 +130,43 @@ void main() {
     expect(ChannelRegistry.normalize('private-encrypted-x'), 'x');
   });
 
+  test('an empty answer admits nobody, and the next pattern decides, as in '
+      'Laravel', () async {
+    const user = Viewer(1);
+    for (final Object? empty in [
+      null,
+      const <Object?>[],
+      const <String, Object?>{},
+      '',
+      '0',
+      0,
+      0.0,
+    ]) {
+      final channels = ChannelRegistry()..channel('r.{x}', (_, _) => empty);
+      expect(
+        await channels.authorize(user, 'private-r.1'),
+        isNull,
+        reason: '"$empty"',
+      );
+      channels.channel('r.{x}', (_, _) => true);
+      expect(
+        await channels.authorize(user, 'private-r.1'),
+        isTrue,
+        reason: '"$empty"',
+      );
+    }
+    for (final Object answer in [
+      1,
+      '0.0',
+      ' ',
+      const [0],
+      const {'id': 0},
+    ]) {
+      final channels = ChannelRegistry()..channel('r.{x}', (_, _) => answer);
+      expect(await channels.authorize(user, 'private-r.1'), answer);
+    }
+  });
+
   test('channel membership counts users, not connections', () {
     final service = ChannelMembershipService();
     Map<Object?, Object?> join(String socket, String? user) =>
@@ -159,5 +196,29 @@ void main() {
       'subscription_count': 0,
       'user_count': 0,
     });
+  });
+
+  test('a connection that subscribes again as another user is a member', () {
+    final service = ChannelMembershipService();
+    Map<Object?, Object?> join(String socket, String user) =>
+        service.handle('join', {
+              'channel': 'presence-room',
+              'socket': socket,
+              'user_id': user,
+              'user_info': {'name': 'u$user'},
+            })!
+            as Map;
+
+    join('1.1', '1');
+    final again = join('1.1', '2');
+    expect(again['added'], isTrue);
+    expect(again['members'], {
+      '2': {'name': 'u2'},
+    });
+    expect(join('3.1', '3')['members'], hasLength(2));
+    final left =
+        service.handle('leave', {'channel': 'presence-room', 'socket': '1.1'})!
+            as Map;
+    expect(left['removed'], '2');
   });
 }

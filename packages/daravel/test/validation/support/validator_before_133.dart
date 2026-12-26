@@ -1,13 +1,15 @@
 // The validator as it was before 1.33 (that of 1.32.0), with the expansion and
 // the lookup of `input_path.dart` it stood on: what
-// `validator_before_133_test.dart` compares today's with. One thing is not as
-// it was: it waits only for a rule that gives a future, as today's, so that
-// both see a change of the caller at the same moment. Not to be kept in step
-// with it.
+// `validator_before_133_test.dart` compares today's with. It waits only for a
+// rule that gives a future, as today's, so that both see a change of the caller
+// at the same moment. What else is not as it was, a fault mended since, is
+// marked with a comment starting `Not as it was:`. Not to be kept in step with
+// it.
 import 'dart:async';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/input_path.dart';
+import 'package:daravel/src/validation/rule.dart' show isBlank;
 import 'package:daravel/src/validation/validated_shape.dart';
 
 /// One attribute and the rules it runs, once `when`, `unless` and `forEach`
@@ -85,8 +87,14 @@ final class Validator {
   }
 
   /// Adds a literal error message for [attribute].
-  void addError(String attribute, String message) =>
-      (_errors ??= {}).putIfAbsent(attribute, () => []).add(message);
+  void addError(String attribute, String message) {
+    // Not as it was: a message an attribute has already is not said again
+    // (1.34).
+    final messages = (_errors ??= {}).putIfAbsent(attribute, () => []);
+    if (!messages.contains(message)) {
+      messages.add(message);
+    }
+  }
 
   /// Errors from the last [run] (empty when valid).
   Map<String, List<String>> get errors => Map.unmodifiable(_errors ?? const {});
@@ -253,7 +261,8 @@ final class Validator {
       shape.add(
         PathPattern.parse(key),
         parent: list.any(_namesChildren),
-        leavesOut: list.isNotEmpty && list.every(_onlyExcludes),
+        // Not as it was: with other rules beside it too (1.34).
+        leavesOut: list.any(_leavesOut),
       );
     }
     for (final pattern in _nestedPatterns) {
@@ -262,7 +271,7 @@ final class Validator {
     return ValidatedData(shape.of(input));
   }
 
-  static bool _onlyExcludes(Rule rule) =>
+  static bool _leavesOut(Rule rule) =>
       rule is ExcludeRule && rule.name == 'exclude';
 
   /// Whether [rule] says of a map or list only that it is one, so rules
@@ -461,11 +470,8 @@ final class Validator {
       if (index != null) {
         return last
             ? ListWithGaps.at(source, index)
-            : ListWithGaps.replaced(
-                source,
-                index,
-                _without(source[index], path, at + 1),
-              );
+            : (ListWithGaps.copy(source)
+                ..[index] = _without(source[index], path, at + 1));
       }
     }
     return source;
@@ -480,12 +486,16 @@ final class Validator {
     final bail = ruleList.any((r) => r is BailRule);
     // Laravel's hasRule($attribute, $this->numericRules): size rules then
     // measure a string by its numeric value.
-    final numeric = ruleList.any((r) => r is NumericRule || r is IntegerRule);
+    // Not as it was: beside `decimal` too (1.34).
+    final numeric = ruleList.any(
+      (r) => r is NumericRule || r is IntegerRule || r is DecimalRule,
+    );
 
     if (sometimes && !present) {
       return null;
     }
-    final isEmptyString = value is String && value.trim().isEmpty;
+    // Not as it was: the spaces of Unicode are text for the rules (1.34).
+    final isEmptyString = value is String && isBlank(value);
 
     bool ends(String? failure, ValidationContext context, Rule rule) {
       if (failure != null && ExcludeRule.names.contains(rule.name)) {
@@ -538,6 +548,8 @@ final class Validator {
           booleans: _booleans,
           attributeNames: attributes,
           memo: _memos[_errors!] ??= {},
+          // Not as it was: `in` beside `array` is about each element (1.34).
+          isArray: ruleList.any((r) => r is ArrayRule),
         );
         final failure = rule.passes(context);
         if (failure is Future<String?>) {

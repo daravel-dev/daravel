@@ -101,7 +101,12 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
       'AND a.attname = c.column_name) ELSE c.data_type END AS type, '
       'c.is_nullable AS nullable, c.column_default AS dflt, '
       'c.is_generated AS generated, c.generation_expression AS expression, '
-      'c.is_identity AS identity '
+      'c.is_identity AS identity, '
+      // Not `pg_index.indkey`, which has the columns of `INCLUDE` too.
+      'EXISTS (SELECT 1 FROM pg_constraint k '
+      'JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ANY(k.conkey) '
+      "WHERE k.contype = 'p' AND k.conrelid = format('%I.%I', c.table_schema, c.table_name)::regclass "
+      'AND a.attname = c.column_name) AS pkey '
       r'FROM information_schema.columns c WHERE c.table_schema = COALESCE($1::text, current_schema()) AND c.table_name = $2::text ORDER BY c.ordinal_position';
 
   /// The generated columns of a table and their `pg_attribute.attgenerated`
@@ -171,6 +176,7 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     return ColumnInfo(
       name: row['name'] as String,
       type: row['type'] as String,
+      primary: row['pkey'] == true,
       nullable: row['nullable'] == 'YES',
       defaultValue: dflt,
       defaultIsExpression:
@@ -234,6 +240,25 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
         'ALTER TABLE $t ALTER COLUMN $c DROP DEFAULT',
     ];
   }
+
+  @override
+  List<String> compileCreate(Blueprint blueprint) => <String>[
+    ...super.compileCreate(blueprint),
+    ..._comments(blueprint.table, blueprint.columns),
+  ];
+
+  @override
+  List<String> compileAlter(Blueprint blueprint) => <String>[
+    ...super.compileAlter(blueprint),
+    ..._comments(blueprint.table, blueprint.addedColumns),
+    ..._comments(blueprint.table, blueprint.changedColumns),
+  ];
+
+  Iterable<String> _comments(String table, List<ColumnDefinition> columns) => [
+    for (final column in columns)
+      if (column.commentText case final text?)
+        'COMMENT ON COLUMN ${wrap(table)}.${wrap(column.name)} IS ${literal(text)}',
+  ];
 }
 
 /// MySQL/MariaDB DDL grammar.
@@ -463,6 +488,15 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   @override
   String compileRename(String from, String to) =>
       'RENAME TABLE ${wrap(from)} TO ${wrap(to)}';
+
+  @override
+  String compileColumn(ColumnDefinition column) {
+    final compiled = super.compileColumn(column);
+    final text = column.commentText;
+    return text == null
+        ? compiled
+        : '$compiled COMMENT ${literal(text.replaceAll(r'\', r'\\'))}';
+  }
 
   @override
   List<String> compileChange(String table, ColumnDefinition column) => <String>[

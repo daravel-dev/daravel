@@ -39,6 +39,23 @@ Application _app() => Application.configure(basePath: Directory.systemTemp.path)
     )
     .create();
 
+/// Its release ends no sooner than a query that nobody answers.
+Application _heldApp() =>
+    Application.configure(basePath: Directory.systemTemp.path)
+        .withNativeEngine()
+        .withEnv({
+          'APP_ENV': 'testing',
+          'DB_DATABASE': ':memory:',
+          'HTTP_NATIVE_BACKEND': testBackend,
+        })
+        .withLogLevel(LogLevel.critical)
+        .withRouting(
+          apiPrefix: '',
+          api: (router) => router.get('/held', (_) => Completer<void>().future),
+        )
+        .withShutdown((_) => Completer<void>().future)
+        .create();
+
 /// The isolates of `APP_ISOLATES` on relic_native (#762): one native
 /// server on the port, and what happens when one of them is lost; on the
 /// core, a server for each.
@@ -51,14 +68,18 @@ void main() {
 
   late MemoryHandler log;
 
-  Future<(Supervisor, int)> start({int maxCrashesPerMinute = 5}) async {
+  Future<(Supervisor, int)> start({
+    int maxCrashesPerMinute = 5,
+    ApplicationFactory factory = _app,
+    Duration shutdownTimeout = const Duration(seconds: 10),
+  }) async {
     // A port of its own: with port 0 each isolate would bind another.
     final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final port = probe.port;
     await probe.close();
     log = MemoryHandler();
     final supervisor = Supervisor(
-      _app,
+      factory,
       ServeOptions(
         host: '127.0.0.1',
         port: port,
@@ -66,7 +87,7 @@ void main() {
         handleSignals: false,
         engine: 'native',
         drainGrace: const Duration(milliseconds: 50),
-        shutdownTimeout: const Duration(seconds: 10),
+        shutdownTimeout: shutdownTimeout,
       ),
       logger: Logger(handlers: [log]),
       maxCrashesPerMinute: maxCrashesPerMinute,
@@ -117,6 +138,33 @@ void main() {
     expect(
       log.records.map((record) => record.message),
       isNot(contains(contains('ended without closing'))),
+    );
+  });
+
+  test('workers that are killed while they release what they hold have told of '
+      'their connections', () async {
+    final (supervisor, port) = await start(
+      factory: _heldApp,
+      shutdownTimeout: const Duration(seconds: 1),
+    );
+    final asked = get(
+      port,
+      '/held',
+      count: 6,
+    ).then<Object?>((_) => null, onError: (Object _) => null);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await supervisor.stop();
+    await asked;
+    final line = log.records.singleWhere(
+      (one) => one.context.containsKey('dropped_handling'),
+    );
+    expect(line.level, LogLevel.warning);
+    expect(line.context, containsPair('missing_workers', isEmpty));
+    expect(line.context, containsPair('timed_out', true));
+    expect(line.context, containsPair('open', onCore ? 6 : 'unknown'));
+    expect(
+      line.context,
+      containsPair('dropped_handling', onCore ? 6 : 'unknown'),
     );
   });
 
@@ -254,15 +302,18 @@ void main() {
     for (final stream in [server.stdout, server.stderr]) {
       stream.transform(utf8.decoder).listen(output.write);
     }
+    // That line is the main isolate's and the others are its workers', which
+    // write them on their own: nothing orders them.
+    int told(String text) => text.allMatches('$output').length;
     await _until(
-      () => '$output'.contains('2 workers listening'),
+      () =>
+          told('2 workers listening') > 0 &&
+          told('(native engine, experimental)') > 1 &&
+          told('HTTP_NATIVE_BACKEND is not set') > 0,
       within: const Duration(minutes: 1),
     );
-    expect('(native engine, experimental)'.allMatches('$output'), hasLength(2));
-    expect(
-      'HTTP_NATIVE_BACKEND is not set'.allMatches('$output'),
-      hasLength(1),
-    );
+    expect(told('(native engine, experimental)'), 2);
+    expect(told('HTTP_NATIVE_BACKEND is not set'), 1);
     server.kill();
     await server.exitCode;
   }, timeout: const Timeout(Duration(minutes: 2)));

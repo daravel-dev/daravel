@@ -251,10 +251,18 @@ void main() {
             .withoutOverlapping()
             .named('nightly');
         App.make<Schedule>().call(() {}).everyMinute().named('plain');
+        App.make<Schedule>()
+            .call(() {})
+            .hourly()
+            .withoutOverlapping()
+            .named('after a plain one');
         final held = Cache.store('database')
             .lock('schedule:nightly:* * * * *', owner: 'killed');
         expect(await held.acquire(), isTrue);
-        expect(await app.scheduler().clearCache(), ['nightly']);
+        expect(await app.scheduler().clearCache(), [
+          'nightly',
+          'after a plain one',
+        ]);
         expect(await held.currentOwner(), isNull);
       });
     });

@@ -1,6 +1,7 @@
 @Tags(['integration'])
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -82,15 +83,23 @@ void main() {
     final on = driver(metrics: registry);
     expect(on.poolUsage(), isNull, reason: 'not connected');
     await on.connect();
-    final held = on.transaction((tx) => tx.select('SELECT SLEEP(0.3)'));
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final isHeld = Completer<void>();
+    final release = Completer<void>();
+    final held = on.transaction((tx) async {
+      await tx.select('SELECT 1 AS one');
+      isHeld.complete();
+      await release.future;
+    });
+    await isHeld.future;
     final queued = on.select('SELECT 1 AS one');
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    var usage = on.poolUsage()!;
-    expect((usage.inUse, usage.idle, usage.waiting), (1, 0, 1));
+    // It waits for this long at least: more than the bucket below holds.
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    final during = on.poolUsage()!;
+    release.complete();
     await Future.wait([held, queued]);
-    usage = on.poolUsage()!;
-    expect((usage.inUse, usage.idle, usage.waiting), (0, 1, 0));
+    final after = on.poolUsage()!;
+    expect((during.inUse, during.idle, during.waiting), (1, 0, 1));
+    expect((after.inUse, after.idle, after.waiting), (0, 1, 0));
     final text = registry.render();
     double sample(String series) => double.parse(
       RegExp(

@@ -37,6 +37,20 @@ void main() {
       () async {
         final opened = <String, int>{};
         final ended = <String, int>{};
+        const paths = [
+          '/bytes',
+          '/endless',
+          '/slow',
+          '/short',
+          '/long',
+          '/fails',
+          '/fails-first',
+          '/listened',
+          '/small',
+        ];
+        // The four of `/bytes` keep the event loop for a second on a machine
+        // under load: no client gives up before each path was asked for.
+        final everyPath = Completer<void>();
         Stream<List<int>> chunks(int count, {bool fails = false}) async* {
           for (var i = 0; i < count; i++) {
             yield List.filled(32 << 10, 120);
@@ -60,6 +74,10 @@ void main() {
                 FunctionalMiddleware((request, next) {
                   final path = request.path;
                   opened.update(path, (n) => n + 1, ifAbsent: () => 1);
+                  if (!everyPath.isCompleted &&
+                      paths.every(opened.containsKey)) {
+                    everyPath.complete();
+                  }
                   Container.current.currentScope!.onDispose(
                     () => ended.update(path, (n) => n + 1, ifAbsent: () => 1),
                   );
@@ -118,7 +136,7 @@ void main() {
         expect(engine.engineName, transport == null ? 'io' : name);
 
         // What a client sends, and when it is gone: after so many bytes, or
-        // (null) once the server has closed or said nothing for a while.
+        // (null) once the server has closed or had its time.
         Future<void> client(String head, int? resetAfter) async {
           final socket = await Socket.connect('127.0.0.1', engine.port!);
           final over = Completer<void>();
@@ -140,10 +158,15 @@ void main() {
             await Future<void>.delayed(const Duration(milliseconds: 20));
             end();
           }
-          await over.future.timeout(
-            const Duration(milliseconds: 700),
-            onTimeout: () {},
-          );
+          await Future.any([
+            over.future,
+            everyPath.future
+                .timeout(const Duration(seconds: 20), onTimeout: () {})
+                .then(
+                  (_) =>
+                      Future<void>.delayed(const Duration(milliseconds: 700)),
+                ),
+          ]);
           // A reset, not a close.
           socket
             ..setRawOption(
@@ -157,17 +180,6 @@ void main() {
         }
 
         String get(String path) => 'GET $path HTTP/1.1\r\nHost: x\r\n\r\n';
-        final paths = [
-          '/bytes',
-          '/endless',
-          '/slow',
-          '/short',
-          '/long',
-          '/fails',
-          '/fails-first',
-          '/listened',
-          '/small',
-        ];
         await Future.wait([
           for (final path in paths)
             for (final reset in [null, 0, 1, 40000]) client(get(path), reset),

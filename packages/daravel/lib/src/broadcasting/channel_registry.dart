@@ -83,6 +83,7 @@ final class ChannelRegistry {
   /// its prefix), or null when no pattern matches or it refuses.
   Future<Object?> authorize(Authenticatable user, String channel) async {
     final name = normalize(channel);
+    patterns:
     for (final (pattern, names, authorizer) in _channels) {
       final values = pattern.match(name);
       if (values == null) {
@@ -93,11 +94,15 @@ final class ChannelRegistry {
       });
       // As Laravel: false refuses, a truthy answer admits, and a falsy
       // one lets the next pattern decide.
-      if (result == false) {
-        return null;
-      }
-      if (result != null) {
-        return result;
+      switch (result) {
+        case false:
+          return null;
+        case null || '' || '0' || 0:
+        case List<Object?>(isEmpty: true) ||
+            Map<Object?, Object?>(isEmpty: true):
+          continue patterns;
+        default:
+          return result;
       }
     }
     return null;

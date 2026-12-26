@@ -441,7 +441,7 @@ const _numbers = {
 const _texts = {'text', 'character varying'};
 const _times = {'timestamp without time zone', 'timestamp with time zone'};
 
-/// What each type of a parameter that is kept can become without a restart,
+/// What each type of a parameter that is kept can become unnoticed and rightly,
 /// as the guide has it: a wider one.
 const Map<String, Set<String>> _wider = {
   'smallint': {'integer', 'bigint', 'numeric', 'double precision', ..._texts},
@@ -469,9 +469,9 @@ const Map<String, String> _domains = {
 /// `column || $1` is a text, and a kept statement goes on with that.
 const _joined = {'jsonb', 'bytea', 'bit', 'integer[]', 'text[]'};
 
-/// Whether the guide asks for a restart after a column of type [before] has
-/// become one of type [after]: narrower, or of another kind.
-bool asksForRestart(String before, String after) {
+/// Whether the guide warns of a minute with the old type after a column of type
+/// [before] has become one of type [after]: narrower, or of another kind.
+bool isWarnedOf(String before, String after) {
   final (from, to) = (
     _domains[before] ?? baseOf(before),
     _domains[after] ?? baseOf(after),
@@ -916,13 +916,13 @@ final class Steps {
         '${rows == 0 ? '' : 'INSERT INTO $name VALUES ${values.join(', ')};'}';
   }
 
-  /// Another type for the column [c] of [t]; [wider] when the guide asks for
-  /// no restart.
+  /// Another type for the column [c] of [t]; [wider] when the guide warns of
+  /// nothing.
   List<String> alter(String t, String c, {required bool wider}) {
     final now = columns['public.$t.$c'] ?? 'text';
     final types = [
       for (final type in columnTypes.keys)
-        if (type != now && (!wider || !asksForRestart(now, type))) type,
+        if (type != now && (!wider || !isWarnedOf(now, type))) type,
     ];
     final near = [
       for (final type in types)
@@ -1001,7 +1001,7 @@ final class Steps {
       ..add(some());
   }
 
-  /// A change of a table; [wider] when the guide asks for no restart.
+  /// A change of a table; [wider] when the guide warns of nothing.
   List<String> change({required bool wider}) {
     final t = table();
     final c = column(t);
@@ -1143,7 +1143,7 @@ final class Difference {
   final List<String> kept;
   final List<String> fresh;
 
-  /// Why the guide asks for a restart, when it does.
+  /// What the guide warns of, when it does.
   final String? exception;
 
   @override
@@ -1236,7 +1236,7 @@ final class Twins {
     }
     for (final MapEntry(:key, :value) in now.entries) {
       for (final before in _had[key] ?? const <String>{}) {
-        if (asksForRestart(before, value)) {
+        if (isWarnedOf(before, value)) {
           return '${baseOf(before)} to ${baseOf(value)}';
         }
       }

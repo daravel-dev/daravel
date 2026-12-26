@@ -92,6 +92,13 @@ void main() {
                 request.session.put('name', 'Jane');
                 throw const HttpException(403, 'no');
               });
+              r.get('/cookies', (request) {
+                final response = Response.text('ok');
+                response.headers
+                  ..add('set-cookie', 'no-value')
+                  ..add('set-cookie', 'theme=dark; Path=/');
+                return response;
+              });
               r.post('/webhooks/pay', (_) => {'ok': true});
               r.post('/logout', (request) async {
                 await request.session.invalidate();
@@ -154,6 +161,17 @@ void main() {
       expect(third.jsonMap['status'], isNull);
       expect(third.jsonMap['name'], 'Jane');
     });
+
+    test(
+      'a cookie line without a value leaves those behind it encrypted',
+      () async {
+        final response = await client.get('/cookies');
+        expect(response.headers.all('set-cookie'), contains('no-value'));
+        final theme = cookieValue(response, 'theme')!;
+        expect(await decryptCookie(app, 'theme', theme), 'dark');
+        expect(cookieValue(response, 'my_app_session'), isNotNull);
+      },
+    );
 
     test('a forged or foreign cookie starts a new session', () async {
       final forged = await encryptCookie(app, 'other_name', 'x' * 40);

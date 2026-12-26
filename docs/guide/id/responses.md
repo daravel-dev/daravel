@@ -71,14 +71,14 @@ final class PostResource extends JsonResource<Post> {
   `withMeta(request)` (`with()` dari Laravel) tersedia.
 
 ### JSON:API
-<!-- sha256:7d9503d815fc -->
+<!-- sha256:1f1a68472432 -->
 
 `JsonApiResource` menulis bentuk JSON:API v1.1 yang sama dengan Laravel 13, dengan
 content type `application/vnd.api+json`.
 
 ```dart
-final class PostResource extends JsonApiResource<Post> {
-  PostResource(super.resource);
+final class PostJsonApiResource extends JsonApiResource<Post> {
+  PostJsonApiResource(super.resource);
 
   @override
   String toType(Request? request) => 'posts';
@@ -88,21 +88,22 @@ final class PostResource extends JsonApiResource<Post> {
 
   @override
   Map<String, JsonApiRelationship<Model>> toRelationships(Request? request) => {
-    'author': JsonApiRelationship<User>(UserResource.new),
+    'author': JsonApiRelationship<User>(UserJsonApiResource.new),
   };
 }
 
+// di mana UserJsonApiResource extends JsonApiResource<User>
 router.get(
   '/posts/{post}',
   (request) async =>
-      PostResource(await Post.findOrFail(request.param<int>('post'))),
+      PostJsonApiResource(await Post.findOrFail(request.param<int>('post'))),
 );
 
 router.get(
   '/posts',
   (request) async => JsonApiResource.collection(
     await Post.query().paginate(perPage: 20),
-    PostResource.new,
+    PostJsonApiResource.new,
   ),
 );
 ```
@@ -431,7 +432,7 @@ kliennya. Proxy yang mem-buffer jawaban (nginx begitu) mengambil alih klien yang
 lambat dari aplikasi, selama jawabannya muat di buffer proxy.
 
 ## Server-sent events dan WebSocket
-<!-- sha256:420b1b6d57d4 -->
+<!-- sha256:32258b8e6568 -->
 
 `Response.sse` adalah `response()->eventStream()` dari Laravel: setiap item
 stream dikirim begitu dihasilkan. Nilai biasa menjadi event `update` (JSON,
@@ -491,7 +492,7 @@ router
       socket.listen((message) => socket.add('echo: $message'));
     })
     .middleware([
-      Mw.auth(['sanctum']),
+      Mw.auth(['token']),
     ]);
 ```
 

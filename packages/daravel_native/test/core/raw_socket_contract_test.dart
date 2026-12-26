@@ -622,7 +622,12 @@ void contract(
         await heard.until(
           () => heard.said.any(const {'readClosed', 'error'}.contains),
         );
-        expect(heard.bytes.length, said);
+        // dart:io on macOS may say that the peer is gone before what is
+        // unread, which is lost then.
+        expect(
+          heard.bytes.length,
+          isDartIoOnMacOS ? lessThanOrEqualTo(said) : said,
+        );
         // One that wrote nothing more hears of a plain end from dart:io.
         socket.write([1]);
         socket.write([1]);

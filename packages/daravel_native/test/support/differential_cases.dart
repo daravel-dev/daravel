@@ -826,6 +826,24 @@ final List<Case> cases = [
     get('/first', 'Host: a\r\nConnection: upgrade\r\n'),
     before: [get('/1'), get('/2')],
   ),
+  for (final (what, before) in [
+    ('a request', [get('/1')]),
+    ('two requests', [get('/1'), get('/2')]),
+    ('a body', [post('Content-Length: 5\r\n', 'hello')]),
+    (
+      'a body and a request',
+      [post('Content-Length: 5\r\n', 'hello'), get('/2')],
+    ),
+    (
+      'a request and a body',
+      [get('/1'), post('Content-Length: 5\r\n', 'hello')],
+    ),
+  ])
+    Case.text(
+      'WebSocket without a handler behind $what',
+      get('/first', 'Host: a\r\nConnection: upgrade\r\nUpgrade: websocket\r\n'),
+      before: before,
+    ),
   Case.text(
     'protocol without an upgrade',
     get('/first', 'Host: a\r\nUpgrade: websocket\r\n'),
@@ -833,6 +851,14 @@ final List<Case> cases = [
   Case.text(
     'upgrade with a length',
     post('Connection: upgrade\r\nContent-Length: 5\r\n', 'hello'),
+  ),
+  Case.text(
+    'upgrade that puts the head over its limit',
+    get(
+      '/limit',
+      'Host: a\r\nConnection: upgrade\r\nUpgrade: h2c\r\n'
+          'X1: ${'v' * 150}\r\nX2: ${'v' * 150}\r\nX3: ${'v' * 60}\r\n',
+    ),
   ),
   Case.text(
     'upgrade with a body that never comes',

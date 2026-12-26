@@ -117,6 +117,7 @@ void main() {
         filter,
         contains('final class PostQueryFilter extends QueryFilter<Post> {'),
       );
+      expect(filter, isNot(contains("import 'package:daravel/daravel.dart';")));
       expect(filter, contains("import 'package:demo/app/models/post.dart';"));
       final registry = File(paths.queryFiltersRegistry).readAsStringSync();
       expect(
@@ -135,7 +136,71 @@ void main() {
           '  Post: PostQueryFilter.new,\n  Article: ArticleQueryFilter.new,\n  // </dartisan:entries>',
         ),
       );
-      expect(gen, isNotNull);
+      gen.queryFilter('AdminPost', model: 'Post');
+      expect(
+        File(p.join(paths.queryFilters, 'admin_post_query_filter.dart'))
+            .existsSync(),
+        isTrue,
+      );
+      final updatedRegistry = File(paths.queryFiltersRegistry)
+          .readAsStringSync();
+      expect('  Post: '.allMatches(updatedRegistry), hasLength(1));
+      expect(updatedRegistry, isNot(contains('AdminPostQueryFilter')));
+      expect(gen.warnings, hasLength(1));
+      expect(gen.warnings.single, contains('already registers a query filter'));
+    });
+
+    test('make:query-filter --force knows its own entry when dart format has '
+        'wrapped it', () {
+      const model = 'ProfessionalContinuingEducationCertificate';
+      Generator(paths).queryFilter(model);
+      final registry = File(paths.queryFiltersRegistry);
+      final wrapped = registry.readAsStringSync().replaceFirst(
+        '  $model: ${model}QueryFilter.new,',
+        '  $model:\n      ${model}QueryFilter.new,',
+      );
+      registry.writeAsStringSync(wrapped);
+      final again = Generator(paths, force: true)..queryFilter(model);
+      expect(again.warnings, isEmpty);
+      expect(registry.readAsStringSync(), wrapped);
+    });
+
+    test('make:migration --force reuses an existing file of the same name', () {
+      var tick = DateTime.utc(2026, 12, 25, 10, 0, 0);
+      Generator(
+        paths,
+        clock: () => tick,
+      ).migration('create_items_table', create: 'items');
+      tick = tick.add(const Duration(seconds: 2));
+      Generator(
+        paths,
+        force: true,
+        clock: () => tick,
+      ).migration('create_items_table', create: 'items');
+      final files = Directory(paths.migrations)
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.contains('create_items_table'))
+          .toList();
+      expect(files, hasLength(1));
+      final registry = File(paths.migrationsRegistry).readAsStringSync();
+      expect('const CreateItemsTable(),'.allMatches(registry), hasLength(1));
+    });
+
+    test('make:factory names file and function from the argument name', () {
+      Generator(paths).factory('AltPostFactory', model: 'Post');
+      final file = File(p.join(paths.factories, 'alt_post_factory.dart'));
+      expect(file.existsSync(), isTrue);
+      final source = file.readAsStringSync();
+      expect(source, contains('ModelFactory<Post> altPostFactory('));
+      expect(source, contains('Post.definition'));
+    });
+
+    test('make:observer --help states --model is required', () {
+      final cmd = extraMakeCommands().firstWhere(
+        (c) => c.name == 'make:observer',
+      );
+      expect(cmd.argParser.options['model']!.help, contains('required'));
     });
 
     test('policy, listener and command patch function/list registries', () {

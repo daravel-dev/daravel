@@ -201,8 +201,13 @@ final class GlobalDartisanRunner extends CommandRunner<int>
       stderr.writeln(error);
       return 64;
     } catch (error, stackTrace) {
-      // A generator's refusal, as the project's bin/dartisan.dart says it.
-      final report = _generators.contains(command)
+      // A generator's or source command's refusal, as the project's
+      // bin/dartisan.dart says it.
+      final report =
+          _generators.contains(command) ||
+              _fromSource.contains(command) ||
+              command == 'model:sync' ||
+              command == 'key:generate'
           ? commandFailureReport(error, stackTrace, args, environment: env)
           : null;
       if (report == null) {

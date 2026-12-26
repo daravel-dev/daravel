@@ -182,6 +182,25 @@ Future<void> f(Request request, Map<String, Object?> data) async {
     expect(lintSource(source, 'lib/src/x.dart'), isEmpty);
   });
 
+  test('invalid_validation_rule: a | in a pattern that is an entry of a list '
+      'is the pattern\'s', () {
+    const source = r'''
+void routes(Router r) {
+  r.post('/users', create).rules({
+    'a': ['required', r'regex:/^(foo|bar)$/', 'not_regex:/a|b/i'],
+    'b': ['required', r'regex:/^a$/|emial'],
+    'c': r'required|regex:/^(foo|bar)$/',
+  });
+}
+''';
+    final issues = lintSource(
+      source,
+      'lib/routes/api.dart',
+      rules: const [InvalidValidationRule()],
+    );
+    expect(issues.map((i) => i.line), [4, 5]);
+  });
+
   test('lintProject walks the project and checks registries', () async {
     final root = await Directory.systemTemp.createTemp('daravel_lints_');
     addTearDown(() => root.delete(recursive: true));

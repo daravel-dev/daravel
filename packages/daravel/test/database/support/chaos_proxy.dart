@@ -10,8 +10,8 @@ import '../../support/no_delay.dart';
 /// A program of its own between a PostgreSQL client and a real server, which
 /// hurts what passes through it at a byte that a test names.
 ///
-/// `dart chaos_proxy.dart <host> <port>` listens on a free loopback port and
-/// takes one JSON command per line on standard input, answering each with one
+/// `dart chaos_proxy.dart <host> <port> [<own port>]` listens on a loopback
+/// port, a free one when none is given, and takes one JSON command per line on standard input, answering each with one
 /// line on standard output. `chaos_client.dart` is the test's side of that.
 ///
 /// - `arm`: counts bytes from 0 again and sets the faults of the next step.
@@ -24,7 +24,10 @@ import '../../support/no_delay.dart';
 /// - `stats`: what passed since `arm`, and what is open.
 Future<void> main(List<String> args) async {
   final proxy = _Proxy(args[0], int.parse(args[1]));
-  final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final server = await ServerSocket.bind(
+    InternetAddress.loopbackIPv4,
+    args.length > 2 ? int.parse(args[2]) : 0,
+  );
   proxy.listen(server);
   stdout.writeln(jsonEncode({'port': server.port}));
   await for (final line
@@ -79,7 +82,8 @@ final class _Proxy {
   String mode = 'whole';
 
   /// What becomes of a cancel request: `pass`, `refuse` (closed before it is
-  /// read), `swallow` (never handed on, never closed), `late` (handed on
+  /// read), `swallow` (never handed on, never closed), `held` (handed on when
+  /// the proxy is healed), `late` (handed on
   /// after [cancelWait]), `linger` (handed on, and its connection closed only
   /// after [cancelWait]).
   String cancel = 'pass';
@@ -233,6 +237,8 @@ final class _Link {
           end();
         case 'late':
           await Future<void>.delayed(proxy.cancelWait);
+        case 'held':
+          await Future.any([proxy.healed.future, _over.future]);
       }
       if (_ended) {
         return;

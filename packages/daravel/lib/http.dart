@@ -34,6 +34,7 @@ export 'src/http/response.dart';
 export 'src/http/server_engine.dart';
 export 'src/http/server_transport.dart';
 export 'src/http/session_store.dart';
+export 'src/http/stop_census.dart' show StopCensus;
 export 'src/http/middleware/cache_headers.dart';
 export 'src/http/middleware/body_limits.dart';
 export 'src/http/middleware/cors.dart';

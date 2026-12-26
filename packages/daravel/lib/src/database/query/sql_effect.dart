@@ -118,7 +118,7 @@ abstract final class SqlEffect {
     if (!isScript && _plainWord(sql) != null) {
       return TransactionEffect.none; // Nearly all, and some are long.
     }
-    final (statements, :isCertain) = _read(sql, dialect);
+    final (statements, :isCertain, restAt: _, ended: _) = _read(sql, dialect);
     if (statements.isEmpty || isScript && !isCertain) {
       return TransactionEffect.unknown;
     }
@@ -145,6 +145,368 @@ abstract final class SqlEffect {
     }
     return effects.reduce((a, b) => a.index > b.index ? a : b);
   }
+
+  /// Whether [sql] can neither end a transaction nor begin one, as its first
+  /// word says: nearly all can not, and some are long. [isScript] as in
+  /// [endSteps].
+  static bool isPlain(String sql, {required bool isScript}) =>
+      _plainWord(sql) != null && (!isScript || !sql.contains(';'));
+
+  /// What each statement of [sql] does to the transaction it is sent in. With
+  /// [isScript] the text may hold several.
+  ///
+  /// Where the text cannot be read any further, the last one stands for all
+  /// that is left ([EndSteps.rest]).
+  static EndSteps endSteps(
+    String sql,
+    SqlDialect dialect, {
+    required bool isScript,
+  }) {
+    final (statements, :isCertain, :restAt, :ended) = _read(sql, dialect);
+    final steps = <EndStep>[];
+    var isInBody = false;
+    for (final (i, words)
+        in (isScript ? statements : statements.take(1)).indexed) {
+      if (isInBody) {
+        // The body of a trigger or a function, up to its END.
+        isInBody = words.first.text != 'end';
+        continue;
+      }
+      final isRead = isCertain || i < ended;
+      if (!isRead && isScript) {
+        break;
+      }
+      if (!dialect.isMySqlFamily && _makesBody(words, dialect)) {
+        isInBody = true;
+        steps.add(const EndStep(EndStepKind.none));
+        continue;
+      }
+      steps.add(_stepOf(words, sql, dialect, isCertain: isRead));
+    }
+    if (!isCertain && (isScript || statements.isEmpty)) {
+      final rest = sql.substring(restAt);
+      steps.add(
+        EndStep(
+          _rollingBack.hasMatch(rest)
+              ? EndStepKind.mayEnd
+              : dialect.isMySqlFamily
+              ? EndStepKind.maySave
+              : EndStepKind.none,
+          // Elsewhere one with nothing open undoes nothing.
+          hasRollback:
+              dialect == SqlDialect.postgres && EndSteps._hasRollback(rest),
+          mayChain: dialect.isMySqlFamily && EndSteps._mayChain(rest),
+        ),
+      );
+      return EndSteps(steps, rest: rest);
+    }
+    return EndSteps(
+      dialect.isMySqlFamily
+          ? [
+              ..._withoutBlocks(steps, statements),
+              if (isScript && _isComment(sql.substring(restAt), dialect))
+                const EndStep(EndStepKind.none),
+            ]
+          : steps,
+      // `ROLLBACK /*!50000 AND CHAIN */`.
+      rest: !isCertain && dialect.isMySqlFamily && statements.length == 1
+          ? sql.substring(restAt)
+          : null,
+    );
+  }
+
+  /// Whether [text], all that is behind the last statement of a script, is
+  /// nothing but comments: MySQL and MariaDB answer that as one more.
+  static bool _isComment(String text, SqlDialect dialect) {
+    if (!_openingComment.hasMatch(text)) {
+      return false;
+    }
+    final (statements, :isCertain, restAt: _, ended: _) = _read(text, dialect);
+    return isCertain && statements.isEmpty;
+  }
+
+  static final RegExp _openingComment = RegExp(r'^\s*(?:#|--|/\*)');
+
+  /// Whether a statement of [words] is about something that has statements of
+  /// its own, which do not run now.
+  static bool _makesProgram(List<_Word> words) {
+    final [first, ...rest] = [for (final word in words) word.text];
+    return (first == 'create' || first == 'alter') && _holdsStatements(rest);
+  }
+
+  /// Whether they are here, up to an `END`.
+  static bool _makesBody(List<_Word> words, SqlDialect dialect) =>
+      _makesProgram(words) &&
+      (dialect == SqlDialect.postgres
+          // Else the body is a text, and `begin` the name of something.
+          ? words.indexed.any(
+              (one) =>
+                  one.$2.text == 'begin' &&
+                  !one.$2.isWithin &&
+                  _textAt(words, one.$1 + 1) == 'atomic' &&
+                  _textAt(words, one.$1 + 2) != 'end',
+            )
+          : words.any((word) => word.text == 'begin'));
+
+  static String? _textAt(List<_Word> words, int index) =>
+      index < words.length ? words[index].text : null;
+
+  /// [steps] of MySQL or MariaDB, with one step for each block: a procedure
+  /// that is made, or `BEGIN NOT ATOMIC ... END` and `IF ... END IF` of
+  /// MariaDB. One without a word that rolls back can only save.
+  static List<EndStep> _withoutBlocks(
+    List<EndStep> steps,
+    List<List<_Word>> statements,
+  ) {
+    if (steps.length < statements.length) {
+      return steps;
+    }
+    final result = <EndStep>[];
+    var depth = 0;
+    for (final (i, words) in statements.indexed) {
+      final step = steps[i];
+      if (depth > 0) {
+        depth += _depthOf(words, 0);
+        if (result.last.kind == EndStepKind.maySave && _mayRollBack(words)) {
+          result.last = EndStep(EndStepKind.mayEnd, name: result.last.name);
+        }
+      } else if (_makesProgram(words)) {
+        depth = _depthOf(words, _bodyIn(words));
+        result.add(EndStep(EndStepKind.changesSchema, name: step.name));
+      } else {
+        depth = step.kind == EndStepKind.begins ? 0 : _depthOf(words, 0);
+        result.add(
+          depth > 0 && !_mayRollBack(words)
+              ? EndStep(EndStepKind.maySave, name: step.name)
+              : step,
+        );
+      }
+      if (depth < 0) {
+        break;
+      }
+    }
+    return depth == 0 ? result : _withoutUnread(steps, statements);
+  }
+
+  static bool _mayRollBack(List<_Word> words) =>
+      words.any((word) => _wordsBack.contains(word.text));
+
+  /// How many blocks the statement of a program opens, or closes when it is
+  /// less than 0, that stands at [from] in [words].
+  static int _depthOf(List<_Word> words, int from) {
+    var depth = 0;
+    var at = from;
+    int behind(Set<String> ends) {
+      final end = words.indexWhere((word) => ends.contains(word.text), at);
+      return end < 0 ? words.length : end + 1;
+    }
+
+    while (at < words.length) {
+      if (_textAt(words, at + 1) == ':') {
+        at += 2; // Its label.
+        continue;
+      }
+      switch (words[at].text) {
+        case 'begin' || 'loop' || 'repeat':
+          depth++;
+          at++;
+        case 'if' || 'case' || 'while' || 'for':
+          depth++;
+          at = behind(const {'then', 'do'});
+        case 'elseif' || 'when':
+          at = behind(const {'then'});
+        case 'else' || 'not' || 'atomic' || ':':
+          at++;
+        case 'declare' when words.any((word) => word.text == 'handler'):
+          at = behind(const {'begin'});
+          depth += at < words.length || words.last.text == 'begin' ? 1 : 0;
+        case 'end' || 'until':
+          return depth - 1;
+        default:
+          return depth;
+      }
+    }
+    return depth;
+  }
+
+  /// Where the body begins in [words], a `CREATE` of a procedure and the like,
+  /// if it is a block; else behind them.
+  static int _bodyIn(List<_Word> words) {
+    for (var i = 1; i < words.length; i++) {
+      final word = words[i];
+      if (word.isWithin || _beforeName.contains(words[i - 1].text)) {
+        continue;
+      }
+      if (_blocks.contains(word.text)) {
+        return i;
+      }
+      if (_withoutBlock.contains(word.text)) {
+        break;
+      }
+    }
+    return words.length;
+  }
+
+  static const Set<String> _blocks = {
+    'begin', 'if', 'case', 'loop', 'repeat', 'while', //
+  };
+
+  /// Before a name, a type or `IF NOT EXISTS`.
+  static const Set<String> _beforeName = {
+    'procedure', 'function', 'trigger', 'event', 'on', 'follows', //
+    'precedes', 'returns', 'character', //
+  };
+
+  /// In a body of one statement.
+  static const Set<String> _withoutBlock = {
+    'set', 'return', 'select', 'call', 'with', 'into', 'from', 'values', //
+  };
+
+  /// [_withoutBlocks] where it is not plain which `END` belongs to which: one
+  /// step from the first to the last of them.
+  static List<EndStep> _withoutUnread(
+    List<EndStep> steps,
+    List<List<_Word>> statements,
+  ) {
+    final last = statements.lastIndexWhere(
+      (words) => words.first.text == 'end',
+    );
+    if (last < 0) {
+      return steps;
+    }
+    final first = steps.indexWhere(
+      (step) =>
+          step.kind == EndStepKind.mayEnd || step.kind == EndStepKind.maySave,
+    );
+    final from = first < 0 || first > last ? 0 : first;
+    return [
+      ...steps.take(from),
+      EndStep(
+        _makesProgram(statements[from]) ||
+                !statements.getRange(from, last + 1).any(_mayRollBack)
+            ? EndStepKind.maySave
+            : EndStepKind.mayEnd,
+        name: steps[from].name,
+      ),
+      ...steps.skip(last + 1),
+    ];
+  }
+
+  /// That of the statement with [words], one of [sql].
+  static EndStep _stepOf(
+    List<_Word> words,
+    String sql,
+    SqlDialect dialect, {
+    required bool isCertain,
+  }) {
+    final isMySql = dialect.isMySqlFamily;
+    final [first, ...rest] = [for (final word in words) word.text];
+    final named = rest.takeWhile(_ofEnd.contains).toList();
+    // Only words that this knows: nothing of a text goes into an error.
+    final name = [first, ...named].join(' ').toUpperCase();
+    final chains = named.contains('chain') && !named.contains('no');
+    if (first == 'rollback' || first == 'abort') {
+      return switch (_effectOf(words, sql, dialect, isCertain: isCertain)) {
+        TransactionEffect.none => EndStep(
+          EndStepKind.goesBack,
+          savepoint: rest.lastOrNull,
+        ),
+        TransactionEffect.rollsBack => EndStep(
+          chains ? EndStepKind.rollsBackAndBegins : EndStepKind.rollsBack,
+          name: name,
+        ),
+        _ => EndStep(
+          EndStepKind.mayEnd,
+          name: name,
+          mayChain: isMySql && EndSteps._mayChain(sql),
+        ),
+      };
+    }
+    if (first == 'commit' || first == 'end' && !isMySql) {
+      return EndStep(
+        !isCertain
+            ? EndStepKind.maySave
+            : chains
+            ? EndStepKind.savesAndBegins
+            : EndStepKind.saves,
+        name: name,
+      );
+    }
+    if (first == 'begin' && rest.firstOrNull != 'not' ||
+        first == 'start' && rest.firstOrNull == 'transaction') {
+      return EndStep(EndStepKind.begins, name: name);
+    }
+    if (dialect == SqlDialect.sqlite) {
+      return switch (first) {
+        'savepoint' => EndStep(
+          EndStepKind.setsSavepoint,
+          savepoint: rest.lastOrNull,
+        ),
+        'release' => EndStep(
+          EndStepKind.releases,
+          name: 'RELEASE',
+          savepoint: rest.lastOrNull,
+        ),
+        _ => const EndStep(EndStepKind.none),
+      };
+    }
+    if (isMySql &&
+        isCertain &&
+        _changingSchema.contains(first) &&
+        !rest.contains('temporary') &&
+        !_makesBody(words, dialect)) {
+      return EndStep(EndStepKind.changesSchema, name: first.toUpperCase());
+    }
+    final effect = _effectOf(words, sql, dialect, isCertain: isCertain);
+    return effect == TransactionEffect.none
+        ? const EndStep(EndStepKind.none)
+        : EndStep(
+            // `BEGIN NOT ATOMIC` runs a block, and XA can roll back.
+            effect.commits &&
+                    first != 'begin' &&
+                    !(first == 'xa' && rest.contains('rollback'))
+                ? EndStepKind.maySave
+                : EndStepKind.mayEnd,
+            name: first.toUpperCase(),
+          );
+  }
+
+  /// The words of what can roll back.
+  static const Set<String> _wordsBack = {
+    'rollback', 'abort', 'call', 'execute', //
+  };
+
+  static final RegExp _rollingBack = RegExp(
+    '\\b(?:${_wordsBack.join('|')})\\b',
+    caseSensitive: false,
+  );
+
+  static const Set<String> _ofEnd = {
+    'work', 'transaction', 'and', 'no', 'chain', 'release', //
+  };
+
+  /// Whether what a `CREATE` or `ALTER` with [rest] behind it is about has
+  /// statements of its own: a word behind that, `event`, may be a column.
+  static bool _holdsStatements(List<String> rest) => _withBody.contains(
+    rest.contains('definer')
+        ? rest.firstWhere(
+            (word) => word == 'view' || _withBody.contains(word),
+            orElse: () => '',
+          )
+        : rest.where((word) => !_beforeKind.contains(word)).firstOrNull,
+  );
+
+  static const Set<String> _withBody = {
+    'procedure', 'function', 'trigger', 'event', 'package', //
+  };
+
+  static const Set<String> _beforeKind = {
+    'or', 'replace', 'temporary', 'temp', 'aggregate', 'constraint', //
+  };
+
+  static const Set<String> _changingSchema = {
+    'create', 'alter', 'drop', 'truncate', 'rename', //
+  };
 
   /// The first word of [sql] when it is one of [_onRows], with nothing but
   /// spaces before it and one after it. Asked for each statement of a
@@ -198,9 +560,10 @@ abstract final class SqlEffect {
     bool has(String word) => words.any((one) => one.text == word);
     bool names(String word) => sql.toLowerCase().contains(word);
     if (first == 'rollback' || first == 'abort') {
-      // `ROLLBACK TO SAVEPOINT a`, `ROLLBACK WORK TO a`.
+      // `ROLLBACK TO SAVEPOINT a`, `ROLLBACK WORK TO a`, and SQLite's
+      // `ROLLBACK TRANSACTION name TO a`.
       final next = words.skip(1).map((word) => word.text);
-      return next.firstOrNull == 'to' || next.skip(1).firstOrNull == 'to'
+      return next.take(dialect == SqlDialect.sqlite ? 3 : 2).contains('to')
           ? TransactionEffect.none
           : isCertain
           ? TransactionEffect.rollsBack
@@ -352,51 +715,78 @@ abstract final class SqlEffect {
   /// when it is not certain where a text or a comment in it ends, which the
   /// settings of the session decide too.
   static List<List<_Word>>? _statements(String sql, SqlDialect dialect) {
-    final (statements, :isCertain) = _read(sql, dialect);
+    final (statements, :isCertain, restAt: _, ended: _) = _read(sql, dialect);
     return isCertain && statements.isNotEmpty ? statements : null;
   }
 
-  /// The words of [_statements] up to where they stop being certain.
-  static (List<List<_Word>>, {bool isCertain}) _read(
+  /// The words of [_statements] up to where they stop being certain, and where
+  /// the statement begins in which they do, or what is behind the last.
+  static (List<List<_Word>>, {bool isCertain, int restAt, int ended}) _read(
     String sql,
     SqlDialect dialect,
   ) {
-    final text = sql.toLowerCase();
+    // SQLite has `Ä` and `ä` as two names.
+    final text = dialect == SqlDialect.sqlite && _notAscii.hasMatch(sql)
+        ? sql.replaceAllMapped(_capitals, (some) => some[0]!.toLowerCase())
+        : sql.toLowerCase();
     final isMySql = dialect.isMySqlFamily;
     final statements = <List<_Word>>[];
     var words = <_Word>[];
     // Whether the last sign was a dot: `audit . count(…)` is not the server's
     // `count`.
     var isMember = false;
+    var parentheses = 0;
     var at = 0;
 
-    (List<List<_Word>>, {bool isCertain}) end({required bool isCertain}) =>
-        ([...statements, if (words.isNotEmpty) words], isCertain: isCertain);
+    var restAt = 0;
+
+    (List<List<_Word>>, {bool isCertain, int restAt, int ended}) end({
+      required bool isCertain,
+    }) => (
+      [...statements, if (words.isNotEmpty) words],
+      isCertain: isCertain,
+      restAt: restAt,
+      ended: statements.length,
+    );
 
     /// After blanks and comments; null for a comment that may be more.
     int? skipBlank(int from) {
       var i = from;
       while (i < text.length) {
-        if (text.codeUnitAt(i) <= 0x20) {
+        if (text.codeUnitAt(i) <= 0x20 ||
+            // A byte order mark, as an editor puts it in front of a dump.
+            text.codeUnitAt(i) == 0xfeff && dialect == SqlDialect.sqlite) {
           i++;
+        } else if (isMySql && text.startsWith('#', i)) {
+          final end = text.indexOf('\n', i);
+          i = end < 0 ? text.length : end + 1;
         } else if (text.startsWith('--', i)) {
           // Two minus signs to MySQL when no blank follows.
           if (isMySql && i + 2 < text.length && text.codeUnitAt(i + 2) > 0x20) {
             return null;
           }
-          // A carriage return ends it too on PostgreSQL.
-          final end = text.indexOf(isMySql ? '\n' : _lineEnd, i);
+          // A carriage return ends it too, but on PostgreSQL only.
+          final end = text.indexOf(
+            dialect == SqlDialect.postgres ? _lineEnd : '\n',
+            i,
+          );
           i = end < 0 ? text.length : end + 1;
         } else if (text.startsWith('/*', i)) {
-          final end = text.indexOf('*/', i + 2);
-          // `/*!` and `/*M!` are run, and PostgreSQL's comments nest.
-          if (end < 0 ||
-              text.startsWith('!', i + 2) ||
-              text.startsWith('m!', i + 2) ||
-              text.substring(i + 2, end).contains('/*')) {
+          final end = dialect == SqlDialect.postgres
+              ? _commentEnd(text, i)
+              : text.indexOf('*/', i + 2) + 2;
+          if (end < 2 && dialect == SqlDialect.sqlite) {
+            return text.length; // It needs no end there.
+          }
+          // `/*!` and `/*M!` are run.
+          if (end < 2 ||
+              isMySql &&
+                  (text.startsWith('!', i + 2) ||
+                      text.startsWith('m!', i + 2) ||
+                      text.substring(i + 2, end - 2).contains('/*'))) {
             return null;
           }
-          i = end + 2;
+          i = end;
         } else {
           break;
         }
@@ -417,20 +807,37 @@ abstract final class SqlEffect {
       final wasDot = isMember;
       isMember = char == '.';
       if (char == ';') {
+        if (parentheses > 0 && _makesRule(words, dialect)) {
+          at++; // Between the actions of the rule, which do not run now.
+          continue;
+        }
+        at++;
         if (words.isNotEmpty) {
           statements.add(words);
+          restAt = at;
         }
         words = [];
-        at++;
+        parentheses = 0;
         continue;
       }
       if (_word.matchAsPrefix(text, at) case final match?) {
         at = match.end;
+        if (dialect == SqlDialect.postgres &&
+            match[0] == 'e' &&
+            text.startsWith("'", at)) {
+          final close = _escaped(text, at);
+          if (close == null) {
+            return end(isCertain: false);
+          }
+          at = close;
+          continue;
+        }
         final next = skipBlank(at);
         words.add(
           _Word(
             wasDot ? '' : match[0]!,
             isCalled: next == null || text.startsWith('(', next),
+            isWithin: parentheses > 0,
           ),
         );
         continue;
@@ -442,9 +849,21 @@ abstract final class SqlEffect {
       }
       switch (char) {
         case "'" || '"' || '`':
-          final close = _quoted(text, at);
+        case '[' when dialect == SqlDialect.sqlite:
+          final close = char == '['
+              ? _behind(text, ']', at)
+              : _quoted(text, at, dialect);
           if (close == null) {
             return end(isCertain: false);
+          }
+          if (dialect == SqlDialect.sqlite &&
+              _onSavepoints.contains(words.firstOrNull?.text) &&
+              _beforeSavepoint.contains(words.last.text)) {
+            final name = text.substring(at + 1, close - 1);
+            // Brackets know no doubled sign.
+            words.add(
+              _Word(char == '[' ? name : name.replaceAll('$char$char', char)),
+            );
           }
           at = close;
           // A function whose name is quoted.
@@ -453,8 +872,12 @@ abstract final class SqlEffect {
             // After `INSERT INTO "orders"` it is the list of the columns.
             words.add(const _Word('', isCalled: true));
           }
-        case '#' when isMySql:
-          return end(isCertain: false);
+        case r'$' || '@' || ':' when dialect == SqlDialect.sqlite:
+          final close = _parameter.matchAsPrefix(text, at)?.end;
+          if (close == null) {
+            return end(isCertain: false);
+          }
+          at = close;
         case r'$':
           // `$1`, or a text of PostgreSQL between two `$tag$`.
           final close =
@@ -464,13 +887,66 @@ abstract final class SqlEffect {
             return end(isCertain: false);
           }
           at = close;
+        case ':' when isMySql && !text.startsWith('=', at + 1):
+          words.add(const _Word(':')); // Behind a label.
+          at++;
         default:
+          parentheses += switch (char) {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+          };
           // A number with its letters (`1e5`), or one sign.
           at = _number.matchAsPrefix(text, at)?.end ?? at + 1;
       }
     }
   }
 
+  /// The end of the [sign] that comes first behind [start]; null when none does.
+  static int? _behind(String text, String sign, int start) {
+    final at = text.indexOf(sign, start);
+    return at < 0 ? null : at + sign.length;
+  }
+
+  /// The end of the comment that begins at [start]: PostgreSQL's nest. 0 when
+  /// it has none.
+  static int _commentEnd(String text, int start) {
+    var depth = 0;
+    for (final sign in _commentSign.allMatches(text, start)) {
+      depth += sign[0] == '/*' ? 1 : -1;
+      if (depth == 0) {
+        return sign.end;
+      }
+    }
+    return 0;
+  }
+
+  /// SQLite's `$name`, `@name` and `:name`, with what may follow a name of Tcl.
+  static final RegExp _parameter = RegExp(
+    r'[$@:](?:[\w$\u0080-\uffff]|::)+(?:\([^\t\n\f\r )]*\))?',
+  );
+
+  static const Set<String> _onSavepoints = {'savepoint', 'release', 'rollback'};
+
+  /// The words that the name of a savepoint follows, which may be quoted.
+  static const Set<String> _beforeSavepoint = {'savepoint', 'release', 'to'};
+
+  static final RegExp _notAscii = RegExp(r'[^\x00-\x7f]');
+  static final RegExp _capitals = RegExp('[A-Z]+');
+
+  /// Whether [words] begin PostgreSQL's `CREATE RULE`, which can have several
+  /// statements in parentheses.
+  static bool _makesRule(List<_Word> words, SqlDialect dialect) =>
+      dialect == SqlDialect.postgres &&
+      words.firstOrNull?.text == 'create' &&
+      words
+              .skip(1)
+              .where((word) => !_beforeKind.contains(word.text))
+              .firstOrNull
+              ?.text ==
+          'rule';
+
+  static final RegExp _commentSign = RegExp(r'/\*|\*/');
   static final RegExp _lineEnd = RegExp(r'[\r\n]');
   static final RegExp _number = RegExp(r'[0-9][\w.]*');
   static final RegExp _dollarTag = RegExp(
@@ -497,14 +973,29 @@ abstract final class SqlEffect {
 
   /// The end of what is quoted at [start] in [text], or null when that is not
   /// certain: a backslash before a quote is one more letter, or not, as the
-  /// session has it.
-  static int? _quoted(String text, int start) {
+  /// session has it. Two of them are the same to both, and SQLite and names
+  /// know none.
+  static int? _quoted(String text, int start, SqlDialect dialect) {
     final quote = text[start];
+    final mayEscape = switch (dialect) {
+      SqlDialect.sqlite => false,
+      SqlDialect.postgres => quote == "'",
+      SqlDialect.mysql || SqlDialect.mariadb => quote != '`',
+    };
     var at = start + 1;
     while (true) {
       final end = text.indexOf(quote, at);
-      if (end < 0 || text[end - 1] == r'\' && end - 1 > start) {
+      if (end < 0) {
         return null;
+      }
+      if (mayEscape) {
+        var from = end;
+        while (from - 1 > start && text[from - 1] == r'\') {
+          from--;
+        }
+        if ((end - from).isOdd) {
+          return null;
+        }
       }
       if (!text.startsWith(quote, end + 1)) {
         return end + 1;
@@ -512,13 +1003,210 @@ abstract final class SqlEffect {
       at = end + 2;
     }
   }
+
+  /// The end of PostgreSQL's `E'...'`, whose quote is at [start] in [text]: a
+  /// backslash takes the next letter along, whatever the session has. Null when
+  /// it has none.
+  static int? _escaped(String text, int start) {
+    var at = start + 1;
+    while (at < text.length) {
+      if (text[at] == r'\') {
+        at += 2;
+      } else if (text[at] != "'") {
+        at++;
+      } else if (text.startsWith("'", at + 1)) {
+        at += 2;
+      } else {
+        return at + 1;
+      }
+    }
+    return null;
+  }
 }
 
 /// A word of a statement, `''` for one whose name says nothing, and whether a
-/// parenthesis follows it.
+/// parenthesis follows it, or is open around it.
 final class _Word {
-  const _Word(this.text, {required this.isCalled});
+  const _Word(this.text, {this.isCalled = false, this.isWithin = false});
 
   final String text;
   final bool isCalled;
+  final bool isWithin;
+}
+
+/// What a statement does to the transaction it is sent in, as its text says
+/// ([SqlEffect.endSteps]).
+enum EndStepKind {
+  /// Nothing.
+  none,
+
+  /// `COMMIT`; with none open it does nothing.
+  saves,
+
+  /// `COMMIT AND CHAIN`.
+  savesAndBegins,
+
+  /// `ROLLBACK`.
+  rollsBack,
+
+  /// `ROLLBACK AND CHAIN`.
+  rollsBackAndBegins,
+
+  /// `ROLLBACK TO` a savepoint.
+  goesBack,
+
+  /// `BEGIN`: MySQL and MariaDB commit what is open first.
+  begins,
+
+  /// A `CREATE` and the like on MySQL and MariaDB: it commits what is open.
+  changesSchema,
+
+  /// SQLite's `SAVEPOINT`, which begins a transaction where none is open.
+  setsSavepoint,
+
+  /// SQLite's `RELEASE`, which saves and ends the transaction that a savepoint
+  /// began.
+  releases,
+
+  /// It may end the transaction, and saves it then.
+  maySave,
+
+  /// It may end the transaction in either way: a procedure, or what cannot be
+  /// read.
+  mayEnd,
+}
+
+/// One statement of [EndSteps].
+final class EndStep {
+  /// See the fields.
+  const EndStep(
+    this.kind, {
+    this.name,
+    this.savepoint,
+    this.hasRollback = false,
+    this.mayChain = false,
+  });
+
+  final EndStepKind kind;
+
+  /// Its words in capitals; null when they cannot be read.
+  final String? name;
+
+  /// The savepoint it sets, releases or goes back to, in lower case; null when
+  /// it cannot be read. Not for an error: the application has named it.
+  final String? savepoint;
+
+  /// Whether this is text that cannot be read, in which a `ROLLBACK` seems to
+  /// stand as a statement: the last end, also with nothing open before it.
+  final bool hasRollback;
+
+  /// Whether this is text that cannot be read, in which a `ROLLBACK AND CHAIN`
+  /// seems to stand: a transaction is open before that and behind it, and not
+  /// the same.
+  final bool mayChain;
+
+  /// Whether it neither ends a transaction nor begins one.
+  bool get endsNothing =>
+      kind == EndStepKind.none || kind == EndStepKind.goesBack;
+
+  /// Whether a transaction may be open behind it that was not before.
+  bool get mayBegin => switch (kind) {
+    EndStepKind.savesAndBegins ||
+    EndStepKind.rollsBackAndBegins ||
+    EndStepKind.begins ||
+    EndStepKind.setsSavepoint ||
+    EndStepKind.maySave ||
+    EndStepKind.mayEnd => true,
+    _ => false,
+  };
+
+  /// Whether it can end a transaction in a way that saves nothing.
+  bool get mayRollBack => switch (kind) {
+    EndStepKind.rollsBack ||
+    EndStepKind.rollsBackAndBegins ||
+    EndStepKind.mayEnd => true,
+    _ => false,
+  };
+}
+
+/// See [SqlEffect.endSteps].
+final class EndSteps {
+  /// See the fields.
+  const EndSteps(this.all, {this.rest});
+
+  /// One for each statement, without those that are empty; a last one for
+  /// [rest].
+  final List<EndStep> all;
+
+  /// What could not be read; null when all was.
+  final String? rest;
+
+  /// Whether none of [all] ends a transaction or begins one.
+  bool get endNothing => all.every((step) => step.endsNothing);
+
+  /// How many of [all] stand for one statement each.
+  int get read => all.length - (rest == null ? 0 : 1);
+
+  /// That of the statement at [index], when it was read.
+  EndStep? at(int index) => index < read ? all[index] : null;
+
+  /// Whether the statement at [index] went back to a savepoint only, when the
+  /// server has answered it with the tag of a `ROLLBACK`. Null when nobody can
+  /// say.
+  bool? isRollbackTo(int index) {
+    if (at(index) case final step?) {
+      return step.kind == EndStepKind.goesBack;
+    }
+    // Mostly all that are left are of one kind.
+    final kinds = {
+      for (final one in _rollback.allMatches(rest ?? '')) one[1] != null,
+    };
+    return kinds.length == 1 ? kinds.single : null;
+  }
+
+  /// Whether a transaction may be open behind [rest] that was not before it.
+  bool get restMayBegin => _opening.hasMatch(rest ?? '');
+
+  /// Whether [rest] looks as if it rolled back and began another transaction,
+  /// so that one is open before it and after it.
+  bool get mayReplace => _isBehindRollback(_opening, rest ?? '');
+
+  /// The same in one statement, where the state behind each is known.
+  static bool _mayChain(String text) => _isBehindRollback(_chain, text);
+
+  static bool _hasRollback(String text) => _isBehindRollback(_any, text);
+
+  /// Whether [what] stands behind a `ROLLBACK` that is not one to a savepoint.
+  static bool _isBehindRollback(RegExp what, String text) {
+    for (final one in _rollback.allMatches(text)) {
+      if (one[1] == null) {
+        return what.hasMatch(text.substring(one.end));
+      }
+    }
+    return false;
+  }
+
+  /// A `ROLLBACK` at the begin of a statement: behind the end of another or of
+  /// a comment, or within a comment that MySQL runs. Group 1 is there for one
+  /// that goes back to a savepoint; one behind a comment in a comment does not
+  /// count as that, for PostgreSQL has another end for it than MySQL.
+  static final RegExp _rollback = RegExp(
+    r'(?:^|;|\*/|[\r\n]|/\*M?!\d*)\s*(?:rollback|abort)\b'
+    '($_blank+(?:(?:work|transaction)$_blank+)?to\\b)?',
+    caseSensitive: false,
+  );
+
+  static const String _blank =
+      r'(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*))*\*/|(?:--|#)[^\r\n]*[\r\n])';
+
+  /// Wherever it stands, and also as `NO CHAIN`: a semicolon or a `no` before it
+  /// may be one of a comment, for this is about a text that cannot be read.
+  static final RegExp _chain = RegExp(r'\bchain\b', caseSensitive: false);
+
+  static final RegExp _any = RegExp('');
+
+  static final RegExp _opening = RegExp(
+    r'\b(?:chain|begin|start|savepoint)\b',
+    caseSensitive: false,
+  );
 }

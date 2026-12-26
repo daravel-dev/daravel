@@ -298,6 +298,25 @@ void main() {
       expect(temp.listSync(), isEmpty);
     });
 
+    test('a part header that is not UTF-8 answers 400', () async {
+      // As a client writes the name `café.txt` in Latin-1.
+      final body = latin1.encode(
+        '--$boundary\r\nContent-Disposition: form-data; name="doc"; '
+        'filename="caf\xe9.txt"\r\n\r\nx\r\n--$boundary--\r\n',
+      );
+      await expectLater(
+        parseMultipart(Stream.value(body), boundary, tempDirectory: temp),
+        throwsA(
+          isA<BadRequestHttpException>().having(
+            (e) => e.message,
+            'message',
+            'Malformed multipart body: a part header is not UTF-8.',
+          ),
+        ),
+      );
+      expect(temp.listSync(), isEmpty);
+    });
+
     test('a complete body in any chunking still parses', () async {
       final content = List<int>.filled(3000, 7);
       final whole = <int>[
@@ -322,5 +341,64 @@ void main() {
         }
       }
     });
+
+    test('a body may end without a CRLF and go on after its end '
+        '(RFC 2046 §5.1.1), however it is cut', () async {
+      const field =
+          '--$boundary\r\nContent-Disposition: form-data; name="title"\r\n\r\n'
+          'Report\r\n';
+      for (final parts in ['', field]) {
+        for (final after in ['', '\r\n', '\r\n\r\n', '\r\nmore', '\n']) {
+          final whole = utf8.encode('$parts--$boundary--$after');
+          for (var cut = 0; cut <= whole.length; cut++) {
+            final result =
+                await parseMultipart(
+                  Stream.fromIterable([
+                    whole.sublist(0, cut),
+                    whole.sublist(cut),
+                  ]),
+                  boundary,
+                  tempDirectory: temp,
+                ).timeout(
+                  const Duration(seconds: 5),
+                  onTimeout: () => fail('No end: ${[parts, after, cut]}'),
+                );
+            expect(
+              result.fields,
+              parts.isEmpty ? isEmpty : {'title': 'Report'},
+            );
+          }
+        }
+      }
+    });
+  });
+
+  test('one file more than allowed answers 400, and none is left', () async {
+    final temp = Directory.systemTemp.createTempSync('daravel_files_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    Future<MultipartBody> parse(int files, {String name = 'a.txt'}) {
+      final parts = [
+        for (var i = 0; i < files; i++)
+          '--b\r\nContent-Disposition: form-data; name="f$i"; '
+              'filename="$name"\r\n\r\nx\r\n',
+      ];
+      return parseMultipart(
+        Stream.value(utf8.encode('${parts.join()}--b--\r\n')),
+        'b',
+        limits: const MultipartLimits(maxFiles: 2),
+        tempDirectory: temp,
+      );
+    }
+
+    for (final file in (await parse(2)).files) {
+      await file.delete();
+    }
+    await expectLater(parse(3), throwsA(isA<BadRequestHttpException>()));
+    expect(temp.listSync(), isEmpty);
+
+    // Only `filename*` is written as a charset, two quotes and the name.
+    final odd = (await parse(1, name: "it''s%20it.txt")).files.single;
+    expect(odd.clientName, "it''s%20it.txt");
+    await odd.delete();
   });
 }

@@ -75,6 +75,18 @@ void main() {
     await SchemaBuilder(await connect(url).executor()).dropAllTables();
   });
 
+  /// Gives the sessions that are opened from now on [setting], until the test
+  /// ends. On this file's database and not on the role, which every file that
+  /// runs beside it logs in with.
+  Future<void> forNewSessions(String setting, String value) async {
+    final database = Uri.parse(url).path.substring(1);
+    await connect(url)
+        .statement("ALTER DATABASE $database SET $setting = '$value'");
+    addTearDown(
+      () => connect(url).statement('ALTER DATABASE $database RESET $setting'),
+    );
+  }
+
   test(
     'a migration with a COMMIT of its own goes on, and is recorded',
     () async {
@@ -215,14 +227,7 @@ void main() {
     'the idle and transaction timeouts of the server do not end it',
     () async {
       final admin = connect(url);
-      await admin.statement(
-        "ALTER ROLE CURRENT_USER SET idle_in_transaction_session_timeout = '300ms'",
-      );
-      addTearDown(
-        () => connect(url).statement(
-          'ALTER ROLE CURRENT_USER RESET idle_in_transaction_session_timeout',
-        ),
-      );
+      await forNewSessions('idle_in_transaction_session_timeout', '300ms');
       final db = connect(url);
       await Migrator(db, const []).locked(() async {
         await Future<void>.delayed(const Duration(milliseconds: 900));
@@ -326,15 +331,7 @@ void main() {
       for (final empty in [true, false]) {
         test('the next release waits, and leaves it out: $isolation, '
             '`migrations` ${empty ? 'empty' : 'filled'}', () async {
-          await admin.statement(
-            "ALTER ROLE CURRENT_USER SET default_transaction_isolation = "
-            "'$isolation'",
-          );
-          addTearDown(
-            () => connect(url).statement(
-              'ALTER ROLE CURRENT_USER RESET default_transaction_isolation',
-            ),
-          );
+          await forNewSessions('default_transaction_isolation', isolation);
           if (!empty) {
             await Migrator(admin, [_Do('before', () async {})]).run();
           }

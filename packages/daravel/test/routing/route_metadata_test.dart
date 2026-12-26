@@ -88,6 +88,36 @@ void main() {
       expect((properties['tags']! as Map)['maxItems'], 3);
     });
 
+    test('in beside array is about each element', () {
+      final properties =
+          rulesToJsonSchema({
+                'tags': 'array|in:a,b',
+                'ids': 'array|in:c,d',
+                'ids.*': 'string',
+                'name': 'in:a,b',
+              })['properties']!
+              as Map<String, Object?>;
+      expect(properties['tags'], {
+        'type': ['array', 'object'],
+        'items': {
+          'enum': ['a', 'b'],
+        },
+        'additionalProperties': {
+          'enum': ['a', 'b'],
+        },
+      });
+      expect(properties['ids'], {
+        'type': 'array',
+        'items': {
+          'enum': ['c', 'd'],
+          'type': 'string',
+        },
+      });
+      expect(properties['name'], {
+        'enum': ['a', 'b'],
+      });
+    });
+
     test('dotted keys nest objects and * becomes array items', () {
       final schema = rulesToJsonSchema({
         'address.city': 'required|string',

@@ -43,6 +43,30 @@ pub struct Sock {
     pub written: usize,
 }
 
+/// What a client was told: an answer, without its `x`, and how many those are.
+#[derive(Default, Hash)]
+pub struct Told {
+    text: Vec<u8>,
+    x: usize,
+}
+
+impl Told {
+    /// Whether its lines say that this is the last.
+    pub fn is_last(&self) -> bool {
+        self.text.windows(17).any(|w| w == b"connection: close")
+    }
+    /// Whether it is all there, by its own lines.
+    pub fn is_whole(&self) -> bool {
+        let Some(head) = self.text.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+        let (lines, body) = self.text.split_at(head + 4);
+        let lines = std::str::from_utf8(lines).unwrap();
+        match lines.split("content-length: ").nth(1) {
+            Some(n) => n.split("\r\n").next().unwrap().parse() == Ok(body.len() + self.x),
+            None => body.ends_with(b"\r\n0\r\n\r\n"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct World {
     pub socks: BTreeMap<u32, Sock>,
@@ -56,6 +80,23 @@ pub struct World {
     pub got: BTreeMap<u32, usize>,
     /// When the core ended its side of each. It stays, too.
     pub shut: BTreeMap<u32, u64>,
+    /// The last answer that the core wrote to each. It stays, too.
+    pub told: BTreeMap<u32, Told>,
+    /// How many clients the system gave to the core.
+    pub accepted: u64,
+    /// The poll takes no socket the next time it is asked to, and whom that met.
+    pub fails: bool,
+    pub failed: Vec<u32>,
+    /// The next call that reads is interrupted.
+    pub interrupts: bool,
+    /// For one step, whoever is accepted has just left, others keep coming, and
+    /// each look is interrupted. How often that was, and at whom nobody could
+    /// look, and how much there was to be seen.
+    pub storms: bool,
+    pub in_vain: usize,
+    /// How often all that waits for Dart was looked through in one step.
+    pub searches: usize,
+    pub unseen: Vec<(u32, usize)>,
     /// Those with an event, in the order they got it.
     pub ready: VecDeque<u32>,
     pub now: u64,
@@ -67,10 +108,24 @@ pub fn with<T>(f: impl FnOnce(&mut World) -> T) -> T {
     WORLD.with(|w| f(&mut w.borrow_mut()))
 }
 
+/// `ENOSPC`: the user has as many watches as the system allows.
+pub const NO_ROOM: i32 = 28;
 /// What a peer's reads make room for.
 pub const ROOM: usize = 200;
 
+/// A call that fails so often in one step is tried for ever.
+pub const FOR_EVER: usize = 1000;
+/// What an accept of a storm takes, in milliseconds.
+const SLOW: u64 = 300;
+
 impl World {
+    /// Whether a call fails in a storm. The last one does not, so that there is
+    /// an end to it.
+    fn fails_in_storm(&mut self) -> bool {
+        let fails = self.storms && self.in_vain < FOR_EVER;
+        self.in_vain += fails as usize;
+        fails
+    }
     fn add(&mut self, stage: Stage) -> u32 {
         self.next += 1;
         let sock = Sock {
@@ -189,11 +244,16 @@ pub mod mio {
 
     pub trait Source {
         fn token(&mut self, token: Option<usize>, watched: bool);
+        fn id(&self) -> u32;
     }
 
     pub struct Registry(());
     impl Registry {
         pub fn register(&self, s: &mut impl Source, token: Token, i: Interest) -> io::Result<()> {
+            if super::with(|w| std::mem::take(&mut w.fails)) {
+                super::with(|w| w.failed.push(s.id()));
+                return Err(io::Error::from_raw_os_error(super::NO_ROOM));
+            }
             s.token(Some(token.0), i.0 & 2 != 0);
             Ok(())
         }
@@ -312,9 +372,16 @@ pub mod mio {
     }
 
     pub mod net {
-        use super::super::{Sock, Stage, World, with};
+        use super::super::{Sock, Stage, Told, World, with};
         use std::io::{self, ErrorKind, IoSlice, Read, Write};
         use std::net::{Shutdown, SocketAddr};
+
+        fn interrupted() -> io::Result<()> {
+            match with(|w| std::mem::take(&mut w.interrupts)) {
+                true => Err(ErrorKind::Interrupted.into()),
+                false => Ok(()),
+            }
+        }
 
         pub struct TcpStream(pub u32);
 
@@ -344,6 +411,11 @@ pub mod mio {
                 }))
             }
             pub fn peek(&self, to: &mut [u8]) -> io::Result<usize> {
+                interrupted()?;
+                if with(|w| w.fails_in_storm()) {
+                    with(|w| w.unseen.push((self.0, w.socks[&self.0].inbox.len())));
+                    return Err(ErrorKind::Interrupted.into());
+                }
                 if self.on(|s| s.inbox.is_empty())
                     && let Some(e) = self.take_error()?
                 {
@@ -371,6 +443,7 @@ pub mod mio {
         impl Read for TcpStream {
             fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
                 assert!(!to.is_empty(), "a read into nothing");
+                interrupted()?;
                 if self.on(|s| s.inbox.is_empty())
                     && let Some(e) = self.take_error()?
                 {
@@ -394,7 +467,15 @@ pub mod mio {
             fn write(&mut self, b: &[u8]) -> io::Result<usize> {
                 let (n, id) = (self.takes(b)?, self.0);
                 let x = b[..n].iter().filter(|b| **b == b'x').count();
-                with(|w| *w.got.entry(id).or_default() += x);
+                with(|w| {
+                    *w.got.entry(id).or_default() += x;
+                    let told = w.told.entry(id).or_default();
+                    if b.starts_with(b"HTTP/") {
+                        *told = Told::default();
+                    }
+                    told.text.extend(b[..n].iter().filter(|b| **b != b'x'));
+                    told.x += x;
+                });
                 Ok(n)
             }
             fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -442,14 +523,24 @@ pub mod mio {
                     }
                 });
             }
+            fn id(&self) -> u32 {
+                self.0
+            }
         }
 
         pub struct TcpListener(pub ());
 
         impl TcpListener {
             pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+                if with(|w| w.fails_in_storm()) {
+                    with(|w| w.now += super::super::SLOW);
+                    return Err(ErrorKind::ConnectionAborted.into());
+                }
                 match with(|w: &mut World| w.waiting.pop_front()) {
-                    Some(id) => Ok((TcpStream(id), ([127, 0, 0, 1], 1).into())),
+                    Some(id) => {
+                        with(|w| w.accepted += 1);
+                        Ok((TcpStream(id), ([127, 0, 0, 1], 1).into()))
+                    }
                     None => Err(ErrorKind::WouldBlock.into()),
                 }
             }
@@ -463,6 +554,9 @@ pub mod mio {
                     w.listener = token;
                     w.listener_ready = token.is_some() && !w.waiting.is_empty();
                 });
+            }
+            fn id(&self) -> u32 {
+                0
             }
         }
     }

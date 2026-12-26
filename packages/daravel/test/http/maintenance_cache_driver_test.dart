@@ -655,16 +655,18 @@ void main() {
           checkInterval: Duration.zero,
         );
         expect(await send(middleware), 200);
+        final answer = Completer<void>();
         driver
-          ..delay = const Duration(milliseconds: 600)
+          ..held = answer.future
           ..failing = true;
-        final watch = Stopwatch()..start();
         for (var i = 0; i < 5; i++) {
           expect(await send(middleware), 200);
         }
-        expect(watch.elapsed, lessThan(const Duration(milliseconds: 300)));
+        // All were served, and the read has no answer yet.
         expect(driver.reads, 2, reason: 'one read in flight at a time');
-        await Future<void>.delayed(const Duration(milliseconds: 700));
+        answer.complete();
+        await pumpEventQueue();
+        expect(await send(middleware), 200, reason: 'the last state holds');
       },
     );
 
@@ -876,6 +878,9 @@ final class _FlakyDriver implements MaintenanceModeDriver {
   bool failing = false;
   bool throwAtOnce = false;
   Duration delay = Duration.zero;
+
+  /// While it is set, a read has its answer only once this is done.
+  Future<void>? held;
   Map<String, Object?>? state;
   int reads = 0;
 
@@ -898,7 +903,7 @@ final class _FlakyDriver implements MaintenanceModeDriver {
       // Before any future exists, as a resolver that throws does.
       throw StateError('cache store not defined');
     }
-    return Future<void>.delayed(delay).then((_) {
+    return (held ?? Future<void>.delayed(delay)).then((_) {
       if (failing) {
         throw const SocketException('cache unreachable');
       }

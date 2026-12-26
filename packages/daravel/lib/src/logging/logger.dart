@@ -12,6 +12,7 @@ import 'context.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/exceptions.dart';
+import '../foundation/file_mutex.dart';
 import '../foundation/loggable.dart';
 import '../foundation/url_redaction.dart';
 
@@ -548,6 +549,7 @@ final class DailyFileHandler implements LogHandler {
   }
 
   RandomAccessFile? _file;
+  FileMutex? _turns;
   String? _currentDate;
   DateTime? _retryAt;
   bool _failing = false;
@@ -578,6 +580,11 @@ final class DailyFileHandler implements LogHandler {
   /// Runs in the queue's loop only, one call at a time.
   Future<void> _writeTo(Uint8List bytes, Object? target) async {
     var path = target! as String;
+    // That of the day before is closed below, wherever it is now.
+    if (_file case final open?
+        when p.basename(path) == _name(open) && await _isMoved(open)) {
+      await _letGo(open.path);
+    }
     if (_root != null) {
       final place = await _place(opening: p.basename(path) != _name(_file));
       if (place == null) {
@@ -600,6 +607,7 @@ final class DailyFileHandler implements LogHandler {
       try {
         await Directory(p.dirname(path)).create(recursive: true);
         file = await File(path).open(mode: FileMode.append);
+        _turns = await _turnsOf(file.path);
         if (_root != null) {
           _follow();
         }
@@ -609,6 +617,9 @@ final class DailyFileHandler implements LogHandler {
       }
       _file = file;
       _currentDate = path;
+      _looked
+        ..reset()
+        ..start();
       _retryAt = null;
       if (_failing) {
         _failing = false;
@@ -617,12 +628,125 @@ final class DailyFileHandler implements LogHandler {
       _prune(p.dirname(path));
     }
     try {
-      await file.writeFrom(bytes);
+      await _atTheEnd(file, bytes);
     } catch (error) {
       _fail(path, error);
       await _closeFile();
       rethrow;
     }
+  }
+
+  /// Writes [bytes] behind what is in [file] now. [FileMode.append] goes to
+  /// the end once, when the file is opened, and the other isolates and
+  /// processes of the server write the same file: without a turn for each,
+  /// they write over the lines of one another.
+  Future<void> _atTheEnd(RandomAccessFile file, Uint8List bytes) async {
+    final turns = _turns;
+    var mine = false;
+    try {
+      mine = turns != null && await turns.lock(_turnTimeout);
+    } on FileSystemException {
+      // No locks to be had here (some network file systems): without one.
+    }
+    try {
+      final end = await file.length();
+      if (end != _end) {
+        if (await _isTorn(file, end)) {
+          bytes = Uint8List.fromList([0x0a, ...bytes]);
+        }
+        await file.setPosition(end);
+      }
+      await file.writeFrom(bytes);
+      _end = end + bytes.length;
+    } finally {
+      if (mine) {
+        await turns!.unlock();
+      }
+    }
+  }
+
+  /// Since the last look at whether [_file] is still where it was opened.
+  final Stopwatch _looked = Stopwatch();
+
+  /// Whether the path of [file], the open one, leads to it no more: somebody
+  /// deleted it, or a `logrotate` moved it away. It would take every line until
+  /// the next day, and nobody would read them. Looked at once a second at most.
+  Future<bool> _isMoved(RandomAccessFile file) async {
+    if (_looked.elapsed < const Duration(seconds: 1)) {
+      return false;
+    }
+    _looked.reset();
+    // Nothing here tells two files apart but their lengths. This one only
+    // grows, by the lines of the other writers too; a wrong guess opens the
+    // same file again.
+    final int before, after;
+    final FileStat there;
+    try {
+      before = await file.length();
+      there = await File(file.path).stat();
+      after = await file.length();
+    } on FileSystemException {
+      return true;
+    }
+    return there.type == FileSystemEntityType.notFound ||
+        // Windows does not keep the length of an open file up to date there.
+        !Platform.isWindows && (there.size < before || there.size > after);
+  }
+
+  bool _astray = false;
+
+  /// Closes the file that is no longer at [path], once a new one can be opened
+  /// there. Until then it takes the lines: it may be there still, in a
+  /// directory that belongs to somebody else now.
+  Future<void> _letGo(String path) async {
+    final root = _root;
+    if (root == null || await Directory(root).exists()) {
+      try {
+        await Directory(p.dirname(path)).create(recursive: true);
+        await (await File(path).open(mode: FileMode.append)).close();
+      } on FileSystemException catch (error) {
+        if (!_astray) {
+          _astray = true;
+          _notice(
+            '[daravel] Cannot open log file $path again: $error. Log lines go '
+            'on to the file that was opened there before.',
+          );
+        }
+        return;
+      }
+    }
+    _astray = false;
+    await _closeFile();
+  }
+
+  static Future<FileMutex?> _turnsOf(String path) async {
+    try {
+      return await FileMutex.open(File(path), slot: _turnByte);
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// The byte of the log file that is locked for a turn: behind any log.
+  static const int _turnByte = 1 << 40;
+
+  /// Who waits longer for its turn, since another process was stopped in the
+  /// middle of its own, writes without one.
+  static const Duration _turnTimeout = Duration(seconds: 2);
+
+  /// Where the last write of this handler ended. When [_file] ends elsewhere
+  /// now, somebody else wrote the last line.
+  int? _end;
+
+  /// Whether [file] ends at [end] inside a line: a full disk or a kill cut
+  /// the last write short. The next line would continue it, and be lost as
+  /// well.
+  static Future<bool> _isTorn(RandomAccessFile file, int end) async {
+    if (end == 0) {
+      return false;
+    }
+    await file.setPosition(end - 1);
+    return await file.readByte() != 0x0a;
   }
 
   static String? _name(RandomAccessFile? file) =>
@@ -674,9 +798,13 @@ final class DailyFileHandler implements LogHandler {
 
   Future<void> _closeFile() async {
     final file = _file;
+    final turns = _turns;
     _file = null;
+    _turns = null;
+    _end = null;
     _currentDate = null;
     try {
+      await turns?.close();
       await file?.close();
     } catch (_) {
       // Already broken; nothing more to flush.

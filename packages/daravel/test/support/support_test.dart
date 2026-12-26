@@ -30,8 +30,37 @@ void main() {
         Str.headline('email_notification_sent'),
         'Email Notification Sent',
       );
+      expect(Str.headline('steve_jobs-foo bar'), 'Steve Jobs Foo Bar');
+      expect(Str.headline('fooBar baz'), 'Foobar Baz');
+      expect(Str.headline('foo_barBaz'), 'Foo Bar Baz');
+      expect(Str.headline('myPDF'), 'My P D F');
+      expect(Str.headline('hello (world)'), 'Hello (World)');
+      expect(Str.headline(' -a '), 'A');
       expect(Str.ucfirst('daravel'), 'Daravel');
       expect(Str.lcfirst('Daravel'), 'daravel');
+    });
+
+    test('snake and kebab of words in lower case', () {
+      expect(Str.snake('foo bar'), 'foo_bar');
+      expect(Str.kebab(' foo \t bar baz '), 'foo-bar-baz');
+      expect(Str.snake('foo_bar baz'), 'foo_bar_baz');
+      expect(Str.snake('foo-bar'), 'foo-bar');
+      expect(Str.snake(' '), '');
+    });
+
+    test('title begins a word after anything but a letter', () {
+      for (final MapEntry(:key, :value) in {
+        '(hello) [world] "x"': '(Hello) [World] "X"',
+        'a/b_c-d a@b': 'A/B_C-D A@B',
+        '1st 2ND 1e3': '1St 2Nd 1E3',
+        'ab😀cd 中a': 'Ab😀Cd 中A',
+        // These end no word.
+        "don't DON’T o'neil 'tis": "Don't Don’t O'neil 'Tis",
+        'example.com a:b': 'Example.com A:b',
+        'e\u0301tat': 'E\u0301tat',
+      }.entries) {
+        expect(Str.title(key), value);
+      }
     });
 
     test('slug', () {
@@ -60,6 +89,12 @@ void main() {
       expect(Str.squish('  laravel    framework  '), 'laravel framework');
       expect(Str.start('this/string', '/'), '/this/string');
       expect(Str.finish('this/string', '/'), 'this/string/');
+      expect(Str.start('//this//string', '/'), '/this//string');
+      expect(Str.finish('this//string//', '/'), 'this//string/');
+      expect(Str.start('ababc', 'ab'), 'abc');
+      expect(Str.finish('aaa', 'aa'), 'aaa');
+      expect(Str.start('///', '/'), '/');
+      expect(Str.start('a', '') + Str.finish('b', ''), 'ab');
       expect(Str.replaceFirst('the', 'a', 'the quick the'), 'a quick the');
       expect(Str.replaceLast('the', 'a', 'the quick the'), 'the quick a');
       expect(Str.padBoth('James', 10, '_'), '__James___');

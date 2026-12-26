@@ -69,6 +69,62 @@ void main() {
     await ready;
   });
 
+  for (final refusal in [
+    "NOPERM User app has no permissions to access the 'c' channel",
+    "ERR unknown command 'SUBSCRIBE', with args beginning with: 'c'",
+  ]) {
+    test('refused: $refusal', () async {
+      redis.answer = (args, _) =>
+          args.first == 'SUBSCRIBE' ? '-$refusal' : null;
+      final subscription = client.subscribe(['c']);
+      await expectLater(
+        subscription.ready.timeout(_bound),
+        throwsA(
+          isA<RedisCommandException>().having(
+            (error) => error.message,
+            'message',
+            refusal,
+          ),
+        ),
+      );
+      // It asks again, and hears the messages once it may.
+      final heard = subscription.messages.first;
+      var tries = 0;
+      redis.answer = (args, connection) {
+        if (args.first != 'SUBSCRIBE' || tries++ > 0) return null;
+        return '*3\r\n\$9\r\nsubscribe\r\n\$1\r\nc\r\n:1\r\n'
+            '*3\r\n\$7\r\nmessage\r\n\$1\r\nc\r\n\$2\r\nhi';
+      };
+      expect((await heard.timeout(_bound)).payload, 'hi');
+      await subscription.cancel();
+    });
+  }
+
+  test('refused for now only: it waits', () async {
+    var tries = 0;
+    redis.answer = (args, _) => args.first != 'SUBSCRIBE'
+        ? null
+        : tries++ == 0
+        ? '-LOADING Redis is loading the dataset in memory'
+        : '*3\r\n\$9\r\nsubscribe\r\n\$1\r\nc\r\n:1';
+    final subscription = client.subscribe(['c']);
+    await subscription.ready.timeout(_bound);
+    expect(tries, 2);
+    await subscription.cancel();
+  });
+
+  test('refused, and nobody waits for it: no uncaught error', () async {
+    redis.answer = (args, _) => args.first == 'SUBSCRIBE' ? '-NOPERM no' : null;
+    final errors = <Object>[];
+    await runZonedGuarded(() async {
+      final subscription = client.subscribe(['c']);
+      await asked();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await subscription.cancel();
+    }, (error, _) => errors.add(error));
+    expect(errors, isEmpty);
+  });
+
   test('nobody waits for it: cancelling is no uncaught error', () async {
     final errors = <Object>[];
     await runZonedGuarded(() async {
@@ -104,6 +160,61 @@ void main() {
       await first.cancel();
       await client.close();
       await Future.wait(waits);
+    },
+    tags: ['integration'],
+    skip: url == null || url.isEmpty,
+  );
+
+  // A user made with `~* +@all` alone has no channel, since Redis 7.
+  test(
+    'against Redis: the relay of broadcasts says that its user has no right '
+    'to the channel, and starts once it has',
+    () async {
+      final config = RedisConnectionConfig.fromUrl(url!);
+      final admin = RedisClient(config);
+      addTearDown(admin.close);
+      final user = 'daravel_relay_${DateTime.now().microsecondsSinceEpoch}';
+      Future<void> allow(List<String> rules) =>
+          admin.command(['ACL', 'SETUSER', user, ...rules]);
+      await allow(['on', '>secret', '~*', '+@all', 'resetchannels']);
+      addTearDown(() => admin.command(['ACL', 'DELUSER', user]));
+      final client = RedisClient(
+        RedisConnectionConfig(
+          host: config.host,
+          port: config.port,
+          database: config.database,
+          username: user,
+          password: 'secret',
+        ),
+      );
+      final prefix = '$user:';
+      addTearDown(() async {
+        await allow(['allchannels']);
+        await for (final key in client.scan(match: '$prefix*')) {
+          await client.del([key]);
+        }
+        await client.close();
+      });
+      final relay = RedisBroadcastRelay(
+        client,
+        state: RedisChannelState(client, server: 'one', prefix: prefix),
+        prefix: prefix,
+      );
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          relay.start((_, _) {}).timeout(_bound),
+          throwsA(
+            isA<RedisCommandException>().having(
+              (e) => e.code,
+              'code',
+              'NOPERM',
+            ),
+          ),
+        );
+      }
+      await allow(['allchannels']);
+      await relay.start((_, _) {}).timeout(_bound);
+      await relay.close();
     },
     tags: ['integration'],
     skip: url == null || url.isEmpty,

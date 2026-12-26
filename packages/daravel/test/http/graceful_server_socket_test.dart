@@ -155,6 +155,135 @@ void main() {
     await socket.finish();
   });
 
+  group('the next are handed on', () {
+    late SlowToClose slow;
+    late GracefulServerSocket socket;
+    late List<Socket> taken;
+    var kept = 0;
+
+    /// 100 connect at once, and [taken] are the first of them.
+    Future<void> connect() async {
+      kept = 0;
+      slow = SlowToClose()..closed.complete();
+      socket = await slow.boundBy(
+        () => GracefulServerSocket.bind('127.0.0.1', 0, heardAgain: () => kept),
+      );
+      addTearDown(socket.finish);
+      taken = [];
+      socket.listen(taken.add);
+      for (var n = 0; n < 100; n++) {
+        slow.connections.add(_Connection());
+      }
+      while (taken.isEmpty) {
+        await Future<void>.value();
+      }
+      while (socket.accepted < 100) {
+        await Future<void>.value();
+      }
+    }
+
+    /// The timers of [withoutTime], for a test to let one fire.
+    final timers = <void Function()>[];
+
+    /// Runs [body] where no time goes by: a timer that waits never fires.
+    Future<void> withoutTime(Future<void> Function() body) => runZoned(
+      body,
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, delay, run) {
+          if (delay > Duration.zero) {
+            timers.add(run);
+          }
+          return parent.createTimer(
+            zone,
+            delay > Duration.zero ? const Duration(hours: 1) : delay,
+            run,
+          );
+        },
+      ),
+    );
+
+    Future<void> turn() => Future<void>.delayed(Duration.zero);
+
+    test('as soon as the last were heard, with no time in between', () async {
+      await withoutTime(() async {
+        await connect();
+        const portion = GracefulServerSocket.portion;
+        for (var all = portion; all < 100; all += portion) {
+          expect(taken, hasLength(all));
+          for (var n = 1; n < portion; n++) {
+            socket.heard(taken[all - n]);
+          }
+          await turn();
+          await turn();
+          expect(taken, hasLength(all), reason: 'one has not been heard');
+          socket.heard(taken[all - portion]);
+          expect(taken, hasLength(all), reason: 'others have their turn first');
+          await turn();
+          await turn();
+          expect(taken, hasLength(min(100, all + portion)));
+        }
+      });
+    });
+
+    test('not because those of an earlier portion were heard', () async {
+      await withoutTime(() async {
+        await connect();
+        const portion = GracefulServerSocket.portion;
+        timers.last(); // The time of the first is over.
+        expect(taken, hasLength(portion));
+        await turn();
+        expect(taken, hasLength(2 * portion));
+        taken.take(portion).forEach(socket.heard);
+        await turn();
+        await turn();
+        expect(taken, hasLength(2 * portion));
+        taken.skip(portion).toList().forEach(socket.heard);
+        await turn();
+        await turn();
+        expect(taken, hasLength(3 * portion));
+      });
+    });
+
+    test('in their time while requests come on kept connections', () async {
+      await withoutTime(() async {
+        await connect();
+        kept++;
+        for (var n = 0; n < GracefulServerSocket.portion; n++) {
+          socket.heard(taken[n]);
+        }
+        await turn();
+        await turn();
+        expect(taken, hasLength(GracefulServerSocket.portion));
+      });
+    });
+
+    test('in their time where nobody is heard', () async {
+      await connect();
+      final clock = Stopwatch()..start();
+      while (taken.length < 100) {
+        expect(clock.elapsed, lessThan(const Duration(seconds: 10)));
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(clock.elapsedMilliseconds, greaterThanOrEqualTo(5));
+    });
+
+    test('by the stop alone once that has begun', () async {
+      await withoutTime(() async {
+        await connect();
+        final stopping = socket.stopAccepting(room: () => 60000);
+        for (var n = 0; n < GracefulServerSocket.portion; n++) {
+          socket.heard(taken[n]);
+        }
+        await turn();
+        await turn();
+        expect(taken, hasLength(GracefulServerSocket.portion));
+        // Its clock does not go on: it is ended here.
+        stopping.ignore();
+        await socket.finish();
+      });
+    });
+  });
+
   test('what waits to be handed on when it stops is handed on', () async {
     final socket = await GracefulServerSocket.bind(
       '127.0.0.1',

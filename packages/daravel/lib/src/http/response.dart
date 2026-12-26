@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import '../database/postgres/pg_time_text.dart';
 import '../foundation/clock.dart';
 import '../foundation/php.dart';
 import '../foundation/php_json_writer.dart';
@@ -606,6 +607,9 @@ final class Response {
     if (value is PhpObject) {
       return value.properties;
     }
+    if (pgTimeText(value) case final text?) {
+      return text;
+    }
     throw JsonUnsupportedObjectError(value);
   }
 
@@ -863,17 +867,18 @@ final class Response {
     required bool close,
   }) {
     final Headers wireHeaders;
-    if (headers.isChecked) {
+    if (headers.isPlain) {
       wireHeaders = isOwn && !headers.has('content-length')
           ? headers
           : (headers.copy()..remove('content-length'));
     } else {
-      // Its lists were handed out: what they hold now is checked again.
+      // Its lists were handed out: what they hold now is checked again. Or
+      // the bytes of a value are not its characters.
       wireHeaders = Headers();
       headers.forEachList((name, values) {
         if (name != 'content-length') {
           for (final value in values) {
-            wireHeaders.add(name, value);
+            wireHeaders.add(name, Headers.wireValue(name, value));
           }
         }
       });
@@ -939,14 +944,39 @@ final class Response {
   /// The status and the headers, but for the length.
   void _writeHead(HttpResponse out) {
     out.statusCode = status;
+    final isPlain = headers.isPlain;
     headers.forEachList((name, values) {
       if (name != 'content-length') {
         // Replace, never append: a value list inherited from the server's
         // default headers is shared with every other response. One `set`
         // validates the name once and replaces that list with the values.
-        out.headers.set(name, values);
+        if (isPlain) {
+          out.headers.set(name, values);
+        } else {
+          _setBytes(out.headers, name, [
+            for (final value in values) Headers.wireValue(name, value),
+          ]);
+        }
       }
     });
+  }
+
+  static final RegExp _pastAscii = RegExp('[\x80-\xff]');
+
+  /// Sets [name] to [values], a character a byte. `dart:io` refuses a value
+  /// with a byte past ASCII, yet writes one that is in the list it keeps:
+  /// it is given a stand-in, whose place in that list the value takes.
+  static void _setBytes(HttpHeaders out, String name, List<String> values) {
+    if (!values.any(_pastAscii.hasMatch)) {
+      out.set(name, values);
+      return;
+    }
+    out.set(name, [
+      for (final value in values) value.replaceAll(_pastAscii, '?'),
+    ]);
+    final kept = out[name]!;
+    // It keeps only the last of a header that may be there once.
+    kept.setRange(0, kept.length, values, values.length - kept.length);
   }
 
   /// No length and no chunks declared, for a status without a body.

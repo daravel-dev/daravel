@@ -23,12 +23,15 @@ final class ChaosProxy {
   /// Commands wait for the answer of the one before.
   Future<void> _last = Future<void>.value();
 
-  static Future<ChaosProxy> start(String host, int port) async {
+  /// In front of the server at [host] and [port]; it listens on [at], else on a
+  /// free port.
+  static Future<ChaosProxy> start(String host, int port, {int? at}) async {
     final directory = Directory.current.path;
     final process = await Process.start(Platform.resolvedExecutable, [
       p.join(directory, 'test', 'database', 'support', 'chaos_proxy.dart'),
       host,
       '$port',
+      if (at != null) '$at',
     ]);
     unawaited(process.stderr.forEach(stderr.add));
     final lines = StreamIterator(

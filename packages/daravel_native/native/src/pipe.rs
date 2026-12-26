@@ -9,7 +9,7 @@ use mio::net::TcpStream;
 use mio::{Interest, Token};
 
 use crate::batch::{Batch, Cx, Lane, Out, SCRATCH};
-use crate::http::Https;
+use crate::http::{End, Https};
 use crate::local;
 use crate::wire::Reader;
 
@@ -210,9 +210,12 @@ impl Pipes {
         let k = self.slot();
         let both = Interest::READABLE | Interest::WRITABLE;
         if let Err(e) = cx.registry.reregister(&mut sock, Self::token(k), both) {
+            // It has left HTTP and gets no word of that, nor any other answer.
+            http.census[End::Unwritten as usize] += 1;
             cx.batch.told(ENDED, id, code(&e), &[]);
             return Some(());
         }
+        http.census[End::Upgraded as usize] += 1;
         let _ = socket2::SockRef::from(&sock).set_keepalive(true);
         out.send(&mut sock, &[first]);
         // HTTP may have left something, or have seen the end.

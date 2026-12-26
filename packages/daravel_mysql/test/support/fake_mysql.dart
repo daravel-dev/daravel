@@ -48,11 +48,14 @@ final class FakeMySql {
   Future<void> Function(int? value) before = (_) async {};
 
   /// What a client that asks for something else than a value is told, if not
-  /// the usual.
+  /// the usual; with [MySqlReply.hangUp] its connection ends instead.
   List<int>? Function(int command, String text) other = (_, _) => null;
 
   /// The texts that came.
   final List<String> texts = [];
+
+  /// Whether each EXECUTE had the types of its parameters.
+  final List<bool> typed = [];
 
   /// How often it was asked to KILL a statement.
   int get kills => texts.where((text) => text.startsWith('KILL QUERY')).length;
@@ -92,6 +95,9 @@ final class FakeMySql {
 
 /// The packets of answers.
 abstract final class MySqlReply {
+  /// No answer: the connection ends.
+  static const List<int> hangUp = [-1];
+
   static List<int> packet(int sequence, List<int> payload) => [
     payload.length & 0xff,
     payload.length >> 8 & 0xff,
@@ -228,6 +234,10 @@ final class _Session {
         0x17 => body.last,
         _ => null,
       };
+      if (body[0] == 0x17) {
+        // Behind the command, the statement, two numbers and the NULLs.
+        _fake.typed.add(body[11] == 1);
+      }
       if (body[0] == 0x17 || body[0] == 0x0e) {
         if (!isCounted) {
           isCounted = true;
@@ -277,7 +287,12 @@ final class _Session {
           break;
         case _:
           _fake.texts.add(text);
-          _socket.add(_fake.other(command, text) ?? _usual(command, text));
+          final reply = _fake.other(command, text) ?? _usual(command, text);
+          if (identical(reply, MySqlReply.hangUp)) {
+            _socket.destroy();
+          } else {
+            _socket.add(reply);
+          }
       }
     } on Object {
       // The client has gone.

@@ -67,6 +67,25 @@ void main() {
     );
   });
 
+  test('a record of another type or class beside the MX is no target', () {
+    for (final (at, value) in const [(3, 5), (5, 3)]) {
+      final packet = answer(
+        query,
+        records: [
+          mxData(labels('other.example.com')),
+          mxData(labels('mx1.example.com')),
+        ],
+      );
+      packet[query.length + at] = value; // A CNAME; the class CH.
+      expect(
+        parse(packet),
+        isA<MxRecords>().having((r) => r.targets, 'targets', [
+          'mx1.example.com',
+        ]),
+      );
+    }
+  });
+
   test('a null MX is the empty target; NXDOMAIN is no MX', () {
     expect(
       (parse(

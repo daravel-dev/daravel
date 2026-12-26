@@ -2,6 +2,7 @@
 // dart:io on purpose. What it does not know is a failure.
 import 'dart:convert';
 
+import 'differential.dart';
 import 'differential_cases.dart';
 import 'differential_judge.dart';
 
@@ -9,11 +10,12 @@ import 'differential_judge.dart';
 /// its own, neither dart:io's nor the core's: it only names what is odd.
 final class Sent {
   /// [bytes] with the second request behind them, which a broken one may
-  /// swallow, and [before] requests in front of them on the connection.
-  Sent(List<int> bytes, {int before = 0})
-    : this._(latin1.decode([...bytes, ...second]), before);
+  /// swallow, and [before] requests in front of them on the connection, the
+  /// first of them with a body when it [beginsWithBody].
+  Sent(List<int> bytes, {int before = 0, bool beginsWithBody = false})
+    : this._(latin1.decode([...bytes, ...second]), before, beginsWithBody);
 
-  Sent._(this.text, this.before) {
+  Sent._(this.text, this.before, this.beginsWithBody) {
     final end = RegExp(r'\r?\n\r?\n').firstMatch(text);
     head = end == null ? text : text.substring(0, end.start);
     body = end == null ? '' : text.substring(end.end);
@@ -31,6 +33,7 @@ final class Sent {
 
   final String text;
   final int before;
+  final bool beginsWithBody;
   late final String head, body, requestLine;
 
   /// Whether a line of the head, or the empty one behind it, ends with LF
@@ -68,6 +71,10 @@ final class Sent {
   ];
   late final bool asksToUpgrade = connection.contains('upgrade');
 
+  /// Whether a protocol asked for is a WebSocket.
+  late final bool asksForWebSocket = values('upgrade')
+      .any((value) => value.toLowerCase().contains('websocket'));
+
   /// What is odd in the chunks, up to where nobody can read on.
   late final Set<Odd> chunks = isChunked ? _readChunks() : const {};
 
@@ -92,7 +99,7 @@ final class Sent {
   /// it was sent.
   late final Sent? next = behind.isEmpty || behind == latin1.decode(second)
       ? null
-      : Sent._(behind, before + 1);
+      : Sent._(behind, before + 1, before == 0 ? hasBody : beginsWithBody);
 
   int _end = -1;
 
@@ -172,6 +179,22 @@ bool _takesBody(Difference d) =>
     d.kind == Kind.answer &&
         (d.ioAnswer?.isCutOff ?? true) &&
         !(d.coreAnswer?.isCutOff ?? true);
+
+/// The one that may concern the plain requests in front too.
+final Reason _readAhead = Reason(
+  'read ahead of a WebSocket',
+  'RFC 9112, 9.3.2: the requests of a connection are answered in order. '
+      'dart:io has read those behind the first when it answers that and it '
+      'had a body, and those behind a later one always. Is one of them for a '
+      'WebSocket, dart:io closes the connection behind that answer. No client '
+      'sends one before it has its other answers. The core answers all.',
+  (sent, d) =>
+      sent.asksToUpgrade &&
+      sent.asksForWebSocket &&
+      d.kind == Kind.acceptsMore &&
+      d.io == null &&
+      d.at > (sent.beginsWithBody ? 0 : 1),
+);
 
 /// Every intended difference. The first ones are how the core refuses, the
 /// next what it refuses and dart:io does not, the last what the
@@ -341,19 +364,54 @@ final List<Reason> intended = [
         d.coreAnswer?.version == '1.1',
   ),
   Reason(
-    'the body of a request that asks for an upgrade',
+    'the word upgrade in Connection',
+    'RFC 9110, 7.8: a server may ignore the Upgrade. dart:io would stop '
+        'reading HTTP at that word, so for any protocol but websocket it is '
+        'taken out before dart:io reads the head. The core gives the field '
+        'as received.',
+    (sent, d) {
+      if (d.kind != Kind.headers || d.header != 'connection') return false;
+      if (!sent.asksToUpgrade || sent.asksForWebSocket) return false;
+      List<String> others(List<String>? values) => [
+        for (final word in (values ?? const <String>[]).join(',').split(','))
+          if (word.trim().toLowerCase() case final it
+              when it.isNotEmpty && it != 'upgrade')
+            it,
+      ];
+      return others(d.io!.headers[d.header]).join(',') ==
+          others(d.core!.headers[d.header]).join(',');
+    },
+  ),
+  Reason(
+    'the word upgrade counts in the head',
+    'The limits on a head count what the application gets: for dart:io '
+        'without the word upgrade, and what goes with it, 256 bytes at most. '
+        'Said in the guide.',
+    (sent, d) =>
+        _refuses(d) &&
+        sent.asksToUpgrade &&
+        !sent.asksForWebSocket &&
+        d.coreAnswer?.status == 431 &&
+        sent.fields.fold(
+              sent.requestLine.length,
+              (size, field) => size + field.$1.length + field.$2.length,
+            ) <=
+            maxHeadBytes + 256,
+  ),
+  Reason(
+    'the body of a request that asks for a WebSocket',
     'RFC 9110, 7.8 and RFC 9112, 6.3: a request has the body its head '
         'names, whatever it asks for, and a server may ignore the Upgrade. '
         'So the core reads the body, and the next request where it begins. '
         'For dart:io the connection is no longer HTTP once Connection says '
-        'upgrade: no body, no next request.',
+        'upgrade: no body, no next request. That is left as it is for a '
+        'WebSocket alone.',
     (sent, d) =>
         sent.asksToUpgrade &&
+        sent.asksForWebSocket &&
         switch (d.kind) {
           Kind.body => d.io!.body == '',
-          // Read ahead of its turn behind two requests, dart:io drops it.
-          Kind.acceptsMore =>
-            d.at > sent.before || sent.before > 1 && d.io == null,
+          Kind.acceptsMore => d.at > sent.before,
           // It waits for the body that dart:io does not look for.
           Kind.waits => d.at > sent.before || d.io?.body == '' && sent.hasBody,
           Kind.goesOn => d.at > sent.before,
@@ -361,6 +419,7 @@ final List<Reason> intended = [
           _ => false,
         },
   ),
+  _readAhead,
   Reason(
     'a length from 10^15 on of a body nobody reads',
     'dart:io does not read a length of 16 digits. The core gives the '
@@ -423,9 +482,10 @@ bool _isUtf8(String text) {
 
 /// Why [difference] is there, or `null` when the table does not know it.
 Reason? reasonFor(Sent sent, Difference difference) {
-  // The plain requests in front are read alike, whatever follows them.
+  // The plain requests in front are read alike, whatever follows them, but
+  // for a WebSocket.
   if (difference.kind != Kind.goAhead && difference.at < sent.before) {
-    return null;
+    return _readAhead.fits(sent, difference) ? _readAhead : null;
   }
   for (final reason in intended) {
     if (reason.fits(sent, difference)) return reason;

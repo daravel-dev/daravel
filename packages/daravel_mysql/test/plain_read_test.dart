@@ -20,6 +20,7 @@ void main() {
       'select a, sum(b) from t group by a having sum(b) > ? order by a asc',
       "select case when a = 1 then 'x' else 'it''s' end as k from t",
       'select a div 2, -1, a->\'\$.x\', 1.5 from t where date(`c`) >= ?',
+      'select t.a, t.b from t where t.c = ? and a =-1',
       'select `for` from `t` where `t`.`into` = -1 limit 5, 10',
     ]) {
       expect(isPlainRead(sql), isTrue, reason: sql);
@@ -68,6 +69,9 @@ void main() {
       r"select '\\'",
       "select n'a'",
       "select _utf8mb4'a'",
+      "select t._utf8mb4'a' from t",
+      "select 'a'.b from t",
+      'select (a).b from t',
       "select date '2026-01-01'",
       'select 1e5',
       'select 0x41',

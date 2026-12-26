@@ -17,7 +17,8 @@ use crate::json;
 use crate::sync::libc;
 use crate::sync::{Arc, AtomicBool, Condvar, Core, Instant, Mutex, Ordering, Waker, thread};
 
-/// Changes with every change of a signature or a record.
+/// Changes with every change of a signature or a record. Not for a function or
+/// a bit of a record that is added: Dart does without what a core has not.
 pub const ABI: i32 = 6;
 
 type Post = unsafe extern "C" fn(i64, i64) -> bool;
@@ -379,6 +380,27 @@ pub unsafe extern "C" fn dn_connections(l: i64) -> i64 {
     l.with(|core| core.open_connections() as i64 | (core.closing() as i64) << 32)
 }
 
+/// What became of the connections of this core since it was opened: numbers
+/// of 8 bytes that only grow, in the order of [End], with those accepted
+/// before them. Writes as many as have room in `to`, and says how many there
+/// are.
+///
+/// [End]: crate::http::End
+///
+/// # Safety
+/// `l` as [link]; `to` as [slice_mut].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dn_census(l: i64, to: *mut u8, cap: i64) -> i64 {
+    let (l, to) = unsafe { (link(l), slice_mut(to, cap)) };
+    l.with(|core| {
+        let all = core.census();
+        for (n, to) in all.iter().zip(to.as_chunks_mut::<8>().0) {
+            *to = n.to_le_bytes();
+        }
+        all.len() as i64
+    })
+}
+
 /// Ends everything the core holds. `l` is not valid any more. Also what
 /// Dart runs when the isolate ends, on whatever thread that is.
 ///
@@ -482,6 +504,7 @@ pub unsafe extern "C" fn dn_json(
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
+    use crate::http::CENSUS;
     use std::sync::Weak;
     use std::sync::mpsc::{Sender, channel};
 
@@ -536,6 +559,22 @@ mod tests {
         unsafe { dn_close(handle as *const c_void) };
         until("it leaves", &|| weak.upgrade().is_none());
         assert!(posts.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_census_fills_what_room_there_is() {
+        let _ = POST.set(post);
+        let handle = dn_open(9);
+        let mut to = [0xffu8; 8 * CENSUS + 8];
+        unsafe {
+            assert_eq!(dn_census(handle, std::ptr::null_mut(), 0), CENSUS as i64);
+            // Two numbers, and no part of a third.
+            assert_eq!(dn_census(handle, to.as_mut_ptr(), 20), CENSUS as i64);
+            assert_eq!((&to[..16], to[16]), (&[0; 16][..], 0xff));
+            dn_census(handle, to.as_mut_ptr(), to.len() as i64);
+            assert_eq!((&to[..8 * CENSUS], to[8 * CENSUS]), (&[0; 8 * CENSUS][..], 0xff));
+            dn_close(handle as *const c_void);
+        }
     }
 
     /// The isolate may be gone once the close returns, and Dart's side of the

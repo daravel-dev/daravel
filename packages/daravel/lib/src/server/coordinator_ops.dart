@@ -508,10 +508,12 @@ sealed class ChannelsOp {
           userInfo: args['user_info'],
           worker: args['worker'] as String?,
           maxMembers: (args['max_members'] as num?)?.toInt(),
+          announce: args['announce'] as String?,
         ),
         LeaveChannel.op => LeaveChannel(
           channel: args['channel']! as String,
           socket: args['socket']! as String,
+          announce: args['announce'] == true,
         ),
         DescribeChannel.op => DescribeChannel(args['channel']! as String),
         ListChannels.op => ListChannels(args['prefix'] as String? ?? ''),
@@ -544,6 +546,7 @@ final class JoinChannel extends ChannelsOp {
     this.userInfo,
     this.worker,
     this.maxMembers,
+    this.announce,
   });
 
   /// Its name.
@@ -567,6 +570,10 @@ final class JoinChannel extends ChannelsOp {
   /// The presence channel's member limit, unlimited if omitted or zero.
   final int? maxMembers;
 
+  /// What a state that also publishes sends to [channel] when the user was not
+  /// on it, in one step with the join; its answer then has `announced`.
+  final String? announce;
+
   @override
   String get name => op;
 
@@ -578,13 +585,18 @@ final class JoinChannel extends ChannelsOp {
     'user_info': userInfo,
     'worker': worker,
     'max_members': ?maxMembers,
+    'announce': ?announce,
   };
 }
 
 /// `leave`: [socket] unsubscribes from [channel].
 final class LeaveChannel extends ChannelsOp {
   /// [socket] unsubscribes from [channel].
-  const LeaveChannel({required this.channel, required this.socket});
+  const LeaveChannel({
+    required this.channel,
+    required this.socket,
+    this.announce = false,
+  });
 
   /// Its name.
   static const String op = 'leave';
@@ -595,11 +607,19 @@ final class LeaveChannel extends ChannelsOp {
   /// The connection that leaves.
   final String socket;
 
+  /// Whether a state that also publishes tells the others in one step with
+  /// the leave when the user is gone; its answer then has `announced`.
+  final bool announce;
+
   @override
   String get name => op;
 
   @override
-  Map<String, Object?> toArgs() => {'channel': channel, 'socket': socket};
+  Map<String, Object?> toArgs() => {
+    'channel': channel,
+    'socket': socket,
+    if (announce) 'announce': true,
+  };
 }
 
 /// `channel`: whether [channel] is occupied, and by how many.

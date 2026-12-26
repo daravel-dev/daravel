@@ -1004,7 +1004,7 @@ final class Router {
       final paramName =
           RadixTree.paramName(segment) ?? RadixTree.wildcardName(segment);
       if (paramName == null) {
-        segments.add(segment);
+        segments.add(RadixTree.spelled(segment));
         continue;
       }
       final isWildcard = RadixTree.wildcardName(segment) != null;

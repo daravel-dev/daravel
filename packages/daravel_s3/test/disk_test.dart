@@ -78,6 +78,31 @@ void main() {
       );
     });
 
+    test('getObject and getBytes report NoSuchBucket', () async {
+      s3 = (await FakeS3.start())..compresses = true;
+      final client = S3Client(
+        signer: s3.signer,
+        bucket: 'missing',
+        endpoint: s3.endpoint,
+        pathStyle: true,
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.getObject('x.txt'),
+        throwsA(
+          isA<S3Exception>()
+              .having((e) => e.code, 'code', 'NoSuchBucket')
+              .having((e) => '$e', 'message', contains('No such bucket.')),
+        ),
+      );
+      await expectLater(
+        S3Disk('s3', client).getBytes('x.txt'),
+        throwsA(
+          isA<S3Exception>().having((e) => e.code, 'code', 'NoSuchBucket'),
+        ),
+      );
+    });
+
     test('an object that is gzip itself comes back byte for byte', () async {
       s3 = (await FakeS3.start())..compresses = true;
       final disk = S3Disk.fromConfig('s3', s3.config());

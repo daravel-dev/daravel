@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
@@ -14,6 +15,15 @@ LogRecord record(DateTime time, String message) => LogRecord(
   message: message,
   channel: 'daily',
 );
+
+Future<void> _logMany(String directory, DateTime day, int isolate) async {
+  final handler = DailyFileHandler(directory);
+  for (var i = 0; i < 100; i++) {
+    handler.handle(record(day, '$isolate-$i'));
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+  await handler.close();
+}
 
 List<String> messagesIn(File file) => [
   for (final line in file.readAsLinesSync())
@@ -61,6 +71,155 @@ void main() {
       }, (error, _) => errors.add(error));
       expect(errors, isEmpty);
       expect(messagesIn(File(path)), ['kept 1', 'kept 2']);
+    });
+
+    test('a line that a full disk or a kill cut short takes none of the '
+        'later ones with it', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final handler = DailyFileHandler(dir.path);
+      final file = File(handler.pathFor(day))
+        ..writeAsStringSync('{"message":"whole"}\n{"message":"to');
+      handler
+        ..handle(record(day, 'kept 1'))
+        ..handle(record(day, 'kept 2'));
+      await handler.flush();
+      // By another process, while this one has the file open.
+      file.writeAsStringSync('{"mess', mode: FileMode.append);
+      handler.handle(record(day, 'kept 3'));
+      await handler.close();
+      final lines = file.readAsLinesSync();
+      expect(lines.take(2), ['{"message":"whole"}', '{"message":"to']);
+      expect(lines.removeAt(4), '{"mess');
+      expect(
+        [
+          for (final line in lines.skip(2))
+            (jsonDecode(line) as Map<String, Object?>)['message'],
+        ],
+        ['kept 1', 'kept 2', 'kept 3'],
+      );
+    });
+
+    test('a file that was deleted, or moved away by logrotate, takes no more '
+        'lines: they go to a new one', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final logs = Directory('${dir.path}/logs');
+      final handler = DailyFileHandler(logs.path);
+      final file = File(handler.pathFor(day));
+      Future<void> log(String message) async {
+        // The file is looked at once a second at most.
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        handler.handle(record(day, message));
+        await handler.flush();
+      }
+
+      handler.handle(record(day, 'first'));
+      await log('second');
+      final moved = file.renameSync('${file.path}.1');
+      await log('after the move');
+      expect(messagesIn(moved), ['first', 'second']);
+      expect(messagesIn(file), ['after the move']);
+
+      // As logrotate with `create`.
+      file.renameSync('${file.path}.2');
+      file.createSync();
+      await log('after the next move');
+      expect(messagesIn(file), ['after the next move']);
+
+      // As logrotate with `copytruncate`.
+      file.writeAsStringSync('');
+      await log('after the cut');
+      expect(messagesIn(file), ['after the cut']);
+
+      logs.deleteSync(recursive: true);
+      await log('after the deletion');
+      await handler.close();
+      expect(messagesIn(file), ['after the deletion']);
+      expect(handler.dropped, 0);
+    }, testOn: '!windows');
+
+    test('the file of the day before, moved away in the night, does not come '
+        'back empty', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final handler = DailyFileHandler(dir.path, days: 2);
+      final older = File(handler.pathFor(day.subtract(const Duration(days: 1))))
+        ..writeAsStringSync('{"message":"older"}\n');
+      handler.handle(record(day, 'first'));
+      await handler.flush();
+      final file = File(handler.pathFor(day));
+      final moved = file.renameSync('${file.path}.1');
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      final next = day.add(const Duration(days: 1));
+      handler.handle(record(next, 'the next day'));
+      await handler.close();
+      expect(file.existsSync(), isFalse);
+      expect(messagesIn(moved), ['first']);
+      expect(messagesIn(File(handler.pathFor(next))), ['the next day']);
+      // One of the two days that are kept: an empty file took its place.
+      expect(older.existsSync(), isTrue);
+    }, testOn: '!windows');
+
+    test('a file whose path cannot be opened again takes the lines as long as '
+        'it is open', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final logs = Directory('${dir.path}/logs');
+      final handler = DailyFileHandler(logs.path)..handle(record(day, 'first'));
+      await handler.flush();
+      final file = File(handler.pathFor(day));
+      // As a directory that another user took over: no way to the file now.
+      final aside = logs.renameSync('${dir.path}/aside');
+      final inTheWay = File(logs.path)..createSync();
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      handler.handle(record(day, 'second'));
+      await handler.flush();
+      expect(handler.dropped, 0);
+      expect(messagesIn(File('${aside.path}/${p.basename(file.path)}')), [
+        'first',
+        'second',
+      ]);
+
+      inTheWay.deleteSync();
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      handler.handle(record(day, 'third'));
+      await handler.close();
+      expect(messagesIn(file), ['third']);
+    }, testOn: '!windows');
+
+    test('isolates that write to one file lose no line', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final path = dir.path;
+      await Future.wait([
+        for (var i = 0; i < 4; i++) Isolate.run(() => _logMany(path, day, i)),
+      ]);
+      final lines = messagesIn(File(DailyFileHandler(path).pathFor(day)));
+      expect(lines, hasLength(400));
+      expect(lines.toSet(), hasLength(400));
+    });
+
+    test('several writers of one file, as the isolates and processes of a '
+        'server are, keep all their lines', () async {
+      final day = DateTime.utc(2026, 11, 6, 12);
+      final writers = [for (var i = 0; i < 4; i++) DailyFileHandler(dir.path)];
+      // Each has the file open before the others go on.
+      for (final (i, writer) in writers.indexed) {
+        writer.handle(record(day, '$i: first'));
+        await writer.flush();
+      }
+      for (var line = 0; line < 50; line++) {
+        for (final (i, writer) in writers.indexed) {
+          writer.handle(record(day, '$i: $line'));
+        }
+        await Future<void>.delayed(Duration.zero);
+      }
+      await Future.wait([for (final writer in writers) writer.close()]);
+      expect(
+        messagesIn(File(writers.first.pathFor(day))),
+        unorderedEquals([
+          for (var i = 0; i < 4; i++) ...[
+            '$i: first',
+            for (var line = 0; line < 50; line++) '$i: $line',
+          ],
+        ]),
+      );
     });
 
     test('memory waiting for the disk is bounded: lines past the limit are '

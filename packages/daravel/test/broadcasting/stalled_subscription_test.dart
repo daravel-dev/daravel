@@ -286,7 +286,16 @@ void main() {
   test('many subscriptions at once may take longer together than one may '
       'alone', () async {
     pusher.subscriptionLimit = const Duration(milliseconds: 400);
-    state.joinTakes = const Duration(milliseconds: 50);
+    // The fifty that are read ahead take a second. A join is answered at the
+    // next beat of a clock that runs already: due before the limit that is set
+    // for that join, it comes first on a machine that halts as well.
+    var beat = Completer<void>();
+    final clock = Timer.periodic(const Duration(milliseconds: 20), (_) {
+      beat.complete();
+      beat = Completer<void>();
+    });
+    addTearDown(clock.cancel);
+    state.joinWaits = () => beat.future;
     final client = await connect();
     // More than is read ahead.
     const channels = 90;
@@ -417,8 +426,8 @@ final class _HangingState implements ChannelState {
   /// The calls that were answered.
   final List<String> made = [];
 
-  /// How long each join takes.
-  Duration joinTakes = Duration.zero;
+  /// What each join waits for.
+  Future<void> Function()? joinWaits;
   Completer<void> _released = Completer<void>();
   Completer<void> _reached = Completer<void>();
 
@@ -445,8 +454,8 @@ final class _HangingState implements ChannelState {
 
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
-    if (op == 'join' && joinTakes > Duration.zero) {
-      await Future<void>.delayed(joinTakes);
+    if (joinWaits case final waits? when op == 'join') {
+      await waits();
     }
     if (_ops.contains(op)) {
       final answer = _answered ? await inner.call('channels', op, args) : null;

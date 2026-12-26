@@ -1,5 +1,6 @@
 //! The HTTP/1.1 connections of one isolate: requests to Dart, answers back,
 //! either of them whole or in parts.
+use std::collections::HashSet;
 use std::io::{self, ErrorKind, Read};
 use std::net::{IpAddr, Shutdown, SocketAddr};
 use std::time::{Duration, Instant};
@@ -100,6 +101,37 @@ enum Tx {
     Plain,
 }
 
+/// How a connection ended: where it is in [Https::census], which is the order
+/// that Dart reads. More may come behind these, none between.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    /// Its last request has an answer, whatever the status, and the system all
+    /// of that.
+    Answered = 1,
+    /// The same, with an answer by which the server sent the request away.
+    Refused,
+    /// Closed here between two requests.
+    Idle,
+    /// Closed here, and the client had sent nothing.
+    NeverUsed,
+    /// Closed by the client, with no answer under way.
+    Gone,
+    /// It left HTTP.
+    Upgraded,
+    /// Closed here with a request that Dart never got, or a part of one.
+    Unread,
+    /// Closed here while Dart worked on its request.
+    Handling,
+    /// Closed in the middle of an answer, by whom ever.
+    Unwritten,
+    /// Closed here before anybody could read it.
+    Waiting,
+}
+
+/// The first number is that of the connections accepted.
+const ACCEPTED: usize = 0;
+pub const CENSUS: usize = End::Waiting as usize + 1;
+
 struct Conn {
     sock: TcpStream,
     peer: SocketAddr,
@@ -123,6 +155,10 @@ struct Conn {
     /// It is being closed with a part of its body still to come, and has time
     /// for that.
     sends: bool,
+    /// Whether the last answer sent its request away.
+    refused: bool,
+    /// How it ends once all is said.
+    end: End,
     /// For what is waited for from the client.
     deadline: Instant,
     /// For the client to take some of what waits in `out`; then the last that
@@ -150,9 +186,13 @@ pub struct Https {
     pub parting: usize,
     /// More clients may wait than one turn accepts.
     pub more: bool,
+    /// How many connections were accepted, and how those ended that are not
+    /// open any more ([End]). They only grow: who asks subtracts what they were
+    /// before.
+    pub census: [u64; CENSUS],
 }
 
-/// The most connections accepted in a turn.
+/// The most calls that accept a connection in a turn.
 const ACCEPTS: usize = 256;
 /// The bits of a request's id that say which connection it is on. The rest
 /// count requests, so a number comes again after 2^40 of them.
@@ -172,13 +212,87 @@ impl Conn {
     fn is_said(&self) -> bool {
         matches!(self.rx, Rx::Closing) && self.id == 0 && self.out.is_empty()
     }
+
+    /// Whether its client has something to be read or has left, taking nothing.
+    /// A look that is interrupted again and again says only that.
+    fn looks(&self) -> io::Result<usize> {
+        for _ in 0..3 {
+            match self.sock.peek(&mut [0]) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                is => return is,
+            }
+        }
+        Err(ErrorKind::Interrupted.into())
+    }
+
+    /// How a stop ends it at once: its client was reset, or has left with
+    /// nothing owed to it, or was served and has not asked again. This looks
+    /// and takes nothing: there may have been no room to read it.
+    fn is_over(&self) -> Option<End> {
+        // Nobody reads an answer, and no read has come to it yet.
+        if matches!(self.sock.take_error(), Ok(Some(_))) {
+            return Some(self.ends(true));
+        }
+        let is_empty = match &self.rx {
+            _ if self.id != 0 || !self.out.is_empty() => return None,
+            Rx::Head(b, _) => b.is_empty(),
+            // What came behind an answer is not served any more.
+            Rx::Busy(ahead) if ahead.is_empty() => true,
+            Rx::Collect(..) => false,
+            _ => return None,
+        };
+        match self.looks() {
+            Ok(1..) => None,
+            Ok(0) => Some(End::Gone),
+            Err(e) => match e.kind() {
+                ErrorKind::WouldBlock => (is_empty && self.served).then_some(End::Idle),
+                ErrorKind::Interrupted => None,
+                _ => Some(End::Gone),
+            },
+        }
+    }
+
+    /// How it ends when it is closed as it is: by the client that `left`, or
+    /// by us.
+    fn ends(&self, left: bool) -> End {
+        if self.is_said() {
+            // A client that was not told that this was its last answer may have
+            // asked again, and nobody has looked since.
+            let asks = self.keep_alive && matches!(self.looks(), Ok(1..));
+            return if asks { End::Unread } else { self.end };
+        }
+        if self.tx != Tx::None || self.id == 0 && !self.out.is_empty() {
+            return End::Unwritten;
+        }
+        if left {
+            return End::Gone;
+        }
+        if self.id != 0 {
+            return End::Handling;
+        }
+        // Behind an answer the core may have stopped before it knew whether
+        // more is there.
+        if !matches!(&self.rx, Rx::Head(b, _) | Rx::Busy(b) if b.is_empty()) {
+            return End::Unread;
+        }
+        // Nothing of a request was read. Something may lie there all the same:
+        // nobody else looks before it is closed.
+        match self.looks() {
+            Ok(1..) => End::Unread,
+            Ok(0) => End::Gone,
+            Err(e) if !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => End::Gone,
+            _ if self.served => End::Idle,
+            _ => End::NeverUsed,
+        }
+    }
 }
 
 impl Https {
     /// An empty one that goes on with the numbers of this: Dart may still
-    /// answer a request from before, and that must meet no other request.
+    /// answer a request from before, and that must meet no other request. The
+    /// connections that are lost with this were accepted and have no end.
     pub fn anew(&self) -> Self {
-        Https { next_id: self.next_id, ..Https::default() }
+        Https { next_id: self.next_id, census: self.census, ..Https::default() }
     }
 }
 
@@ -207,6 +321,7 @@ impl Default for Https {
             upgraded: 0,
             parting: 0,
             more: false,
+            census: [0; CENSUS],
         }
     }
 }
@@ -214,6 +329,9 @@ impl Default for Https {
 /// How long a server that stops waits for the first byte of a client that
 /// connected just before.
 const FIRST: Duration = Duration::from_millis(250);
+/// How long it goes on to take in those who wait: the connections that it has
+/// wait meanwhile.
+const TAKES: Duration = Duration::from_secs(1);
 
 impl Https {
     /// The tokens of these sockets are `2 * k + 2`.
@@ -242,13 +360,15 @@ impl Https {
     }
 
     pub fn accept(&mut self, cx: &mut Cx) {
-        let mut accepted = 0;
+        let mut tries = 0;
         self.more = false;
         while let Some((l, _)) = &self.listener {
-            if accepted == ACCEPTS {
+            // Also of those that give nobody: they may come without end.
+            if tries == ACCEPTS {
                 self.more = true;
                 return;
             }
+            tries += 1;
             if self.open + self.upgraded - self.parting >= self.limits.connections {
                 self.accepting = false;
                 return;
@@ -256,7 +376,7 @@ impl Https {
             self.accepting = true;
             match l.accept() {
                 Ok((mut sock, peer)) => {
-                    accepted += 1;
+                    self.census[ACCEPTED] += 1;
                     let _ = sock.set_nodelay(true);
                     let k = self.free.pop().unwrap_or_else(|| {
                         self.list.push(None);
@@ -264,7 +384,14 @@ impl Https {
                     });
                     let both = Interest::READABLE | Interest::WRITABLE;
                     if k >> SLOT != 0 || cx.registry.register(&mut sock, Self::token(k), both).is_err() {
+                        // Its client is sent away with this.
+                        self.census[End::Waiting as usize] += 1;
                         self.free.push(k);
+                        if self.draining {
+                            // No tick comes for those behind it: a stop takes
+                            // in whom it can, and has a number for the others.
+                            continue;
+                        }
                         self.accepting = false;
                         return;
                     }
@@ -284,6 +411,8 @@ impl Https {
                         served: false,
                         ended: false,
                         sends: false,
+                        refused: false,
+                        end: End::Answered,
                         deadline: cx.now + self.limits.idle,
                         stall: cx.now,
                     });
@@ -316,7 +445,7 @@ impl Https {
             self.read(k, e.is_read_closed() || broken, cx);
         }
         if broken {
-            self.drop(k, cx);
+            self.left(k, cx);
         }
     }
 
@@ -334,8 +463,27 @@ impl Https {
         (id != 0 && c.id == id).then_some((k, c))
     }
 
+    /// Closes it, for the client does not wait for more, or for a reason of
+    /// ours.
     fn drop(&mut self, k: usize, cx: &mut Cx) {
+        self.close(k, false, cx);
+    }
+
+    /// Closes it: the client has left.
+    fn left(&mut self, k: usize, cx: &mut Cx) {
+        self.close(k, true, cx);
+    }
+
+    fn close(&mut self, k: usize, left: bool, cx: &mut Cx) {
+        if let Some(end) = self.conn(k).map(|c| c.ends(left)) {
+            self.close_as(k, end, cx);
+        }
+    }
+
+    /// Dart hears that the client of its request is gone.
+    fn close_as(&mut self, k: usize, end: End, cx: &mut Cx) {
         if let Some(c) = self.list.get_mut(k).and_then(Option::take) {
+            self.census[end as usize] += 1;
             cx.queue.remove(Self::token(k).0);
             if c.id != 0 {
                 cx.batch.told(GONE, c.id, 0, &[]);
@@ -347,8 +495,8 @@ impl Https {
 
     // ---- answers ----
 
-    /// u64 id, u16 status, u16 flags (1 close, 2 no length, 4 parts follow),
-    /// u32 length of the lines, u64 content length, u32 length of the body,
+    /// u64 id, u16 status, u16 flags (1 close, 2 no length, 4 parts follow, 8
+    /// the request is sent away: [End::Refused]), u32 length of the lines, u64 content length, u32 length of the body,
     /// u32 0, the lines, the body.
     pub fn answer(&mut self, rec: &[u8], cx: &mut Cx) -> Option<()> {
         let mut r = Reader::new(rec);
@@ -368,6 +516,7 @@ impl Https {
         if c.tx != Tx::None {
             return None;
         }
+        c.refused = flags & 8 != 0;
         // The rest of a body that Dart did not read is not worth waiting
         // for; and without chunks, only the end tells where a body ends.
         let endless = parts && no_length && c.http10;
@@ -460,6 +609,7 @@ impl Https {
         let Some(c) = self.conn(k) else { return };
         c.id = 0;
         c.tell = false;
+        c.end = if c.refused { End::Refused } else { End::Answered };
         if !c.keep_alive {
             self.linger(k, cx.now);
         } else if c.out.is_empty() {
@@ -481,7 +631,8 @@ impl Https {
         if !ahead.is_empty() || c.unread {
             cx.queue.push(Lane::Http, Self::token(k).0);
         } else if c.ended {
-            self.drop(k, cx);
+            // With its answer.
+            self.left(k, cx);
         } else {
             c.rx = Rx::Head(Vec::new(), 0);
         }
@@ -510,13 +661,13 @@ impl Https {
             && !matches!(c.rx, Rx::Busy(_) | Rx::Closing)
         {
             // The rest of that request never comes.
-            self.drop(k, cx);
+            self.left(k, cx);
         }
     }
 
     /// Gives away the connection of request `id`, whose answer Dart writes
     /// itself: the socket, what waits to be sent, and what the client sent
-    /// after its request.
+    /// after its request. What became of it is for the caller to count.
     pub fn detach(&mut self, id: u64, cx: &mut Cx) -> Option<(TcpStream, Out, Vec<u8>)> {
         let (k, c) = self.find(id)?;
         if c.tx != Tx::None || !matches!(c.rx, Rx::Busy(_)) {
@@ -532,9 +683,10 @@ impl Https {
 
     pub fn abort(&mut self, id: u64, cx: &mut Cx) {
         if let Some((k, c)) = self.find(id) {
+            let end = c.ends(false);
             // Dart knows.
             c.id = 0;
-            self.drop(k, cx);
+            self.close_as(k, end, cx);
         }
     }
 
@@ -568,8 +720,8 @@ impl Https {
                 // What it sent may wait to be read.
                 self.read(k, true, cx);
             }
-            if self.is_idle(k) {
-                self.drop(k, cx);
+            if let Some(end) = self.conn(k).and_then(|c| c.is_over()) {
+                self.close_as(k, end, cx);
             } else if self.waits(k) {
                 // Its next request came behind the one that is answered, and
                 // Dart has not got it: as with `dart:io`, it is not served.
@@ -583,9 +735,10 @@ impl Https {
         // meanwhile do not hold it up. No place is held by a connection that
         // has only its client's last word to come.
         self.parting += self.list.iter().flatten().filter(|c| c.is_said()).count();
+        let end = Instant::now() + TAKES;
         for _ in 0..=BACKLOG as usize / ACCEPTS {
             self.accept(cx);
-            if !self.more {
+            if !self.more || Instant::now() >= end {
                 break;
             }
         }
@@ -620,6 +773,12 @@ impl Https {
         }
         self.accepting = true;
         self.more = false;
+        // Those whose request still waits for Dart, which never gets it now.
+        for id in cx.batch.waiting(REQUEST).collect::<Vec<_>>() {
+            if let Some((k, _)) = self.find(id) {
+                self.close_as(k, End::Unread, cx);
+            }
+        }
         for k in 0..self.list.len() {
             self.drop(k, cx);
         }
@@ -633,12 +792,6 @@ impl Https {
         matches!(&self.list[k], Some(Conn { rx: Rx::Head(b, _), .. }) if b.is_empty())
     }
 
-    /// Whether it was served and has not asked again: also of one that there
-    /// was no room to read, so this looks and takes nothing.
-    fn is_idle(&self, k: usize) -> bool {
-        self.between(k) && self.list[k].as_ref().is_some_and(|c| c.served && !matches!(c.sock.peek(&mut [0]), Ok(1..)))
-    }
-
     /// Closes after what waits was sent: the client reads the answer before
     /// it sees the end. One that still sends its body has longer, up to the
     /// time for a body: a reset would take the end of the answer with it.
@@ -648,6 +801,9 @@ impl Https {
         let sends = !self.draining && matches!(&self.list[k], Some(Conn { rx: Rx::Stream(..), .. }));
         if let Some(c) = self.conn(k) {
             c.sends = sends;
+            if matches!(&c.rx, Rx::Busy(ahead) if c.keep_alive && !ahead.is_empty()) {
+                c.end = End::Unread;
+            }
             c.rx = Rx::Closing;
             if c.out.is_empty() {
                 let _ = c.sock.shutdown(Shutdown::Write);
@@ -668,6 +824,7 @@ impl Https {
             body.len()
         );
         c.out.send(&mut c.sock, &[head.as_bytes(), body.as_bytes()]);
+        (c.keep_alive, c.end) = (false, End::Answered);
         self.linger(k, cx.now);
     }
 
@@ -742,7 +899,7 @@ impl Https {
                         cx.batch.told(BODY, c.id, 400, &[]);
                         c.broken(cx.now + body);
                     } else {
-                        self.drop(k, cx);
+                        self.left(k, cx);
                     }
                     break;
                 }
@@ -760,7 +917,7 @@ impl Https {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(_) => {
-                    self.drop(k, cx);
+                    self.left(k, cx);
                     break;
                 }
             }
@@ -782,6 +939,10 @@ impl Https {
                 Rx::Closing => {
                     if c.sends && c.id == 0 && c.out.is_empty() {
                         c.deadline = c.stall.min(cx.now + LINGER);
+                    }
+                    if c.keep_alive && c.id == 0 {
+                        // Its last answer did not say that it was that.
+                        c.end = End::Unread;
                     }
                     return;
                 }
@@ -913,6 +1074,9 @@ impl Https {
     pub fn tick(&mut self, cx: &mut Cx) {
         let (now, body) = (cx.now, self.limits.body);
         let is_stuck = |c: &Option<Conn>| c.as_ref().is_some_and(|c| !c.out.is_empty() && now >= c.stall);
+        // The requests that Dart has not taken: looked for once, for as many as
+        // may end here. None is added meanwhile.
+        let mut waiting: Option<HashSet<u64>> = None;
         for k in 0..self.list.len() {
             if is_stuck(&self.list[k]) {
                 // An event tells of room only once a good part of the
@@ -943,7 +1107,12 @@ impl Https {
                 // What is to go out has a time of its own.
                 _ if !c.out.is_empty() => {}
                 // Its body broke, and Dart, which was told, says nothing.
-                Rx::Closing if c.id != 0 && c.tx == Tx::None => self.drop(k, cx),
+                Rx::Closing if c.id != 0 && c.tx == Tx::None => {
+                    // If it was: it may take so little that it has not come to
+                    // the request itself.
+                    let waits = waiting.get_or_insert_with(|| cx.batch.waiting(REQUEST).collect()).contains(&c.id);
+                    self.close_as(k, if waits { End::Unread } else { End::Handling }, cx);
+                }
                 // A request Dart works on has Dart's own timeout.
                 Rx::Busy(_) | Rx::Closing if c.id != 0 => {}
                 Rx::Head(b, _) if !b.is_empty() && !self.draining => self.refuse(k, 408, cx),

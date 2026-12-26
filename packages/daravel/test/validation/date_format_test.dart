@@ -20,6 +20,8 @@ void main() {
         isTrue,
       );
       expect(phpDateMatchesFormat('01:05 PM', 'h:i A'), isTrue);
+      expect(phpDateMatchesFormat('12:05 PM', 'h:i A'), isTrue);
+      expect(phpDateMatchesFormat('12:05 AM', 'h:i A'), isTrue);
       expect(phpDateMatchesFormat('2026-1-5', 'Y-n-j'), isTrue);
       expect(phpDateMatchesFormat('Fri, 30 Oct 2026', 'D, d M Y'), isTrue);
       expect(phpDateMatchesFormat('30 October 26', 'd F y'), isTrue);
@@ -124,6 +126,73 @@ void main() {
         ValidationMessages.legacyEnglish['date_format'],
         'The :attribute does not match the format :format.',
       );
+    });
+
+    test('after, before and date_equals read the dates in its format, as '
+        'Laravel', () async {
+      for (final (value, rule, passes) in [
+        ('31/12/2000', 'date_format:d/m/Y|before:01/02/2012', true),
+        ('01/02/2012', 'date_format:d/m/Y|before:31/12/2000', false),
+        ('15/01/2012', 'date_format:d/m/Y|before_or_equal:15/01/2012', true),
+        ('15/01/2012', 'after_or_equal:16/01/2012|date_format:d/m/Y', false),
+        // The parameter may be a date of its own kind.
+        ('15/01/2012', 'date_format:d/m/Y|after:2012-01-14', true),
+        ('15/01/2012', 'date_format:d/m/Y|after:2012-01-15', false),
+        ('15/01/2012', 'date_format:d/m/Y|before:today', true),
+        ('17:44:00', 'date_format:H:i:s|date_equals:17:44:00', true),
+        ('18:00', 'date_format:H:i|before:17:44', false),
+        ('1700000000', 'date_format:U|after:2023-11-14T22:13:19Z', true),
+        ('1700000000', 'date_format:U|after:2023-11-14T22:13:20Z', false),
+        ('2012-01-15 +02:00', 'date_format:Y-m-d P|before:2012-01-15Z', false),
+      ]) {
+        expect(
+          (await errors(value, rule)).isEmpty,
+          passes,
+          reason: '$value of $rule',
+        );
+      }
+    });
+
+    test('another field is read in the format of its own', () async {
+      Future<bool> passes(
+        Map<String, Object?> data,
+        Map<String, Object> rules,
+      ) async => (await Validator(data, rules).run()).isEmpty;
+      const rules = {
+        'start': 'date_format:d/m/Y',
+        'end': 'date_format:d.m.Y|after:start',
+      };
+      expect(
+        await passes({'start': '31/01/2026', 'end': '01.02.2026'}, rules),
+        isTrue,
+      );
+      expect(
+        await passes({'start': '01/02/2026', 'end': '31.01.2026'}, rules),
+        isFalse,
+      );
+      // Without one, in that of the field compared.
+      expect(
+        await passes(
+          {'start': '31/01/2026', 'end': '01/02/2026'},
+          {'end': 'date_format:d/m/Y|after:start'},
+        ),
+        isTrue,
+      );
+      const each = {
+        'items.*.from': 'date_format:d/m/Y',
+        'items.*.to': 'date_format:d/m/Y|after:items.*.from',
+      };
+      final errors = await Validator({
+        'items': [
+          {'from': '31/01/2026', 'to': '01/02/2026'},
+          {'from': '01/02/2026', 'to': '31/01/2026'},
+        ],
+      }, each).run();
+      expect(errors, {
+        'items.1.to': [
+          'The items.1.to field must be a date after items.1.from.',
+        ],
+      });
     });
 
     test('a format containing a comma goes through the builder', () async {

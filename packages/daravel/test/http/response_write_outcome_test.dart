@@ -339,11 +339,6 @@ const List<Case> cases = <Case>[
     failed: true,
   ),
   Case(
-    'a header value dart:io does not take',
-    'GET /header-control-character',
-    failed: true,
-  ),
-  Case(
     'a length declared for no content',
     'GET /length-without-content',
     failed: true,

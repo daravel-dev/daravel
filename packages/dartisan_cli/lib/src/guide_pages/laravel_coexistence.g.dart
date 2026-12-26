@@ -73,7 +73,7 @@ them). Dates without a format stay ISO-8601 UTC (`Carbon::toJSON()`).
 | `cache`, `cache_locks` | Laravel 13 schema, including the `expiration` indexes. Values are not shared: see below |
 | `jobs`, `job_batches`, `failed_jobs` | Laravel 13 schema |
 | `personal_access_tokens` | Sanctum 4 schema; tokens `{id}\|{40 chars}{crc32b}`, SHA-256 stored; `tokenable_type` = `App\Models\User` |
-| `notifications` | Laravel 13 schema; `type` `App\Notifications\...`, `notifiable_type` the model's `morphClass`, `data` JSON ([Mail](mail.md)) |
+| `notifications` | Laravel 13 schema; `type` `App\Notifications\...`, `notifiable_type` the model's morph alias or `morphClass`, `data` JSON ([Mail](mail.md)) |
 | `features` | Pennant's schema and scope serialization ([Feature flags](feature-flags.md)) |
 | Broadcasting | Laravel Reverb's Pusher protocol: Echo connects to Daravel, `/broadcasting/auth` signs as Laravel does, Laravel broadcasts through Daravel and Daravel through Reverb, notifications on `private-App.Models.User.{id}` ([Broadcasting](broadcasting.md)) |
 | Passwords | bcrypt `$2y$` both ways (argon2id hashes need PHP's argon2 support) |
@@ -91,6 +91,10 @@ them). Dates without a format stay ISO-8601 UTC (`Carbon::toJSON()`).
 | :-- | :-- | :-- |
 | `HASH_VERIFY` rejects any other driver | accepts bcrypt and argon2id across a switch | Lets `rehashPasswordIfRequired` upgrade old hashes (see [Hashing](auth.md#hashing)) |
 | JSON escapes `/` and non-ASCII (`\/`, `é`) | plain UTF-8 | Equivalent after decoding; cursors use PHP's escaping |
+| Every `api/*` route answers other origins (`Access-Control-Allow-Origin: *`) | none, until `CorsMiddleware` names them | A browser client on another origin needs it before its endpoint moves ([Security](security.md)) |
+| Every response has `Cache-Control: no-cache, private` unless it sets its own | only what the handler or `cache.headers` sets | A proxy or browser in front may store what it did not store before |
+| A JSON body that does not parse is no input (then a 422, or nothing) | `400` | The client learns what is wrong |
+| Redirects to a path of the application are absolute (`http://shop.test/me`) | as written (`/me`) | Clients resolve both to the same URL |
 | `$model->with(...)` | `with_(...)` | `with` is reserved in Dart |
 | URL rule accepts any length | rejects > 8 192 chars | Bounded validation time (security suite) |
 | `QueryException` writes the bindings into its message | keeps the `?` placeholders | Values (password hashes, emails) stay out of logs; they are in `bindings` |
@@ -123,8 +127,9 @@ language. Daravel keeps the intent and changes the mechanism:
 `serialize()` text and Daravel JSON. A value the other side wrote is a cache miss
 here (under a key of the JWT denylist or of `.idempotent()`, which only Daravel
 writes, it refuses the request; the entry of maintenance mode is
-[read](deployment.md#several-servers)), and with the same key each would overwrite
-the other's value. The locks of queued jobs (unique jobs, `WithoutOverlapping`,
+[read](deployment.md#several-servers)), but Laravel answers one that Daravel wrote
+with an error (`unserialize(): Error at offset 0`), and with the same key each
+would overwrite the other's value. The locks of queued jobs (unique jobs, `WithoutOverlapping`,
 debounce) are cache entries too, under Laravel's own key names
 (`laravel_unique_job:<job>:<id>` after the prefix), and the two applications see
 each other's locks only with the same `CACHE_PREFIX`. So the prefix is a choice
@@ -166,6 +171,10 @@ Daravel jobs, so give Daravel its own queue names, for example
 `Queue.dispatch(job).onQueue('daravel')` with `dartisan queue:work
 --queue=daravel`, and keep Laravel's `queue:work` on its own queues.
 The [parity table](parity.md) lists every mapped API and what is missing.
+**Model events.** An observer or listener runs in the application that writes.
+What one application does on `created` or `deleted` does not happen for a row
+the other writes.
+
 To move an application over endpoint by endpoint, see
 [Migrating from Laravel](migrating-from-laravel.md).
 ''';

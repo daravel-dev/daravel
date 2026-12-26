@@ -18,10 +18,10 @@ impl Https {
                 Rx::Busy(ahead) => (4u8, ahead).hash(to),
                 Rx::Closing => 5u8.hash(to),
             }
-            let flags = [c.keep_alive, c.http10, c.unread, c.tell, c.expects, c.served, c.ended];
+            let flags = [c.keep_alive, c.http10, c.unread, c.tell, c.expects, c.served, c.ended, c.sends, c.refused];
             // What is over is over, however long.
             let left = [c.deadline, if c.out.is_empty() { now } else { c.stall }].map(|t| t.0.saturating_sub(now.0));
-            (c.sock.0, c.tx as u8, c.id, c.out.look(), flags, left).hash(to);
+            (c.sock.0, c.tx as u8, c.id, c.out.look(), flags, left, c.end as u8).hash(to);
         }
     }
 
@@ -40,11 +40,6 @@ impl Https {
     pub fn listens_to(&self, sock: u32) -> bool {
         let is_it = |c: &&Conn| c.sock.0 == sock;
         self.list.iter().flatten().find(is_it).is_some_and(|c| c.id != 0 || matches!(c.rx, Rx::Head(..)))
-    }
-
-    /// Whether a stop reads this socket: nothing of a request is here yet.
-    pub fn is_between(&self, sock: u32) -> bool {
-        (0..self.list.len()).any(|k| self.between(k) && self.list[k].as_ref().is_some_and(|c| c.sock.0 == sock))
     }
 
     /// Each slot is used or free, once; the tokens of those in use.

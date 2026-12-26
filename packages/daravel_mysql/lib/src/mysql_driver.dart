@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert' show utf8;
 import 'dart:math' show Random, max, min;
 import 'dart:io'
     show InternetAddress, InternetAddressType, SecurityContext, stderr;
@@ -13,6 +14,7 @@ import 'mysql_plain_read.dart';
 import 'mysql_rows.dart';
 import 'wire/exception.dart';
 import 'wire/mysql_dart.dart' as my;
+import 'wire/src/mysql_protocol/mysql_packet.dart' show sha1;
 
 /// MySQL and MariaDB driver (ADR-019), on the pure Dart `mysql_dart` client
 /// (4.0.1, vendored into this package since 1.29.0).
@@ -258,8 +260,10 @@ final class MySqlDriver
   /// connection of every process and instance shares the server's
   /// `max_prepared_stmt_count` (16382 by default): the pool warns when it
   /// alone could hold more than a quarter of it ([statementLimitWarning]).
-  /// A prepare the server refuses at that limit (error 1461) closes the
-  /// least recently used half of the connection's statements and is tried
+  /// One that has been kept for a minute is prepared again, for MySQL does
+  /// not say when another process has changed the type of a column. A prepare
+  /// the server refuses at that limit (error 1461) closes the least recently
+  /// used half of the connection's statements and is tried
   /// once more.
   final int statementCacheSize;
 
@@ -909,7 +913,12 @@ final class MySqlDriver
   /// answers one after the other. When it is not, the first connection fails
   /// with a [ConfigException]; a later one, after a failover, ends the sharing
   /// with a warning. When it is only the default, it ends without a word.
+  ///
+  /// A connection that is lost during the check does not say what lost it.
+  /// ProxySQL closes every one that is asked, so another is asked, and the
+  /// second in a row that is lost is an answer.
   Future<void> _checkSharing(my.MySQLConnection connection) async {
+    final wasLostBefore = _isCheckLost;
     var isAurora = false;
     try {
       final version = await connection.execute('SELECT @@aurora_version');
@@ -920,17 +929,23 @@ final class MySqlDriver
     final String fault;
     if (isAurora) {
       fault = 'the server is Aurora, where this was not tried';
-    } else if (!await connection.answersInOrder(switch (_sharesByDefault
-        ? const Duration(seconds: 1)
-        : _orderLimit) {
-      final limit when connectTimeout < limit * 2 => connectTimeout ~/ 2,
-      final limit => limit,
-    })) {
+    } else {
+      final inOrder = await connection.answersInOrder(switch (_sharesByDefault
+          ? const Duration(seconds: 1)
+          : _orderLimit) {
+        final limit when connectTimeout < limit * 2 => connectTimeout ~/ 2,
+        final limit => limit,
+      });
+      _isCheckLost = inOrder == null;
+      if (inOrder ?? false) {
+        return;
+      }
+      if (inOrder == null && !wasLostBefore) {
+        throw const OpenAnotherException();
+      }
       fault =
           'three commands in one write did not get their answers in order, '
           'which happens behind ProxySQL and MaxScale';
-    } else {
-      return;
     }
     final setting =
         'DB_MYSQL_SHARED_READS=$sharedReads cannot be used with MySQL '
@@ -950,6 +965,9 @@ final class MySqlDriver
       throw const OpenAnotherException();
     }
   }
+
+  /// Whether the last connection that was asked by [_checkSharing] was lost.
+  bool _isCheckLost = false;
 
   /// How long a server has for the answers of [_checkSharing], and never more
   /// than half of the time for the opening they are part of.
@@ -1235,6 +1253,15 @@ final class MySqlDriver
     );
   }
 
+  /// How long a `ROLLBACK`, or the end of a session, is waited for.
+  Duration get _endingLimit {
+    final timeout = queryTimeout;
+    return (timeout == null || timeout <= Duration.zero
+            ? const Duration(seconds: 30)
+            : timeout) +
+        backstopGrace;
+  }
+
   /// [run] on [connection] for [terminateSession], bounded as a statement
   /// ([queryTimeout] and [backstopGrace], 30 s without a timeout): past
   /// it the connection is closed, and the pool replaces it. No `KILL QUERY`
@@ -1245,19 +1272,13 @@ final class MySqlDriver
     my.MySQLConnection connection,
     Future<T> Function() run,
   ) {
-    final timeout = queryTimeout;
-    final limit =
-        (timeout == null || timeout <= Duration.zero
-            ? const Duration(seconds: 30)
-            : timeout) +
-        backstopGrace;
     return run().timeout(
-      limit,
+      _endingLimit,
       onTimeout: () {
         connection.getSocket().destroy();
         throw TimeoutException(
           'No answer while ending a session; the connection was closed.',
-          limit,
+          _endingLimit,
         );
       },
     );
@@ -1491,9 +1512,8 @@ final class MySqlDriver
     required Duration wait,
     void Function()? onWait,
   }) async {
-    String named(String name) =>
-        "CONCAT('daravel:$name:', LEFT(SHA1(DATABASE()), 32))";
-    final lockName = named(AdvisoryLock.checkedName(name));
+    AdvisoryLock.checkedName(name);
+    late final String lockName;
     final connection = await my.MySQLConnection.createConnection(
       host: _address,
       port: port,
@@ -1536,8 +1556,10 @@ final class MySqlDriver
       await connection.execute(
         'SET SESSION wait_timeout = ${AdvisoryLock.silenceLimit.inSeconds}',
       );
+      final current = await connection.execute('SELECT DATABASE() AS name');
+      lockName = _lockName(name, current.rows.first.colByName('name'));
       final taken = await AdvisoryLock.poll(
-        () => isOne('GET_LOCK($lockName, 0)'),
+        () => isOne("GET_LOCK('$lockName', 0)"),
         wait: wait,
         onWait: onWait,
       );
@@ -1550,13 +1572,11 @@ final class MySqlDriver
       rethrow;
     }
     return AdvisoryLock(
-      check: () => isOne('IS_USED_LOCK($lockName) = CONNECTION_ID()'),
+      check: () => isOne("IS_USED_LOCK('$lockName') = CONNECTION_ID()"),
       join: (tx) async {
-        // As text: the migration may move its session to another database.
-        final work =
-            (await tx.select('SELECT ${named('$name+')} AS name'))
-                    .single['name']!
-                as String;
+        // Asked now: the migration may move its session to another database.
+        final current = await tx.select('SELECT DATABASE() AS name');
+        final work = _lockName('$name+', current.single['name']);
         final rows = await tx.select("SELECT GET_LOCK('$work', 0) AS taken");
         if ('${rows.single['taken']}' != '1') {
           return false;
@@ -1566,6 +1586,17 @@ final class MySqlDriver
       },
       release: end,
     );
+  }
+
+  /// The name of the lock [name] of [database]: `daravel:migrate:` and 32
+  /// digits of the SHA-1 of its name, for the server takes 64 characters. Not
+  /// by the server's `SHA1()`, which MySQL 9.7 has only with a component.
+  static String _lockName(String name, Object? database) {
+    final hash = [
+      for (final byte in sha1(utf8.encode('$database')).take(16))
+        byte.toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return 'daravel:$name:$hash';
   }
 
   /// The lock [AdvisoryLock.join] took on the session of a transaction that
@@ -1606,9 +1637,14 @@ final class MySqlDriver
     }
     return warnOfSessionOffset(
       name,
-      () async =>
-          (await pool.execute(sessionOffsetQuery)).rows.firstOrNull
-              ?.colByName('session_offset'),
+      () async => (await pool.withConnection(
+        (connection) => connection.executeClosingAfter(
+          sessionOffsetQuery,
+          null,
+          probeGrace,
+          () => MySQLClientException('The session time was not told'),
+        ),
+      )).rows.firstOrNull?.colByName('session_offset'),
       onWarning: onWarning,
     );
   }
@@ -1620,8 +1656,8 @@ final class MySqlDriver
   ///
   /// Advice only, so it completes normally whatever happens: when [ask]
   /// throws or does not answer within [timeout], and when [onWarning]
-  /// throws, nothing is said. A statement that has not answered by then is
-  /// left to finish or fail on its own.
+  /// throws, nothing is said. What [ask] has not answered by then is left to
+  /// finish or fail on its own.
   static Future<void> warnOfSessionOffset(
     String name,
     Future<Object?> Function() ask, {
@@ -1703,7 +1739,7 @@ final class MySqlDriver
     while (_inFlight > 0 && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    await pool.close();
+    await pool.closeForGood();
     _looks.stop();
     if (_waits.isEmpty) {
       _waitTimer?.cancel();
@@ -1909,7 +1945,7 @@ final class MySqlDriver
         }
         // Stopped for the others, and so undone. It keeps the connection it
         // had, unless that is closed.
-        lent = await shared.turn.future;
+        lent = await shared.next(queryTimeout);
         if (lent != null) {
           sent = shared.sent;
         } else {
@@ -1993,6 +2029,9 @@ final class MySqlDriver
       hadError = sent.hadError |= hadError;
       while (sent.again.isNotEmpty) {
         final next = sent.again.removeFirst();
+        if (next.hasLeft) {
+          continue;
+        }
         if (lent.connection.isFree) {
           next.turn.complete(lent);
           return null;
@@ -2305,9 +2344,11 @@ final class MySqlDriver
     try {
       final stop = sent.batch.stop(sent.mayKill);
       sent.isStopped = true;
-      await stop.timeout(_orderLimit);
+      // If it may still come, nobody else gets this connection.
+      if (!await stop.timeout(_orderLimit)) {
+        sent.mayStillCome = true;
+      }
     } on TimeoutException {
-      // It may still come: nobody else gets this connection.
       sent.mayStillCome = true;
     } finally {
       sent.stopping = null;
@@ -2668,7 +2709,7 @@ final class MySqlDriver
             } finally {
               executor._isOver = true;
             }
-          });
+          }, rollbackLimit: _endingLimit);
         } finally {
           if (_joined != null) {
             await _leave(connection);
@@ -2881,6 +2922,22 @@ final class _SharedRead {
     return goes;
   }
 
+  /// The connection of its [turn]. It waits no longer than [timeout] leaves
+  /// it: in front of it are a KILL that may never be answered, and others that
+  /// run once more.
+  Future<my.LentConnection?> next(Duration? timeout) => timeout == null
+      ? turn.future
+      : turn.future.timeout(
+          timeout - _since.elapsed,
+          onTimeout: () {
+            hasLeft = true;
+            throw tooLate(timeout);
+          },
+        );
+
+  /// Whether it waits for its [turn] no more: the next one has it.
+  bool hasLeft = false;
+
   /// Throws when nothing is left of [timeout] since it was sent.
   void checkTime(Duration? timeout) {
     if (timeout != null && _since.elapsed >= timeout) {
@@ -2925,7 +2982,12 @@ final class _StatementCounts {
 
 /// Runs statements on one connection (a pooled one, or a transaction's).
 final class _MySqlExecutor
-    implements ColumnSelect, UnpreparedExecutor, OpenTransaction {
+    implements
+        ColumnSelect,
+        UnpreparedExecutor,
+        OpenTransaction,
+        SeenEnds,
+        SavepointExecutor {
   _MySqlExecutor(
     this._connection,
     this._queryTimeout,
@@ -3635,13 +3697,6 @@ final class _MySqlExecutor
   @override
   Future<int> execute(String sql, [List<Object?> bindings = const []]) async {
     _ensureOpen();
-    if (inTransaction && bindings.isEmpty && sql.length <= 48) {
-      if (_nested.firstMatch(sql) case final match?) {
-        return _connection.inOneTurn(
-          () => _executeNested(sql, match[1]!, match[2]!),
-        );
-      }
-    }
     final locks = _locks;
     final affected = await _run(sql, bindings, _affected);
     if (locks > _unlocked && _unlocksTables(sql)) {
@@ -3650,10 +3705,21 @@ final class _MySqlExecutor
     return affected;
   }
 
-  /// The three statements of a nested `DatabaseManager.transaction`, whole.
-  static final RegExp _nested = RegExp(
-    r'^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) (daravel_sp_\d+)$',
-  );
+  @override
+  Future<void> savepoint(String name) => _nested('SAVEPOINT', name);
+
+  @override
+  Future<void> releaseSavepoint(String name) =>
+      _nested('RELEASE SAVEPOINT', name);
+
+  @override
+  Future<void> rollbackToSavepoint(String name) =>
+      _nested('ROLLBACK TO SAVEPOINT', name);
+
+  Future<void> _nested(String verb, String name) async {
+    _ensureOpen();
+    await _connection.inOneTurn(() => _executeNested(verb, name));
+  }
 
   /// Whether the server has said that this transaction, which has just begun,
   /// is open: a proxy that does not pass that on says nothing by its silence.
@@ -3664,6 +3730,12 @@ final class _MySqlExecutor
 
   @override
   bool get hasEnded => _connection.hasEndedEarly;
+
+  @override
+  BodyEnds get ends => _connection.ends;
+
+  @override
+  Future<void>? settleEnds() => _connection.settleEnds();
 
   /// The savepoints the server took inside a transaction.
   final Set<String> _savepoints = <String>{};
@@ -3725,8 +3797,8 @@ final class _MySqlExecutor
         _word(sql, next).word.startsWith('table');
   }
 
-  /// Runs [sql], the [verb] of the nested transaction whose savepoint is
-  /// [name].
+  /// Sends [verb] for the nested `DatabaseManager.transaction` whose savepoint
+  /// is [name].
   ///
   /// `CREATE`, `ALTER`, `DROP` and the like commit, and every savepoint goes
   /// with it. The server then takes a `SAVEPOINT` and forgets it at once, runs
@@ -3740,7 +3812,8 @@ final class _MySqlExecutor
   /// are sent and the 1305 tells the application: the server may have rolled
   /// back at an error, or `START TRANSACTION` would unlock tables. With
   /// autocommit off there is always a transaction to have savepoints in.
-  Future<int> _executeNested(String sql, String verb, String name) async {
+  Future<void> _executeNested(String verb, String name) async {
+    final sql = '$verb $name';
     Future<int> send(String sql) => _run(sql, const [], _affected, own: true);
     final known = _told && _locks == _unlocked && !_unknown;
     final committed =
@@ -3757,12 +3830,11 @@ final class _MySqlExecutor
         if (committed) {
           await send('START TRANSACTION');
         }
-        final done = await send(sql);
+        await send(sql);
         _committed.remove(name);
         if (_connection.transactionOpen) {
           _savepoints.add(name);
         }
-        return done;
       case 'RELEASE SAVEPOINT' when known && _committed.contains(name):
         if (_connection.transactionInDoubt) {
           // Something failed since, and only an answer without an error says
@@ -3770,12 +3842,12 @@ final class _MySqlExecutor
           await send('DO 0');
         }
         if (_connection.transactionInDoubt) {
-          return send(sql);
+          await send(sql);
+          return;
         }
         _committed.remove(name);
-        return 0;
       default:
-        return send(sql);
+        await send(sql);
     }
   }
 

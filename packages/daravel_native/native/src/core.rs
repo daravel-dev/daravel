@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use mio::{Events, Poll, Token};
 
 use crate::batch::{Batch, Cx, Queue, ROUNDS, SCRATCH, TURN};
-use crate::http::{Https, LISTENER, Limits};
+use crate::http::{CENSUS, Https, LISTENER, Limits};
 use crate::pipe::Pipes;
 use crate::wire::Reader;
 
@@ -90,6 +90,11 @@ impl Core {
 
     pub fn open_connections(&self) -> usize {
         self.http.open()
+    }
+
+    /// What became of the connections so far ([Https::census]).
+    pub fn census(&self) -> [u64; CENSUS] {
+        self.http.census
     }
 
     /// Sockets that Dart closed and that are still here: for what is to go

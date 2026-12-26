@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/validation/dns.dart' show punycode;
 import 'package:daravel/src/validation/email_rfc.dart';
 import 'package:test/test.dart';
 
@@ -60,6 +61,22 @@ void main() {
           '${jsonEncode(c.email)}: Laravel ${c.rfc}',
     ];
     expect(wrong, isEmpty, reason: '${wrong.length} of ${parsed.length}');
+  });
+
+  test('a label may take 63 octets in its ASCII form, not 64', () {
+    String label(int octets) {
+      for (var n = 1; ; n++) {
+        final label = '${'a' * n}é';
+        if ('xn--${punycode(label)}'.length == octets) {
+          return label;
+        }
+      }
+    }
+
+    expect(rfcEmailValid('ana@${label(63)}.test'), isTrue);
+    expect(rfcEmailValid('ana@${label(64)}.test'), isFalse);
+    expect(rfcEmailValid('ana@${'a' * 63}.test'), isTrue);
+    expect(rfcEmailValid('ana@${'a' * 64}.test'), isFalse);
   });
 
   test('the client pattern never refuses an address Laravel accepts', () {

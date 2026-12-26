@@ -247,7 +247,7 @@ route tersebut; `daravel_test` membaca session lewat interface core
 bekerja lewat transport socket.
 
 ## Command dartisan
-<!-- sha256:3b7981a89e94 -->
+<!-- sha256:6b484aaa7f57 -->
 
 `dartisan(app, commands, args)` menjalankan sebuah command `dartisan` di
 aplikasi milik test, di isolate ini (padanan `$this->artisan()` di
@@ -298,8 +298,9 @@ void main() {
   route-nya saja.
 - Exit code dan stderr sama dengan `dartisan`: usage error (opsi atau
   command yang tidak ada) menjadi exit code 64 dengan usage-nya; error
-  framework (`DaravelException`), `StateError`, `ArgumentError`, atau
-  `TimeoutException` menjadi exit code 1 dengan `Error: ` dan pesannya
+  framework (`DaravelException`), query yang gagal (`QueryException`),
+  `StateError`, `ArgumentError`, atau `TimeoutException` menjadi exit code 1
+  dengan `Error: ` dan pesannya
   (beserta stack trace dengan `--verbose` atau `DARAVEL_DEBUG=true`).
   Exception lain yang dilempar command menggagalkan test dengan stack
   trace-nya.

@@ -5,6 +5,7 @@ import '../database/database_manager.dart';
 import '../database/orm/casts.dart';
 import '../database/orm/keys.dart';
 import '../database/orm/model.dart';
+import '../database/orm/relations.dart';
 import '../database/query/query_builder.dart';
 import '../database/schema/migration.dart';
 import '../database/schema/schema_builder.dart';
@@ -179,7 +180,7 @@ final class DatabaseChannel implements QueueableNotificationChannel {
     return {
       'id': id,
       'type': notification.databaseType(notifiable),
-      'notifiable_type': notifiable.modelDefinition.morphClass,
+      'notifiable_type': _typesOf(notifiable).first,
       'notifiable_id': notifiable.key,
       'data': jsonEncode(
         notification.toDatabase(notifiable) ?? notification.toArray(notifiable),
@@ -194,6 +195,18 @@ final class DatabaseChannel implements QueueableNotificationChannel {
   Future<void> deliver(Map<String, Object?> payload) async {
     await _db.table(NotificationManager.table).insert(payload);
   }
+}
+
+/// What `notifiable_type` holds for [notifiable]: its alias in
+/// [Relation.morphMap], as Laravel writes it, and its class name, which rows
+/// from before it had one hold.
+List<String> _typesOf(Model notifiable) {
+  final definition = notifiable.modelDefinition;
+  return [
+    for (final MapEntry(:key, :value) in Relation.morphMap().entries)
+      if (identical(value(), definition)) key,
+    definition.morphClass,
+  ];
 }
 
 /// A row of the `notifications` table.
@@ -416,7 +429,7 @@ final class NotificationManager {
   /// The stored notifications of [notifiable], newest first.
   QueryBuilder query(Model notifiable) => _db
       .table(table)
-      .where('notifiable_type', notifiable.modelDefinition.morphClass)
+      .whereIn('notifiable_type', _typesOf(notifiable))
       .where('notifiable_id', notifiable.key)
       .orderByDesc('created_at');
 

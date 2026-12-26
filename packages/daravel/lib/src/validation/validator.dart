@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:meta/meta.dart';
 
@@ -12,6 +13,9 @@ import 'rules.dart'
     show
         ArrayRule,
         BooleanRule,
+        DateCompareRule,
+        DateFormatRule,
+        DecimalRule,
         ExcludeRule,
         IntegerRule,
         ListRule,
@@ -55,6 +59,9 @@ final class Validator {
   /// by [run].
   Set<String> _booleans = const <String>{};
 
+  // ValidationContext.dateFormats, set by each run.
+  Map<String, String> _dateFormats = const <String, String>{};
+
   /// Custom messages keyed by `attribute.rule` or `rule`.
   final Map<String, String> messages;
 
@@ -83,9 +90,14 @@ final class Validator {
     return this;
   }
 
-  /// Adds a literal error message for [attribute].
-  void addError(String attribute, String message) =>
-      (_errors ??= {}).putIfAbsent(attribute, () => []).add(message);
+  /// Adds a literal error message for [attribute], unless it has that one
+  /// already (Laravel's `MessageBag::add`).
+  void addError(String attribute, String message) {
+    final messages = (_errors ??= {}).putIfAbsent(attribute, () => []);
+    if (!messages.contains(message)) {
+      messages.add(message);
+    }
+  }
 
   /// Errors from the last [run] (empty when valid).
   Map<String, List<String>> get errors {
@@ -140,7 +152,8 @@ final class Validator {
       _nestedPatterns = const {};
       _parents = const {};
       _unnamed = const {};
-      _input = data;
+      _input = _left = data;
+      _own = const {};
       _memo = {};
       final plan = _planned();
       final waiting = _next(plan);
@@ -158,11 +171,13 @@ final class Validator {
   _Plan _planned() {
     var expanding = false;
     var boolean = false;
+    var compared = false;
     for (final list in rules.values) {
       for (var i = 0; i < list.length; i++) {
         final rule = list[i];
         expanding = expanding || rule is ExpandingRule;
         boolean = boolean || rule is BooleanRule;
+        compared = compared || rule is DateCompareRule;
       }
     }
     final plan = _Plan();
@@ -202,6 +217,14 @@ final class Validator {
               // Laravel's shouldConvertToBoolean compares the whole rule string
               // with `boolean`, so a `boolean:strict` field is not one.
               if (_hasBoolean(rules)) path.dotted,
+          };
+    _dateFormats = !expanding && !compared
+        ? const {}
+        : {
+            for (final _Planned(:path, :rules) in plan.attributes)
+              if (rules.whereType<DateFormatRule>().firstOrNull
+                  case final rule?)
+                path.dotted: rule.formats.first,
           };
     return plan;
   }
@@ -328,7 +351,7 @@ final class Validator {
       shape.add(
         PathPattern.ofRule(key),
         parent: list.any(_namesChildren),
-        leavesOut: list.isNotEmpty && list.every(_onlyExcludes),
+        leavesOut: list.any(_leavesOut),
       );
     }
     for (final pattern in _nestedPatterns) {
@@ -337,7 +360,8 @@ final class Validator {
     return ValidatedData(shape.of(input));
   }
 
-  static bool _onlyExcludes(Rule rule) =>
+  /// Whether [rule] leaves its attribute out of every run it does not fail.
+  static bool _leavesOut(Rule rule) =>
       rule is ExcludeRule && rule.name == 'exclude';
 
   /// Whether [rule] says of a map or list only that it is one, so rules
@@ -358,6 +382,12 @@ final class Validator {
   /// [data] without the excluded attributes, as Laravel's `removeAttribute`:
   /// a later rule sees them as missing. [data] itself stays as given.
   late Map<String, Object?> _input = data;
+
+  /// What [_input] shows, and the maps and lists of it that [_without] has made
+  /// in this run. It changes them in place: a list of which each element loses
+  /// a field would be copied for each of them otherwise.
+  late Map<String, Object?> _left = data;
+  Set<Object> _own = const {};
 
   // ValidationContext.memo, one per run.
   Map<Object, Object?> _memo = const {};
@@ -526,34 +556,49 @@ final class Validator {
 
   void _exclude(InputPath path) {
     _excluded = _with(_excluded, path);
-    _input = _without(_input, path, 0) as Map<String, Object?>;
+    if (!_left.containsKey(path.segments.first.key)) {
+      return;
+    }
+    if (_own.isEmpty) {
+      _own = Set.identity();
+    }
+    _left = _without(_left, path, 0) as Map<String, Object?>;
+    // An object of its own each time: a rule keeps what it has worked out for
+    // an input under that input ([ValidationContext.memo]).
+    _input = MapView(_left);
   }
 
   /// Copies [source] along [path] from its segment [at] on, so nothing the
   /// caller holds changes. An element of a list leaves a gap, or the
   /// indexes after it would shift.
-  static Object? _without(Object? source, InputPath path, int at) {
+  Object? _without(Object? source, InputPath path, int at) {
     final segment = path.segments[at];
     final last = at == path.length - 1;
     if (source is Map<String, Object?> && source.containsKey(segment.key)) {
-      final copy = {...source};
+      final own = _own.contains(source) ? source : {...source};
+      _own.add(own);
       if (last) {
-        copy.remove(segment.key);
+        own.remove(segment.key);
       } else {
-        copy[segment.key] = _without(source[segment.key], path, at + 1);
+        own[segment.key] = _without(own[segment.key], path, at + 1);
       }
-      return copy;
+      return own;
     }
     if (source is List<Object?>) {
       final index = segment.indexIn(source.length);
+      if (index != null && last) {
+        final left = ListWithGaps.at(source, index);
+        // It has the elements of [source], whoever they belong to.
+        if (_own.remove(source)) {
+          _own.add(left);
+        }
+        return left;
+      }
       if (index != null) {
-        return last
-            ? ListWithGaps.at(source, index)
-            : ListWithGaps.replaced(
-                source,
-                index,
-                _without(source[index], path, at + 1),
-              );
+        final own = _own.contains(source) ? source : ListWithGaps.copy(source);
+        _own.add(own);
+        own[index] = _without(own[index], path, at + 1);
+        return own;
       }
     }
     return source;
@@ -579,12 +624,18 @@ final class Validator {
     // Laravel's hasRule($attribute, $this->numericRules): size rules then
     // measure a string by its numeric value.
     var numeric = false;
+    var isArray = false;
     for (var i = 0; i < ruleList.length; i++) {
       final rule = ruleList[i];
       nullable = nullable || rule is NullableRule;
       sometimes = sometimes || rule is SometimesRule;
       bail = bail || rule is BailRule;
-      numeric = numeric || rule is NumericRule || rule is IntegerRule;
+      numeric =
+          numeric ||
+          rule is NumericRule ||
+          rule is IntegerRule ||
+          rule is DecimalRule;
+      isArray = isArray || rule is ArrayRule;
     }
 
     if (sometimes && !present) {
@@ -598,6 +649,7 @@ final class Validator {
       value,
       present: present,
       numeric: numeric,
+      isArray: isArray,
     );
     return _runRules(planned, 0, context, nullable: nullable, bail: bail);
   }
@@ -608,6 +660,7 @@ final class Validator {
     Object? value, {
     required bool present,
     required bool numeric,
+    required bool isArray,
   }) => ValidationContext.at(
     path: path,
     rulePattern: pattern,
@@ -620,6 +673,8 @@ final class Validator {
     booleans: _booleans,
     attributeNames: attributes,
     memo: _memo,
+    isArray: isArray,
+    dateFormats: _dateFormats,
   );
 
   /// Runs the rules of [planned] from the one at [from] on.
@@ -662,6 +717,7 @@ final class Validator {
           value,
           present: present,
           numeric: numeric,
+          isArray: context.isArray,
         );
       }
       final failure = rule.passes(context);

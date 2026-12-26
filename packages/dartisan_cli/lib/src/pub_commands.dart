@@ -10,6 +10,7 @@ import 'package:yaml/yaml.dart' show loadYaml;
 import 'db_install.dart';
 import 'generator.dart';
 import 'package_registry.dart';
+import 'undo_install.dart';
 import 'upgrade_command.dart' show DartRunner, runDart;
 
 /// The packages of [pubspec] and their constraints, from `dependencies`
@@ -669,8 +670,16 @@ final class PubAddCommand extends Command<int> {
   bool get _ask => argResults!['yes'] != true && _prompter.interactive;
 
   @override
-  Future<int> run() async {
+  Future<int> run() {
     final root = ProjectPaths.locate().root;
+    return undoUnlessInstalled(
+      root,
+      const [],
+      (written) => _add(root, written),
+    );
+  }
+
+  Future<int> _add(String root, void Function() written) async {
     final names = argResults!.rest;
     final chosen = <PackageManifest>[];
     final community = <String>[];
@@ -732,6 +741,9 @@ final class PubAddCommand extends Command<int> {
     var changed = false;
     final next = <String>{};
     for (final manifest in {...chosen}) {
+      if (manifest.delegate != null) {
+        written();
+      }
       final result = await _install(root, manifest);
       if (result.exit != 0) {
         return result.exit;
@@ -749,6 +761,7 @@ final class PubAddCommand extends Command<int> {
         stdout.writeln('Skipped $package (pass --yes to add it).');
         continue;
       }
+      written();
       final code = await _dart(['pub', 'add', package], workingDirectory: root);
       if (code != 0) {
         return code;
@@ -756,6 +769,7 @@ final class PubAddCommand extends Command<int> {
       stdout.writeln('Added $package from pub.dev.');
     }
     if (changed && argResults!['get'] == true) {
+      written();
       final code = await _dart(['pub', 'get'], workingDirectory: root);
       if (code != 0) {
         return code;

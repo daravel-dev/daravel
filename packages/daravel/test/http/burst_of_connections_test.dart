@@ -59,6 +59,45 @@ void main() {
     port = engine.port!;
   });
 
+  test('a burst is taken in as fast as its requests are read: no timer is '
+      'waited for', () async {
+    late ServerEngine engine;
+    // A timer of a few milliseconds never fires here.
+    await runZoned(
+      () async {
+        final app = Application.configure(basePath: Directory.systemTemp.path)
+            .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+            .withLogLevel(LogLevel.critical)
+            .withRouting(
+              apiPrefix: '',
+              api: (router) => router.get('/work', (_) => 'done'),
+            )
+            .create();
+        await app.boot();
+        addTearDown(app.shutdown);
+        engine = ServerEngine(
+          app,
+          const ServeOptions(port: 0, handleSignals: false),
+          kernel: app.kernel,
+          logger: Logger(minimumLevel: LogLevel.critical),
+        );
+        await engine.start();
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, delay, run) => parent.createTimer(
+          zone,
+          delay > Duration.zero && delay < const Duration(milliseconds: 5)
+              ? const Duration(hours: 1)
+              : delay,
+          run,
+        ),
+      ),
+    );
+    addTearDown(() => engine.stop(force: true));
+    final all = await _elsewhere(engine.port!, 100, null);
+    expect(all.map((one) => one.status), everyElement(200));
+  });
+
   test('a burst that a quiet worker needs more than HTTP_MAX_QUEUE_DELAY for '
       'is answered whole', () async {
     // 1.2 seconds of work at once.
@@ -79,13 +118,15 @@ const int _workUs = 10000;
 Future<List<({int status, int ms})>> _elsewhere(
   int port,
   int clients,
-  String sent,
-) => Isolate.run(() => _clients(port, clients, File(sent)));
+  String? sent,
+) =>
+    Isolate.run(() => _clients(port, clients, sent == null ? null : File(sent)))
+        .timeout(const Duration(seconds: 20));
 
 Future<List<({int status, int ms})>> _clients(
   int port,
   int clients,
-  File sent,
+  File? sent,
 ) async {
   final clock = Stopwatch()..start();
   Future<Socket> ask(String path) async {
@@ -107,12 +148,12 @@ Future<List<({int status, int ms})>> _clients(
 
   // Closed by answer.
   // ignore: close_sinks
-  final hold = await ask('/hold');
+  final hold = await ask(sent == null ? '/work' : '/hold');
   await Future<void>.delayed(const Duration(milliseconds: 30));
   final sockets = await Future.wait([
     for (var n = 0; n < clients; n++) ask('/work'),
   ]);
-  sent.createSync();
+  sent?.createSync();
   return Future.wait([
     for (final socket in [hold, ...sockets]) answer(socket),
   ]);

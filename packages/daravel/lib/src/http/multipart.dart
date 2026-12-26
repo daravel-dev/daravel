@@ -162,7 +162,7 @@ Future<MultipartBody> parseMultipart(
         final reader = parts = _Parts(
           // `bind` (not `transform`) also accepts a `Stream<Uint8List>`.
           MimeMultipartTransformer(boundary)
-              .bind(limitPartHeaders(body, boundary, limits)),
+              .bind(limitPartHeaders(body, boundary, limits, cutsAtEnd: true)),
         );
         result.complete(await _parse(reader, limits, tempDirectory, files));
       } catch (error, stack) {
@@ -206,20 +206,34 @@ Future<MultipartBody> parseMultipart(
 /// parsing does not change. A body that ends or fails inside a part,
 /// which leaves `package:mime`'s part pending, is failed by [_Parts]
 /// (`multipart_test.dart` and `multipart_socket_test.dart`, #145).
+///
+/// With [cutsAtEnd] the body handed on ends with its closing delimiter and
+/// one CRLF, whatever came after it. That CRLF may be missing and text may
+/// follow it (RFC 2046 §5.1.1), but `package:mime` fails without the one,
+/// and with the other it can leave the body paused for ever.
 @visibleForTesting
 Stream<List<int>> limitPartHeaders(
   Stream<List<int>> body,
   String boundary,
-  MultipartLimits limits,
-) async* {
+  MultipartLimits limits, {
+  bool cutsAtEnd = false,
+}) async* {
   final scanner = PartHeaderScanner(
     boundary,
     maxBytes: limits.maxPartHeaderBytes,
     maxHeaders: limits.maxPartHeaders,
   );
   await for (final chunk in body) {
-    scanner.add(chunk);
-    yield chunk;
+    if (cutsAtEnd && scanner.isAtEnd) {
+      continue; // Read, so that the body ends, and ignored.
+    }
+    final end = scanner.add(chunk);
+    if (cutsAtEnd && scanner.isAtEnd) {
+      yield chunk.sublist(0, end);
+      yield const [0x0d, 0x0a];
+    } else {
+      yield chunk;
+    }
   }
 }
 
@@ -262,10 +276,19 @@ final class PartHeaderScanner {
   int _headerBytes = 0;
   int _headers = 0;
   int _lineBytes = 0;
+
+  /// Whether the last byte of a header block was a CR. Only a LF after one
+  /// ends a line; for `package:mime` any other LF is a byte of the header.
+  bool _afterCr = false;
   int _dashes = 0;
 
-  /// Reads [chunk]; throws when a header block goes past a limit.
-  void add(List<int> chunk) {
+  /// Whether the closing delimiter has been read.
+  bool get isAtEnd => _state == _ScanState.epilogue;
+
+  /// Reads [chunk]; throws when a header block goes past a limit. Returns
+  /// how much of [chunk] there is up to the closing delimiter, that
+  /// included, or all of it.
+  int add(List<int> chunk) {
     final n = chunk.length;
     var i = 0;
     while (i < n) {
@@ -277,7 +300,7 @@ final class PartHeaderScanner {
           i++;
         }
         if (i == n) {
-          return;
+          return n;
         }
       }
       final byte = chunk[i++];
@@ -302,17 +325,21 @@ final class PartHeaderScanner {
             // `--` right after the boundary closes the body.
             if (++_dashes == 2) {
               _state = _ScanState.epilogue;
+              return i;
             }
           } else {
             _dashes = -1;
             if (byte == 0x0a) {
               _state = _ScanState.headers;
               _lineBytes = 0;
+              _afterCr = false;
             }
           }
         case _ScanState.headers:
           _count();
-          if (byte == 0x0a) {
+          final endsLine = _afterCr && byte == 0x0a;
+          _afterCr = byte == 0x0d;
+          if (endsLine) {
             if (_lineBytes == 0) {
               // The blank line: the part's content starts.
               _state = _ScanState.data;
@@ -330,9 +357,10 @@ final class PartHeaderScanner {
         case _ScanState.epilogue:
           // What follows the closing delimiter is ignored, as by
           // package:mime.
-          return;
+          return n;
       }
     }
+    return n;
   }
 
   void _count() {
@@ -351,6 +379,10 @@ enum _ScanState { data, delimiterLine, headers, epilogue }
 Object _bodyError(Object error) => switch (error) {
   MimeMultipartException(:final message) => BadRequestHttpException(
     'Malformed multipart body: $message',
+  ),
+  // What package:mime throws for the name or the value of a part's header.
+  FormatException() => const BadRequestHttpException(
+    'Malformed multipart body: a part header is not UTF-8.',
   ),
   // The source dropped or failed while the body arrived. The body of a
   // [Request] reports that as an [HttpException] of its own, handed on
@@ -444,8 +476,12 @@ final class _Parts {
   }
 
   /// Passes every chunk of [part] to [onChunk] until the part ends; fails
-  /// with what [onChunk] throws or with the body's failure.
-  Future<void> read(MimeMultipart part, void Function(List<int>) onChunk) {
+  /// with what [onChunk] throws or with the body's failure. No more of the
+  /// body is read while a future that [onChunk] gives is not done.
+  Future<void> read(
+    MimeMultipart part,
+    FutureOr<void> Function(List<int>) onChunk,
+  ) {
     final done = Completer<void>();
     late final StreamSubscription<List<int>> subscription;
     void finish([Object? error, StackTrace? stack]) {
@@ -467,7 +503,10 @@ final class _Parts {
     subscription = part.listen(
       (chunk) {
         try {
-          onChunk(chunk);
+          final busy = onChunk(chunk);
+          if (busy is Future<void>) {
+            subscription.pause(busy.then((_) {}, onError: finish));
+          }
         } catch (error, stack) {
           finish(error, stack);
         }
@@ -566,6 +605,9 @@ Future<String> _readField(_Parts parts, MimeMultipart part, int limit) async {
   return utf8.decode(builder.takeBytes(), allowMalformed: true);
 }
 
+/// How many bytes of an upload may wait in memory for the disk.
+const int _mostUnwritten = 1024 * 1024;
+
 /// Streams [part] to a temporary file; the file is deleted when the part
 /// or the write fails.
 Future<UploadedFile> _writeFile(
@@ -577,8 +619,15 @@ Future<UploadedFile> _writeFile(
 }) async {
   final path = '${directory.path}/${_tempName()}';
   final sink = File(path).openWrite();
+  // A write that fails is thrown by close, below. Left alone it is an error of
+  // the zone, which stands for a body that broke off: the client got a 400.
+  sink.done.ignore();
   final header = BytesBuilder();
   var size = 0;
+  // What the disk has not taken yet is held in memory: a body that comes
+  // faster waits for it.
+  var unwritten = 0;
+  Future<void>? writing;
   Object? failure;
   StackTrace? failureStack;
   try {
@@ -589,10 +638,24 @@ Future<UploadedFile> _writeFile(
         final room = UploadedFile.headerLength - header.length;
         header.add(chunk.length <= room ? chunk : chunk.sublist(0, room));
       }
+      unwritten += chunk.length;
+      if (unwritten < _mostUnwritten) {
+        return null;
+      }
+      unwritten = 0;
+      return writing = sink.flush();
     });
   } catch (error, stack) {
     failure = error;
     failureStack = stack;
+  }
+  try {
+    // The part may have failed meanwhile, and a sink that is being flushed
+    // cannot be closed.
+    await writing;
+  } catch (error, stack) {
+    failure ??= error;
+    failureStack ??= stack;
   }
   try {
     await sink.close();

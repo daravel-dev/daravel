@@ -1475,7 +1475,11 @@ final class ModelQuery<T extends Model> {
     keep(scoped.builder);
     final query = scoped._compiled();
     final ast = query.ast;
-    if (ast.limit != null || ast.offset != null) {
+    if (ast.limit != null ||
+        ast.offset != null ||
+        // Set before the union.
+        ast.firstLimit != null ||
+        ast.firstOffset != null) {
       if (ast.unions.isNotEmpty || ast.lock != LockMode.none) {
         throw UnsupportedError(
           'An eager-load constraint of [${definition.table}] with a limit or '
@@ -1746,8 +1750,27 @@ final class ModelQuery<T extends Model> {
     ModelQuery<T> scoped,
     int size,
   ) async* {
+    // The relations of a page are loaded together: one by one they would be a
+    // query for each row.
+    final together =
+        scoped._with.isEmpty &&
+            !scoped._autoload &&
+            !Model.automaticallyEagerLoad
+        ? 1
+        : size;
+    var rows = <Map<String, Object?>>[];
     await for (final row in scoped._compiled().lazy(size)) {
-      yield (await scoped._hydrateAll([row])).first;
+      rows.add(row);
+      if (rows.length >= together) {
+        final page = rows;
+        rows = [];
+        for (final model in await scoped._hydrateAll(page)) {
+          yield model;
+        }
+      }
+    }
+    for (final model in await scoped._hydrateAll(rows)) {
+      yield model;
     }
   }
 

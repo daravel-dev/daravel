@@ -534,31 +534,36 @@ void main() {
 
     test('a claim of 1 GB takes no memory before it comes', () async {
       const chunk = 10000;
-      final (connection, _) = await open(
-        (session, _) async {
-          session.send([
-            ...reply.take(5),
-            ...reply.skip(5).take(5), // Parsed and bound.
-            0x44, 0x3f, 0xff, 0xff, 0xff, 0, 1, //
-          ]);
-          for (var i = 0; i < 5; i++) {
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-            session.send(Uint8List(chunk));
-          }
-        },
-        queryTimeout: const Duration(milliseconds: 400),
-        connectTimeout: const Duration(milliseconds: 200),
-      );
+      var isSent = false;
+      final (connection, _) = await open((session, _) async {
+        session.send([
+          ...reply.take(5),
+          ...reply.skip(5).take(5), // Parsed and bound.
+          0x44, 0x3f, 0xff, 0xff, 0xff, 0, 1, //
+        ]);
+        for (var i = 0; i < 5; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          session.send(Uint8List(chunk));
+        }
+        isSent = true;
+      });
       var room = 0;
-      final watch = Timer.periodic(
-        const Duration(milliseconds: 5),
-        (_) => room = max(room, connection.room),
-      );
+      final hasCome = Completer<void>();
+      final watch = Timer.periodic(const Duration(milliseconds: 5), (_) {
+        room = max(room, connection.room);
+        if (isSent && room >= 5 * chunk && !hasCome.isCompleted) {
+          hasCome.complete();
+        }
+      });
       addTearDown(watch.cancel);
-      await expectLater(
+      final ended = expectLater(
         connection.select('select', const []),
         throwsA(isA<Exception>()),
       );
+      // The rest of it never comes.
+      await Future.any([hasCome.future, ended]);
+      await connection.close(force: true);
+      await ended;
       expect(room, inInclusiveRange(5 * chunk, 20 * chunk));
     });
   });
@@ -718,16 +723,32 @@ void main() {
     // What a request leaves behind: its time was that of the request.
     for (final (name, waits) in [('that runs', false), ('that waits', true)]) {
       group('a statement $name, of work with a time limit,', () {
-        Future<(PgWireConnection, List<String>)> slow() async {
+        // With [untilCancelled] the server answers no sooner than it is asked to
+        // stop: a program that halts could find the answer and the end of the
+        // time there at once.
+        Future<(PgWireConnection, List<String>)> slow({
+          bool untilCancelled = false,
+        }) async {
           final cancels = <String>[];
-          final (connection, _) = await open((session, last) async {
-            await Future<void>.delayed(const Duration(milliseconds: 120));
-            session.send(
-              cancels.isEmpty
-                  ? reply
-                  : [...Reply.error('57014', 'canceled'), ...Reply.ready()],
-            );
-          }, onCancel: (_) => cancels.add('cancel'));
+          final cancelled = Completer<void>();
+          final (connection, _) = await open(
+            (session, last) async {
+              await (untilCancelled
+                  ? cancelled.future
+                  : Future<void>.delayed(const Duration(milliseconds: 120)));
+              session.send(
+                cancels.isEmpty
+                    ? reply
+                    : [...Reply.error('57014', 'canceled'), ...Reply.ready()],
+              );
+            },
+            onCancel: (_) {
+              cancels.add('cancel');
+              if (!cancelled.isCompleted) {
+                cancelled.complete();
+              }
+            },
+          );
           if (waits) {
             connection.select('before', const []).ignore();
           }
@@ -750,7 +771,7 @@ void main() {
         });
 
         test('ends when the work was given up', () async {
-          final (connection, cancels) = await slow();
+          final (connection, cancels) = await slow(untilCancelled: !waits);
           final work = CancellationToken()
             ..expireIn(const Duration(milliseconds: 60), 'late');
           final rows = connection.select(
@@ -829,20 +850,29 @@ void main() {
     Future<(PgWireConnection, List<String>)> failing(
       String error, {
       Future<void>? when,
+      void Function()? then,
+      Duration queryTimeout = const Duration(seconds: 5),
     }) async {
       final batches = <String>[];
-      final (connection, _) = await open((session, _) {
-        final batch = session.messages.map((m) => m.$1).join();
-        session.messages.clear();
-        batches.add(batch);
-        if (batch != 'BECS') {
-          session.send(reply);
-          return;
-        }
-        void fail([void _]) =>
+      final (connection, _) = await open(
+        (session, _) {
+          final batch = session.messages.map((m) => m.$1).join();
+          session.messages.clear();
+          batches.add(batch);
+          if (batch != 'BECS') {
+            session.send(reply);
+            return;
+          }
+          void fail([void _]) {
             session.send([...Reply.error(error, 'no'), ...Reply.ready()]);
-        when == null ? fail() : unawaited(when.then(fail));
-      }, keptStatements: 5);
+            then?.call();
+          }
+
+          when == null ? fail() : unawaited(when.then(fail));
+        },
+        keptStatements: 5,
+        queryTimeout: queryTimeout,
+      );
       connection.backendIs(4711);
       for (var i = 0; i < 3; i++) {
         isTheReply(await connection.select('select', const []));
@@ -894,6 +924,24 @@ void main() {
           isTheReply(await connection.select('select', const []));
         }
       }
+    });
+
+    test('that is stale does not run again once its time is up, though no '
+        'timer has said so yet', () async {
+      const limit = Duration(milliseconds: 200);
+      final (connection, batches) = await failing(
+        '0A000',
+        queryTimeout: limit,
+        // The answer is there in time, and is read too late.
+        then: () => sleep(limit * 1.5),
+      );
+      await expectLater(
+        connection.select('select', const []),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(batches, ['BECS']);
+      isTheReply(await connection.select('select', const []));
+      expect(connection.isOpen, isTrue);
     });
 
     test('whose value is refused (22003) runs once without its name, and is '
@@ -1313,10 +1361,10 @@ void main() {
             (tx) => tx.execute(
               'stuck',
               const [],
-              timeout: const Duration(milliseconds: 100),
+              timeout: const Duration(milliseconds: 40),
             ),
             ['T one', 'T stuck', 'E three'],
-            throwsA(isA<Exception>()),
+            throwsA(isA<PgStatementCancelled>()),
           ),
         };
     for (final MapEntry(key: name, value: (fails, sent, error))
@@ -1334,9 +1382,15 @@ void main() {
         };
         final behind = <Future<void>>[];
         await expectLater(
-          connection.transaction((tx) {
+          connection.transaction((tx) async {
+            final one = tx.execute('one', const []);
+            if (name == 'at a cancel') {
+              // Its time begins with the server: a machine that halts would
+              // use it up in the queue.
+              await one;
+            }
             final all = <Future<void>>[
-              tx.execute('one', const []),
+              one,
               fails(tx),
               tx.execute('three', const []),
               tx.execute('four', const []),
@@ -1626,11 +1680,17 @@ void main() {
         settings(
           server,
           maxConnections: 1,
-          connectTimeout: const Duration(milliseconds: 150),
+          // A machine that halts still connects the first within it.
+          connectTimeout: const Duration(seconds: 1),
         ),
       );
       final leave = Completer<void>();
-      final holder = pool.withConnection((_) => leave.future);
+      final isIn = Completer<void>();
+      final holder = pool.withConnection((_) {
+        isIn.complete();
+        return leave.future;
+      });
+      await Future.any<void>([isIn.future, holder]);
       await expectLater(
         pool.withConnection((_) async {}),
         throwsA(
@@ -1695,12 +1755,14 @@ void main() {
         onBatch: (session, _) => session.send(Reply.trusted),
       );
       addTearDown(server.stop);
-      var isRefused = true;
+      // What the next attempts to connect wait for until they are refused;
+      // those after them succeed.
+      final refusals = [Future<void>.value()];
       ClientSockets.use((host, port, {timeout}) async {
-        if (!isRefused) {
+        if (refusals.isEmpty) {
           return RawSocket.connect(host, port, timeout: timeout);
         }
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await refusals.removeAt(0);
         throw const SocketException('refused');
       });
       addTearDown(() => ClientSockets.use(null));
@@ -1708,34 +1770,52 @@ void main() {
         isA<TimeoutException>().having((e) => e.message, '', pgPoolTimeout),
       );
       final isTheRefusal = throwsA(isA<SocketException>());
+      // Also how long those wait that are told so, and long enough that a
+      // machine that halts still connects in time.
       final pool = PgWirePool(
-        settings(server, connectTimeout: const Duration(milliseconds: 400)),
+        settings(server, connectTimeout: const Duration(milliseconds: 800)),
       );
       await expectLater(pool.withConnection((_) async {}), isTheRefusal);
-      isRefused = false;
       final leave = Completer<void>();
-      final isIn = Completer<PgConnection>();
-      final holder = pool.withConnection((connection) {
-        isIn.complete(connection);
-        return leave.future;
-      });
-      final held = await isIn.future;
-      isRefused = true;
-      await Future.wait([
+      final holders = <Future<void>>[];
+      Future<PgConnection> hold() async {
+        final isIn = Completer<PgConnection>();
+        final holder = pool.withConnection((connection) {
+          isIn.complete(connection);
+          return leave.future;
+        });
+        holders.add(holder);
+        // One that fails is never in.
+        await Future.any<void>([isIn.future, holder]);
+        return isIn.future;
+      }
+
+      final held = await hold();
+      final first = Completer<void>();
+      final second = Completer<void>();
+      refusals.addAll([first.future, second.future]);
+      final told = Future.wait([
         expectLater(pool.withConnection((_) async {}), isTheRefusal),
+        // Takes the place of the first, and is refused only once the third
+        // has given up.
         expectLater(pool.withConnection((_) async {}), isTheRefusal),
-        expectLater(pool.withConnection((_) async {}), noneFree),
+        expectLater(
+          pool.withConnection((_) async {}),
+          noneFree,
+        ).whenComplete(second.complete),
       ]);
-      isRefused = false;
-      // The other place is taken as well, and both sessions end.
-      final second = pool.withConnection((_) => leave.future);
+      // Not at once: the time of the second ends after that of the third.
       await Future<void>.delayed(const Duration(milliseconds: 100));
+      first.complete();
+      await told;
+      // The other place is taken as well, and both sessions end.
+      final other = await hold();
       expect(server.sessions, 2);
       await server.stop();
-      await held.closed;
+      await Future.wait([held.closed, other.closed]);
       await expectLater(pool.withConnection((_) async {}), noneFree);
       leave.complete();
-      await Future.wait([holder, second]);
+      await Future.wait(holders);
       await pool.close();
     });
 

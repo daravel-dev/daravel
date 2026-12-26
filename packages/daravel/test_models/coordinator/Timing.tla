@@ -13,7 +13,7 @@ Init ==
 Tick ==
   /\ t < 4 /\ t' = t+1 /\ UNCHANGED <<mode,pc,stamp,expired,gone,late>>
 
-\* _attempt reads the time and spends the hit in one run of the isolate; the
+\* _leased reads the time and spends the hit in one run of the isolate; the
 \* leases that ran out are given back after that.
 read ==
   /\ pc = "read" /\ stamp' = t

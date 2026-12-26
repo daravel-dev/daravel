@@ -162,6 +162,8 @@ void main() {
             'over (partition by y)::numeric(10, 2) from t',
         'SHOW server_version',
         'SELECT pg_sleep(5)',
+        // One comment: they nest.
+        'select 1 /* a /* b */ ; delete from a; -- */',
       ]) {
         expect(explained(sql), isOutage, reason: sql);
       }
@@ -170,6 +172,7 @@ void main() {
         'select * from `a` where json_contains(`b`, ?) lock in share mode',
         'SHOW TABLES',
         'select match(`a`) against (? in boolean mode), year(`b`) from `c`',
+        'select 1 # it\'s\n',
       ]) {
         expect(explained(sql, dialect: mysql), isOutage, reason: sql);
       }
@@ -196,7 +199,8 @@ void main() {
         r"select 'a\'; delete from a; select '",
         r'select $$a$$; delete from a',
         r'select $$a',
-        'select 1 /* a /* b */ ; delete from a; -- */',
+        'select 1 /* a /* b */ */ ; delete from a',
+        'select 1 /* a /* b */ ; delete from a',
         "select 'open",
         'EXPLAIN ANALYZE DELETE FROM a',
         'CALL refund(1)',
@@ -210,10 +214,20 @@ void main() {
       ]) {
         expect(explained(sql), mayHaveRun, reason: sql);
       }
+      for (final dialect in [mysql, SqlDialect.sqlite]) {
+        expect(
+          explained(
+            'select 1 /* a /* b */ ; delete from a; -- */',
+            dialect: dialect,
+          ),
+          mayHaveRun,
+          reason: 'comments do not nest on $dialect',
+        );
+      }
       for (final sql in [
         'select 1 /*! into outfile "x" */',
         'select 1 /*M! , f() */',
-        'select 1 # it\'s\n',
+        'select 1 # it\'s\n; delete from a',
         'select 1--f()',
         'select pg_sleep(1)',
         r"select 'a\' or f() or 'b'",

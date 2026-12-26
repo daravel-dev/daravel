@@ -326,6 +326,26 @@ membuat isolate sibuk dengan microtask, sehingga timer di sekitar loop itu
   menolak), job tetap di antreannya dan berjalan lagi setelah `retry_after`,
   dan worker mencatat galatnya di level `error` (paling banyak satu entri
   per menit, dengan jumlah yang terlewat), jadi pasang alert pada entri itu.
+- Di Redis penghapusan itu langkah tersendiri, dan jawabannya bisa hilang.
+  Worker lalu bertanya sekali lagi. Job yang saat itu sudah dipegang worker
+  lain dibiarkan pada worker tersebut: catatannya ditarik kembali dan tidak ada
+  kegagalan yang diumumkan. Bila jawabannya kembali tidak datang, atau job itu
+  sudah tidak ada, tidak ada yang bisa memastikan apa yang terjadi dengannya.
+  Worker lalu mempertahankan catatannya dan mengumumkan kegagalan, karena kabar
+  yang datang dua kali lebih baik daripada yang tidak pernah datang. Jadi
+  listener `JobFailed`, dan `failed()` milik job, harus tahan terhadap:
+  - kegagalan yang sama lebih dari sekali;
+  - kegagalan job yang masih ada di antrean, atau yang sudah diselesaikan
+    worker lain: `JobProcessed` bisa datang sebelum atau sesudahnya;
+  - tidak dipanggil sama sekali, bila worker mati setelah menulis catatan, atau
+    bila job sudah di-retry orang dan diambil worker sebelum worker pertama
+    sempat bertanya lagi.
+
+  Buat panggilan kedua tidak berbahaya (`uuid` pada event menunjukkan job-nya),
+  dan jangan lakukan di `failed()` hal yang keliru bila job itu ternyata
+  selesai: tanyakan ke database apakah pesanan sudah dibayar sebelum
+  membatalkannya. `queue:retry` menolak job seperti itu selama masih ada di
+  antrean, dan menjalankannya lagi setelah worker lain menyelesaikannya.
 - `tries` menghitung setiap reservasi, termasuk release oleh middleware
   (`WithoutOverlapping`, `RateLimitedJob`) atau `ctx.release()`. Seperti di
   Laravel, worker yang mati juga menghabiskan satu percobaan, bahkan sebelum
@@ -884,6 +904,12 @@ Seperti di cron dan Laravel, task yang membatasi tanggal dan juga hari dalam
 minggu berjalan pada setiap hari yang cocok dengan salah satunya:
 `monthlyOn(31).weekdays()` berjalan pada setiap hari kerja dan pada tanggal 31.
 Pakai `when(...)` untuk hari yang harus cocok dengan keduanya.
+
+Pengecualiannya adalah field ekspresi mentah yang diawali `*`: seperti di cron
+sendiri, harinya harus cocok dengan keduanya. `cronExpression('0 0 */2 * 1')`
+berjalan pada hari Senin yang bertanggal ganjil, sedangkan Laravel
+menjalankannya pada setiap tanggal ganjil dan setiap hari Senin. Tulis `1-31/2`
+sebagai ganti `*/2` untuk hari-hari seperti di Laravel.
 
 ### Task sub-menit
 

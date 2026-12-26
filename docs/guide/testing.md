@@ -284,8 +284,9 @@ void main() {
   route instead.
 - The exit code and stderr are those of `dartisan`: a usage error (an
   option or a command that does not exist) is exit code 64 with the usage;
-  a framework error (`DaravelException`), a `StateError`, an
-  `ArgumentError` or a `TimeoutException` is exit code 1 with `Error: ` and
+  a framework error (`DaravelException`), a query that failed
+  (`QueryException`), a `StateError`, an `ArgumentError` or a
+  `TimeoutException` is exit code 1 with `Error: ` and
   its message (and the stack trace with `--verbose` or
   `DARAVEL_DEBUG=true`). Any other exception the command throws fails the
   test with its stack trace.

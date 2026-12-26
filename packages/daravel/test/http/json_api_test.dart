@@ -403,4 +403,17 @@ void main() {
       expect(payload['extra'], isTrue);
     });
   });
+
+  test('additional meta goes beside that of a paginator', () async {
+    await app.run(() async {
+      final page = await Article.definition.query().paginate(perPage: 1);
+      final payload = JsonApiResource.collection(page, ArticleResource.new)
+          .additional({
+            'meta': {'mine': 1},
+          })
+          .toPayload();
+      expect(payload['meta'], containsPair('mine', 1));
+      expect(payload['meta'], containsPair('total', 2));
+    });
+  });
 }

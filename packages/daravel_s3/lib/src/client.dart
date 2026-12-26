@@ -366,7 +366,18 @@ final class S3Client {
   Future<HttpClientResponse?> getObject(String key) async {
     final response = await open('GET', key, accept: const {200, 404});
     if (response.statusCode == 404) {
-      await _drain(response, uri(key), 'GET');
+      final text = await _readText(response, uri(key), 'GET');
+      final code = xmlValue(text, 'Code');
+      if (code != null && code != 'NoSuchKey') {
+        throw S3Exception(
+          'S3 GET $key: ${xmlValue(text, 'Message') ?? code}',
+          status: 404,
+          code: code,
+          requestId:
+              xmlValue(text, 'RequestId') ??
+              response.headers.value('x-amz-request-id'),
+        );
+      }
       return null;
     }
     return response;

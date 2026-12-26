@@ -146,8 +146,8 @@ It fails if it cannot verify the revision or if any change to
 offline fixtures.
 
 The **Docs MCP image** workflow builds this image for `linux/amd64` and
-`linux/arm64` when a push to main changes what it contains, and on demand
-(after a stable release, for its guide). `tool/ci/docs_mcp_versions.sh`
+`linux/arm64`. It is started by hand only: after a change of what it
+contains, and after a stable release, for its guide. `tool/ci/docs_mcp_versions.sh`
 adds the guides of the three newest stable minors. The workflow starts the
 image, compares every page it serves with the source
 (`tool/docs_mcp_image_check.dart`), and only then pushes it to

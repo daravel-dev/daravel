@@ -100,6 +100,17 @@ final class SecurityAuditCommand extends DaravelCommand {
         ..writeAsStringSync(report);
       stdout.writeln('Wrote $output (${result.findings.length} finding(s)).');
     }
+    // Nothing was checked, so nothing says that the server is fine. (Whether
+    // it is served over plain HTTP is seen in the URL.)
+    final asked = result.checks.where((it) => it != SecurityAudit.plainHttp);
+    if (asked.isNotEmpty &&
+        asked.every((it) => result.skipped.containsKey(it.id))) {
+      stderr.writeln(
+        'Nothing was audited: no check of $target could run '
+        '(${result.skipped.values.toSet().join('; ')}).',
+      );
+      return 1;
+    }
     final threshold = AuditSeverity.values.byName(
       results['severity'] as String,
     );

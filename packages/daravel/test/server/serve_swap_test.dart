@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:daravel/daravel.dart' show ServeOptions;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -35,10 +36,14 @@ void swapUnderLoad(
   String? banner,
   bool compiled = true,
 }) {
+  // Below the ports of all other tests (support/free_port.dart): nobody listens
+  // on the second bank until the swap, and the proxy asks there all the time. A
+  // server of a test beside this one that took such a port was ready, and
+  // answered `/version` with a 404.
   Future<int> freePorts() async {
     final random = Random();
     while (true) {
-      final port = 20000 + random.nextInt(12000);
+      final port = 12000 + random.nextInt(4996);
       final bound = <ServerSocket>[];
       try {
         for (var i = 0; i < 4; i++) {
@@ -114,7 +119,9 @@ void swapUnderLoad(
 
       await logged('processes listening', const Duration(minutes: 4));
       if (banner != null) {
-        expect(output, contains(contains(banner)));
+        // That line is the parent's and this one its children's: they answer
+        // before they log it, and nothing orders the lines of two processes.
+        await logged(banner, const Duration(minutes: 1));
       }
       final proxy = await _Proxy.start([for (var i = 0; i < 4; i++) port + i]);
       addTearDown(proxy.close);
@@ -262,7 +269,10 @@ const String _rolledBack = 'Swap rolled back';
 /// 200 ms), and a request whose connection is refused is tried on the
 /// next one, as Caddy and nginx retry a dial error. Each request has a
 /// connection of its own; one cut after it was sent is a 502, which the
-/// clients count as a failure.
+/// clients count as a failure. But a server that stops closes a connection
+/// that has said nothing for its `drainGrace`: when this process was held up
+/// for as long between connecting and sending, it was a proxy that came too
+/// late, and the request is tried on the next one too.
 final class _Proxy {
   _Proxy._(this._server, this.upstreams);
 
@@ -335,6 +345,7 @@ final class _Proxy {
       }
       final upstream = candidates[_next++ % candidates.length];
       final HttpClientRequest forward;
+      final silent = Stopwatch()..start();
       try {
         forward = await _client.get('127.0.0.1', upstream, request.uri.path);
       } on OSError {
@@ -348,7 +359,9 @@ final class _Proxy {
       }
       forward.persistentConnection = false;
       try {
-        final response = await forward.close();
+        final answer = forward.close();
+        silent.stop();
+        final response = await answer;
         final body = await response.fold<List<int>>(
           <int>[],
           (all, chunk) => all..addAll(chunk),
@@ -359,6 +372,9 @@ final class _Proxy {
         await request.response.close();
         return;
       } on IOException catch (error) {
+        if (silent.elapsed >= const ServeOptions().drainGrace) {
+          continue;
+        }
         // Cut after it was sent: a proxy does not send it again.
         request.response
           ..statusCode = HttpStatus.badGateway

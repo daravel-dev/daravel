@@ -53,7 +53,7 @@ if [ -z "$skip" ]; then
   tar -C "$REPO" --exclude .dart_tool --exclude build -c packages | tar -x -C "$work/src"
   tar -C "$HERE" --exclude .dart_tool --exclude build -c app | tar -x -C "$work/src/bench/storm"
   docker run --rm --label "$label" --name "$prefix-build" --cpuset-cpus="$cpus" -m 6g -v "$work:/work" -v "$cache:/pub-cache" -v "$HERE:/kit:ro" \
-    -e PUB_CACHE=/pub-cache -e HOME=/work/home $image bash -ec '
+    -e PUB_CACHE=/pub-cache -e HOME=/work/home $image bash -o pipefail -ec '
       gcc -O2 -Wall -o /work/storm /kit/storm.c
       cd /work/src/bench/storm/app && dart pub get | tail -1 && dart build cli -t bin/server.dart -o /work/server | tail -1'
 fi

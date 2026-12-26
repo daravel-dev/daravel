@@ -320,6 +320,9 @@ int waiting(int most) {
 /// What `/behind` calls when it has held the event loop up.
 void Function()? onBehind;
 
+/// What `/held` waits for.
+Future<void> Function()? onHeld;
+
 Application drainApp() =>
     Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -343,6 +346,10 @@ Application drainApp() =>
             ..get('/slow', (_) async {
               await Future<void>.delayed(const Duration(milliseconds: 800));
               return 'slow';
+            })
+            ..get('/held', (_) async {
+              await onHeld!();
+              return 'held';
             })
             ..ws('/ws', (socket, _) => socket.add('hello'))
             // Its headers go out at once, its body over half a second.
@@ -535,28 +542,41 @@ void main() {
       final (_, engine) = await serving(
         drainDelay: const Duration(seconds: 30),
         drainGrace: Duration.zero,
-        shutdownTimeout: const Duration(seconds: 2),
+        shutdownTimeout: const Duration(seconds: 3),
         logger: Logger(handlers: [log]),
       );
-      expect(log.hasLogged(LogLevel.warning, 'SHUTDOWN_DRAIN_DELAY'), isTrue);
+      expect(
+        log.matching(LogLevel.warning, 'SHUTDOWN_DRAIN_DELAY').single.message,
+        contains('a stop waits 1500 ms'),
+      );
       final port = engine.port!;
+      // For a request that asks for it as well the stop ends once the port is
+      // closed: that is waited for, and not guessed with a time. Then the
+      // request takes some of the rest.
+      final closed = Completer<void>();
+      onHeld = () async {
+        await engine.stop();
+        closed.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      };
+      addTearDown(() => onHeld = null);
       final watch = Stopwatch()..start();
-      // Timed when the stop ends: the refused connect below takes about two
-      // seconds on Windows, which retries a refused SYN.
-      Duration? stoppedAfter;
-      final stopping = engine.stop().then((_) => stoppedAfter = watch.elapsed);
-      // Accepted near the end of the delay: it still has its time.
-      await Future<void>.delayed(const Duration(milliseconds: 700));
-      final late = requestWhen(port, Future.value(), path: '/slow');
-      // Past half the timeout the port is closed.
-      await Future<void>.delayed(const Duration(milliseconds: 700));
+      final stopping = engine.stop();
+      // Accepted in the delay.
+      final late = requestWhen(port, Future.value(), path: '/held');
+      await Future.any([closed.future, late]);
       await expectLater(
-        Socket.connect(InternetAddress.loopbackIPv4, port),
+        Socket.connect(
+          InternetAddress.loopbackIPv4,
+          port,
+          // Windows tries a closed port for two seconds.
+          timeout: const Duration(milliseconds: 200),
+        ),
         throwsA(isA<SocketException>()),
       );
       expect(await late, contains('200 OK'));
       await stopping;
-      expect(stoppedAfter, lessThan(const Duration(seconds: 3)));
+      expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
     });
 
     test('SHUTDOWN_DRAIN_DELAY sets the delay; none by default', () {

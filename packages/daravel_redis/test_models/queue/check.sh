@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# check.sh [check]: runs TLC on one configuration (README.md names them) and
+# check.sh [check [configuration]]: runs TLC on one configuration (README.md
+# names them) or on one property with the constants of a configuration, and
 # gives back its exit code: 0, 12 for a broken invariant, 13 for a broken
 # temporal property.
 #
@@ -47,7 +48,7 @@ case ${1:-Control} in
       grep -Eq "^$1 ==" Queue.tla || { echo "Unknown check $1" >&2; exit 2; }
       workers=1
       cfg=$work/One.cfg
-      sed '/^INVARIANT/,$d' Control.cfg > "$cfg"
+      sed '/^INVARIANT/,$d' "${2:-Control}.cfg" > "$cfg"
       echo "INVARIANT Shape Guarded $1" >> "$cfg"
     fi
     ;;

@@ -7,6 +7,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../../foundation/clock.dart';
 import '../../foundation/wall_clock.dart';
+import '../postgres/pg_time_text.dart';
 import '../postgres_infinity.dart';
 import '../query_executor.dart';
 
@@ -173,13 +174,39 @@ final class DecimalStringCast extends Cast {
   final int places;
 
   static final RegExp _number = RegExp(r'^([+-]?)(\d*)(?:\.(\d*))?$');
+  static final RegExp _exponent = RegExp(
+    r'^([+-]?)(\d+)(?:\.(\d*))?[eE]([+-]?\d{1,3})$',
+  );
+
+  /// [text] without its exponent: a double close to 0 or of 22 digits is
+  /// written with one (`5.5e-17`).
+  static String _plain(String text) {
+    // Nearly every number is without one, and this is much cheaper to see
+    // than with a pattern.
+    if (!text.contains('e') && !text.contains('E')) {
+      return text;
+    }
+    final match = _exponent.firstMatch(text);
+    if (match == null) {
+      return text;
+    }
+    final sign = match[1]!;
+    final digits = '${match[2]}${match[3] ?? ''}';
+    final point = match[2]!.length + int.parse(match[4]!);
+    if (point <= 0) {
+      return '${sign}0.${'0' * -point}$digits';
+    }
+    return point >= digits.length
+        ? '$sign${digits.padRight(point, '0')}'
+        : '$sign${digits.substring(0, point)}.${digits.substring(point)}';
+  }
 
   @override
   Object? get(Object? raw) {
     if (raw == null) {
       return null;
     }
-    final match = _number.firstMatch('$raw'.trim());
+    final match = _number.firstMatch(_plain('$raw'.trim()));
     final fraction = (match?[3] ?? '').padRight(places + 1, '0');
     if (match == null || '${match[2]}${match[3] ?? ''}'.isEmpty) {
       throw FormatException('Unable to cast value to a decimal.', raw);
@@ -224,7 +251,7 @@ final class StringCast extends Cast {
   /// The string cast; use [Cast.string].
   const StringCast();
   @override
-  Object? get(Object? raw) => raw == null ? null : '$raw';
+  Object? get(Object? raw) => raw is String? ? raw : pgTimeText(raw) ?? '$raw';
   @override
   Object? set(Object? value) => get(value);
 }
@@ -1056,9 +1083,19 @@ final class JsonCast extends Cast {
   @override
   Object? get(Object? raw) => switch (raw) {
     null => null,
-    String() => raw.isEmpty ? null : jsonDecode(raw),
+    String() => raw.isEmpty ? null : _decoded(raw),
     _ => raw,
   };
+
+  /// [text] decoded. PostgreSQL gives a string held in a `json` or `jsonb`
+  /// column decoded already, so what is no JSON is that string.
+  static Object? _decoded(String text) {
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return text;
+    }
+  }
 
   /// A string is kept when it is JSON text (`'[1,2]'`) and encoded as a
   /// JSON string otherwise (`'hello'` is stored as `"hello"`, as Laravel

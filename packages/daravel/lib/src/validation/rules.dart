@@ -702,7 +702,7 @@ final class ProhibitedRule extends Rule {
   bool get implicit => true;
   @override
   String? passes(ValidationContext c) =>
-      c.present && !isEmptyValue(c.value) ? 'prohibited' : null;
+      c.present && !holdsNothing(c.value) ? 'prohibited' : null;
 }
 
 /// `required_if`: see [Rules.requiredIf] and [Rules.requiredIfIn].
@@ -1122,14 +1122,55 @@ final class IntegerRule extends Rule {
   @override
   Map<String, Object?> get schemaHint => const {'type': 'integer'};
   @override
-  String? passes(ValidationContext c) =>
-      asInt(c.value) == null ? 'integer' : null;
+  String? passes(ValidationContext c) => switch (c.value) {
+    int() => null,
+    // PHP filters the text of a number: 1.0 is "1", 1e20 is "1.0E+20".
+    final double value when _isWritten(phpNumberString(value)) => null,
+    final String value when _isWritten(value) => null,
+    _ => 'integer',
+  };
 
-  /// Parses ints and integral strings (`"42"`), Laravel style.
+  /// Whether PHP's `FILTER_VALIDATE_INT` takes [text]: decimal digits of 64
+  /// bits, with a sign or without, no zero in front of others (`007`), and
+  /// space around them.
+  static bool _isWritten(String text) {
+    bool isSpace(int unit) =>
+        unit == 0x20 || unit >= 0x09 && unit <= 0x0D && unit != 0x0C;
+    var start = 0;
+    var end = text.length;
+    while (start < end && isSpace(text.codeUnitAt(start))) {
+      start++;
+    }
+    while (end > start && isSpace(text.codeUnitAt(end - 1))) {
+      end--;
+    }
+    if (start < end && (text[start] == '-' || text[start] == '+')) {
+      start++;
+    }
+    if (start == end || text[start] == '0' && end - start > 1) {
+      return false;
+    }
+    for (var i = start; i < end; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit < 0x30 || unit > 0x39) {
+        return false;
+      }
+    }
+    return asInt(text) != null;
+  }
+
+  /// [value] as an int, to read it: itself, a whole number, or one parsed
+  /// from a string, with zeros in front too (`"007"` under `digits:3`);
+  /// null otherwise.
   static int? asInt(Object? value) => switch (value) {
     int() => value,
-    double() when value == value.truncateToDouble() => value.toInt(),
-    String() => int.tryParse(value.trim()),
+    double() when value.isFinite && value == value.truncateToDouble() =>
+      value.toInt(),
+    // `phpNumeric`, as `int.tryParse` reads `0x1A` too.
+    String() => switch (phpNumeric(value)) {
+      final int number => number,
+      _ => null,
+    },
     _ => null,
   };
 }
@@ -1146,10 +1187,11 @@ final class NumericRule extends Rule {
   String? passes(ValidationContext c) =>
       asNum(c.value) == null ? 'numeric' : null;
 
-  /// [value] as a number: itself, or parsed from a string; null otherwise.
+  /// [value] as a number: itself, or parsed from a string that PHP calls
+  /// numeric (not `NaN`, `Infinity` or `0x1A`); null otherwise.
   static num? asNum(Object? value) => switch (value) {
     num() => value,
-    String() => num.tryParse(value.trim()),
+    String() => phpNumeric(value),
     _ => null,
   };
 }
@@ -1443,12 +1485,36 @@ final class UrlRule extends Rule {
     'type': 'string',
     'format': 'uri',
   };
+
+  /// Whether nothing in [url] has to be escaped first: spaces, control
+  /// characters, any of ``"<>\^`{|}`` or a lone `%`. [Uri.tryParse] escapes
+  /// them itself.
+  static bool _isEscaped(String url) {
+    bool isHex(int at) {
+      final unit = at < url.length ? url.codeUnitAt(at) | 0x20 : 0;
+      return unit >= 0x30 && unit <= 0x39 || unit >= 0x61 && unit <= 0x66;
+    }
+
+    for (var i = 0; i < url.length; i++) {
+      switch (url.codeUnitAt(i)) {
+        case <= 0x20 || 0x22 || 0x3C || 0x3E || 0x5C || 0x5E || 0x60:
+        case 0x7B || 0x7C || 0x7D || 0x7F:
+          return false;
+        case 0x25 when !isHex(i + 1) || !isHex(i + 2):
+          return false;
+        case > 0x7F when url[i].trim().isEmpty:
+          return false;
+      }
+    }
+    return true;
+  }
+
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
     // Longer than any URL a browser or server accepts (RFC 9110 suggests
     // supporting 8000 octets); rejecting early bounds parse time (§9.3).
-    if (value is! String || value.length > maxLength) {
+    if (value is! String || value.length > maxLength || !_isEscaped(value)) {
       return 'url';
     }
     final uri = Uri.tryParse(value);
@@ -1686,7 +1752,7 @@ num? sizeOf(Object? value, {bool numeric = false}) => switch (value) {
   // by its value, as Laravel's getSize does: every form and query input
   // is a string, so `numeric|max:100` must bound "500" by 500, not by its
   // three characters.
-  String() when numeric => num.tryParse(value.trim()) ?? _runes(value),
+  String() when numeric => phpNumeric(value) ?? _runes(value),
   String() => _runes(value),
   List<Object?>() => value.length,
   Map<Object?, Object?>() => value.length,
@@ -1726,9 +1792,13 @@ int? _sizeAgainst(ValidationContext c, num bound) {
   return limit == null ? 0 : exact!.compareTo(limit);
 }
 
+/// Which message a size rule gives: with a `numeric` or `integer` rule on
+/// the attribute that of a number, whatever was sent, as Laravel's
+/// `getAttributeType` (`min:18` of `"abc"` is "at least 18", not "18
+/// characters"); else the one for [value].
 String _sizeKind(Object? value, {bool numeric = false}) => switch (value) {
+  _ when numeric => 'numeric',
   num() => 'numeric',
-  String() when numeric && num.tryParse(value.trim()) != null => 'numeric',
   UploadedFile() => 'file',
   List<Object?>() || Map<Object?, Object?>() => 'array',
   _ => 'string',
@@ -1947,9 +2017,43 @@ final class InRule extends Rule {
   Map<String, Object?> get schemaHint => negate ? const {} : {'enum': values};
   @override
   String? passes(ValidationContext c) {
-    final contained = values.any((v) => v == c.value || '$v' == '${c.value}');
-    return contained != negate ? null : name;
+    final elements = _arrayValues(c.value);
+    if (negate) {
+      return (elements ?? [c.value]).any(_excludes) ? name : null;
+    }
+    // With `array` beside it, `in` is about each element, and none may be a
+    // list or map itself.
+    if (elements != null && c.isArray) {
+      return elements.every((e) => _arrayValues(e) == null && _lists(e))
+          ? null
+          : name;
+    }
+    return _lists(c.value) ? null : name;
   }
+
+  /// Whether `not_in` is against [value], the value or an element of it, as
+  /// in Laravel: it is listed, or a number that is, however it is written
+  /// (`00` and ` 0` under `not_in:0`). A list or map in a list is not.
+  bool _excludes(Object? value) {
+    if (_arrayValues(value) != null) {
+      return false;
+    }
+    if (_lists(value)) {
+      return true;
+    }
+    if (value == null || value == false) {
+      return values.contains('');
+    }
+    final number = value == true ? 1 : NumericRule.asNum(value);
+    return number != null &&
+        values.any((v) {
+          final listed = NumericRule.asNum(v);
+          return listed != null && phpNumbersEqual(listed, number);
+        });
+  }
+
+  bool _lists(Object? value) =>
+      values.any((v) => v == value || '$v' == '$value');
 }
 
 /// `distinct`: see [Rules.distinct].
@@ -2600,9 +2704,22 @@ final class DateRule extends Rule {
     'type': 'string',
     'format': 'date-time',
   };
+  static final RegExp _oddYear = RegExp(r'\s*[-+0]');
+
   @override
-  String? passes(ValidationContext c) =>
-      parseDate(c.value) == null ? 'date' : null;
+  String? passes(ValidationContext c) {
+    final value = c.value;
+    if (parseDate(value) == null) {
+      return 'date';
+    }
+    // The years of PHP's `checkdate` begin at 1; [DateTime] knows a year 0.
+    // Such a text begins with a zero or a sign.
+    if (value is! String || !value.startsWith(_oddYear)) {
+      return null;
+    }
+    final year = _dateFields.firstMatch(value.trim())?.group(1);
+    return year == null || int.parse(year) > 0 ? null : 'date';
+  }
 }
 
 // One part of a relative date, as `strtotime` reads it: a keyword, a
@@ -2849,6 +2966,10 @@ final class DateCompareRule extends Rule {
   /// 3. otherwise the value of another field (`'start_date'`,
   ///    `'items.*.start'`); a value that is not a date fails the rule.
   ///
+  /// With `date_format` on the attribute, the value and the parameter are
+  /// read in its format first, and the other field in that of its own
+  /// `date_format`, when it has one (Laravel's `checkDateTimeOrder`).
+  ///
   /// A parameter that is none of them fails the rule. When it looks like a
   /// date that Laravel's `strtotime` reads and Daravel does not
   /// (`'next monday'`, `'Friday 25 December 2026'`), a warning that names
@@ -2877,8 +2998,17 @@ final class DateCompareRule extends Rule {
 
   @override
   String? passes(ValidationContext c) {
-    final value = parseDate(c.value);
-    final other = _dateParameter(dateOrField) ?? parseDate(c.root(dateOrField));
+    final format = c.dateFormats[c.attribute];
+    final otherFormat = format == null
+        ? null
+        : c.dateFormats[c.resolve(dateOrField)] ?? format;
+    final value = _dateIn(format, c.value);
+    final other =
+        (otherFormat == null
+            ? null
+            : phpDateFromFormat(dateOrField, otherFormat)) ??
+        _dateParameter(dateOrField) ??
+        _dateIn(otherFormat, c.root(dateOrField));
     if (other == null && !c.has(dateOrField)) {
       _warnUnreadDate(dateOrField, c);
     }
@@ -2895,6 +3025,12 @@ final class DateCompareRule extends Rule {
     };
     return ok ? null : operator;
   }
+
+  static DateTime? _dateIn(String? format, Object? value) =>
+      (format != null && (value is String || value is num)
+          ? phpDateFromFormat('$value', format)
+          : null) ??
+      parseDate(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -3318,8 +3454,8 @@ final class DependentRule extends Rule {
       'present_unless' => !matches && !c.present ? name : null,
       'missing_if' => matches && c.present ? name : null,
       'missing_unless' => !matches && c.present ? name : null,
-      'prohibited_if' => matches && !isEmptyValue(c.value) ? name : null,
-      _ => !matches && !isEmptyValue(c.value) ? name : null,
+      'prohibited_if' => matches && !holdsNothing(c.value) ? name : null,
+      _ => !matches && !holdsNothing(c.value) ? name : null,
     };
   }
 }
@@ -3400,8 +3536,10 @@ final class AcceptanceConditionRule extends Rule {
     if (!on) {
       return null;
     }
-    final empty = isEmptyValue(c.value);
-    return (name == 'required_if_declined' ? empty : !empty) ? name : null;
+    final fails = name == 'required_if_declined'
+        ? isEmptyValue(c.value)
+        : !holdsNothing(c.value);
+    return fails ? name : null;
   }
 }
 
@@ -3446,7 +3584,7 @@ final class ProhibitsRule extends Rule {
   };
   @override
   String? passes(ValidationContext c) =>
-      !isEmptyValue(c.value) && others.any((o) => !isEmptyValue(c.root(o)))
+      !holdsNothing(c.value) && others.any((o) => !holdsNothing(c.root(o)))
       ? 'prohibits'
       : null;
 }

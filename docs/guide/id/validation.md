@@ -115,7 +115,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
-<!-- sha256:4206ce4810f9 -->
+<!-- sha256:5dcdb47b9c52 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -131,9 +131,10 @@ yang berbeda dari pesan server.
   (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
 - Bila beberapa key mengenai satu field (`items.*.qty` dan `items.0.qty`),
-  rule-rulenya menjadi rule field itu bersama-sama, seperti di Laravel:
-  `numeric` pada yang satu membuat `max:5` pada yang lain membandingkan
-  angkanya.
+  rule-rulenya menjadi rule field itu bersama-sama: `numeric` pada yang satu
+  membuat `max:5` pada yang lain membandingkan angkanya. Di Laravel itu
+  berlaku bila key tanpa `*` ditulis lebih dulu; sesudah `items.*.qty`,
+  `items.0.qty` menggantikan rule-rulenya di sana.
 - `validated()` memberi apa yang disebut rule-nya. `array`, `list`, atau `map`
   yang punya rule di bawahnya berisi key yang punya rule saja
   (`'user': 'array', 'user.name': 'string'` memberi `user` dengan `name` saja);
@@ -626,6 +627,50 @@ Yang ditulis developer di dalam rule ditampilkan utuh: `:values` dari
 atribut tidak dibatasi. Batas ini tidak bisa dikonfigurasi. Untuk
 menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
+
+### Apa yang diterima sebuah rule
+<!-- sha256:36cea90bb2b4 -->
+
+Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
+batas yang diketahui:
+
+- **Angka tanpa `numeric` atau `integer`:** rule ukuran (`min`, `max`, `size`,
+  `between`, `gt`, dan sejenisnya) mengukur angka JSON menurut nilainya, dan
+  pesannya menyebut apa yang dikirim, untuk list "items". Laravel mengukur
+  panjang angka itu sebagai teks, sehingga `min:1` menerima `0` di sana, dan
+  menulis "characters" kecuali field-nya punya rule untuk tipenya. `true`,
+  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu.
+- **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
+  `encoding` menolak angka JSON; Laravel membacanya sebagai teks. `integer`
+  menolak `true`, yang di Laravel dianggap `1`.
+- **`in`** membandingkan teks yang diberikan Dart untuk sebuah nilai: `true`
+  adalah `true`, sedangkan Laravel membaca `1`. `1.0` dari JSON tetap `1.0` di
+  sana dan di rule yang menghitung digit (`digits`, `decimal`, dan
+  sejenisnya); di PHP itu `1`.
+- **Akhir teks:** `$` di `regex`, `decimal`, dan `url` tidak menerima ganti
+  baris sesudah karakter terakhir. Milik PHP menerima satu.
+- **`url`** hanya menerima `http` dan `https`. Host dan path dibaca seperti
+  `Uri` milik Dart membacanya, yang menerima beberapa yang ditolak Laravel
+  (`http://a..b.com`, emoji di path).
+- **`uuid`** menerima versi 1 sampai 8 seperti ditulis RFC 9562. Laravel
+  menerima digit heksadesimal apa pun dalam bentuk itu, jadi juga UUID nil dan
+  GUID dari perangkat lunak Microsoft lama: pakai `regex` untuk itu.
+- **Tanggal:** `date` membaca ISO 8601; untuk bentuk lain pakai `date_format`.
+  Nilai pada `after`, `before`, `date_equals`, dan sejenisnya harus tanggal
+  yang dibaca Daravel, begitu pula field lainnya: Laravel meloloskan `abc`
+  pada `before:2026-01-01`.
+- **`uppercase`** menerima `ß`, yang tidak punya huruf besar tunggal, dan
+  **`ascii`** menerima karakter kontrol.
+- **Pesan:** `:index`, `:position`, dan `:ordinal-position` tidak diisi. Rule
+  yang mencantumkan nilai tetapi tidak diberi satu pun (`starts_with:`) tidak
+  menampilkan apa-apa di tempatnya; Laravel menampilkan "empty".
+- **`validated()`** menjaga posisi elemen di list: dengan rule untuk `items.1`
+  saja hasilnya `[null, …]`, sedangkan Laravel memberi map dengan key `1`. Anak
+  yang ditinggalkan oleh `exclude_if` atau sejenisnya tidak membuka sisa
+  parent-nya, tidak seperti di Laravel; `exclude` membukanya. Error di bawah
+  wildcard datang menurut urutan elemennya.
+- **Key seperti `a*b`** adalah key itu sendiri. Hanya bagian `*` yang utuh
+  adalah wildcard.
 
 ### Placeholder hanya dibaca dari template
 <!-- sha256:014f50440b96 -->

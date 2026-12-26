@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:daravel_mysql/src/wire/src/mysql_protocol/mysql_packet.dart'
+    show sha1;
 import 'package:test/test.dart';
 
 /// The migration lock on MySQL and MariaDB (`GET_LOCK`). Runs only when
@@ -70,11 +73,18 @@ void main() {
   setUp(clean);
   tearDown(clean);
 
+  /// The name of the lock, as every release since 1.31 has it.
+  String lockName(String name) {
+    final hash = [
+      for (final byte in sha1(utf8.encode(uri.path.substring(1))))
+        byte.toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return 'daravel:$name:${hash.substring(0, 32)}';
+  }
+
   Future<Object?> holder(DatabaseManager db, String name) async =>
-      (await db.select(
-        "SELECT IS_USED_LOCK(CONCAT('daravel:$name:', "
-        'LEFT(SHA1(DATABASE()), 32))) AS id',
-      )).single['id'];
+      (await db.select("SELECT IS_USED_LOCK('${lockName(name)}') AS id"))
+          .single['id'];
 
   /// Ends the session that holds the lock of a run.
   Future<void> loseLock(DatabaseManager db) async =>
@@ -103,6 +113,32 @@ void main() {
     gate.complete();
     await holding;
     expect(await second.run(), ['lock_a']);
+  });
+
+  test('the lock asks the server for no SHA1(), which MySQL 9.7 does not have, '
+      'and has the name of the releases before', () async {
+    final proxy = await _Proxy.start(uri.host, uri.hasPort ? uri.port : 3306);
+    final db = through(proxy);
+    addTearDown(db.close);
+    await db.connect();
+    final lock = (await db.advisoryLock('migrate', wait: Duration.zero))!;
+    addTearDown(lock.release);
+    expect(await holder(release(), 'migrate'), isNotNull);
+    final sent = proxy.sent.toString().toUpperCase();
+    expect(sent, contains('GET_LOCK('));
+    expect(sent, isNot(contains('SHA1(')));
+    final String made;
+    try {
+      made = await release()
+          .select(
+            "SELECT CONCAT('daravel:migrate:', LEFT(SHA1(DATABASE()), 32)) "
+            'AS name',
+          )
+          .then((rows) => '${rows.single['name']}');
+    } on QueryException {
+      return; // A server without SHA1().
+    }
+    expect(lockName('migrate'), made);
   });
 
   test('another database of the server is not locked', () async {
@@ -410,7 +446,14 @@ final class _Proxy {
       upstream.done.ignore();
       addTearDown(upstream.destroy);
       proxy
-        .._forward(client, upstream, onDone: proxy._left.complete)
+        .._forward(
+          client,
+          upstream,
+          sent: proxy.sent,
+          onDone: () {
+            if (!proxy._left.isCompleted) proxy._left.complete();
+          },
+        )
         .._forward(upstream, client);
     });
     return proxy;
@@ -421,22 +464,30 @@ final class _Proxy {
 
   bool silent = false;
 
+  /// What the clients sent.
+  final StringBuffer sent = StringBuffer();
+
   int get port => _server.port;
 
   /// The client closed its connection.
   Future<void> get left => _left.future;
 
-  void _forward(Socket from, Socket to, {void Function()? onDone}) =>
-      from.listen(
-        (bytes) {
-          if (!silent) {
-            to.add(bytes);
-          }
-        },
-        onError: (_) {},
-        onDone: () {
-          to.destroy();
-          onDone?.call();
-        },
-      );
+  void _forward(
+    Socket from,
+    Socket to, {
+    StringBuffer? sent,
+    void Function()? onDone,
+  }) => from.listen(
+    (bytes) {
+      sent?.write(latin1.decode(bytes));
+      if (!silent) {
+        to.add(bytes);
+      }
+    },
+    onError: (_) {},
+    onDone: () {
+      to.destroy();
+      onDone?.call();
+    },
+  );
 }

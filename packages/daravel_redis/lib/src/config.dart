@@ -60,10 +60,10 @@ final class RedisConnectionConfig {
       inFlight: env.integer('REDIS_MAX_IN_FLIGHT', 1024),
     );
     final sentinel = (
-      username: env.maybeString('REDIS_SENTINEL_USERNAME'),
-      password: env.maybeString('REDIS_SENTINEL_PASSWORD'),
+      username: _orNull(env, 'REDIS_SENTINEL_USERNAME'),
+      password: _orNull(env, 'REDIS_SENTINEL_PASSWORD'),
     );
-    final url = env.maybeString('REDIS_URL');
+    final url = _orNull(env, 'REDIS_URL');
     if (url != null && url.isNotEmpty) {
       final parsed = RedisConnectionConfig.fromUrl(url);
       return parsed.copyWith(
@@ -100,8 +100,8 @@ final class RedisConnectionConfig {
     return RedisConnectionConfig(
       host: nodes.isEmpty ? host : nodes.first.host,
       port: nodes.isEmpty ? port : nodes.first.port,
-      username: env.maybeString('REDIS_USERNAME'),
-      password: env.maybeString('REDIS_PASSWORD'),
+      username: _orNull(env, 'REDIS_USERNAME'),
+      password: _orNull(env, 'REDIS_PASSWORD'),
       database: mode == RedisMode.cluster
           ? 0
           : database ?? env.integer('REDIS_DB', 0),
@@ -532,3 +532,12 @@ String? _password(List<String> user) => switch (user) {
   [final String lone] => lone.isEmpty ? null : Uri.decodeComponent(lone),
   [_, ...final rest] => Uri.decodeComponent(rest.join(':')),
 };
+
+/// The value of [key], or null where `env()` of Laravel reads none: its
+/// `.env.example` has `REDIS_PASSWORD=null`.
+String? _orNull(Env env, String key) => switch (env.maybeString(key)) {
+  final value? when !_nulls.contains(value.toLowerCase()) => value,
+  _ => null,
+};
+
+const _nulls = {'null', '(null)'};

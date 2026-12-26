@@ -314,7 +314,7 @@ final class XlsxWriter {
       default:
         var text = value is Enum ? value.name : '$value';
         if (text.length > maxCellLength) {
-          text = text.substring(0, maxCellLength);
+          text = _cut(text, maxCellLength);
         }
         final space = text != text.trim() ? ' xml:space="preserve"' : '';
         _buffer.write(
@@ -574,7 +574,7 @@ final class XlsxWriter {
       clean = 'Worksheet';
     }
     if (clean.length > 31) {
-      clean = clean.substring(0, 31);
+      clean = _cut(clean, 31);
     }
     var candidate = clean;
     for (
@@ -584,10 +584,17 @@ final class XlsxWriter {
     ) {
       final suffix = ' $i';
       candidate =
-          '${clean.length + suffix.length > 31 ? clean.substring(0, 31 - suffix.length) : clean}$suffix';
+          '${clean.length + suffix.length > 31 ? _cut(clean, 31 - suffix.length) : clean}$suffix';
     }
     return candidate;
   }
+
+  /// The first [length] UTF-16 units of [text], which is longer; one less
+  /// where that would leave half of a character such as an emoji.
+  static String _cut(String text, int length) => text.substring(
+    0,
+    text.codeUnitAt(length - 1) & 0xFC00 == 0xD800 ? length - 1 : length,
+  );
 
   static const Map<String, int> _builtinFormats = {
     'General': 0,

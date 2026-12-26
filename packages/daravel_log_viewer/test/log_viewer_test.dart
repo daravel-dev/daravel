@@ -39,6 +39,13 @@ void main() {
       File(p.join(dir.path, name))..writeAsStringSync(content);
 
   group('entries', () {
+    test('a Laravel JSON level number has its name for filtering', () {
+      const text = '{"level":400,"level_name":"ERROR","message":"two"}';
+      final entry = LogEntry.parse(text, 0, text.length);
+      expect(entry.level, 'error');
+      expect(const LogFilter(levels: {'error'}).matches(entry), isTrue);
+    });
+
     test('a Daravel JSON line', () {
       final entry = LogEntry.parse(
         jsonLine(1, level: 'error', context: {'request_id': 'r-1'}),
@@ -88,6 +95,16 @@ void main() {
         }
       },
     );
+
+    test('a long Laravel channel still starts a separate entry', () async {
+      final prefix = '[2026-01-01 00:00:00] ${'x' * 35}';
+      final file = write(
+        'laravel.log',
+        '$prefix.INFO: one\n$prefix.ERROR: two',
+      );
+      final page = await ReverseLogReader(file.path, blockSize: 7).page();
+      expect(page.entries.map((e) => e.message), ['two', 'one']);
+    });
 
     test('multi-line Laravel entries, CRLF, no final newline', () async {
       final file = write(

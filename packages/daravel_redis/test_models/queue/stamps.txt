@@ -1,0 +1,72 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel_redis/lib/src/queue.dart
+  4c4caf8be3f0 RedisQueue._push: Queue.RetryPush QueueTrace.Observe
+  630fdf4172d6 RedisQueue.push: Queue.RetryPush
+  8adfb93a97bf RedisQueue._pop: Queue.Pop QueueTrace.ByWorker
+  d197b00a5f8b RedisQueue._streamPop: Queue.Pop QueueTrace.ByWorker
+  78e14277505e RedisQueue.pop: Queue.Pop
+  4cd330b460a2 RedisQueue._isolate: Queue.Pop
+  4a2b2a1c5c22 RedisQueue._reservations: Queue.Pop
+  b93780b9dff0 RedisQueue._mine: Queue.Mine Queue.Same
+  b41e4b23e34b RedisQueue._release: Queue.Release QueueTrace.ByWorker
+  5e5aeed1ae90 RedisQueue.release: Queue.Release
+  f210a7ee5ec8 RedisQueue._touch: Queue.Extend QueueTrace.ByWorker
+  c2090d3febd9 RedisQueue.extend: Queue.Extend
+  8e48d9474077 RedisQueue._delete: Queue.DeleteOwned Queue.LostDelete QueueTrace.ByWorker
+  7ac012d3fa74 RedisQueue._remove: Queue.DeleteOwned Queue.LostDelete
+  9c1fe7cc839d RedisQueue.deleteOwned: Queue.DeleteOwned Queue.LostDelete
+  4e46a67fe7b8 RedisQueue.owns: Queue.Owns QueueTrace.ByWorker
+  4d3765e9067d RedisQueue._state: Queue.ReservationOf Queue.LostState QueueTrace.StateOf
+  ed19bb239e9c RedisQueue.reservationOf: Queue.ReservationOf Queue.LostState
+  b0a23b41c9e6 RedisQueue._reclaim: Queue.Reclaim QueueTrace.Observe
+  3f2703c8e24a RedisQueue.reclaimReservation: Queue.Reclaim
+  54fb308bf815 RedisQueue.reclaim: Queue.Reclaim
+  fd6e6a105ecc RedisQueue._reclaimJob: Queue.Reclaim
+
+packages/daravel_horizon/lib/src/master.dart
+  95fe0d8043ba HorizonMaster._reclaim: Queue.Reclaim Queue.Crash
+  2ee5fb522bac HorizonMaster._pastReclaimWindow: Queue.Reclaim
+  ac0323a9c135 HorizonMaster._kill: Queue.Crash Queue.Reclaim
+  2edf9dc9a922 HorizonMaster._afterCrash: Queue.Crash Queue.Reclaim
+  ff9394af8f8f HorizonMaster._afterTimeout: Queue.Crash Queue.Reclaim
+  9a92d06f28b6 HorizonMaster._afterStopKill: Queue.Crash Queue.Reclaim
+
+packages/daravel/lib/src/queue/failure_record.dart
+  cf40e11a6a26 FailureRecord.log: Queue.Log
+  c9d8c141ba13 FailureRecord.earlier: Queue.FindEarlier
+  19964452c46a FailureRecord.insteadOf: Queue.Replace
+  ac14a8aa91e9 FailureRecord.write: Queue.Owns Queue.Log Queue.FindEarlier Queue.Replace
+  127764347aa2 FailureRecord._rounds: Queue.Log Queue.Replace
+  1abebb1dc6cd FailureRecord.takeBack: Queue.TakeBack
+  1bd3a4de9ed3 FailureRecord.exceedsTries: Queue.Last Queue.Ran
+
+packages/daravel/lib/src/queue/drivers.dart
+  34190c785bbd DatabaseFailedJobProvider.log: Queue.Log
+  81ed52a8ecc4 _failedJobUuid: Queue.Log
+  f7515bb4603c DatabaseFailedJobProvider.replace: Queue.Replace
+  c2c88c3acae9 DatabaseFailedJobProvider.forget: Queue.TakeBack Queue.RetryForget
+  ad521e7b0d33 DatabaseFailedJobProvider.find: Queue.FindEarlier Queue.RetryFind
+  d79a8ba5caab DatabaseFailedJobProvider._named: Queue.FindEarlier Queue.TakeBack Queue.RetryFind Queue.RetryForget
+  2be804b8ae41 _failedJobRowId: Queue.TakeBack Queue.RetryFind Queue.RetryForget
+  f0c04ee14eea CreateJobsTable.up: Queue.Log
+
+packages/daravel/lib/src/queue/queue_manager.dart
+  be0eaee4bb6b JobProcessor._processHeld: Queue.Pop
+  982b0b2e421a JobProcessor._process/begin: Queue.Pop
+  d5036beeef00 JobProcessor._process/_fail: Queue.Pop Queue.Ran Queue.Owns
+  85a5668db552 JobProcessor._process/_finish: Queue.DeleteOwned Queue.Announce Queue.LostDelete
+  d934d09c82b2 JobProcessor._process/_release: Queue.Release
+  fc28ea8e335e JobProcessor._alreadyExceeded: Queue.Ran Queue.Last
+  749ea8b50d52 _Reservation.begin: Queue.Pop
+  1403f9cc5d29 _Reservation._extend: Queue.Extend
+  d73b0243d94f JobProcessor._release: Queue.Release
+  6f2600f158f0 JobProcessor._finish: Queue.DeleteOwned Queue.ReservationOf Queue.LostDelete
+  f6dd3588e615 JobProcessor._isLost: Queue.ReservationOf Queue.LostState
+  2c7ef1b38d79 JobProcessor._recordThenFinish: Queue.Owns Queue.Log Queue.Last Queue.DeleteOwned Queue.TakeBack Queue.LostDelete Queue.ReservationOf Queue.LostState
+  588f0c5f0034 JobProcessor._fail: Queue.Announce
+  7194d26f5b01 QueueManager.retryFailed: Queue.RetryFind
+  8dd08addbe26 QueueManager._retryPayload: Queue.RetryPush
+  de86e5b6ac48 QueueManager._push: Queue.RetryForget Queue.RetryPush Queue.Commit Queue.Abort
+  577f785109a1 QueueManager._canPushWithin: Queue.RetryForget

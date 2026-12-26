@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import '../foundation/cancellation.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
+import '../foundation/file_mutex.dart';
 import '../foundation/process_clock.dart';
 import '../foundation/shared_result.dart';
 
@@ -23,7 +24,6 @@ import '../logging/logger.dart';
 import '../server/coordinator.dart';
 import '../server/coordinator_ops.dart';
 import 'cache.dart';
-import 'file_mutex.dart';
 import 'tags.dart';
 
 final class _Entry {
@@ -2284,10 +2284,46 @@ final class DatabaseStore
     }
   }
 
-  Future<int> _deleteExpired(String from) => db
-      .table(from, connection: connection)
-      .where('expiration', '<=', _now)
-      .delete();
+  Future<int> _deleteExpired(String from) => _again(
+    () => db
+        .table(from, connection: connection)
+        .where('expiration', '<=', _now)
+        .delete(),
+  );
+
+  /// Runs [write], one statement or one transaction of this store's own, again
+  /// when the database has undone it for another writer (a deadlock, which
+  /// InnoDB finds between two inserts of one key as well): whoever takes a
+  /// lock or counts a hit has no part in that. Ten times at most, and none
+  /// after [_againFor], where the wait for a lock was what ended it.
+  ///
+  /// Not in a transaction of the application: the deadlock has ended all of
+  /// that one, and who opened it runs it again.
+  Future<T> _again<T>(Future<T> Function() write) async {
+    if (db.inTransactionOn(connection)) {
+      return write();
+    }
+    final watch = Stopwatch()..start();
+    var wait = DatabaseManager.retryBaseDelay;
+    for (var attempt = 1; ; attempt++) {
+      try {
+        return await write();
+      } on Object catch (error) {
+        if (attempt == 10 ||
+            watch.elapsed >= _againFor ||
+            !await db.isRetryable(error, connection: connection)) {
+          rethrow;
+        }
+      }
+      await Future<void>.delayed(wait);
+      wait = DatabaseManager.retryDelay(wait, _againRandom);
+    }
+  }
+
+  static const Duration _againFor = Duration(seconds: 3);
+
+  // Not [_random], which a test may hand in for the lottery.
+  static final Random _againRandom = Random();
 
   @override
   Future<int> pruneExpired() async =>
@@ -2295,7 +2331,7 @@ final class DatabaseStore
 
   @override
   Future<void> flushLocks() async {
-    await db.table(lockTable, connection: connection).delete();
+    await _again(() => db.table(lockTable, connection: connection).delete());
   }
 
   /// The database holding the values.
@@ -2339,6 +2375,14 @@ final class DatabaseStore
       ? foreverExpiration
       : _now + (ttl.inMilliseconds / 1000).ceil();
 
+  /// The first whole second in which a lock of [ttl] from now is over. Rounded
+  /// up, unlike [_expiration] and Laravel's own: from the second that has begun
+  /// a lock would end up to one second before its owner's work may, and
+  /// another would hold it as well.
+  static int _lockEnd(Duration ttl) => ttl <= Duration.zero
+      ? _now
+      : (Clock.now().toUtc().add(ttl).microsecondsSinceEpoch / 1000000).ceil();
+
   Future<Map<String, Object?>?> _row(String key, {bool lock = false}) async {
     final query = db.table(table, connection: connection).where('key', key);
     final row = await (lock ? query.lockForUpdate() : query).first();
@@ -2350,11 +2394,13 @@ final class DatabaseStore
     if (exp <= now) {
       // Only while it is still expired: another writer may have stored a
       // new value under the key since it was read.
-      await db
-          .table(table, connection: connection)
-          .where('key', key)
-          .where('expiration', '<=', now)
-          .delete();
+      await _again(
+        () => db
+            .table(table, connection: connection)
+            .where('key', key)
+            .where('expiration', '<=', now)
+            .delete(),
+      );
       return null;
     }
     return row;
@@ -2434,7 +2480,9 @@ final class DatabaseStore
       }
       if (expired.isNotEmpty) {
         // Keep any value refreshed since the read, as in _row.
-        await matching(expired).where('expiration', '<=', now).delete();
+        await _again(
+          () => matching(expired).where('expiration', '<=', now).delete(),
+        );
       }
       // A collation can match several spellings to one stored key. Only
       // resolve the remaining names individually if the database still
@@ -2451,16 +2499,18 @@ final class DatabaseStore
   @override
   Future<void> put(String key, Object? value, {Duration? ttl}) async {
     _checkKey(key, table);
-    await db
-        .table(table, connection: connection)
-        .upsert(
-          <String, Object?>{
-            'key': key,
-            'value': _encode(value),
-            'expiration': _expiration(ttl),
-          },
-          const ['key'],
-        );
+    await _again(
+      () => db
+          .table(table, connection: connection)
+          .upsert(
+            <String, Object?>{
+              'key': key,
+              'value': _encode(value),
+              'expiration': _expiration(ttl),
+            },
+            const ['key'],
+          ),
+    );
     await _lotteryPrune(table);
   }
 
@@ -2504,10 +2554,12 @@ final class DatabaseStore
     );
     final end = grammar.wrap('expiration');
     final later = executor.dialect == .sqlite ? 'MAX' : 'GREATEST';
-    await executor.execute(
-      '${insert.sql}, $end = $later(${grammar.wrap('$table.expiration')}, '
-      '${grammar.excludedValue('expiration')})',
-      insert.bindings,
+    await _again(
+      () => executor.execute(
+        '${insert.sql}, $end = $later(${grammar.wrap('$table.expiration')}, '
+        '${grammar.excludedValue('expiration')})',
+        insert.bindings,
+      ),
     );
     await _lotteryPrune(table);
   }
@@ -2542,14 +2594,16 @@ final class DatabaseStore
       return true;
     }
     // Exists: take over only when expired.
-    final updated = await db
-        .table(table, connection: connection)
-        .where('key', key)
-        .where('expiration', '<=', _now)
-        .update(<String, Object?>{
-          'value': _encode(value),
-          'expiration': _expiration(ttl),
-        });
+    final updated = await _again(
+      () => db
+          .table(table, connection: connection)
+          .where('key', key)
+          .where('expiration', '<=', _now)
+          .update(<String, Object?>{
+            'value': _encode(value),
+            'expiration': _expiration(ttl),
+          }),
+    );
     return updated > 0;
   }
 
@@ -2570,7 +2624,7 @@ final class DatabaseStore
         .where('key', key)
         .where('expiration', '>', now);
 
-    if (await held().update(written) > 0) {
+    if (await _again(() => held().update(written)) > 0) {
       return true;
     }
     if (!db.dialectOf(connection).isMySqlFamily) {
@@ -2597,7 +2651,7 @@ final class DatabaseStore
         row['expiration'] == written['expiration']) {
       return true;
     }
-    return db.transaction(replaceLocked, connection: connection);
+    return _again(() => db.transaction(replaceLocked, connection: connection));
   }
 
   /// The longest key the `cache` and `cache_locks` tables hold (Laravel's
@@ -2630,7 +2684,7 @@ final class DatabaseStore
           isPart: true,
         );
       }
-      await insert();
+      await _again(insert);
       return true;
     } on UniqueConstraintViolationException {
       return false;
@@ -2655,11 +2709,13 @@ final class DatabaseStore
   /// Changes only the expiration, so a concurrent `increment` is kept.
   @override
   Future<bool> touch(String key, Duration ttl) async =>
-      await db
-          .table(table, connection: connection)
-          .where('key', key)
-          .where('expiration', '>', _now)
-          .update(<String, Object?>{'expiration': _expiration(ttl)}) >
+      await _again(
+        () => db
+            .table(table, connection: connection)
+            .where('key', key)
+            .where('expiration', '>', _now)
+            .update(<String, Object?>{'expiration': _expiration(ttl)}),
+      ) >
       0;
 
   /// Atomic across connections, processes and machines: a compare-and-swap
@@ -2679,13 +2735,15 @@ final class DatabaseStore
         lock: attempt > 1 && db.inTransactionOn(connection),
       );
       if (row == null) {
-        final inserted = await db
-            .table(table, connection: connection)
-            .insertOrIgnore(<String, Object?>{
+        final inserted = await _again(
+          () => db.table(table, connection: connection).insertOrIgnore(
+            <String, Object?>{
               'key': key,
               'value': _encode(by),
               'expiration': foreverExpiration,
-            });
+            },
+          ),
+        );
         if (inserted > 0) {
           return by;
         }
@@ -2700,11 +2758,13 @@ final class DatabaseStore
           );
         }
         final next = current + by;
-        final swapped = await db
-            .table(table, connection: connection)
-            .where('key', key)
-            .where('value', row['value'])
-            .update(<String, Object?>{'value': _encode(next)});
+        final swapped = await _again(
+          () => db
+              .table(table, connection: connection)
+              .where('key', key)
+              .where('value', row['value'])
+              .update(<String, Object?>{'value': _encode(next)}),
+        );
         if (swapped > 0) {
           return next;
         }
@@ -2744,20 +2804,24 @@ final class DatabaseStore
     final least = grammar.excludedValue('value');
     switch (executor.dialect) {
       case SqlDialect.postgres:
-        final rows = await executor.select(
-          '${insert.sql}, $value = '
-          'GREATEST(CAST($now AS BIGINT) + 1, CAST($least AS BIGINT)) '
-          'RETURNING $value',
-          insert.bindings,
+        final rows = await _again(
+          () => executor.select(
+            '${insert.sql}, $value = '
+            'GREATEST(CAST($now AS BIGINT) + 1, CAST($least AS BIGINT)) '
+            'RETURNING $value',
+            insert.bindings,
+          ),
         );
         return int.parse('${rows.single['value']}');
       case SqlDialect.mysql || SqlDialect.mariadb:
         // The one value MySQL answers a write with. None: it was inserted.
-        final raised = await executor.insertGetId(
-          '${insert.sql}, $value = '
-          'LAST_INSERT_ID(GREATEST(CAST($now AS SIGNED) + 1, '
-          'CAST($least AS SIGNED)))',
-          insert.bindings,
+        final raised = await _again(
+          () => executor.insertGetId(
+            '${insert.sql}, $value = '
+            'LAST_INSERT_ID(GREATEST(CAST($now AS SIGNED) + 1, '
+            'CAST($least AS SIGNED)))',
+            insert.bindings,
+          ),
         );
         return raised as int? ?? floor;
       case SqlDialect.sqlite:
@@ -2776,7 +2840,7 @@ final class DatabaseStore
         }
         return db.inTransactionOn(connection)
             ? raised()
-            : db.transaction(raised, connection: connection);
+            : _again(() => db.transaction(raised, connection: connection));
     }
   }
 
@@ -2797,14 +2861,16 @@ final class DatabaseStore
     if (current == null) {
       return add(key, value, ttl: ttl);
     }
-    return await db
-            .table(table, connection: connection)
-            .where('key', key)
-            .where('value', _encode(current))
-            .update(<String, Object?>{
-              'value': _encode(value),
-              'expiration': _expiration(ttl),
-            }) >
+    return await _again(
+          () => db
+              .table(table, connection: connection)
+              .where('key', key)
+              .where('value', _encode(current))
+              .update(<String, Object?>{
+                'value': _encode(value),
+                'expiration': _expiration(ttl),
+              }),
+        ) >
         0;
   }
 
@@ -2879,14 +2945,18 @@ final class DatabaseStore
     final bindings = <Object?>[key, end, now, maxHits, now, end];
     final List<Map<String, Object?>> rows;
     if (grammar.supportsReturning) {
-      rows = await db.select('$upsert RETURNING $v, $e', bindings, connection);
+      rows = await _again(
+        () => db.select('$upsert RETURNING $v, $e', bindings, connection),
+      );
     } else {
-      rows = await db.transaction(() async {
-        await db.statement(upsert, bindings, connection);
-        return db.select('SELECT $v, $e FROM $t WHERE $k = ?', <Object?>[
-          key,
-        ], connection);
-      }, connection: connection);
+      rows = await _again(
+        () => db.transaction(() async {
+          await db.statement(upsert, bindings, connection);
+          return db.select('SELECT $v, $e FROM $t WHERE $k = ?', <Object?>[
+            key,
+          ], connection);
+        }, connection: connection),
+      );
     }
     await _lotteryPrune(table);
     final count = int.parse('${rows.single['value']}');
@@ -2928,19 +2998,22 @@ final class DatabaseStore
 
   @override
   Future<bool> forget(String key) async =>
-      await db.table(table, connection: connection).where('key', key).delete() >
+      await _again(
+        () =>
+            db.table(table, connection: connection).where('key', key).delete(),
+      ) >
       0;
 
   @override
   Future<void> flush() async {
     // Laravel's DatabaseStore::flush deletes the cache table only.
-    await db.table(table, connection: connection).delete();
+    await _again(() => db.table(table, connection: connection).delete());
   }
 
   @override
   Future<bool> acquireLock(String name, String owner, Duration ttl) async {
     await _lotteryPrune(lockTable);
-    final expiration = _now + (ttl.inMilliseconds / 1000).ceil();
+    final expiration = _lockEnd(ttl);
     if (await _insertNew(lockTable, <String, Object?>{
       'key': name,
       'owner': owner,
@@ -2949,13 +3022,15 @@ final class DatabaseStore
       return true;
     }
     // Held: take it over when this owner holds it or it expired.
-    final updated = await db
-        .table(lockTable, connection: connection)
-        .where('key', name)
-        .where((QueryBuilder q) {
-          q.where('owner', owner).orWhere('expiration', '<=', _now);
-        })
-        .update(<String, Object?>{'owner': owner, 'expiration': expiration});
+    final updated = await _again(
+      () => db
+          .table(lockTable, connection: connection)
+          .where('key', name)
+          .where((QueryBuilder q) {
+            q.where('owner', owner).orWhere('expiration', '<=', _now);
+          })
+          .update(<String, Object?>{'owner': owner, 'expiration': expiration}),
+    );
     if (updated > 0) {
       return true;
     }
@@ -2979,13 +3054,16 @@ final class DatabaseStore
   @override
   Future<bool> refreshLock(String name, String owner, Duration ttl) async {
     final now = _now;
-    final expiration = now + (ttl.inMilliseconds / 1000).ceil();
+    final expiration = _lockEnd(ttl);
     QueryBuilder held() => db
         .table(lockTable, connection: connection)
         .where('key', name)
         .where('owner', owner)
         .where('expiration', '>', now);
-    if (await held().update(<String, Object?>{'expiration': expiration}) > 0) {
+    if (await _again(
+          () => held().update(<String, Object?>{'expiration': expiration}),
+        ) >
+        0) {
       return true;
     }
     return held().where('expiration', expiration).exists();
@@ -2993,16 +3071,20 @@ final class DatabaseStore
 
   @override
   Future<bool> releaseLock(String name, String owner) async =>
-      await db
-          .table(lockTable, connection: connection)
-          .where('key', name)
-          .where('owner', owner)
-          .delete() >
+      await _again(
+        () => db
+            .table(lockTable, connection: connection)
+            .where('key', name)
+            .where('owner', owner)
+            .delete(),
+      ) >
       0;
 
   @override
-  Future<void> forceReleaseLock(String name) =>
-      db.table(lockTable, connection: connection).where('key', name).delete();
+  Future<void> forceReleaseLock(String name) => _again(
+    () =>
+        db.table(lockTable, connection: connection).where('key', name).delete(),
+  );
 
   @override
   Future<String?> lockOwner(String name) async {

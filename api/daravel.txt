@@ -157,6 +157,8 @@ ctor BindingResolutionException.new(scope:) optional String?
 ctor Blueprint.new generative
 ctor Blueprint.new(0) required String
 ctor Blueprint.new(alter:) optional bool = false
+ctor BodyEnds.new generative
+ctor BodyEnds.new(0) required SqlDialect
 ctor BodyLimits.new generative
 ctor BodyLimitsMiddleware.new const generative
 ctor BodyLimitsMiddleware.new(form:) optional int = BodyLimits.form
@@ -2329,6 +2331,7 @@ ctor SameRule.differentFrom(1) required List<String>
 ctor SameRule.new const generative
 ctor SameRule.new(0) required String
 ctor SameRule.new(negate:) optional bool = false
+ctor SavepointExecutor.new generative
 ctor Schedule.new generative
 ctor Schedule.new(timezone:) optional Object?
 ctor ScheduledAction.new const generative
@@ -2378,6 +2381,7 @@ ctor SecurityHeadersMiddleware.new(referrerPolicy:) optional String = 'strict-or
 ctor Seeder.new const generative
 ctor SeederRegistry.new generative
 ctor SeederRegistry.new(0) required List<Seeder>
+ctor SeenEnds.new generative
 ctor SendQueuedMail.new generative
 ctor SendQueuedMail.new(0) required MailMessage
 ctor SendQueuedNotification.new const generative
@@ -2457,6 +2461,7 @@ ctor ServerSizing.new(sizedFor:) optional int?
 ctor ServerSizing.new(sqlite:) optional bool = false
 ctor ServerSizing.new(value:) optional String = ''
 ctor ServerTransport.new generative
+ctor ServerTransportCounted.new generative
 ctor ServerTransportExchange.new generative
 ctor ServerTransportInfo.new const generative
 ctor ServerTransportInfo.new(backend:) required String
@@ -2609,6 +2614,25 @@ ctor StaticFiles.new(buildDirectory:) optional String = 'build'
 ctor StaticFiles.new(maxAge:) optional Duration = const Duration(minutes: 5)
 ctor StaticFiles.new(prefix:) optional String = '/assets'
 ctor StaticFiles.new(rescan:) optional bool = false
+ctor StopCensus.new const generative
+ctor StopCensus.new(accepted:) optional int?
+ctor StopCensus.new(answered:) optional int?
+ctor StopCensus.new(droppedHandling:) optional int?
+ctor StopCensus.new(droppedUnread:) optional int?
+ctor StopCensus.new(droppedWaiting:) optional int?
+ctor StopCensus.new(elapsed:) required Duration
+ctor StopCensus.new(engine:) required String
+ctor StopCensus.new(gone:) optional int?
+ctor StopCensus.new(idleClosed:) optional int?
+ctor StopCensus.new(isTimedOut:) required bool
+ctor StopCensus.new(neverUsed:) optional int?
+ctor StopCensus.new(open:) optional int?
+ctor StopCensus.new(refused:) optional int?
+ctor StopCensus.new(unresolved:) optional int?
+ctor StopCensus.new(upgraded:) optional int?
+ctor StopCensus.new(writeFailed:) optional int?
+ctor StopCensus.sum factory
+ctor StopCensus.sum(0) required Iterable<StopCensus>
 ctor Storage.new generative
 ctor StorageConfig.fromEnv factory
 ctor StorageConfig.fromEnv(0) required Env
@@ -3744,6 +3768,7 @@ lib daravel.dart ServeOptions
 lib daravel.dart ServerEngine
 lib daravel.dart ServerSizing
 lib daravel.dart ServerTransport
+lib daravel.dart ServerTransportCounted
 lib daravel.dart ServerTransportExchange
 lib daravel.dart ServerTransportInfo
 lib daravel.dart ServerTransportListener
@@ -3796,6 +3821,7 @@ lib daravel.dart StatefulGuard
 lib daravel.dart StaticAssets
 lib daravel.dart StaticFile
 lib daravel.dart StaticFiles
+lib daravel.dart StopCensus
 lib daravel.dart Storage
 lib daravel.dart StorageConfig
 lib daravel.dart StorageException
@@ -4212,6 +4238,8 @@ lib database.dart phpJsonEncode
 lib database.dart relationTokenMembers
 lib database.dart rfc3986Query
 lib database.dart urlWindow
+lib database_driver.dart BodyEnd
+lib database_driver.dart BodyEnds
 lib database_driver.dart CellKind
 lib database_driver.dart ColumnRows
 lib database_driver.dart ColumnSelect
@@ -4224,6 +4252,8 @@ lib database_driver.dart PgRoundTrip
 lib database_driver.dart ResultBuffer
 lib database_driver.dart RowBuffer
 lib database_driver.dart RowBufferSize
+lib database_driver.dart SavepointExecutor
+lib database_driver.dart SeenEnds
 lib database_driver.dart StatementCache
 lib database_driver.dart TransactionEffect
 lib database_driver.dart TransactionLevel
@@ -4511,6 +4541,7 @@ lib http.dart SecurityHeadersMiddleware
 lib http.dart ServeOptions
 lib http.dart ServerEngine
 lib http.dart ServerTransport
+lib http.dart ServerTransportCounted
 lib http.dart ServerTransportExchange
 lib http.dart ServerTransportInfo
 lib http.dart ServerTransportListener
@@ -4534,6 +4565,7 @@ lib http.dart SseStateChannel
 lib http.dart StaticAssets
 lib http.dart StaticFile
 lib http.dart StaticFiles
+lib http.dart StopCensus
 lib http.dart StrayRequestException
 lib http.dart StreamBody
 lib http.dart TerminableMiddleware
@@ -5613,6 +5645,34 @@ member Blueprint.vector(dimensions:) optional int?
 member Blueprint.vectorIndex method -> void
 member Blueprint.vectorIndex(0) required String
 member Blueprint.vectorIndex(name:) optional String?
+member BodyEnd.none value
+member BodyEnd.rolledBack value
+member BodyEnd.saved value
+member BodyEnd.unknown value
+member BodyEnds.answered method -> void
+member BodyEnds.answered(isOpen:) required bool?
+member BodyEnds.begin method -> void
+member BodyEnds.dialect field final SqlDialect
+member BodyEnds.ended method -> void
+member BodyEnds.ended(0) required BodyEnd
+member BodyEnds.ended(1) required String?
+member BodyEnds.ended(isRefused:) optional bool = false
+member BodyEnds.giveUp method -> void
+member BodyEnds.hasDoubt getter -> bool
+member BodyEnds.isInDoubt getter -> bool
+member BodyEnds.isOpen getter -> bool
+member BodyEnds.isOpen= setter bool
+member BodyEnds.last getter -> BodyEnd
+member BodyEnds.ran method -> void
+member BodyEnds.ran(0) required String
+member BodyEnds.ran(answers:) optional List<bool>?
+member BodyEnds.ran(hasFailed:) optional bool = false
+member BodyEnds.ran(isFailed:) optional bool = false
+member BodyEnds.ran(isOpen:) required bool?
+member BodyEnds.ran(isScript:) required bool
+member BodyEnds.ran(mayBeOfCommit:) optional bool = false
+member BodyEnds.ran(mayBeRolledBack:) optional bool = false
+member BodyEnds.reason getter -> String?
 member BodyLimits.forType static method -> int?
 member BodyLimits.forType(0) required Request
 member BodyLimits.forType(form:) optional int?
@@ -11205,6 +11265,8 @@ member MySqlSchemaGrammar.columnInfo(0) required Map<String, Object?>
 member MySqlSchemaGrammar.compileChange method -> List<String>
 member MySqlSchemaGrammar.compileChange(0) required String
 member MySqlSchemaGrammar.compileChange(1) required ColumnDefinition
+member MySqlSchemaGrammar.compileColumn method -> String
+member MySqlSchemaGrammar.compileColumn(0) required ColumnDefinition
 member MySqlSchemaGrammar.compileColumns method -> String
 member MySqlSchemaGrammar.compileDropForeign method -> String
 member MySqlSchemaGrammar.compileDropForeign(0) required String
@@ -11806,10 +11868,14 @@ member PostgresQueryGrammar.parameter(0) required int
 member PostgresSchemaGrammar.autoIncrementClause getter -> String
 member PostgresSchemaGrammar.columnInfo method -> ColumnInfo
 member PostgresSchemaGrammar.columnInfo(0) required Map<String, Object?>
+member PostgresSchemaGrammar.compileAlter method -> List<String>
+member PostgresSchemaGrammar.compileAlter(0) required Blueprint
 member PostgresSchemaGrammar.compileChange method -> List<String>
 member PostgresSchemaGrammar.compileChange(0) required String
 member PostgresSchemaGrammar.compileChange(1) required ColumnDefinition
 member PostgresSchemaGrammar.compileColumns method -> String
+member PostgresSchemaGrammar.compileCreate method -> List<String>
+member PostgresSchemaGrammar.compileCreate(0) required Blueprint
 member PostgresSchemaGrammar.compileDrop method -> String
 member PostgresSchemaGrammar.compileDrop(0) required String
 member PostgresSchemaGrammar.compileDropIfExists method -> String
@@ -14975,6 +15041,21 @@ member SameRule.parametersFor method -> Map<String, Object?>
 member SameRule.parametersFor(0) required ValidationContext
 member SameRule.passes method -> String?
 member SameRule.passes(0) required ValidationContext
+member SavepointExecutor.release static method -> Future<void>
+member SavepointExecutor.release(0) required QueryExecutor
+member SavepointExecutor.release(1) required String
+member SavepointExecutor.releaseSavepoint abstract method -> Future<void>
+member SavepointExecutor.releaseSavepoint(0) required String
+member SavepointExecutor.rollbackTo static method -> Future<void>
+member SavepointExecutor.rollbackTo(0) required QueryExecutor
+member SavepointExecutor.rollbackTo(1) required String
+member SavepointExecutor.rollbackToSavepoint abstract method -> Future<void>
+member SavepointExecutor.rollbackToSavepoint(0) required String
+member SavepointExecutor.savepoint abstract method -> Future<void>
+member SavepointExecutor.savepoint(0) required String
+member SavepointExecutor.set static method -> Future<void>
+member SavepointExecutor.set(0) required QueryExecutor
+member SavepointExecutor.set(1) required String
 member Schedule.call method -> ScheduledTask
 member Schedule.call(0) required FutureOr<void> Function()
 member Schedule.command method -> ScheduledTask
@@ -15339,6 +15420,8 @@ member SeederRegistry.run method -> Future<List<String>>
 member SeederRegistry.run(all:) optional bool = false
 member SeederRegistry.run(name:) optional String?
 member SeederRegistry.seeders field final List<Seeder>
+member SeenEnds.ends abstract getter -> BodyEnds
+member SeenEnds.settleEnds abstract method -> Future<void>?
 member SendQueuedMail.backoff getter -> List<Duration>
 member SendQueuedMail.definition field static final JobDefinition
 member SendQueuedMail.displayName getter -> String
@@ -15428,6 +15511,7 @@ member ServerEngine.shedRequests getter -> int
 member ServerEngine.start method -> Future<void>
 member ServerEngine.stop method -> Future<void>
 member ServerEngine.stop(force:) optional bool = false
+member ServerEngine.stopCensus getter -> StopCensus?
 member ServerEngine.uncaughtErrors getter -> int
 member ServerEngine.unreadBodyDrainLimit field static const int
 member ServerEngine.unreadBodyDrainTimeout field static const Duration
@@ -15462,6 +15546,17 @@ member ServerTransport.bind(0) required ServeOptions
 member ServerTransport.bind(1) required void Function(ServerTransportExchange)
 member ServerTransport.info abstract getter -> ServerTransportInfo
 member ServerTransport.unavailableReason abstract method -> Future<String?>
+member ServerTransportCounted.connections abstract getter -> int
+member ServerTransportCounted.hasLeft abstract method -> bool
+member ServerTransportCounted.hasLeft(0) required ServerTransportExchange
+member ServerTransportCounted.refuses abstract method -> void
+member ServerTransportCounted.refuses(0) required ServerTransportExchange
+member ServerTransportCounted.stopBegins abstract method -> void
+member ServerTransportCounted.stopCensus abstract method -> StopCensus?
+member ServerTransportCounted.stopCensus(elapsed:) required Duration
+member ServerTransportCounted.stopCensus(engine:) required String
+member ServerTransportCounted.stopCensus(isTimedOut:) required bool
+member ServerTransportCounted.unanswered abstract getter -> int
 member ServerTransportExchange.abort abstract method -> void
 member ServerTransportExchange.body abstract getter -> List<int>?
 member ServerTransportExchange.bodyStream abstract getter -> Stream<List<int>>?
@@ -15854,6 +15949,26 @@ member StaticFiles.versionLength field static const int
 member StaticFiles.viteUrl method -> String?
 member StaticFiles.viteUrl(0) required String
 member StaticFiles.writeManifest method -> String
+member StopCensus.accepted field final int?
+member StopCensus.answered field final int?
+member StopCensus.droppedHandling field final int?
+member StopCensus.droppedUnread field final int?
+member StopCensus.droppedWaiting field final int?
+member StopCensus.elapsed field final Duration
+member StopCensus.engine field final String
+member StopCensus.gone field final int?
+member StopCensus.hasLosses getter -> bool
+member StopCensus.idleClosed field final int?
+member StopCensus.isTimedOut field final bool
+member StopCensus.lost getter -> int
+member StopCensus.neverUsed field final int?
+member StopCensus.open field final int?
+member StopCensus.refused field final int?
+member StopCensus.summary getter -> String
+member StopCensus.toJson method -> Map<String, Object?>
+member StopCensus.unresolved field final int?
+member StopCensus.upgraded field final int?
+member StopCensus.writeFailed field final int?
 member Storage.delete static method -> Future<bool>
 member Storage.delete(0) required Object
 member Storage.disk static method -> Disk
@@ -17393,6 +17508,8 @@ type BetweenWhere final class extends WhereClause
 type BindingKey final class
 type BindingResolutionException final class extends DaravelException
 type Blueprint final class
+type BodyEnd enum
+type BodyEnds final class
 type BodyLimits abstract final class
 type BodyLimitsMiddleware final class implements Middleware
 type BoolCast final class extends Cast
@@ -17975,7 +18092,7 @@ type QueryBuilder final class
 type QueryConstraint typedef Object? Function(QueryBuilder)
 type QueryErrors abstract interface class
 type QueryException class implements Exception
-type QueryExceptionExecutor final class implements ColumnSelect, UnpreparedExecutor
+type QueryExceptionExecutor final class implements ColumnSelect, SavepointExecutor, UnpreparedExecutor
 type QueryExecuted final class
 type QueryExecutor abstract interface class
 type QueryGrammar abstract class
@@ -18085,6 +18202,7 @@ type RuleParser abstract final class
 type Rules abstract final class
 type RunsBeforeBindings abstract interface class implements Middleware
 type SameRule final class extends Rule
+type SavepointExecutor abstract interface class
 type Schedule final class
 type ScheduleCommandRunner typedef Future<int> Function(String, List<String>)
 type ScheduledAction sealed class
@@ -18106,6 +18224,7 @@ type ScopedFeatures final class
 type SecurityHeadersMiddleware final class implements Middleware
 type Seeder abstract class
 type SeederRegistry final class
+type SeenEnds abstract interface class
 type SendQueuedMail final class extends Job
 type SendQueuedNotification final class extends Job
 type SentMessage final class
@@ -18113,6 +18232,7 @@ type ServeOptions final class
 type ServerEngine final class
 type ServerSizing final class
 type ServerTransport abstract interface class [experimental]
+type ServerTransportCounted abstract interface class implements ServerTransportListener [experimental]
 type ServerTransportExchange abstract interface class [experimental]
 type ServerTransportInfo final class [experimental]
 type ServerTransportListener abstract interface class [experimental]
@@ -18151,7 +18271,7 @@ type SqlDialect enum
 type SqlFragment extension type (String) implements String
 type SqlIdentifier extension type (String) implements String
 type SqlTextException sealed class implements Exception
-type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, MissingTableErrors, QueryErrors, RetryableErrors, UnpreparedExecutor
+type SqliteDriver final class implements AdvisoryLockingDriver, ColumnSelect, DatabaseDriver, MissingTableErrors, QueryErrors, RetryableErrors, SavepointExecutor, SeenEnds, UnpreparedExecutor
 type SqliteQueryGrammar final class extends QueryGrammar
 type SqliteReplicator final class
 type SqliteSchemaGrammar final class extends SchemaGrammar
@@ -18166,6 +18286,7 @@ type StatementCache <T extends Object> final class
 type StaticAssets final class
 type StaticFile final class
 type StaticFiles final class
+type StopCensus final class
 type Storage abstract final class
 type StorageConfig final class implements ConfigSection
 type StorageException final class extends DaravelException

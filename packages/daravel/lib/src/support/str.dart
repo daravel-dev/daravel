@@ -20,7 +20,9 @@ abstract final class Str {
 
   /// `fooBar` / `Foo Bar` → `foo_bar` (Laravel `Str::snake`).
   static String snake(String value, [String delimiter = '_']) {
-    if (value.toLowerCase() == value) {
+    // Without space, a text in lower case is its own answer.
+    if (value.toLowerCase() == value &&
+        (_isPlain(value) || !value.contains(_whitespace))) {
       return value;
     }
     final joined = ucwords(value).replaceAll(_whitespace, '');
@@ -29,6 +31,18 @@ abstract final class Str {
       (m) => '${m[1]}$delimiter',
     );
     return separated.toLowerCase();
+  }
+
+  // Whether [value] is ASCII without a space, as nearly every name is: this
+  // is much cheaper than to look for one with a pattern.
+  static bool _isPlain(String value) {
+    for (var i = 0; i < value.length; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit <= 0x20 || unit >= 0x7F) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// `foo_bar` / `foo-bar` / `foo bar` → `FooBar`.
@@ -44,32 +58,32 @@ abstract final class Str {
   /// `fooBar` → `foo-bar`.
   static String kebab(String value) => snake(value, '-');
 
-  /// `hello world` → `Hello World`.
-  static String title(String value) => value.toLowerCase().splitMapJoin(
-    RegExp(r'[^\s\-_]+'),
-    onMatch: (m) => ucfirst(m[0]!),
-    onNonMatch: (s) => s,
+  // A run of letters as Unicode's title case has it: what it calls "case
+  // ignorable" (an apostrophe, a full stop, an accent) ends none.
+  static final RegExp _letters = RegExp(
+    r'(?!\p{Case_Ignorable})\p{Cased}[\p{Cased}\p{Case_Ignorable}]*',
+    unicode: true,
   );
 
+  /// `hello world` → `Hello World`: upper case after anything but a letter
+  /// (`(Hello) A/B 1St Don't`), as PHP's `MB_CASE_TITLE`.
+  static String title(String value) =>
+      value.toLowerCase().replaceAllMapped(_letters, (m) => ucfirst(m[0]!));
+
+  static final RegExp _beforeUpper = RegExp(r'(?=\p{Lu})', unicode: true);
+  static final RegExp _headlineSeparators = RegExp('[-_ ]+');
+
   /// `emailNotificationSent` / `email_notification_sent` → `Email
-  /// Notification Sent`.
-  static String headline(String value) {
-    final parts = value.contains(_wordSeparators)
-        ? value.split(_wordSeparators)
-        : [value];
-    return parts
-        .expand(
-          (part) => part
-              .replaceAllMapped(
-                RegExp(r'([a-z0-9])([A-Z])'),
-                (m) => '${m[1]} ${m[2]}',
-              )
-              .split(' '),
-        )
-        .where((w) => w.isNotEmpty)
-        .map((w) => ucfirst(w.toLowerCase()))
-        .join(' ');
-  }
+  /// Notification Sent`. As in Laravel, the words of a text with space in it
+  /// are the ones between the spaces (`fooBar baz` → `Foobar Baz`), and
+  /// every capital of one without begins a word (`myPDF` → `My P D F`).
+  static String headline(String value) => value
+      .split(value.contains(_whitespace) ? _whitespace : _beforeUpper)
+      .map(title)
+      .join('_')
+      .split(_headlineSeparators)
+      .where((word) => word.isNotEmpty)
+      .join(' ');
 
   /// URL slug: lower case ASCII, separators collapsed, `@` → `at`.
   static String slug(String value, {String separator = '-'}) {
@@ -200,13 +214,27 @@ abstract final class Str {
   static String squish(String value) =>
       value.trim().replaceAll(_whitespace, ' ');
 
-  /// Prefixes [prefix] unless already there (`Str::start`).
-  static String start(String value, String prefix) =>
-      value.startsWith(prefix) ? value : '$prefix$value';
+  /// [value] with [prefix] in front of it once, however often it was there
+  /// (`Str::start`).
+  static String start(String value, String prefix) {
+    var from = 0;
+    while (prefix.isNotEmpty && value.startsWith(prefix, from)) {
+      from += prefix.length;
+    }
+    return '$prefix${value.substring(from)}';
+  }
 
-  /// Suffixes [cap] unless already there (`Str::finish`).
-  static String finish(String value, String cap) =>
-      value.endsWith(cap) ? value : '$value$cap';
+  /// [value] with [cap] at its end once, however often it was there
+  /// (`Str::finish`).
+  static String finish(String value, String cap) {
+    var end = value.length;
+    while (cap.isNotEmpty &&
+        end >= cap.length &&
+        value.startsWith(cap, end - cap.length)) {
+      end -= cap.length;
+    }
+    return '${value.substring(0, end)}$cap';
+  }
 
   /// [subject] with its first [search] replaced.
   static String replaceFirst(String search, String replace, String subject) =>

@@ -1313,6 +1313,7 @@ void main() {
       fake.assertPushed<Greet>((g) => g.name == 'faked');
       fake.assertPushedOn<Greet>('x');
       fake.assertNotPushed<Slow>();
+      expect(() => fake.assertNotPushed<Greet>(), throwsStateError);
       expect(() => fake.assertNothingPushed(), throwsStateError);
       Queue.restore();
     });

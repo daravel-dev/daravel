@@ -78,17 +78,24 @@ abstract final class Reply {
     String code,
     String text, {
     String severity = 'ERROR',
+    String? routine,
   }) => message('E', [
-    ...utf8.encode('S$severity'),
-    0,
-    ...utf8.encode('V$severity'),
-    0,
-    ...utf8.encode('C$code'),
-    0,
-    ...utf8.encode('M$text'),
-    0,
+    ...Reply.text('S$severity'),
+    ...Reply.text('V$severity'),
+    ...Reply.text('C$code'),
+    ...Reply.text('M$text'),
+    if (routine != null) ...Reply.text('R$routine'),
     0,
   ]);
+
+  /// An error of PgBouncer itself, which has no other fields.
+  static Uint8List pooler(String text, {String severity = 'FATAL'}) =>
+      message('E', [
+        ...Reply.text('S$severity'),
+        ...Reply.text('C08P01'),
+        ...Reply.text('M$text'),
+        0,
+      ]);
 
   static Uint8List done(String tag) => message('C', text(tag));
 

@@ -547,6 +547,42 @@ void main() {
       expect('$log', contains('Could not release a lock of [one]'));
     });
 
+    test(
+      'a stop while the overlap lock is refused gives the minute back',
+      () async {
+        await app.run(() async {
+          await const CreateCacheTable().up(await Schema.builder());
+          final store = DatabaseStore(DB.manager, pruneLottery: (0, 1));
+          final schedule = Schedule();
+          final task = schedule
+              .call(() {})
+              .everyMinute()
+              .onOneServer()
+              .withoutOverlapping()
+              .named('one');
+          Scheduler server() => Scheduler(
+            schedule,
+            environment: 'testing',
+            lockStore: CacheRepository(store),
+            clock: () => at,
+          );
+          final key = Scheduler.overlapLockName(task);
+          await store.acquireLock(key, 'previous', const Duration(hours: 1));
+          final first = server();
+          DB.listen((query) {
+            if (query.bindings.contains(key)) {
+              first.stop();
+            }
+          });
+          final result = await first.runTask(task);
+          expect(await store.lockOwner(key), 'previous');
+          await store.releaseLock(key, 'previous');
+          expect((await server().runTask(task)).ran, isTrue);
+          expect(result.skipped, 'stopping');
+        });
+      },
+    );
+
     test('the drain counts a run still waiting on a filter', () async {
       final schedule = Schedule();
       schedule

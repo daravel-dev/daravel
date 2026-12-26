@@ -599,8 +599,11 @@ final class HasOne<R extends Model> extends HasMany<R> {
   ]) async {
     await super.eagerLoad(parents, db, constraint);
     for (final parent in parents) {
-      final list = parent.relations[name] as List<Model>;
-      parent.setRelation(name, list.isEmpty ? null : list.first);
+      // An owner that several models share is among [parents] once for each
+      // of them, and has its one model from the first time on.
+      if (parent.relations[name] case final List<Model> list) {
+        parent.setRelation(name, list.isEmpty ? null : list.first);
+      }
     }
   }
 }
@@ -1126,16 +1129,21 @@ class HasManyThrough<R extends Model> extends Relation<R> {
   @override
   List<String> get parentColumns => [localKey];
 
+  /// The join of the intermediate table. What is soft deleted there is not
+  /// joined, as in Laravel: nothing is reached through it.
+  void Function(JoinBuilder join) _joined(String related) => (join) {
+    final between = through();
+    join.on('${between.table}.$secondLocalKey', '=', related);
+    if (between.softDeletes) {
+      join.where('${between.table}.${between.deletedAt}', '=', null);
+    }
+  };
+
   ModelQuery<R> _base(DatabaseManager db) {
     final throughTable = through().table;
     final query = related.query(db: db);
     query.builder
-      ..join(
-        throughTable,
-        '$throughTable.$secondLocalKey',
-        '=',
-        '${related.table}.$secondKey',
-      )
+      ..join(throughTable, _joined('${related.table}.$secondKey'))
       ..select([
         '${related.table}.*',
         '$throughTable.$firstKey as $throughKeyAlias',
@@ -1203,12 +1211,7 @@ class HasManyThrough<R extends Model> extends Relation<R> {
     final throughTable = through().table;
     final query = _existenceBase(db, parentTable);
     query.builder
-      ..join(
-        throughTable,
-        '$throughTable.$secondLocalKey',
-        '=',
-        '${query.tableName}.$secondKey',
-      )
+      ..join(throughTable, _joined('${query.tableName}.$secondKey'))
       ..whereColumn('$throughTable.$firstKey', '=', '$parentTable.$localKey');
     return query;
   }
@@ -1234,8 +1237,11 @@ final class HasOneThrough<R extends Model> extends HasManyThrough<R> {
   ]) async {
     await super.eagerLoad(parents, db, constraint);
     for (final parent in parents) {
-      final list = parent.relations[name] as List<Model>;
-      parent.setRelation(name, list.isEmpty ? null : list.first);
+      // An owner that several models share is among [parents] once for each
+      // of them, and has its one model from the first time on.
+      if (parent.relations[name] case final List<Model> list) {
+        parent.setRelation(name, list.isEmpty ? null : list.first);
+      }
     }
   }
 }
@@ -1334,8 +1340,11 @@ final class MorphOne<R extends Model> extends MorphMany<R> {
   ]) async {
     await super.eagerLoad(parents, db, constraint);
     for (final parent in parents) {
-      final list = parent.relations[name] as List<Model>;
-      parent.setRelation(name, list.isEmpty ? null : list.first);
+      // An owner that several models share is among [parents] once for each
+      // of them, and has its one model from the first time on.
+      if (parent.relations[name] case final List<Model> list) {
+        parent.setRelation(name, list.isEmpty ? null : list.first);
+      }
     }
   }
 }
@@ -1449,7 +1458,9 @@ final class MorphTo extends Relation<Model> {
     final byType = <String, List<Model>>{};
     for (final parent in parents) {
       final type = parent.attributes[morphType];
-      if (type == null || parent.attributes[foreignKey] == null) {
+      // An empty type points at nothing, as in Laravel: what a NOT NULL column
+      // holds for no owner.
+      if (type == null || type == '' || parent.attributes[foreignKey] == null) {
         parent.setRelation(name, null);
         continue;
       }

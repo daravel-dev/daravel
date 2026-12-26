@@ -406,7 +406,12 @@ A database server on the machine of the application is reached over its Unix
 socket with less work than over TCP at `127.0.0.1`: no packets are made and
 taken apart. What the database and Daravel do stays the same. Requests with one
 to three short statements took the application 5 to 10 % less CPU in our
-measurements, on PostgreSQL and on MySQL.
+measurements, on PostgreSQL and on MySQL. With requests that insert one row each
+(one isolate with a pool of 20, 64 requests at once, two cores for the database,
+its data on a disk) the socket gave 8 % more requests a second on PostgreSQL 16
+and on MySQL 8.4, and 10 % more on MariaDB 11.8. That is one machine, and no
+promise for yours. [When a pool of 20 pays](operations.md#when-a-pool-of-20-pays)
+is a question of its own.
 
 ```dotenv
 # PostgreSQL: the directory of the socket, or the file in it
@@ -930,13 +935,16 @@ The server also reads the text of a statement by the `sql_mode` it was prepared
 under (`PIPES_AS_CONCAT`, `ANSI_QUOTES`). After a `SET` of `sql_mode` with
 `DB.unprepared` or `DB.statement`, each is prepared again.
 
-**On MySQL, restart the application, workers included, after a migration that
-makes a number or a date column a text or a `BIT`** (`DECIMAL` to `VARCHAR`). MySQL itself
-goes on with the type a parameter had when another process changes the column:
-`code <= ?` still compares numbers, without an error, until the connections are
-new. In the same way `? / price`, a parameter divided by a `DECIMAL`, is rounded
-to four decimals after any change of the table. A wider number or a `DATE` made
-a `DATETIME` needs no restart otherwise, and MariaDB does not have this.
+MySQL gives a parameter the type of the column it is compared with when it
+prepares the statement, and holds on to it when another process changes the
+column. A kept statement is prepared again after a minute at most, so this lasts
+**up to a minute after a migration that makes a number or a date column a text or
+a `BIT`** (`DECIMAL` to `VARCHAR`): until then `code <= ?` still compares numbers,
+without an error, and a `DELETE` can take a row that it should leave. In the same
+way `? / price`, a parameter divided by a `DECIMAL`, is rounded to four decimals
+after any change of the table. Where a minute of that does harm, stop the
+application and its workers for such a migration. A wider number or a `DATE` made
+a `DATETIME` is safe otherwise, and MariaDB does not have this.
 
 To see what prepares cost, read the server's counters twice under
 traffic, a minute apart:
@@ -953,8 +961,8 @@ is what the server holds now, against `max_prepared_stmt_count`. With
 `db_statement_prepares_total` (every prepare it sent),
 `db_statement_cache_misses_total` (queries whose statement was not kept)
 and `db_statement_cache_evictions_total` (statements closed to make room),
-with a `connection` label (`{connection="mysql"}`). A steady rate of
-misses while `Prepared_stmt_count` stays well below the limit says a
+with a `connection` label (`{connection="mysql"}`). Each kept statement in
+use is missed once a minute, for its age. A higher steady rate of misses while `Prepared_stmt_count` stays well below the limit says a
 larger cache would help. `MySqlDriver(statementCacheSize:, metrics:)` sets
 both when you build the driver yourself.
 
@@ -994,7 +1002,8 @@ does not help.
 A connection prepares a statement by name once it has run a few times, and
 the server then neither parses nor describes it again. Each connection
 keeps up to `DB_STATEMENT_CACHE_SIZE` of them (100 by default); past that
-many the least recently used one is closed. `0` keeps none: every query is
+many the least recently used one is closed. One more can be Daravel's own, for
+[plain writes](#what-a-connection-keeps). `0` keeps none: every query is
 then parsed as it comes, as before 1.33. You need not think of these cases:
 
 - **PgBouncer and other poolers.** The next query may reach another
@@ -1055,21 +1064,24 @@ in `CASE WHEN price > $1 THEN $1 / 2 END` the type of the column decides how the
 division is done. The query builder never writes one, and each `?` or `:name`
 of `DB.select` is a parameter of its own.
 
-Some changes made by another process while the application runs are left, and
-give no error. **Restart the application, workers included, after a migration
-that**
+Some changes made by another process while the application runs give no error,
+and a kept statement does not see them. It is prepared again after a minute at
+most, so this lasts **up to a minute after a migration that**
 
 - makes a column narrower or gives it another kind of type: `timestamp` to
   `date`, `numeric` to `integer`, `json` to `jsonb` or `text`, `text` to
-  `jsonb`, `citext` or an array. Until
-  the connections are new, a kept statement compares and calculates with the
-  old type: `at < $1` on a column that is a `date` by now still sees the time of
-  day of the `DateTime`, so a `DELETE` can remove a day too many.
+  `jsonb`, `citext` or an array. A kept statement compares and calculates with
+  the old type: `at < $1` on a column that is a `date` by now still sees the time
+  of day of the `DateTime`, so a `DELETE` can remove a day too many.
 - creates a table in a schema that comes earlier in the `search_path` than one
-  with a table of the same name. Until then the later one is read.
+  with a table of the same name. A kept statement reads the later one,
+  and writes to it: the rows of an `INSERT` are missing in the new table.
 
-With `DB_STATEMENT_CACHE_SIZE=0` during such a migration there is nothing to
-restart for.
+A kept statement that a transaction has run already is not prepared again before
+that transaction ends: a longer one goes on as it began.
+
+Where a minute of that does harm, stop the application and its workers for such
+a migration, or run them with `DB_STATEMENT_CACHE_SIZE=0` until it is done.
 
 By itself PostgreSQL goes over to one plan for all values (a *generic plan*)
 once a kept statement has run five times, and with a value that is rare in
@@ -1078,6 +1090,28 @@ keeps statements sets `plan_cache_mode` to `force_custom_plan` for its
 session (PostgreSQL 12 and later): each run is planned for the values at
 hand, as without kept statements. A `plan_cache_mode` that you set for the
 role or the database stays.
+
+A plain write is the exception: its values say nothing about how to run it, and
+to plan it costs the server about as much as to run it. So it goes with
+`plan_cache_mode` set to `auto`, the default of PostgreSQL, for that write alone;
+the setting ends with it, also when it fails. This holds outside a transaction,
+as the query builder and the models write them, for
+
+- an `INSERT` of values, of one row or several, without `ON CONFLICT`,
+- an `UPDATE` or a `DELETE` whose only condition is the primary key with one
+  value. That it is the primary key, the server is asked once for each statement.
+  A table that others inherit from (`INHERITS`) is left out, for its key does not
+  hold in those.
+
+What the write sets off runs under `auto` as well: the check of a foreign key,
+and the queries of a trigger. After five runs PostgreSQL decides by its estimate
+whether one plan for all values will do for them. When a trigger of yours needs
+a plan for each value, give its function the setting:
+`ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan`. A function
+that reads the setting and puts it back with `set_config(..., false)` leaves the
+whole session at `auto`; this clause does not, nor does `SET LOCAL`. The log of
+the server and `pg_stat_statements` show the `set_config` in front of each such
+write.
 
 A driver transaction whose body returns with statements still running is
 whole: success has everything, failure has nothing. Those statements run in
@@ -1352,7 +1386,7 @@ MariaDB and PostgreSQL. Its next statement fails and is not sent, unless it is
 `START TRANSACTION` or `BEGIN` on MySQL and MariaDB. On PostgreSQL only the
 same script can begin another (`COMMIT; BEGIN`), and without one the
 `DB.transaction` fails too. Return from the body to commit, and throw to roll
-back.
+back ([Ending a transaction with SQL](#ending-a-transaction-with-sql)).
 
 Only one process at a time migrates a database. `migrate`,
 `migrate:rollback`, `migrate:reset` and `migrate:fresh` hold a lock of the
@@ -2528,7 +2562,7 @@ application. A query, or the start of a transaction, then throws
 | Server | What counts |
 |---|---|
 | every one | a refused, reset or lost connection, no route to the host, a login that did not end within `DB_CONNECT_TIMEOUT` |
-| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts) |
+| PostgreSQL | `57P01`, `57P02`, `57P03` (it stops, crashed, starts); PgBouncer that loses its server, or ends a query for its `query_timeout`, while a statement runs |
 | MySQL, MariaDB | 1053 (it stops), 1927, 3169 and 4031 (the session was ended), and a lost connection, which the C client numbers 2006 and 2013 |
 | SQLite | nothing: it has no server. A busy or locked database is another transaction (`attempts:`), and a file that does not open is a mistake |
 
@@ -2593,6 +2627,79 @@ takes its name with it.
 `on QueryException` catches it too. Name it first to do something else, such as
 show what a cache still holds. A driver of your own implements
 `UnreachableErrors` to say which of its errors mean this.
+
+## Ending a transaction with SQL
+
+Return from the body of `DB.transaction` to commit, and throw to roll back. To
+roll back without an error for the caller, throw an exception of your own and
+catch it around the transaction:
+
+```dart
+try {
+  await DB.transaction(() async {
+    // ...
+    if (isDryRun) throw const DryRun();
+  });
+} on DryRun {
+  // Rolled back.
+}
+```
+
+A body that sends `COMMIT` or `ROLLBACK` (`ABORT` on PostgreSQL) as SQL, also in a
+script of `DB.unprepared`, has ended the transaction itself. Then
+
+- `attempts:` does not run it again, whatever error comes after,
+- the last end counts. After a `COMMIT`, `DB.transaction` reports success, and
+  the `DB.afterCommit` callbacks run. After a `ROLLBACK`, it throws a `StateError`
+  that names the statement, and the `DB.afterRollback` callbacks run, for what is
+  gone is not to be taken for saved. A `COMMIT` with nothing open saves nothing:
+  `ROLLBACK; COMMIT` counts as the `ROLLBACK`. So does `COMMIT; ROLLBACK`,
+  although its `COMMIT` has saved.
+
+On MySQL and MariaDB a `CREATE`, `ALTER`, `DROP`, `TRUNCATE` and the like has saved
+what came before it, so a `ROLLBACK` behind it finds nothing to take back and is
+that error although the work is saved.
+
+The same error comes after a `COMMIT` that PostgreSQL answered with `ROLLBACK`,
+since a statement before it had failed, and where nobody can say how the
+transaction ended: when a procedure of MySQL or MariaDB ended it, or a block of
+MariaDB (`BEGIN NOT ATOMIC ... END`) with a `ROLLBACK` in it.
+
+When a script fails on its way and the body catches the error, what counts is how
+far the script came. Only SQLite and `DB_PGSQL_CLIENT=package` do not tell that. So
+there, when the script has a `ROLLBACK` and a `BEGIN`, the error also comes when the
+`ROLLBACK` was not reached.
+
+**The `StateError` and the `DB.afterRollback` callbacks do not say that nothing was
+saved.** What an earlier `COMMIT` saved stays, and so does what the script did
+after its `ROLLBACK`, and a write on another connection. Only what is written in a
+transaction that the body began itself and left open (`ROLLBACK AND CHAIN`,
+`ROLLBACK; BEGIN`) is rolled back with the error. Look at the data before
+you do the work again. The same holds on PostgreSQL and SQLite when a statement
+fails after the body's own `COMMIT`: the call ends with that error, also when the
+body caught it. Nor does success say that all is there: of
+`ROLLBACK; BEGIN; ...; COMMIT` only the second part is.
+
+A `ROLLBACK TO` a savepoint of your own ends nothing, but takes the savepoints set
+after it along. When a `DB.transaction` was begun in between, that one fails. In a
+`DB.transaction` inside another, a `COMMIT` or `ROLLBACK` as SQL ends the outer one
+too, so both fail.
+
+Four things are not seen or not refused:
+
+- A procedure that ends the transaction and begins another looks as if it had
+  done nothing. So does `ROLLBACK AND CHAIN` in the text that `EXECUTE` runs on
+  MySQL and MariaDB. The body may then be told success, and be run again.
+- What a body writes after its own `COMMIT` or `ROLLBACK`, without a `BEGIN` in
+  between, is saved at once with `DB_PGSQL_CLIENT=package` and on SQLite. It
+  stays there when the body throws and when `DB.transaction` does. Daravel's
+  PostgreSQL client and the driver for MySQL and MariaDB refuse such a write.
+- A migration may end its transaction and goes on ([above](#migrations)). It is
+  recorded, also when its `ROLLBACK` took rows away. The same holds for a
+  `DB.transaction` on another connection that it opens.
+- In a test that runs in a transaction, every `DB.transaction` of the application is
+  a savepoint. One that sends `COMMIT` or `ROLLBACK` fails there, with another
+  error than on the server.
 
 ## Retrying transactions
 

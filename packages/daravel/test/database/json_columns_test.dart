@@ -24,6 +24,22 @@ void main() {
       );
     });
 
+    test('MySQL looks for JSON at its path, not in its text', () {
+      final mysql = QueryGrammar.forDialect(SqlDialect.mysql);
+      for (final kind in ['contains', 'length']) {
+        final sql = mysql.jsonWhere(
+          'meta->a->b',
+          kind,
+          '=',
+          1,
+          false,
+          Compilation(mysql),
+        );
+        expect(sql, contains(r'$."a"."b"'));
+        expect(sql, isNot(contains('json_unquote')));
+      }
+    });
+
     test('MySQL keeps a write to a NULL column', () {
       final sql = QueryGrammar.forDialect(SqlDialect.mysql)
           .jsonUpdate('`meta`', [
@@ -175,6 +191,29 @@ void main() {
         }
       });
 
+      test(
+        'whereJsonLength where a row has null, or nothing, at the path',
+        () async {
+          await db.table('json_rows').insert([
+            for (final (id, meta) in [
+              (3, '{"tags":["a","b"]}'),
+              (4, '{"tags":null}'),
+              (5, '{"tags":[]}'),
+            ])
+              {'id': id, 'name': 'n$id', 'meta': meta},
+          ]);
+          Future<Object> ids(String operator, int length) => db
+              .table('json_rows')
+              .whereJsonLength('meta->tags', operator, length)
+              .orderBy('id')
+              .pluck('id');
+          expect(await ids('>', 1), [3]);
+          // To SQLite and Laravel's query for it a null is a list of none; on
+          // MySQL it is one value.
+          expect(await ids('=', 0), contains(5));
+        },
+      );
+
       test('a key named null', () async {
         await db.table('json_rows').where('id', 1).update({
           'meta->null': 'x',
@@ -194,6 +233,32 @@ void main() {
             .orderBy('meta->lang', 'desc')
             .get();
         expect([for (final r in rows) r['id']], [1, 2]);
+      });
+
+      test('pluck of a path gives its values, also as the keys', () async {
+        QueryBuilder rows() => db.table('json_rows').orderBy('id');
+        expect(await rows().pluck('meta->lang'), ['id', 'en']);
+        expect(await rows().pluck('json_rows.meta->lang'), ['id', 'en']);
+        expect(await rows().pluck('meta->lang as l'), ['id', 'en']);
+        expect(await rows().pluck('meta->lang AS l'), ['id', 'en']);
+        expect(await rows().pluck('meta->lang', 'id'), {1: 'id', 2: 'en'});
+        expect(await rows().pluck('name', 'meta->lang'), {
+          'id': 'a',
+          'en': 'b',
+        });
+        expect(await rows().pluck('name AS n', 'meta->lang  As  l'), {
+          'id': 'a',
+          'en': 'b',
+        });
+        // Two paths, which PostgreSQL gives one and the same name.
+        expect(await rows().pluck('meta->n->x', 'meta->lang'), {
+          'id': anyOf(1, '1'),
+          'en': null,
+        });
+        expect(await rows().pluck('meta->lang', 'meta->lang'), {
+          'id': 'id',
+          'en': 'en',
+        });
       });
 
       test('update keeps the other keys, and the JSON types', () async {

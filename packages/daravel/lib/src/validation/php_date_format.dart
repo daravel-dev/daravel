@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '../database/orm/casts.dart' show formatPhpDate;
 import 'php_compare.dart';
 
@@ -23,6 +25,31 @@ bool phpDateMatchesFormat(String value, String format) {
   return text == value || PhpLooseString(text).equals(value);
 }
 
+/// The time PHP's `DateTime::createFromFormat('!' . $format, $value)` reads,
+/// where a day or month too many runs over into the next. Without a zone in
+/// [value] it is in the local one, as [DateTime.parse] has it. Null when
+/// [value] is not in [format], or names a zone other than UTC.
+@internal
+DateTime? phpDateFromFormat(String value, String format) {
+  final parsed = _parse(value, format);
+  if (parsed == null || parsed.unknownZone) {
+    return null;
+  }
+  final wall = _wall(parsed);
+  return parsed.epoch != null || parsed.zoneText != null
+      ? wall.subtract(Duration(seconds: parsed.offset))
+      : DateTime(
+          wall.year,
+          wall.month,
+          wall.day,
+          wall.hour,
+          wall.minute,
+          wall.second,
+          wall.millisecond,
+          wall.microsecond,
+        );
+}
+
 final class _Parsed {
   int year = 1970;
   int month = 1;
@@ -40,6 +67,9 @@ final class _Parsed {
 
   /// The zone as written (`e`, `T`), echoed back by [_format].
   String? zoneText;
+
+  /// Whether [zoneText] is a name whose offset is not known.
+  bool unknownZone = false;
 }
 
 const List<String> _months = [
@@ -159,6 +189,7 @@ _Parsed? _parse(String value, String format) {
         i = zone.end;
         p.offset = zone.offset ?? p.offset;
         p.zoneText = zone.text;
+        p.unknownZone = zone.offset == null;
       case 'U':
         final negative = i < value.length && value[i] == '-';
         if (negative) i++;

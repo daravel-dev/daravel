@@ -416,7 +416,12 @@ final class RedisConnection {
     // A subscriber connection only receives messages (commands go out with
     // [write]); a RESP3 push is never a reply either.
     if (subscriber || value is RespPush) {
-      final items = value is RespPush ? value.items : value;
+      // The refusal of a SUBSCRIBE is handed on as the one item of a message.
+      final items = switch (value) {
+        RespPush() => value.items,
+        RespError() => <Object?>[value],
+        _ => value,
+      };
       if (items is List<Object?>) {
         onMessage?.call(items);
       }

@@ -436,6 +436,29 @@ void main() {
     await teo.close();
   });
 
+  test('a member without user_info has an empty one in the list', () async {
+    final client = await connect();
+    const data = '{"user_id":"9"}';
+    final joined = await client.subscribe(
+      'presence-chat.1',
+      auth: PusherSignature.authorizeChannel(
+        key: appKey,
+        secret: appSecret,
+        socketId: client.socketId,
+        channel: 'presence-chat.1',
+        channelData: data,
+      )['auth']!,
+      channelData: data,
+    );
+    // As Reverb: Echo's here() reads the fields of each.
+    expect((jsonDecode(joined['data']! as String) as Map)['presence'], {
+      'count': 1,
+      'ids': ['9'],
+      'hash': {'9': <String, Object?>{}},
+    });
+    await client.close();
+  });
+
   test('member events another server sent late are not repeated', () async {
     // Across servers a member event can arrive after the subscription's
     // snapshot already holds its change (it travelled through the relay);
@@ -480,6 +503,38 @@ void main() {
     relayed('member_added', '4');
     final sentinel = await teo.next();
     expect((jsonDecode(sentinel['data']! as String) as Map)['user_id'], '4');
+    await teo.close();
+  });
+
+  test('a client on a presence channel is not told that it left', () async {
+    // The user's other connection left as this one joined, and its
+    // member_removed arrives after the list that holds the user again.
+    final teo = await connect();
+    final (_, teoAuth) = await authorize(
+      teo.socketId,
+      'presence-chat.1',
+      token: 'user-1',
+    );
+    await teo.subscribe(
+      'presence-chat.1',
+      auth: teoAuth['auth']! as String,
+      channelData: teoAuth['channel_data']! as String,
+    );
+    final broadcaster = app.container.make<Broadcaster>();
+    void late(String event, String userId) => broadcaster.deliverLocally(
+      'presence-chat.1',
+      '\n${jsonEncode({
+        'event': 'pusher_internal:$event',
+        'data': jsonEncode({'user_id': userId}),
+        'channel': 'presence-chat.1',
+      })}',
+    );
+
+    late('member_removed', '1');
+    late('member_added', '4');
+    final next = await teo.next();
+    expect(next['event'], 'pusher_internal:member_added');
+    expect((jsonDecode(next['data']! as String) as Map)['user_id'], '4');
     await teo.close();
   });
 

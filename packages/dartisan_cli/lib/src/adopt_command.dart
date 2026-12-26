@@ -525,10 +525,10 @@ final class AdoptCommand extends Command<int> {
     if (!RegExp(r'''[\s#"'\\$]''').hasMatch(value)) {
       return value;
     }
-    if (!value.contains("'") && !value.contains('\n')) {
+    if (!value.contains(RegExp(r"['\r\n]"))) {
       return "'$value'";
     }
-    return '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"').replaceAll('\n', r'\n')}"';
+    return '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"').replaceAll(r'$', r'\$').replaceAll('\n', r'\n').replaceAll('\r', r'\r')}"';
   }
 }
 

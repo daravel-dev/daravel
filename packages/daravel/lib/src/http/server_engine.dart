@@ -33,6 +33,7 @@ import 'request_framing.dart';
 import 'realtime.dart';
 import 'response.dart';
 import 'serve_clock.dart';
+import 'stop_census.dart';
 import 'server_transport.dart';
 import 'transport_handshake.dart';
 import 'websocket_guard.dart';
@@ -1035,8 +1036,42 @@ final class ServerEngine {
 
   GracefulServerSocket? _socket;
 
+  /// Those of `dart:io`.
+  final OpenConnections _connections = OpenConnections();
+
+  /// How many connections `dart:io` has open here, WebSockets included.
+  @visibleForTesting
+  int get openConnections => _connections.length;
+
+  /// What became of the connections that were open when this server was
+  /// stopped, or came after that; `null` until it has stopped. Without a
+  /// supervisor the server logs it.
+  StopCensus? get stopCensus => _census;
+  StopCensus? _census;
+
+  /// The request [httpRequest] of [connection], if that is known, ended as
+  /// [end]: for [stopCensus].
+  void _ended(
+    HttpRequest httpRequest,
+    ConnectionEnd end, {
+    RequestFramingSocket? connection,
+  }) {
+    if (_stopping) {
+      (connection ?? RequestFramingSocket.of(httpRequest))?.endedAs(
+        end,
+        // One of them said so.
+        isLast:
+            !httpRequest.response.persistentConnection ||
+            !httpRequest.persistentConnection,
+      );
+    }
+  }
+
   /// What a [ServerTransport] listens with, when one serves (#762).
   ServerTransportListener? _listener;
+
+  /// What it was given to answer while this server stops.
+  final TransportEnds _given = TransportEnds();
   String? _transportName;
 
   /// Whether the [ServerTransport] failed to close: it may still hold
@@ -1606,7 +1641,21 @@ final class ServerEngine {
     if (server != null && !_forced && !_isOverdue) {
       _isOverdue = true;
       logger.warning(_timeoutReached);
-      unawaited(server.close(force: true));
+      unawaited(_cutOff(server));
+    }
+  }
+
+  /// Closes every connection of [server]. The idle ones first, in the same
+  /// turn: of the others it is known then that they are in use.
+  Future<void> _cutOff(HttpServer server) {
+    _connections.mayBeUnread = true;
+    unawaited(server.close());
+    _connections.isCuttingOff = true;
+    try {
+      _connections.cutEarly();
+      return server.close(force: true);
+    } finally {
+      _connections.isCuttingOff = false;
     }
   }
 
@@ -1722,18 +1771,31 @@ final class ServerEngine {
   /// The detached socket belongs to the zone the server accepts in, and
   /// so do the futures of its end: all of this runs in that zone, and its
   /// outcome is handed to the caller's (see [Response.writeTo]).
-  Future<void> _writeClosing(HttpRequest httpRequest, Response response) =>
-      _zone
-          .run(
-            () =>
-                SharedResult<void>(() => _writeDetached(httpRequest, response)),
-          )
-          .value;
+  ///
+  /// It returns once the response is written, or was given up; [end] is what
+  /// the connection ends as when it is.
+  Future<void> _writeClosing(
+    HttpRequest httpRequest,
+    Response response, {
+    required ConnectionEnd end,
+  }) => _zone
+      .run(
+        () => SharedResult<void>(() {
+          final written = _writeDetached(httpRequest, response, end);
+          _early(httpRequest, written);
+          return written;
+        }),
+      )
+      .value;
 
   static Future<void> _writeDetached(
     HttpRequest httpRequest,
     Response response,
+    ConnectionEnd answered,
   ) async {
+    // Closed with the detached socket.
+    // ignore: close_sinks
+    final connection = RequestFramingSocket.of(httpRequest);
     // Closed by detachSocket below.
     // ignore: close_sinks
     final out = httpRequest.response;
@@ -1743,7 +1805,6 @@ final class ServerEngine {
       head: httpRequest.method == 'HEAD',
     );
     out.persistentConnection = false;
-    final socket = await out.detachSocket();
     final closed = Completer<void>();
     void end() {
       if (!closed.isCompleted) {
@@ -1751,20 +1812,57 @@ final class ServerEngine {
       }
     }
 
-    socket.listen(
-      null,
-      onError: (Object _) => end(),
-      onDone: end,
-      cancelOnError: true,
+    var isWritten = false;
+    var hasSentAll = false;
+    final Socket socket;
+    final Future<void> written;
+    try {
+      socket = await out.detachSocket();
+      connection?.owes();
+      socket.listen(
+        null,
+        onError: (Object _) => end(),
+        // The client sends no more, and may read on: the response goes first.
+        onDone: () {
+          hasSentAll = true;
+          if (isWritten) {
+            end();
+          }
+        },
+        cancelOnError: true,
+      );
+      socket.add(payload);
+      // Sends the response and then FIN; reading continues.
+      written = socket.close().then<void>(
+        (_) {
+          connection?.endedAs(answered, isLast: true);
+          isWritten = true;
+          if (hasSentAll) {
+            end();
+          }
+        },
+        onError: (Object _) {
+          connection?.giveUp();
+          end();
+        },
+      );
+    } on Object {
+      // dart:io has let go of it, also when it failed at the head: nobody else
+      // closes it.
+      connection
+        ?..endedAs(.writeFailed, isLast: true)
+        ..destroy();
+      rethrow;
+    }
+    final gone = closed.future.timeout(_linger, onTimeout: () {}).whenComplete(
+      () {
+        connection?.giveUp();
+        socket.destroy();
+      },
     );
-    socket.add(payload);
-    // Sends the response and then FIN; reading continues.
-    unawaited(socket.close().catchError((Object _) => end()));
-    unawaited(
-      closed.future
-          .timeout(_linger, onTimeout: () {})
-          .whenComplete(socket.destroy),
-    );
+    // The request is over when its answer is out, as with any other: a stop
+    // that did not wait ended the process with a part of it unsent.
+    await Future.any([written, gone]);
   }
 
   /// Answers `503` without routing, scope or body read. A body-less
@@ -1784,12 +1882,15 @@ final class ServerEngine {
     _countShed(httpRequest.method, httpRequest.uri.path);
     if (body != null) {
       unawaited(
-        _writeClosing(httpRequest, _refusal()).catchError((Object _) {
+        _writeClosing(httpRequest, _refusal(), end: .refused).catchError((
+          Object _,
+        ) {
           // Client gone.
         }),
       );
       return;
     }
+    _owes(httpRequest, connection);
     final response = httpRequest.response
       ..statusCode = HttpStatus.serviceUnavailable
       ..headers.contentType = ContentType.json
@@ -1797,14 +1898,41 @@ final class ServerEngine {
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
       ..contentLength = _refusalBody.length;
     response.write(_refusalBody);
-    unawaited(
+    _early(
+      httpRequest,
       response.close().then<void>(
-        (_) => connection?.answered(number),
+        (_) {
+          connection?.answered(number);
+          _ended(httpRequest, .refused, connection: connection);
+        },
         onError: (Object _) {
           // Client gone.
+          _ended(httpRequest, .writeFailed, connection: connection);
         },
       ),
+      connection: connection,
     );
+  }
+
+  /// An answer to [httpRequest] of [connection], if that is known, is on its
+  /// way that no request in flight waits for, or that `dart:io` has let go of:
+  /// a stop waits until it is [written].
+  void _early(
+    HttpRequest httpRequest,
+    Future<void> written, {
+    RequestFramingSocket? connection,
+  }) {
+    if (connection ?? RequestFramingSocket.of(httpRequest) case final one?) {
+      _connections.writes(one, written);
+    }
+  }
+
+  /// An answer is on its way that no request in flight waits for: [_ended]
+  /// tells when it is written.
+  void _owes(HttpRequest httpRequest, [RequestFramingSocket? connection]) {
+    if (_stopping) {
+      (connection ?? RequestFramingSocket.of(httpRequest))?.owes();
+    }
   }
 
   /// [_shedRequest] for a request `dart:io` has not read, given whole: the
@@ -1929,6 +2057,8 @@ final class ServerEngine {
       final String reason;
       if (_isTimeOver) {
         reason = 'the time of the stop is over (SHUTDOWN_TIMEOUT)';
+      } else if (_forced) {
+        reason = 'the stop is forced';
       } else if (limit != null && _inFlight >= limit) {
         reason = '$limit requests in flight (HTTP_MAX_IN_FLIGHT=$limit)';
       } else if (wasLate) {
@@ -2078,10 +2208,12 @@ final class ServerEngine {
     }
     // Through a socket whose stream outlives its accepting, so a drain can
     // stop new connections and still answer those just accepted.
-    final socket = await GracefulServerSocket.bind(
+    late final GracefulServerSocket socket;
+    socket = await GracefulServerSocket.bind(
       options.host,
       options.port,
       shared: options.shared,
+      heardAgain: () => RequestFramingSocket.heardAgain,
       // Each connection's request framing is read before dart:io reads
       // it: see _handle.
       wrap: (connection) => RequestFramingSocket(
@@ -2090,6 +2222,8 @@ final class ServerEngine {
         refuses: () => _overloadedAt(ServeClock.read()),
         closes: () => _stopping,
         onHeard: () => _heard++,
+        connections: _connections,
+        onFirst: (connection) => socket.heard(connection),
         idleTimeout: options.idleTimeout,
       ),
     );
@@ -2192,7 +2326,7 @@ final class ServerEngine {
   /// tells a client asking for an upgrade that it must upgrade: Pusher
   /// clients took that as a failure, and a rolling restart refused the
   /// connections that landed on the worker going down.
-  Future<({WebSocket? socket, Response? answered})> _upgrade(
+  Future<({WebSocket? socket, Response? answered, ConnectionEnd end})> _upgrade(
     HttpRequest httpRequest,
     Request request,
     Response response,
@@ -2206,7 +2340,11 @@ final class ServerEngine {
         <String, Object?>{'request_id': id, 'path': httpRequest.uri.path},
       );
       await _refuseHandshake(httpRequest);
-      return (socket: null, answered: _handshakeRefused);
+      return (
+        socket: null,
+        answered: _handshakeRefused,
+        end: ConnectionEnd.answered,
+      );
     }
     // The server reads the frames itself (WebSocketGuard): a message is
     // limited as a whole, fragments are assembled before the WebSocket
@@ -2253,19 +2391,24 @@ final class ServerEngine {
           );
       guard.attach(socket);
       _guards[socket] = guard;
-      return (socket: socket, answered: null);
+      return (socket: socket, answered: null, end: ConnectionEnd.upgraded);
     } catch (error) {
       logger.warning(
         'WebSocket upgrade failed for request $id: $error',
         <String, Object?>{'request_id': id, 'path': httpRequest.uri.path},
       );
-      if (guard.detached) {
+      final isTaken = guard.detached;
+      if (isTaken) {
         // The socket was taken over: nothing to answer with.
         guard.abort();
       } else {
         await _refuseHandshake(httpRequest);
       }
-      return (socket: null, answered: _handshakeRefused);
+      return (
+        socket: null,
+        answered: _handshakeRefused,
+        end: isTaken ? ConnectionEnd.writeFailed : ConnectionEnd.answered,
+      );
     }
   }
 
@@ -2463,9 +2606,16 @@ final class ServerEngine {
     if (!_stopping) {
       _stopping = true;
       _sinceStop.start();
+      _connections.begin();
+      if (_listener case final listener?) {
+        _given.begin(listener, webSockets: _sockets.length);
+      }
       unawaited(_drain(force));
     } else if (force) {
       // The drain under way stops waiting, and closes what is left.
+      // What has come to those that are open is not known: closing the socket
+      // closes the idle ones in this very turn.
+      _connections.mayBeUnread = true;
       unawaited(_socket?.finish()); // also when it still takes some in
       _grace?.complete();
       _grace = null;
@@ -2553,6 +2703,7 @@ final class ServerEngine {
           );
           final rest = options.shutdownTimeout - drainWatch.elapsed;
           final grace = options.drainGrace < rest ? options.drainGrace : rest;
+          var isAllRead = false;
           if (grace > Duration.zero && !_forced) {
             final waited = _grace = Completer<void>();
             final timer = Timer(grace, () {
@@ -2563,8 +2714,9 @@ final class ServerEngine {
             });
             await waited.future;
             timer.cancel();
-            await _untilAllAreRead(drainWatch);
+            isAllRead = await _untilAllAreRead(drainWatch);
           }
+          _connections.mayBeUnread = !isAllRead;
           await _within(
             Future.any([socket.finish(), _force.future]),
             options.shutdownTimeout - drainWatch.elapsed,
@@ -2576,7 +2728,7 @@ final class ServerEngine {
         try {
           try {
             await Future<void>(() async {
-              await server.close(force: force);
+              await (force ? _cutOff(server) : server.close());
               if (!_closed.isCompleted) {
                 _closed.complete();
               }
@@ -2586,16 +2738,25 @@ final class ServerEngine {
               if (!force && !_forced && _inFlight > 0) {
                 await (_idle ??= Completer<void>()).future;
               }
+              // Nor for the answers that no such request stands for.
+              if (!force &&
+                  !_forced &&
+                  !await _connections.earlyWritten(
+                    within: _linger,
+                    unless: _force.future,
+                  )) {
+                await _cutOff(server);
+              }
             }).timeout(left.isNegative ? Duration.zero : left);
             if (_forced && !force) {
-              await server.close(force: true);
+              await _cutOff(server);
             }
           } on TimeoutException {
             if (!_isOverdue) {
               _isOverdue = true;
               logger.warning(_timeoutReached);
             }
-            await server.close(force: true);
+            await _cutOff(server);
           }
         } catch (error, stackTrace) {
           logger.error(
@@ -2626,12 +2787,33 @@ final class ServerEngine {
     } finally {
       _lagTimer?.cancel();
       _lagTimer = null;
+      _takeCensus();
       if (!_closed.isCompleted) {
         _closed.complete();
       }
       if (!_done.isCompleted) {
         _done.complete();
       }
+    }
+  }
+
+  /// The stop has ended: see [stopCensus]. A supervisor writes the line of
+  /// its workers itself.
+  void _takeCensus() {
+    try {
+      final elapsed = _sinceStop.elapsed;
+      final census = _census = _listener == null
+          ? _connections.end(elapsed: elapsed, isTimedOut: _isOverdue)
+          : _given.end(
+              engine: _transportName!,
+              elapsed: elapsed,
+              isTimedOut: _isOverdue,
+            );
+      if (!app.supervised) {
+        census.logTo(logger, 'Server stopped');
+      }
+    } on Object {
+      // Neither the count nor a log that fails keeps a stop from its end.
     }
   }
 
@@ -2646,16 +2828,31 @@ final class ServerEngine {
   /// are being handled, the grace can end between two reports. But it looks
   /// between the start of a timer and its end: where nobody was heard in a few
   /// turns, nobody waited, as in [GracefulServerSocket.stopAccepting].
-  Future<void> _untilAllAreRead(Stopwatch drainWatch) async {
+  ///
+  /// Whether nobody waited: not known when the time was over before, or the
+  /// stop was forced. Nor when a handler held up the last turn, for what came
+  /// meanwhile lies behind the timer: a few more turns are for that, and no
+  /// more, as handlers may go on like this.
+  Future<bool> _untilAllAreRead(Stopwatch drainWatch) async {
+    bool isOver() => _forced || drainWatch.elapsed >= options.shutdownTimeout;
     var quiet = 0;
-    while (quiet < 4 &&
-        !_forced &&
-        drainWatch.elapsed < options.shutdownTimeout) {
+    while (!isOver() && quiet < 16) {
       final before = _heard;
+      final began = drainWatch.elapsed;
       await Future<void>.delayed(const Duration(milliseconds: 1));
       quiet = _heard == before ? quiet + 1 : 0;
+      if (quiet >= 4 && drainWatch.elapsed - began < _heldUp) {
+        return !isOver();
+      }
     }
+    return false;
   }
+
+  /// A turn of the event loop that takes as long was held up. A timer of one
+  /// millisecond takes up to 32 on Windows.
+  static final Duration _heldUp = Duration(
+    milliseconds: Platform.isWindows ? 50 : 10,
+  );
 
   /// How long a forced stop waits for what it closes to be closed. That is
   /// done at once, unless the system or a [ServerTransport] hangs.
@@ -2739,12 +2936,17 @@ final class ServerEngine {
         ..headers.set(HttpHeaders.connectionHeader, 'close')
         ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
       response.write(jsonEncode(<String, Object?>{'message': message}));
-      unawaited(
-        response.close().catchError((Object _) {
+      _owes(httpRequest);
+      _early(
+        httpRequest,
+        response.close().then<void>(
+          (_) => _ended(httpRequest, .answered),
           // Client gone.
-        }),
+          onError: (Object _) => _ended(httpRequest, .writeFailed),
+        ),
       );
     } on Object {
+      _ended(httpRequest, .writeFailed);
       // Headers already sent or the socket is gone: nothing left to do.
     }
   }
@@ -2816,6 +3018,42 @@ final class ServerEngine {
     }, status: 500);
   }
 
+  /// The answer in place of [response], whose header [name] cannot be sent:
+  /// the error page, and the error reported, as if the handler had thrown.
+  Future<Response> _errorForHeader(
+    String name,
+    Request request,
+    Response response,
+  ) async {
+    response.letGoOfBody();
+    try {
+      final answer = await kernel.exceptions.handle(
+        ArgumentError(
+          'A value of the header $name of the answer holds a control '
+          'character, which HTTP does not allow.',
+        ),
+        StackTrace.current,
+        request,
+      );
+      if (answer.status >= 200 &&
+          answer.webSocket == null &&
+          answer.headers.unsendable(allowsDelete: false) == null) {
+        return answer;
+      }
+      answer.letGoOfBody();
+    } on Object catch (error, stackTrace) {
+      logger.error(
+        'The error page of ${request.methodText} ${request.path} failed',
+        error: error,
+        stackTrace: stackTrace,
+        context: <String, Object?>{'request_id': request.id},
+      );
+    }
+    return laravelErrorResponse(const <String, Object?>{
+      'message': 'Server Error',
+    }, status: 500);
+  }
+
   /// [text] from a client, fit for a log line: at most [max] characters
   /// (then `…`), and every control or non-ASCII character as `?`, so a
   /// header name or path cannot forge log lines or fill them.
@@ -2846,12 +3084,17 @@ final class ServerEngine {
           'message': 'Request Header Fields Too Large',
         }),
       );
-      unawaited(
-        response.close().catchError((Object _) {
+      _owes(httpRequest);
+      _early(
+        httpRequest,
+        response.close().then<void>(
+          (_) => _ended(httpRequest, .answered),
           // Client gone.
-        }),
+          onError: (Object _) => _ended(httpRequest, .writeFailed),
+        ),
       );
     } on Object {
+      _ended(httpRequest, .writeFailed);
       // The socket is gone: nothing left to do.
     }
   }
@@ -2875,19 +3118,21 @@ final class ServerEngine {
     final arrived = ServeClock.read();
     final connection = RequestFramingSocket.handing;
     final number = connection?.number ?? 0;
+    (connection ?? RequestFramingSocket.of(httpRequest))?.gives();
     if (RequestFraming.isRefused(httpRequest)) {
       // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
       // next to a `Content-Length`, or `chunked` named twice) and was
       // refused before dart:io read it ([RequestFraming]). RFC 9112 §6.1
       // lets a server refuse a request with both headers, and forbids
       // applying `chunked` twice. Or it has more than one `Host` line
-      // (§3.2). Answered 400, the connection closed, before anything else
+      // (§3.2), or a target with a `\` in its path. Answered 400, the
+      // connection closed, before anything else
       // reads it.
       _rejectMalformed(
         httpRequest,
         RequestId.generate(),
         BadRequestHttpException(
-          RequestFraming.hadManyHosts(httpRequest)
+          RequestFraming.hadMalformedTarget(httpRequest)
               ? 'Malformed request URI or Host.'
               : 'Malformed request framing.',
         ),
@@ -2978,6 +3223,7 @@ final class ServerEngine {
               try {
                 scope.put<Request>(request);
                 Response response;
+                var end = ConnectionEnd.answered;
                 // Held from here until the handler has answered or
                 // thrown: not while the response is written.
                 var holdsHandler = false;
@@ -2989,6 +3235,7 @@ final class ServerEngine {
                   }
                   if (gate != null && (!holdsHandler || _isOver)) {
                     response = _notLetIn(request);
+                    end = .refused;
                   } else {
                     if (slot != null) {
                       slot.waits = turn = _turn(holdsHandler ? gate : null);
@@ -3027,11 +3274,15 @@ final class ServerEngine {
                 }
                 final onSocket = response.webSocket;
                 if (onSocket != null) {
-                  final (:socket, :answered) = await _upgrade(
+                  final (:socket, :answered, :end) = await _upgrade(
                     raw!,
                     request,
                     response,
                     request.id,
+                  );
+                  (connection ?? RequestFramingSocket.of(raw!))?.endedAs(
+                    end,
+                    isLast: true,
                   );
                   raw = null;
                   request.detachBody();
@@ -3055,6 +3306,10 @@ final class ServerEngine {
                   return;
                 }
                 response = _finalAnswer(request, response);
+                if (response.headers.unsendable(allowsDelete: true)
+                    case final name?) {
+                  response = await _errorForHeader(name, request, response);
+                }
                 _DiscardedBody? unread;
                 if (request.hasUnreadBody) {
                   // A 404, 401, 429, 413 or a handler that ignores the
@@ -3071,7 +3326,7 @@ final class ServerEngine {
                     // The detached socket reads off the rest; the body is
                     // not cancelled, which would end the connection before
                     // the response leaves.
-                    await _writeClosing(raw!, response);
+                    await _writeClosing(raw!, response, end: end);
                     // The detached socket owns the remaining body read.
                     bodyDetached = true;
                   } else {
@@ -3086,6 +3341,7 @@ final class ServerEngine {
                       head: raw!.method == 'HEAD',
                     );
                     connection?.answered(number);
+                    _ended(raw!, end, connection: connection);
                     if (refused) {
                       // Written and flushed: the connection may go now.
                       await request.releaseRefusedBody();
@@ -3095,6 +3351,7 @@ final class ServerEngine {
                   await request.releaseRefusedBody();
                   _writeFailures++;
                   onWriteFailure?.call();
+                  _ended(raw!, .writeFailed, connection: connection);
                   logger.warning(
                     'Failed to write response for request ${request.id}: '
                     '${writeFailureText(error)}',

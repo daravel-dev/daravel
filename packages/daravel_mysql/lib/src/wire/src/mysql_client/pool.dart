@@ -276,6 +276,15 @@ class MySQLConnectionPool {
     _activeConnections.clear();
   }
 
+  /// Daravel: [close], and nothing is opened again: a task that waited longer
+  /// than that would leave its connection behind in a pool that nobody closes.
+  Future<void> closeForGood() {
+    _isOver = true;
+    return close();
+  }
+
+  bool _isOver = false;
+
   Future<T> withPrepared<T>(
     String query,
     FutureOr<T> Function(PreparedStmt stmt) callback, [
@@ -422,18 +431,21 @@ class MySQLConnectionPool {
   }
 
   Future<_PooledConnection> _createAndTrackConnection() async {
+    if (_isOver) throw MySQLClientException('Connection closed');
     _pendingConnections++;
     final opening = Stopwatch()..start();
     _openings.add(opening);
     var created = false;
     final closes = _closes;
     try {
-      MySQLConnection conn;
-      try {
-        conn = await _open(closes);
-      } on OpenAnotherException {
-        if (closes != _closes) rethrow;
-        conn = await _open(closes);
+      late final MySQLConnection conn;
+      for (var more = 2;; more--) {
+        try {
+          conn = await _open(closes);
+          break;
+        } on OpenAnotherException {
+          if (more == 0 || closes != _closes) rethrow;
+        }
       }
       _connecting.remove(conn);
       if (closes != _closes) {
@@ -651,7 +663,11 @@ class MySQLConnectionPool {
 
     if (pooled.idleAge >= idleTestThreshold) {
       try {
-        await pooled.connection.execute('SELECT 1');
+        // Daravel: with a limit, as after an error. A server that says nothing
+        // would keep this place of the pool.
+        await pooled.connection
+            .execute('SELECT 1')
+            .timeout(Duration(milliseconds: timeoutMs));
         pooled.lastUsed = DateTime.now();
       } catch (_) {
         return false;

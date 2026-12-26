@@ -1114,15 +1114,26 @@ final class IntegerRule extends Rule {
   String get name => 'integer';
   @override
   Map<String, Object?> get schemaHint => const {'type': 'integer'};
+  // FROZEN: a text as PHP writes a whole number, so not "007" (1.34).
+  static final RegExp _written = RegExp(
+    r'^[ \t\n\v\r]*[+-]?(0|[1-9][0-9]*)[ \t\n\v\r]*$',
+  );
   @override
   String? passes(ValidationContext c) =>
-      asInt(c.value) == null ? 'integer' : null;
+      asInt(c.value) == null ||
+          c.value is String && !_written.hasMatch(c.value! as String)
+      ? 'integer'
+      : null;
 
   /// Parses ints and integral strings (`"42"`), Laravel style.
   static int? asInt(Object? value) => switch (value) {
     int() => value,
     double() when value == value.truncateToDouble() => value.toInt(),
-    String() => int.tryParse(value.trim()),
+    // FROZEN: not `0x1A`, which PHP does not call a number (1.34).
+    String() => switch (phpNumeric(value)) {
+      final int number => number,
+      _ => null,
+    },
     _ => null,
   };
 }
@@ -1142,7 +1153,8 @@ final class NumericRule extends Rule {
   /// [value] as a number: itself, or parsed from a string; null otherwise.
   static num? asNum(Object? value) => switch (value) {
     num() => value,
-    String() => num.tryParse(value.trim()),
+    // FROZEN: a text that PHP calls numeric, not `NaN` (1.34).
+    String() => phpNumeric(value),
     _ => null,
   };
 }
@@ -1616,7 +1628,8 @@ num? sizeOf(Object? value, {bool numeric = false}) => switch (value) {
   // by its value, as Laravel's getSize does: every form and query input
   // is a string, so `numeric|max:100` must bound "500" by 500, not by its
   // three characters.
-  String() when numeric => num.tryParse(value.trim()) ?? value.runes.length,
+  // FROZEN: only a text that PHP calls numeric (1.34).
+  String() when numeric => phpNumeric(value) ?? value.runes.length,
   String() => value.runes.length,
   List<Object?>() => value.length,
   Map<Object?, Object?>() => value.length,
@@ -1624,8 +1637,9 @@ num? sizeOf(Object? value, {bool numeric = false}) => switch (value) {
 };
 
 String _sizeKind(Object? value, {bool numeric = false}) => switch (value) {
+  // FROZEN: beside `numeric` or `integer` always that of a number (1.34).
+  _ when numeric => 'numeric',
   num() => 'numeric',
-  String() when numeric && num.tryParse(value.trim()) != null => 'numeric',
   UploadedFile() => 'file',
   List<Object?>() || Map<Object?, Object?>() => 'array',
   _ => 'string',
@@ -1794,8 +1808,42 @@ final class InRule extends Rule {
   Map<String, Object?> get schemaHint => negate ? const {} : {'enum': values};
   @override
   String? passes(ValidationContext c) {
-    final contained = values.any((v) => v == c.value || '$v' == '${c.value}');
-    return contained != negate ? null : name;
+    bool listed(Object? value) =>
+        values.any((v) => v == value || '$v' == '$value');
+    // FROZEN: `not_in` is about each element, and about a number however it
+    // is written (1.34).
+    if (negate) {
+      bool excluded(Object? e) {
+        if (e is List || e is Map) return false;
+        if (listed(e)) return true;
+        if (e == null || e == false) return values.contains('');
+        final number = e == true ? 1 : NumericRule.asNum(e);
+        return number != null &&
+            values.any((v) {
+              final other = NumericRule.asNum(v);
+              return other != null && phpNumbersEqual(other, number);
+            });
+      }
+
+      final all = switch (c.value) {
+        final List<Object?> list => list,
+        final Map<Object?, Object?> map => map.values,
+        final one => [one],
+      };
+      return all.any(excluded) ? name : null;
+    }
+    // FROZEN: `in` beside `array` is about each element (1.34).
+    final elements = switch (c.value) {
+      final List<Object?> list => list,
+      final Map<Object?, Object?> map => map.values,
+      _ => null,
+    };
+    if (elements != null && c.isArray) {
+      return elements.every((e) => e is! List && e is! Map && listed(e))
+          ? null
+          : name;
+    }
+    return listed(c.value) ? null : name;
   }
 }
 

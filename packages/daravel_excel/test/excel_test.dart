@@ -917,6 +917,62 @@ void main() {
     );
     expect(columnIndex('aaa'), 702);
   });
+
+  test(
+    'a text or a title that is too long is not cut inside an emoji',
+    () async {
+      final writer = XlsxWriter()
+        ..startSheet('😀' * 20)
+        ..addRow(['${'a' * 32766}😀'])
+        ..startSheet('😀' * 20);
+      writer.finish();
+      final reader = await XlsxReader.open(
+        RandomAccessSource.bytes([for (final chunk in writer.take()) ...chunk]),
+      );
+      expect(
+        [for (final sheet in reader.sheets) sheet.name],
+        ['😀' * 15, '${'😀' * 14} 1'],
+      );
+      final rows = await reader.rows(reader.sheets.first).toList();
+      expect(rows.single.cells.single, 'a' * 32766);
+      await reader.close();
+    },
+  );
+
+  test('control characters that Excel escaped are read as such', () async {
+    // PhpSpreadsheet leaves the text of a formula (`t="str"`) as it is.
+    const text = 'a_x000B_b_x001F_c_x0009__x000D__x0041__x000b__x0000_';
+    const read = 'a\x0Bb\x1Fc_x0009__x000D__x0041__x000b__x0000_';
+    final zip = ZipStreamWriter.buffered();
+    void part(String name, String xml) => zip.entry(name)
+      ..addString(xml)
+      ..close();
+    part(
+      'xl/workbook.xml',
+      '<workbook><sheets><sheet name="S" r:id="a"/></sheets></workbook>',
+    );
+    part(
+      'xl/_rels/workbook.xml.rels',
+      '<Relationships>'
+          '<Relationship Id="a" Type="x/worksheet" Target="worksheets/a.xml"/>'
+          '<Relationship Id="b" Type="x/sharedStrings" Target="s.xml"/>'
+          '</Relationships>',
+    );
+    part('xl/s.xml', '<sst><si><t>$text</t></si></sst>');
+    part(
+      'xl/worksheets/a.xml',
+      '<worksheet><sheetData><row><c t="s"><v>0</v></c>'
+          '<c t="inlineStr"><is><t>$text</t></is></c>'
+          '<c t="str"><v>$text</v></c></row></sheetData></worksheet>',
+    );
+    zip.finish();
+    final reader = await XlsxReader.open(
+      RandomAccessSource.bytes([for (final chunk in zip.take()) ...chunk]),
+    );
+    final rows = await reader.rows(reader.sheets.single).toList();
+    expect(rows.single.cells, [read, read, text]);
+    await reader.close();
+  });
 }
 
 /// An XLSX of [rows] written by the package (the interop script checks

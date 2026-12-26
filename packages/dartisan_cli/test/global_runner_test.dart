@@ -91,6 +91,37 @@ void main() {
     projectCli("import 'dart:io';\nvoid main() => exitCode = 1;\n");
     expect(await dartisan(['migrate']), (1, ''));
   });
+
+  test(
+    'source commands outside a project report one line and exit 1',
+    () async {
+      final outside = await Directory.systemTemp.createTemp(
+        'dartisan_outside_',
+      );
+      addTearDown(() => deleteTempDirectory(outside));
+      for (final args in [
+        ['check'],
+        ['request:sync'],
+        ['model:sync'],
+        ['key:generate'],
+        ['stub:publish'],
+      ]) {
+        final err = _Sink();
+        addTearDown(err.close);
+        final code = await IOOverrides.runZoned(
+          () => GlobalDartisanRunner().execute(
+            args,
+            environment: const {},
+            directory: outside.path,
+          ),
+          stderr: () => err,
+        );
+        expect(code, 1, reason: args.join(' '));
+        expect('${err.text}', contains('Not inside a Daravel project'));
+        expect('${err.text}', isNot(contains('#0')));
+      }
+    },
+  );
 }
 
 final class _Sink implements Stdout {

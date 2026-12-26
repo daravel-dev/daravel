@@ -54,6 +54,13 @@ final class _WaitingSqlite implements DatabaseDriver {
       _waited(() => _inner.transaction(body));
 }
 
+/// `HTTP_MAX_QUEUE_DELAY` where an engine is told of waits for a pooled
+/// connection, and such a wait over it. A machine that halts for a moment puts
+/// the event loop behind, which counts like a wait. These are far longer, and
+/// cost no time: nobody waits.
+const Duration _poolLimit = Duration(seconds: 2);
+const Duration _longWait = Duration(seconds: 5);
+
 /// `HTTP_MAX_IN_FLIGHT`: a worker refuses the request above its limit with
 /// `503` before routing, keeps answering the health probes, and frees the
 /// slot once the response (and terminate phase) is done.
@@ -715,11 +722,13 @@ void main() {
       // Before the loop goes on: of the ticks that fell due one is late, and
       // one after it may be on time already.
       expect(lagged.queueDelay, greaterThan(const Duration(milliseconds: 500)));
-      // An average would have 250 ms left.
+      // The loop is not further behind than its turns take, whatever makes one
+      // of them long. An average would have 250 ms left, after 130.
+      final turns = Stopwatch()..start();
       for (var n = 0; n < 3; n++) {
         await turn(40);
       }
-      expect(lagged.queueDelay, lessThan(const Duration(milliseconds: 150)));
+      expect(lagged.queueDelay, lessThan(turns.elapsed));
     });
 
     test('an engine without maxQueueDelay never starts the timer', () async {
@@ -740,7 +749,7 @@ void main() {
           host: '127.0.0.1',
           port: 0,
           handleSignals: false,
-          maxQueueDelay: Duration(milliseconds: 150),
+          maxQueueDelay: _poolLimit,
         ),
         kernel: app.kernel,
         logger: Logger(handlers: [log]),
@@ -764,33 +773,31 @@ void main() {
       var refused = false;
       final trying = Stopwatch()..start();
       while (!refused && trying.elapsed < const Duration(seconds: 3)) {
-        pooled.recordPoolWait(const Duration(milliseconds: 400));
+        pooled.recordPoolWait(_longWait);
         refused = await status('/fast') == 503;
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
-      expect(refused, isTrue, reason: 'queries waited 400 ms, limit 150 ms');
+      expect(refused, isTrue, reason: 'queries waited 5 s, limit 2 s');
       final warning = log.records.lastWhere(
         (r) => r.message.contains('Load shedding'),
       );
       expect(warning.message, contains('for a database connection'));
-      expect(warning.message, contains('HTTP_MAX_QUEUE_DELAY=150ms'));
+      expect(warning.message, contains('HTTP_MAX_QUEUE_DELAY=2000ms'));
 
       // No query waits any more. Requests keep coming, so the lag timer
       // keeps running: the next intervals, without a wait, end the
       // shedding while the traffic goes on.
-      var served = false;
-      final recovering = Stopwatch()..start();
-      while (!served && recovering.elapsed < const Duration(seconds: 3)) {
-        served = await status('/fast') == 200;
+      var refusals = 0;
+      while (refusals < 20 && await status('/fast') != 200) {
+        refusals++;
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
-      expect(served, isTrue, reason: 'served again while traffic goes on');
-      expect(pooled.lagTimerActive, isTrue);
       expect(
-        recovering.elapsed,
-        lessThan(ServerEngine.lagIdleStop),
-        reason: 'before an idle second could have stopped the timer',
+        refusals,
+        lessThan(20),
+        reason: 'served before an idle second could have stopped the timer',
       );
+      expect(pooled.lagTimerActive, isTrue);
     });
 
     test('one query of the interval served without a long wait means no '
@@ -800,11 +807,11 @@ void main() {
       final running = Stopwatch()..start();
       while (running.elapsed < const Duration(milliseconds: 600)) {
         pooled
-          ..recordPoolWait(const Duration(milliseconds: 400))
+          ..recordPoolWait(_longWait)
           ..recordPoolWait(Duration.zero);
         expect(
           pooled.queueDelay,
-          lessThan(const Duration(milliseconds: 400)),
+          lessThan(_poolLimit),
           reason: 'the minimum of the interval counts, not the longest wait',
         );
         await status('/fast');
@@ -820,13 +827,15 @@ void main() {
     test('a stopped engine reports no pool wait', () async {
       expect(await status('/fast'), 200);
       final trying = Stopwatch()..start();
-      while (pooled.queueDelay < const Duration(milliseconds: 400) &&
+      while (pooled.queueDelay < _longWait &&
           trying.elapsed < const Duration(seconds: 3)) {
-        pooled.recordPoolWait(const Duration(milliseconds: 400));
+        pooled.recordPoolWait(_longWait);
+        await status('/fast');
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
-      expect(pooled.queueDelay, const Duration(milliseconds: 400));
-      await pooled.stop();
+      expect(pooled.queueDelay, _longWait);
+      // At once: in the grace of a drain two intervals would end it.
+      await pooled.stop(force: true);
       expect(pooled.lagTimerActive, isFalse);
       expect(pooled.queueDelay, Duration.zero, reason: 'nothing measured');
     });
@@ -835,12 +844,12 @@ void main() {
       // A pool that opens a connection for this query (a reconnect) makes
       // it wait long once; the requests after it are no queue.
       expect(await status('/fast'), 200);
-      pooled.recordPoolWait(const Duration(milliseconds: 800));
+      pooled.recordPoolWait(_longWait);
       final running = Stopwatch()..start();
       while (running.elapsed < const Duration(milliseconds: 400)) {
         expect(
           pooled.queueDelay,
-          lessThan(const Duration(milliseconds: 400)),
+          lessThan(_poolLimit),
           reason: 'one wait is not a standing queue',
         );
         await status('/fast');
@@ -857,13 +866,13 @@ void main() {
       // of long waits, and no query after them.
       expect(await status('/fast'), 200);
       for (var i = 0; i < 5; i++) {
-        pooled.recordPoolWait(const Duration(milliseconds: 800));
+        pooled.recordPoolWait(_longWait);
       }
       final running = Stopwatch()..start();
       while (running.elapsed < const Duration(milliseconds: 400)) {
         expect(
           pooled.queueDelay,
-          lessThan(const Duration(milliseconds: 400)),
+          lessThan(_poolLimit),
           reason: 'one interval of long waits is not a standing queue',
         );
         await status('/fast');
@@ -878,16 +887,17 @@ void main() {
     test('one slow checkout in each interval is no queue either', () async {
       expect(await status('/fast'), 200);
       final running = Stopwatch()..start();
-      var slot = -1;
+      pooled.recordPoolWait(_longWait);
+      final sinceLast = Stopwatch()..start();
       while (running.elapsed < const Duration(milliseconds: 600)) {
-        final now = running.elapsed.inMilliseconds ~/ 100;
-        if (now != slot) {
-          slot = now;
-          pooled.recordPoolWait(const Duration(milliseconds: 800));
+        // So far apart, no interval has two of them.
+        if (sinceLast.elapsed >= ServerEngine.poolWaitInterval) {
+          pooled.recordPoolWait(_longWait);
+          sinceLast.reset();
         }
         expect(
           pooled.queueDelay,
-          lessThan(const Duration(milliseconds: 400)),
+          lessThan(_poolLimit),
           reason: 'a queue has more than one waiter',
         );
         await status('/fast');
@@ -956,7 +966,7 @@ void main() {
         host: '127.0.0.1',
         port: 0,
         handleSignals: false,
-        maxQueueDelay: Duration(milliseconds: 150),
+        maxQueueDelay: _poolLimit,
       ),
       onStarted: started.complete,
     );
@@ -984,16 +994,14 @@ void main() {
 
     for (final path in ['/query', '/transaction', '/nested', '/mixed']) {
       _WaitingSqlite.wait = Duration.zero;
-      await waitFor(
-        () => served.queueDelay < const Duration(milliseconds: 150),
-      );
-      _WaitingSqlite.wait = const Duration(milliseconds: 400);
+      await waitFor(() => served.queueDelay < _poolLimit);
+      _WaitingSqlite.wait = _longWait;
       var refused = false;
       final trying = Stopwatch()..start();
       while (!refused && trying.elapsed < const Duration(seconds: 3)) {
         refused = await status(path) == 503;
       }
-      expect(refused, isTrue, reason: '$path waited 400 ms for a connection');
+      expect(refused, isTrue, reason: '$path waited 5 s for a connection');
     }
   });
 

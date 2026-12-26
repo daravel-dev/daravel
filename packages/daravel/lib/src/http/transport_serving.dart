@@ -125,6 +125,7 @@ extension _TransportServing on ServerEngine {
         stackTrace: stackTrace,
       );
     } finally {
+      _given.cutOff(inFlight: _inFlight, isEarly: _forced || _isOverdue);
       try {
         // Also at the end of the shutdown timeout: what it holds is released
         // only then. One that hangs is given up.
@@ -219,6 +220,7 @@ extension _TransportServing on ServerEngine {
         HttpStatus.serviceUnavailable,
         'Service Unavailable',
         close: _stopping,
+        end: .refused,
         headers: {'retry-after': RetryAfterSpread.next()},
       );
       return;
@@ -286,18 +288,22 @@ extension _TransportServing on ServerEngine {
   /// What the server does with a WebSocket request of `dart:io`: [handler]
   /// until the socket closes, or the refusal.
   Future<void> _upgradeExchange(
+    ServerTransportExchange exchange,
     TransportHandshake handshake,
     Request request,
     Response response,
     WebSocketHandler handler,
     void Function() release,
   ) async {
-    final (:socket, :answered) = await _upgrade(
+    final (:socket, :answered, :end) = await _upgrade(
       handshake,
       request,
       response,
       request.id,
     );
+    _count(exchange, end, isLast: true);
+    // Of the server's WebSockets from here on, or of nobody.
+    _given.hasLeftHttp(exchange);
     request.detachBody();
     if (socket != null) {
       release();
@@ -306,6 +312,18 @@ extension _TransportServing on ServerEngine {
     } else {
       await kernel.terminate(request, answered!);
       release();
+    }
+  }
+
+  /// [exchange] ended as [end], for [ServerEngine.stopCensus]: if [isLast],
+  /// or the transport closes what is idle by now, so did its connection.
+  void _count(
+    ServerTransportExchange exchange,
+    ConnectionEnd end, {
+    required bool isLast,
+  }) {
+    if (_stopping && (isLast || _closed.isCompleted)) {
+      _given.count(exchange, end);
     }
   }
 
@@ -414,15 +432,20 @@ extension _TransportServing on ServerEngine {
   /// Answers [status] with `{"message": message}`, without routing or
   /// scope, as `dart:io` answers a request refused before them
   /// ([ServerEngine._rejectMalformed], [ServerEngine._refuseHeaders],
-  /// [ServerEngine._shedRequest]). [close] ends the connection after it.
+  /// [ServerEngine._shedRequest]). [close] ends the connection after it, as
+  /// [end].
   void _answerEarly(
     ServerTransportExchange exchange,
     int status,
     String message, {
     bool close = true,
+    ConnectionEnd end = .answered,
     Map<String, Object> headers = const {},
   }) {
     final body = utf8.encode(jsonEncode(<String, Object?>{'message': message}));
+    if (end == .refused) {
+      _given.refuses(exchange);
+    }
     unawaited(
       Future<void>.sync(
         () => exchange.respond(
@@ -438,9 +461,12 @@ extension _TransportServing on ServerEngine {
             close: close,
           ),
         ),
-      ).catchError((Object _) {
-        // Client gone.
-      }),
+      ).then<void>(
+        (_) => _count(exchange, end, isLast: close),
+        onError: (Object _) {
+          // Client gone.
+        },
+      ),
     );
   }
 }
@@ -476,6 +502,9 @@ final class _Serving {
   /// not while the response is written.
   bool _holdsHandler = false;
   _Turn? _turn;
+
+  /// As what its connection ends, if this is the last on it.
+  ConnectionEnd _end = .answered;
 
   void release() {
     if (!_isReleased) {
@@ -525,7 +554,7 @@ final class _Serving {
     } catch (error, stackTrace) {
       rest = Future<void>.error(error, stackTrace);
     }
-    return rest is Future<void> ? _ended(rest) : _end();
+    return rest is Future<void> ? _ended(rest) : _finish();
   }
 
   /// [run] from the [pending] answer on: a listener and no `await`, for the
@@ -562,7 +591,7 @@ final class _Serving {
     } catch (error, stackTrace) {
       rest = Future<void>.error(error, stackTrace);
     }
-    return rest is Future<void> ? _ended(rest) : _end();
+    return rest is Future<void> ? _ended(rest) : _finish();
   }
 
   /// [run] from what its last step waits for.
@@ -570,7 +599,7 @@ final class _Serving {
     try {
       await rest;
     } finally {
-      await _end();
+      await _finish();
     }
   }
 
@@ -590,6 +619,7 @@ final class _Serving {
       return _handle();
     }
     _holdsHandler = isLetIn;
+    _end = .refused;
     return engine._notLetIn(request);
   }
 
@@ -624,9 +654,14 @@ final class _Serving {
     var close = engine._stopping;
     if (response.webSocket case final onSocket?) {
       if (exchange is ServerTransportUpgradable) {
-        final handshake = TransportHandshake(exchange, request);
+        final handshake = TransportHandshake(
+          exchange,
+          request,
+          onDetached: () => engine._given.leavesHttp(exchange),
+        );
         if (ServerEngine._upgradeAsk(handshake, request) != _UpgradeAsk.none) {
           return engine._upgradeExchange(
+            exchange,
             handshake,
             request,
             response,
@@ -656,6 +691,9 @@ final class _Serving {
       }
     }
     response = engine._finalAnswer(request, response);
+    if (response.headers.unsendable(allowsDelete: false) case final name?) {
+      return engine._errorForHeader(name, request, response).then(_send);
+    }
     if (request.hasUnreadBody) {
       // A 404, 401, 429, 413 or a handler that ignores the body: answered at
       // once; the transport throws the body away or closes the connection
@@ -665,20 +703,23 @@ final class _Serving {
     // Over its limit while it was read: the rest is still coming, so answer,
     // then close.
     final refused = request.bodyRefusedWhileReading;
+    close = close || refused;
+    if (_end == .refused) {
+      engine._given.refuses(exchange);
+    }
     Future<void> written;
     try {
       written = exchange.respond(
-        response.toTransport(
-          head: exchange.method == 'HEAD',
-          close: close || refused,
-        ),
+        response.toTransport(head: exchange.method == 'HEAD', close: close),
       );
     } catch (error, stackTrace) {
       written = Future<void>.error(error, stackTrace);
     }
-    return identical(written, ServerTransportExchange.written) && !refused
-        ? _after(response)
-        : _sentLater(response, written, refused: refused);
+    if (identical(written, ServerTransportExchange.written) && !refused) {
+      engine._count(exchange, _end, isLast: close);
+      return _after(response);
+    }
+    return _sentLater(response, written, refused: refused, closes: close);
   }
 
   /// [_send] from the write on.
@@ -686,9 +727,11 @@ final class _Serving {
     Response response,
     Future<void> written, {
     required bool refused,
+    required bool closes,
   }) async {
     try {
       await written;
+      engine._count(exchange, _end, isLast: closes);
       if (refused) {
         await request.releaseRefusedBody();
       }
@@ -733,7 +776,7 @@ final class _Serving {
   }
 
   /// The last of [run], whatever came before it.
-  FutureOr<void> _end() {
+  FutureOr<void> _finish() {
     if (_holdsHandler) {
       // The failure of the handler could not even be logged.
       _leave();

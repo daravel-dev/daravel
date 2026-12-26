@@ -105,6 +105,12 @@ void main() {
             await db.statement('COMMIT');
             await add(1);
           },
+          () async {
+            await create('ic_rows');
+            await add(2);
+            await db.unprepared('TRUNCATE ic_rows; ROLLBACK');
+            await add(1);
+          },
         ]) {
           expect(await migrate(up), ['create_ic_rows']);
           expect(await rows(), [1]);
@@ -351,6 +357,57 @@ void main() {
       });
     });
 
+    test('a duplicate row that the body catches ends nothing: a table and a '
+        'nested transaction may come next', () async {
+      await create('ic_rows');
+      await db.transaction(() async {
+        await add(1);
+        await expectLater(add(1), throwsA(isA<QueryException>()));
+        await create('ic_new');
+        await db.transaction(() => add(2));
+        await expectLater(
+          db.transaction(() async {
+            await add(3);
+            throw StateError('broken');
+          }),
+          broken,
+        );
+        // The same within a nested one.
+        await db.transaction(() async {
+          await expectLater(
+            db.statement('INSERT INTO ic_rows VALUES (1)'),
+            throwsA(isA<QueryException>()),
+          );
+          await create('ic_more');
+          await db.transaction(() async {});
+        });
+      });
+      expect(await rows(), [1, 2]);
+    });
+
+    test('a duplicate row in a CREATE TABLE ... SELECT comes after its '
+        'commit: whether a transaction is open is asked', () async {
+      await create('ic_rows');
+      await expectLater(
+        db.transaction(() async {
+          await db.transaction(() async {
+            await create('ic_new');
+            await db.transaction(() => add(1)); // Open again from here.
+            await expectLater(
+              db.statement(
+                'CREATE TABLE ic_more (n INT UNIQUE) '
+                'SELECT 1 AS n UNION ALL SELECT 1',
+              ),
+              throwsA(
+                predicate<Object>((e) => '$e'.contains('1062'), 'error 1062'),
+              ),
+            );
+          });
+        }),
+        throwsA(predicate<Object>((e) => '$e'.contains('1305'), 'error 1305')),
+      );
+    });
+
     group('locked tables', () {
       // START TRANSACTION would unlock them without a word.
       for (final lock in [
@@ -397,6 +454,42 @@ void main() {
       });
     });
 
+    test('a ROLLBACK behind what commits by itself, or behind a temporary '
+        'table, is an error', () async {
+      await create('ic_rows');
+      await expectLater(
+        db.transaction(() async {
+          await add(1);
+          await db.unprepared('CREATE TABLE ic_more (n INT); ROLLBACK');
+        }),
+        throwsStateError,
+      );
+      expect(await rows(), [1], reason: 'the CREATE has saved it');
+      for (final script in [true, false]) {
+        await expectLater(
+          db.transaction(() async {
+            await add(2);
+            const temporary = 'CREATE TEMPORARY TABLE ic_new (n INT)';
+            if (script) {
+              await db.unprepared('$temporary; ROLLBACK');
+            } else {
+              await db.statement(temporary);
+              await db.statement('ROLLBACK');
+            }
+          }),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('with ROLLBACK as SQL'),
+            ),
+          ),
+        );
+        await db.statement('DROP TEMPORARY TABLE IF EXISTS ic_new');
+        expect(await rows(), [1]);
+      }
+    });
+
     test('a ROLLBACK of the application is no such statement', () async {
       await create('ic_rows');
       await expectLater(
@@ -438,6 +531,24 @@ void main() {
       expect([
         for (final row in await db.table('ic_more').get()) row['body'],
       ], unorderedEquals([...texts, ...texts]));
+    });
+
+    test('a RELEASE of the application is answered by the server, also when '
+        'it names the savepoint of a nested transaction', () async {
+      Object? told;
+      await db.transaction(() async {
+        await db.transaction(() async {
+          await create('ic_rows');
+          try {
+            await db.statement('RELEASE SAVEPOINT daravel_sp_2');
+          } on QueryException catch (error) {
+            told = error;
+          }
+          await add(1);
+        });
+      });
+      expect('$told', contains('SAVEPOINT daravel_sp_2 does not exist'));
+      expect(await rows(), [1]);
     });
 
     test('the connection goes back to its pool clean', () async {

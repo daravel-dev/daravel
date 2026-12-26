@@ -47,6 +47,9 @@ abstract class MakeCommand extends Command<int> {
     for (final hint in generator.hints) {
       stdout.writeln('  -> $hint');
     }
+    for (final warning in generator.warnings) {
+      stderr.writeln(warning);
+    }
     return generator.log.any((e) => !e.skipped) ? 0 : 1;
   }
 }
@@ -367,7 +370,12 @@ final class _SimpleMakeCommand extends MakeCommand {
     bool event = false,
   }) : _modelRequired = modelRequired {
     if (model || modelRequired) {
-      argParser.addOption('model', help: 'Model the class works with.');
+      argParser.addOption(
+        'model',
+        help: modelRequired
+            ? 'Model the class works with (required).'
+            : 'Model the class works with.',
+      );
     }
     if (event) {
       argParser.addOption('event', help: 'Event the listener handles.');

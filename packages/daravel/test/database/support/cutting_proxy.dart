@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import 'fake_postgres.dart';
 import 'store_server.dart';
 import '../../support/no_delay.dart';
 
@@ -16,6 +17,23 @@ enum Cut {
 
   /// The first of its answer has arrived.
   answered,
+
+  /// As [before], in the words of a PgBouncer that has no server for it.
+  refusedByPooler('query_wait_timeout'),
+
+  /// As [unanswered], in the words of a PgBouncer that lost its server.
+  lostByPooler('server conn crashed?'),
+
+  /// As [answered], with those words behind the answer.
+  answeredByPooler('server conn crashed?');
+
+  const Cut([this.words]);
+
+  /// What the client reads before the end.
+  final String? words;
+
+  /// Those without a PgBouncer.
+  static const List<Cut> plain = [before, unanswered, answered];
 }
 
 /// A TCP proxy that counts what its clients send, message by message on all of
@@ -106,8 +124,8 @@ final class _Pair {
         if (proxy.sent++ == proxy._at) {
           proxy.isDone = true;
           _waits = proxy._how;
-          if (_waits == Cut.before) {
-            end();
+          if (_waits == Cut.before || _waits == Cut.refusedByPooler) {
+            _endWith(const []);
             return;
           }
         }
@@ -121,11 +139,10 @@ final class _Pair {
         if (proxy.hidesTransaction) {
           ServerProxy.hideTransaction(bytes, _command);
         }
-        if (_waits == Cut.answered) {
-          client.add(bytes);
-          unawaited(client.flush().then((_) => end(), onError: (_) => end()));
+        if (_waits == Cut.answered || _waits == Cut.answeredByPooler) {
+          _endWith(bytes);
         } else if (_waits != null) {
-          end();
+          _endWith(const []);
         } else {
           client.add(bytes);
         }
@@ -133,6 +150,17 @@ final class _Pair {
       onError: (_) {},
       onDone: end,
     );
+  }
+
+  /// Ends both once the client was sent [bytes] and what a PgBouncer says.
+  void _endWith(List<int> bytes) {
+    final words = _waits?.words;
+    if (bytes.isEmpty && words == null) {
+      end();
+      return;
+    }
+    client.add([...bytes, if (words != null) ...Reply.pooler(words)]);
+    unawaited(client.flush().then((_) => end(), onError: (_) => end()));
   }
 
   void end() {

@@ -50,6 +50,13 @@ void main() {
     }
   });
 
+  test('a private key of several lines comes back whole', () async {
+    const pem =
+        'KEY="-----BEGIN KEY-----\nMIIB==\nabc=\n-----END KEY-----"\nB=2\n';
+    final readable = await encrypter.encrypt(pem, readable: true);
+    expect(await encrypter.decrypt(readable), pem);
+  });
+
   test('a raw 32-character key works as in Laravel', () async {
     final raw = EnvironmentEncrypter('0123456789abcdef0123456789abcdef');
     expect(await raw.decrypt(await raw.encrypt('A=1\n')), 'A=1\n');

@@ -6,6 +6,7 @@
 /// ORM and may change in a minor release, with a note in the changelog.
 library;
 
+export 'src/database/body_ends.dart' show BodyEnd, BodyEnds, SeenEnds;
 export 'src/database/column_rows.dart'
     show ColumnRows, ColumnSelect, ColumnTable;
 export 'src/database/postgres/pg_alarm.dart' show PgAlarm, never, pgNow;
@@ -15,6 +16,7 @@ export 'src/database/query/transaction_effect.dart' show TransactionEffect;
 export 'src/database/query_executor.dart' show fullServerWarning;
 export 'src/database/result_buffer.dart' show CellKind, ResultBuffer;
 export 'src/database/row_buffer.dart' show RowBuffer, RowBufferSize;
-export 'src/database/savepoint_executor.dart' show OpenTransaction;
+export 'src/database/savepoint_executor.dart'
+    show OpenTransaction, SavepointExecutor;
 export 'src/database/statement_cache.dart' show StatementCache;
 export 'src/database/transaction_level.dart' show TransactionLevel;

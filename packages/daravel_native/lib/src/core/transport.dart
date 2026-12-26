@@ -187,7 +187,7 @@ final class CoreTransport implements daravel.ServerTransport {
       NativeCore.instance == null ? missing(error: NativeCore.error) : null;
 }
 
-final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
+final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
   _Server(this._core, this.address, this._onExchange, this._zone);
 
   final NativeCore _core;
@@ -255,6 +255,7 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
 
   @override
   void lost() {
+    if (_isCounting) _lostInStop = true;
     _open.values.toList().forEach(_gone);
     // One that fails as it begins to listen has no port yet, and no server.
     if (port != 0) _listenAgain();
@@ -303,10 +304,88 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
     // Nothing is left of it, so it keeps neither the isolate alive nor the
     // core from the next server.
     _core.end();
+    _atEnd = _core.census();
     _release();
   }
 
   bool _released = false;
+
+  // The core may be the next server's by now.
+  @override
+  int get connections => _released ? 0 : _core.connections;
+
+  @override
+  int get unanswered =>
+      _open.values.where((exchange) => !exchange._isGone).length;
+
+  @override
+  bool hasLeft(daravel.ServerTransportExchange exchange) =>
+      exchange is _Exchange && exchange._isGone;
+
+  /// The numbers of the core, which only grow, and the connections that were
+  /// open, as the stop began; and the numbers once every connection is closed.
+  CoreCensus? _atStop;
+  int? _openAtStop;
+  CoreCensus? _atEnd;
+
+  /// Whether the core failed since the stop began, which may be as it is asked
+  /// for the numbers. It is without its connections then, and nobody heard how
+  /// they ended.
+  bool _isCounting = false;
+  bool _lostInStop = false;
+
+  @override
+  void stopBegins() {
+    // The core may be the next server's by now.
+    if (_released) return;
+    _isCounting = true;
+    _atStop = _core.census();
+    final open = connections;
+    if (!_lostInStop) _openAtStop = open;
+  }
+
+  @override
+  void refuses(daravel.ServerTransportExchange exchange) {
+    if (exchange is _Exchange) exchange._isRefused = true;
+  }
+
+  @override
+  daravel.StopCensus? stopCensus({
+    required String engine,
+    required Duration elapsed,
+    required bool isTimedOut,
+  }) {
+    final (open, before, after) = (_openAtStop, _atStop, _atEnd);
+    if (_lostInStop) {
+      return daravel.StopCensus(
+        engine: engine,
+        elapsed: elapsed,
+        isTimedOut: isTimedOut,
+        open: open,
+      );
+    }
+    if (open == null || before == null || after == null) return null;
+    int since(int Function(CoreCensus census) of) => of(after) - of(before);
+    final accepted = since((census) => census.accepted);
+    return daravel.StopCensus(
+      engine: engine,
+      elapsed: elapsed,
+      isTimedOut: isTimedOut,
+      open: open,
+      accepted: accepted,
+      answered: since((census) => census.answered),
+      refused: since((census) => census.refused),
+      idleClosed: since((census) => census.idleClosed),
+      neverUsed: since((census) => census.neverUsed),
+      gone: since((census) => census.gone),
+      upgraded: since((census) => census.upgraded),
+      droppedWaiting: since((census) => census.droppedWaiting),
+      droppedUnread: since((census) => census.droppedUnread),
+      droppedHandling: since((census) => census.droppedHandling),
+      writeFailed: since((census) => census.writeFailed),
+      unresolved: open + accepted - since((census) => census.ended),
+    );
+  }
 
   @override
   Future<void> forceClose() async {
@@ -314,6 +393,7 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
     _isStopping = true;
     // Told one by one that their client is gone.
     _core.end();
+    _atEnd = _core.census();
     _open.values.toList().forEach(_gone);
     _release();
   }
@@ -352,6 +432,21 @@ final class _Server implements daravel.ServerTransportListener, CoreHttpEvents {
 /// an end comes through, is for one that is over. Both may run code of the
 /// application, so what they change is changed before. The table in
 /// `test/core/core_exchange_end_test.dart` has each end against each state.
+/// The target of a request line as a [Uri]. One such as `//x` is a path
+/// here, written as `dart:io` gives it, which takes `x` for an authority as
+/// it reads it, and refuses what is none. A `\` before the query is refused
+/// too: RFC 3986 allows none there, and [Uri] would read a `/`.
+@visibleForTesting
+Uri coreTarget(String target) {
+  final backslash = target.indexOf(r'\');
+  if (backslash >= 0 && !target.substring(0, backslash).contains('?')) {
+    throw const FormatException('A path has no backslash');
+  }
+  if (!target.startsWith('//')) return Uri.parse(target);
+  final read = '${Uri.parse(target)}';
+  return Uri.parse(read.startsWith('//') ? '/.$read' : read);
+}
+
 final class _Exchange implements daravel.ServerTransportUpgradable {
   _Exchange._(
     this._server,
@@ -380,7 +475,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         ? 'GET'
         : String.fromCharCodes(b, p, p + methodLength);
     p += methodLength;
-    final target = _uri(String.fromCharCodes(b, p, p + targetLength));
+    final target = coreTarget(String.fromCharCodes(b, p, p + targetLength));
     p += targetLength;
     final headers = daravel.Headers.unread(b, from: p, count: count);
     p += headers.unreadLength;
@@ -429,15 +524,6 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
     return _last;
   }
 
-  /// A target such as `//x` is a path here, written as `dart:io` gives it,
-  /// which takes `x` for an authority as it reads it, and refuses what is
-  /// none.
-  static Uri _uri(String target) {
-    if (!target.startsWith('//')) return Uri.parse(target);
-    final read = '${Uri.parse(target)}';
-    return Uri.parse(read.startsWith('//') ? '/.$read' : read);
-  }
-
   final _Server _server;
   final int _id;
   final _Incoming? _incoming;
@@ -446,6 +532,9 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
   /// Whether [respond] was called, or [abort].
   bool _responding = false;
   bool _isGone = false;
+
+  /// Whether the server sends it away with its answer.
+  bool _isRefused = false;
 
   @override
   final String method;
@@ -528,6 +617,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
                 ? declared ?? (response.stream == null ? length : null)
                 : null,
             close: close,
+            isRefusal: _isRefused,
           );
         } catch (_) {
           // Nothing was sent: another answer may be.
@@ -554,6 +644,7 @@ final class _Exchange implements daravel.ServerTransportUpgradable {
         contentLength: declared,
         close: close,
         inParts: true,
+        isRefusal: _isRefused,
       );
     } catch (_) {
       _responding = false;

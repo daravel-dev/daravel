@@ -213,7 +213,11 @@ final class QueryBuilder {
       return whereNested(column, boolean);
     }
     if (column is Map<String, Object?>) {
-      // `addArrayOfWheres`: each entry is `key = value`.
+      // `addArrayOfWheres`: each entry is `key = value`. Joined with OR they
+      // are one group, as in Laravel: a condition after them holds for all.
+      if (column.length > 1 && SqlTokens.boolean(boolean) == 'OR') {
+        return _whereGroup(column, boolean);
+      }
       for (final entry in column.entries) {
         where(entry.key, '=', entry.value, boolean);
       }
@@ -222,6 +226,14 @@ final class QueryBuilder {
     final (operator, actual) = _operatorAndValue(operatorOrValue, value);
     return _add(whereClause(column, operator, actual, boolean: boolean));
   }
+
+  // Of its own: a closure in [where] costs each call of it, not only this one.
+  QueryBuilder _whereGroup(Map<String, Object?> values, String boolean) =>
+      whereNested((query) {
+        for (final MapEntry(:key, :value) in values.entries) {
+          query.where(key, '=', value, boolean);
+        }
+      }, boolean);
 
   /// The condition `where(column, operator, value)` adds: `IS [NOT] NULL`
   /// for a null [value] with `=`, `!=`, `<>`, `IS` or `IS NOT` (MySQL takes no
@@ -1075,7 +1087,9 @@ final class QueryBuilder {
 
   /// Drops every ordering, then orders by [column] when given.
   QueryBuilder reorder([Object? column, String direction = 'asc']) {
-    _ast.orders.clear();
+    _ast
+      ..orders.clear()
+      ..firstOrders = const <OrderClause>[];
     return column == null ? this : orderBy(column, direction);
   }
 
@@ -1117,7 +1131,19 @@ final class QueryBuilder {
   }
 
   /// Appends `UNION` [other]; [all] keeps duplicates.
+  ///
+  /// As in Laravel, an order, a limit and an offset from before the first
+  /// union are those of this query alone, and those after it of all rows.
   QueryBuilder union(QueryBuilder other, {bool all = false}) {
+    if (_ast.unions.isEmpty) {
+      _ast
+        ..firstOrders = <OrderClause>[..._ast.orders]
+        ..firstLimit = _ast.limit
+        ..firstOffset = _ast.offset
+        ..orders.clear()
+        ..limit = null
+        ..offset = null;
+    }
     _ast.unions.add(UnionClause(other._ast.clone(), all: all));
     return this;
   }
@@ -1366,14 +1392,32 @@ final class QueryBuilder {
   }
 
   Future<Object> _pluck(String column, String? key) async {
-    final rows = await clone().select([column, ?key])._get();
-    final columnName = column.split(' as ').last.split('.').last;
-    if (key == null) {
+    final value = _namedPath(column, 'pluck_value');
+    final by = key == null ? null : _namedPath(key, 'pluck_key');
+    final rows = await clone().select([value, ?by])._get();
+    final columnName = _nameInRow(value);
+    if (by == null) {
       return [for (final row in rows) row[columnName]];
     }
-    final keyName = key.split(' as ').last.split('.').last;
+    final keyName = _nameInRow(by);
     return {for (final row in rows) row[keyName]: row[columnName]};
   }
+
+  /// [column] as [name] when it is a JSON path (`meta->lang`) without an
+  /// alias: each database names the column of a path in its own way.
+  static String _namedPath(String column, String name) =>
+      column.contains('->') && !_as.hasMatch(column)
+      ? '$column as $name'
+      : column;
+
+  /// What a row calls [column]: its alias, or its name without the table.
+  static String _nameInRow(String column) {
+    final parts = column.split(_as);
+    return parts.length > 1 ? parts.last.trim() : column.split('.').last;
+  }
+
+  /// The word before an alias, as [QueryGrammar] reads it.
+  static final RegExp _as = RegExp(r'\s+as\s+', caseSensitive: false);
 
   /// Whether any row matches.
   Future<bool> exists() async {
@@ -1969,7 +2013,8 @@ final class QueryBuilder {
       ..limit = null
       ..offset = null;
     final over = QueryAst('union_rows')..fromSubQuery = rows;
-    for (final order in _ast.orders) {
+    // Without an order of all rows, that of the first query, as in Laravel.
+    for (final order in _ast.orders.isEmpty ? _ast.firstOrders : _ast.orders) {
       final column = order.column;
       over.orders.add(
         order.raw == null && column is String

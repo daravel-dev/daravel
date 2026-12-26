@@ -351,41 +351,49 @@ void main() {
     /// the jumps). The clock of a Redis in a VM (Docker on WSL 2) was
     /// measured running 3.8 % slower than the test's and then jumping about
     /// 1.45 s ahead every 34 s; a jump opens slots in the middle of a
-    /// scenario.
-    Future<T> steadyClock<T>(Future<T> Function(String key) scenario) async {
+    /// scenario. So does this machine when it halts: a run that took [within]
+    /// or longer by that clock says nothing either.
+    Future<T> steadyClock<T>(
+      Future<T> Function(String key) scenario, {
+      Duration within = const Duration(minutes: 1),
+    }) async {
       final watch = Stopwatch()..start();
       Future<int> offset() async =>
           await serverMs() - watch.elapsedMilliseconds;
-      final jumps = <int>[];
+      final jumps = <String>[];
       for (var attempt = 1; attempt <= 3; attempt++) {
         final before = await offset();
+        final began = await serverMs();
         final result = await scenario('k$attempt');
+        final took = await serverMs() - began;
         final jump = (await offset()) - before;
-        if (jump.abs() < 250) {
+        if (jump.abs() < 250 && took < within.inMilliseconds) {
           return result;
         }
-        jumps.add(jump);
+        jumps.add('$jump in $took');
       }
       fail(
-        "the server's clock jumped during each of three attempts "
-        '(${jumps.join(', ')} ms against this side), so the rate limit '
-        'could not be checked',
+        "the server's clock jumped during each of three attempts, or they "
+        'took too long (${jumps.join(', ')} ms against this side), so the '
+        'rate limit could not be checked',
       );
     }
 
     test('GCRA spreads the limit; a refused hit is not counted', () async {
       const window = Duration(milliseconds: 600);
-      final (hits, after) = await steadyClock((key) async {
-        final hits = [
-          for (var i = 0; i < 4; i++) await store.hitGcra(key, 3, window),
-        ];
+      // Those that leave in one write have nothing between them, and 400ms
+      // after the first of all two are free again.
+      const within = Duration(milliseconds: 400);
+      final (hits, after) = await steadyClock(within: within, (key) async {
+        final hits = await Future.wait([
+          for (var i = 0; i < 4; i++) store.hitGcra(key, 3, window),
+        ]);
         await serverWait(await serverMs(), hits[3].retryAfter);
         return (
           hits,
-          [
-            await store.hitGcra(key, 3, window),
-            await store.hitGcra(key, 3, window),
-          ],
+          await Future.wait([
+            for (var i = 0; i < 2; i++) store.hitGcra(key, 3, window),
+          ]),
         );
       });
       expect([for (final h in hits) h.allowed], [true, true, true, false]);

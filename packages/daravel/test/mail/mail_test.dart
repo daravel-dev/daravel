@@ -140,6 +140,20 @@ void main() {
       expect(mime.replaceAll('\r\n', ''), isNot(contains('\n')));
     });
 
+    test('an ASCII subject fits the SMTP line limit with its prefix', () {
+      final subject = 'x' * 990;
+      final mime = message(subject: subject)
+          .toMime(messageId: 'x@y', date: date);
+      for (final line in mime.split('\r\n')) {
+        expect(line.length, lessThanOrEqualTo(998));
+      }
+      final decoded = RegExp(r'=\?utf-8\?B\?([^?]+)\?=')
+          .allMatches(mime)
+          .map((m) => utf8.decode(base64.decode(m[1]!)))
+          .join();
+      expect(decoded, subject);
+    });
+
     test('non-ASCII subjects are RFC 2047 encoded words', () {
       final mime = message(subject: 'Selamat datang — 🎉 Daravel')
           .toMime(messageId: 'x@y', date: date);

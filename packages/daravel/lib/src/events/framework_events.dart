@@ -134,6 +134,9 @@ final class JobExceptionOccurred {
 }
 
 /// A job exhausted its attempts and was recorded in `failed_jobs`.
+///
+/// Sent twice, or for a job that another worker finishes, when the queue did
+/// not answer the worker that removed the job: a listener has to stand both.
 final class JobFailed {
   /// A job failed for good.
   const JobFailed({

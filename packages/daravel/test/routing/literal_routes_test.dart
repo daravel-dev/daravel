@@ -136,6 +136,29 @@ void main() {
       }
     });
 
+    test('a static path a client has to escape is found and spelled so', () {
+      final r = routes((router) {
+        router
+          ..get('/{page}', (_) => null).name('page')
+          ..get('/über uns', (_) => null).name('about')
+          ..get('/a%20b', (_) => null).name('escaped')
+          ..get('/a b', (_) => null).name('again')
+          ..post('/é/{id}/x|y', (_) => null).name('nested');
+      });
+      expect(name(r, 'GET', Uri.parse('/über uns').path), 'about');
+      expect(name(r, 'GET', '/%C3%BCber%20uns/'), 'about');
+      expect(name(r, 'GET', '/a%20b'), 'escaped');
+      expect(name(r, 'GET', '/%C3%BCber'), 'page');
+      final nested = r.lookup('POST', '/%C3%A9/7/x%7Cy');
+      expect(nested?.value.routeName, 'nested');
+      expect(nested?.params, {'id': '7'});
+      expect(r.allowedMethods('/%C3%A9/7/x%7Cy'), ['POST']);
+      // Laravel's URL of each, which can stand in a `Location` as it is.
+      expect(r.url('about'), '/%C3%BCber%20uns');
+      expect(r.url('escaped'), '/a%20b');
+      expect(r.url('nested', params: {'id': 7}), '/%C3%A9/7/x%7Cy');
+    });
+
     test('a domain decides between routes of one path', () {
       final r = routes((router) {
         router

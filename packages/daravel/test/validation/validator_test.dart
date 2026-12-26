@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -416,6 +417,15 @@ void main() {
       expect(errors['end'], ['The end field must be a date after start.']);
     });
 
+    test('a password is as long as the rule asks, 8 unless told', () async {
+      for (final (rule, length) in [('password', 8), ('password:12', 12)]) {
+        for (final (given, passes) in [(length - 1, false), (length, true)]) {
+          final errors = await errorsOf({'p': 'x' * given}, {'p': rule});
+          expect(errors.isEmpty, passes, reason: '$rule, $given');
+        }
+      }
+    });
+
     test('conditional requirements', () async {
       final errors = await errorsOf(
         {'type': 'company', 'other': 'x'},
@@ -568,6 +578,51 @@ void main() {
       expect(rules.map((r) => r.name), ['required', 'regex', 'in', 'max']);
       expect((rules[1] as RegexRule).pattern.hasMatch('ABC'), isTrue);
       expect(RuleParser.parseValue([Rules.required(), 'email']).length, 2);
+    });
+
+    test('a | in the pattern of a regex in a list is the pattern\'s', () async {
+      for (final (rule, value, passes) in [
+        (r'regex:/^(foo|bar)$/', 'foo', true),
+        (r'regex:/^(foo|bar)$/', 'baz', false),
+        (r' not_regex:/^(FOO|BAR)$/i ', 'bar', false),
+        (r'not_regex:/^(foo|bar)$/', 'baz', true),
+        (r'regex:/^a\/(b|c)$/', 'a/c', true),
+      ]) {
+        final errors = await errorsOf(
+          {'a': value},
+          {
+            'a': ['required', rule],
+          },
+        );
+        expect(errors.isEmpty, passes, reason: '$rule of $value');
+      }
+      // Rules after the end of the pattern stay rules.
+      expect(
+        RuleParser.parseValue([
+          r'regex:/^[a-z]+$/|max:3',
+          'not_regex:/x/|regex:/y/',
+        ]).map((rule) => rule.name),
+        ['regex', 'max', 'not_regex', 'regex'],
+      );
+    });
+
+    test('a message an attribute has already is not said again', () async {
+      expect(await errorsOf({'a': 'x'}, {'a': 'integer|numeric|integer'}), {
+        'a': [
+          'The a field must be an integer.',
+          'The a field must be a number.',
+        ],
+      });
+      final validator = Validator({'a': 1, 'b': 1}, {'a': 'string'})
+        ..after((v) {
+          v
+            ..addError('a', 'The a field must be a string.')
+            ..addError('b', 'The a field must be a string.');
+        });
+      expect(await validator.run(), {
+        'a': ['The a field must be a string.'],
+        'b': ['The a field must be a string.'],
+      });
     });
 
     test('ValidationException summarizes like Laravel 12', () {
@@ -743,6 +798,118 @@ final class _StoreForm extends FormRequest {
 }
 
 void numericSizeTests() {
+  test('integer takes a text as PHP writes a whole number', () async {
+    for (final value in <Object?>[
+      0, -7, 1.0, -0.0, '0', '-0', '+7', ' 7 ', '\t7\n', '\v7', //
+      '9223372036854775807', '-9223372036854775808',
+    ]) {
+      expect(await errorsOf({'n': value}, {'n': 'integer'}), isEmpty);
+    }
+    for (final value in <Object?>[
+      '00', '007', '-007', '+01', '0x1A', '1.0', '1e3', '+ 1', '--1', '+', //
+      '\f7', '\u00a07', '٧', '9223372036854775808', '7' * 100000,
+      1.5, 1e20, double.infinity, double.negativeInfinity, double.nan,
+    ]) {
+      expect(await errorsOf({'n': value}, {'n': 'integer'}), {
+        'n': ['The n field must be an integer.'],
+      });
+    }
+    // Another rule may let the zeros in; the value is read all the same.
+    final code = Validator({'n': '007'}, {'n': 'digits:3'});
+    expect((await code.validate()).integer('n'), 7);
+  });
+
+  test('a size rule beside numeric or integer speaks of a number, whatever was '
+      'sent', () async {
+    for (final value in <Object?>[
+      'abc',
+      true,
+      null,
+      <Object?>[1],
+    ]) {
+      expect(
+        (await errorsOf({'age': value}, {'age': 'integer|min:18'}))['age'],
+        [
+          'The age field must be an integer.',
+          'The age field must be at least 18.',
+        ],
+        reason: '$value',
+      );
+    }
+    expect(
+      (await errorsOf({'age': 'x'}, {'age': 'numeric|gt:3'}))['age']!.last,
+      'The age field must be greater than 3.',
+    );
+    expect((await errorsOf({'age': 'x'}, {'age': 'min:18'}))['age'], [
+      'The age field must be at least 18 characters.',
+    ]);
+  });
+
+  test('in beside array is about each element', () async {
+    const rules = {'tags': 'array|in:php,dart,1'};
+    for (final tags in <Object?>[
+      ['php', 'dart', 'php'],
+      [1],
+      {'a': 'php'},
+      <Object?>[],
+    ]) {
+      expect(await errorsOf({'tags': tags}, rules), isEmpty, reason: '$tags');
+      expect(
+        (await Request.fake(
+          method: 'POST',
+          path: '/',
+          body: jsonEncode({'tags': tags}),
+          headers: {'content-type': 'application/json'},
+        ).validate(rules)).toMap(),
+        {'tags': tags},
+      );
+    }
+    for (final tags in <Object?>[
+      ['php', 'go'],
+      [
+        ['php'],
+      ],
+    ]) {
+      expect(await errorsOf({'tags': tags}, rules), {
+        'tags': ['The selected tags is invalid.'],
+      });
+    }
+    // Without `array` a list is no value of the list.
+    expect(
+      await errorsOf(
+        {
+          'tags': ['php'],
+        },
+        {'tags': 'in:php'},
+      ),
+      isNotEmpty,
+    );
+  });
+
+  test('a URL has nothing in it that has to be escaped', () async {
+    for (final value in [
+      'http://example.com', 'https://example.com/a?b=c&d[]=1#e', //
+      'http://münchen.de/é', 'http://[::1]:80/', "http://example.com/a'b",
+      'http://example.com/%C3%A9',
+    ]) {
+      expect(await errorsOf({'u': value}, {'u': 'url'}), isEmpty);
+    }
+    for (final value in [
+      ' http://example.com', 'http://example.com ', 'http://ex ample.com', //
+      'http://example.com/a b', 'http://example.com/a\tb',
+      'http://example.com/a\nb', 'http://example.com/\u0000',
+      'http://example.com/<b>', 'http://example.com/"a"',
+      r'http://example.com\a', 'http://example.com/{a|b}',
+      'http://example.com/%zz', 'http://example.com/%', //
+      'http://example.com/%4', 'http://example.com/%g1',
+      'http://example.com/a\u00a0b', 'http://example.com/a\u0085',
+    ]) {
+      expect(await errorsOf({'u': value}, {'u': 'url'}), {
+        'u': ['The u field must be a valid URL.'],
+      });
+    }
+  });
+
   test('numeric and integer rules measure a string by its value', () async {
     // Every form and query input is a string: `numeric|max:100` must bound
     // "500" by 500, not by its three characters (Laravel's getSize).
@@ -784,4 +951,146 @@ void numericSizeTests() {
       expect('${validator.failed()}', isNot(contains('s3cret')));
     },
   );
+
+  test('numeric takes the texts that PHP calls numeric', () async {
+    Future<bool> passes(Object? value, String rules) async =>
+        (await Validator({'a': value}, {'a': rules}).run()).isEmpty;
+
+    for (final text in [
+      '1',
+      ' 1.5 ',
+      '.5',
+      '1.',
+      '-1e3',
+      '+7',
+      '007',
+      '1e999',
+    ]) {
+      expect(await passes(text, 'numeric'), isTrue, reason: text);
+      final data = await Validator({'a': text}, {'a': 'numeric'}).validate();
+      expect(data.number('a'), num.parse(text == '1.' ? '1' : text));
+    }
+    for (final text in [
+      'NaN', '-NaN', 'Infinity', '-Infinity', '0x1A', '-0x1A', '1 2', 'e3', //
+      '.', '1e', '\u00a05',
+    ]) {
+      expect(await passes(text, 'numeric'), isFalse, reason: text);
+      // A size rule does not measure such a text as a number either.
+      expect(
+        await passes(text, 'numeric|between:-99999,99999'),
+        isFalse,
+        reason: text,
+      );
+      final data = ValidatedData({'a': text});
+      expect(() => data.number('a'), throwsStateError, reason: text);
+      expect(data.maybeInteger('a'), isNull, reason: text);
+    }
+  });
+
+  test('the spaces of Unicode are text for the rules', () async {
+    Future<bool> passes(Object? value, String rules) async {
+      final known = await Validator({'a': value, 'b': 'x'}, {'a': rules}).run();
+      for (var i = 0; i < 2; i++) {
+        // The second time by the short way of rules that are known texts.
+        final request = Request.fake(
+          method: 'POST',
+          path: '/',
+          body: jsonEncode({'a': value, 'b': 'x'}),
+          headers: {'content-type': 'application/json'},
+        );
+        if (known.isEmpty) {
+          await request.validate({'a': rules});
+        } else {
+          await expectLater(
+            request.validate({'a': rules}),
+            throwsA(isA<ValidationException>()),
+          );
+        }
+      }
+      return known.isEmpty;
+    }
+
+    for (final text in ['\u00a0', '\ufeff', '\u3000 ', '\u2003', '\u0085']) {
+      for (final rules in [
+        'integer', 'email', 'in:a,b', 'min:3', 'nullable|boolean', //
+        'prohibited', 'prohibited_if:b,x', 'prohibits:b',
+        // An invisible text is still no answer to `required`.
+        'required', 'filled',
+      ]) {
+        final reason = '$rules of ${text.codeUnits}';
+        expect(await passes(text, rules), isFalse, reason: reason);
+      }
+      expect(await passes(text, 'string|max:3'), isTrue);
+    }
+    for (final text in ['', ' ', '\t\n', '\r\v ']) {
+      for (final rules in ['integer', 'email', 'prohibited', 'prohibits:b']) {
+        expect(await passes(text, rules), isTrue, reason: rules);
+      }
+      expect(await passes(text, 'required'), isFalse);
+    }
+  });
+
+  test('decimal makes a size rule measure the number', () async {
+    Future<bool> passes(Object? value, String rules) async =>
+        (await Validator({'a': value}, {'a': rules}).run()).isEmpty;
+
+    for (final rules in [
+      'decimal:2|max:1000', 'max:1000|decimal:0,2', //
+      'decimal:2|between:1,1000', 'decimal:2|lte:1000',
+    ]) {
+      expect(await passes('5000.00', rules), isFalse, reason: rules);
+      expect(await passes('999.00', rules), isTrue, reason: rules);
+    }
+    expect(await passes('0.00', 'decimal:2|min:1'), isFalse);
+    expect(await passes('7.50', 'decimal:2|size:7.5'), isTrue);
+    // By the short way of rules that are known texts too.
+    for (var i = 0; i < 3; i++) {
+      Future<ValidatedData> validate(String amount) => Request.fake(
+        method: 'POST',
+        path: '/',
+        body: jsonEncode({'a': amount}),
+        headers: {'content-type': 'application/json'},
+      ).validate({'a': 'required|decimal:2|max:1000'});
+
+      await expectLater(
+        validate('5000.00'),
+        throwsA(
+          isA<ValidationException>().having((e) => e.errors['a'], 'errors', [
+            'The a field must not be greater than 1000.',
+          ]),
+        ),
+      );
+      await validate('999.00');
+    }
+  });
+
+  test('not_in looks at each element, and at a number by its value', () async {
+    Future<bool> passes(Object? value, String rules) async =>
+        (await Validator({'a': value}, {'a': rules}).run()).isEmpty;
+
+    for (final value in <Object?>[
+      'admin', ['admin'], ['user', 'admin'], {'0': 'admin'}, //
+    ]) {
+      for (final rules in ['not_in:admin,root', 'array|not_in:admin']) {
+        if (value is String && rules.startsWith('array')) continue;
+        expect(await passes(value, rules), isFalse, reason: '$rules: $value');
+      }
+    }
+    for (final value in <Object?>['0', '00', ' 0', '0.0', 0, 0.0, -0.0]) {
+      expect(await passes(value, 'not_in:0'), isFalse, reason: '$value');
+    }
+    expect(await passes(true, 'not_in:1'), isFalse);
+    for (final value in <Object?>[
+      'user',
+      ['user'],
+      <Object?>[],
+      ['', 1],
+      [
+        ['admin'],
+      ],
+      '0x0', //
+    ]) {
+      expect(await passes(value, 'not_in:admin,0'), isTrue, reason: '$value');
+    }
+  });
 }

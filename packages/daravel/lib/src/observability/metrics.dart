@@ -778,6 +778,16 @@ final class MetricsConfig implements ConfigSection {
 
 /// Framework metrics: HTTP, queue and process (BLUEPRINT_V2 §7.10.4).
 final class AppMetrics {
+  /// Nothing while it cannot be read: that takes a file, and a server that has
+  /// none left still has to say so in its other metrics.
+  static MetricSeries _residentMemory() {
+    try {
+      return [(const {}, ProcessInfo.currentRss.toDouble())];
+    } on Object {
+      return const [];
+    }
+  }
+
   /// The framework's metrics in [registry].
   AppMetrics(this.registry, {this.channel}) {
     requests = registry.counter(
@@ -892,7 +902,7 @@ final class AppMetrics {
     registry.gauge(
       'process_resident_memory_bytes',
       'Resident set size of the process.',
-      collect: () => ProcessInfo.currentRss.toDouble(),
+      collectSeries: _residentMemory,
     );
     final remote = channel;
     if (remote is RemoteCoordinatorChannel) {

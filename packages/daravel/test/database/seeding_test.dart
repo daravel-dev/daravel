@@ -87,6 +87,19 @@ void main() {
     );
   });
 
+  test('make waits for what an afterMaking callback does', () async {
+    final factory =
+        ModelFactory<Account>(
+          Account.definition,
+          (Faker f) => {'email': f.email(), 'role': 'user', 'score': 1},
+          db: db,
+        ).afterMaking((account) async {
+          await Future<void>.delayed(Duration.zero);
+          account.forceFill({'role': 'admin'});
+        });
+    expect((await factory.make()).role, 'admin');
+  });
+
   test(
     'factory: definition, states, sequence, overrides, callbacks, make/create',
     () async {

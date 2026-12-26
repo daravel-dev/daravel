@@ -2,21 +2,22 @@
 // Do not edit; run `dart run tool/docs/generate.dart`.
 
 /// `docs/guide/id/upgrading.md`.
-const String pageIdUpgrading = r"""# Upgrade ke 1.33
+const String pageIdUpgrading = r"""# Upgrade ke 1.34
 
-Halaman ini untuk aplikasi yang berjalan di Daravel 1.32.x dan akan pindah
-ke 1.33. Semua perubahan yang tidak kompatibel di 1.33 disebutkan di sini.
+Halaman ini untuk aplikasi yang berjalan di Daravel 1.33.x dan akan pindah
+ke 1.34. Semua perubahan yang tidak kompatibel di 1.34 disebutkan di sini.
 Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
 hanya bila Anda memakai apa yang disebutnya. Daftar lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).
-1.33 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.32. Aplikasi yang
-masih di 1.31 mengerjakan [Upgrade ke 1.32](#upgrade-ke-132) di bawah lebih dulu;
-sesudah menelusuri keduanya, Anda bisa langsung pindah ke 1.33 dalam satu langkah.
+1.34 mensyaratkan Dart 3.14 atau lebih baru, sama seperti 1.33. Aplikasi yang
+masih di 1.32 mengerjakan [Upgrade ke 1.33](#upgrade-ke-133) di bawah lebih dulu;
+sesudah menelusuri keduanya, Anda bisa langsung pindah ke 1.34 dalam satu langkah.
 
-Periksa satu hal lebih dulu, apa pun yang dipakai aplikasi Anda: **singleton yang
-mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
-([di bawah](#singleton-tidak-mengambil-apa-pun-milik-satu-request)).
-`dartisan doctor` menemukannya.
+Periksa satu hal lebih dulu: **body `DB.transaction` yang mengakhiri transaksinya
+sendiri**, dengan `ROLLBACK` atau `COMMIT` sebagai SQL
+([di bawah](#yang-berubah-di-134)). `dartisan upgrade` menyebutkan file yang berisi
+SQL seperti itu. Di 1.34 tidak ada pengaturan yang harus diubah, dan `dart fix` tidak
+perlu mengubah apa pun.
 
 ## Langkah-langkahnya
 
@@ -32,7 +33,7 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
    dartisan doctor
    ```
 
-   Bila dikerjakan sendiri, tulis `^1.33.0` di `pubspec.yaml` untuk `daravel` dan
+   Bila dikerjakan sendiri, tulis `^1.34.0` di `pubspec.yaml` untuk `daravel` dan
    semua package Daravel lainnya, semuanya sekaligus, lalu jalankan
    `dart pub upgrade`.
 2. Perbaiki apa yang disebut `dart test` dan `dartisan doctor`. `doctor` membuat
@@ -44,9 +45,132 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
 4. Bila project Anda punya `AGENTS.md` buatan Daravel, jalankan
    `dartisan mcp:install` lagi: file itu menyebut versi yang dipakai project.
 5. Jalankan `dartisan doctor --production` dengan pengaturan server sebelum deploy.
-   1.33 tidak membawa migration sendiri.
+   1.34 tidak membawa migration sendiri.
 
-## Yang bisa menghentikan start
+## Yang berubah di 1.34
+
+- **Batalkan transaksi dengan throw di body-nya, bukan dengan `ROLLBACK` sebagai
+  SQL.** Body `DB.transaction` yang mengirim `ROLLBACK` atau `ABORT`, juga di dalam
+  skrip atau sebagai `ROLLBACK AND CHAIN`, lalu selesai tanpa error, dulu
+  dilaporkan berhasil, dan callback `DB.afterCommit`-nya, termasuk job di queue,
+  berjalan untuk pekerjaan yang tidak ada di database. Kini hasilnya `StateError`
+  yang menyebut statement-nya, dan callback `DB.afterRollback` berjalan. Akhir yang
+  terakhir yang menentukan: `COMMIT` sesudahnya berarti berhasil, `ROLLBACK` setelah
+  `COMMIT` tidak. Agar pemanggil tidak melihat error, lempar exception buatan
+  sendiri dan tangkap di luar `DB.transaction`
+  ([Database](database.md#mengakhiri-transaksi-dengan-sql)). Di SQLite, sebagian besar
+  body seperti itu dulu pun mendapat error, "cannot commit - no transaction is active".
+
+  `dartisan upgrade` menyebutkan file-filenya. Untuk menemukan barisnya, juga yang
+  berhuruf kecil dan yang ada di skrip beberapa baris:
+
+  ```bash
+  git grep -niwE "rollback|abort|commit" -- '*.dart' '*.sql'
+  git grep -niE '(\([^a-z]|; *)end(;|[^(a-z][,)]|$| (transaction|work|and))|^ *end *;' -- '*.dart' '*.sql'
+  git grep -niE '(\(.|^ *|; *)execute ([a-z0-9_]+([^a-z0-9_ (]|$| using)|immediate)' -- '*.dart' '*.sql'
+  ```
+
+  Sebagian besar hasil pencarian pertama adalah komentar dan nama. Yang kedua
+  menemukan `END`, kata lain untuk `COMMIT` di PostgreSQL dan SQLite, dan ikut
+  menampilkan akhir sebuah trigger atau function. Yang ketiga menemukan prepared
+  statement di MySQL dan MariaDB; tidak ada yang bisa memastikan bagaimana statement
+  itu mengakhiri transaksinya. Periksa juga SQL di package Anda, dan setiap `catch`
+  yang mengirim `ROLLBACK` lalu melempar error supaya `attempts:` mencoba lagi: body
+  seperti itu tidak diulang.
+- **Baris yang ditulis setelah `ROLLBACK AND CHAIN` atau `ROLLBACK; BEGIN` tidak lagi
+  tersimpan** bila body membiarkan transaksi kedua itu terbuka lalu selesai. Di 1.33
+  transaksi itu di-commit; kini dibatalkan bersama `StateError`-nya. Kerjakan bagian
+  itu di `DB.transaction` tersendiri, setelah yang pertama.
+- **`StateError` itu tidak berarti bahwa tidak ada yang tersimpan**, begitu juga
+  callback `DB.afterRollback`. Hasil `COMMIT` sebelumnya, yang dikerjakan skrip
+  setelah `ROLLBACK`-nya tanpa `BEGIN`, dan penulisan di koneksi lain tetap ada.
+  Jangan langsung mengulang pekerjaannya, dan periksa callback yang membatalkan
+  sesuatu di luar database.
+- **`DB_PGSQL_CLIENT=package` dan SQLite: jangan menulis apa pun setelah `COMMIT`
+  atau `ROLLBACK` sebagai SQL di body yang sama.** Penulisan itu langsung tersimpan
+  sendiri, seperti di 1.33: body yang mengirim `ROLLBACK`, menambah satu baris, lalu
+  selesai mendapat `StateError`, padahal barisnya ada di database. Client PostgreSQL
+  milik Daravel dan driver untuk MySQL dan MariaDB menolak penulisan seperti itu.
+- **MySQL dan MariaDB: panggil procedure yang meng-commit di luar `DB.transaction`**
+  (`git grep -niw "call" -- '*.dart' '*.sql'`). Bila procedure itu mengakhiri
+  transaksinya, tidak ada yang tahu apakah dengan `COMMIT` atau `ROLLBACK`, dan
+  hasilnya `StateError` yang sama; dulu dilaporkan berhasil.
+- **PostgreSQL: `COMMIT` sebagai SQL setelah statement yang gagal** juga menjadi error
+  itu bila skripnya berlanjut, sebagai `COMMIT AND CHAIN` atau `COMMIT; BEGIN`. Server
+  menjawabnya dengan `ROLLBACK`; dulu dilaporkan berhasil.
+- **SQLite: body yang diakhiri `COMMIT` sebagai SQL dilaporkan berhasil.** Dulu
+  barisnya juga tersimpan, tetapi pemanggil mendapat "cannot commit - no transaction
+  is active". Setelah `COMMIT; BEGIN`, `attempts:` tidak lagi mengulang body itu.
+- **PostgreSQL di belakang PgBouncer: pembacaan yang diputus PgBouncer kini menjadi
+  `503`** (`DatabaseUnreachableException`), bukan lagi `500`, begitu juga transaksi.
+  Penulisan di luar transaksi yang terputus melempar `UnknownWriteException`:
+  penulisan itu mungkin sudah terjadi, jadi periksa datanya sebelum mengulanginya
+  ([Database](database.md#saat-server-database-mati)).
+- **PostgreSQL: `DB.transaction` di dalam `DB.transaction` lain gagal bila
+  savepoint-nya sudah tidak ada**, setelah `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN`,
+  atau `ROLLBACK TO` maupun `RELEASE` ke savepoint yang Anda buat sebelumnya. Hanya
+  1.33.0 yang melaporkannya berhasil: di 1.32, sejak 1.33.1, dan dengan
+  `DB_PGSQL_CLIENT=package`, itu adalah error.
+- **PostgreSQL: query di dalam trigger bisa berjalan dengan rencana lain.** Bila
+  dipicu oleh penulisan biasa di luar transaksi (`INSERT` berisi nilai, `UPDATE` atau
+  `DELETE` dengan primary key), query itu berjalan dengan `plan_cache_mode = auto`,
+  yaitu default PostgreSQL, bukan lagi dengan `force_custom_plan` seperti di 1.33.
+  Setelah lima kali berjalan, server boleh menyimpan satu rencana untuk semua nilai,
+  dan itu bisa lambat bila beberapa nilai jauh lebih sering muncul daripada yang
+  lain. Berikan pengaturannya pada fungsi seperti itu:
+
+  ```sql
+  ALTER FUNCTION my_trigger() SET plan_cache_mode = force_custom_plan;
+  ```
+
+  Fungsi yang membaca pengaturan itu lalu mengembalikannya dengan
+  `set_config(..., false)` membuat session tetap pada `auto`: pakai klausa di atas
+  atau `SET LOCAL`. Log server dan `pg_stat_statements` kini menampilkan `set_config`
+  di depan setiap penulisan seperti itu. Tidak ada yang berubah dengan
+  `DB_STATEMENT_CACHE_SIZE=0` atau `DB_PGSQL_CLIENT=package`
+  ([Database](database.md#apa-yang-disimpan-koneksi)).
+- **Driver database buatan sendiri: nama baru** di
+  `package:daravel/database_driver.dart` adalah `BodyEnd`, `BodyEnds`, `SeenEnds`, dan
+  `SavepointExecutor`. Ganti nama milik Anda, atau sembunyikan di import-nya
+  (`hide BodyEnd`), bila `dart analyze` melaporkan bentrokan.
+- **Setiap kali berhenti, server menulis satu baris log lagi** tentang nasib setiap
+  koneksi: `warning` bila ada request yang hilang atau mungkin hilang, selain itu
+  `info`. Periksa alert Anda bila alert itu menghitung warning saat deploy
+  ([Deployment](deployment.md#nasib-setiap-koneksi)).
+
+## Kembali ke 1.33
+
+Apa yang diminta halaman ini juga berjalan di 1.33, jadi kode itu boleh tetap ada.
+
+- **Di server**, arahkan `current` ke rilis sebelumnya, lalu restart server,
+  worker, dan scheduler ([Deployment](deployment.md#vps-dengan-systemd-dan-caddy)).
+- **Di project**, kembalikan `pubspec.yaml` dan `pubspec.lock` dari sebelum upgrade,
+  lalu jalankan `dart pub get --enforce-lockfile`. Bundle yang dibangun dengan 1.34
+  tidak boleh di-deploy lagi: build ulang.
+
+1.34 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback. Server dan
+worker dari kedua versi bisa berjalan berdampingan di satu database dan satu Redis
+selama Anda berpindah, dan selama Anda kembali.
+
+## Upgrade ke 1.33
+
+Bagian ini untuk aplikasi yang berjalan di Daravel 1.32.x, baik yang berhenti di 1.33
+maupun yang lanjut ke 1.34. Semua perubahan yang tidak kompatibel di 1.33 disebutkan
+di sini. Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
+hanya bila Anda memakai apa yang disebutnya. 1.33 mensyaratkan Dart 3.14 atau lebih
+baru, sama seperti 1.32. Aplikasi yang masih di 1.31 mengerjakan
+[Upgrade ke 1.32](#upgrade-ke-132) di bawah lebih dulu.
+
+Langkah-langkahnya sama dengan [yang di atas](#langkah-langkahnya). Untuk berhenti di
+1.33, tulis sendiri `">=1.33.0 <1.34.0"` untuk semua package Daravel, lalu jalankan
+`dart pub upgrade`: `^1.33.0` juga mengambil 1.34. 1.33 tidak membawa migration sendiri.
+
+Periksa satu hal lebih dulu, apa pun yang dipakai aplikasi Anda: **singleton yang
+mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
+([di bawah](#singleton-tidak-mengambil-apa-pun-milik-satu-request)).
+`dartisan doctor` menemukannya.
+
+### 1.33: yang bisa menghentikan start
 
 - **S3: isi nilai `AWS_*` untuk disk default yang namanya Anda tentukan sendiri.**
   Dengan `withS3(disk: 'media')` dan `FILESYSTEM_DISK=media`, aplikasi tidak bisa
@@ -64,7 +188,7 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   diabaikan; kini nilainya mengalahkan `DB_HOST`, juga host di `DB_URL`. Kosongkan bila
   ingin tetap memakai TCP.
 
-## Yang gagal saat berjalan
+### 1.33: yang gagal saat berjalan
 
 - **Daftarkan service yang mengambil sesuatu milik satu request dengan `scoped`**,
   atau biarkan singleton menyimpan container
@@ -146,7 +270,7 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
 - **Di test, `assertRedirect('/login')` gagal bila tidak ada header `Location`.**
   `assertRedirect()` hanya memeriksa statusnya.
 
-## Yang memberi hasil lain, tanpa error
+### 1.33: yang memberi hasil lain, tanpa error
 
 - **Job, broadcast, dan `DB.afterCommit` juga menunggu transaksi di koneksi
   bernama** (`git grep -n "connection: '"`), dan rollback membatalkannya.
@@ -166,8 +290,8 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   aplikasi yang sedang berjalan. Tanpa itu, setiap isolate bisa menggagalkan satu
   transaksi yang membaca kolom itu, karena koneksinya menyimpan statement yang
   dibuat untuk tipe lama. Bila kolomnya menjadi lebih sempit atau mendapat jenis tipe
-  lain, kondisi pada kolom itu juga bisa menemukan baris yang berbeda, tanpa error:
-  jalankan ulang aplikasi, termasuk worker, bila Anda tidak mengisinya
+  lain, kondisi pada kolom itu juga bisa menemukan baris yang berbeda, tanpa error,
+  sampai satu menit setelah perubahan, dan di 1.33 sampai aplikasi dijalankan ulang
   ([rinciannya](database.md#apa-yang-disimpan-koneksi)).
 - **Daftarkan `DB.listen` sebelum query pertama.** Query di koneksi yang terbuka
   dikirim sebelum pemanggilannya kembali, jadi listener yang ditambahkan tepat
@@ -232,7 +356,7 @@ mengambil sesuatu milik satu request** kini tidak lagi melakukannya diam-diam
   Daftar lengkapnya ada di
   [Core milik Daravel sendiri](deployment.md#core-milik-daravel-sendiri).
 
-## Nama baru
+### 1.33: nama baru
 
 Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
 `dart analyze` melaporkan bentrok:
@@ -247,7 +371,7 @@ Ganti nama milik Anda, atau sembunyikan nama dari package di import-nya, bila
 - `package:daravel_native`: `nativeTransport`
 - `package:daravel_session`: `RenewingSessionHandler`
 
-## Singleton tidak mengambil apa pun milik satu request
+### Singleton tidak mengambil apa pun milik satu request
 
 Singleton dibuat satu kali di setiap isolate, oleh request pertama yang
 membutuhkannya. Bila factory-nya mengambil tenant, user, atau session, semua request
@@ -292,7 +416,7 @@ final failed = await app.buildSingletons();
 expect(failed.values.whereType<ScopeRequiredException>(), isEmpty);
 ```
 
-## Transaksi di dalam transaksi di koneksi lain
+### Transaksi di dalam transaksi di koneksi lain
 
 Berlaku untuk Anda hanya bila `DB.transaction(..., connection: 'legacy')` berjalan di
 dalam `DB.transaction` di koneksi default, atau sebaliknya.
@@ -313,7 +437,7 @@ dalam `DB.transaction` di koneksi default, atau sebaliknya.
   lock di database ikut hilang bersama rollback transaksi luar, padahal job-nya sudah
   masuk antrean.
 
-## Tabel di koneksi tersendiri
+### Tabel di koneksi tersendiri
 
 Migration dari setiap fitur ini kini membuat tabelnya di koneksi yang diatur untuk
 fitur itu. Dulu tabelnya dibuat di koneksi default, tempat fitur itu tidak mencarinya.
@@ -337,7 +461,7 @@ Tabel lama di koneksi default tetap ada; hapus bila isinya tidak lagi Anda butuh
 `migrate:rollback` dan `migrate:reset` menghapus tabel di koneksi lain hanya bila
 kosong, termasuk milik Pulse, dan log menyebutkan statement untuk yang lainnya.
 
-## Kembali ke 1.32
+### Kembali ke 1.32
 
 Kode Anda kembali bersama package-nya, karena kode yang memakai sesuatu yang baru,
 seperti `keepsScoped:`, tidak bisa dikompilasi dengan 1.32.
@@ -361,7 +485,8 @@ Selama server dari kedua versi berjalan, seperti pada rolling deploy:
 ## Upgrade ke 1.32
 
 Bagian ini untuk aplikasi yang berjalan di Daravel 1.31.x, baik yang berhenti
-di 1.32 maupun yang lanjut ke 1.33. Semua perubahan yang tidak kompatibel di 1.32 disebutkan di sini.
+di 1.32 maupun yang lanjut ke versi sesudahnya. Semua perubahan yang tidak
+kompatibel di 1.32 disebutkan di sini.
 Setiap butir diawali dengan apa yang harus dikerjakan, dan berlaku untuk Anda
 hanya bila Anda memakai apa yang disebutnya. Daftar lengkapnya ada di
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md).

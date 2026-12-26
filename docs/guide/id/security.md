@@ -184,7 +184,7 @@ cd packages/daravel && dart test --tags security
 ```
 
 ## Mengaudit server yang sedang berjalan
-<!-- sha256:1e32dfc54809 -->
+<!-- sha256:b087f1fa0f26 -->
 
 Suite di atas menguji framework. `dartisan security:audit` memeriksa
 deployment: command ini mengirim request tunggal yang aman ke server yang
@@ -218,7 +218,8 @@ Hanya konten yang membuktikan kebocoran yang dihitung (`.env` yang tersaji
 harus berisi `APP_KEY=` atau sejenisnya), sehingga halaman catch-all yang
 menjawab 200 tidak dianggap temuan. `--only=003,011` menjalankan sebagian
 pemeriksaan. Command ini keluar dengan kode 1 bila ada temuan yang mencapai
-`--severity` (default `high`), sehingga bisa menjadi gate deployment;
+`--severity` (default `high`), dan bila tidak satu pemeriksaan pun bisa
+berjalan (tidak ada yang menjawab), sehingga bisa menjadi gate deployment;
 laporan SARIF menampilkan temuan di GitHub code scanning:
 
 ```yaml

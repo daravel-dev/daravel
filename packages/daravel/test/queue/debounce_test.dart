@@ -209,6 +209,15 @@ void main() {
         expect(ran, [8]);
       });
 
+      test('debounceMaxWait counts from the first dispatch, however long '
+          'that one waits', () async {
+        await push(1, const Duration(hours: 5));
+        Clock.travel(const Duration(hours: 4));
+        await push(2);
+        await work();
+        expect(ran, [2]);
+      });
+
       test('an older one with a delay of days', () async {
         await push(1, const Duration(days: 2));
         await push(2);

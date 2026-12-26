@@ -130,9 +130,35 @@ abstract final class Pagination {
   /// Absolute URL of the current request without query string.
   static String resolvePath() => _request()?.url ?? '/';
 
-  /// Query parameters of the current request (for `withQueryString()`).
-  static Map<String, String> resolveQuery() =>
-      _request()?.query ?? const <String, String>{};
+  /// Query parameters of the current request (for `withQueryString()`). The
+  /// values of a list, `a[]=1&a[]=2`, are under `a[0]` and `a[1]`, as Laravel
+  /// writes them.
+  static Map<String, String> resolveQuery() {
+    final request = _request();
+    if (request == null) {
+      return const <String, String>{};
+    }
+    final query = request.query;
+    if (!query.keys.any((name) => name.contains('[]'))) {
+      return query;
+    }
+    final flat = <String, String>{};
+    void add(String name, Object? value) {
+      switch (value) {
+        case final Map<Object?, Object?> map:
+          map.forEach((key, value) => add('$name[$key]', value));
+        case final List<Object?> list:
+          for (var i = 0; i < list.length; i++) {
+            add('$name[$i]', list[i]);
+          }
+        default:
+          flat[name] = '${value ?? ''}';
+      }
+    }
+
+    request.queryInput.forEach(add);
+    return flat;
+  }
 
   /// `?cursor=` of the current request's query string ([Cursor.decode]).
   static Cursor? resolveCursor([String cursorName = 'cursor']) =>

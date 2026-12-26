@@ -130,11 +130,18 @@ final class RadixTree<T extends Object> {
         literal = false;
         continue;
       }
-      node = node.statics.putIfAbsent(segment, _Node<T>.new);
+      // Under the text a client sends too: `é` arrives as `%C3%A9`.
+      final sent = spelled(segment);
+      final child = node.statics.putIfAbsent(sent, _Node<T>.new);
+      if (sent != segment) {
+        node.statics[segment] = child;
+      }
+      node = child;
     }
     node.values.add(value);
     if (literal) {
       _literals['/${segments.join('/')}'] = node;
+      _literals['/${segments.map(spelled).join('/')}'] = node;
     }
   }
 
@@ -269,6 +276,15 @@ final class RadixTree<T extends Object> {
     }
     return segments;
   }
+
+  /// The static [segment] as a client sends it, with what a path cannot hold
+  /// escaped: `a b` is `a%20b`, and `a%20b` stays itself.
+  @internal
+  static String spelled(String segment) => _plain.hasMatch(segment)
+      ? segment
+      : Uri(path: '/$segment').path.substring(1);
+
+  static final RegExp _plain = RegExp(r'^[A-Za-z0-9._~-]*$');
 
   /// Returns the parameter name for `{id}` / `:id` segments, else `null`.
   /// An optional marker (`{id?}`) is stripped; see [isOptional].

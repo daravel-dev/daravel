@@ -69,6 +69,31 @@ final class _ScriptedTouchable extends _Scripted
   }
 }
 
+/// Runs [atIncrement] before the first increment and [afterIncrement] behind
+/// it, before its answer is given: what others do while an attempt is on its
+/// way.
+class _Slow extends _Scripted {
+  _Slow(super.inner);
+
+  Future<void> Function()? atIncrement;
+  Future<void> Function()? afterIncrement;
+
+  @override
+  Future<int> increment(String key, [int by = 1]) async {
+    final before = atIncrement;
+    atIncrement = null;
+    await before?.call();
+    final value = await inner.increment(key, by);
+    final after = before == null ? null : afterIncrement;
+    await after?.call();
+    return value;
+  }
+
+  @override
+  Future<void> put(String key, Object? value, {Duration? ttl}) =>
+      inner.put(key, value, ttl: ttl);
+}
+
 void main() {
   const window = Duration(minutes: 1);
 
@@ -113,4 +138,41 @@ void main() {
       expect(await store.touch('missing', const Duration(hours: 1)), isFalse);
     }
   });
+
+  test(
+    'an attempt refused as its window ends leaves the next as it is',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('window_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(Clock.restore);
+      for (final inner in [MemoryStore(), FileStore(dir.path)]) {
+        Clock.freeze();
+        final store = _Slow(inner);
+        final limiter = CacheRateLimitStore(() => store);
+        Future<bool> attempt() async =>
+            (await limiter.attempt('login', 3, window)).allowed;
+
+        expect([await attempt(), await attempt()], [true, true]);
+        // Another takes the last place while this one is on its way, and the
+        // window ends before it hears that it is refused.
+        var inNext = 0;
+        store
+          ..atIncrement = () async {
+            expect(await attempt(), isTrue);
+          }
+          ..afterIncrement = () async {
+            Clock.travel(window + const Duration(seconds: 1));
+            expect(await attempt(), isTrue);
+            inNext++;
+          };
+        expect(await attempt(), isFalse);
+        while (await attempt()) {
+          inNext++;
+        }
+        expect(inNext, 3, reason: '${inner.runtimeType}');
+        // Refused ones are not counted.
+        expect(await limiter.attempts('login', window), 3);
+      }
+    },
+  );
 }

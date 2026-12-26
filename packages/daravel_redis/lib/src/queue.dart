@@ -666,41 +666,65 @@ return redis.call('HGET', ARGV[2] .. next[1][2][2], 'available_at')''');
     return since == null ? null : Duration(milliseconds: max(0, _now - since));
   }
 
+  /// How many jobs one script of [clear] deletes. It holds up the server for
+  /// everybody while it runs, and the client waits only so long for it.
+  static const int _clearRound = 1000;
+
+  /// Deletes up to `ARGV[3]` jobs, and what is left of the queue with the
+  /// last of them.
   static final RedisScript _clear = RedisScript('''
+local take = tonumber(ARGV[3])
 local ids = {}
 if ARGV[2] == 'stream' then
-  for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+')) do
-    if entry[2] then
-      table.insert(ids, entry[2][2])
-    end
+  for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', take)) do
+    redis.call('XDEL', KEYS[1], entry[1])
+    table.insert(ids, entry[2][2])
   end
 else
-  ids = redis.call('LRANGE', KEYS[1], 0, -1)
+  ids = redis.call('LRANGE', KEYS[1], 0, take - 1)
+  redis.call('LTRIM', KEYS[1], #ids, -1)
 end
 for _, set in ipairs({KEYS[2], KEYS[3]}) do
-  for _, id in ipairs(redis.call('ZRANGE', set, 0, -1)) do
-    table.insert(ids, id)
+  if #ids < take then
+    local more = redis.call('ZRANGE', set, 0, take - #ids - 1)
+    if #more > 0 then
+      redis.call('ZREMRANGEBYRANK', set, 0, #more - 1)
+    end
+    for _, id in ipairs(more) do
+      table.insert(ids, id)
+    end
   end
 end
 for _, id in ipairs(ids) do
   redis.call('DEL', ARGV[1] .. id)
 end
-redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
+if #ids < take then
+  redis.call('DEL', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
+end
 return #ids''');
 
   @override
-  Future<int> clear(String queue) async =>
-      (await client.eval(
-            _clear,
-            keys: [
-              _list(queue),
-              _delayed(queue),
-              _reserved(queue),
-              _notify(queue),
-            ],
-            args: [_jobPrefix(queue), engine.name],
-          ))!
-          as int;
+  Future<int> clear(String queue) async {
+    var cleared = 0;
+    while (true) {
+      final round =
+          (await client.eval(
+                _clear,
+                keys: [
+                  _list(queue),
+                  _delayed(queue),
+                  _reserved(queue),
+                  _notify(queue),
+                ],
+                args: [_jobPrefix(queue), engine.name, _clearRound],
+              ))!
+              as int;
+      cleared += round;
+      if (round < _clearRound) {
+        return cleared;
+      }
+    }
+  }
 
   // -------------------------------------------------------------------
   // Browsing and reclaiming (daravel_horizon).

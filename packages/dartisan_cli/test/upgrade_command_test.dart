@@ -892,6 +892,64 @@ class Page<T> {}
       }
     });
 
+    test('the files whose SQL may end a transaction, from 1.34 on', () {
+      final ends = {
+        'back.dart': "DB.statement('ROLLBACK');",
+        'chain.dart': 'DB.statement("rollback and chain");',
+        'abort.dart': "tx.execute('Abort;');",
+        'commit.dart': "DB.unprepared('UPDATE a SET b = 1; COMMIT');",
+        'end.dart': "DB.statement('END');",
+        'end_work.dart': "DB.statement('END TRANSACTION');",
+        'lines.dart': "DB.unprepared('''\n  DELETE FROM a;\n  COMMIT;\n''');",
+        'procedure.dart': "DB.statement('CALL close_month(?)', [m]);",
+        'schema.dart': "DB.statement('call app.close_month;');",
+        'stored.dart': "DB.unprepared('EXECUTE stmt USING @a');",
+        'text.dart': "DB.statement(\"EXECUTE IMMEDIATE 'COMMIT'\");",
+      };
+      for (final MapEntry(key: name, value: text) in ends.entries) {
+        write('lib/$name', '$text\n');
+      }
+      // Names, words and SQL that ends nothing.
+      write('lib/other.dart', '''
+// COMMIT; or ROLLBACK, by hand
+final commit = json['commit'], end = json['end'];
+final range = {'commit': sha, 'end': end, 'abort' : abort};
+db.commit();
+const words = ['start', 'end'];
+print('Commit the change, call support, execute it');
+DB.statement('ROLLBACK TO SAVEPOINT before');
+DB.statement('ROLLBACK WORK TO before');
+DB.select("SELECT CASE WHEN a THEN 'x' ELSE 'y' END FROM b");
+DB.statement('CREATE TRIGGER t BEFORE INSERT ON a EXECUTE FUNCTION f()');
+return end;
+''');
+      write('database/migrations/2026_trigger.dart', "r'''\nBEGIN\nEND;\n''';");
+      write('test/a_test.dart', "DB.statement('ROLLBACK');\n");
+      for (final from in ['1.32.0', '1.33.1', null]) {
+        final notes = upgradeNotes(project.path, from: from, to: '1.34.0');
+        final note = notes.singleWhere((n) => n.contains('ROLLBACK'));
+        final (files, text) = switch (note.split(': ')) {
+          [final files, ...final rest] => (files, rest.join(': ')),
+          _ => fail(note),
+        };
+        expect(files.split(', '), [
+          for (final name in ends.keys.toList()..sort()) p.join('lib', name),
+        ], reason: '$from');
+        expect(
+          text,
+          allOf(contains('DB.transaction'), contains('StateError')),
+          reason: '$from',
+        );
+      }
+      for (final (from, to) in [('1.32.0', '1.33.1'), ('1.34.0', '1.34.1')]) {
+        expect(
+          upgradeNotes(project.path, from: from, to: to),
+          isNot(contains(contains('ROLLBACK'))),
+          reason: '$from to $to',
+        );
+      }
+    });
+
     test('a version too large for an int still gets the notes', () {
       write('.env', 'HTTP_MAX_QUEUE_DELAY=200ms\n');
       expect(

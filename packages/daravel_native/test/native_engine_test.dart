@@ -390,15 +390,15 @@ void main() {
       expect(reply.raw, contains('connection: keep-alive'));
     });
 
-    test('a response field value with DEL is a failed write: the '
-        'connection is dropped (dart:io sends it)', () async {
+    test('a response field value with DEL is an error of the handler: a 500 '
+        '(dart:io sends it)', () async {
       final (native, memory) = await serve('native');
       final reply = await _send(native.port!, _getClose('/del'));
-      expect(reply.raw, isEmpty);
-      expect(reply.closed, isTrue);
+      expect(reply.code, 500);
+      expect(native.writeFailures, 0);
       expect(
         memory.records.map((record) => record.message),
-        contains(startsWith('Failed to write response')),
+        isNot(contains(startsWith('Failed to write response'))),
       );
     });
   });
@@ -955,7 +955,7 @@ void main() {
     }
 
     test('a header that cannot be written, on a request whose streamed body '
-        "is unread: relic's plain 500", () async {
+        "is unread: the handler's 500", () async {
       final (native, _) = await serve('native');
       const size = 2 << 20;
       final reply = await _send(
@@ -964,7 +964,7 @@ void main() {
         '${'a' * size}',
       );
       expect(reply.code, 500);
-      expect(native.writeFailures, 1);
+      expect(native.writeFailures, 0);
     });
 
     for (final engine in ['io', 'native']) {
@@ -1188,7 +1188,8 @@ void main() {
           port: 0,
           handleSignals: false,
           engine: 'native',
-          drainGrace: Duration(milliseconds: 300),
+          // A machine that halts must not end it before the late request.
+          drainGrace: Duration(seconds: 1),
         ),
       );
       final port = native.port!;

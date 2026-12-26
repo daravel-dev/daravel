@@ -272,19 +272,70 @@ On one core of the shared VPS (JIT, `taskset -c 12`), per tick:
 | `changed` | 0.80 | 1.88 | 1.05 |
 | `channel` | 0.55 | 0.39 | 0.22 |
 
-## CPU per request in pull requests
+## CPU and memory per request in pull requests
 
 `bin/perf_gate.dart` is not a throughput benchmark: it is the workload of
 the performance gate of pull requests (`tool/perf_gate.dart`,
-`.github/workflows/perf-gate.yml`). It boots a Chirper-like application in
-process, with SQLite in memory, and sends four routes through
-`Application.handle`, while Valgrind's Callgrind counts the instructions of
-the measured requests (`perf_gate/client_requests.c` switches the counting
-on and off around them). The gate runs it on a pull request and on its
-base and fails a route that costs more than 2% more instructions per
-request; see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-per-request).
+`.github/workflows/perf-gate.yml`). It boots a Chirper-like application and
+sends it four routes that read and, where a database client is measured, two
+that write (`POST /api/chirps`: validation, one row created, 201; `PUT
+/api/chirps/7`: route model binding, one row updated by its key), while
+Valgrind's Callgrind counts the instructions of the measured requests (`perf_gate/client_requests.c` switches the counting
+on and off around them), or, with `--memory`, while it reads the counters of its
+own heap. `--part` says what the application runs on:
+
+| Part | Requests come | Database |
+| --- | --- | --- |
+| `sqlite` | through `Application.handle` | SQLite in memory |
+| `pgsql`, `mysql` | the same | the framework's client, on a socket to a recorded server |
+| `io` | on a socket, through `dart:io`; two routes | SQLite in memory |
+| `native` | on a socket, through the native engine's released core | SQLite in memory |
+| `native-pgsql`, `native-mysql` | the same as `native`; only the routes that write | as `pgsql`, `mysql` |
+
+The recorded server and the HTTP client are processes of their own, which
+Callgrind does not follow. Under it they wait 1 ms before each answer and
+each request: how often an event loop looks for work before it sleeps depends on
+how fast the other side is, and made two runs of the native engine differ by
+up to 13%. With the wait ten runs differ by 0.2% at most.
+
+With `io` and `native` one route comes a second time with a new connection for
+each request (`connection: close`), so that taking and closing it count too. The
+client waits between connecting and sending as well. On `dart:io` that was not
+enough, two runs differed by a tenth: a new connection wakes several listeners,
+and how often they ask for it in vain depends on which thread goes on first.
+The gate runs `io` on one core and with Callgrind's `--fair-sched=yes`. Ten runs
+of the same code then differed by 0.3%, and by 0.6% on the native engine, a
+third of the limit. The parts with a database server beside the client got
+worse that way (0.1% to 2.5%) and run as before.
+
+The gate runs it on a pull request and on its base and fails a route that costs
+more; see [CONTRIBUTING.md](../CONTRIBUTING.md#cpu-and-memory-per-request).
 `dart run bin/perf_gate.dart --scale=0.1` runs it without Valgrind and
 prints the time per request of each route.
+
+### The recorded servers
+
+`perf_gate/recordings/` holds what PostgreSQL 16 and MySQL 8.4 answered to the
+statements of the workload, by the text of the statement;
+`perf_gate/recorded_server.dart` answers from it. When the text of a statement
+changes, the gate ends with "not in the recording of the performance gate" and
+the statement. Record it from a real server, whose database is emptied
+first:
+
+```bash
+docker run -d --name gate-pg -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=perf_gate -p 127.0.0.1:47294:5432 postgres:16
+docker run -d --name gate-my -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=perf_gate -p 127.0.0.1:47293:3306 mysql:8.4
+cd bench
+dart run bin/perf_gate.dart --part=pgsql --record=postgres://postgres:secret@127.0.0.1:47294/perf_gate
+dart run bin/perf_gate.dart --part=mysql --record=mysql://root:secret@127.0.0.1:47293/perf_gate
+```
+
+The recorded server answers a statement the same way each time: the row that
+`PUT /api/chirps/7` finds is the one from before the first update, and the route
+gives it another text on each request, so that each request updates.
+
+What was recorded before stays in the file, so that the base of the pull request
+finds its own statements; remove it by hand when no base asks for it any more.
 
 ## Interop with Laravel's broadcasting
 

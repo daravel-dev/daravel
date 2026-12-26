@@ -31,6 +31,8 @@ void main() {
 
             router.get('/show', show);
             router.post('/show', show);
+            router.get('/a/show', show);
+            router.post('/a/show', show);
           },
         )
         .create();
@@ -97,6 +99,55 @@ void main() {
         expect(reached, 0);
       });
     }
+  });
+
+  group('a backslash in the path of a target is refused with 400', () {
+    for (final (label, head) in [
+      ('alone', 'GET /a\\show HTTP/1.1\r\nHost: a\r\n\r\n'),
+      (
+        'in an absolute target',
+        'GET http://a/a\\show HTTP/1.1\r\nHost: a\r\n\r\n',
+      ),
+      ('HTTP/1.0', 'GET /a\\show HTTP/1.0\r\nHost: a\r\n\r\n'),
+      (
+        'with a body',
+        'POST /a\\show HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc',
+      ),
+    ]) {
+      test(label, () async {
+        final text = await send(await serve(), head);
+        expect(statuses(text), ['400'], reason: text);
+        expect(reached, 0);
+      });
+    }
+
+    test('one that ends the host', () async {
+      final text = await send(
+        await serve(),
+        'GET http://a\\show HTTP/1.1\r\nHost: a\r\n\r\n',
+      );
+      // relic_native goes on with the next request after its own 400.
+      expect(statuses(text).first, '400', reason: text);
+      expect(reached, statuses(text).length - 1);
+    });
+
+    test('one in the query, or written %5C, is served', () async {
+      final engine = await serve();
+      for (final target in [
+        '/show?file=C:\\a\\b',
+        '/show?a=1?\\',
+        '/a%5Cshow',
+      ]) {
+        final text = await send(
+          engine,
+          'GET $target HTTP/1.1\r\nHost: a\r\n\r\n',
+        );
+        expect(statuses(text), [
+          target.startsWith('/a') ? '404' : '200',
+          '200',
+        ], reason: text);
+      }
+    });
   });
 
   group('two readings of the body are refused, the next request too', () {

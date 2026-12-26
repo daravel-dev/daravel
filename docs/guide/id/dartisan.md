@@ -17,7 +17,7 @@ Di dalam proyek, `dartisan` global menjalankan CLI milik proyek itu,
 sebuah command.
 
 ## Proyek
-<!-- sha256:18f25b1b1a4b -->
+<!-- sha256:b00eb885280a -->
 
 | Command | Fungsinya |
 | :-- | :-- |
@@ -27,7 +27,7 @@ sebuah command.
 | `key:generate [--show] [--force]` | Menulis `APP_KEY` baru |
 | `env:encrypt`, `env:decrypt`, `env:obfuscate` | File `.env` terenkripsi, lihat [Konfigurasi](configuration.md) |
 | `adopt <laravel-path> [--check]` | Berbagi database dan kunci dengan aplikasi Laravel, lihat [Migrasi dari Laravel](migrating-from-laravel.md) |
-| `down [--secret] [--retry]`, `up` | Mode maintenance, lihat [Deployment](deployment.md#mode-maintenance) |
+| `down [--secret] [--with-secret] [--retry] [--refresh] [--status] [--except]`, `up` | Mode maintenance, lihat [Deployment](deployment.md#mode-maintenance) |
 | `stub:publish` | Menyalin template generator ke `stubs/` |
 | `check [--fix [--force]] [--json] [--no-tests]` | Semua yang harus dilewati sebuah perubahan, lihat [di bawah](#memeriksa-perubahan) |
 | `lint [--json] [--enable=rule] [--disable=rule] [--fix [--dry-run] [--force]]` | Rule `daravel_lints` dan pengecekan registry; rule opt-in dari `diagnostics:` di `analysis_options.yaml`. `--fix` menerapkan fix yang ditawarkan rule (quick fix editor), memformat berkas yang diubahnya, dan membatalkan berkas yang rusak karena fix; `--dry-run` mencetak perubahannya; tanpa `--force` ia menolak berkas dengan perubahan yang belum di-commit, atau proyek di luar git |
@@ -233,15 +233,14 @@ menemukan sisanya.
 | `cache:clear [--locks]`, `cache:prune-expired [store]`, `storage:link`, `static:hash`, `coordinator:stats [--url] [--token] [--json]` | Cache (lock tetap ada kecuali dengan `--locks`; entri kedaluwarsa dari store `database` dan `file`, lihat [Cache](background.md#cache)), link storage publik, versi file statis ([Respons](responses.md#file-statis)), coordinator server yang sedang berjalan beserta saran ([Operasional](operations.md#yang-dipantau)) |
 
 ## Generator
-<!-- sha256:09354334ca64 -->
+<!-- sha256:25186d19be37 -->
 
 `make:model [-m -f -s -c -p -r --api --all --path]`, `make:migration`,
 `make:seeder`, `make:factory`, `make:controller [--api --resource --model]`,
 `make:request`, `make:middleware`, `make:job`, `make:policy`, `make:event`,
 `make:listener`, `make:resource`, `make:rule`, `make:mail`,
 `make:notification`, `make:observer`, `make:query-filter` (daravel_teorion),
-`make:provider`, `make:command`, dan
-`make:test`. Masing-masing menulis file dari template dan menambahkannya ke
+`make:provider`, `make:command`, `make:test`, dan `make:e2e`. Masing-masing menulis file dari template dan menambahkannya ke
 registry yang sesuai di `bootstrap/`.
 
 `dartisan` global menjalankannya, juga `stub:publish`, di `dartisan_cli`

@@ -1,0 +1,92 @@
+# The code that the steps stand for, with a hash of each piece as it was when
+# somebody last compared the two: see tool/models.dart.
+
+packages/daravel/lib/src/broadcasting/cluster.dart
+  d1a5e5332379 DatabaseChannelState.liveness: Lease.Mute Lease.Silent
+  b4dc101ad561 DatabaseChannelState._life: Lease.Bury Lease.Join2
+  3f06bdb37fa4 DatabaseChannelState._now: Lease.Beat Lease.OtherLeaves Lease.Choose Lease.Adopt
+  5ce0c8099e26 DatabaseChannelState._mayBury: Lease.Choose Lease.Adopt
+  74dd4f4aa0c5 DatabaseChannelState._liveServers: Lease.OtherLeaves
+  a917bf44bf80 DatabaseChannelState._members: Lease.OtherLeaves Presence.Members Presence.Others
+  bba10cb0ab01 DatabaseChannelState.beat: Lease.Beat Lease.Insert
+  118c16ac7cd9 DatabaseChannelState._lose: Lease.Beat Lease.Insert
+  3ed03a8af7e0 DatabaseChannelState._restore: Lease.Scan Lease.Put
+  76d30b31a3b0 DatabaseChannelState._putBack: Lease.Put Lease.Check
+  c72cfced0a46 DatabaseChannelState._tell: Lease.Put Lease.Check Lease.Bury Relay.Hand
+  bacb1770e78b DatabaseChannelState._memberAdded: Lease.Put
+  776befd4c503 DatabaseChannelState._memberRemoved: Lease.Check Lease.Bury
+  9c4d153f8b5d DatabaseChannelState._memberEvent: Lease.Put Lease.Check Lease.Bury
+  7f36e2937cf3 DatabaseChannelState._buryEarlierLives: Lease.Restart
+  f606c6d569c7 DatabaseChannelState._bury: Lease.Bury
+  b083d46e3ce9 DatabaseChannelState.prune: Lease.Choose Lease.Adopt
+  4978a9dbc7b4 DatabaseChannelState._adoptMembers: Lease.Adopt
+  8f2f96ed406f DatabaseChannelState._join: Lease.Join Lease.Again Lease.Reply
+  6f815fff4efe DatabaseChannelState._forget: Lease.Again Lease.Leave
+  fcda9ec8c42e DatabaseChannelState._forgetThat: Lease.Leave Lease.LeaveRead
+  fd1ee20e3f0d DatabaseChannelState._write: Lease.Write Presence.Allocate Presence.Write Presence.Members
+  e7de84729f0d DatabaseChannelState._row: Lease.Write Lease.Put
+  92baa7d359c4 DatabaseChannelState._mine: Lease.Write Lease.LeaveRead Lease.LeaveDelete Presence.LeaveRead Presence.Delete
+  721c582e67a8 DatabaseChannelState._leave: Lease.Leave Lease.LeaveRead Lease.LeaveDelete Lease.OtherLeaves Presence.LeaveRead Presence.Delete Presence.Others
+  b2fe1a504a06 DatabaseBroadcastRelay.kept: Relay.Minute
+  7a42a154a03e DatabaseBroadcastRelay._mostGaps: Relay.Pass
+  338169408e27 DatabaseBroadcastRelay._batch: Relay.Missing Relay.Tail
+  ae9e9eca46cb DatabaseBroadcastRelay._startBack: Relay.Back
+  ece49fb00e20 DatabaseBroadcastRelay.idlePoll: Relay.Delay
+  cf7abafda65e DatabaseBroadcastRelay._missingYoung: Relay.Want
+  7b45b5b83ad3 DatabaseBroadcastRelay.send: Relay.Allocate
+  797c3d896802 DatabaseBroadcastRelay.start: Relay.Start Relay.Prune
+  b76b2225c873 DatabaseBroadcastRelay._run: Relay.Start Relay.Back Relay.Prune Relay.Delay
+  2ee0a3edc826 DatabaseBroadcastRelay._prune: Relay.Prune
+  c0935a509093 DatabaseBroadcastRelay._read: Relay.Missing Relay.Tail Relay.Hand
+  464bae15d96e DatabaseBroadcastRelay._missing: Relay.Missing Relay.Want
+  5c5ba5d37213 DatabaseBroadcastRelay._passed: Relay.Pass
+  88e2742e94ed DatabaseBroadcastRelay._found: Relay.Found
+  213ec6e60b2f CreateBroadcastingTables.createTables: Relay.Allocate Presence.Allocate Lease.Insert Lease.Adopt
+
+packages/daravel/lib/src/broadcasting/pusher_server.dart
+  85e78654a7b7 PusherServer._send: Presence.SendJoined Presence.SendRemoved
+  b21e627e3e37 _Frame._member: Presence.SendJoined Presence.SendRemoved
+  7f84d5cf7b09 _Connection._deliver: Presence.SendJoined
+  4f20854cb4cd _Connection._peerLeft: Presence.PeerLeft
+  7e0cf4097442 _Connection.receive/_over: Presence.PeerLeft Presence.LeaveRead
+  63e627ae963c _Connection._subscribe: Presence.Allocate Presence.Members Presence.PeerLeft Presence.SendJoined
+  fa0748dc8ffe _Connection._sendJoined: Presence.SendJoined
+  a18adc0dc771 _Connection._unsubscribe: Presence.LeaveRead Lease.Leave
+  5e23572329a5 _Connection._leave: Presence.SendRemoved Lease.LeaveTell Lease.OtherTells
+  1d4d4a850dc8 _Connection._leaveAgain: Presence.LostReply
+  9ed215c473c8 _Connection.close: Presence.PeerLeft Presence.LeaveRead
+  2ebac9229360 _Connection._leaveAll: Presence.LostReply Presence.LeaveRead
+
+packages/daravel_redis/lib/src/broadcasting.dart
+  d1a5e5332379 RedisChannelState.liveness: Lease.Mute Lease.Silent
+  b4dc101ad561 RedisChannelState._life: Lease.Drop Lease.Join2
+  5ce0c8099e26 RedisChannelState._mayBury: Lease.Start
+  7d433018d0cc RedisChannelState.beat: Lease.Beat Lease.Scan
+  ba73a7b04219 RedisChannelState._lease: Lease.Beat Lease.Join
+  de7f707adf6f RedisChannelState._renew: Lease.Beat Lease.Register
+  536a05692a79 RedisChannelState._renewLease: Lease.Beat
+  213d8725b74e RedisChannelState._restore: Lease.Scan Lease.Put
+  3f18bcb4dcb8 RedisChannelState._putBack: Lease.Put Lease.Check
+  69ba748cabc4 RedisChannelState._writeAgain: Lease.Put
+  68383946921c RedisChannelState._entry: Lease.Write Lease.Put
+  1223fbdbd787 _Member.decode: Lease.Read Presence.Members
+  00cc9249497e RedisChannelState._memberEvent: Lease.Put Lease.Check Lease.Drop
+  b6af4dd3781d RedisChannelState._forgetEarlierLives: Lease.Restart
+  bb1822d45fc8 RedisChannelState._sweep: Lease.Start Lease.Look Lease.Finish Lease.Recheck
+  962a3273c1f0 RedisChannelState._listed: Listing.Row Listing.List
+  f586dd8413da RedisChannelState._listedBeside: Listing.Row Listing.List Listing.Again
+  ebd892f6ae25 RedisChannelState._unlist: Listing.Exists Listing.Remove Listing.Look
+  e7ab31cd14d9 RedisChannelState._unlistEmpty: Listing.Exists
+  23c617a56c03 RedisChannelState._together: Listing.Row Listing.Exists Lease.Drop
+  044f28d88a8e RedisChannelState._silent: Lease.SilentKey Lease.Look
+  122460e42480 RedisChannelState._drop: Lease.Drop
+  b2daef6b3ce5 RedisChannelState._dropEntries: Lease.Drop
+  b9cd8da38fa6 RedisChannelState._entries: Lease.Read
+  da848ee1175e RedisChannelState._live: Lease.OtherLeaves Presence.Members Presence.Others
+  5b89a5cd29c5 RedisChannelState._read: Lease.Read Lease.SilentKey Presence.Members
+  ee736c0968cd RedisChannelState._joinCapped: Lease.Write Listing.Row Listing.List
+  c52cf7b11663 RedisChannelState._join: Lease.Join Lease.Again Lease.Reply
+  6f815fff4efe RedisChannelState._forget: Lease.Again Lease.Leave
+  2ac543faa116 RedisChannelState._write: Lease.Write Presence.Allocate Presence.Write Presence.Members
+  33843a1f0a71 RedisChannelState._leave: Lease.Leave Lease.LeaveRead Lease.LeaveDelete Lease.OtherLeaves Presence.LeaveRead Presence.Delete Presence.Others
+  e896c33567a9 RedisBroadcastRelay.start: Lease.Beat Lease.Put Lease.Drop

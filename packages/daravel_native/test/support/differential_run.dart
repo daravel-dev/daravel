@@ -71,7 +71,11 @@ final class Pair {
           i == at.length ? whole.length : at[i],
         ),
     ];
-    final sent = Sent(one.bytes, before: one.before.length);
+    final sent = Sent(
+      one.bytes,
+      before: one.before.length,
+      beginsWithBody: one.before.isNotEmpty && one.before.first.last != _lf,
+    );
     var wait = quiet;
     while (true) {
       final [a, b] = await Future.wait([
@@ -117,6 +121,9 @@ final class Pair {
       );
     }
   }
+
+  /// What a plain request without a body ends with.
+  static const int _lf = 10;
 
   static const Duration _secondLook = Duration(milliseconds: 400);
   static const List<Duration> _patience = [

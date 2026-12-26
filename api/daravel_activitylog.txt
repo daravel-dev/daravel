@@ -92,6 +92,10 @@ member ActivityLogObserver.deleting(0) required T
 member ActivityLogObserver.doNotRecordEvents field final List<String>
 member ActivityLogObserver.eventsToBeRecorded method -> List<String>
 member ActivityLogObserver.eventsToBeRecorded(0) required Model
+member ActivityLogObserver.forceDeleted method -> Future<bool?>
+member ActivityLogObserver.forceDeleted(0) required T
+member ActivityLogObserver.forceDeleting method -> Future<bool?>
+member ActivityLogObserver.forceDeleting(0) required T
 member ActivityLogObserver.recordEvents field final List<String>?
 member ActivityLogObserver.restored method -> Future<bool?>
 member ActivityLogObserver.restored(0) required T

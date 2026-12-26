@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/database/query_executor.dart' show LostTransaction;
 import 'package:daravel_test/daravel_test.dart';
 import 'package:test/test.dart';
 
@@ -230,7 +231,8 @@ void keptStatementTests(StoreServer server, {required String client}) {
     proxy.cutAfter = 'lamp';
     await outage.expectMayHaveRun('/insert');
     expect(proxy.cutAfter, isNull);
-    expect(await outage.countOf(server, 'lamp'), sendsAgain ? 6 : 5);
+    final lamps = sendsAgain ? 6 : 5;
+    expect(await outage.countOf(server, 'lamp', atLeast: lamps), lamps);
     await outage.expectBack();
     proxy.cutAfter = 'lamp';
     await outage.expectUnavailable('/find/lamp');
@@ -244,7 +246,7 @@ void keptStatementTests(StoreServer server, {required String client}) {
     proxy.cutAfter = 'insert into';
     await outage.expectMayHaveRun('/insert');
     expect(proxy.cutAfter, isNull);
-    expect(await outage.countOf(server, 'lamp'), 6);
+    expect(await outage.countOf(server, 'lamp', atLeast: 6), 6);
   }, skip: sendsAgain ? null : 'this client sends nothing by itself');
 
   test('prepared again, and the server ends the session before it has it: '
@@ -259,7 +261,7 @@ void keptStatementTests(StoreServer server, {required String client}) {
       };
     await outage.expectUnavailable('/insert');
     expect(proxy.holdAt, isNull);
-    expect(await outage.countOf(server, 'lamp'), 5);
+    expect(await outage.countOf(server, 'lamp', atLeast: 5), 5);
   }, skip: sendsAgain ? null : 'this client sends nothing by itself');
 
   test('prepared again and then lost: a read is a 503', () async {
@@ -434,7 +436,7 @@ void databaseOutageTests(
       await outage.expectMayHaveRun(path);
       expect(proxy.cutAfter, isNull, reason: '$path was not cut');
       // The server got it, so here it did happen.
-      expect(await outage.countOf(server, item), 1, reason: path);
+      expect(await outage.countOf(server, item, atLeast: 1), 1, reason: path);
     }
   });
 
@@ -540,7 +542,7 @@ void databaseOutageTests(
     expect(await outage.countOf(server, 'stand'), 0);
     await outage.expectBack();
     await outage.expectMayHaveRun('/cut-after-commit-sql');
-    expect(await outage.countOf(server, 'stand'), 1);
+    expect(await outage.countOf(server, 'stand', atLeast: 1), 1);
     // An error of the body itself is no outage of the database.
     await outage.expectBack();
     await outage.expectMayHaveRun('/api-gone');
@@ -558,10 +560,8 @@ void databaseOutageTests(
       await outage.expectMayHaveRun('/after-schema');
     }
     expect(proxy.cutAfter, isNull);
-    expect(
-      await outage.countOf(server, 'stool'),
-      server.connection == 'pgsql' ? 0 : 1,
-    );
+    final saved = server.connection == 'pgsql' ? 0 : 1;
+    expect(await outage.countOf(server, 'stool', atLeast: saved), saved);
   });
 
   test('so is one after a COMMIT of the application, and a read then is no '
@@ -581,7 +581,7 @@ void databaseOutageTests(
         reason: path,
       );
       proxy.cutAfter = null;
-      expect(await outage.countOf(server, item), saved);
+      expect(await outage.countOf(server, item, atLeast: saved), saved);
     }
     // The first statement of a transaction, and one after an error.
     for (final path in ['/write', '/write-after-error']) {
@@ -612,12 +612,15 @@ void databaseOutageTests(
       final answer = await outage.client.get(path);
       expect(answer.status, 500, reason: path);
       expect(answer.headers['retry-after'], isNull);
+      // Of an outage only the first line in a second is written: this path's own,
+      // with the savepoint around it, or that of the path before.
+      final error = outage.log.records.last.error;
       expect(
-        outage.log.records.last.error,
+        error is LostTransaction ? error.cause : error,
         isA<DatabaseUnreachableException>(),
       );
       proxy.back();
-      expect(await outage.countOf(server, 'sofa'), saved);
+      expect(await outage.countOf(server, 'sofa', atLeast: saved), saved);
     }
   });
 
@@ -636,7 +639,8 @@ void databaseOutageTests(
     await outage.expectMayHaveRun('/write-in-other-after-commit-sql');
     expect(proxy.cutAfter, refusesAfterCommit ? isNotNull : isNull);
     proxy.cutAfter = null;
-    expect(await outage.countOf(server, 'stool'), refusesAfterCommit ? 0 : 1);
+    final stools = refusesAfterCommit ? 0 : 1;
+    expect(await outage.countOf(server, 'stool', atLeast: stools), stools);
   });
 
   test('a transaction that was committed and opened again is no longer one '
@@ -674,7 +678,11 @@ void databaseOutageTests(
           isPostgres && refusesAfterCommit && path == '/after-new-begin';
       expect(proxy.cutAfter, isRefused ? isNotNull : isNull, reason: path);
       proxy.cutAfter = null;
-      expect(await outage.countOf(server, 'bench'), saved, reason: path);
+      expect(
+        await outage.countOf(server, 'bench', atLeast: saved),
+        saved,
+        reason: path,
+      );
     }
   });
 
@@ -695,7 +703,7 @@ void databaseOutageTests(
     await outage.expectBack();
     await outage.expectMayHaveRun('/unknown-in-other');
     expect(otherProxy.cutAfter, isNull);
-    expect(await outage.countOf(server, 'stand'), 1);
+    expect(await outage.countOf(server, 'stand', atLeast: 1), 1);
   });
 
   test('a transaction inside one on another connection is a 500 when its own '
@@ -712,7 +720,7 @@ void databaseOutageTests(
     );
     await outage.expectBack();
     await outage.expectMayHaveRun('/other-cut-after-commit-sql');
-    expect(await outage.countOf(server, 'stand'), 1);
+    expect(await outage.countOf(server, 'stand', atLeast: 1), 1);
   });
 
   test('a write the server ends is a 503 when it says so', () async {
@@ -1204,15 +1212,24 @@ final class _Outage {
     expect(jsonDecode(answer.body), {'message': 'Server Error'});
   }
 
-  /// The orders of [item], or all, as the server has them.
-  Future<int> countOf(StoreServer server, String? item) async {
+  /// The orders of [item], or all, as the server has them; with [atLeast] it
+  /// has ten seconds until they are that many.
+  Future<int> countOf(
+    StoreServer server,
+    String? item, {
+    int atLeast = 0,
+  }) async {
     final admin = await server.boot();
-    // The server may still be at a statement whose client has gone.
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    final counted = await admin.run(() {
-      final orders = DB.table('orders');
-      return (item == null ? orders : orders.where('item', item)).count();
-    });
+    final waited = Stopwatch()..start();
+    var counted = 0;
+    do {
+      // The server may still be at a statement whose client has gone.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      counted = await admin.run(() {
+        final orders = DB.table('orders');
+        return (item == null ? orders : orders.where('item', item)).count();
+      });
+    } while (counted < atLeast && waited.elapsed < const Duration(seconds: 10));
     await admin.shutdown();
     return counted;
   }

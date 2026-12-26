@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import 'generator.dart';
 import 'pub_commands.dart' show addPathDependency, checkoutNeeds, daravelPath;
+import 'undo_install.dart';
 
 /// A database driver package `db:install` can add.
 final class DriverPackage {
@@ -262,6 +263,18 @@ final class DbInstallCommand extends Command<int> {
       usageException('Name one driver: ${driverPackages.keys.join(', ')}.');
     }
     final root = ProjectPaths.locate().root;
+    return undoUnlessInstalled(
+      root,
+      const [],
+      (written) => _install(root, driver, written),
+    );
+  }
+
+  Future<int> _install(
+    String root,
+    DriverPackage driver,
+    void Function() written,
+  ) async {
     final changed = <String>[];
 
     final pubspec = File(p.join(root, 'pubspec.yaml'));
@@ -331,6 +344,7 @@ final class DbInstallCommand extends Command<int> {
       stdout.writeln('Updated $line');
     }
     if (argResults!['get'] == true) {
+      written();
       final dart = Platform.resolvedExecutable;
       final get = await Process.run(dart, [
         'pub',

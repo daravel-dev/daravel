@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/database/postgres/pg_client.dart';
 import 'package:daravel/src/database/postgres/pg_connection.dart';
+import 'package:daravel/src/database/postgres/pg_errors.dart';
 import 'package:daravel/src/database/postgres/pg_shared_reads.dart';
 import 'package:daravel/src/database/postgres/pg_statement.dart';
 import 'package:daravel/src/database/query/sql_tokens.dart';
@@ -473,11 +474,72 @@ void main() {
     }
   });
 
+  // The first takes a short way of its own through the driver.
+  for (final (how, waits) in [('at once', false), ('after a wait', true)]) {
+    test('A connection lost before a kept statement could be sent again is an '
+        'outage to one that got it $how', () async {
+      final server = _Server();
+      final driver = await open(server, shared: 0);
+      for (var i = 0; i < 4; i++) {
+        expect(await ask(driver, i), i);
+      }
+      server.ends[7] = ((_) => Reply.error('26000', 'it does not exist'), 1);
+      Future<Object?>? before;
+      if (waits) {
+        server.hold();
+        before = ask(driver, 6);
+        await until(() => server.asked.contains(6));
+      }
+      final told = all([ask(driver, 7)]);
+      server.open();
+      await before;
+      expect(await told, [
+        isA<DatabaseUnreachableException>().having(
+          (e) => '${e.previous}',
+          'previous',
+          contains(pgNotSentAgain),
+        ),
+      ]);
+      expect(await ask(driver, 8), 8);
+    });
+  }
+
+  test('An answer that cannot be read shows nothing of the one before it, and '
+      'words of a pooler in its rows are none', () async {
+    final server = _Server();
+    final driver = await open(server);
+    server.hold();
+    final first = ask(driver, 99);
+    await until(() => server.asked.length == 1);
+    final reads = all([for (var i = 0; i < 3; i++) ask(driver, i)]);
+    // A `bytea` that somebody else has saved.
+    final value = [...Reply.pooler('server conn crashed? of another').skip(5)];
+    server.answers[0] = (right) => [
+      for (final message in _split(right))
+        ...switch (String.fromCharCode(message.first)) {
+          'T' => Reply.columns({'n': 17}),
+          'D' => Reply.row([value]),
+          _ => message,
+        },
+      ...Reply.message('?', utf8.encode('of another')),
+    ];
+    server.open();
+    expect(await first, 99);
+    final got = await reads;
+    expect(got[0], value);
+    for (final error in got.skip(1)) {
+      expect(error, isA<Exception>());
+      expect('$error', isNot(contains('of another')));
+      expect('$error', contains('not the PostgreSQL protocol'));
+    }
+  });
+
   test('A lost answer is seen at once, whatever the statements around it '
       'close: named, new and nameless ones', () async {
     // Statements of their own, which the server answers all alike.
     String shape(int i) => '$read WHERE $i = $i';
     for (var lost = 0; lost < 6; lost++) {
+      var alone = 0;
       for (var shift = 0; shift < 6; shift++) {
         final server = _Server();
         final driver = await open(server);
@@ -506,10 +568,18 @@ void main() {
           ..answers[order[lost]] = ((_) => const [])
           ..open();
         expect(await first, 99);
-        if (lost == 5) {
-          // Nothing comes after it that could tell.
-          await Future<void>.delayed(const Duration(milliseconds: 50));
+        var isTold = false;
+        reads.whenComplete(() => isTold = true).ignore();
+        await until(() => isTold || server.asked.contains(order[lost]));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        if (!isTold && server.asked.last == order[lost]) {
+          // Nothing comes after it that could tell: it is the last, or a machine
+          // that is late has made the statements long, and each runs alone.
           server.drop();
+          if (lost < 5) {
+            expect(++alone, lessThan(30), reason: 'lost $lost, shift $shift');
+            shift--; // What comes after it has to tell, so once more.
+          }
         }
         final got = await reads.timeout(const Duration(seconds: 9));
         for (final (at, value) in got.indexed) {
@@ -518,7 +588,15 @@ void main() {
             at < lost
                 ? order[at]
                 : anyOf(
-                    isA<Exception>(),
+                    // Seen by what came after it, or by the end of the
+                    // connection, and not by a time that was over.
+                    predicate(
+                      (got) => '$got'.contains(
+                        RegExp('not the PostgreSQL protocol|has been closed'),
+                      ),
+                      'an answer in the place of another, or none any more',
+                    ),
+                    isA<DatabaseUnreachableException>(),
                     // On a machine that is late a statement counts as long and
                     // runs alone: not sent yet, it goes to a new connection.
                     predicate(
@@ -752,9 +830,10 @@ void main() {
       const trip = Duration(milliseconds: 80);
       final server = _Server();
       await open(server);
+      var sent = 0;
       final driver = PostgresDriver(
         host: '127.0.0.1',
-        port: await farAway(server.port, trip),
+        port: await farAway(server.port, trip, onSent: () => sent++),
         database: 'd',
         username: 'u',
         maxConnections: 2,
@@ -766,15 +845,22 @@ void main() {
       for (var i = 0; i < 2; i++) {
         await all([ask(driver, 1), ask(driver, 2)]);
       }
-      server.asked.clear();
-      final watch = Stopwatch()..start();
-      expect(await all([for (var i = 0; i < 40; i++) ask(driver, i)]), [
-        for (var i = 0; i < 40; i++) i,
-      ]);
-      expect(server.asked, hasLength(40));
-      expect(server.cancels, 0);
-      // Alone they would take 20 trips.
-      expect(watch.elapsed, lessThan(trip * 10));
+      // A read that was held up runs alone for a while, also when it was this
+      // machine that halted: then the next round shows it.
+      for (var round = 0; round < 5; round++) {
+        server.asked.clear();
+        sent = 0;
+        expect(await all([for (var i = 0; i < 40; i++) ask(driver, i)]), [
+          for (var i = 0; i < 40; i++) i,
+        ]);
+        expect(server.asked, hasLength(40));
+        expect(server.cancels, 0);
+        if (sent < 20) {
+          break;
+        }
+      }
+      // Alone each would be sent after the answer before it: 40.
+      expect(sent, lessThan(20));
     });
 
     test('is left alone when the server has no other connection to give: there '
@@ -1072,6 +1158,65 @@ void main() {
       passedOn.complete();
       server.open();
       expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+    });
+
+    test('and is hit by a late cancel each time it runs, of three that were '
+        'sent on its connection: nobody is told of that', () async {
+      final server = _Server();
+      final driver = await open(
+        server,
+        pool: 2,
+        connectTimeout: const Duration(milliseconds: 100),
+      );
+      server
+        ..hold()
+        ..heedsCancel = false
+        ..passesOn = Completer<void>();
+      final heads = [ask(driver, 0), ask(driver, 1)];
+      await until(() => server.asked.length == 2);
+      final batch = [for (var i = 0; i < 8; i++) ask(driver, 10 + i)];
+      server.release();
+      await all(heads);
+      await until(() => server.asked.length == 10);
+      // One line. The server answers nothing to a cancel, which then may still
+      // come, and each but the last has others behind it.
+      for (final (cancels, held) in [
+        {10, 12, 14, 16},
+        {12, 14, 16},
+        {14, 16},
+      ].indexed) {
+        server.holdOnly(held);
+        await until(() => server.cancels == cancels + 1);
+      }
+      server
+        ..cancelHeld()
+        ..holdOnly({14});
+      for (var runs = 2; runs <= 3; runs++) {
+        await until(() => server.asked.where((n) => n == 14).length == runs);
+        server.cancelHeld();
+      }
+      await until(() => server.asked.where((n) => n == 14).length == 4);
+      server.open();
+      expect(await all(batch), [for (var i = 0; i < 8; i++) 10 + i]);
+      server.passesOn!.complete();
+    });
+
+    test('and is hit once more on its third run, as its connection ends, runs '
+        'on another', () async {
+      final (server, driver, batch) = await run();
+      final passedOn = server.passesOn = Completer<void>();
+      await until(() => server.asked.length == 9);
+      server.cancelHeld();
+      await until(() => server.asked.length == 10);
+      server
+        ..endsAfterCancel = const []
+        ..cancelHeld();
+      await until(() => server.asked.length == 11);
+      passedOn.complete();
+      server.open();
+      expect(await all(batch), [for (var i = 0; i < 6; i++) 10 + i]);
+      expect(server.asked.where((n) => n == 10), hasLength(4));
+      expect(await ask(driver, 7), 7);
     });
 
     test(

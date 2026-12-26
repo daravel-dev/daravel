@@ -63,6 +63,7 @@ final class ValidationContext {
     this.container,
     this.locale = 'en',
     this.numeric = false,
+    this.isArray = false,
     this.booleans = const <String>{},
     this.attributeNames = const <String, String>{},
     this.memo,
@@ -168,6 +169,9 @@ final class ValidationContext {
   /// size rules (`min`, `max`, `between`, `size`) measure a string by its
   /// numeric value, as Laravel does.
   final bool numeric;
+
+  /// FROZEN: whether the attribute also carries an `array` rule (1.34).
+  final bool isArray;
 
   /// Concrete attribute path (`items.2.id`).
   final String attribute;

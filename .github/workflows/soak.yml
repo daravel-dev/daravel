@@ -1,0 +1,92 @@
+name: Soak
+
+# Scene 5 of bench/storm for an hour on each engine, once a week: the server as
+# in production under a steady mix of requests, with PostgreSQL and Redis. It
+# ends red when the resident memory, the open files, the connections of the
+# database or the p99 of the last quarter are above those of the second by more
+# than the second quarter's own spread and still rise in the second half
+# (bench/storm/README.md, "The soak of every week", says what such a run can show
+# on a free runner and what not), when a request got no answer, or when a write
+# was lost.
+#
+# Free runners only: 4 virtual cores, two for the server, one for the database
+# and Redis, one for the load. The rate is a fixed one: half of what the server
+# can do, measured in the first seconds of a machine that others use too, would
+# be another load every week.
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes for each engine
+        default: "60"
+      plant:
+        description: "A fault it has to find: map, listener, files, connections, latency (several with a comma)"
+        default: ""
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: false
+
+# The job only reads the repository (actions/checkout). The artifact action
+# uses the runner's own Actions token, which these permissions do not limit.
+permissions:
+  contents: read
+
+# Named, so that GitHub sets pipefail: the code of storm.sh goes through `tee`,
+# and without it every soak is green.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  soak:
+    name: Soak (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    # The build and the check of the writes come on top of the hour.
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [native, io]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Self-test of the verdict
+        run: python3 -I bench/storm/soak.py
+
+      - name: Soak
+        env:
+          MINUTES: ${{ github.event.inputs.minutes || '60' }}
+          PLANT: ${{ github.event.inputs.plant }}
+          ENGINE: ${{ matrix.engine }}
+          WORK: ${{ runner.temp }}/soak
+        run: |
+          args=(--engine "$ENGINE" --scenes 5 --soak-minutes "$MINUTES" --rate 1000 --work "$WORK")
+          if [ -n "$PLANT" ]; then args+=(--server-env "STORM_PLANT=$PLANT"); fi
+          code=0
+          bench/storm/storm.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/soak.log" || code=$?
+          {
+            echo "### Soak on $ENGINE, $MINUTES minutes"
+            sed -n '/^| Scene | Promise/,$p' "$RUNNER_TEMP/soak.log"
+            echo
+            echo '```'
+            grep -E '^[0-9:]{8} +note ' "$RUNNER_TEMP/soak.log" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+
+      - name: Upload the samples
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: soak-${{ matrix.engine }}-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/soak.log
+            ${{ runner.temp }}/soak/results/*.json
+            ${{ runner.temp }}/soak/results/*.log
+          if-no-files-found: ignore
+          retention-days: 90
