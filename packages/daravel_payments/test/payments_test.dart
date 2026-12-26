@@ -127,6 +127,15 @@ void main() {
     });
   });
 
+  test('minor units round like the decimal amount stored for the order', () {
+    expect(toMinorUnits(1.005, 'USD'), 101);
+    expect(toMinorUnits(-0.145, 'usd'), -15);
+    expect(toMinorUnits(1.0049999999999997, 'USD'), 100);
+    expect(toMinorUnits(9.995, 'USD'), 1000);
+    expect(toMinorUnits(1e-7, 'USD'), 0);
+    expect(toMinorUnits(1.005, 'JPY'), 1);
+  });
+
   group('requests to the gateways', () {
     late Application app;
     setUp(() async {
