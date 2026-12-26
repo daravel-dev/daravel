@@ -289,7 +289,7 @@ class MySQLConnection {
   /// By default after connection is established, this library executes query to switch connection charset and collation:
   ///
   /// ```
-  /// SET @@collation_connection=$_collation, @@character_set_client=utf8mb4, @@character_set_connection=utf8mb4, @@character_set_results=utf8mb4
+  /// SET @@collation_connection=$_collation, @@character_set_client=utf8mb4, @@character_set_connection=utf8mb4, @@character_set_results=utf8mb4, @@autocommit=1
   /// ```
   ///
   /// [queueConcurrentCalls] (default true): concurrent callers wait for
@@ -442,10 +442,11 @@ class MySQLConnection {
       await _readyCompleter!.future.timeout(remaining());
       _readyCompleter = null;
 
-      // set connection charset
+      // set connection charset, and autocommit, which the server's own
+      // settings may have turned off
       if (setCharsetOnConnect) {
         await execute(
-          'SET @@collation_connection=$_collation, @@character_set_client=utf8mb4, @@character_set_connection=utf8mb4, @@character_set_results=utf8mb4',
+          'SET @@collation_connection=$_collation, @@character_set_client=utf8mb4, @@character_set_connection=utf8mb4, @@character_set_results=utf8mb4, @@autocommit=1',
         ).timeout(remaining());
       }
     } catch (error) {

@@ -154,6 +154,9 @@
   "query SET @@collation_connection=utf8mb4_unicode_ci, @@character_set_client=utf8mb4, @@character_set_connection=utf8mb4, @@character_set_results=utf8mb4": [
    "BwAAAQAAAAIAAAA="
   ],
+  "query SET @@collation_connection=utf8mb4_unicode_ci, @@character_set_client=utf8mb4, @@character_set_connection=utf8mb4, @@character_set_results=utf8mb4, @@autocommit=1": [
+   "BwAAAQAAAAIAAAA="
+  ],
   "query SET SESSION innodb_lock_wait_timeout = 29": [
    "BwAAAQAAAAIAAAA="
   ],
