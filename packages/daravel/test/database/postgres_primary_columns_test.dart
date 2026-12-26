@@ -37,5 +37,6 @@ void main() {
     expect(await keys('v INT UNIQUE, "Id" SERIAL PRIMARY KEY'), ['Id']);
     expect(await keys('a INT, b INT, c INT, PRIMARY KEY (c, a)'), ['a', 'c']);
     expect(await keys('a INT UNIQUE NOT NULL, b INT'), isEmpty);
+    expect(await keys('a INT, b TEXT, PRIMARY KEY (a) INCLUDE (b)'), ['a']);
   }, skip: url == null || url.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 }
