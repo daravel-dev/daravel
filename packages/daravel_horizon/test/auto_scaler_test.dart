@@ -157,6 +157,22 @@ void main() {
       expect(d.perQueue.values.fold(0, (a, b) => a + b) + d.shared, d.total);
     });
 
+    test('a large share leaves a worker for each other busy queue', () {
+      const third = QueueName('third');
+      final d = decide(
+        ScalingInput(
+          plan: plan(min: 3, max: 3, queues: const [high, low, third]),
+          queues: const [
+            QueueLoad(queue: high, size: 4, targetWait: Duration(seconds: 1)),
+            QueueLoad(queue: low, size: 1),
+            QueueLoad(queue: third, size: 1),
+          ],
+        ),
+        const ScalingState(workers: 3),
+      );
+      expect(d.perQueue, {'high': 1, 'default': 1, 'third': 1});
+    });
+
     test('rates are smoothed across evaluations', () {
       final first = decide(
         ScalingInput(

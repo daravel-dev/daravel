@@ -236,19 +236,29 @@ ScalingDecision decide(ScalingInput input, ScalingState previous) {
 ) {
   final perQueue = {for (final q in queues) q: 0};
   final sum = need.values.fold(0, (a, b) => a + b);
-  var left = total;
-  if (sum > 0) {
-    for (final q in queues) {
-      final share = (total * (need[q] ?? 0)) ~/ sum;
-      final given = share > left ? left : share;
-      perQueue[q] = given;
-      left -= given;
-    }
-  }
   final busy = {
     for (final load in loads)
       if (load.size > 0) load.queue.value,
   };
+  var left = total;
+  // When all busy queues fit, count one worker towards each share before
+  // a large share can use up the pool. Otherwise keep the priority order.
+  if (busy.length <= total) {
+    for (final q in perQueue.keys) {
+      if (busy.contains(q)) {
+        perQueue[q] = 1;
+        left--;
+      }
+    }
+  }
+  if (sum > 0) {
+    for (final q in queues) {
+      final share = (total * (need[q] ?? 0)) ~/ sum;
+      final extra = (share - perQueue[q]!).clamp(0, left);
+      perQueue[q] = perQueue[q]! + extra;
+      left -= extra;
+    }
+  }
   for (final q in queues) {
     if (left == 0) {
       break;
