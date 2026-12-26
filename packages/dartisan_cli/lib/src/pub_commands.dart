@@ -10,6 +10,7 @@ import 'package:yaml/yaml.dart' show loadYaml;
 import 'db_install.dart';
 import 'generator.dart';
 import 'package_registry.dart';
+import 'undo_install.dart';
 import 'upgrade_command.dart' show DartRunner, runDart;
 
 /// The packages of [pubspec] and their constraints, from `dependencies`
@@ -669,8 +670,12 @@ final class PubAddCommand extends Command<int> {
   bool get _ask => argResults!['yes'] != true && _prompter.interactive;
 
   @override
-  Future<int> run() async {
+  Future<int> run() {
     final root = ProjectPaths.locate().root;
+    return undoUnlessInstalled(root, const [], () => _add(root));
+  }
+
+  Future<int> _add(String root) async {
     final names = argResults!.rest;
     final chosen = <PackageManifest>[];
     final community = <String>[];

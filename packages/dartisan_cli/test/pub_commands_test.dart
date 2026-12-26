@@ -173,8 +173,10 @@ dependency_overrides:
   group('commands in a project', () {
     late Directory project;
     late List<List<String>> dartCalls;
+    late int pubExit;
 
     setUp(() async {
+      pubExit = 0;
       project = await Directory.systemTemp.createTemp('pub_add_');
       final files = newProjectFiles(
         package: 'shop',
@@ -220,7 +222,7 @@ dependency_overrides:
             prompter: prompter ?? FakePrompter(interactive: false),
             dart: (arguments, {workingDirectory}) async {
               dartCalls.add(arguments);
-              return 0;
+              return arguments.first == 'pub' ? pubExit : 0;
             },
           ),
         );
@@ -297,6 +299,63 @@ dependency_overrides:
       expect(said, contains('daravel_permission is already installed'));
       expect([for (final f in files) read(f)], snapshot);
       expect(dartCalls, isEmpty);
+    });
+
+    test('a failed pub get leaves the project as it was', () async {
+      const files = [
+        'pubspec.yaml',
+        'bootstrap/app.dart',
+        'bootstrap/migrations.dart',
+        'bootstrap/commands.dart',
+        '.env.example',
+      ];
+      final before = [for (final f in files) read(f)];
+      // As when the package is not on pub.dev in this version yet.
+      pubExit = 69;
+      final (code, output) = await dartisan(['pub:add', 'rbac', 's3']);
+      expect(code, 69);
+      expect([for (final f in files) read(f)], before);
+      expect(output, contains('Nothing installed'));
+      expect(output, contains('pubspec.yaml'));
+      expect(output, isNot(contains('Next:')));
+
+      // A package of pub.dev that is not there undoes the others too.
+      final (typo, _) = await dartisan(['pub:add', '--yes', 'rbac', 'typo']);
+      expect(typo, 69);
+      expect([for (final f in files) read(f)], before);
+
+      // Once the package is there, the same command installs it.
+      pubExit = 0;
+      final (again, _) = await dartisan(['pub:add', 'rbac', 's3']);
+      expect(again, 0);
+      expect(read('pubspec.yaml'), contains('daravel_s3: ^$daravelVersion'));
+    });
+
+    test('so do db:install and redis:install', () async {
+      // `dart pub get` itself runs here: it refuses this path at once.
+      File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync(
+        read('pubspec.yaml').replaceFirst(
+          'dependencies:\n',
+          'dependencies:\n  nowhere:\n    path: nowhere\n',
+        ),
+      );
+      const files = ['pubspec.yaml', 'bootstrap/app.dart', '.env.example'];
+      final before = [for (final f in files) read(f)];
+      for (final command in [
+        ['db:install', 'pgsql'],
+        ['redis:install', '--docker'],
+        ['pub:add', 's3', 'redis'],
+      ]) {
+        final (code, output) = await dartisan(command);
+        expect(code, isNot(0), reason: '$command');
+        expect(output, contains('Nothing installed'), reason: '$command');
+        expect([for (final f in files) read(f)], before, reason: '$command');
+        expect(
+          File(p.join(project.path, 'docker-compose.yml')).existsSync(),
+          isFalse,
+          reason: 'made by redis:install --docker',
+        );
+      }
     });
 
     group('in a project on a local checkout', () {

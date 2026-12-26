@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'db_install.dart';
 import 'generator.dart';
 import 'pub_commands.dart' show addPathDependency, checkoutNeeds, daravelPath;
+import 'undo_install.dart';
 
 const DriverPackage _redis = DriverPackage(
   package: 'daravel_redis',
@@ -109,8 +110,12 @@ final class RedisInstallCommand extends Command<int> {
       'Add Redis or Valkey (daravel_redis) for several servers.';
 
   @override
-  Future<int> run() async {
+  Future<int> run() {
     final root = ProjectPaths.locate().root;
+    return undoUnlessInstalled(root, composeFiles, () => _install(root));
+  }
+
+  Future<int> _install(String root) async {
     final changed = <String>[];
     void update(String path, String Function(String text) change, String why) {
       final file = File(p.join(root, path));
