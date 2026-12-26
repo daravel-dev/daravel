@@ -240,8 +240,13 @@ void main() {
         expect(await rows().pluck('meta->lang'), ['id', 'en']);
         expect(await rows().pluck('json_rows.meta->lang'), ['id', 'en']);
         expect(await rows().pluck('meta->lang as l'), ['id', 'en']);
+        expect(await rows().pluck('meta->lang AS l'), ['id', 'en']);
         expect(await rows().pluck('meta->lang', 'id'), {1: 'id', 2: 'en'});
         expect(await rows().pluck('name', 'meta->lang'), {
+          'id': 'a',
+          'en': 'b',
+        });
+        expect(await rows().pluck('name AS n', 'meta->lang  As  l'), {
           'id': 'a',
           'en': 'b',
         });

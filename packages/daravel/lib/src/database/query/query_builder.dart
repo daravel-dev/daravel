@@ -1395,20 +1395,29 @@ final class QueryBuilder {
     final value = _namedPath(column, 'pluck_value');
     final by = key == null ? null : _namedPath(key, 'pluck_key');
     final rows = await clone().select([value, ?by])._get();
-    final columnName = value.split(' as ').last.split('.').last;
+    final columnName = _nameInRow(value);
     if (by == null) {
       return [for (final row in rows) row[columnName]];
     }
-    final keyName = by.split(' as ').last.split('.').last;
+    final keyName = _nameInRow(by);
     return {for (final row in rows) row[keyName]: row[columnName]};
   }
 
   /// [column] as [name] when it is a JSON path (`meta->lang`) without an
   /// alias: each database names the column of a path in its own way.
   static String _namedPath(String column, String name) =>
-      column.contains('->') && !column.contains(' as ')
+      column.contains('->') && !_as.hasMatch(column)
       ? '$column as $name'
       : column;
+
+  /// What a row calls [column]: its alias, or its name without the table.
+  static String _nameInRow(String column) {
+    final parts = column.split(_as);
+    return parts.length > 1 ? parts.last.trim() : column.split('.').last;
+  }
+
+  /// The word before an alias, as [QueryGrammar] reads it.
+  static final RegExp _as = RegExp(r'\s+as\s+', caseSensitive: false);
 
   /// Whether any row matches.
   Future<bool> exists() async {
