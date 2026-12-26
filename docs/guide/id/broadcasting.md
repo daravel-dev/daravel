@@ -414,7 +414,7 @@ Laravel mem-broadcast lewat Daravel dengan cara yang sama:
 Daravel, dan app id, key, serta secret yang sama. Daravel mengecek tanda
 tangan request seperti Pusher, dan juga menolak request yang timestamp-nya
 meleset lebih dari sepuluh menit, sehingga request yang tersadap tidak bisa
-diputar ulang (Reverb tidak mengecek waktunya).
+diputar ulang (Laravel Reverb 1.15 punya batas yang sama).
 
 ## Channel cache dan channel terenkripsi
 <!-- sha256:0c3474357342 -->
