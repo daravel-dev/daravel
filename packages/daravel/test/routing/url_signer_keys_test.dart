@@ -32,6 +32,28 @@ void main() {
         '/download/report.pdf?expires=4102444800&v=2&signature='
         '83d6a2d1a220cdb1a3d22b6574a33b4f2abc3668ab017fa78f3af18b25896409';
 
+    // URL::signedRoute(..., absolute: false) of Laravel 12.75, which writes a
+    // `|` in a path as it is and one in the query as `%7C`.
+    test('a path with a | that Laravel signed verifies', () {
+      final signer = UrlSigner.fromAppKey(
+        'base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=',
+      );
+      const signature =
+          '5cf5b49a984980bf82b4478b9391565f8608d2a1248a15ae77eb51a26b0e2733';
+      for (final path in ['/files/a|b.pdf', '/files/a%7Cb.pdf']) {
+        expect(
+          signer.verify(Uri.parse('$path?x=1%7C2&signature=$signature')),
+          isTrue,
+          reason: path,
+        );
+      }
+      expect(
+        signer.verify(Uri.parse('/files/a|c.pdf?x=1%7C2&signature=$signature')),
+        isFalse,
+      );
+      expect(signer.verify(Uri.parse(signer.sign('/files/a|b.pdf'))), isTrue);
+    });
+
     test('a URL Laravel signed verifies', () {
       expect(keyA, 'base64:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=');
       final signer = UrlSigner.fromAppKey(keyA);

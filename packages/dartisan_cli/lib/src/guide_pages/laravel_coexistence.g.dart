@@ -123,8 +123,9 @@ language. Daravel keeps the intent and changes the mechanism:
 `serialize()` text and Daravel JSON. A value the other side wrote is a cache miss
 here (under a key of the JWT denylist or of `.idempotent()`, which only Daravel
 writes, it refuses the request; the entry of maintenance mode is
-[read](deployment.md#several-servers)), and with the same key each would overwrite
-the other's value. The locks of queued jobs (unique jobs, `WithoutOverlapping`,
+[read](deployment.md#several-servers)), but Laravel answers one that Daravel wrote
+with an error (`unserialize(): Error at offset 0`), and with the same key each
+would overwrite the other's value. The locks of queued jobs (unique jobs, `WithoutOverlapping`,
 debounce) are cache entries too, under Laravel's own key names
 (`laravel_unique_job:<job>:<id>` after the prefix), and the two applications see
 each other's locks only with the same `CACHE_PREFIX`. So the prefix is a choice

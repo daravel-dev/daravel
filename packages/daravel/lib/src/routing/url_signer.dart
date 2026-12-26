@@ -228,10 +228,19 @@ final class UrlSigner {
     if (bound == null) {
       return false;
     }
-    final data = utf8.encode(bound);
-    for (final hmac in _verifiers) {
-      if (_constantTimeEquals(hmac.convert(data).toString(), signature)) {
-        return true;
+    // Laravel leaves a `|` in the path it signs, and [Uri] escapes it.
+    final question = bound.indexOf('?');
+    final path = question < 0 ? bound : bound.substring(0, question);
+    final signed = [
+      bound,
+      if (path.contains('%7C'))
+        path.replaceAll('%7C', '|') + bound.substring(path.length),
+    ];
+    for (final data in signed.map(utf8.encode)) {
+      for (final hmac in _verifiers) {
+        if (_constantTimeEquals(hmac.convert(data).toString(), signature)) {
+          return true;
+        }
       }
     }
     return false;
