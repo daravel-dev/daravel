@@ -612,6 +612,9 @@ Future<UploadedFile> _writeFile(
 }) async {
   final path = '${directory.path}/${_tempName()}';
   final sink = File(path).openWrite();
+  // A write that fails is thrown by close, below. Left alone it is an error of
+  // the zone, which stands for a body that broke off: the client got a 400.
+  sink.done.ignore();
   final header = BytesBuilder();
   var size = 0;
   // What the disk has not taken yet is held in memory: a body that comes
