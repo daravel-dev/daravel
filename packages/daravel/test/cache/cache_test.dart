@@ -291,6 +291,21 @@ void main() {
       },
     );
 
+    test('database: a lock for no time is free at once', () async {
+      await app.run(() async {
+        // Within a second: the end of a lock is rounded up to a whole one.
+        Clock.fake(DateTime.utc(2026, 1, 1, 0, 0, 0, 400));
+        addTearDown(Clock.restore);
+        final store = DatabaseStore(App.make<DatabaseManager>());
+        expect(await store.acquireLock('none', 'a', Duration.zero), isTrue);
+        expect(await store.lockOwner('none'), isNull);
+        const second = Duration(seconds: 1);
+        expect(await store.acquireLock('none', 'b', second), isTrue);
+        expect(await store.refreshLock('none', 'b', -second), isTrue);
+        expect(await store.lockOwner('none'), isNull);
+      });
+    });
+
     test('remember computes once under concurrency (stampede guard)', () async {
       await app.run(() async {
         var computed = 0;

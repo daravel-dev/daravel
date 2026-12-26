@@ -2379,8 +2379,9 @@ final class DatabaseStore
   /// up, unlike [_expiration] and Laravel's own: from the second that has begun
   /// a lock would end up to one second before its owner's work may, and
   /// another would hold it as well.
-  static int _lockEnd(Duration ttl) =>
-      (Clock.now().toUtc().add(ttl).microsecondsSinceEpoch / 1000000).ceil();
+  static int _lockEnd(Duration ttl) => ttl <= Duration.zero
+      ? _now
+      : (Clock.now().toUtc().add(ttl).microsecondsSinceEpoch / 1000000).ceil();
 
   Future<Map<String, Object?>?> _row(String key, {bool lock = false}) async {
     final query = db.table(table, connection: connection).where('key', key);
