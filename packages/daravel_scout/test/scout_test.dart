@@ -60,6 +60,21 @@ final class FullText extends Model with Searchable {
   List<String> get searchUsingFullText => const ['body'];
 }
 
+final class Kept extends Model with Searchable {
+  static final ModelDefinition<Kept> definition = ModelDefinition<Kept>(
+    table: 'posts',
+    factory: Kept.new,
+    timestamps: false,
+    softDeletes: true,
+  );
+
+  @override
+  ModelDefinition<Kept> get modelDefinition => definition;
+
+  @override
+  Map<String, Object?> toSearchableArray() => const {'title': null};
+}
+
 final class NoColumns extends Model with Searchable {
   static final ModelDefinition<NoColumns> definition =
       ModelDefinition<NoColumns>(
@@ -271,6 +286,28 @@ void main() {
       final other = await DB.table('posts').where('id', 2).first();
       expect(written!['embedding'], isNotNull);
       expect(other!['embedding'], isNull);
+    });
+  });
+
+  test('soft deleted models are found when the query takes them', () async {
+    await app.run(() async {
+      await DB.statement('ALTER TABLE posts ADD COLUMN deleted_at TEXT');
+      await (await Kept.definition.query().findOrFail(1)).delete();
+      ScoutBuilder<Kept> search() => Scout.search(Kept.definition, 'tips');
+      expect(await search().keys(), [2]);
+      expect(await search().constrain((q) => q.withTrashed()).keys(), [2, 1]);
+      expect(await search().constrain((q) => q.onlyTrashed()).keys(), [1]);
+    });
+  });
+
+  test('makeSearchable fills the vectors of a table in chunks', () async {
+    await app.run(() async {
+      Scout.embedder = (texts) async => [
+        for (final text in texts) [text.length.toDouble(), 1],
+      ];
+      await Post.definition.query().chunkById(3, Scout.makeSearchable);
+      final empty = DB.table('posts').whereNull('embedding');
+      expect(await empty.count(), 0);
     });
   });
 

@@ -52,6 +52,11 @@ and `constrain` for more of the database query.
 and MySQL or MariaDB `MATCH`. `fullTextOptions` sets the `mode` and, on PostgreSQL,
 the `language` (`english`), both of the match and of the order. SQLite has no full text search, so a full text column throws there.
 
+There is no `scout:import` and no `scout:flush`: rows are searched where they are,
+so there is no index to fill or to empty, and with Scout's `database` engine
+`scout:flush` does nothing either. Models that are soft deleted are left out;
+`constrain((q) => q.withTrashed())` finds them too, as Scout's `withTrashed` does.
+
 On PostgreSQL a row does not match when one of several full text columns is
 `NULL`, even if another holds the word, as in Laravel: the index on the joined
 columns only serves this form of the condition. Make the columns
@@ -82,6 +87,10 @@ final both = await Scout.search(
   'deploying apps',
 ).hybrid(textWeight: 1, semanticWeight: 2).get();
 ```
+
+What `scout:import` does for this engine in Laravel is to write the vectors of the
+rows that are there already; here that is one line, in a command of yours or in a
+migration: `await Post.definition.query().chunkById(500, Scout.makeSearchable);`.
 
 `semantic` keeps rows at least that alike (0.6 by default), nearest first.
 `hybrid` fuses the text and the meaning ranks with reciprocal rank fusion, as Scout
