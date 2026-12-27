@@ -1648,11 +1648,7 @@ final class Request {
   /// (`TransformsRequest::$maxKeyBytes`).
   Map<String, Object?> _transform(Map<String, Object?> fields, [int from = 0]) {
     var beyond = 0;
-    String? below(String? key, Object? child) {
-      if (key == null) {
-        return null;
-      }
-      final path = key.isEmpty ? '$child' : '$key.$child';
+    String? keyOf(String path) {
       if (path.length > _longestKey) {
         return null;
       }
@@ -1663,6 +1659,9 @@ final class Request {
       }
       return path;
     }
+
+    String? below(String? key, Object? child) =>
+        key == null ? null : keyOf('$key.$child');
 
     Object? walk(Object? value, String? key) {
       if (value is Map<Object?, Object?>) {
@@ -1683,7 +1682,10 @@ final class Request {
       return current;
     }
 
-    return walk(fields, '')! as Map<String, Object?>;
+    return {
+      for (final MapEntry(:key, :value) in fields.entries)
+        key: walk(value, keyOf(key)),
+    };
   }
 
   /// Dot-notation input lookup across body and query (`user.email`).

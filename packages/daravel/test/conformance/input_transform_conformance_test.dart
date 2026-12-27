@@ -132,4 +132,35 @@ void main() {
       'password_confirmation',
     });
   });
+
+  test(
+    'an empty key is a key of the path (TransformsRequest::cleanArray)',
+    () async {
+      final keys = <String>[];
+      final request =
+          post({
+            '': {
+              'password': ' a ',
+              '': {'x': 'b'},
+            },
+            'items': {
+              '': {'id': 'c'},
+            },
+          })..addInputTransformer((key, value) {
+            keys.add(key);
+            return value;
+          });
+      await run(const TrimStringsMiddleware(), request);
+      final input = await request.all();
+      expect(keys, ['.password', '..x', 'items..id']);
+      expect(
+        (input['']! as Map<String, Object?>)['password'],
+        'a',
+        reason: '`.password` is not `password`',
+      );
+      final top = post({'': ' a '});
+      await run(const TrimStringsMiddleware(except: {''}), top);
+      expect(await top.all(), {'': ' a '});
+    },
+  );
 }
