@@ -461,7 +461,9 @@ tidak pernah nilai input-nya.
 Body `multipart/form-data` di-parse saat datang: field menjadi input seperti
 form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
 dan muncul sebagai `UploadedFile`. Nama seperti `photos[]` dan
-`user[avatar]` bersarang seperti di Laravel.
+`user[avatar]` bersarang seperti di Laravel. Server yang di-kill meninggalkan
+file milik request-nya di `daravel-uploads` dalam direktori sementara sistem;
+server berikutnya yang dijalankan menghapus yang lebih tua dari satu hari.
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart

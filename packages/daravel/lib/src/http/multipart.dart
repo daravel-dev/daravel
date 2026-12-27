@@ -589,9 +589,37 @@ Future<MultipartBody> _parse(
   return MultipartBody(buildInput(pairs), files);
 }
 
+Directory _uploadDirectory() =>
+    Directory('${Directory.systemTemp.path}/daravel-uploads');
+
 Directory _defaultTempDirectory() =>
-    Directory('${Directory.systemTemp.path}/daravel-uploads')
-      ..createSync(recursive: true);
+    _uploadDirectory()..createSync(recursive: true);
+
+/// Deletes the uploads that servers which were killed left behind: the files
+/// with a name of [_tempName] that nobody has written to for a day. All
+/// servers of the machine share the directory, so a younger one may be in use;
+/// and whatever has another name is not ours. Never fails: what cannot be
+/// deleted stays.
+@internal
+Future<void> sweepUploads() async {
+  try {
+    final before = DateTime.now().subtract(const Duration(days: 1));
+    await for (final entry in _uploadDirectory().list(followLinks: false)) {
+      if (entry is! File || !_ownName.hasMatch(entry.uri.pathSegments.last)) {
+        continue;
+      }
+      try {
+        if ((await entry.lastModified()).isBefore(before)) {
+          await entry.delete();
+        }
+      } on FileSystemException {
+        // Another server took it first, or it is another user's.
+      }
+    }
+  } on FileSystemException {
+    // No directory: nothing was uploaded yet.
+  }
+}
 
 Future<String> _readField(_Parts parts, MimeMultipart part, int limit) async {
   final value = BodyChunks();
@@ -839,3 +867,6 @@ final Random _random = Random.secure();
 String _tempName() =>
     'upload-${DateTime.now().microsecondsSinceEpoch}-'
     '${_random.nextInt(1 << 32).toRadixString(16)}';
+
+/// The names that [_tempName] gives.
+final RegExp _ownName = RegExp(r'^upload-[0-9]{16}-[0-9a-f]{1,8}$');

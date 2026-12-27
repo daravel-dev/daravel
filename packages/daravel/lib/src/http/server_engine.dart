@@ -28,6 +28,7 @@ import 'headers.dart';
 import 'http_exceptions.dart';
 import 'kernel.dart';
 import 'line_door.dart';
+import 'multipart.dart';
 import 'request.dart';
 import 'request_framing.dart';
 import 'realtime.dart';
@@ -1092,8 +1093,9 @@ final class ServerEngine {
   /// each once however many servers it runs.
   static final Set<String> _engineWarnings = <String>{};
 
-  /// Whether a server of this isolate logs [ServerTransportInfo.note]: of the
-  /// workers of a process, the first alone does, and not its replacement.
+  /// Whether a server of this isolate logs [ServerTransportInfo.note] and has
+  /// old uploads deleted ([sweepUploads]): of the workers of a process, the
+  /// first alone does, and not its replacement.
   @internal
   static bool tellsChoice = true;
   final Completer<void> _done = Completer<void>();
@@ -2140,6 +2142,9 @@ final class ServerEngine {
         '${_drainDelay.inMilliseconds} ms, so that the requests in flight '
         'keep the rest of the timeout.',
       );
+    }
+    if (tellsChoice) {
+      unawaited(sweepUploads());
     }
     // Made outside that zone, where the caller is: a future hands its
     // error to the listeners of its own error zone only.
