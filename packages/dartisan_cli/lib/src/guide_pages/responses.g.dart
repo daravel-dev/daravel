@@ -72,7 +72,8 @@ final class PostResource extends JsonResource<Post> {
   without calling its function.
 - `ResourceWrapping.wrap('items')` names another key than `data`, for the
   rows of a page too; `ResourceWrapping.disable()` leaves it out, except for
-  a page.
+  a page. The OpenAPI document and the generated Flutter client follow it, so
+  call it where the application is built, not in a request.
 
 ### JSON:API
 

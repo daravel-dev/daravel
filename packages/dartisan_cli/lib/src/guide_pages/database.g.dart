@@ -18,8 +18,15 @@ SQLite and PostgreSQL are built in for now. See [Drivers and
 connections](#drivers-and-connections) for the driver packages and for
 using several databases at once.
 
-On MySQL, results read as in Laravel (`TINYINT(1)` as `0`/`1`, `DECIMAL` and
-`JSON` as strings, dates as `Y-m-d H:i:s`). The session time zone is UTC
+On MySQL, results read as in Laravel: `TINYINT(1)` and `BIT` as the number they
+hold, `DECIMAL` and `JSON` as strings, dates as `Y-m-d H:i:s` with as many
+digits of the second as their column has. Only a `FLOAT` of single precision
+differs, in a query with a binding: it reads as the number it holds,
+`1.100000023841858` for `1.1`, which PHP rounds to six digits. With that number
+`cursorPaginate` and `db:transfer` lose nothing; take a `DOUBLE` or a
+`DECIMAL` for one that is shown.
+
+The session time zone is UTC
 unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
 [Session time zone](#session-time-zone) for what that means for `TIMESTAMP`
 columns, for a Laravel application on the same database and for an upgrade.
@@ -816,9 +823,11 @@ databases.
   later rows (a category whose parent comes after it) or tables that
   reference each other copy too. Their definitions are restored before
   the commit.
-- **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
-  PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
-  and MySQL, so a fraction of a second is not copied there.
+- **Values.** `0`/`1` become booleans on PostgreSQL. A JSON document, a time,
+  an interval or a range of PostgreSQL arrives as the text that PostgreSQL
+  shows, with all its digits. Dates become Laravel's `Y-m-d H:i:s` on SQLite
+  and MySQL, with the fraction of the second that the column keeps (since
+  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column

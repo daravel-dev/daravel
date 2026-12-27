@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:2428c7c2594f -->
+<!-- sha256:498babb969b4 -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -846,7 +846,7 @@ varying`. Index dan foreign key tidak dibandingkan. Dengan
 membuat database); jalankan di terminal.
 
 ### Menyalin data antar-database
-<!-- sha256:27b0f34b4661 -->
+<!-- sha256:53900738052d -->
 
 `dartisan db:transfer` menyalin data aplikasi ke database lain, misalnya
 dari file SQLite yang dipakai saat development ke PostgreSQL:

@@ -19,9 +19,16 @@ SQLite dan PostgreSQL untuk saat ini sudah tertanam. Lihat [Driver dan
 koneksi](#driver-dan-koneksi) untuk paket driver dan untuk memakai beberapa
 database sekaligus.
 
-Di MySQL, hasil query terbaca seperti di Laravel (`TINYINT(1)` sebagai
-`0`/`1`, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
-`Y-m-d H:i:s`). Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
+Di MySQL, hasil query terbaca seperti di Laravel: `TINYINT(1)` dan `BIT`
+sebagai angka isinya, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
+`Y-m-d H:i:s` dengan digit detik sebanyak yang dimiliki kolomnya. Hanya
+`FLOAT` presisi tunggal yang berbeda, dalam query dengan binding: ia terbaca
+sebagai angka yang benar-benar disimpannya, `1.100000023841858` untuk `1.1`,
+yang oleh PHP dibulatkan menjadi enam digit. Dengan angka itu
+`cursorPaginate` dan `db:transfer` tidak kehilangan apa pun; pakai `DOUBLE`
+atau `DECIMAL` untuk angka yang ditampilkan.
+
+Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
 (sampai 1.28.0 mengikuti server): lihat
 [Zona waktu session](#zona-waktu-session) untuk akibatnya pada kolom
 `TIMESTAMP`, pada aplikasi Laravel di database yang sama, dan pada upgrade.
@@ -857,9 +864,12 @@ database.
   selama penyalinan dan dicek sekali di akhir, sehingga baris yang merujuk
   baris setelahnya (kategori yang induknya datang belakangan) atau tabel
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
-- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, dokumen JSON dari
-  PostgreSQL menjadi teks, dan tanggal menjadi `Y-m-d H:i:s` dari Laravel di
-  SQLite dan MySQL, jadi pecahan detik tidak tersalin ke sana.
+- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL. Dokumen JSON, jam,
+  interval, atau range dari PostgreSQL tiba sebagai teks yang ditampilkan
+  PostgreSQL, dengan semua digitnya. Tanggal menjadi `Y-m-d H:i:s` dari
+  Laravel di SQLite dan MySQL, dengan pecahan detik sebanyak yang disimpan
+  kolomnya (sejak 1.35.0): enam digit di `DATETIME(6)`, tanpa pecahan di
+  `DATETIME` biasa.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak

@@ -601,8 +601,9 @@ await user.sync('roles', {
 `sync` and `toggle` take each id once and write their detaches and attaches in
 one transaction, a savepoint when one is open: a failing insert leaves the pivot
 as it was. As in Laravel, `attached` lists the ids in the order given and
-`detached` in the order the pivot returned them. Ids compare as Dart values, so
-`'1'` is not `1`. Many rows go in batches the database takes, for `attach` and
+`detached` in the order the pivot returned them, and `'1'` is the id `1`: the
+ids of a form can be given as they are, and a row that stays keeps its other
+columns. Many rows go in batches the database takes, for `attach` and
 `detach` too.
 
 `attach`, `sync`, `syncWithoutDetaching` and `toggle` also take a map of the
@@ -610,8 +611,7 @@ ids, with pivot columns for each: Laravel's
 `sync([1 => ['expires' => true], 2])`. They are written to the row of an id
 that is attached. The two syncs write them to the row of an id that is
 attached already too, and list it under `updated` when that changed it. The
-keys of a map read from JSON are strings: parse them for a table whose ids are
-numbers.
+keys of a map read from JSON are strings, which name the same ids.
 
 In JSON a pivot with a `created_at` has it and its `updated_at` as dates
 (`2026-01-02T03:04:05.000000Z`), as the timestamps of a model; its other
