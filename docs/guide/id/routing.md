@@ -107,6 +107,15 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   batasan. Bila beberapa parameter dalam satu route mengizinkan garis
   miring, salah satunya mengambil segmen lebihnya: yang pertama yang membuat
   semua batasan terpenuhi.
+- Route mana yang menjawab tidak hanya bergantung pada urutan, berbeda
+  dengan Laravel. Di setiap segmen, teks tetap didahulukan dari parameter,
+  parameter satu segmen dari parameter yang mengambil beberapa segmen, dan
+  yang terakhir ini dari `{path*}`: `/posts/latest` tetap menjawab meskipun
+  `/posts/{post}` didaftarkan lebih dulu, sedangkan Laravel mengambil yang
+  pertama cocok. Bila dua route memiliki method dan path yang sama, di sini
+  yang didaftarkan pertama yang menjawab, di Laravel yang terakhir. Jadi
+  route yang menggantikan route lain (misalnya dari sebuah package) harus
+  didaftarkan sebelum route itu.
 - Satu segmen adalah teks tetap atau satu parameter. `/files/{name}.{ext}`
   dan `/@{user}`, yang dipecah oleh Laravel, di sini menghasilkan
   `ArgumentError` saat route didaftarkan: pakai `/files/{file}` dengan
