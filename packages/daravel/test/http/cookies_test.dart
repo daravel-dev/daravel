@@ -31,6 +31,23 @@ void main() {
     test('no Cookie header means no cookies', () {
       expect(Request.fake().cookies, isEmpty);
     });
+
+    test('the first 1000 are read, as PHP does (max_input_vars)', () {
+      // One without a name is none; one that comes again is one more.
+      final many = [for (var i = 0; i < 2000; i++) 'c$i=$i'];
+      final request = Request.fake(
+        headers: {'cookie': 'none; =; c0=0; c0=again; ${many.join('; ')}'},
+      );
+      expect(request.cookies, hasLength(998));
+      expect(request.cookies['c0'], '0');
+      expect(request.cookies['c997'], '997');
+
+      final lines = Request.fake();
+      for (final cookie in many) {
+        lines.headers.add('cookie', cookie);
+      }
+      expect(lines.cookies, hasLength(1000));
+    });
   });
 
   group('Response.withCookie', () {

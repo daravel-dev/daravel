@@ -5,11 +5,17 @@ import '../foundation/clock.dart';
 import '../foundation/php.dart';
 import 'headers.dart';
 
+/// The most cookies of a request that are read, those that come again
+/// counted: as many as PHP reads by default (`max_input_vars`). A browser
+/// sends far fewer.
+const int _mostCookies = 1000;
+
 /// Parses the `Cookie` request headers into name/value pairs, the way PHP
-/// fills `$_COOKIE`: values are URL-decoded (`+` is a space) and the first
-/// occurrence of a name wins.
+/// fills `$_COOKIE`: values are URL-decoded (`+` is a space), the first
+/// occurrence of a name wins, and what comes after the first 1000 is left.
 Map<String, String> parseRequestCookies(Headers headers) {
   final cookies = <String, String>{};
+  var read = 0;
   for (final line in headers.all('cookie')) {
     for (final part in line.split(';')) {
       final separator = part.indexOf('=');
@@ -17,10 +23,15 @@ Map<String, String> parseRequestCookies(Headers headers) {
         continue;
       }
       final name = part.substring(0, separator).trim();
-      if (name.isEmpty || cookies.containsKey(name)) {
+      if (name.isEmpty) {
         continue;
       }
-      cookies[name] = _decode(part.substring(separator + 1).trim());
+      if (++read > _mostCookies) {
+        return cookies;
+      }
+      if (!cookies.containsKey(name)) {
+        cookies[name] = _decode(part.substring(separator + 1).trim());
+      }
     }
   }
   return cookies;
