@@ -434,7 +434,14 @@ final class WriteOutcomeApp {
     app.logger.addHandler(logs);
     engine = ServerEngine(
       app,
-      const ServeOptions(host: '127.0.0.1', port: 0, handleSignals: false),
+      const ServeOptions(
+        host: '127.0.0.1',
+        port: 0,
+        handleSignals: false,
+        // So long a client may take nothing of an answer that did not wait for
+        // the body of its request.
+        idleTimeout: Duration(seconds: 2),
+      ),
       kernel: app.kernel,
       logger: Logger(handlers: [logs, const _FailingLog()]),
       onWriteFailure: app.container.make<AppMetrics>().recordWriteFailure,
