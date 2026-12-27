@@ -83,6 +83,45 @@ void _suite(String url) {
     );
   });
 
+  test('counts the connections of one application, each once', () async {
+    final here = state('daravel-worker-1');
+    final there = state('daravel-worker-2');
+    final dead = state('daravel-worker-3');
+    for (final worker in [here, there, dead]) {
+      await worker.beat();
+    }
+    Future<void> on(RedisChannelState state, String channel, String socket) =>
+        state.call('join', {'channel': channel, 'socket': socket});
+    Future<Object?> count([String? app]) =>
+        here.call('connections', {'app': ?app});
+
+    expect(await count(''), 0);
+    await on(here, 'news', '1.1');
+    await on(here, 'private-orders', '1.1');
+    await join(here, '1.2');
+    await on(there, 'news', '2.1');
+    await on(there, '2:news', '2.2');
+    await on(there, '2:presence-room', '2.2');
+    await on(here, '2:news', '1.3');
+    await on(here, '22:news', '1.4');
+    await on(dead, 'news', '3.1');
+    await on(dead, '2:news', '3.2');
+    final beats = await client
+        .scan(match: '$prefix*server:*worker-3*')
+        .toList();
+    expect(await client.del(beats), 1);
+
+    expect(await count(''), 3);
+    expect(await count('2'), 2);
+    expect(await count('22'), 1);
+    expect(await count('3'), 0);
+    expect(await count(), 6);
+    await here.call('leave', {'channel': 'news', 'socket': '1.1'});
+    expect(await count(''), 3);
+    await here.call('leave', {'channel': 'private-orders', 'socket': '1.1'});
+    expect(await count(''), 2);
+  });
+
   test('a respawned worker forgets its previous life', () async {
     final crashed = state('daravel-worker-1');
     await crashed.beat();
