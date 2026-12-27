@@ -1590,7 +1590,7 @@ final class Differential {
   );
 
   static final RegExp _sizeOfBoolean = RegExp(
-    r'((?:greater|less) than(?: or equal to)?) (?:null|[01])(?= characters\.|\.)',
+    r'(than|than or equal to|have) (?:null|[01])(?= characters| items|\.)',
   );
 
   static const String _cannotModify = 'Unsupported operation: Cannot modify';
