@@ -3854,8 +3854,8 @@ final class UniqueRule extends Rule {
   /// validateUnique 1107-1113). The integer cast in between is undone by
   /// `stripslashes`, which returns a string.
   ///
-  /// A text of more than 8192 characters skips nothing either: no row has
-  /// such a key, and it would go to the database with each query.
+  /// A text of more than 8192 characters skips nothing either: the keys of
+  /// tables are not that long, and it would go to the database with each query.
   static String? skippedKey(Object? raw) {
     if (raw == null) {
       return null;

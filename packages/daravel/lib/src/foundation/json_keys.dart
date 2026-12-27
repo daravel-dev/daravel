@@ -92,7 +92,8 @@ final class ObjectKeys {
 }
 
 /// Whether JSON of this [length] can have so many keys that it matters what
-/// they are. Each takes six characters at least, as in `"a":1,`.
+/// they are. Each but an empty one takes six characters at least, as in
+/// `"a":1,`.
 bool hasRoomForManyKeys(int length) =>
     (KeyAllowance()..spend(length ~/ 6, length)).isSpent;
 
