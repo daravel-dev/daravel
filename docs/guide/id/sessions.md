@@ -421,7 +421,7 @@ bisa ditaruh di `api:` atau `then:`, di luar route web.
 ```
 
 ## Login
-<!-- sha256:f189141fe53c -->
+<!-- sha256:8d42f53efa97 -->
 
 `SessionGuard` adalah session guard Laravel. Guard ini menyimpan id user pada
 key `login_web_<sha1>` yang sama, sehingga user yang login di salah satu

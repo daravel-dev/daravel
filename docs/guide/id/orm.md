@@ -315,7 +315,7 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 `.withModels(models)`; sampai saat itu, semua hal lain tetap berjalan.
 
 ## Relasi
-<!-- sha256:ceac08b6b9cf -->
+<!-- sha256:dae292ea3400 -->
 
 `HasOne`, `HasMany`, `BelongsTo`, `BelongsToMany` (dengan `withPivot` dan
 `withTimestamps`), `HasManyThrough`, `HasOneThrough`, serta relasi

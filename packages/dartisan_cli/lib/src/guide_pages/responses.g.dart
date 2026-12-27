@@ -66,7 +66,13 @@ final class PostResource extends JsonResource<Post> {
   paginators produces Laravel's `{data, links: {first, last, prev, next},
   meta}`, where `meta` is the paginator array without `data` and the URLs.
 - `when`, `whenLoaded`, `mergeWhen`, `additional({...})` and
-  `withMeta(request)` (Laravel's `with()`) are available.
+  `withMeta(request)` (Laravel's `with()`) are available. A key that an
+  entry and a merge both give keeps the value that comes first, as in
+  Laravel, and `whenLoaded` gives null for a loaded relation that is null,
+  without calling its function.
+- `ResourceWrapping.wrap('items')` names another key than `data`, for the
+  rows of a page too; `ResourceWrapping.disable()` leaves it out, except for
+  a page.
 
 ### JSON:API
 
@@ -908,8 +914,8 @@ for a failed validation and for every `HttpException` below 500.
 
 With `APP_DEBUG=true` (never in production: the boot refuses it with
 `APP_ENV=production`), an exception that is not an HTTP one gets an error
-page, as Laravel's Ignition. A browser (`Accept: text/html`, not a JSON
-request) sees:
+page, as Laravel's Ignition. A browser (`Accept` names `text/html`, and JSON
+is not what it prefers, by `q` and then by order) sees:
 
 - the exception and its message, and the frames of the stack trace, the
   application's apart from the framework's, each with the 15 lines of

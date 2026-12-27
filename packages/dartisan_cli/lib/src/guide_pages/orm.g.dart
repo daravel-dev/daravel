@@ -305,6 +305,11 @@ everything else keeps working.
 `MorphMany`, `MorphTo`, `MorphToMany` and `MorphedByMany`
 (see [Polymorphic relations](#polymorphic-relations)).
 
+A `HasManyThrough` or `HasOneThrough` leaves out what is reached through a
+soft deleted model: the comments on a deleted post are not among those of
+its author. `.withTrashedParents()` on the relation includes them, as in
+Laravel; `withTrashed()` on the query is about the related model itself.
+
 `foreignKey:` can be left out where Laravel guesses it: a `BelongsTo` uses
 the relation name (`author` reads `author_id`, `coAuthor` reads
 `co_author_id`), a `HasMany` or `HasOne` the parent's class name from its

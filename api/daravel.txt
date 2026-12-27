@@ -8556,6 +8556,7 @@ member HasManyThrough.secondKey field final String
 member HasManyThrough.secondLocalKey field final String
 member HasManyThrough.through field final ModelDefinition<Model> Function()
 member HasManyThrough.throughKeyAlias field static const String
+member HasManyThrough.withTrashedParents method -> HasManyThrough<R>
 member HasOne.eagerLoad method -> Future<void>
 member HasOne.eagerLoad(0) required List<Model>
 member HasOne.eagerLoad(1) required DatabaseManager
@@ -8578,6 +8579,7 @@ member HasOneThrough.eagerLoad method -> Future<void>
 member HasOneThrough.eagerLoad(0) required List<Model>
 member HasOneThrough.eagerLoad(1) required DatabaseManager
 member HasOneThrough.eagerLoad(2) optional void Function(ModelQuery<Model>)?
+member HasOneThrough.withTrashedParents method -> HasOneThrough<R>
 member Hash.check static method -> Future<bool>
 member Hash.check(0) required String
 member Hash.check(1) required String
@@ -13561,6 +13563,7 @@ member Request.validate(attributes:) optional Map<String, String> = const <Strin
 member Request.validate(messages:) optional Map<String, String> = const <String, String>{}
 member Request.validated method -> ValidatedData
 member Request.validatedAttribute field static const String
+member Request.wantsJson getter -> bool
 member RequestAuth.auth getter -> AuthManager
 member RequestAuth.authorize method -> Future<AuthResponse>
 member RequestAuth.authorize(0) required String

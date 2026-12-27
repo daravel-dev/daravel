@@ -68,7 +68,13 @@ final class PostResource extends JsonResource<Post> {
   meta}` dari Laravel, dengan `meta` berisi array paginator tanpa `data` dan
   URL-nya.
 - `when`, `whenLoaded`, `mergeWhen`, `additional({...})`, dan
-  `withMeta(request)` (`with()` dari Laravel) tersedia.
+  `withMeta(request)` (`with()` dari Laravel) tersedia. Key yang diberikan
+  oleh sebuah entri dan sebuah merge mempertahankan nilai yang datang lebih
+  dulu, seperti di Laravel, dan `whenLoaded` memberi null untuk relasi yang
+  sudah dimuat tetapi null, tanpa memanggil fungsinya.
+- `ResourceWrapping.wrap('items')` memakai key selain `data`, juga untuk
+  baris-baris sebuah halaman paginator; `ResourceWrapping.disable()`
+  menghilangkannya, kecuali untuk halaman paginator.
 
 ### JSON:API
 
@@ -952,8 +958,9 @@ di bawah 500.
 
 Dengan `APP_DEBUG=true` (tidak pernah di production: boot menolaknya
 dengan `APP_ENV=production`), exception yang bukan exception HTTP
-mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept:
-text/html`, bukan request JSON) melihat:
+mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept` menyebut
+`text/html`, dan JSON bukan yang paling diinginkannya menurut `q` lalu urutan)
+melihat:
 
 - exception dan pesannya, serta frame stack trace, frame aplikasi
   dipisahkan dari frame framework, masing-masing dengan 15 baris source di

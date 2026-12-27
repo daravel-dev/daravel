@@ -462,7 +462,9 @@ expecting JSON keep the 422. Forms name their verb with `_method`, or the
 this off. A form body is read for its `_method` only where the path has a
 `PUT`, `PATCH` or `DELETE` route, within the largest body limit and timeout of
 the routes it may reach; the route it reaches then checks its own `bodyLimit`
-against what was read.
+against what was read. A `_method` no route has (`FOO`) is a 405, one that is
+no word a 400, as in Laravel; `GET`, `HEAD`, `OPTIONS`, `CONNECT` and `TRACE`
+are ignored.
 
 Put `Mw.auth(['web'])` (`auth:web`) after the `web` group on protected
 routes. The login also stores

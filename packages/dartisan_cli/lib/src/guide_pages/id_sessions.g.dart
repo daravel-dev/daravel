@@ -487,7 +487,9 @@ tetap menerima 422. Form menyebut verb-nya dengan `_method`, atau lewat header
 Body form dibaca untuk `_method`-nya hanya bila path itu punya route `PUT`,
 `PATCH`, atau `DELETE`, dalam batas body dan timeout terbesar dari route yang
 mungkin dituju; route yang akhirnya dituju lalu memeriksa `bodyLimit`-nya
-sendiri terhadap apa yang sudah dibaca.
+sendiri terhadap apa yang sudah dibaca. `_method` yang tidak dimiliki route
+mana pun (`FOO`) dijawab 405, dan yang bukan kata dijawab 400, seperti di
+Laravel; `GET`, `HEAD`, `OPTIONS`, `CONNECT`, dan `TRACE` diabaikan.
 
 Pasang `Mw.auth(['web'])` (`auth:web`) setelah grup `web` pada route yang
 dilindungi. Login juga menyimpan

@@ -60,6 +60,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$request->route('id')` | `request.param<int>('id')` |  |
 | `(none)` | `request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))` | Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404. |
 | `$request->expectsJson()` | `request.expectsJson` |  |
+| `$request->wantsJson()` | `request.wantsJson` |  |
 | `$request->cookie('theme') / ->cookies->all()` | `request.cookie('theme') / request.cookies` | Decoded like $_COOKIE; EncryptCookies is not applied. |
 | `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: 60.minutes)` | Same Set-Cookie text as Symfony's Cookie. |
 | `response(...)->withoutCookie('theme') / Cookie::forget('theme')` | `response.withoutCookie('theme')` |  |
@@ -394,6 +395,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas` | `.whereHas('posts.comments', (q) {...})` | Nested relations become nested EXISTS, as in Laravel. |
 | `->whereHasMorph('commentable', [Post::class], fn)` | `.whereHasMorph('commentable', [Post.definition], (q, type) {...})` |  |
 | `$this->hasOneThrough(Owner::class, Car::class)` | `HasOneThrough<Owner>(() => Owner.definition, through: () => Car.definition, firstKey: 'mechanic_id', secondKey: 'car_id')` |  |
+| `$this->hasManyThrough(...)->withTrashedParents()` | `HasManyThrough<Comment>(...).withTrashedParents()` | Also on HasOneThrough: soft deleted models between are gone through too. |
 | `$this->morphMany(Comment::class, 'commentable')` | `MorphMany<Comment>(() => Comment.definition, morphName: 'commentable')` |  |
 | `$this->morphOne(Image::class, 'imageable')` | `MorphOne<Image>(() => Image.definition, morphName: 'imageable')` |  |
 | `$this->morphTo()` | `MorphTo(types: [() => Post.definition, () => Video.definition])` | No reflection: possible targets come from `types:` or the morph map. |
@@ -479,7 +481,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Auth::id() / check() / guest()` | `await Auth.id() / check() / guest()` | **async** |
 | `Auth::guard('api')` | `Auth.guard('api')` |  |
 | `$request->getRealMethod()` | `request.originalMethod` |  |
-| `<input name="_method"> / X-HTTP-Method-Override` | `on by default; middleware.methodOverride = false` | The header first, then a form body, then the query, as Symfony. A form body is read for it only where the path has a PUT, PATCH or DELETE route, under the loosest limit and timeout of the routes it may reach; elsewhere it stays unread, so a _method in the body of a path with only POST stays POST (Laravel: 405), while one in the query still gives 405. JSON bodies are not read for it (Laravel does). X-HTTP-Method-Override GET, HEAD, CONNECT, TRACE or anything but PUT, PATCH and DELETE is ignored (Symfony 7.4: honoured but deprecated, 400 for a value that is not letters). |
+| `<input name="_method"> / X-HTTP-Method-Override` | `on by default; middleware.methodOverride = false` | The header first, then a form body, then the query, as Symfony. A form body is read for it only where the path has a PUT, PATCH or DELETE route, under the loosest limit and timeout of the routes it may reach; elsewhere it stays unread, so a _method in the body of a path with only POST stays POST (Laravel: 405), while one in the query still gives 405. JSON bodies are not read for it (Laravel does). GET, HEAD, OPTIONS, CONNECT and TRACE are ignored (Symfony 7.4: honoured, deprecated but for OPTIONS); any other word is taken, so FOO is a 405, and a value that is no word a 400, as there. |
 | `back()` | `Response.back(request)` |  |
 | `session()->get('errors') / old('name')` | `session.errors / session.old('name')` |  |
 | `Auth::viaRemember()` | `guard.viaRemember` |  |

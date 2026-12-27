@@ -82,7 +82,7 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 `request()` di Laravel; nilainya `null` di luar request.
 
 ## Fitur route
-<!-- sha256:20a224f5f7a2 -->
+<!-- sha256:ffb763468cc4 -->
 
 - Verb: `get`, `post`, `put`, `patch`, `delete`, `options`, `any`,
   `match([...])`, `redirect`, `permanentRedirect`, `fallback`.

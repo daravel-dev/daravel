@@ -98,6 +98,28 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   `ArgumentError`, seperti di Laravel. Begitu juga segmen `.` atau `..`, karena
   browser mengubahnya menjadi path lain. Segmen kosong dalam nilai wildcard
   dihilangkan: `/a//b` untuk `/files/{path*}` menjadi `/files/a/b`.
+- Sebuah parameter mengambil satu segmen, kecuali bila batasannya
+  mengizinkan garis miring, seperti di Laravel:
+  `get('/{any}', spa).where('any', '.*')` menjawab setiap path yang tidak
+  dimiliki route lain, termasuk `/` (tanpa parameternya), dan
+  `whereIn('page', ['docs/start'])` menjawab path itu. `url` mempertahankan
+  garis miring dalam nilai seperti itu. `{any*}` mengambil sisa path tanpa
+  batasan. Bila beberapa parameter dalam satu route mengizinkan garis
+  miring, salah satunya mengambil segmen lebihnya: yang pertama yang membuat
+  semua batasan terpenuhi.
+- Route mana yang menjawab tidak hanya bergantung pada urutan, berbeda
+  dengan Laravel. Di setiap segmen, teks tetap didahulukan dari parameter,
+  parameter satu segmen dari parameter yang mengambil beberapa segmen, dan
+  yang terakhir ini dari `{path*}`: `/posts/latest` tetap menjawab meskipun
+  `/posts/{post}` didaftarkan lebih dulu, sedangkan Laravel mengambil yang
+  pertama cocok. Bila dua route memiliki method dan path yang sama, di sini
+  yang didaftarkan pertama yang menjawab, di Laravel yang terakhir. Jadi
+  route yang menggantikan route lain (misalnya dari sebuah package) harus
+  didaftarkan sebelum route itu.
+- Satu segmen adalah teks tetap atau satu parameter. `/files/{name}.{ext}`
+  dan `/@{user}`, yang dipecah oleh Laravel, di sini menghasilkan
+  `ArgumentError` saat route didaftarkan: pakai `/files/{file}` dengan
+  `where('file', r'[\w-]+\.(?:pdf|csv)')` dan pecah nilainya di handler.
 - `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
   `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
   menjalankan middleware-nya
