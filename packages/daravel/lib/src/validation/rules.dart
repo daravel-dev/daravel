@@ -835,10 +835,7 @@ List<Object?> _atLeastOne(String rule, List<Object?> values) =>
 /// PHP's loose `==` otherwise.
 bool _dependentMatches(ValidationContext c, String other, List<String> values) {
   final input = c.root(other);
-  final toBool =
-      input is bool ||
-      c.booleans.contains(c.resolve(other)) ||
-      c.booleans.contains(other);
+  final toBool = input is bool || c.isBoolean(other);
   final converted = [
     for (final value in values)
       switch (value) {
@@ -853,21 +850,45 @@ bool _dependentMatches(ValidationContext c, String other, List<String> values) {
       (value) => value == input && (value == null) == (input == null),
     );
   }
-  final text = input is String ? _looseString(c, input) : null;
+  // As PHP's `==` reads a text, read once and not once for each value.
+  final text = input is String
+      ? _ofField(c, _Reading.loose, other, (_) => PhpLooseString(input))
+      : null;
   return converted.any((value) => _phpLooseEquals(input, text, value));
 }
 
-/// [input] as PHP's `==` reads it, read as a number once for the run and
-/// not once for each rule value and each attribute that depends on it: it
-/// may be as long as the request allows.
-PhpLooseString _looseString(ValidationContext c, String input) {
+/// What a rule reads of another field, in the keys of [_ofField].
+enum _Reading { empty, nothing, decimal, length, number, date, loose, key }
+
+/// What [read] makes of the field [other] that a rule names; [what] is a
+/// [_Reading], with its arguments. A long text is read once and not once for
+/// each attribute that names the field, for it may be as long as all of them
+/// together: the last answer is kept, and with it the text by instance, since
+/// to compare it with another that is the same takes as long as to read it.
+T _ofField<T>(
+  ValidationContext c,
+  Object what,
+  String other,
+  T Function(Object? value) read,
+) {
+  final value = c.root(other);
   final memo = c.memo;
-  if (memo == null) {
-    return PhpLooseString(input);
+  if (memo == null || value is! String || value.length < 64) {
+    return read(value);
   }
-  final key = ('PhpLooseString', input);
-  return memo.putIfAbsent(key, () => PhpLooseString(input))! as PhpLooseString;
+  final field = (what, other);
+  if (memo[field] case (final String text, final T answer)
+      when identical(text, value)) {
+    return answer;
+  }
+  final answer = read(value);
+  memo[field] = (value, answer);
+  return answer;
 }
+
+/// Whether the field [other] is empty, as [isEmptyValue] says.
+bool _isEmptyField(ValidationContext c, String other) =>
+    _ofField(c, _Reading.empty, other, isEmptyValue);
 
 /// PHP 8's `==` between an input value ([a]: a string, number, list or
 /// map; [text] is [a] when it is a string) and a rule value ([b]: a string
@@ -1065,7 +1086,7 @@ final class RequiredWithRule extends Rule {
   };
   @override
   String? passes(ValidationContext c) {
-    final anyPresent = others.any((o) => !isEmptyValue(c.root(o)));
+    final anyPresent = others.any((o) => !_isEmptyField(c, o));
     return anyPresent && isEmptyValue(c.value) ? 'required_with' : null;
   }
 }
@@ -1092,7 +1113,7 @@ final class RequiredWithoutRule extends Rule {
   };
   @override
   String? passes(ValidationContext c) {
-    final anyMissing = others.any((o) => isEmptyValue(c.root(o)));
+    final anyMissing = others.any((o) => _isEmptyField(c, o));
     return anyMissing && isEmptyValue(c.value) ? 'required_without' : null;
   }
 }
@@ -2098,9 +2119,12 @@ final class DistinctRule extends Rule {
     // checked in constant time: scanning them for every item took time
     // quadratic in their number.
     final pattern = c.rulePattern;
-    final leaves = _Leaves.of(c, ('distinct', c.pattern), (input) {
-      final leaves = _distinctLeaves(input, pattern);
-      return (keys: leaves.keys, values: leaves.values);
+    final leaves = _Leaves.of(c, ('distinct', c.pattern), () {
+      final keys = KeyPattern.of(pattern, crossDots: false);
+      return (input) {
+        final leaves = _distinctLeaves(input, keys);
+        return (keys: leaves.keys, values: leaves.values);
+      };
     });
     final value = c.value;
     final self = leaves.keys.contains(c.inputPath);
@@ -2157,17 +2181,21 @@ final class _Leaves {
 
   /// What [read] gives of the input of [c], with what it gave for the same
   /// [rule] before.
-  factory _Leaves.of(ValidationContext c, Object rule, _ReadLeaves read) {
+  factory _Leaves.of(
+    ValidationContext c,
+    Object rule,
+    _ReadLeaves Function() read,
+  ) {
     final ValidationContext(:data, :memo) = c;
     if (memo == null) {
-      return _Leaves._(read, data, null);
+      return _Leaves._(read(), data, null);
     }
     final leftOut = LeftOut.of(memo, data);
     final leaves =
         memo.putIfAbsent((
               rule,
               leftOut ?? data,
-            ), () => _Leaves._(read, data, leftOut))!
+            ), () => _Leaves._(read(), data, leftOut))!
             as _Leaves;
     return leaves.._follow();
   }
@@ -2210,19 +2238,18 @@ final class _Leaves {
 
 /// The leaves of Laravel's `Arr::dot` of [data] (a list or map that is
 /// not empty is walked; any other value, an empty list or map too, is a
-/// leaf) whose keys match [pattern], for `distinct`: each part of
-/// [pattern] matches one key, a `*` one key or part of one
+/// leaf) whose keys match the pattern [keys], for `distinct`: each part of
+/// it matches one key, a `*` one key or part of one
 /// (`getDistinctValues`, [KeyPattern]). A key that holds a dot is one key,
 /// as Laravel's placeholders make it, so the leaves are keyed by path.
 ///
-/// Nothing below the pattern's last part can match, and the walk stops
-/// there: its depth follows the pattern, which the application writes,
-/// not the input.
+/// Nothing below the pattern's last part can match, nor below a key that does
+/// not match its own part, and the walk stops there: its depth follows the
+/// pattern, which the application writes, not the input.
 Map<InputPath, Object?> _distinctLeaves(
   Map<String, Object?> data,
-  PathPattern pattern,
+  KeyPattern keys,
 ) {
-  final keys = KeyPattern.of(pattern, crossDots: false);
   final leaves = <InputPath, Object?>{};
   if (data.isEmpty) {
     // `Arr::dot` of nothing: the one leaf is the empty input, at ``.
@@ -2231,18 +2258,23 @@ Map<InputPath, Object?> _distinctLeaves(
     }
     return leaves;
   }
-  final deepest = pattern.parts.length;
+  final deepest = keys.length;
   final stack = <PathSegment>[];
   void walk(Object? node) {
     void visit(Object? key, Object? value) {
-      stack.add(PathSegment('$key'));
+      final text = '$key';
+      // Asked here and not for each value below it: it may be long.
+      if (!keys.matchesPart(stack.length, text)) {
+        return;
+      }
+      stack.add(PathSegment(text));
       final empty = switch (value) {
         Map<Object?, Object?>() => value.isEmpty,
         List<Object?>() => value.isEmpty,
         _ => null,
       };
       if (empty ?? true) {
-        if (keys.matchesKeys(stack)) {
+        if (stack.length == deepest) {
           leaves[InputPath(stack)] = value;
         }
       } else if (stack.length < deepest) {
@@ -2270,26 +2302,30 @@ Map<InputPath, Object?> _distinctLeaves(
 
 /// Laravel's `Arr::dot` of [data] (a non-empty list or map is walked; any
 /// other value, an empty list or map too, is a leaf), the values of the
-/// leaves whose dotted key matches [pattern], each `*` any text, dots and
-/// line breaks included (`Str::is` with `su`, `in_array`'s parameter).
+/// leaves whose dotted key matches the pattern [keys], each `*` any text,
+/// dots and line breaks included (`Str::is` with `su`, `in_array`'s
+/// parameter).
 ///
 /// A key that holds a dot is one key, as Laravel's placeholders make it
-/// (`Validator::parseData`): its dot is written as a character [pattern]
-/// does not hold, which only a `*` matches, so a dot of [pattern] matches
-/// a nesting dot alone (`a.b` is the key `b` of `a`, not the key `a.b`).
-/// Every matching leaf gives its value, also two whose keys read alike
-/// once written with dots (`{"a.b": 1, "a": {"b": 2}}` under `*`).
+/// (`Validator::parseData`): only a `*` takes its dot, so a dot of the pattern
+/// matches a nesting dot alone (`a.b` is the key `b` of `a`, not the key
+/// `a.b`). An empty key is joined like any other (`$prefix.$key`, `Arr.php`
+/// 12.x :188-193), so `{"": {"a": 1}}` is `.a` and never stands in for the
+/// field `a`. Every matching leaf gives its value, also two whose keys read
+/// alike once written with dots (`{"a.b": 1, "a": {"b": 2}}` under `*`).
+///
+/// No dotted key is written: each list and map keeps how far the pattern is
+/// read before its own keys, so a key is read once and not once for each leaf
+/// below it. The client writes the keys, and one that no rule asks for is
+/// walked too.
 ///
 /// The walk keeps its own stack, so its depth is not the call stack's: a
 /// value nested tens of thousands of levels deep is read like any other.
-/// Every level is read, and a list or map met again inside itself is not
-/// walked again and gives no value (a PHP array cannot contain itself, so
-/// Laravel has no answer there); one met twice side by side is walked
-/// twice.
-List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
-  // Not a RegExp: one with two `*` and a literal tail backtracks
-  // quadratically on a long key, which the client writes ([KeyPattern]).
-  final keys = KeyPattern.of(pattern, crossDots: true);
+/// Every level that can still match is read, and a list or map met again
+/// inside itself is not walked again and gives no value (a PHP array cannot
+/// contain itself, so Laravel has no answer there); one met twice side by
+/// side is walked twice.
+List<Object?> _leavesMatching(Map<String, Object?> data, KeyPattern keys) {
   final leaves = <Object?>[];
   if (data.isEmpty) {
     // `Arr::dot` of nothing: the one leaf is the empty input, at ``.
@@ -2298,61 +2334,10 @@ List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
     }
     return leaves;
   }
-  // The dot inside a key, as a character no literal of [pattern] equals.
-  final dot = _absentFrom(pattern.written);
-  String keyOf(Object? key) {
-    final text = '$key';
-    return text.contains('.') ? text.replaceAll('.', dot) : text;
-  }
-
   // The lists and maps being walked, the root first: one frame each.
-  final stack = <_WalkFrame>[_WalkFrame(data, null)..hasPath = true];
+  final stack = <_WalkFrame>[_WalkFrame(data, keys.start)];
   // The same ones by instance, to know one met again inside itself.
   final walking = Set<Object>.identity()..add(data);
-
-  // The dotted key of the frame at [index], null for the root: an empty
-  // key is joined like any other (`$prefix.$key`, `Arr.php` 12.x
-  // :188-193), so `{"": {"a": 1}}` is `.a` and never stands in for the
-  // field `a`. Written when a leaf directly inside that frame asks for it,
-  // from the nearest frame above that has its own, and kept: a chain of
-  // lists with one leaf at the bottom writes one key, not one per level
-  // (which held text growing with the square of the depth).
-  String? pathOf(int index) {
-    final frame = stack[index];
-    if (frame.hasPath) {
-      return frame.path;
-    }
-    final above = stack[index - 1];
-    if (above.hasPath) {
-      final base = above.path;
-      final key = keyOf(frame.key);
-      frame
-        ..path = base == null ? key : '$base.$key'
-        ..hasPath = true;
-      return frame.path;
-    }
-    var from = index - 2;
-    while (!stack[from].hasPath) {
-      from--;
-    }
-    final base = stack[from].path;
-    final out = StringBuffer();
-    var first = base == null;
-    if (base != null) {
-      out.write(base);
-    }
-    for (var i = from + 1; i <= index; i++) {
-      if (!first) {
-        out.write('.');
-      }
-      first = false;
-      out.write(keyOf(stack[i].key));
-    }
-    frame
-      ..path = out.toString()
-      ..hasPath = true;
-    return frame.path;
-  }
 
   // Whether [value] is a list or map to walk into: one that is not empty
   // and not met again inside itself.
@@ -2368,12 +2353,24 @@ List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
     _ => true,
   };
 
-  void leaf(Object? key, Object? value) {
-    final path = pathOf(stack.length - 1);
-    final dotted = path == null ? keyOf(key) : '$path.${keyOf(key)}';
-    if (keys.matches(dotted)) {
-      leaves.add(value);
+  // Takes [value], at [key] of [frame], when it is a leaf that matches, and
+  // answers whether it is a list or map that is now to be walked.
+  bool visit(_WalkFrame frame, Object? key, Object? value) {
+    final state = keys.readKey(frame.state, key, stack.length - 1);
+    if (state == KeyPattern.none) {
+      return false;
     }
+    if (isLeaf(value)) {
+      if (keys.isMatch(state)) {
+        leaves.add(value);
+      }
+      return false;
+    }
+    if (!enters(value)) {
+      return false;
+    }
+    stack.add(_WalkFrame(value!, keys.readDot(state)));
+    return true;
   }
 
   walk:
@@ -2383,14 +2380,8 @@ List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
     if (list != null) {
       while (frame.index < list.length) {
         final index = frame.index++;
-        if (ListWithGaps.isGap(list, index)) {
-          continue;
-        }
-        final value = list[index];
-        if (isLeaf(value)) {
-          leaf(index, value);
-        } else if (enters(value)) {
-          stack.add(_WalkFrame(value!, index));
+        if (!ListWithGaps.isGap(list, index) &&
+            visit(frame, index, list[index])) {
           continue walk;
         }
       }
@@ -2398,10 +2389,7 @@ List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
       final entries = frame.entries!;
       while (entries.moveNext()) {
         final MapEntry(:key, :value) = entries.current;
-        if (isLeaf(value)) {
-          leaf(key, value);
-        } else if (enters(value)) {
-          stack.add(_WalkFrame(value!, key));
+        if (visit(frame, key, value)) {
           continue walk;
         }
       }
@@ -2412,37 +2400,21 @@ List<Object?> _leavesMatching(Map<String, Object?> data, PathPattern pattern) {
   return leaves;
 }
 
-/// A character that [text] does not hold: the first from U+E000, a private
-/// use one, up (the text is finite, so one is free).
-String _absentFrom(String text) {
-  final held = text.codeUnits.toSet();
-  var unit = 0xE000;
-  while (held.contains(unit)) {
-    unit++;
-  }
-  return String.fromCharCode(unit);
-}
-
 // A list or map that is not empty, being walked by [_leavesMatching].
 final class _WalkFrame {
-  _WalkFrame(this.node, this.key)
+  _WalkFrame(this.node, this.state)
     : list = node is List<Object?> ? node : null,
       entries = node is Map<Object?, Object?> ? node.entries.iterator : null;
 
   final Object node;
 
-  // Its key in the list or map that holds it (an index in a list); null
-  // for the root.
-  final Object? key;
+  // How far the pattern is read before the keys of [node].
+  final int state;
 
   // How far the walk is: the index in [list], or the [entries] of a map.
   final List<Object?>? list;
   final Iterator<MapEntry<Object?, Object?>>? entries;
   int index = 0;
-
-  // Its dotted key, once [hasPath]; null for the root.
-  String? path;
-  bool hasPath = false;
 }
 
 /// `confirmed`: see [Rules.confirmed].
@@ -3060,17 +3032,22 @@ final class DateCompareRule extends Rule {
 
   @override
   String? passes(ValidationContext c) {
-    final format = c.dateFormats[c.attribute];
+    final format = c.dateFormat;
     final otherFormat = format == null
         ? null
-        : c.dateFormats[c.resolve(dateOrField)] ?? format;
+        : c.dateFormatOf(dateOrField) ?? format;
     final value = _dateIn(format, c.value);
     final other =
         (otherFormat == null
             ? null
             : phpDateFromFormat(dateOrField, otherFormat)) ??
         _dateParameter(dateOrField) ??
-        _dateIn(otherFormat, c.root(dateOrField));
+        _ofField(
+          c,
+          (_Reading.date, otherFormat),
+          dateOrField,
+          (field) => _dateIn(otherFormat, field),
+        );
     if (other == null && !c.has(dateOrField)) {
       _warnUnreadDate(dateOrField, c);
     }
@@ -3103,16 +3080,23 @@ final RegExp _decimalPattern = RegExp(
   r'^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d{1,4}))?$',
 );
 
-final RegExp _space = RegExp(r'\s');
+/// Whether `\s` matches [unit].
+bool _isSpace(int unit) => switch (unit) {
+  0x20 => true,
+  < 0xA0 => unit >= 0x09 && unit <= 0x0D,
+  0xA0 || 0x1680 || 0x2028 || 0x2029 || 0x202F || 0x205F => true,
+  0x3000 || 0xFEFF => true,
+  _ => unit >= 0x2000 && unit <= 0x200A,
+};
 
 /// [text] without the characters `\s` matches at its start and end.
 String _withoutOuterSpace(String text) {
   var start = 0;
   var end = text.length;
-  while (start < end && _space.hasMatch(text[start])) {
+  while (start < end && _isSpace(text.codeUnitAt(start))) {
     start++;
   }
-  while (end > start && _space.hasMatch(text[end - 1])) {
+  while (end > start && _isSpace(text.codeUnitAt(end - 1))) {
     end--;
   }
   return text.substring(start, end);
@@ -3282,9 +3266,16 @@ final class CompareRule extends Rule {
     return {
       'value': compared == null
           ? context.displayName(target)
-          : sizeOf(compared, numeric: numeric),
+          : _sizeOfTarget(context, numeric: numeric),
     };
   }
+
+  num? _sizeOfTarget(ValidationContext c, {required bool numeric}) => _ofField(
+    c,
+    numeric ? _Reading.number : _Reading.length,
+    target,
+    (value) => sizeOf(value, numeric: numeric),
+  );
 
   @override
   String? passes(ValidationContext c) {
@@ -3300,7 +3291,7 @@ final class CompareRule extends Rule {
       }
       return _holds(decimal.compareTo(literal)) ? null : failure;
     }
-    final other = _decimalOf(compared);
+    final other = _ofField(c, _Reading.decimal, target, _decimalOf);
     if (decimal != null && other != null) {
       return _holds(decimal.compareTo(other)) ? null : failure;
     }
@@ -3308,7 +3299,7 @@ final class CompareRule extends Rule {
       return failure;
     }
     final size = sizeOf(value, numeric: numeric);
-    final otherSize = sizeOf(compared, numeric: numeric);
+    final otherSize = _sizeOfTarget(c, numeric: numeric);
     return size != null &&
             otherSize != null &&
             _holds(size.compareTo(otherSize))
@@ -3646,7 +3637,8 @@ final class ProhibitsRule extends Rule {
   };
   @override
   String? passes(ValidationContext c) =>
-      !holdsNothing(c.value) && others.any((o) => !holdsNothing(c.root(o)))
+      !holdsNothing(c.value) &&
+          others.any((o) => !_ofField(c, _Reading.nothing, o, holdsNothing))
       ? 'prohibits'
       : null;
 }
@@ -3673,7 +3665,7 @@ final class RequiredWithAllRule extends Rule {
   };
   @override
   String? passes(ValidationContext c) =>
-      others.every((o) => !isEmptyValue(c.root(o))) && isEmptyValue(c.value)
+      others.every((o) => !_isEmptyField(c, o)) && isEmptyValue(c.value)
       ? name
       : null;
 }
@@ -3700,7 +3692,7 @@ final class RequiredWithoutAllRule extends Rule {
   };
   @override
   String? passes(ValidationContext c) =>
-      others.every((o) => isEmptyValue(c.root(o))) && isEmptyValue(c.value)
+      others.every((o) => _isEmptyField(c, o)) && isEmptyValue(c.value)
       ? name
       : null;
 }
@@ -3767,7 +3759,7 @@ final class ExcludeRule extends Rule {
       'exclude_without' => [
         other!,
         ...values,
-      ].any((field) => isEmptyValue(c.root(field))),
+      ].any((field) => _isEmptyField(c, field)),
       _ => true,
     };
     return excluded ? name : null;
@@ -3846,6 +3838,9 @@ final class UniqueRule extends Rule {
   /// `stripslashes` applied (13.x prepareUniqueId 1149-1164, then
   /// validateUnique 1107-1113). The integer cast in between is undone by
   /// `stripslashes`, which returns a string.
+  ///
+  /// A text of more than 8192 characters skips nothing either: no row has
+  /// such a key, and it would go to the database with each query.
   static String? skippedKey(Object? raw) {
     if (raw == null) {
       return null;
@@ -3874,7 +3869,8 @@ final class UniqueRule extends Rule {
       return '$number';
     }
     // stripslashes: `\x` becomes `x`, `\\` a single backslash.
-    return text.replaceAllMapped(RegExp(r'\\(.?)'), (m) => m[1]!);
+    final key = text.replaceAllMapped(RegExp(r'\\(.?)'), (m) => m[1]!);
+    return key.length > 8192 ? null : key;
   }
 
   /// The table queried; `schema.table` is allowed.
@@ -3929,8 +3925,9 @@ final class UniqueRule extends Rule {
     }
     // The builder quotes identifiers for the connection's dialect.
     var query = db.table(_table(table)).where(_identifier(col), value);
+    final ignoreFrom = this.ignoreFrom;
     final skipped = ignoreFrom != null
-        ? skippedKey(c.root(ignoreFrom!))
+        ? _ofField(c, _Reading.key, ignoreFrom, skippedKey)
         : ignored;
     if (skipped != null) {
       query = query.where(_identifier(idColumn), '<>', skipped);
@@ -4530,9 +4527,9 @@ final class InArrayRule extends Rule {
     // included), and `in_array($value, $others, true)`: strict, so `1` is
     // not `1.0` or `'1'`. Kept for the run: walking the input for every item
     // took time quadratic in its size.
-    final leaves = _Leaves.of(c, ('in_array', other), (input) {
-      final values = _leavesMatching(input, PathPattern.parse(other));
-      return (keys: const [], values: values);
+    final leaves = _Leaves.of(c, ('in_array', other), () {
+      final keys = KeyPattern(other, crossDots: true);
+      return (input) => (keys: const [], values: _leavesMatching(input, keys));
     });
     return leaves.count((index) => index.identical(c.value)) > 0 ? null : name;
   }

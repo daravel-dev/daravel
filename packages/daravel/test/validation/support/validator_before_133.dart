@@ -9,7 +9,7 @@ import 'dart:async';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel/src/validation/input_path.dart';
-import 'package:daravel/src/validation/rule.dart' show isBlank;
+import 'package:daravel/src/validation/rule.dart' show BooleanFields, isBlank;
 import 'package:daravel/src/validation/validated_shape.dart';
 
 /// One attribute and the rules it runs, once `when`, `unless` and `forEach`
@@ -56,7 +56,7 @@ final class Validator {
   /// `unless` and `forEach` are expanded, as Laravel's
   /// `shouldConvertToBoolean` reads `$this->rules` once they are; filled
   /// by [run].
-  Set<String> _booleans = const <String>{};
+  BooleanFields? _booleans;
 
   /// Custom messages keyed by `attribute.rule` or `rule`.
   final Map<String, String> messages;
@@ -165,13 +165,12 @@ final class Validator {
     if (_nestedPatterns.isNotEmpty || _anyMeet(patterns)) {
       plan = _merged(plan);
     }
-    _booleans = {
+    _booleans = BooleanFields({
       for (final (:path, :rules, pattern: _, patterns: _) in plan)
         // Laravel's shouldConvertToBoolean compares the whole rule string
         // with `boolean`, so a `boolean:strict` field is not one.
-        if (rules.any((rule) => rule is BooleanRule && !rule.strict))
-          path.dotted,
-    };
+        if (rules.any((rule) => rule is BooleanRule && !rule.strict)) path,
+    });
     for (final planned in plan) {
       if (_isExcluded(planned.path)) {
         continue;
@@ -545,7 +544,8 @@ final class Validator {
           container: container,
           locale: locale,
           numeric: numeric,
-          booleans: _booleans,
+          // Not as it was: by path.
+          booleanFields: _booleans,
           attributeNames: attributes,
           memo: _memos[_errors!] ??= {},
           // Not as it was: `in` beside `array` is about each element (1.34).

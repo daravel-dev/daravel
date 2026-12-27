@@ -359,7 +359,10 @@ Map<Object, Set<String>> _misread(
       final then = pattern.matches(
         keys.map((segment) => segment.key).join('.'),
       );
-      final now = pattern.matchesKeys(keys);
+      final now =
+          keys.length == depth &&
+          [for (var i = 0; i < depth; i++) pattern.matchesPart(i, keys[i].key)]
+              .every((matches) => matches);
       if (then != now) {
         for (var i = 0; i < keys.length; i++) {
           final holder = holders[i];
@@ -911,13 +914,15 @@ final class Probe extends RuleSpec {
 
   // What [memo] keeps, in its order: each kind once, by its key without the
   // input it was read from. The frozen copy reads the input again after each
-  // exclusion, and today what was left out ([LeftOut]) is taken off.
+  // exclusion, and today what was left out ([LeftOut]) is taken off. It also
+  // keeps each text it reads as a number, and today only a long one is kept.
   static List<String> _memoKeys(Map<Object, Object?>? memo) => memo == null
       ? const ['none']
       : {
           for (final key in memo.keys)
             if (key != LeftOut)
-              switch (key) {
+              ?switch (key) {
+                ('PhpLooseString', String()) => null,
                 Type() => 'type $key',
                 (final String rule, Map<Object?, Object?>(), final String of) ||
                 ((final String rule, final String of), Object()) => '$rule $of',

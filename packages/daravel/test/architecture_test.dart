@@ -446,10 +446,8 @@ const Map<String, (int, String)> _knownDotReaders = {
   'php_url.dart: int.parse': (2, 'the port of a URL'),
   'key_pattern.dart: indexOf a dot': (
     1,
-    'READS A PATH: KeyPattern.matches finds the parts of the dotted key '
-        'that `distinct` and `in_array` join for each leaf of the input '
-        '(_leavesMatching in rules.dart). It goes when those leaves are '
-        'matched part by part, as paths',
+    'KeyPattern.matches finds the parts of a dotted key: the empty one, of an '
+        'input without anything in it, and those the tests ask about',
   ),
 };
 

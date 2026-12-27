@@ -400,7 +400,7 @@ final class _Afresh extends Rule {
       container: context.container,
       locale: context.locale,
       numeric: context.numeric,
-      booleans: context.booleans,
+      booleanFields: context.booleanFields,
       attributeNames: context.attributeNames,
       isArray: context.isArray,
     ),

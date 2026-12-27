@@ -32,9 +32,10 @@ final class PathSegment {
   ///
   /// The one place of the validator that reads text as an index.
   static int canonicalIndex(String text) {
-    // The canonical form of an index starts with a digit: anything else is
-    // answered without parsing it.
-    if (text.isEmpty) {
+    // The canonical form of an index starts with a digit and has no more of
+    // them than the largest integer: anything else is answered without parsing
+    // it, for a key may be long.
+    if (text.isEmpty || text.length > 19) {
       return -1;
     }
     final first = text.codeUnitAt(0);
@@ -193,7 +194,16 @@ final class InputPath {
   /// The path as an error key and a message show it: the keys joined with
   /// dots, as they are. Nothing is escaped, so two paths can render alike
   /// (the key `a.b` and the keys `a` then `b`).
-  String get dotted => _dotted ??= _render();
+  String get dotted {
+    final kept = _dotted;
+    if (kept != null) {
+      return kept;
+    }
+    // A long key is in the name of all that is below it, and the client writes
+    // the keys: only a short name is kept.
+    final rendered = _render();
+    return rendered.length > 256 ? rendered : _dotted = rendered;
+  }
 
   String _render() {
     // Rendered for each item of a list: the short ones without a buffer.

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -398,4 +400,88 @@ void main() {
       ]);
     });
   });
+
+  // `$this->rules` is keyed by the placeholders too, so a rule that asks for
+  // the rules of a field (`shouldConvertToBoolean`, `getDateFormat`) never
+  // finds those of the other.
+  group('`c` below the key `a.b` and below `b` of `a` are two fields', () {
+    test('for a rule that asks whether the other is a boolean', () async {
+      final data = {
+        'a.b': {'c': '1'},
+        'a': {
+          'b': {'c': 'yes'},
+        },
+      };
+      // PHP's `'yes' == true`, and `'yes' == 'true'` is false.
+      expect(
+        await errors(data, {
+          '*.c': 'boolean',
+          'note': 'required_if:a.b.c,true',
+        }),
+        isEmpty,
+      );
+      expect(
+        (await errors(data, {
+          'a.b.c': 'boolean',
+          'note': 'required_if:a.b.c,true',
+        })).keys,
+        ['a.b.c', 'note'],
+      );
+    });
+
+    test('for a date rule that asks for the format of its own', () async {
+      final data = {
+        'a.b': {'c': '05/02/2026'},
+        'a': {
+          'b': {'c': '2026-02-01'},
+        },
+      };
+      expect(
+        await errors(data, {
+          '*.c': 'date_format:d/m/Y|after:01/01/2026',
+          'a.b.c': 'after:2026-01-01',
+        }),
+        isEmpty,
+      );
+    });
+
+    test('for `exists` once one of them has failed', () async {
+      final asked = <Object?>[];
+      final rule = Rules.custom((c) {
+        asked.add(c.value);
+        return null;
+      });
+      expect(
+        await errors(
+          {
+            'a.b': {'c': 'x'},
+            'a': {
+              'b': {'c': 7},
+            },
+          },
+          {
+            '*.c': [Rules.integer(), _Exists(rule)],
+            'a.b.c': [Rules.integer(), _Exists(rule)],
+          },
+        ),
+        {
+          'a.b.c': ['The a.b.c field must be an integer.'],
+        },
+      );
+      expect(asked, [7]);
+    });
+  });
+}
+
+/// [_rule] under the name of the rule that asks the database.
+final class _Exists extends Rule {
+  const _Exists(this._rule);
+
+  final Rule _rule;
+
+  @override
+  String get name => 'exists';
+
+  @override
+  FutureOr<String?> passes(ValidationContext c) => _rule.passes(c);
 }
