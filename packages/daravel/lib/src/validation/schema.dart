@@ -310,7 +310,9 @@ final class _Node {
         if (key == 'required' || (sized && _boundKeys.contains(key))) {
           continue; // Handled below, depending on the type.
         }
-        schema[key] = value;
+        schema[key] = rule is InRule && key == 'enum'
+            ? _ofType(rule.values, typeName)
+            : value;
       }
     }
     if (children.isNotEmpty || isRoot) {
@@ -352,9 +354,17 @@ final class _Node {
         if (schema['type'] != 'object') 'items',
         if (schema['type'] is List) 'additionalProperties',
       ]) {
+        final own = schema[each] as Map<String, Object?>?;
+        final listed = _ofType(elements, switch (own?['type']) {
+          [final Object? type, ...] => type,
+          final type => type,
+        });
         schema[each] = <String, Object?>{
-          'enum': elements,
-          ...?schema[each] as Map<String, Object?>?,
+          ...?own,
+          'enum': switch (own?['enum']) {
+            final List<Object?> both => listed.where(both.contains).toList(),
+            _ => listed,
+          },
         };
       }
     }
@@ -374,6 +384,29 @@ final class _Node {
       schema['description'] = description;
     }
     return schema;
+  }
+
+  /// The [values] of `in` as a field of [type] has them in JSON, without
+  /// those that none has: `in` compares texts, so `01` is not the integer 1.
+  static List<Object?> _ofType(List<Object?> values, Object? type) {
+    final typed = [
+      for (final value in values)
+        ...switch (type) {
+          'string' => ['$value'],
+          'integer' || 'number' => switch (NumericRule.asNum(value)) {
+            final number?
+                when '$number' == '$value' &&
+                    (number is int || type == 'number') =>
+              [number],
+            _ => const <Object?>[],
+          },
+          'boolean' => [
+            if ('$value' == 'true') true else if ('$value' == 'false') false,
+          ],
+          _ => [value],
+        },
+    ];
+    return typed.isEmpty ? values : typed;
   }
 
   /// The schema type implied by the rules alone (before bounds/nullable).
