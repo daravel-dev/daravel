@@ -164,7 +164,14 @@ List<int> _cell(Random random, int kind) {
             ..setUint8(6, random.nextInt(60));
         }
         if (data.lengthInBytes > 7) {
-          data.setUint32(7, random.nextInt(1000000), Endian.little);
+          // A server sends no more digits than its column has.
+          final digits = kind - CellKind.mysqlDateTime;
+          final unit = digits == 0 ? 1 : pow(10, 6 - digits).toInt();
+          data.setUint32(
+            7,
+            random.nextInt(1000000) ~/ unit * unit,
+            Endian.little,
+          );
         }
       },
     ),
