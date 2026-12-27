@@ -1510,12 +1510,27 @@ final class Differential {
       stats?.dotsEscaped++;
       return null;
     }
+    if (difference != null &&
+        '${plain.rules}'.contains('distinct') &&
+        _holdsEmptyKey(plain.data)) {
+      stats?.distinctOverEmptyKeys++;
+      return null;
+    }
     if (difference != null && now.differsFrom(then, _sizeAside) == null) {
       stats?.sizesOfBooleans++;
       return null;
     }
     return difference;
   }
+
+  /// Whether a key somewhere in [value] is empty. `distinct` compares the
+  /// values below one too, which the frozen copy does not.
+  static bool _holdsEmptyKey(Object? value) => switch (value) {
+    final Map<Object?, Object?> map =>
+      map.containsKey('') || map.values.any(_holdsEmptyKey),
+    final List<Object?> list => list.any(_holdsEmptyKey),
+    _ => false,
+  };
 
   /// Whether an exclude rule of [c] can leave out an element of a list. The
   /// frozen copy leaves it in place, so it is no reference for what follows
@@ -1738,6 +1753,9 @@ final class DiffStats {
   /// Cases that differ where a rule holds an escaped dot.
   int dotsEscaped = 0;
 
+  /// Cases that differ where `distinct` meets an empty key.
+  int distinctOverEmptyKeys = 0;
+
   /// Cases that differ only in the size of a boolean that a field is
   /// compared with.
   int sizesOfBooleans = 0;
@@ -1799,6 +1817,7 @@ final class DiffStats {
         '  differ where an exclude rule can leave out an element: '
         '$elementsLeftOut, where several keys reach one attribute: '
         '$keysMeeting, where a rule holds an escaped dot: $dotsEscaped, '
+        'where distinct meets an empty key: $distinctOverEmptyKeys, '
         'only in the size of a boolean compared with: $sizesOfBooleans\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'

@@ -4,8 +4,8 @@ import 'package:test/test.dart';
 /// Where the empty-key fix of `expandPattern` and `distinct` reading its
 /// pattern meet: a top-level wildcard over an empty key. `expandPattern`
 /// writes the empty key as an empty segment (`.id`); `distinct` compares
-/// that value with the others and not theirs with it, as Laravel's `[^.]+`
-/// never matches an empty key (`ValidatesAttributes.php` 12.x :919-930).
+/// that value with the others and theirs with it, as Laravel's `[^.]*`
+/// matches an empty key (`ValidatesAttributes.php` 12.75 :1269).
 void main() {
   Future<Set<String>> failing(
     Map<String, Object?> data,
@@ -13,7 +13,7 @@ void main() {
   ) async => (await Validator(data, {pattern: 'distinct'}).run()).keys.toSet();
 
   test('*.id under an empty top-level key: its value is compared with the '
-      'others', () async {
+      'others, and theirs with it', () async {
     expect(
       Validator.expandPattern({
         '': {'id': 1},
@@ -26,7 +26,7 @@ void main() {
         '': {'id': 1},
         'x': {'id': 1},
       }, '*.id'),
-      {'.id'},
+      {'.id', 'x.id'},
     );
   });
 
@@ -41,13 +41,13 @@ void main() {
     );
   });
 
-  test('*.* with duplicates under the empty top-level key only: passes, as '
-      'in Laravel (nothing matches [^.]+)', () async {
+  test('*.* with duplicates under the empty top-level key only: fails, as '
+      'in Laravel', () async {
     expect(
       await failing({
         '': ['dup', 'dup'],
       }, '*.*'),
-      isEmpty,
+      {'.0', '.1'},
     );
   });
 }

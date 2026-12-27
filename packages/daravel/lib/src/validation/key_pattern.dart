@@ -4,10 +4,10 @@ library;
 
 import 'input_path.dart';
 
-/// A pattern of input keys with `*` (`items.*.id`), as Laravel 13 matches
-/// it:
-/// - for `distinct` (`getDistinctValues`), each `*` is one key or part of
-///   one: `[^.]+`, never a dot;
+/// A pattern of input keys with `*` (`items.*.id`), as Laravel matches it:
+/// - for `distinct` (`extractDistinctValues`), each `*` is one key or part of
+///   one: `[^.]*`, never a dot, and an empty key too (since 12.75;
+///   `[^.]+` before);
 /// - with [crossDots], for `in_array` (`Str::is`, flags `su`), each `*` is
 ///   any text, dots and line breaks included: `.*`.
 ///
@@ -31,13 +31,8 @@ final class KeyPattern {
   KeyPattern.of(PathPattern pattern, {required this.crossDots})
     : _segments = crossDots
           ? const <List<int>>[]
-          : [
-              for (final part in pattern.parts)
-                _tokens(part ?? '*', oneOrMore: true),
-            ],
-      _whole = crossDots
-          ? _tokens(pattern.written, oneOrMore: false)
-          : const <int>[];
+          : [for (final part in pattern.parts) _tokens(part ?? '*')],
+      _whole = crossDots ? _tokens(pattern.written) : const <int>[];
 
   /// Whether a `*` takes any text (`in_array`) or one key (`distinct`).
   final bool crossDots;
@@ -50,17 +45,14 @@ final class KeyPattern {
   // read from and the state after it.
   final List<(String key, int from, int to)?> _last = [];
 
-  static const int _any = -1;
   static const int _star = -2;
 
   // The dot inside a key of `in_array`, which is no token of any pattern.
   static const int _ownDot = -3;
 
-  // The pattern's code units; `*` is a star, or for one key at least one
-  // character and then a star (`[^.]+`).
-  static List<int> _tokens(String pattern, {required bool oneOrMore}) => [
-    for (final unit in pattern.codeUnits)
-      if (unit == 0x2A) ...[if (oneOrMore) _any, _star] else unit,
+  // The pattern's code units; `*` is a star.
+  static List<int> _tokens(String pattern) => [
+    for (final unit in pattern.codeUnits) unit == 0x2A ? _star : unit,
   ];
 
   /// Whether the whole of [key], the keys of a path joined with dots, matches.
@@ -225,10 +217,6 @@ final class KeyPattern {
       if (p < tokens.length && tokens[p] == _star) {
         starAt = p++;
         starText = t;
-      } else if (p < tokens.length && tokens[p] == _any) {
-        // One character, as PCRE's `u` reads it: a surrogate pair is one.
-        p++;
-        t += _isPair(key, t, to) ? 2 : 1;
       } else if (p < tokens.length && tokens[p] == key.codeUnitAt(t)) {
         p++;
         t++;
@@ -243,14 +231,5 @@ final class KeyPattern {
       p++;
     }
     return p == tokens.length;
-  }
-
-  static bool _isPair(String key, int at, int to) {
-    if (at + 1 >= to) {
-      return false;
-    }
-    final high = key.codeUnitAt(at);
-    final low = key.codeUnitAt(at + 1);
-    return high >= 0xD800 && high <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF;
   }
 }

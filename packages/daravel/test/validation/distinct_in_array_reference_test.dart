@@ -54,7 +54,7 @@ void main() {
     Object? value,
     List<String> flags,
   ) {
-    final others = leaves(data, pattern, '[^.]+')..remove(attribute);
+    final others = leaves(data, pattern, '[^.]*')..remove(attribute);
     if (flags.contains('ignore_case') && value is String) {
       // PCRE's `$`: the end, or the place before a last line feed.
       final regex = RegExp(
