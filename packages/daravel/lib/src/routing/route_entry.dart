@@ -444,6 +444,10 @@ final class RouteEntry {
   }
 
   /// Constrains [param] to [pattern] (anchored automatically).
+  ///
+  /// A pattern that allows a slash lets [param] take several segments, as
+  /// in Laravel: `/app/{any}` with `where('any', '.*')` answers every path
+  /// under `/app/`. A route with a more specific path goes before it.
   RouteEntry where(String param, Object pattern) {
     _wheres[param] = pattern is RegExp ? pattern : RegExp('^(?:$pattern)\$');
     return this;
@@ -639,6 +643,69 @@ final class RouteEntry {
 
   /// Marks this route as a WebSocket endpoint. Called by `Router.ws`.
   void markWebSocket() => _isWebSocket = true;
+
+  /// Whether the constraint of [param] may allow a slash, so that the
+  /// parameter takes several segments of a path.
+  @internal
+  bool maySpan(String param, Map<String, RegExp> globalPatterns) {
+    final pattern = _wheres[param] ?? globalPatterns[param];
+    return pattern != null && _mayMatchSlash(pattern.pattern);
+  }
+
+  /// The constraints of the parameters that [maySpan], by parameter, each
+  /// for the whole text.
+  @internal
+  Map<String, RegExp> spanningPatterns(Map<String, RegExp> globalPatterns) {
+    if (_wheres.isEmpty && globalPatterns.isEmpty) {
+      return const <String, RegExp>{};
+    }
+    return {
+      for (final param in parameterNames)
+        if (maySpan(param, globalPatterns))
+          param: _whole(_wheres[param] ?? globalPatterns[param]!),
+    };
+  }
+
+  static RegExp _whole(RegExp pattern) => RegExp(
+    '^(?:${pattern.pattern})\$',
+    caseSensitive: pattern.isCaseSensitive,
+    multiLine: pattern.isMultiLine,
+    unicode: pattern.isUnicode,
+    dotAll: pattern.isDotAll,
+  );
+
+  static final RegExp _patternPart = RegExp(
+    r'\\.|\[(?:\\.|[^\]\\])*\]|.',
+    dotAll: true,
+  );
+  static final RegExp _classRange = RegExp(r'([^\\])-\\?(.)', dotAll: true);
+
+  /// An escape for characters among which a slash may be: `\S`, `\x2F`.
+  static final RegExp _wideEscape = RegExp(r'\\[SDWPpxuc0]');
+
+  /// Whether a text with a slash may match [source]. Yes where that is not
+  /// plain: the pattern itself then decides, for each path.
+  static bool _mayMatchSlash(String source) {
+    for (final match in _patternPart.allMatches(source)) {
+      final part = match[0]!;
+      if (part.startsWith('[^')) {
+        if (!part.contains('/')) {
+          return true;
+        }
+      } else if (part == '.' ||
+          part.contains('/') ||
+          part.contains(_wideEscape)) {
+        return true;
+      } else if (part.length > 2 && part.startsWith('[')) {
+        for (final range in _classRange.allMatches(part, 1)) {
+          if (range[1]!.compareTo('/') <= 0 && range[2]!.compareTo('/') >= 0) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
 
   /// Whether every captured parameter satisfies this route's constraints
   /// (and the router-wide [globalPatterns] for unconstrained parameters).

@@ -98,6 +98,15 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   `ArgumentError`, seperti di Laravel. Begitu juga segmen `.` atau `..`, karena
   browser mengubahnya menjadi path lain. Segmen kosong dalam nilai wildcard
   dihilangkan: `/a//b` untuk `/files/{path*}` menjadi `/files/a/b`.
+- Sebuah parameter mengambil satu segmen, kecuali bila batasannya
+  mengizinkan garis miring, seperti di Laravel:
+  `get('/{any}', spa).where('any', '.*')` menjawab setiap path yang tidak
+  dimiliki route lain, termasuk `/` (tanpa parameternya), dan
+  `whereIn('page', ['docs/start'])` menjawab path itu. `url` mempertahankan
+  garis miring dalam nilai seperti itu. `{any*}` mengambil sisa path tanpa
+  batasan. Bila beberapa parameter dalam satu route mengizinkan garis
+  miring, salah satunya mengambil segmen lebihnya: yang pertama yang membuat
+  semua batasan terpenuhi.
 - `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
   `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
   menjalankan middleware-nya

@@ -92,6 +92,13 @@ outside a request.
   `.` or `..` segment, which a browser resolves to another path. The empty
   segments of a wildcard's value are left out: `/a//b` for `/files/{path*}`
   gives `/files/a/b`.
+- A parameter takes one segment, unless its constraint allows a slash, as in
+  Laravel: `get('/{any}', spa).where('any', '.*')` answers every path that
+  no other route has, `/` included (without the parameter), and
+  `whereIn('page', ['docs/start'])` that path. `url` keeps the slashes of
+  such a value. `{any*}` takes the rest of the path without a constraint.
+  Where several parameters of one route allow a slash, one of them takes
+  the extra segments, the first for which the constraints hold.
 - `dart run bin/dartisan.dart route:list` prints the table, and
   `route:explain GET /posts/42` why one request matches, misses or runs its
   middleware ([Explaining a request](#explaining-a-request)).

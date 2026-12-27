@@ -744,10 +744,14 @@ final class Router {
       if (route.isFallback) {
         continue;
       }
+      final spanning = route.spanningPatterns(_patterns);
       for (final method in route.methods) {
         final tree = _trees.putIfAbsent(method, RadixTree<RouteEntry>.new);
         for (final variant in expandOptional(route.path)) {
           tree.insert(variant, route);
+          for (final MapEntry(:key, :value) in spanning.entries) {
+            tree.insertSpanning(variant, route, key, value);
+          }
         }
       }
     }
@@ -966,7 +970,9 @@ final class Router {
   /// the [baseUrl] is prepended.
   ///
   /// An empty value of a parameter is a missing one, as in Laravel, because
-  /// no route matches it. The empty segments of a wildcard's value (`/a//b`)
+  /// no route matches it. The slashes in the value of a wildcard, and of a
+  /// parameter whose constraint allows one (`where('any', '.*')`), stay
+  /// slashes; its empty segments (`/a//b`)
   /// are left out, as the route receives it without them, so no path begins
   /// with `//`. A `.` or `..` segment, which a client resolves before it
   /// sends the request, is an [ArgumentError].
@@ -1007,7 +1013,9 @@ final class Router {
         segments.add(RadixTree.spelled(segment));
         continue;
       }
-      final isWildcard = RadixTree.wildcardName(segment) != null;
+      final isWildcard =
+          RadixTree.wildcardName(segment) != null ||
+          route.maySpan(paramName, _patterns);
       var parts = _pathParts(params[paramName], isWildcard: isWildcard);
       if (parts.isEmpty) {
         parts = _pathParts(
