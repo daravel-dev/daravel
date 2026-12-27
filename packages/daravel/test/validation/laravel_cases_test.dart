@@ -132,6 +132,33 @@ void main() {
     });
   });
 
+  test('distinct: a `*` stands for nothing too (:4580)', () async {
+    Future<Iterable<String>> failing(
+      Map<String, Object?> data,
+      String key,
+    ) async => (await Validator(data, {key: 'distinct'}).run()).keys;
+
+    expect(
+      await failing({
+        'foo': {
+          '': {
+            'bar': {'a': 'baz', 'b': 'baz'},
+          },
+        },
+      }, 'foo.*.bar.*'),
+      ['foo..bar.a', 'foo..bar.b'],
+    );
+    // The key `a*` itself, compared with `a`, as `a[^.]*` has it.
+    expect(
+      await failing({
+        'foo': [
+          {'a*': 'x', 'a': 'x'},
+        ],
+      }, 'foo.*.a*'),
+      ['foo.0.a*'],
+    );
+  });
+
   test('timezone:all, in any case, and all_with_bc (:6429-:6487)', () async {
     for (final group in ['all', 'All', 'ALL', 'All_with_BC', 'all_with_bc']) {
       for (final zone in ['UTC', 'Africa/Windhoek', 'Europe/London']) {

@@ -1512,7 +1512,8 @@ final class Differential {
     }
     if (difference != null &&
         '${plain.rules}'.contains('distinct') &&
-        _holdsEmptyKey(plain.data)) {
+        (_holdsEmptyKey(plain.data) ||
+            _partialAsterisk.hasMatch('${plain.rules}'))) {
       stats?.distinctOverEmptyKeys++;
       return null;
     }
@@ -1531,6 +1532,10 @@ final class Differential {
     final List<Object?> list => list.any(_holdsEmptyKey),
     _ => false,
   };
+
+  /// A `*` that is a part of a key (`a*`): in `distinct` it stands for no
+  /// character too, which the frozen copy does not know either.
+  static final RegExp _partialAsterisk = RegExp(r'[\w\\]\*|\*[\w\\]|\*\*');
 
   /// Whether an exclude rule of [c] can leave out an element of a list. The
   /// frozen copy leaves it in place, so it is no reference for what follows
@@ -1753,7 +1758,8 @@ final class DiffStats {
   /// Cases that differ where a rule holds an escaped dot.
   int dotsEscaped = 0;
 
-  /// Cases that differ where `distinct` meets an empty key.
+  /// Cases that differ where `distinct` meets an empty key, or a `*` of it
+  /// can stand for nothing.
   int distinctOverEmptyKeys = 0;
 
   /// Cases that differ only in the size of a boolean that a field is
@@ -1817,7 +1823,7 @@ final class DiffStats {
         '  differ where an exclude rule can leave out an element: '
         '$elementsLeftOut, where several keys reach one attribute: '
         '$keysMeeting, where a rule holds an escaped dot: $dotsEscaped, '
-        'where distinct meets an empty key: $distinctOverEmptyKeys, '
+        'where a * of distinct stands for nothing: $distinctOverEmptyKeys, '
         'only in the size of a boolean compared with: $sizesOfBooleans\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
