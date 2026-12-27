@@ -369,6 +369,7 @@ sections:
       - { php: "->withTrashed() / onlyTrashed()", dart: ".withTrashed() / .onlyTrashed()", symbol: ModelQuery.withTrashed }
       - { php: "$model->save() / update() / delete()", dart: "await model.save() / update() / delete()", symbol: Model.save, async: true }
       - { php: "$model->restore() / forceDelete()", dart: "await model.restore() / forceDelete()", symbol: Model.restore, async: true }
+      - { php: "$model->isForceDeleting()", dart: "model.isForceDeleting", symbol: Model.isForceDeleting }
       - { php: "$model->isDirty() / wasChanged()", dart: "model.isDirty() / wasChanged()", symbol: Model.isDirty }
       - { php: "$model->getChanges()", dart: "model.getChanges()", symbol: Model.getChanges }
       - { php: "$model->refresh() / fresh()", dart: "await model.refresh() / fresh()", symbol: Model.refresh, async: true }

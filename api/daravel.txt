@@ -10429,6 +10429,7 @@ member Model.isClean method -> bool
 member Model.isClean(0) optional String?
 member Model.isDirty method -> bool
 member Model.isDirty(0) optional String?
+member Model.isForceDeleting getter -> bool
 member Model.isNot method -> bool
 member Model.isNot(0) required Model
 member Model.isSameAs method -> bool

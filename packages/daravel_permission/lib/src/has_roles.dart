@@ -449,7 +449,9 @@ base mixin HasRoles on Model {
 
   /// [delete], which a soft deleted model needs to lose its roles.
   @override
-  Future<bool> forceDelete() => _deleteWithGrants(super.forceDelete);
+  Future<bool> forceDelete() => modelDefinition.softDeletes
+      ? _deleteWithGrants(super.forceDelete)
+      : super.forceDelete();
 
   Future<bool> _deleteWithGrants(Future<bool> Function() delete) =>
       CancellationToken.unbroken(() async {

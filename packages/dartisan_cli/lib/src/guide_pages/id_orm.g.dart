@@ -794,8 +794,13 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   key-nya ke `select`.
 - Observer (`observers:`) menerima `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
-  `restored`, dan event force-delete; mengembalikan `false` dari hook
-  `*ing` membatalkan operasinya. Pada model yang sudah ada,
+  `restored`, `forceDeleting`, dan `forceDeleted`; mengembalikan `false`
+  dari hook `*ing` membatalkan operasinya. `forceDelete()` memicu
+  `forceDeleting`, lalu `deleting` dan `deleted` seperti setiap delete,
+  lalu `forceDeleted`, seperti di Laravel: `model.isForceDeleting` bernilai
+  true di dalam `deleting` dan `deleted` itu, untuk observer yang memisahkan
+  soft delete dari penghapusan permanen. Model tanpa soft delete hanya
+  memicu `deleting` dan `deleted` untuk itu. Pada model yang sudah ada,
   `model.increment()` dan `decrement()` memicu `updating` dan `updated`
   (bukan `saving` dan `saved`), seperti di Laravel, dan menulis baris
   berdasarkan key saat model dibaca atau terakhir disimpan, tanpa global

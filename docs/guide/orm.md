@@ -755,8 +755,13 @@ listed types, where Laravel reads the distinct types from the table.
   Laravel would write to the row of that key. Add the key to the `select`.
 - Observers (`observers:`) receive `creating`, `created`, `updating`,
   `updated`, `saving`, `saved`, `deleting`, `deleted`, `restoring`,
-  `restored` and the force-delete events; returning `false` from a `*ing`
-  hook cancels the operation. On a model that exists, `model.increment()`
+  `restored`, `forceDeleting` and `forceDeleted`; returning `false` from a
+  `*ing` hook cancels the operation. `forceDelete()` fires
+  `forceDeleting`, then `deleting` and `deleted` as any delete does, then
+  `forceDeleted`, as in Laravel: `model.isForceDeleting` is true in that
+  `deleting` and `deleted`, for an observer that tells a soft delete from
+  one for good. A model without soft deletes fires only `deleting` and
+  `deleted` for it. On a model that exists, `model.increment()`
   and `decrement()` fire `updating` and `updated` (not `saving` and
   `saved`), as Laravel's do, and write the row by the key the model was
   read or last saved with, without global scopes; a model that does not exist is written by the

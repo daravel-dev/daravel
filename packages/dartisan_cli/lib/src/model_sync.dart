@@ -191,6 +191,7 @@ const Set<String> reservedAccessors = <String>{
   'modelDefinition',
   'wasRecentlyCreated',
   'keyForSaveQuery',
+  'isForceDeleting',
   'hashCode',
   'runtimeType',
   'authIdentifier',

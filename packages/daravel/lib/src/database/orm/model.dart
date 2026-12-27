@@ -1470,12 +1470,17 @@ abstract base class Model extends _ModelHooks {
     if (_unsureKeys != null) {
       modelDefinition.softDeletes ? await _requireRow() : await _findRow();
     }
+    return _delete(soft: modelDefinition.softDeletes);
+  }
+
+  /// The delete of [delete] and of [forceDelete], between its events.
+  Future<bool> _delete({required bool soft}) async {
     if (_unheard) {
       await null;
     } else if (!await _fire(ModelEvent.deleting)) {
       return false;
     }
-    if (modelDefinition.softDeletes) {
+    if (soft) {
       setAttr(modelDefinition.deletedAt, _now());
       if (modelDefinition.timestamps) {
         setAttr(modelDefinition.updatedAt, _now());
@@ -1502,8 +1507,16 @@ abstract base class Model extends _ModelHooks {
   }
 
   /// Permanently deletes a soft-deletable model: the row it was read or
-  /// last saved as.
+  /// last saved as. Of a model without soft deletes it is [delete], as in
+  /// Laravel.
+  ///
+  /// Its observers hear `forceDeleting`, then `deleting` and `deleted` as of
+  /// any delete, with [isForceDeleting] true, then `forceDeleted`. A
+  /// [delete] the model overrides is not called, where Laravel calls it.
   Future<bool> forceDelete() async {
+    if (!modelDefinition.softDeletes) {
+      return delete();
+    }
     if (!exists) {
       return false;
     }
@@ -1511,18 +1524,27 @@ abstract base class Model extends _ModelHooks {
     if (_unsureKeys != null) {
       await _findRow();
     }
-    if (_unheard) {
-      await null;
-    } else if (!await _fire(ModelEvent.forceDeleting)) {
+    if (!_unheard && !await _fire(ModelEvent.forceDeleting)) {
       return false;
     }
-    await _query().withTrashed().whereKey(keyForSaveQuery).builder.delete();
-    exists = false;
+    _forceDeleting = true;
+    try {
+      if (!await _delete(soft: false)) {
+        return false;
+      }
+    } finally {
+      _forceDeleting = false;
+    }
     if (!_unheard) {
       await _fire(ModelEvent.forceDeleted);
     }
     return true;
   }
+
+  /// Whether a [forceDelete] is at its delete: true for the observers of its
+  /// `deleting` and `deleted`, as Laravel's `isForceDeleting()`.
+  bool get isForceDeleting => _forceDeleting;
+  bool _forceDeleting = false;
 
   /// Restores a soft-deleted model.
   Future<bool> restore() async {

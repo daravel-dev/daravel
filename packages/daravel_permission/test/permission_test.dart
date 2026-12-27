@@ -818,6 +818,32 @@ void permissionTests({String? databaseUrl}) {
     },
   );
 
+  test('forceDelete() of a role or permission is its delete()', () async {
+    final app = await migrated();
+    await app.run(() async {
+      if (databaseUrl == null) {
+        // The clean-up itself, not the cascades, is under test.
+        await DB.statement('PRAGMA foreign_keys = OFF');
+      }
+      final temp = await Role.create('temp');
+      final edit = await Permission.create('edit');
+      await temp.givePermissionTo('edit');
+      final di = await user('Di');
+      await di.assignRole(temp);
+      await di.givePermissionTo('edit');
+
+      expect(await temp.forceDelete(), isTrue);
+      expect(await edit.forceDelete(), isTrue);
+      for (final table in [
+        'role_has_permissions',
+        'model_has_roles',
+        'model_has_permissions',
+      ]) {
+        expect(await DB.table(table).count(), 0, reason: table);
+      }
+    });
+  });
+
   test('a role or permission whose key was changed and not saved clears '
       'the assignments of the row it deletes', () async {
     final app = await migrated();

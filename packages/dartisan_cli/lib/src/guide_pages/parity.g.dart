@@ -404,6 +404,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `->withTrashed() / onlyTrashed()` | `.withTrashed() / .onlyTrashed()` |  |
 | `$model->save() / update() / delete()` | `await model.save() / update() / delete()` | **async** |
 | `$model->restore() / forceDelete()` | `await model.restore() / forceDelete()` | **async** |
+| `$model->isForceDeleting()` | `model.isForceDeleting` |  |
 | `$model->isDirty() / wasChanged()` | `model.isDirty() / wasChanged()` |  |
 | `$model->getChanges()` | `model.getChanges()` |  |
 | `$model->refresh() / fresh()` | `await model.refresh() / fresh()` | **async** |

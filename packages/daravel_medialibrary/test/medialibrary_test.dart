@@ -422,6 +422,27 @@ void main() {
     });
   });
 
+  test('forceDelete() of a media, or of a model without soft deletes, takes '
+      'the files along', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final post = await Post.definition.query().create({'title': 'F'});
+      final one = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'one.jpg')
+          .toMediaCollection();
+      final two = await post
+          .addMediaFromBytes(jpeg(20, 20), fileName: 'two.jpg')
+          .toMediaCollection();
+      expect(await one.forceDelete(), isTrue);
+      expect(folder('${one.id}').existsSync(), isFalse);
+      expect(folder('${two.id}').existsSync(), isTrue);
+
+      expect(await post.forceDelete(), isTrue);
+      expect(await Media.query().count(), 0);
+      expect(folder('${two.id}').existsSync(), isFalse);
+    });
+  });
+
   test('a model or media whose key was changed and not saved deletes the '
       'media and files of the row it deletes', () async {
     final app = await migrated();
