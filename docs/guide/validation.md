@@ -451,9 +451,11 @@ values.
 `multipart/form-data` bodies are parsed as they arrive: fields become input
 like a form, and each file is streamed to a temporary file (deleted after the
 response) and appears as an `UploadedFile`. Names such as `photos[]` and
-`user[avatar]` nest as in Laravel. A server that is killed leaves the files of
-its requests in `daravel-uploads` in the system's temporary directory; the next
-one that starts deletes those older than a day.
+`user[avatar]` nest as in Laravel. The temporary file is in a directory of its
+own (`daravel-upload-…` in the system's temporary directory), which on Linux
+and macOS no other user of the machine can enter. A server that is killed
+leaves those of its requests; the next one that starts deletes what is older
+than a day.
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart

@@ -30,6 +30,15 @@ void main() {
         parseMultipart(body(), 'x', tempDirectory: gone),
         throwsA(isA<FileSystemException>()),
       ).timeout(const Duration(seconds: 10));
+      // And where no directory can be made for it.
+      await expectLater(
+        IOOverrides.runZoned(
+          () => parseMultipart(body(), 'x'),
+          getSystemTempDirectory: () => gone,
+        ),
+        throwsA(isA<FileSystemException>()),
+      ).timeout(const Duration(seconds: 10));
+      expect(gone.existsSync(), isFalse);
     });
   }
 }

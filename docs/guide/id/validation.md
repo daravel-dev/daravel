@@ -477,14 +477,16 @@ menyebut nama request, dan rule yang gagal atau field yang salah tipe,
 tidak pernah nilai input-nya.
 
 ## Upload file
-<!-- sha256:ea9fdc10f322 -->
+<!-- sha256:28da1fd06c04 -->
 
 Body `multipart/form-data` di-parse saat datang: field menjadi input seperti
 form, dan setiap file dialirkan ke file sementara (dihapus setelah respons)
 dan muncul sebagai `UploadedFile`. Nama seperti `photos[]` dan
-`user[avatar]` bersarang seperti di Laravel. Server yang di-kill meninggalkan
-file milik request-nya di `daravel-uploads` dalam direktori sementara sistem;
-server berikutnya yang dijalankan menghapus yang lebih tua dari satu hari.
+`user[avatar]` bersarang seperti di Laravel. File sementara itu berada di
+direktorinya sendiri (`daravel-upload-…` dalam direktori sementara sistem),
+yang di Linux dan macOS tidak bisa dimasuki user lain di mesin yang sama.
+Server yang di-kill meninggalkan file milik request-nya; server berikutnya
+yang dijalankan menghapus yang lebih tua dari satu hari.
 
 <!-- include: packages/daravel/test/docs/guide_examples_test.dart#upload -->
 ```dart

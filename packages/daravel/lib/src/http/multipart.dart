@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 import 'package:mime/mime.dart';
+import 'package:path/path.dart' as p;
 
 import '../foundation/env.dart';
 import 'body_chunks.dart';
@@ -539,7 +540,6 @@ Future<MultipartBody> _parse(
   Directory? tempDirectory,
   List<UploadedFile> files,
 ) async {
-  final directory = tempDirectory ?? _defaultTempDirectory();
   final pairs = <(String, Object)>[];
   var count = 0;
   try {
@@ -573,7 +573,7 @@ Future<MultipartBody> _parse(
       final file = await _writeFile(
         parts,
         part,
-        directory,
+        tempDirectory ?? Directory.systemTemp.createTempSync(_ownDirectory),
         clientName: _baseName(filename),
         clientMimeType:
             part.headers['content-type'] ?? 'application/octet-stream',
@@ -589,35 +589,75 @@ Future<MultipartBody> _parse(
   return MultipartBody(buildInput(pairs), files);
 }
 
-Directory _uploadDirectory() =>
-    Directory('${Directory.systemTemp.path}/daravel-uploads');
+/// How the name of the directory begins that an upload is written to. Each
+/// has its own, whatever other servers of the machine do: on POSIX nobody but
+/// the user of this process can enter one that is made so (`mkdtemp`).
+const String _ownDirectory = 'daravel-upload-';
 
-Directory _defaultTempDirectory() =>
-    _uploadDirectory()..createSync(recursive: true);
-
-/// Deletes the uploads that servers which were killed left behind: the files
-/// with a name of [_tempName] that nobody has written to for a day. All
-/// servers of the machine share the directory, so a younger one may be in use;
-/// and whatever has another name is not ours. Never fails: what cannot be
-/// deleted stays.
+/// Deletes the uploads that servers which were killed left behind, with
+/// their directories: the files with a name of [_tempName] that nobody has
+/// written to for a day. A younger one may be in use by another server of the
+/// machine; and whatever has another name is not ours. Never fails: what
+/// cannot be deleted stays.
 @internal
 Future<void> sweepUploads() async {
+  final before = DateTime.now().subtract(const Duration(days: 1));
+  final temporary = Directory.systemTemp;
   try {
-    final before = DateTime.now().subtract(const Duration(days: 1));
-    await for (final entry in _uploadDirectory().list(followLinks: false)) {
-      if (entry is! File || !_ownName.hasMatch(entry.uri.pathSegments.last)) {
+    await for (final entry in temporary.list(followLinks: false)) {
+      final name = p.basename(entry.path);
+      if (entry is Directory && name.startsWith(_ownDirectory)) {
+        final empty = (await entry.stat()).modified.isBefore(before);
+        if (await _sweep(entry, before) || empty) {
+          await _deleteIfEmpty(entry);
+        }
+      } else if (entry is Directory && name == 'daravel-uploads') {
+        // Until 1.34 every server of the machine wrote to this one.
+        await _sweep(entry, before);
+      }
+    }
+  } on FileSystemException {
+    // No temporary directory, or none that can be read.
+  }
+}
+
+/// Whether there was an upload in [directory] from before [before]: it is
+/// deleted.
+Future<bool> _sweep(Directory directory, DateTime before) async {
+  var found = false;
+  try {
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is! File || !_ownName.hasMatch(p.basename(entry.path))) {
         continue;
       }
       try {
         if ((await entry.lastModified()).isBefore(before)) {
           await entry.delete();
+          found = true;
         }
       } on FileSystemException {
-        // Another server took it first, or it is another user's.
+        // Another server took it first.
       }
     }
   } on FileSystemException {
-    // No directory: nothing was uploaded yet.
+    // Another user's, or gone meanwhile.
+  }
+  return found;
+}
+
+Future<void> _deleteIfEmpty(Directory directory) async {
+  try {
+    await directory.delete();
+  } on FileSystemException {
+    // The application left something in it, or it is gone.
+  }
+}
+
+/// The directory of the upload at [path], if it is one of [_ownDirectory].
+Future<void> _deleteDirectoryOf(String? path) async {
+  final directory = path == null ? '' : p.dirname(path);
+  if (p.basename(directory).startsWith(_ownDirectory)) {
+    await _deleteIfEmpty(Directory(directory));
   }
 }
 
@@ -711,6 +751,7 @@ Future<UploadedFile> _writeFile(
     } on FileSystemException {
       // Never created, or already gone.
     }
+    await _deleteDirectoryOf(path);
     Error.throwWithStackTrace(failure, failureStack!);
   }
   return UploadedFile.temporary(
@@ -731,15 +772,16 @@ Future<void> _deleteAll(List<UploadedFile> files) async {
   }
 }
 
-/// Deletes the temporary file of each of [files]. One that cannot be
-/// deleted does not keep the others: the first such error is thrown once
-/// all were tried.
+/// Deletes the temporary file of each of [files] and its directory. One that
+/// cannot be deleted does not keep the others: the first such error is thrown
+/// once all were tried.
 @internal
 Future<void> deleteUploadedFiles(List<UploadedFile> files) async {
   (Object, StackTrace)? failure;
   for (final file in files) {
     try {
       await file.delete();
+      await _deleteDirectoryOf(file.path);
     } on FileSystemException catch (error, stack) {
       failure ??= (error, stack);
     }
