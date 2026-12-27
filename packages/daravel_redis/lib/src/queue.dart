@@ -671,19 +671,11 @@ return redis.call('HGET', ARGV[2] .. next[1][2][2], 'available_at')''');
   static const int _clearRound = 1000;
 
   /// Deletes up to `ARGV[3]` jobs, and what is left of the queue with the
-  /// last of them.
+  /// last of them. Those that wait come last: that many may be pushed between
+  /// two rounds, and the delayed ones would never have their turn.
   static final RedisScript _clear = RedisScript('''
 local take = tonumber(ARGV[3])
 local ids = {}
-if ARGV[2] == 'stream' then
-  for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', take)) do
-    redis.call('XDEL', KEYS[1], entry[1])
-    table.insert(ids, entry[2][2])
-  end
-else
-  ids = redis.call('LRANGE', KEYS[1], 0, take - 1)
-  redis.call('LTRIM', KEYS[1], #ids, -1)
-end
 for _, set in ipairs({KEYS[2], KEYS[3]}) do
   if #ids < take then
     local more = redis.call('ZRANGE', set, 0, take - #ids - 1)
@@ -695,6 +687,19 @@ for _, set in ipairs({KEYS[2], KEYS[3]}) do
     end
   end
 end
+local room = take - #ids
+if room > 0 and ARGV[2] == 'stream' then
+  for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', room)) do
+    redis.call('XDEL', KEYS[1], entry[1])
+    table.insert(ids, entry[2][2])
+  end
+elseif room > 0 then
+  local more = redis.call('LRANGE', KEYS[1], 0, room - 1)
+  redis.call('LTRIM', KEYS[1], #more, -1)
+  for _, id in ipairs(more) do
+    table.insert(ids, id)
+  end
+end
 for _, id in ipairs(ids) do
   redis.call('DEL', ARGV[1] .. id)
 end
@@ -703,8 +708,12 @@ if #ids < take then
 end
 return #ids''');
 
+  /// Goes on until the queue is empty, or until more are gone than there were
+  /// when it began: whoever pushes faster than this deletes would keep it
+  /// going for ever.
   @override
   Future<int> clear(String queue) async {
+    final before = await size(queue);
     var cleared = 0;
     while (true) {
       final round =
@@ -720,7 +729,7 @@ return #ids''');
               ))!
               as int;
       cleared += round;
-      if (round < _clearRound) {
+      if (round < _clearRound || cleared > before) {
         return cleared;
       }
     }
