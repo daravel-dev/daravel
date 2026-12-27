@@ -486,12 +486,25 @@ final class PathPattern {
     for (final part in parts) PathSegment(part ?? '*'),
   ]).._dotted = written;
 
+  // By its parts: a key may hold a dot, so two patterns may be written alike.
   @override
-  bool operator ==(Object other) =>
-      other is PathPattern && other.written == written;
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    if (other is! PathPattern || other.parts.length != parts.length) {
+      return false;
+    }
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] != other.parts[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   @override
-  int get hashCode => written.hashCode;
+  int get hashCode => Object.hashAll(parts);
 
   @override
   String toString() => written;

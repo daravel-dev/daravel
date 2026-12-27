@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'package:meta/meta.dart';
 
 import '../foundation/container.dart';
+import '../foundation/key_index.dart';
 import 'input_path.dart';
 import 'messages.dart';
 import 'object_rules.dart';
@@ -101,24 +102,37 @@ final class Validator {
   }
 
   void _addError(String attribute, String message) {
-    final messages = (_errors ??= {}).putIfAbsent(attribute, () => []);
+    final errors = _errors ??= {};
+    final messages = errors.putIfAbsent(attribute, () => []);
     if (!messages.contains(message)) {
       messages.add(message);
-      _longErrors += _beyondShort(attribute.length + message.length);
+      if (attribute.length > _shortText) {
+        _longErrors += attribute.length + message.length - _shortText;
+      }
+    }
+    if (errors.length > _mostUnseenNames) {
+      final names = _errorNames ??= KeyIndex.of(errors.keys);
+      names.add(attribute.hashCode, isNew: errors.length > names.keys);
     }
   }
 
   // The keys of the input are the client's, and one of them may be as long as
   // the request allows: it is in the name of every element below it, and in
-  // each of their errors. So what a name, or an error with its name, has
-  // beyond [_shortText] characters is counted, and a run ends when they are
-  // too many together. Names of a usual length never come to that, however
-  // many there are.
+  // each of their errors. So what a name of more than [_shortText] characters
+  // has beyond them is counted, and the error with it, and a run ends when
+  // they are too many together. Names of a usual length never come to that,
+  // however many there are and however long the messages of the application.
   static const int _shortText = 256;
   static const int _mostLongErrors = 4 << 20;
   static const int _mostLongNames = 16 << 20;
   int _longErrors = 0;
   int _longNames = 0;
+
+  // The client can also choose its keys so that the names with them want the
+  // same places of a map. A run ends at them too: whoever takes the errors
+  // over puts the names into another map. So many do not matter.
+  static const int _mostUnseenNames = 1000;
+  KeyIndex? _errorNames;
 
   static int _beyondShort(int length) =>
       length > _shortText ? length - _shortText : 0;
@@ -180,6 +194,7 @@ final class Validator {
     var waits = false;
     try {
       _errors = null;
+      _errorNames = null;
       _longErrors = _longNames = 0;
       _failed.clear();
       _failedAt = const {};
@@ -308,9 +323,10 @@ final class Validator {
 
   /// Whether the attributes that are left are not validated any more: after
   /// the first that failed, if so asked, or once the errors are as long as
-  /// they may be.
+  /// they may be or their names collide.
   bool get _stops =>
       _longErrors > _mostLongErrors ||
+      (_errorNames?.isCrowded ?? false) ||
       stopOnFirstFailure && (_errors?.isNotEmpty ?? false);
 
   /// Whether every rule passes.

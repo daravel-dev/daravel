@@ -1483,7 +1483,7 @@ final class Request {
   ///
   /// It is given the whole key of each. A body in which one name of
   /// thousands of characters stands above thousands of values has keys that
-  /// are together many times as long as itself, and is a `400` then.
+  /// are together many times as long as itself, and is a `413` then.
   void addInputTransformer(InputTransformer transformer) {
     _longestKey = _ofAnyLength;
     _addTransformer((key, value) => transformer(key!, value));

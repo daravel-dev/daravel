@@ -319,6 +319,21 @@ void main() {
     expect(characters(errors), greaterThan(4 << 20));
   });
 
+  test('every error comes where the messages of the application are long, '
+      'however many', () async {
+    final errors = await Validator(
+      {
+        'items': [
+          for (var i = 0; i < 20000; i++) {'id': 'x'},
+        ],
+      },
+      {'items.*.id': 'integer'},
+      messages: {'items.*.id.integer': 'Please read this. ' * 40},
+    ).run();
+    expect(errors, hasLength(20000));
+    expect(characters(errors), greaterThan(12 << 20));
+  });
+
   group('forEach', () {
     Future<(Map<String, List<String>>, int asked)> run(
       Map<String, Object?> data,
