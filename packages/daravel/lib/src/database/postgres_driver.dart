@@ -503,8 +503,8 @@ final class PostgresDriver
   /// - `require`: TLS without checking the certificate.
   /// - `verify-full` and `verify-ca`: TLS with the certificate and host
   ///   name checked. The `postgres` package has no chain-only check, so
-  ///   `verify-ca` is as strict as `verify-full`, with a [warning].
-  /// - `prefer`, `allow`: no TLS, as before, with a [warning] that names
+  ///   `verify-ca` is as strict as `verify-full`, with a `warning`.
+  /// - `prefer`, `allow`: no TLS, as before, with a `warning` that names
   ///   the value and the modes that encrypt. libpq tries TLS first for
   ///   `prefer`; this driver cannot fall back, so turning TLS on would cut
   ///   off servers without it.

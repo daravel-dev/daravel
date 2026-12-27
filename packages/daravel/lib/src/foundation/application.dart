@@ -5374,7 +5374,7 @@ final class ApplicationBuilder {
   }
 
   /// Registers what several broadcasting servers share through for
-  /// `REVERB_SCALING_DRIVER=[name]` (`database` is built in). [server] is
+  /// `REVERB_SCALING_DRIVER=[name]` (`database` is built in). `server` is
   /// this server's name (`REVERB_SERVER_ID`).
   ApplicationBuilder withBroadcastScaling(
     String name,

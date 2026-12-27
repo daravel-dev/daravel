@@ -4,7 +4,7 @@ import 'sqlite_schema.dart';
 
 /// Column types supported by the schema builder.
 enum ColumnType {
-  /// An auto-incrementing integer primary key ([Blueprint.id], [Blueprint.increments]).
+  /// An auto-incrementing integer primary key ([Blueprint.id]).
   increments,
 
   /// `VARCHAR(length)` ([Blueprint.string]).
@@ -311,7 +311,7 @@ final class ColumnDefinition {
 
 /// A `foreignId()` column that can be `constrained()`.
 final class ForeignIdDefinition extends ColumnDefinition {
-  /// A foreign id column of [blueprint]; created by [Blueprint.foreignId].
+  /// A foreign id column of `blueprint`; created by [Blueprint.foreignId].
   ForeignIdDefinition(super.name, super.type, this._blueprint);
 
   final Blueprint _blueprint;

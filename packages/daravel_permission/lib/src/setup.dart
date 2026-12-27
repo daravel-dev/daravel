@@ -76,7 +76,7 @@ final class _InvalidationRelay extends ServiceProvider {
 /// `PERMISSION_SUPER_ADMIN_ROLE` passes everything.
 ///
 /// Called directly, it reads the team when called. The gate that
-/// [withPermissions] sets up reads it when the check is asked for
+/// `withPermissions` sets up reads it when the check is asked for
 /// (`Gate.forUser(user).allows(...)`), before awaiting the user.
 Future<Object?> permissionGateHook(
   Authenticatable? user,

@@ -110,7 +110,7 @@ final class LintFixMerger {
 
 /// How code in [unit] can name a member of `package:daravel/daravel.dart`
 /// ([name], such as `Rules`): with the prefix it is imported under (`d.`),
-/// without one, through an import added by [addImport] (after the last
+/// without one, through an import added by `addImport` (after the last
 /// import or export, before any `part`); or `null` when a
 /// `show` that leaves it out, or a `hide` that names it, keeps it hidden
 /// (a fix is then not offered), and in a `part of` file that does not

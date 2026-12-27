@@ -4,7 +4,7 @@ import 'rule.dart';
 import 'validator.dart';
 
 /// One element a [Rules.forEach] callback is asked about: its [value], its
-/// concrete [attribute] (`items.2.id`), the [parent] that holds it (the
+/// concrete `attribute` (`items.2.id`), the [parent] that holds it (the
 /// `items.2` map, null at the top level) and the whole [input].
 typedef ForEachItem = ({
   Object? value,

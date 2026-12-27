@@ -178,7 +178,7 @@ final class _Line {
 /// fails drops its batch, counted the same way, and never surfaces as an
 /// uncaught asynchronous error.
 final class LogLineQueue {
-  /// A queue writing batches with [write]; its second argument is the
+  /// A queue writing batches with `write`; its second argument is the
   /// `target` the lines were added with (a file path, or null).
   LogLineQueue(
     this._write, {

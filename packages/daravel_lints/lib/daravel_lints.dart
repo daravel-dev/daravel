@@ -778,7 +778,7 @@ final class NoSqlStringInterpolation extends LintRule {
 /// query that starts at a model's static (`Region.where(sort)`, the
 /// passthrough `make:model` writes) is judged too, at the caller (#322).
 final class PreferSqlIdentifier extends LintRule {
-  /// `prefer_sql_identifier`: computed column names are [SqlIdentifier]s;
+  /// `prefer_sql_identifier`: computed column names are `SqlIdentifier`s;
   /// a static of one of [modelClasses] is a query too.
   const PreferSqlIdentifier({this.modelClasses = const {}});
 

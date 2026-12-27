@@ -361,7 +361,7 @@ final class Supervisor {
   /// Builds each worker's application.
   final ApplicationFactory factory;
 
-  /// Ends the server session [id] of the database connection named
+  /// Ends the server session `id` of the database connection named
   /// [connection] from another connection (`pg_terminate_backend`,
   /// `KILL CONNECTION`: [DatabaseManager.terminateSession]); true when it
   /// was ended.

@@ -146,7 +146,7 @@ final class HorizonRoutes {
   final List<Object> middleware;
 }
 
-/// What a [HorizonMaster] of [app] does about the database sessions of a
+/// What a [HorizonMaster] of `app` does about the database sessions of a
 /// worker isolate it kills, whose sockets stay open while the process
 /// lives:
 /// - `terminate` ends them through the application's own driver

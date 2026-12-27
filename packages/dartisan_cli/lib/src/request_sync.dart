@@ -15,12 +15,12 @@ import 'generator.dart';
 import 'region_format.dart';
 import 'source_text.dart';
 
-/// One `Field` of a request: its constant [name], its value [type] and its
-/// input [key].
+/// One `Field` of a request: its constant `name`, its value `type` and its
+/// input `key`.
 typedef RequestField = ({String name, String type, String key});
 
 /// A `Field` of a request that `request:sync` writes no getter for: its
-/// constant [name] and the [reason], said to the user (`--check` fails
+/// constant `name` and the `reason`, said to the user (`--check` fails
 /// while there is one).
 typedef SkippedField = ({String name, String reason});
 
@@ -228,9 +228,9 @@ String inputRegion(RequestSource request, {RegionFormatter? formatter}) {
 bool _hidesTyped(RequestSource request) =>
     request.fields.any((f) => f.name == 'typed');
 
-/// What `request:sync` makes of one request file: the new [source] (null
+/// What `request:sync` makes of one request file: the new `source` (null
 /// when the file has no typed request or declares its input type by hand)
-/// and a [note] saying why.
+/// and a `note` saying why.
 typedef RequestSync = ({String? source, String? note});
 
 /// [source] with its `<dartisan:input>` region written for its fields:

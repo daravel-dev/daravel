@@ -15,7 +15,7 @@ enum Ansi {
   /// Information.
   cyan(36),
 
-  /// Descriptions, next to [dim].
+  /// Descriptions, next to `dim`.
   gray(90);
 
   const Ansi(this.code);

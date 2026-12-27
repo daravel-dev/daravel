@@ -461,9 +461,9 @@ final class MySqlDriver
   /// - empty: no TLS, or checked TLS when a [ca] is given, as PDO MySQL
   ///   (mysqlnd) verifies the server when `MYSQL_ATTR_SSL_CA` is set.
   /// - another value starting with `verify` (a misspelt `verify-full`):
-  ///   checked, with a [warning] naming the value. A typo must not weaken
+  ///   checked, with a `warning` naming the value. A typo must not weaken
   ///   the check it asked for.
-  /// - anything else: as `require`, with a [warning] naming the value.
+  /// - anything else: as `require`, with a `warning` naming the value.
   static ({bool secure, bool verify, String? warning}) sslOptions(
     Object? sslmode, {
     String? ca,

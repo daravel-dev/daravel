@@ -7,8 +7,8 @@ import 'package:cryptography/cryptography.dart';
 import 'setup.dart';
 import 'zstd_compressor.dart';
 
-/// The two keys of a session, from one side: [rx] decrypts what the other
-/// side sends, [tx] encrypts what this side sends (libsodium's
+/// The two keys of a session, from one side: `rx` decrypts what the other
+/// side sends, `tx` encrypts what this side sends (libsodium's
 /// `crypto_kx_server_session_keys` and `crypto_kx_client_session_keys`).
 typedef SessionKeys = ({Uint8List rx, Uint8List tx});
 

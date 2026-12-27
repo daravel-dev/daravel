@@ -14,7 +14,7 @@ import 'store/process_store.dart';
 /// it may hold the application factory (a top-level function).
 final class HorizonWorkerStart {
   /// Worker [name] of the master at [master], polling [queues] (comma
-  /// separated) with [options].
+  /// separated) with `options`.
   const HorizonWorkerStart({
     required this.factory,
     required this.name,

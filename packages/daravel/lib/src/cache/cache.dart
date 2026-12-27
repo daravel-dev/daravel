@@ -179,8 +179,8 @@ abstract interface class PrunableCacheStore implements CacheStore {
 /// instead of a read-modify-write sequence.
 abstract interface class WindowCounterStore implements CacheStore {
   /// Counts a hit on [key] unless [maxHits] were already counted in its
-  /// window, which [window] starts when [key] has none. [allowed] says
-  /// whether this hit was counted; [hits] never exceeds [maxHits].
+  /// window, which [window] starts when [key] has none. `allowed` says
+  /// whether this hit was counted; `hits` never exceeds [maxHits].
   Future<({bool allowed, int hits, DateTime resetAt})> hitWindow(
     String key,
     int maxHits,
@@ -195,8 +195,8 @@ abstract interface class WindowCounterStore implements CacheStore {
 
 /// A store that counts rate limits as a sliding window or with the generic
 /// cell rate algorithm, in one atomic step on the server's clock
-/// (daravel_redis). [resetIn] is how long until the key holds no hits;
-/// [retryAfter] how long until a refused hit would be counted.
+/// (daravel_redis). `resetIn` is how long until the key holds no hits;
+/// `retryAfter` how long until a refused hit would be counted.
 abstract interface class RateCounterStore implements CacheStore {
   /// Counts a hit of [key] in a sliding window of [maxHits] per [window].
   Future<({bool allowed, int remaining, Duration resetIn, Duration retryAfter})>

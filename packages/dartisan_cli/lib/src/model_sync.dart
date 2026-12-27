@@ -166,8 +166,8 @@ final class ModelSource {
   static final RegExp _plainIdentifier = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$');
 }
 
-/// One entry of a model's `relations:` map: its [name], the relation class
-/// ([kind], `HasMany`) and the [related] model (null for `MorphTo`).
+/// One entry of a model's `relations:` map: its `name`, the relation class
+/// (`kind`, `HasMany`) and the `related` model (null for `MorphTo`).
 typedef ModelRelation = ({String name, String kind, String? related});
 
 /// `'posts': () => HasMany<Post>(`, as `make:model` and the guide write it.
@@ -482,8 +482,8 @@ const Set<String> _reservedWords = <String>{
   'switch', 'this', 'throw', 'true', 'try', 'var', 'void', 'while', 'with',
 };
 
-/// What `model:sync` names one column: its accessor [getter] (null when the
-/// column gets none) and its [field] in the `cols` record.
+/// What `model:sync` names one column: its accessor `getter` (null when the
+/// column gets none) and its `field` in the `cols` record.
 typedef ColumnNames = ({ColumnInfo column, String? getter, String field});
 
 /// The names of [columns], from one rule so `user.x` and `User.cols.x`
@@ -1496,7 +1496,7 @@ const String _idsEnd = '// </dartisan:ids>';
 String idTypeName(String className) => '${className}Id';
 
 /// The typed id of [model] for `--typed-ids`: the representation (`int` or
-/// `String`) of its primary key among [columns], or a [warning] when the
+/// `String`) of its primary key among [columns], or a `warning` when the
 /// key has no column or another type.
 ({String? representation, String? warning}) typedIdRepresentation(
   ModelSource model,

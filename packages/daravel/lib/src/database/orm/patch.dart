@@ -6,7 +6,7 @@ final class _Absent {
   String toString() => 'Patch.absent';
 }
 
-/// A partial-update value for a nullable column: "leave it" ([Patch.absent],
+/// A partial-update value for a nullable column: "leave it" (`Patch.absent`,
 /// the default) or "set it", `null` included ([Patch.new]). A `T?`
 /// parameter cannot tell "not given" from "set to null"; this can, at no
 /// cost (an extension type over the value).

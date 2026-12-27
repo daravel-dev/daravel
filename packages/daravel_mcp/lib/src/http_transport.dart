@@ -82,14 +82,14 @@ extension McpRouter on Router {
   static final Expando<List<McpEndpointSessions>> _endpoints = Expando();
 
   /// The endpoints `mcp` registered on [router], in order: the session
-  /// store each overrides ([McpEndpointSessions.sessionStore], null for
+  /// store each overrides (`McpEndpointSessions.sessionStore`, null for
   /// `MCP_SESSION_STORE`), for [McpConfig.isolateState].
   static List<McpEndpointSessions> endpointsOf(Router router) =>
       List.unmodifiable(_endpoints[router] ?? const <McpEndpointSessions>[]);
 }
 
-/// An endpoint of `router.mcp`: its [path], whether it is [stateless], and
-/// the [sessionStore] it names (null: `MCP_SESSION_STORE`).
+/// An endpoint of `router.mcp`: its `path`, whether it is `stateless`, and
+/// the `sessionStore` it names (null: `MCP_SESSION_STORE`).
 typedef McpEndpointSessions = ({
   String path,
   bool stateless,
