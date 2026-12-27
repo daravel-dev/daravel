@@ -14,7 +14,8 @@ import 'changelog.dart';
 /// - a change that adds an `export` to a package's top-level library
 ///   (`packages/<pkg>/lib/*.dart`) also adds an upgrade note, under the
 ///   upgrade label or under `### Upgrade notes` of a fragment, since a new
-///   public name can break an application that declares the same name;
+///   public name can break an application that declares the same name. A
+///   change to a release that has no tag yet adds it under that version;
 /// - every name that `api/<package>.txt` lists as exported (its `lib` lines)
 ///   and did not at the last release is in backticks in an upgrade note
 ///   written since: this sees a name added to a file that is exported
@@ -177,15 +178,17 @@ Future<String> _check(
     final before = await _git(root, ['show', '$base:CHANGELOG.md']);
     // A release commit (tool/release.dart) moves the notes under the new
     // version and leaves `## Unreleased` empty, above the new version's
-    // header: the section ends at the version the workspace is at now.
+    // header: the section ends at the version the workspace is at now. The
+    // note of a later change to that release stands there too, until its tag.
     final version = input.currentVersion;
     final baseVersion = daravelVersionIn(
       await _git(root, ['show', '$base:$versionFile']),
     );
     final released =
         version != null &&
-        version != baseVersion &&
-        !hasNotes(unreleasedBody(head, currentVersion: version) ?? '');
+        !hasNotes(unreleasedBody(head, currentVersion: version) ?? '') &&
+        (version != baseVersion ||
+            !await _isTagged(root, version, fetchRelease: fetchRelease));
     problems.addAll(
       upgradeNoteProblems(
         baseChangelog: before,
@@ -231,13 +234,11 @@ Future<String> _checkNewNames(
   if (!directory.existsSync() || version == null) {
     return '';
   }
-  final tag = 'refs/tags/v$version';
-  if (!await _hasCommit(root, tag)) {
-    if (!fetchRelease || !await _fetchTag(root, tag)) {
-      return '; public names not compared: there is no tag v$version'
-          '${fetchRelease ? '' : ' here (git fetch --tags)'}';
-    }
+  if (!await _isTagged(root, version, fetchRelease: fetchRelease)) {
+    return '; public names not compared: there is no tag v$version'
+        '${fetchRelease ? '' : ' here (git fetch --tags)'}';
   }
+  final tag = 'refs/tags/v$version';
   // Read once: the files of the tag, none before `api/` existed.
   final atRelease = {
     for (final path in (await _git(root, [
@@ -289,6 +290,18 @@ Future<String> _checkNewNames(
 
 /// Where tool/api/surface.dart writes the public API of each package.
 const String _surfaceDirectory = 'api';
+
+/// Whether the tag of the release [version] is here; with [fetchRelease] it
+/// is fetched when only `origin` has it.
+Future<bool> _isTagged(
+  String root,
+  String version, {
+  required bool fetchRelease,
+}) async {
+  final tag = 'refs/tags/v$version';
+  return await _hasCommit(root, tag) ||
+      fetchRelease && await _fetchTag(root, tag);
+}
 
 /// Whether [ref] is a commit of the repository under [root].
 Future<bool> _hasCommit(String root, String ref) async {

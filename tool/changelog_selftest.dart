@@ -1416,6 +1416,47 @@ Future<void> _newNameChecks(
       '0 CHANGELOG.md is in order; public names not compared: there is no tag '
           'v1.1.0.\n',
     );
+
+    // Until its tag is there, a release still takes a change, and the note
+    // of that stands with the others of the version.
+    final changelog = File('${root.path}/CHANGELOG.md');
+    final asReleased = changelog.readAsStringSync();
+    const library = 'packages/daravel/lib/daravel.dart';
+    write(library, "export 'src/late.dart';\n");
+    _commit(root, 'A new export after the release commit');
+    final late = await run(root, 'HEAD~1');
+    check(
+      'a release without its tag yet: a new export without a new upgrade note '
+          'is refused, and the version named where it goes',
+      late.startsWith('1 This change adds to a package\'s public API:\n') &&
+              late.contains(' in "## 1.1.0" of CHANGELOG.md ')
+          ? 'refused'
+          : late,
+      'refused',
+    );
+    changelog.writeAsStringSync(
+      asReleased.replaceFirst('- `New` is', '- `Later` is new.\n- `New` is'),
+    );
+    write(library, "export 'src/late.dart';\nexport 'src/later.dart';\n");
+    _commit(root, 'Another, with its note');
+    check(
+      'a release without its tag yet: the note under its version passes',
+      await run(Directory(clone('late')), 'HEAD~1', ['--fetch-release']),
+      '0 CHANGELOG.md is in order (1 new export line(s), upgrade note '
+          'present); public names not compared: there is no tag v1.1.0.\n',
+    );
+    _git(root, ['tag', 'v1.1.0', 'HEAD~2']);
+    final tagged = await run(Directory(clone('tagged')), 'HEAD~1', [
+      '--fetch-release',
+    ]);
+    check(
+      'a release with its tag: a note under its version comes too late',
+      tagged.startsWith('1 This change adds to a package\'s public API:\n') &&
+              tagged.contains(' in "## Unreleased" of CHANGELOG.md ')
+          ? 'refused'
+          : tagged,
+      'refused',
+    );
   } on Object catch (e) {
     check('new names on a workspace', 'threw $e', 'the checks');
   } finally {

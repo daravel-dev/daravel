@@ -23,10 +23,6 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ## 1.34.1
 
-### Added
-
-- `decodeUntrustedJson(bytes)` and `decodeUntrustedJsonText(text)`, for JSON that somebody else wrote and the application decodes itself: a raw body, a webhook, a token, a message. They give what `jsonDecode` gives, and refuse with a `FormatException` also an object whose keys collide in a map (see below).
-
 ### Fixed
 
 - Requests: a JSON body with an object whose keys collide in a map, each with many others, is answered with `400`. The time to fill the map grew with the square of their number. Ordinary keys do not collide like that. JSON that comes another way is read alike, and such an object counts there as text that is no JSON: in tokens, encrypted values, cursors, the `json` rule, `Str.isJson`, files, messages of a WebSocket, webhooks and calls to an MCP server.
@@ -46,6 +42,16 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 - Validation: beside an exclude rule (`exclude_if`, `exclude_with`, …) the time and memory of `distinct` and `in_array` no longer grow with the square of the number of elements. They read every value again after each element that was left out; 1.34.0 had mended the exclude rules alone.
 - Broadcasting: a channel callback whose answer is an empty `Set`, or any other empty `Iterable`, such as what `memberships.where(…)` gives when nothing matches, admits nobody, as an empty list does since 1.34.0: the next pattern that matches is asked. Return `true`, or the public details of the user, to admit.
 - `daravel_permission`: the query in the notes of 1.34.0 finds the rows of deleted users whose key nobody has now. It cannot find a row whose key has come back already, for nothing in the table tells it from a role that was given on purpose: go through the users who hold a role that matters. In MySQL and MariaDB a backslash in a text is written twice, `'App\\Models\\User'`, unless `NO_BACKSLASH_ESCAPES` is set.
+
+### Added
+
+- `decodeUntrustedJson(bytes)` and `decodeUntrustedJsonText(text)`, for JSON that somebody else wrote and the application decodes itself: a raw body, a webhook, a token, a message. They give what `jsonDecode` gives, and refuse with a `FormatException` also an object whose keys collide in a map (see above).
+
+### Changed
+
+**Upgrading can change what an application sees:**
+
+- New public names: `decodeUntrustedJson` and `decodeUntrustedJsonText`. An application with a function of such a name that imports `package:daravel/daravel.dart` or `package:daravel/foundation.dart` hides it there: `hide decodeUntrustedJson`.
 
 ## 1.34.0
 
