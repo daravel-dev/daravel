@@ -6,11 +6,13 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 
 import 'config.dart';
+import 'modern.dart';
 import 'protocol.dart';
 import 'server.dart';
 
 /// Serves an [McpServerDefinition] over stdio: newline-delimited JSON-RPC
 /// on stdin and stdout, one session per process (`dartisan mcp:app`).
+/// Requests of 2026-07-28 need no session and leave it as it is.
 ///
 /// Every message runs in a scope of its own, as a request does, so
 /// per-request state never leaks from one tool call to the next; with
@@ -78,6 +80,7 @@ final class McpStdioRunner {
       if (payload is List<Object?> &&
           (payload.isEmpty ||
               payload.length > maxBatchSize ||
+              isModern(payload) ||
               !mcpAllowsBatches(session.protocolVersion))) {
         // The batch as a whole is refused: one error, as for an empty one.
         write(
@@ -86,6 +89,8 @@ final class McpStdioRunner {
             McpErrorCode.invalidRequest,
             payload.isEmpty
                 ? 'Empty batch'
+                : isModern(payload)
+                ? 'A message with its own protocol version comes alone.'
                 : !mcpAllowsBatches(session.protocolVersion)
                 ? 'Batches are not supported in MCP '
                       '${session.protocolVersion}.'
