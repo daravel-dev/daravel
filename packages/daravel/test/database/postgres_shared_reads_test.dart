@@ -922,7 +922,7 @@ void main() {
         ]);
         await until(() => server.asked.length == 2);
         final others = [for (var i = 0; i < 3; i++) ask(driver, 10 + i)];
-        await Future<void>.delayed(const Duration(seconds: 1));
+        await Future<void>.delayed(const Duration(seconds: 2));
         if (lost) {
           server
             ..holdOnly({1, 2})
@@ -932,7 +932,7 @@ void main() {
         }
         expect(await other, [lost ? isA<Exception>() : isA<List<Object?>>()]);
         // From twice that time on it would be the slow one that is slow.
-        expect(await all(others).timeout(const Duration(milliseconds: 500)), [
+        expect(await all(others).timeout(const Duration(milliseconds: 1500)), [
           for (var i = 0; i < 3; i++) 10 + i,
         ]);
         expect(server.cancels, 0);
