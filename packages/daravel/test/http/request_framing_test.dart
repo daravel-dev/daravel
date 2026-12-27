@@ -8,6 +8,8 @@ import 'package:daravel/daravel.dart';
 import 'package:daravel/src/http/request_framing.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 /// A request with ambiguous body framing (`Transfer-Encoding: chunked`
 /// next to a `Content-Length`, or `chunked` named twice) is answered 400
 /// and its connection closed, and nothing after it is served (RFC 9112
@@ -640,6 +642,55 @@ void main() {
         );
       }
       expect(taken.elapsed, lessThan(const Duration(seconds: 4)));
+    });
+
+    test('requests whose targets hold bytes past ASCII cost no more than '
+        'their length', () {
+      return expectLinear(256 * 1024, (size) {
+        final one = utf8.encode('GET /é HTTP/1.1\r\n\r\n');
+        final chunk = Uint8List.fromList([
+          for (var i = size ~/ one.length; i > 0; i--) ...one,
+        ]);
+        return () => RequestFraming().take(chunk);
+      });
+    });
+
+    test('bytes past ASCII in targets are escaped however they are cut', () {
+      final sent = utf8.encode(
+        'POST http://x/né?z=€ HTTP/1.1\r\ncontent-length: 2\r\n\r\né'
+        'GET /ü HTTP/1.1 é\r\nx: é\r\n\r\n'
+        'GET /é\\ HTTP/1.1\r\nhost: x\r\n\r\nGET / HTTP/1.1\r\n\r\n',
+      );
+      final handed = [
+        ...utf8.encode(
+          'POST http://x/n%C3%A9?z=%E2%82%AC HTTP/1.1\r\ncontent-length: 2\r\n\r\né'
+          'GET /%C3%BC HTTP/1.1 é\r\nx: é\r\n\r\n'
+          'GET /%C3%A9\\ HTTP/1.1\r\nhost: x\r\n'
+          '${RequestFraming.marker}: host\r\n\r\n',
+        ),
+      ];
+      List<int> take(List<List<int>> parts) {
+        final framing = RequestFraming();
+        return [
+          for (final part in parts) ...?framing.take(Uint8List.fromList(part)),
+          ...?framing.flush(),
+        ];
+      }
+
+      expect(take([sent]), handed);
+      expect(
+        take([
+          for (final byte in sent) [byte],
+        ]),
+        handed,
+      );
+      for (var cut = 1; cut < sent.length; cut++) {
+        expect(
+          take([sent.sublist(0, cut), sent.sublist(cut)]),
+          handed,
+          reason: '$cut',
+        );
+      }
     });
 
     test('a head that is held back is not held without an end', () {

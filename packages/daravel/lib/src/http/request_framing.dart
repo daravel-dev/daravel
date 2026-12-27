@@ -218,8 +218,27 @@ final class RequestFraming {
   }
 
   /// What of [chunk] to hand on to `dart:io`, in order: [chunk] itself as
-  /// long as nothing is refused or taken out, or `null` for nothing.
+  /// long as nothing is refused, escaped or taken out, or `null` for nothing.
   Uint8List? take(Uint8List chunk) {
+    var handed = _take(chunk);
+    if (_behind == null) {
+      return handed;
+    }
+    final out = BytesBuilder(copy: false);
+    while (true) {
+      if (handed != null) {
+        out.add(handed);
+      }
+      final behind = _behind;
+      if (behind == null) {
+        return out.isEmpty ? null : out.takeBytes();
+      }
+      _behind = null;
+      handed = _take(behind);
+    }
+  }
+
+  Uint8List? _take(Uint8List chunk) {
     if (_mode == _Mode.pass) {
       return chunk;
     }
@@ -299,10 +318,11 @@ final class RequestFraming {
             } else if (byte == _backslash && !_inQuery) {
               _hasBackslash = true;
             } else if (byte >= 0x80) {
-              // The two digits behind the `%` are read as the rest of it.
+              // Only as far as the target goes: what is behind it is taken
+              // on its own, so nothing is copied for each target. The two
+              // digits behind the `%` are read as the rest of it.
               chunk = _escapedTarget(chunk, i - 1);
               n = chunk.length;
-              words = null;
             }
             _uriLength++;
           }
@@ -617,9 +637,13 @@ final class RequestFraming {
     return Uint8List.sublistView(buffer, 0, length);
   }
 
-  /// [chunk] with every byte past ASCII percent-encoded, from the one at
-  /// [from] to the end of the target it is in.
-  static Uint8List _escapedTarget(Uint8List chunk, int from) {
+  /// What is behind a target that [_escapedTarget] escaped, still to be
+  /// read.
+  Uint8List? _behind;
+
+  /// [chunk] up to the end of the target it is in at [from], with every byte
+  /// past ASCII from there on percent-encoded. The rest is [_behind].
+  Uint8List _escapedTarget(Uint8List chunk, int from) {
     var end = from;
     var more = 0;
     for (; end < chunk.length; end++) {
@@ -631,7 +655,8 @@ final class RequestFraming {
         more += 2;
       }
     }
-    final out = Uint8List(chunk.length + more)..setRange(0, from, chunk);
+    _behind = Uint8List.sublistView(chunk, end);
+    final out = Uint8List(end + more)..setRange(0, from, chunk);
     var at = from;
     for (var i = from; i < end; i++) {
       final byte = chunk[i];
@@ -643,7 +668,7 @@ final class RequestFraming {
         out[at++] = _upperHex.codeUnitAt(byte & 0xf);
       }
     }
-    return out..setRange(at, out.length, chunk, end);
+    return out;
   }
 
   static const String _upperHex = '0123456789ABCDEF';
