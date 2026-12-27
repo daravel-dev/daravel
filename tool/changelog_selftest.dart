@@ -160,6 +160,39 @@ Future<void> main() async {
     1,
   );
   check(
+    'before the tag of a release, a new note in a fragment does as well',
+    upgradeNoteProblems(
+      baseChangelog: released,
+      headChangelog: released,
+      addedExports: added,
+      releasedVersion: '1.1.0',
+      baseVersion: '1.1.0',
+      headVersion: '1.1.0',
+      headFragments: [
+        parseFragment('a', '### Upgrade notes\n\n- `Y` is new.\n'),
+      ],
+    ),
+    <String>[],
+  );
+  check(
+    'before the tag of a release, one that the base has does not',
+    upgradeNoteProblems(
+      baseChangelog: released,
+      headChangelog: released,
+      addedExports: added,
+      releasedVersion: '1.1.0',
+      baseVersion: '1.1.0',
+      headVersion: '1.1.0',
+      baseFragments: [
+        parseFragment('a', '### Upgrade notes\n\n- `Y` is new.\n'),
+      ],
+      headFragments: [
+        parseFragment('a', '### Upgrade notes\n\n- `Y` is new.\n'),
+      ],
+    ).length,
+    1,
+  );
+  check(
     'the same version and an empty Unreleased is a problem, as before',
     upgradeNoteProblems(
       baseChangelog: empty,
