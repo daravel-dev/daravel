@@ -26,19 +26,31 @@ void main() {
     }
   });
 
+  test('a map that keeps the last long key has the same hash codes', () {
+    final hashOf = newSecretHash();
+    final long = 'x' * 64;
+    for (final key in [long, long, '$long ', 'x' * 64, 'x', null, 7, long]) {
+      expect(hashOf(key), secretHash(key));
+    }
+  });
+
   // The other isolate has a place of its own, and the map comes with those
   // its keys have here.
   group('in another isolate', () {
     test('a map finds its keys', () async {
-      final map = LinkedHashMap<String, int>(hashCode: secretHash)
-        ..addAll({for (var i = 0; i < 100; i++) 'key$i': i});
-      final set = HashSet<Object>(hashCode: secretHash)..addAll([1, 2.5, 'x']);
-      expect(
-        await Isolate.run(
-          () => (map['key7'], map.containsKey('key70'), set.contains(1.0)),
-        ),
-        (7, true, true),
-      );
+      final long = 'x' * 100;
+      for (final hashCode in [secretHash, newSecretHash()]) {
+        final map = LinkedHashMap<String, int>(hashCode: hashCode)
+          ..addAll({for (var i = 0; i < 100; i++) 'key$i': i, long: 100});
+        final set = HashSet<Object>(hashCode: hashCode)
+          ..addAll([1, 2.5, 'x', long]);
+        expect(
+          await Isolate.run(
+            () => (map['key7'], map[long], map['x$long'], set.contains(1.0)),
+          ),
+          (7, 100, null, true),
+        );
+      }
     });
 
     test('validated data finds its keys', () async {

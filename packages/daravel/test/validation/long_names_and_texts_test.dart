@@ -108,6 +108,29 @@ void main() {
     });
   });
 
+  // A map that is copied to leave something out may have another hash code
+  // for its keys than the one Dart keeps with a text.
+  test('beside many other names, once a field is left out', () {
+    return expectLinear(size ~/ 2, (size) {
+      final data = {
+        for (var i = 0; i < 100; i++) 'k$i': i,
+        'k' * (size ~/ 2): List.filled(size ~/ 32, 1),
+      };
+      return validating(data, {'k0': 'exclude', '*.*': 'integer'});
+    });
+  });
+
+  test('the validated data without the elements below one long name', () {
+    return expectLinear(size ~/ 2, (size) {
+      final data = {
+        'k' * (size ~/ 2): List.filled(size ~/ 32, 1),
+        'a': [1],
+      };
+      return () async =>
+          (await Validator(data, {'*.*': 'exclude'}).validate()).toMap();
+    });
+  });
+
   group('once a field has failed', () {
     for (final (what, rules) in <(String, Map<String, Object>)>[
       ('missing', {'note': 'required'}),

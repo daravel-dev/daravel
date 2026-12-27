@@ -365,7 +365,7 @@ final class _Node {
 
   /// The node of [key], made when there is none.
   _Node at(String key) =>
-      (keys ??= LinkedHashMap(hashCode: secretHash))[key] ??= _Node();
+      (keys ??= LinkedHashMap(hashCode: newSecretHash()))[key] ??= _Node();
 
   bool _folded = false;
 
@@ -393,7 +393,7 @@ final class _Node {
       ..partsBelow = a.partsBelow || b.partsBelow
       ..namesBelow = a.namesBelow || b.namesBelow;
     if (a.keys != null || b.keys != null) {
-      final keys = node.keys = LinkedHashMap(hashCode: secretHash)
+      final keys = node.keys = LinkedHashMap(hashCode: newSecretHash())
         ..addAll(a.keys ?? const {});
       b.keys?.forEach((key, next) {
         final own = keys[key];

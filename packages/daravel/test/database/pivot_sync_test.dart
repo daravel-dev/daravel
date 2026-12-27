@@ -173,6 +173,13 @@ void main() {
       base.deleteSync(recursive: true);
     });
 
+    test('one long key again and again: linear in the keys', () async {
+      await expectLinear(8192, (n) {
+        final wanted = List<Object?>.filled(n, 'x' * n);
+        return () => pivotSyncChanges(wanted, const [], detaching: true);
+      });
+    });
+
     test('the changes of a sync and a toggle: linear in the keys', () async {
       for (final changes in <PivotChanges Function(List<int>, List<int>)>[
         (wanted, current) => pivotSyncChanges(wanted, current, detaching: true),

@@ -9,8 +9,12 @@ import 'dart:typed_data';
 /// time to fill it then grows with the square of their number. This one is the
 /// value of a polynomial, whose coefficients are the characters of the text or
 /// the bits of the number, at a place that is drawn for each isolate: two
-/// values that were chosen without knowing it have one hash code with a
-/// probability of their length in 2^30.
+/// texts, or two whole numbers, that were chosen without knowing it have one
+/// hash code with a probability of their length in 2^30.
+///
+/// The whole text is read each time, where Dart keeps the `hashCode` of a text
+/// with it: a map that is asked for one key again and again has a
+/// [newSecretHash].
 ///
 /// A map that is handed to another isolate is copied with the places its keys
 /// have, and with this function. So the function has its place with it, and is
@@ -18,6 +22,25 @@ import 'dart:typed_data';
 final int Function(Object? key) secretHash = _secretHashAt(
   1 + Random.secure().nextInt((1 << 30) - 1),
 );
+
+/// [secretHash] for one map or set, which keeps the hash code of the last long
+/// text: a name of the input may be as long as all that is below it together,
+/// and is looked for once for each value there.
+int Function(Object? key) newSecretHash() {
+  final hashOf = secretHash;
+  String? last;
+  var hash = 0;
+  return (key) {
+    if (key is! String || key.length < 64) {
+      return hashOf(key);
+    }
+    if (!identical(key, last)) {
+      hash = hashOf(key);
+      last = key;
+    }
+    return hash;
+  };
+}
 
 int Function(Object? key) _secretHashAt(int place) =>
     (key) => _hashAt(key, place);

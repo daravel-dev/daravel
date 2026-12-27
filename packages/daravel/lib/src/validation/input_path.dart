@@ -149,7 +149,7 @@ final class InputMaps {
       return map;
     }
     return known.read = _isCrowded(map)
-        ? (HashMap(hashCode: secretHash)..addAll(map))
+        ? (HashMap(hashCode: newSecretHash())..addAll(map))
         : map;
   }
 
@@ -168,7 +168,7 @@ final class InputMaps {
     if (map.length <= _few) {
       return {...map};
     }
-    final copy = LinkedHashMap<String, Object?>(hashCode: secretHash)
+    final copy = LinkedHashMap<String, Object?>(hashCode: newSecretHash())
       ..addAll(map);
     (_maps ??= Map.identity())[copy] = _InputMap()..read = copy;
     return copy;
