@@ -892,6 +892,22 @@ void main() {
       expect(await _tickingCancelled.future, isTrue);
     });
 
+    // A stream cannot be resumed, so the client will ask again: what the
+    // call did until then is not to be done twice.
+    test(
+      'a server that drains ends the stream and gives up the call',
+      () async {
+        final reader = await open(
+          _request(_tool('ticking', meta: {'progressToken': 1})),
+        );
+        await reader.waitFor(() => reader.events.isNotEmpty);
+        app.markDraining();
+        expect(await _tickingCancelled.future, isTrue);
+        await reader.waitFor(() => reader.done);
+        expect(reader.events.where((e) => e.$2.containsKey('id')), isEmpty);
+      },
+    );
+
     // https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#sending-messages-to-the-server
     test('before 2026-07-28 a disconnect is not a cancellation', () async {
       final response = await app.handle(
