@@ -1981,13 +1981,22 @@ final class ModelQuery<T extends Model> {
     if (!stamps) {
       return write();
     }
+    Future<bool> hasColumn() async =>
+        SchemaBuilder(await _db.executor(connection))
+            .hasColumn(table, updatedAt);
+    // Once refused, the schema is asked first: no statement fails again, and
+    // a column that a migration adds meanwhile is written.
+    if (_stamped[definition] == false && !await hasColumn()) {
+      written.remove(updatedAt);
+      return write();
+    }
     try {
       // PostgreSQL ends a transaction at a refused statement: the first for
       // a table that may not have the column is a savepoint.
       final affected =
           _db.dialectOf(connection) == SqlDialect.postgres &&
               _db.inTransactionOn(connection) &&
-              _stamped[definition] == null
+              _stamped[definition] != true
           ? await _db.transactionOfQuery(
               'UPDATE $table',
               write,
@@ -1997,17 +2006,17 @@ final class ModelQuery<T extends Model> {
       _stamped[definition] = true;
       return affected;
     } on QueryException catch (error) {
-      if (!'${error.previous}'.contains(updatedAt) ||
-          await SchemaBuilder(await _db.executor(connection))
-              .hasColumn(table, updatedAt)) {
+      if (!'${error.previous}'.contains(updatedAt) || await hasColumn()) {
         rethrow;
       }
+      _stamped[definition] = false;
       written.remove(updatedAt);
       return write();
     }
   }
 
-  /// The definitions whose table took an `updated_at` from [_raise].
+  /// Whether the table of a definition took an `updated_at` from [_raise] the
+  /// last time one was sent.
   static final Expando<bool> _stamped = Expando();
 
   /// A query with this one's conditions and settings alone, to add the

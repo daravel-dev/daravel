@@ -179,6 +179,28 @@ void bulkIncrementTests(DatabaseOpener open) {
     expect(await row('bi_bare', 1), [4, null, null]);
   });
 
+  test('a table without the column refuses the first write alone', () async {
+    final bare = _Bare.made();
+    var sent = 0;
+    var done = 0;
+    addTearDown(db.obstruct((_, {required holdsConnection}) async => sent++));
+    addTearDown(db.listen((_) => done++));
+    expect(await bare.query(db: db).increment('hits'), 1);
+    expect(sent - done, 1);
+    sent = done = 0;
+    expect(await bare.query(db: db).increment('hits'), 1);
+    expect(await bare.query(db: db).decrement('hits', 3), 1);
+    expect(sent - done, 0);
+    expect(await row('bi_bare', 1), [2, null, null]);
+
+    // The column may come while the application runs.
+    await SchemaBuilder(await db.executor()).table('bi_bare', (t) {
+      t.timestamp('updated_at').nullable();
+    });
+    expect(await bare.query(db: db).increment('hits'), 1);
+    expect(await row('bi_bare', 1), [3, null, '2026-01-02T03:04:05']);
+  });
+
   test('what else is wrong is told as it is', () async {
     final counters = _Counter.definition.query(db: db);
     await expectLater(

@@ -4,7 +4,7 @@
 
 ### Changed
 
-- `increment()` and `decrement()` of a model query write `updated_at` too, as Laravel's do and as its `update()` does. A model with `timestamps: false`, and a table without the column, are written as before. `DB.table(...).increment()` writes only what it is given.
+- `increment()` and `decrement()` of a model query write `updated_at` too, as Laravel's do and as its `update()` does. A model with `timestamps: false`, and a table without the column, are written as before. Give the model of such a table `timestamps: false`: its columns are asked for before each of these writes otherwise. `DB.table(...).increment()` writes only what it is given.
 
 ### Upgrade notes
 
