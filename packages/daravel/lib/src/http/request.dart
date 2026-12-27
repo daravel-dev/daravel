@@ -542,6 +542,7 @@ final class Request {
 
   String? _forwardedIp;
   List<String> _forwardedIps = const <String>[];
+  List<String> Function()? _readForwardedIps;
   String? _forwardedScheme;
   String? _forwardedHost;
   int? _forwardedPort;
@@ -625,8 +626,13 @@ final class Request {
   String get ip => _forwardedIp ?? remoteAddress;
 
   /// Full forwarding chain, client first; `[remoteAddress]` without proxies.
-  List<String> get ips =>
-      _forwardedIps.isEmpty ? <String>[remoteAddress] : _forwardedIps;
+  List<String> get ips {
+    if (_readForwardedIps case final read?) {
+      _readForwardedIps = null;
+      _forwardedIps = List.unmodifiable(read());
+    }
+    return _forwardedIps.isEmpty ? <String>[remoteAddress] : _forwardedIps;
+  }
 
   /// Scheme as seen by the client (`X-Forwarded-Proto` when trusted).
   String get scheme => _forwardedScheme ?? _origin.scheme;
@@ -836,6 +842,7 @@ final class Request {
       _forwardedIp = ip;
     }
     if (ips != null) {
+      _readForwardedIps = null;
       _forwardedIps = List.unmodifiable(ips);
     }
     if (scheme != null) {
@@ -845,6 +852,12 @@ final class Request {
       _forwardedHost = host;
     }
   }
+
+  /// The `ips` of [applyForwarded], [read] when [ips] is first asked for: a
+  /// client may have written thousands, and most applications never ask.
+  @internal
+  void applyForwardedIps(List<String> Function() read) =>
+      _readForwardedIps = read;
 
   /// The matched route (set by the kernel).
   RouteEntry? get route => _route;
