@@ -467,7 +467,10 @@ final class _Client {
           _restsAt = length + every;
           _reading.pause(Future<void>.delayed(rest));
         }
-        // The bytes before the answer are zeros.
+        // The bytes before the answer are zeros, and nothing comes after it.
+        if (bytes.first == 0 && bytes.last == 0) {
+          return;
+        }
         for (final byte in bytes) {
           if (byte != 0 && _text.length < 1000) {
             _text.writeCharCode(byte);
