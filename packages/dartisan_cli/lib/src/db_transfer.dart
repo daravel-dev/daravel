@@ -275,23 +275,23 @@ final class DatabaseTransfer {
       for (final c in from)
         if (c.primary) c,
     ];
-    // Keyset pages on a single integer key; offsets otherwise.
-    final key =
-        keys.length == 1 &&
-            _isInteger(keys.single.type) &&
-            names.contains(keys.single.name)
-        ? keys.single.name
-        : null;
+    // A page begins behind the last key of the one before it. With an offset
+    // the server reads all that comes before once more for each page.
+    final key = await _pageKey(table, keys);
     final batch = (30000 ~/ names.length).clamp(1, chunk);
     var copied = 0;
-    Object? last;
+    List<Object?>? last;
     var offset = 0;
     while (true) {
-      var query = source.table(table).select(names);
-      if (key != null) {
-        query = query.orderBy(key);
+      var query = source.table(table).select([
+        ...{...names, ...key},
+      ]);
+      if (key.isNotEmpty) {
+        for (final column in key) {
+          query = query.orderBy(column);
+        }
         if (last != null) {
-          query = query.where(key, '>', last);
+          query = _behind(query, key, last);
         }
       } else {
         for (final column in keys) {
@@ -319,13 +319,88 @@ final class DatabaseTransfer {
       }
       copied += rows.length;
       offset += rows.length;
-      if (key != null) {
-        last = rows.last[key];
-      }
+      last = [for (final column in key) rows.last[column]];
       if (rows.length < chunk) {
         return copied;
       }
     }
+  }
+
+  /// The columns of the primary key of [table], as its index has them, where
+  /// `>` and `ORDER BY` agree on what follows a key that was read; empty where
+  /// they may not, or without a key ([keys] are its columns in the order of
+  /// the table).
+  Future<List<String>> _pageKey(String table, List<ColumnInfo> keys) async {
+    final dialect = source.dialectOf();
+    if (keys.length == 1 && _isInteger(keys.single.type)) {
+      return [keys.single.name];
+    }
+    final sqlite = dialect == SqlDialect.sqlite;
+    // SQLite takes a NULL in a key, and `>` finds no row beside one. It
+    // compares every other value as it gave it. MySQL sorts an ENUM by its
+    // number and compares it as text, and a DECIMAL with a text as a double: a
+    // row would be missing.
+    if (keys.any((c) => sqlite ? c.nullable : !_isIntegerOrText(c.type))) {
+      return const [];
+    }
+    if (keys.length < 2) {
+      return [for (final c in keys) c.name];
+    }
+    final rows = switch (dialect) {
+      SqlDialect.sqlite => await source.select(
+        'SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
+        [table],
+      ),
+      SqlDialect.postgres => await source.select(
+        // Not of a table that others inherit from: the key does not hold in
+        // those, whose rows are read with it.
+        'SELECT a.attname::text AS name FROM pg_index i '
+        'JOIN pg_class t ON t.oid = i.indrelid '
+        'CROSS JOIN LATERAL unnest(i.indkey::int2[]) '
+        'WITH ORDINALITY AS k(attnum, n) '
+        'JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum '
+        'WHERE i.indrelid = to_regclass(?) AND i.indisprimary '
+        "AND k.n <= i.indnkeyatts AND (t.relkind = 'p' "
+        'OR NOT t.relhassubclass) ORDER BY k.n',
+        [_pgQuote(table)],
+      ),
+      SqlDialect.mysql || SqlDialect.mariadb => await source.select(
+        'SELECT column_name AS name FROM information_schema.statistics '
+        'WHERE table_schema = DATABASE() AND table_name = ? '
+        "AND index_name = 'PRIMARY' ORDER BY seq_in_index",
+        [table],
+      ),
+    };
+    final key = [for (final row in rows) '${row['name']}'];
+    return key.length == keys.length ? key : const [];
+  }
+
+  /// The rows of [query] whose [key] comes after [last].
+  QueryBuilder _behind(
+    QueryBuilder query,
+    List<String> key,
+    List<Object?> last,
+  ) {
+    if (key.length == 1) {
+      return query.where(key.single, '>', last.single);
+    }
+    final grammar = source.grammarFor(null);
+    final columns = [for (final column in key) grammar.wrap(column)];
+    if (!source.dialectOf().isMySqlFamily) {
+      return query.whereRaw(
+        '(${columns.join(', ')}) > (${columns.map((_) => '?').join(', ')})',
+        last,
+      );
+    }
+    // The same, written out: MySQL looks up no range of an index for a row of
+    // columns.
+    return query.whereRaw(
+      [
+        for (var i = 0; i < columns.length; i++)
+          '(${[for (final before in columns.take(i)) '$before = ?', '${columns[i]} > ?'].join(' AND ')})',
+      ].join(' OR '),
+      [for (var i = 0; i < last.length; i++) ...last.take(i + 1)],
+    );
   }
 
   /// An order for the pages of a table of the source without a primary key,
@@ -362,6 +437,14 @@ final class DatabaseTransfer {
   static bool _isPlain(String type) => RegExp(
     r'^((tiny|small|medium|big)?int|decimal|numeric|float|double|real|bit|'
     'date|time|year)',
+    caseSensitive: false,
+  ).hasMatch(type);
+
+  /// Whether [type] is that of a whole number, a text or a UUID, which come
+  /// back to the server as they were read.
+  static bool _isIntegerOrText(String type) => RegExp(
+    r'^((tiny|small|medium|big)?int(eger)?\d?\b|(big|small)?serial|'
+    r'(var)?char\b|character\b|bpchar|(tiny|medium|long)?text\b|uuid)',
     caseSensitive: false,
   ).hasMatch(type);
 

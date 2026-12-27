@@ -877,8 +877,13 @@ database.
   menyisakan id berikutnya: transfer berhenti dan tidak mengubah apa pun.
 - **Keamanan.** Tabel target yang sudah berisi baris menghentikan transfer
   kecuali `--truncate` menggantikannya. Dengan `APP_ENV=production`, perlu
-  `--force`. Baris dibaca dalam potongan sebesar `--chunk` (500), dipaginasi
-  berdasarkan primary key. `--tables=users,posts` membatasi penyalinan.
+  `--force`. Baris dibaca dalam potongan sebesar `--chunk` (500), masing-masing
+  mulai setelah primary key terakhir dari potongan sebelumnya, juga bila key-nya
+  terdiri dari beberapa kolom (sejak 1.35.0). Tabel tanpa primary key dibaca
+  dengan offset, dan setiap potongan lebih lama daripada yang sebelumnya; begitu
+  juga tabel yang key-nya punya kolom yang boleh `NULL` di SQLite, atau yang bukan
+  bilangan bulat, teks, atau UUID di database lain. `--tables=users,posts`
+  membatasi penyalinan.
 
 ### Statement timeout di MySQL dan MariaDB
 

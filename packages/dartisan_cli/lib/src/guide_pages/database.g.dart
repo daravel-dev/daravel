@@ -835,8 +835,12 @@ databases.
   leave it no next id: the transfer stops and changes nothing.
 - **Safety.** A target table that already has rows stops the transfer
   unless `--truncate` replaces them. With `APP_ENV=production` it needs
-  `--force`. Rows are read in chunks of `--chunk` (500), paged by
-  primary key. `--tables=users,posts` limits the copy.
+  `--force`. Rows are read in chunks of `--chunk` (500), each behind the
+  last primary key of the one before it, also when the key has several
+  columns (since 1.35.0). A table without a primary key is read by offsets,
+  and each chunk takes longer than the last; so is one whose key has a column
+  that SQLite lets be `NULL`, or that is not a whole number, a text or a UUID
+  on another database. `--tables=users,posts` limits the copy.
 
 ### Statement timeouts on MySQL and MariaDB
 

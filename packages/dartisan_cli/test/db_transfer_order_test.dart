@@ -91,6 +91,124 @@ void main() {
     await check('sqlite:${folder.path}/source.sqlite');
   });
 
+  group('pages begin behind the last key', () {
+    late Directory folder;
+    late DatabaseManager source, target;
+
+    setUp(() {
+      folder = Directory.systemTemp.createTempSync('transfer_keys');
+      source = open('sqlite:${folder.path}/source.sqlite');
+      target = open('sqlite::memory:');
+    });
+    tearDown(() async {
+      await source.closeAll();
+      await target.closeAll();
+      folder.deleteSync(recursive: true);
+    });
+
+    /// Copies table `t` of [columns] with [rows], and returns the queries
+    /// that read its rows, first page left out.
+    Future<List<QueryExecuted>> copy(
+      String columns,
+      List<Map<String, Object?>> rows, {
+      String? into,
+    }) async {
+      await source.statement('CREATE TABLE t ($columns)');
+      await target.statement('CREATE TABLE t (${into ?? columns})');
+      for (var i = 0; i < rows.length; i += 200) {
+        final end = i + 200 > rows.length ? rows.length : i + 200;
+        await source.table('t').insert(rows.sublist(i, end));
+      }
+      final pages = <QueryExecuted>[];
+      final stop = source.listen((event) {
+        if (event.sql.contains('FROM "t"') && event.sql.contains('LIMIT')) {
+          pages.add(event);
+        }
+      });
+      await DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: const [],
+        migrate: false,
+        chunk: 50,
+      ).run();
+      stop();
+      expect(await target.table('t').orderBy('n').pluck('n'), [
+        for (var i = 0; i < rows.length; i++) i,
+      ]);
+      return pages.sublist(1);
+    }
+
+    /// Whether SQLite goes to the first row of [page] by an index, and reads
+    /// on from there without sorting.
+    Future<void> expectSought(QueryExecuted page) async {
+      final plan = await source.select(
+        'EXPLAIN QUERY PLAN ${page.sql}',
+        page.bindings,
+      );
+      final steps = [for (final row in plan) '${row['detail']}'];
+      expect(steps, [contains('SEARCH')], reason: page.sql);
+    }
+
+    test('of two columns, in the order of the key', () async {
+      final pages = await copy(
+        'n INTEGER NOT NULL, b INTEGER NOT NULL, a VARCHAR(20) NOT NULL, '
+        'PRIMARY KEY (a, b)',
+        [
+          for (var i = 0; i < 420; i++)
+            {'n': i, 'a': "o'${i % 3}", 'b': i * 7919 % 420},
+        ],
+      );
+      expect(pages, hasLength(8));
+      for (final page in pages) {
+        expect(page.sql, isNot(contains('OFFSET')));
+        await expectSought(page);
+      }
+    });
+
+    test('of a text', () async {
+      final pages = await copy(
+        'id VARCHAR(36) NOT NULL PRIMARY KEY, n INTEGER',
+        [
+          for (var i = 0; i < 230; i++)
+            {'id': '${i.isEven ? 'a' : 'A'}-${i * 7919 % 230}', 'n': i},
+        ],
+      );
+      expect(pages, hasLength(4));
+      for (final page in pages) {
+        expect(page.sql, isNot(contains('OFFSET')));
+        await expectSought(page);
+      }
+    });
+
+    test('also when the target does not have the key', () async {
+      final pages = await copy(
+        'a INTEGER NOT NULL, b INTEGER NOT NULL, n INTEGER, '
+        'PRIMARY KEY (a, b)',
+        [
+          for (var i = 0; i < 120; i++) {'a': i % 2, 'b': i, 'n': i},
+        ],
+        into: 'n INTEGER',
+      );
+      expect(pages, hasLength(2));
+      expect(
+        pages.map((page) => page.sql),
+        everyElement(isNot(contains('OFFSET'))),
+      );
+    });
+
+    test('but not where SQLite lets a key be NULL: no row is lost', () async {
+      final pages = await copy(
+        'a TEXT, b INTEGER, n INTEGER, PRIMARY KEY (a, b)',
+        [
+          for (var i = 0; i < 120; i++)
+            {'a': i < 90 ? null : 'a', 'b': i.isEven ? null : i, 'n': i},
+        ],
+      );
+      expect(pages.map((page) => page.sql), everyElement(contains('OFFSET')));
+    });
+  });
+
   for (final (name, variable) in const [
     ('PostgreSQL', 'DARAVEL_TEST_PG'),
     ('MySQL', 'DARAVEL_TEST_MYSQL'),
