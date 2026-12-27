@@ -7,14 +7,16 @@ import 'sparse_cells.dart';
 /// The keys that the heading row gives to the columns of a sheet. A column
 /// without a heading has its index as its key.
 final class Headings {
-  /// The headings of a row with [cells], each made a key by [keyOf].
+  /// The headings of a row with [cells], each made a key by [keyOf]. Those
+  /// that collide are a [FormatException].
   factory Headings(
     List<Object?> cells,
     String Function(Object? cell, int column) keyOf,
   ) {
     final names = CellsBuilder();
-    final first = _mapFor(cells.length);
-    final last = _mapFor(cells.length);
+    final places = HeadingPlaces();
+    final first = <String, int>{};
+    final last = <String, int>{};
     var distinct = true;
     for (final (column, cell) in filledCells(cells)) {
       final name = keyOf(cell, column);
@@ -23,11 +25,15 @@ final class Headings {
         continue;
       }
       names.put(column, name);
-      if (last.containsKey(name) || index >= 0) {
+      final before = last[name];
+      if (before == null) {
+        places.add(name);
+      }
+      if (before != null || index >= 0) {
         distinct = false;
       }
       first[name] = math.min(first[name] ?? column, column);
-      last[name] = math.max(last[name] ?? column, column);
+      last[name] = math.max(before ?? column, column);
     }
     final width = cells.length;
     final named = names.take();
@@ -105,9 +111,6 @@ final class Headings {
     return key.length > 1 && key.codeUnitAt(0) == 0x30 ? -1 : int.parse(key);
   }
 }
-
-/// A map for the keys of so many [columns].
-Map<String, int> _mapFor(int columns) => columns > 128 ? mapOfNames() : {};
 
 /// The cells of a row by the key of their column: a map that an application
 /// may change, with a key for each heading, `null` where the row has no cell.

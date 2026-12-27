@@ -6,6 +6,8 @@ import 'package:daravel_excel/src/row_values.dart';
 import 'package:daravel_excel/src/sparse_cells.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/growth.dart';
+
 /// The key of a heading: its text, or the column when it is empty.
 String _key(Object? cell, int column) =>
     cell == null || cell == '' ? '$column' : '$cell';
@@ -191,6 +193,13 @@ void main() {
     expect(watch.elapsed, lessThan(const Duration(seconds: 6)));
   });
 
+  test('one long heading for all columns costs its length once', () async {
+    await expectLinear(16384, (columns) {
+      final cells = List<Object?>.filled(columns, 'h' * columns);
+      return () => RowValues(Headings(cells, _key), cells)['h'];
+    });
+  });
+
   // A row that an import hands to another isolate, as to `Isolate.run`.
   test('a row of a wide sheet finds its keys in another isolate', () async {
     final row = RowValues(
@@ -203,6 +212,18 @@ void main() {
       ),
       (7, true, 70),
     );
+  });
+
+  test('headings cost their length, the same ones and others', () async {
+    for (final names in <List<String> Function(int)>[
+      (columns) => List.filled(columns, 'the same'),
+      (columns) => [for (var i = 0; i < columns; i++) 'h$i'],
+    ]) {
+      await expectLinear(16384, (columns) {
+        final cells = names(columns);
+        return () => RowValues(Headings(cells, _key), cells)['h'];
+      });
+    }
   });
 
   test('a row is counted without going through its columns', () {

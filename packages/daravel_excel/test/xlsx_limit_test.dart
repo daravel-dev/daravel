@@ -4,6 +4,8 @@ import 'package:daravel_excel/daravel_excel.dart';
 import 'package:daravel_excel/src/zip.dart';
 import 'package:test/test.dart';
 
+import '../../daravel/test/support/growth.dart';
+
 const int _mib = 1024 * 1024;
 
 /// A workbook of one sheet, whose XML [sheet] writes; its bytes.
@@ -123,6 +125,37 @@ void main() {
         );
       }, timeout: const Timeout(Duration(minutes: 2)));
     }
+  });
+
+  // The file has the text once, however many columns it is the heading of.
+  test('one long heading of all columns is made a key once', () async {
+    Future<List<int>> workbook(int columns) => _workbookOf({
+      _relationships: _relationshipsOf({
+        'rId1': 'worksheets/sheet1.xml',
+        'rId2': 'sharedStrings.xml',
+      }),
+      _strings: '<sst><si><t>${'Name of ' * (columns ~/ 4)}</t></si></sst>',
+      'xl/worksheets/sheet1.xml':
+          '<worksheet><sheetData>'
+          '<row>${'<c t="s"><v>0</v></c>' * columns}</row>'
+          '<row><c><v>7</v></c></row></sheetData></worksheet>',
+    });
+    final books = {
+      for (final columns in [128, 2048]) columns: await workbook(columns),
+    };
+    await expectLinear(2048, (columns) {
+      return () => Excel.toArray(
+        books[columns]!,
+        headingRow: true,
+        type: ExcelType.xlsx,
+      );
+    });
+    final row = (await Excel.toArray(
+      books[128]!,
+      headingRow: true,
+      type: ExcelType.xlsx,
+    )).single.single;
+    expect(row, {('name_of_' * 32).substring(0, 255): null});
   });
 
   test('a sheet larger than the limit is read to its end', () async {
