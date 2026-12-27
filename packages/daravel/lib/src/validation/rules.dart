@@ -1678,7 +1678,6 @@ final class JsonRule extends Rule {
   }
 }
 
-  static final RegExp _ofAscii = RegExp(r'^[a-zA-Z]+$');
 /// `alpha`: see [Rules.alpha].
 final class AlphaRule extends _CharactersRule {
   /// The alpha rule; use [Rules.alpha].
@@ -1687,6 +1686,7 @@ final class AlphaRule extends _CharactersRule {
   /// Whether only the letters of ASCII pass (`alpha:ascii`).
   final bool ascii;
   static final RegExp _alpha = RegExp(r'^[\p{L}\p{M}]+$', unicode: true);
+  static final RegExp _ofAscii = RegExp(r'^[a-zA-Z]+$');
   @override
   String get name => 'alpha';
   @override
@@ -2773,9 +2773,17 @@ DateTime? parseDate(Object? value) => switch (value) {
 /// No date is longer than this: [DateTime.tryParse] reads with a pattern,
 /// on which the engine gives up for millions of digits (see [RegexRule]).
 DateTime? _parseDateText(String text) {
+  // Its pattern begins with a sign or a digit. Most texts that are no date
+  // do not, the name of a field in `after:other` among them.
+  if (text.isEmpty || !_beginsNumber(text.codeUnitAt(0))) {
+    return null;
+  }
   final date = text.length > 1 << 20 ? null : DateTime.tryParse(text);
   return date != null && _exists(text) ? date : null;
 }
+
+bool _beginsNumber(int unit) =>
+    unit ^ 0x30 <= 9 || unit == 0x2B || unit == 0x2D;
 
 /// The fields of a date that [DateTime.tryParse] has read.
 final RegExp _dateFields = RegExp(
@@ -2868,6 +2876,13 @@ final RegExp _relativePart = RegExp(
 DateTime? _relativeDate(String text, DateTime now) {
   final source = text.trim();
   if (source.isEmpty) {
+    return null;
+  }
+  // What _relativePart begins with: a number, or the first letter of one of
+  // its words.
+  final first = source.codeUnitAt(0);
+  if (!_beginsNumber(first) &&
+      !const {0x6E, 0x74, 0x79, 0x6D, 0x61}.contains(first | 0x20)) {
     return null;
   }
   int? hour; // null keeps the time of [now]
