@@ -133,6 +133,21 @@ perlu mengubah apa pun.
   `package:daravel/database_driver.dart` adalah `BodyEnd`, `BodyEnds`, `SeenEnds`, dan
   `SavepointExecutor`. Ganti nama milik Anda, atau sembunyikan di import-nya
   (`hide BodyEnd`), bila `dart analyze` melaporkan bentrokan.
+- **Class milik Anda yang bernama `StopCensus` atau `ServerTransportCounted`**
+  bentrok dengan class baru Daravel. Di tempat yang dilaporkan `dart analyze`,
+  sembunyikan milik Daravel di import-nya:
+  `import 'package:daravel/daravel.dart' hide StopCensus;` (begitu juga
+  `package:daravel/http.dart`).
+- **`LOG_STACK=daily` dengan beberapa isolate atau proses: ganti setiap proses 1.33
+  yang menulis ke `storage/logs` yang sama.** Mulai 1.34 para penulis sebuah file
+  bergantian, dan baris yang dulu saling menimpa, lebih dari sepertiga pada laju
+  tinggi, kini tersimpan. Proses 1.33 tidak ikut bergantian: selama masih ada yang
+  berjalan di sampingnya, seperti pada rolling deployment dengan `storage/` bersama
+  atau `queue:work` yang terlupa, baris dari kedua versi hilang. Jadi file itu, dan
+  apa pun yang menghitung barisnya, membesar setelah upgrade walaupun log-nya tidak
+  bertambah: periksa disk dan alert atas jumlah baris. File yang dipindahkan
+  `logrotate` dibuat lagi dalam satu detik, jadi `copytruncate` atau restart
+  sesudahnya tidak perlu.
 - **Setiap kali berhenti, server menulis satu baris log lagi** tentang nasib setiap
   koneksi: `warning` bila ada request yang hilang atau mungkin hilang, selain itu
   `info`. Periksa alert Anda bila alert itu menghitung warning saat deploy
@@ -150,7 +165,8 @@ Apa yang diminta halaman ini juga berjalan di 1.33, jadi kode itu boleh tetap ad
 
 1.34 tidak membawa migration sendiri, jadi tidak ada yang perlu di-rollback. Server dan
 worker dari kedua versi bisa berjalan berdampingan di satu database dan satu Redis
-selama Anda berpindah, dan selama Anda kembali.
+selama Anda berpindah, dan selama Anda kembali; hanya baris di file log harian yang
+dipakai bersama yang hilang sementara itu.
 
 ## Upgrade ke 1.33
 

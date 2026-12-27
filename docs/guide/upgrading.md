@@ -119,6 +119,19 @@ itself**, with `ROLLBACK` or `COMMIT` as SQL
   `package:daravel/database_driver.dart` are `BodyEnd`, `BodyEnds`, `SeenEnds` and
   `SavepointExecutor`. Rename yours, or hide them in the import (`hide BodyEnd`),
   where `dart analyze` reports a clash.
+- **A class of your own called `StopCensus` or `ServerTransportCounted`** clashes
+  with a new one of Daravel. Where `dart analyze` reports it, hide Daravel's in the
+  import: `import 'package:daravel/daravel.dart' hide StopCensus;` (the same for
+  `package:daravel/http.dart`).
+- **`LOG_STACK=daily` with several isolates or processes: replace every process of
+  1.33 that writes to the same `storage/logs`.** From 1.34 the writers of a file take
+  turns, and the lines that they wrote over one another, more than a third at a high
+  rate, are kept. A process of 1.33 takes no turns: as long as one runs beside them,
+  as in a rolling deployment with a shared `storage/`, or a forgotten `queue:work`,
+  lines of both versions are lost. So the file, and what counts its lines, grows
+  after the upgrade without more being logged: look at the disk and at alerts on the
+  number of lines. A file that `logrotate` moves away is made anew within a second,
+  so `copytruncate` or a restart after it is not needed.
 - **Each stop writes one more line**, which says what became of every connection:
   a `warning` when a request was lost or may have been, else an `info`. Look at
   your alerts if they count warnings during a deploy
@@ -136,7 +149,8 @@ What this page asks for works with 1.33 too, so that code can stay.
 
 1.34 has no migration of its own, so there is none to roll back. Servers and workers
 of both versions can run side by side on one database and one Redis while you change
-over, and while you go back.
+over, and while you go back; only lines of a daily log file that they share are lost
+meanwhile.
 
 ## Upgrading to 1.33
 

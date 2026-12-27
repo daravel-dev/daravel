@@ -1386,6 +1386,13 @@ half an hour after the start, until its first full collection, and then stays
 level: that is not a leak. In a run of two hours with two isolates per process
 it went from 42 to 71 MB in 35 minutes, then back to 42 MB, where it stayed.
 
+In a container with a small memory limit, start the server on this engine with
+`MALLOC_ARENA_MAX=1` in the environment of the process (not in `.env`: glibc
+reads it at the start). The threads of the native library then share one arena
+of glibc instead of each keeping freed memory in its own. At a moderate load of
+505 requests/s the server was measured to be as fast as without it; at full
+load, where the threads would wait for one another, it has not been measured.
+
 ### What it saves
 
 Measured with `relic`. The CPU time of the server process per request, for the same AOT build on

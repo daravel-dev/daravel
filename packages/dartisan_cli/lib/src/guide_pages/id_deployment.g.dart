@@ -1479,6 +1479,13 @@ tetap rata: itu bukan memory leak. Dalam uji dua jam dengan dua isolate per
 proses, heap naik dari 42 ke 71 MB dalam 35 menit, lalu kembali ke 42 MB dan
 bertahan di sana.
 
+Di container dengan batas memori kecil, jalankan server di engine ini dengan
+`MALLOC_ARENA_MAX=1` di environment prosesnya (bukan di `.env`: glibc membacanya
+saat start). Thread library native lalu berbagi satu arena glibc, bukan
+masing-masing menyimpan memori yang sudah dibebaskan di arena sendiri. Pada beban
+sedang, 505 request/s, server terukur sama cepatnya dengan tanpa pengaturan itu;
+pada beban penuh, saat thread akan saling menunggu, belum diukur.
+
 ### Yang dihemat
 
 Diukur dengan `relic`. Waktu CPU proses server per request, untuk build AOT

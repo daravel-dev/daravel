@@ -111,6 +111,12 @@ Daravel (`dartisan cache:clear`) rather than from Laravel.
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` keeps jobs in a stream with a consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | The queues' key space, apart from Laravel's `queues:` |
 
+A user of Redis' ACL needs the channels too, not only keys and commands: `&*`,
+as in `ACL SETUSER app on >secret ~* &* +@all`. From Redis 7 a new user may use
+no channel at all unless it is given some, and then broadcasting between servers
+and `Redis.publish` or `Redis.subscribe` fail with `NOPERM`, while cache and
+queues work.
+
 `/up/ready` gains a `redis` check (`PING` on the `default` connection, and
 on the one that holds what follows), whose failure takes an instance
 out of rotation only when no request could be authenticated without Redis:

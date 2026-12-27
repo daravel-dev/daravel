@@ -113,6 +113,12 @@ cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` menyimpan job di stream dengan consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | Ruang key untuk queue, terpisah dari `queues:` dari Laravel |
 
+User ACL Redis juga membutuhkan channel, bukan hanya key dan perintah: `&*`,
+seperti di `ACL SETUSER app on >secret ~* &* +@all`. Mulai Redis 7, user baru
+tidak boleh memakai channel apa pun kecuali diberi, sehingga broadcasting
+antarserver serta `Redis.publish` atau `Redis.subscribe` gagal dengan `NOPERM`,
+padahal cache dan queue berjalan.
+
 `/up/ready` mendapat pengecekan `redis` (`PING` di koneksi `default`, dan di
 koneksi yang menyimpan hal-hal berikut). Kegagalannya mengeluarkan
 sebuah instance dari rotasi hanya bila tidak ada request yang bisa

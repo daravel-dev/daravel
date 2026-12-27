@@ -1358,7 +1358,7 @@ versinya, baris itu menjadi `warning` dan menulis `unknown` untuk semuanya,
 kecuali mungkin `open`.
 
 ## Engine HTTP native (eksperimental)
-<!-- sha256:731b7a761110 -->
+<!-- sha256:43e49ac46cde -->
 
 Daravel melayani HTTP dengan `dart:io`. Mulai 1.31, package `daravel_native`
 menambahkan engine kedua, masih eksperimental: sebuah library native menerima
@@ -1500,6 +1500,13 @@ sekitar setengah jam setelah start, sampai full collection pertamanya, lalu
 tetap rata: itu bukan memory leak. Dalam uji dua jam dengan dua isolate per
 proses, heap naik dari 42 ke 71 MB dalam 35 menit, lalu kembali ke 42 MB dan
 bertahan di sana.
+
+Di container dengan batas memori kecil, jalankan server di engine ini dengan
+`MALLOC_ARENA_MAX=1` di environment prosesnya (bukan di `.env`: glibc membacanya
+saat start). Thread library native lalu berbagi satu arena glibc, bukan
+masing-masing menyimpan memori yang sudah dibebaskan di arena sendiri. Pada beban
+sedang, 505 request/s, server terukur sama cepatnya dengan tanpa pengaturan itu;
+pada beban penuh, saat thread akan saling menunggu, belum diukur.
 
 ### Yang dihemat
 <!-- sha256:ddc9f31d6f5f -->

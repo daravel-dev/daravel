@@ -91,7 +91,7 @@ atau Redis Cluster, yang hanya punya database 0. Dalam keadaan itu, kosongkan
 cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 
 ## Konfigurasi
-<!-- sha256:017e4136a917 -->
+<!-- sha256:d0cc001e8eaf -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -113,6 +113,12 @@ cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 | `REDIS_HEALTH_CRITICAL` | menurut pemakaian | `true` membuat `/up/ready` gagal selama Redis mati, `false` tidak pernah lagi setelah Redis pernah tercapai; bila tidak di-set, ditentukan oleh apa yang disimpan di Redis (di bawah) |
 | `QUEUE_REDIS_ENGINE` | `list` | `stream` menyimpan job di stream dengan consumer group |
 | `QUEUE_REDIS_NAMESPACE` | `daravel` | Ruang key untuk queue, terpisah dari `queues:` dari Laravel |
+
+User ACL Redis juga membutuhkan channel, bukan hanya key dan perintah: `&*`,
+seperti di `ACL SETUSER app on >secret ~* &* +@all`. Mulai Redis 7, user baru
+tidak boleh memakai channel apa pun kecuali diberi, sehingga broadcasting
+antarserver serta `Redis.publish` atau `Redis.subscribe` gagal dengan `NOPERM`,
+padahal cache dan queue berjalan.
 
 `/up/ready` mendapat pengecekan `redis` (`PING` di koneksi `default`, dan di
 koneksi yang menyimpan hal-hal berikut). Kegagalannya mengeluarkan
