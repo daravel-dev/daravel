@@ -11302,6 +11302,8 @@ member MySqlSchemaGrammar.dialect field final SqlDialect
 member MySqlSchemaGrammar.enumAsCheck getter -> bool
 member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>
 member MySqlSchemaGrammar.foreignKeyBindings(0) required String
+member MySqlSchemaGrammar.literal method -> String
+member MySqlSchemaGrammar.literal(0) required Object?
 member MySqlSchemaGrammar.nullClause method -> String
 member MySqlSchemaGrammar.nullClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.quoteClose getter -> String

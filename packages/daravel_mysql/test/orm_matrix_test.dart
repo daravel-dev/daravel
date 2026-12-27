@@ -69,6 +69,8 @@ import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
 import '../../daravel/test/database/raw_values_test.dart' show rawValueTests;
 import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
+import '../../daravel/test/database/schema_texts_test.dart'
+    show schemaTextTests;
 import '../../daravel/test/database/through_soft_deletes_test.dart'
     show throughSoftDeletesTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
@@ -124,6 +126,7 @@ void main() {
   group('pivot values', () => pivotValueTests(open));
   group('raw values', () => rawValueTests(open));
   group('a query in each dialect', () => queryDialectTests(open));
+  group('texts in a migration', () => schemaTextTests(open));
   group('rows of Laravel', () => laravelRowsTests(open));
   group('through what is deleted', () => throughSoftDeletesTests(open));
   group('one of many', () => oneOfManyTests(open));

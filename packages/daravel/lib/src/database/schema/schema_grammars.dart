@@ -47,11 +47,17 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
       'CREATE INDEX ${wrap(index.nameFor(table))} ON ${wrap(table)} USING hnsw '
       '(${index.columns.map((c) => '${wrap(c)} vector_cosine_ops').join(', ')})';
 
+  /// [value] as a literal: `TRUE` or `FALSE` for a bool, and a text with a
+  /// backslash as `E'...'`, which means the same whatever
+  /// `standard_conforming_strings` says.
   @override
-  String literal(Object? value) => switch (value) {
-    bool() => value ? 'TRUE' : 'FALSE',
-    _ => super.literal(value),
-  };
+  String literal(Object? value) {
+    if (value is bool) {
+      return value ? 'TRUE' : 'FALSE';
+    }
+    final text = super.literal(value);
+    return text.contains(r'\') ? 'E${text.replaceAll(r'\', r'\\')}' : text;
+  }
 
   @override
   List<Object?> tableBindings(String table) {
@@ -268,6 +274,11 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
 
   @override
   final SqlDialect dialect;
+
+  /// [value] as a literal, its backslashes doubled: one starts an escape in
+  /// a string of MySQL, unless the `sql_mode` has `NO_BACKSLASH_ESCAPES`.
+  @override
+  String literal(Object? value) => super.literal(value).replaceAll(r'\', r'\\');
 
   /// On MySQL, in parentheses when it needs them (8.0.13 takes an
   /// expression default only so); MariaDB takes it either way and gets it
@@ -493,9 +504,7 @@ final class MySqlSchemaGrammar extends SchemaGrammar {
   String compileColumn(ColumnDefinition column) {
     final compiled = super.compileColumn(column);
     final text = column.commentText;
-    return text == null
-        ? compiled
-        : '$compiled COMMENT ${literal(text.replaceAll(r'\', r'\\'))}';
+    return text == null ? compiled : '$compiled COMMENT ${literal(text)}';
   }
 
   @override
