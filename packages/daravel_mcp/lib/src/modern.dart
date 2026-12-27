@@ -146,7 +146,7 @@ void checkModernRequest(Object? payload, Headers headers) {
   final sent = headers.first('mcp-protocol-version')?.trim();
   if (version != null) {
     _expect(headers, 'MCP-Protocol-Version', version);
-  } else if (sent != null && !modernProtocolVersions.contains(sent)) {
+  } else if (sent != null && !supportedProtocolVersions.contains(sent)) {
     throw unsupportedVersion(sent);
   }
   requestMetaOf(params);

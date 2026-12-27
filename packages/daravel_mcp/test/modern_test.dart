@@ -374,6 +374,15 @@ void main() {
         );
         expect(error['message'], contains(field.split(' ').first));
       }
+      // Not "unsupported", which the revision in the header is not.
+      _error(
+        await post(
+          _call('tools/list', meta: {_version: 20260728}),
+          headers: {'mcp-protocol-version': '2025-11-25'},
+        ),
+        400,
+        -32602,
+      );
       for (final params in [
         null,
         <String, Object?>{},
@@ -451,6 +460,20 @@ void main() {
             'requested': asked,
           });
         }
+      }
+      // Without _meta, as before 2026-07-28, the header alone says it.
+      for (final path in ['/mcp', '/mcp/public']) {
+        final error = _error(
+          await post(
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+            path: path,
+            headers: {'mcp-protocol-version': '2099-01-01'},
+          ),
+          400,
+          -32022,
+          reason: path,
+        );
+        expect(error['data'], containsPair('requested', '2099-01-01'));
       }
     });
   });
@@ -575,6 +598,11 @@ void main() {
           reason: value,
         );
       }
+      // Even where the body holds the same characters.
+      mismatch(
+        await post(_call('prompts/get', params: {'name': '=?base64?***?='})),
+        'Mcp-Name',
+      );
     });
 
     // https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#case-sensitivity
@@ -714,14 +742,17 @@ void main() {
     test('GET and DELETE are 405', () async {
       for (final path in ['/mcp', '/mcp/public', '/mcp/json']) {
         for (final method in ['GET', 'DELETE']) {
-          final response = await http.send(
-            method,
-            path,
-            headers: _headers(null),
-          );
-          expect(response.status, 405, reason: '$method $path');
-          expect(response.headers.first('allow'), 'POST');
-          expect(response.jsonMap.containsKey('id'), isFalse);
+          // Sessions are for the revisions that are known to have them.
+          for (final version in ['2026-07-28', '2099-01-01']) {
+            final response = await http.send(
+              method,
+              path,
+              headers: _headers(null, {'mcp-protocol-version': version}),
+            );
+            expect(response.status, 405, reason: '$method $path $version');
+            expect(response.headers.first('allow'), 'POST');
+            expect(response.jsonMap.containsKey('id'), isFalse);
+          }
         }
       }
     });
@@ -950,50 +981,38 @@ void main() {
       },
     );
 
+    Request legacy(String tool, [Map<String, Object?> arguments = const {}]) =>
+        _request(
+          McpTestClient.jsonRpcRequest(1, 'tools/call', {
+            'name': tool,
+            'arguments': arguments,
+          }, 'p'),
+          path: '/mcp/public',
+          headers: {
+            'mcp-protocol-version': '2025-11-25',
+            'mcp-method': null,
+            'mcp-name': null,
+          },
+        );
+
     // https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#sending-messages-to-the-server
     test('before 2026-07-28 a disconnect is not a cancellation', () async {
-      final response = await app.handle(
-        Request.fake(
-          method: 'POST',
-          path: '/mcp/public',
-          headers: {
-            'accept': 'application/json, text/event-stream',
-            'content-type': 'application/json',
-            'mcp-protocol-version': '2025-11-25',
-          },
-          body: jsonEncode(
-            McpTestClient.jsonRpcRequest(1, 'tools/call', {
-              'name': 'import',
-              'arguments': {'steps': 5},
-            }, 'p'),
-          ),
-        ),
-      );
-      final reader = EventReader((response.body as StreamBody).stream);
+      final request = legacy('ticking');
+      final reader = await open(request);
       await reader.waitFor(() => reader.events.isNotEmpty);
       await reader.cancel();
-      // What cancels it is told apart by a tool that outlives the client.
-      final ticking = await app.handle(
-        Request.fake(
-          method: 'POST',
-          path: '/mcp/public',
-          headers: {
-            'accept': 'application/json, text/event-stream',
-            'content-type': 'application/json',
-            'mcp-protocol-version': '2025-11-25',
-          },
-          body: jsonEncode(
-            McpTestClient.jsonRpcRequest(2, 'tools/call', {
-              'name': 'ticking',
-            }, 'p'),
-          ),
-        ),
-      );
-      final gone = EventReader((ticking.body as StreamBody).stream);
-      await gone.waitFor(() => gone.events.isNotEmpty);
-      await gone.cancel();
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(_tickingCancelled.isCompleted, isFalse);
+      expect(request.cancellation.isCancelled, isFalse);
+    });
+
+    test('and a call that says nothing gets JSON, however long it '
+        'takes', () async {
+      final response = await _hurried(
+        () => app.handle(legacy('slow', {'ms': 300})),
+      );
+      expect(response.headers.contentType, startsWith('application/json'));
+      expect(await slowFinished.future, isFalse, reason: 'it ran to its end');
     });
 
     // The paragraphs on cancellation again: a server learns that its client
