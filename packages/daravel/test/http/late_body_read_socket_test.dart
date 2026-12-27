@@ -67,6 +67,13 @@ void main() {
             router.post('/ignored', (_) => 'ignored').middleware([
               _Afterwards(tell),
             ]);
+            router.post(
+              '/echo',
+              (Request request) => Response.stream(
+                request.bodyStream(),
+                contentType: 'application/octet-stream',
+              ),
+            );
           },
         )
         .create();
@@ -211,6 +218,97 @@ void main() {
       );
     });
   });
+
+  // What has come of it is not what the client sent: a handler would save
+  // the half of a file, or an empty one, as the whole.
+  group('a read that is waiting when the request is answered fails:', () {
+    final starts = <String, Future<Object?> Function(Request)>{
+      'bytes()': (request) => request.bytes(),
+      'all()': (request) => request.all(),
+      'bodyStream()': (request) => request.bodyStream().toList(),
+    };
+    for (final MapEntry(key: name, value: start) in starts.entries) {
+      for (final (framing, head, body) in [
+        ('a part of its length', 'Content-Length: 1000000', 'a' * 5000),
+        ('nothing of its length', 'Content-Length: 1000000', ''),
+        (
+          'chunks without the last',
+          'Transfer-Encoding: chunked',
+          '1388\r\n${'a' * 5000}\r\n',
+        ),
+        ('no chunk', 'Transfer-Encoding: chunked', ''),
+      ]) {
+        test('$name, $framing', () async {
+          late Future<Object?> reading;
+          early = (request) async {
+            reading = start(request)..ignore();
+            return null;
+          };
+          read = (_) => reading;
+          expect(
+            await send(
+              'POST /late',
+              body: body,
+              type: 'application/octet-stream',
+              length: head,
+            ),
+            isA<ClientDisconnectedException>(),
+          );
+        });
+      }
+    }
+  });
+
+  for (final (framing, head, first, rest) in [
+    ('of a length', 'Content-Length: 40000', 'x' * 20000, 'y' * 20000),
+    (
+      'in chunks',
+      'Transfer-Encoding: chunked',
+      '4e20\r\n${'x' * 20000}\r\n',
+      '4e20\r\n${'y' * 20000}\r\n0\r\n\r\n',
+    ),
+  ]) {
+    test(
+      'an answer made of a body $framing as it comes has all of it',
+      () async {
+        final socket = await Socket.connect('127.0.0.1', engine.port!);
+        addTearDown(socket.destroy);
+        final answer = StringBuffer();
+        final ended = Completer<void>();
+        socket.listen(
+          (bytes) {
+            answer.write(latin1.decode(bytes));
+            if ('$answer'.endsWith('0\r\n\r\n') && !ended.isCompleted) {
+              ended.complete();
+            }
+          },
+          onError: (_) {},
+          onDone: () {
+            if (!ended.isCompleted) {
+              ended.completeError('cut off after ${answer.length} characters');
+            }
+          },
+        );
+        socket.write(
+          'POST /echo HTTP/1.1\r\nHost: localhost\r\n'
+          'Content-Type: application/octet-stream\r\n$head\r\n\r\n$first',
+        );
+        await socket.flush();
+        // The handler has answered before the rest of the body comes.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        socket.write(rest);
+        await socket.flush();
+        await ended.future.timeout(const Duration(seconds: 10));
+        expect('$answer', startsWith('HTTP/1.1 200 '));
+        final body = '$answer'.substring('$answer'.indexOf('\r\n\r\n'));
+        expect('x'.allMatches(body).length, 20000);
+        expect('y'.allMatches(body).length, 20000);
+      },
+      skip: testEngine == 'io'
+          ? 'dart:io reads a request to its end before the head of an answer'
+          : null,
+    );
+  }
 
   // The native engine reads a body of up to HTTP_NATIVE_INLINE_BODY before it
   // hands the request over: it is there for as long as the request is, and is
