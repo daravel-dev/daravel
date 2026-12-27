@@ -10688,6 +10688,7 @@ member ModelQuery.database getter -> DatabaseManager
 member ModelQuery.decrement method -> Future<int>
 member ModelQuery.decrement(0) required Object
 member ModelQuery.decrement(1) optional num = 1
+member ModelQuery.decrement(2) optional Map<String, Object?> = const {}
 member ModelQuery.definition field final ModelDefinition<T>
 member ModelQuery.delete method -> Future<int>
 member ModelQuery.distinct method -> ModelQuery<T>
@@ -10729,6 +10730,7 @@ member ModelQuery.inRandomOrder method -> ModelQuery<T>
 member ModelQuery.increment method -> Future<int>
 member ModelQuery.increment(0) required Object
 member ModelQuery.increment(1) optional num = 1
+member ModelQuery.increment(2) optional Map<String, Object?> = const {}
 member ModelQuery.join method -> ModelQuery<T>
 member ModelQuery.join(0) required String
 member ModelQuery.join(1) required Object

@@ -15,6 +15,8 @@ import '../../daravel/test/broadcasting/cluster_races_test.dart'
 import '../../daravel/test/broadcasting/scaling_test.dart' show scalingTests;
 import '../../daravel/test/database/binary_columns_test.dart'
     show binaryColumnTests;
+import '../../daravel/test/database/bulk_increment_test.dart'
+    show bulkIncrementTests;
 import '../../daravel/test/database/cache_counter_values_test.dart'
     show cacheCounterValueTests;
 import '../../daravel/test/database/cache_lock_insert_test.dart'
@@ -113,6 +115,7 @@ void main() {
   group('eager-load limit per parent (#869)', () => eagerLimitTests(open));
   group('eager loads by keys of two kinds', () => eagerKeyKindTests(open));
   group('writes keep to the query', () => limitedWriteTests(open));
+  group('bulk increments', () => bulkIncrementTests(open));
   group('rows of Laravel', () => laravelRowsTests(open));
   group('through what is deleted', () => throughSoftDeletesTests(open));
   group('one of many', () => oneOfManyTests(open));

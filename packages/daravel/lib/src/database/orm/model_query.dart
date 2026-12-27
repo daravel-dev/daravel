@@ -14,6 +14,7 @@ import '../query/query_builder.dart';
 import '../query/query_grammar.dart';
 import '../query/sql_tokens.dart';
 import '../query_executor.dart';
+import '../schema/schema_builder.dart';
 import 'casts.dart';
 import 'generated_columns.dart';
 import 'model.dart';
@@ -1930,32 +1931,80 @@ final class ModelQuery<T extends Model> {
     return query.onlyTrashed().prepared().update(written);
   }
 
-  /// Adds [amount] to [column] of the matching rows, after the definition's
-  /// [ModelDefinition.bulkWriteGuards]. A generated column
-  /// ([ModelDefinition.generated]) is an [ArgumentError], before the guards
-  /// run and anything is sent.
-  Future<int> increment(Object column, [num amount = 1]) async {
-    _refuseGenerated(column, 'increment()');
-    final query = await _guard(BulkWriteKind.increment, {
-      QueryBuilder.columnName(column, 'column'): amount,
-    });
-    return query.prepared().increment(column, amount);
-  }
+  /// Adds [amount] to [column] of the matching rows, and sets the columns of
+  /// [extra] and, with timestamps, `updated_at`, as Laravel's model query
+  /// does; a table without that column is written without it. The
+  /// definition's [ModelDefinition.bulkWriteGuards] see the values first.
+  /// A generated column ([ModelDefinition.generated]) is an [ArgumentError],
+  /// before the guards run and anything is sent.
+  Future<int> increment(
+    Object column, [
+    num amount = 1,
+    Map<String, Object?> extra = const {},
+  ]) => _raise(BulkWriteKind.increment, column, amount, extra);
 
   /// Subtracts [amount] from [column] of the matching rows, as [increment].
-  Future<int> decrement(Object column, [num amount = 1]) async {
-    _refuseGenerated(column, 'decrement()');
-    final query = await _guard(BulkWriteKind.decrement, {
-      QueryBuilder.columnName(column, 'column'): amount,
-    });
-    return query.prepared().decrement(column, amount);
-  }
+  Future<int> decrement(
+    Object column, [
+    num amount = 1,
+    Map<String, Object?> extra = const {},
+  ]) => _raise(BulkWriteKind.decrement, column, amount, extra);
 
-  void _refuseGenerated(Object column, String method) {
-    if (column is String) {
-      refuseGeneratedColumns(definition, [column], method, 'column');
+  Future<int> _raise(
+    BulkWriteKind kind,
+    Object column,
+    num amount,
+    Map<String, Object?> extra,
+  ) async {
+    final method = '${kind.name}()';
+    final name = QueryBuilder.columnName(column, 'column');
+    refuseGeneratedColumns(definition, [name], method, 'column');
+    refuseGeneratedColumns(definition, extra.keys, method, 'extra');
+    final ModelDefinition(:connection, :table, :updatedAt) = definition;
+    final stamps =
+        definition.timestamps &&
+        name != updatedAt &&
+        !extra.containsKey(updatedAt);
+    final written = {...extra, if (stamps) updatedAt: _stamp(updatedAt)};
+    final query = await _guard(kind, {name: amount, ...written});
+    Future<int> write() {
+      final builder = query.prepared();
+      return kind == BulkWriteKind.increment
+          ? builder.increment(name, amount, written)
+          : builder.decrement(name, amount, written);
+    }
+
+    if (!stamps) {
+      return write();
+    }
+    try {
+      // PostgreSQL ends a transaction at a refused statement: the first for
+      // a table that may not have the column is a savepoint.
+      final affected =
+          _db.dialectOf(connection) == SqlDialect.postgres &&
+              _db.inTransactionOn(connection) &&
+              _stamped[definition] == null
+          ? await _db.transactionOfQuery(
+              'UPDATE $table',
+              write,
+              connection: connection,
+            )
+          : await write();
+      _stamped[definition] = true;
+      return affected;
+    } on QueryException catch (error) {
+      if (!'${error.previous}'.contains(updatedAt) ||
+          await SchemaBuilder(await _db.executor(connection))
+              .hasColumn(table, updatedAt)) {
+        rethrow;
+      }
+      written.remove(updatedAt);
+      return write();
     }
   }
+
+  /// The definitions whose table took an `updated_at` from [_raise].
+  static final Expando<bool> _stamped = Expando();
 
   /// A query with this one's conditions and settings alone, to add the
   /// attributes of a row looked for to: conditions holding an `OR` are put

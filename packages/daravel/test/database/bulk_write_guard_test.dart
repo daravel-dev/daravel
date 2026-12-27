@@ -231,7 +231,7 @@ void bulkWriteGuardTests(DatabaseOpener open) {
     );
     expect(await posts().increment('views', 3), 2);
     expect(seen.last.kind, BulkWriteKind.increment);
-    expect(seen.last.values, {'views': 3});
+    expect(seen.last.values, {'views': 3, 'updated_at': isA<String>()});
     expect(await posts().decrement('views'), 2);
     expect(seen.last.kind, BulkWriteKind.decrement);
     expect(

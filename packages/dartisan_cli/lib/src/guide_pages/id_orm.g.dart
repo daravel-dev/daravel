@@ -836,7 +836,10 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `forceDelete`, `restore`), bukan apa yang ditulisnya, dan penulisan
   massal tidak memicu event model, sama seperti Laravel:
   `Post.query().where('id', id).update({'tenant_id': other})` akan
-  memindahkan baris yang terlihat oleh tenant ke tenant lain.
+  memindahkan baris yang terlihat oleh tenant ke tenant lain. Dengan
+  timestamps, `update`, `increment`, dan `decrement` ikut menulis
+  `updated_at`, kecuali nilai yang diberikan (untuk dua yang terakhir
+  argumen ketiganya) menyebut kolom itu.
   `bulkWriteGuards:` pada definisi melihat setiap penulisan massal lebih
   dulu (`write.kind`, `write.values` yang hanya-baca beserta `updated_at`
   yang ditambahkan model, `write.query`) dan menolaknya dengan melempar
