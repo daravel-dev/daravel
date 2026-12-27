@@ -11,10 +11,16 @@ name: Docs MCP image
 # checks ran on. No pull request starts this workflow, and in a fork no job
 # runs. By hand on another branch than main it builds and checks only.
 #
-# It runs by hand only: nothing is published before the maintainer has decided
-# on the public image. What it holds changes with the guide, the packages of
-# apps/docs_mcp and a new stable tag: run it after those.
+# It follows main and the releases by itself. Every push counts, so that the
+# revision the site names is main's and no list of paths can miss one. A
+# release adds the guide of its tag, once its packages are on pub.dev; that
+# run is main's too, not the tag's.
 on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [Publish to pub.dev]
+    types: [completed]
   workflow_dispatch:
 
 permissions: {}
@@ -27,7 +33,10 @@ concurrency:
 jobs:
   build:
     name: Build and check (${{ matrix.arch }})
-    if: github.repository == 'daravel-dev/daravel'
+    if: >-
+      github.repository == 'daravel-dev/daravel' &&
+      (github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success')
     strategy:
       matrix:
         include:
