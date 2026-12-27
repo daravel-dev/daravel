@@ -596,6 +596,11 @@ HasOne<Attempt>(() => Attempt.definition).ofMany('score', 'max');
 await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
 await user.updateExistingPivot('roles', 1, {'note': 'x'});
+
+await user.sync('roles', {
+  1: {'expires': true},
+  2: null, // hanya id-nya
+});
 ```
 
 `sync` dan `toggle` mengambil setiap id sekali dan menulis detach serta attach
@@ -605,6 +610,17 @@ memuat id sesuai urutan yang diberikan dan `detached` sesuai urutan yang
 dikembalikan pivot. Id dibandingkan sebagai nilai Dart, jadi `'1'` bukan `1`.
 Baris dalam jumlah banyak ditulis bertahap sesuai batas database, juga untuk
 `attach` dan `detach`.
+
+`attach`, `sync`, `syncWithoutDetaching` dan `toggle` juga menerima map berisi
+id beserta kolom pivot masing-masing: `sync([1 => ['expires' => true], 2])`
+milik Laravel. Kolom itu ditulis ke baris id yang di-attach. Kedua sync juga
+menulisnya ke baris id yang sudah ter-attach, dan memuat id itu di `updated`
+bila barisnya berubah. Key dari map yang dibaca dari JSON berupa string: parse
+dulu untuk tabel yang id-nya angka.
+
+Dalam JSON, pivot yang memiliki `created_at` memuat kolom itu dan `updated_at`
+sebagai tanggal (`2026-01-02T03:04:05.000000Z`), sama seperti timestamp sebuah
+model; kolom lainnya apa adanya dari driver, seperti di Laravel.
 
 `withDefault` menggantikan owner yang tidak ada saat relasi dimuat, dan tidak
 disimpan.

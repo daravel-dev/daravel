@@ -332,6 +332,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `belongsTo(User::class) / hasMany(Post::class) (guessed foreign key)` | `BelongsTo<User>(() => User.definition) / HasMany<Post>(() => Post.definition)` | BelongsTo guesses from the relation name, HasMany and HasOne from the parent's morphClass. |
 | `hasOne(Order::class)->latestOfMany('score')` | `HasOne<Order>(...).latestOfMany('score')` |  |
 | `$user->roles()->syncWithoutDetaching($ids) / toggle($ids) / updateExistingPivot($id, $attrs)` | `relation.syncWithoutDetaching(user, db, ids) / toggle / updateExistingPivot` |  |
+| `$user->roles()->sync([1 => ['expires' => true], 2])` | `await user.sync('roles', {1: {'expires': true}, 2: null})` | attach, syncWithoutDetaching and toggle take such a map too. |
 | `$model->updateQuietly($attrs) / deleteQuietly()` | `model.updateQuietly(attrs) / deleteQuietly()` |  |
 | `withoutGlobalScope('active')` | `withoutGlobalScope('active')` |  |
 | `Rule::unique('users')->ignore($id)->where(fn ($q) => $q->whereNull('deleted_at'))` | `Rules.unique('users').ignore(id).where((QueryBuilder q) => q.whereNull('deleted_at'))` |  |

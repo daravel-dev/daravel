@@ -3,8 +3,12 @@ import 'dart:collection';
 import '../../foundation/secret_hash.dart';
 
 /// The pivot rows a `BelongsToMany` change writes: the keys to attach and
-/// the keys to detach.
-typedef PivotChanges = ({List<Object?> attach, List<Object?> detach});
+/// the keys to detach; and the requested keys a `sync` finds attached.
+typedef PivotChanges = ({
+  List<Object?> attach,
+  List<Object?> detach,
+  List<Object?> kept,
+});
 
 /// [keys] once each, in the order first given. A client may write them, and
 /// choose many that want the same places of a set.
@@ -35,6 +39,10 @@ PivotChanges pivotSyncChanges(
               if (!requested.contains(id)) id,
           ]
         : const <Object?>[],
+    kept: [
+      for (final id in requested)
+        if (present.contains(id)) id,
+    ],
   );
 }
 
@@ -54,5 +62,6 @@ PivotChanges pivotToggleChanges(List<Object?> wanted, List<Object?> current) {
       for (final id in current)
         if (requested.contains(id)) id,
     ],
+    kept: const [],
   );
 }

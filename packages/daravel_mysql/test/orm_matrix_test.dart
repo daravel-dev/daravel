@@ -58,6 +58,8 @@ import '../../daravel/test/database/paginate_totals_test.dart'
     show paginationTotalTests;
 import '../../daravel/test/database/pagination_cursor_values_test.dart'
     show cursorValueTests;
+import '../../daravel/test/database/pivot_values_test.dart'
+    show pivotValueTests;
 import '../../daravel/test/database/plain_find_test.dart' show plainFindTests;
 import '../../daravel/test/database/query_findings_test.dart'
     show queryFindingTests;
@@ -116,6 +118,7 @@ void main() {
   group('eager loads by keys of two kinds', () => eagerKeyKindTests(open));
   group('writes keep to the query', () => limitedWriteTests(open));
   group('bulk increments', () => bulkIncrementTests(open));
+  group('pivot values', () => pivotValueTests(open));
   group('rows of Laravel', () => laravelRowsTests(open));
   group('through what is deleted', () => throughSoftDeletesTests(open));
   group('one of many', () => oneOfManyTests(open));

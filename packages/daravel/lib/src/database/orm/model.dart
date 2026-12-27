@@ -2492,11 +2492,28 @@ abstract base class Model extends _ModelHooks {
         );
       }
     }
-    if (pivot != null && show('pivot')) {
-      result['pivot'] = pivot;
+    if (pivot case final pivot? when show('pivot')) {
+      result['pivot'] = _pivotJson(pivot);
     }
     return result;
   }
+
+  /// [pivot] with its timestamps as dates when it has a `created_at`, as
+  /// Laravel's pivot model writes them (`AsPivot::hasTimestampAttributes`),
+  /// and its other columns as they are.
+  static Map<String, Object?> _pivotJson(Map<String, Object?> pivot) =>
+      pivot.containsKey('created_at')
+      ? {
+          for (final MapEntry(:key, :value) in pivot.entries)
+            key: key == 'created_at' || key == 'updated_at'
+                ? switch (value) {
+                    final String text => _timestampJson(text),
+                    final DatabaseDateTime date => jsonDate(date.plain),
+                    _ => value,
+                  }
+                : value,
+        }
+      : pivot;
 
   /// The names `toJson` is held to, or none when every one shows. What
   /// `makeVisible` named joins the `visible` list of a model that has one.
@@ -2569,17 +2586,19 @@ abstract base class Model extends _ModelHooks {
         _isTimestamp(key) &&
         modelDefinition.casts[key] == null &&
         !modelDefinition.accessors.containsKey(key)) {
-      return _jsonOfSqlDate(value, dateOnly: false) ??
-          _serialize(
-            // With an offset. Anything else that reads as a date (a zero
-            // date, a number) would come out as another one.
-            _sqlDateStart.hasMatch(value)
-                ? parseDateTime(value) ?? value
-                : value,
-          );
+      return _timestampJson(value);
     }
     return _serialize(value);
   }
+
+  /// The driver's text of a timestamp, [value], as JSON has the date.
+  static Object? _timestampJson(String value) =>
+      _jsonOfSqlDate(value, dateOnly: false) ??
+      _serialize(
+        // With an offset. Anything else that reads as a date (a zero date, a
+        // number) would come out as another one.
+        _sqlDateStart.hasMatch(value) ? parseDateTime(value) ?? value : value,
+      );
 
   static final RegExp _sqlDateStart = RegExp(
     r'^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])[ T][0-9]{2}:',

@@ -304,6 +304,7 @@ sections:
       - { php: "belongsTo(User::class) / hasMany(Post::class) (guessed foreign key)", dart: "BelongsTo<User>(() => User.definition) / HasMany<Post>(() => Post.definition)", symbol: BelongsTo.foreignKey, note: "BelongsTo guesses from the relation name, HasMany and HasOne from the parent's morphClass." }
       - { php: "hasOne(Order::class)->latestOfMany('score')", dart: "HasOne<Order>(...).latestOfMany('score')", symbol: HasOne.latestOfMany }
       - { php: "$user->roles()->syncWithoutDetaching($ids) / toggle($ids) / updateExistingPivot($id, $attrs)", dart: "relation.syncWithoutDetaching(user, db, ids) / toggle / updateExistingPivot", symbol: BelongsToMany.toggle }
+      - { php: "$user->roles()->sync([1 => ['expires' => true], 2])", dart: "await user.sync('roles', {1: {'expires': true}, 2: null})", symbol: BelongsToMany.sync, note: "attach, syncWithoutDetaching and toggle take such a map too." }
       - { php: "$model->updateQuietly($attrs) / deleteQuietly()", dart: "model.updateQuietly(attrs) / deleteQuietly()", symbol: Model.updateQuietly }
       - { php: "withoutGlobalScope('active')", dart: "withoutGlobalScope('active')", symbol: ModelQuery.withoutGlobalScope }
       - { php: "Rule::unique('users')->ignore($id)->where(fn ($q) => $q->whereNull('deleted_at'))", dart: "Rules.unique('users').ignore(id).where((QueryBuilder q) => q.whereNull('deleted_at'))", symbol: UniqueRule.ignore }

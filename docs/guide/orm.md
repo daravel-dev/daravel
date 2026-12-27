@@ -571,6 +571,11 @@ HasOne<Attempt>(() => Attempt.definition).ofMany('score', 'max');
 await user.syncWithoutDetaching('roles', [1, 2]);
 await user.toggle('roles', [1, 2]);
 await user.updateExistingPivot('roles', 1, {'note': 'x'});
+
+await user.sync('roles', {
+  1: {'expires': true},
+  2: null, // the id alone
+});
 ```
 
 `sync` and `toggle` take each id once and write their detaches and attaches in
@@ -579,6 +584,18 @@ as it was. As in Laravel, `attached` lists the ids in the order given and
 `detached` in the order the pivot returned them. Ids compare as Dart values, so
 `'1'` is not `1`. Many rows go in batches the database takes, for `attach` and
 `detach` too.
+
+`attach`, `sync`, `syncWithoutDetaching` and `toggle` also take a map of the
+ids, with pivot columns for each: Laravel's
+`sync([1 => ['expires' => true], 2])`. They are written to the row of an id
+that is attached. The two syncs write them to the row of an id that is
+attached already too, and list it under `updated` when that changed it. The
+keys of a map read from JSON are strings: parse them for a table whose ids are
+numbers.
+
+In JSON a pivot with a `created_at` has it and its `updated_at` as dates
+(`2026-01-02T03:04:05.000000Z`), as the timestamps of a model; its other
+columns are as the driver gives them, as in Laravel.
 
 `withDefault` stands in for a missing owner when the relation is loaded, and it
 is not saved.

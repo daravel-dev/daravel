@@ -535,7 +535,7 @@ bool _writeModel(Model model, JsonUtf8Writer out) {
       when shows == null ? plan.shows('pivot') : shows('pivot')) {
     out
       ..writeKey(plan.member('pivot'))
-      ..writeValue(pivot);
+      ..writeValue(Model._pivotJson(pivot));
   }
   out.closeObject(start);
   assert(++JsonModelTally.instance.direct > 0, 'counts');

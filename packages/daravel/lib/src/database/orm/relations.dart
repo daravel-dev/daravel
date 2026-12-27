@@ -879,7 +879,26 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
 
   List<Object?> _ids(Object ids) => switch (ids) {
     List<Object?>() => [for (final id in ids) _id(id)],
+    Map<Object?, Object?>() => [for (final id in ids.keys) _id(id)],
     _ => [_id(ids)],
+  };
+
+  /// The pivot columns that [ids], a map of them, has for each id; empty for
+  /// ids alone.
+  Map<Object?, Map<String, Object?>> _valuesOf(Object ids) => {
+    if (ids is Map<Object?, Object?>)
+      for (final MapEntry(:key, :value) in ids.entries)
+        _id(key): switch (value) {
+          null => const {},
+          Map<Object?, Object?>() when value.keys.every((k) => k is String) => {
+            ...value.cast<String, Object?>(),
+          },
+          _ => throw ArgumentError.value(
+            value,
+            'ids',
+            'Not the pivot columns of the id $key, by their names',
+          ),
+        },
   };
 
   /// What the pivot holds for [id]: the [relatedKey] of a model, or the key
@@ -911,30 +930,42 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   List<Map<String, Object?>> _pivotRows(
     Model parent,
     List<Object?> ids,
-    Map<String, Object?> pivot,
-  ) {
+    Map<Object?, Map<String, Object?>> values, [
+    Map<String, Object?> pivot = const {},
+  ]) {
     final now = formatNow();
     return [
       for (final id in ids)
         {
           foreignPivotKey: parent.attributes[parentKey],
           relatedPivotKey: id,
-          ..._pivotValues(parent),
-          ...pivot,
           if (withTimestamps) ...{'created_at': now, 'updated_at': now},
+          ..._pivotValues(parent),
+          ...?values[id],
+          ...pivot,
         },
     ];
   }
 
-  /// [rows] in inserts of at most [_attachBindings] values each.
+  /// [rows] in inserts of at most [_attachBindings] values each, whose rows
+  /// name the same columns.
   List<List<Map<String, Object?>>> _attachBatches(
     List<Map<String, Object?>> rows,
-  ) => rows.isEmpty
-      ? [rows]
-      : Relation.chunk(
-          rows,
-          (_attachBindings ~/ rows.first.length).clamp(1, rows.length),
-        );
+  ) {
+    final batches = <List<Map<String, Object?>>>[];
+    for (final row in rows) {
+      final batch = batches.lastOrNull;
+      if (batch == null ||
+          (batch.length + 1) * row.length > _attachBindings ||
+          batch.first.length != row.length ||
+          !row.keys.every(batch.first.containsKey)) {
+        batches.add([row]);
+      } else {
+        batch.add(row);
+      }
+    }
+    return batches;
+  }
 
   Future<void> _insert(
     DatabaseManager db,
@@ -962,15 +993,17 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
 
   /// Inserts pivot rows linking [parent] to [ids] (keys, or models, whose
   /// [relatedKey] is written), with the extra [pivot] columns; no ids, no
-  /// query. Many rows are inserted in batches the database takes, together
-  /// in one transaction.
+  /// query. A map of ids gives each columns of its own
+  /// (`{1: {'expires': true}, 2: null}`), over which those of [pivot] go.
+  /// Many rows are inserted in batches the database takes, together in one
+  /// transaction.
   Future<void> attach(
     Model parent,
     DatabaseManager db,
     Object ids,
     Map<String, Object?> pivot,
   ) async {
-    final rows = _pivotRows(parent, _ids(ids), pivot);
+    final rows = _pivotRows(parent, _ids(ids), _valuesOf(ids), pivot);
     if (rows.isEmpty) {
       return;
     }
@@ -1000,26 +1033,37 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     );
   }
 
-  /// Writes [changes] (detaches, then attaches) in one transaction, so a
-  /// failing insert leaves the pivot as it was.
-  Future<void> _apply(
+  /// Writes [changes] (detaches, then attaches, then updates the rows kept
+  /// that have [values]) in one transaction, so a failing insert leaves the
+  /// pivot as it was. Returns the keys of the rows it updated.
+  Future<List<Object?>> _apply(
     Model parent,
     DatabaseManager db,
     PivotChanges changes,
+    Map<Object?, Map<String, Object?>> values,
   ) async {
-    if (changes.attach.isEmpty && changes.detach.isEmpty) {
-      return;
+    final updates = [
+      for (final id in changes.kept)
+        if (values[id] case final columns? when columns.isNotEmpty)
+          (id, columns),
+    ];
+    if (changes.attach.isEmpty && changes.detach.isEmpty && updates.isEmpty) {
+      return const [];
     }
-    await _atomically(db, () async {
+    return _atomically(db, () async {
       if (changes.detach.isNotEmpty) {
         await _delete(parent, db, Relation.chunk(changes.detach, _detachBatch));
       }
       if (changes.attach.isNotEmpty) {
         await _insert(
           db,
-          _attachBatches(_pivotRows(parent, changes.attach, const {})),
+          _attachBatches(_pivotRows(parent, changes.attach, values)),
         );
       }
+      return [
+        for (final (id, columns) in updates)
+          if (await updateExistingPivot(parent, db, id!, columns) > 0) id,
+      ];
     });
   }
 
@@ -1028,25 +1072,29 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
 
   /// Makes [ids] the only related models of [parent]: attaches the missing
   /// ones and, when [detaching], detaches the rest, in one transaction (a
-  /// savepoint of an open one). Returns the keys under `attached` (each
-  /// once, in the order given), `detached` (in the order the pivot returned
-  /// them) and `updated`. Keys compare with `==`: `'1'` is not `1`.
+  /// savepoint of an open one). A map of ids gives each pivot columns of its
+  /// own, as [attach] takes it; those of an id that is attached already are
+  /// updated. Returns the keys under `attached` (each once, in the order
+  /// given), `detached` (in the order the pivot returned them) and `updated`
+  /// (whose row was). Keys compare with `==`: `'1'` is not `1`.
   Future<Map<String, List<Object?>>> sync(
     Model parent,
     DatabaseManager db,
     Object ids, {
     bool detaching = true,
   }) async {
+    final wanted = _ids(ids);
+    final values = _valuesOf(ids);
     final changes = pivotSyncChanges(
-      _ids(ids),
+      wanted,
       await _currentKeys(parent, db),
       detaching: detaching,
     );
-    await _apply(parent, db, changes);
+    final updated = await _apply(parent, db, changes, values);
     return {
       'attached': changes.attach,
       'detached': changes.detach,
-      'updated': const [],
+      'updated': updated,
     };
   }
 
@@ -1058,7 +1106,8 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   ) => sync(parent, db, ids, detaching: false);
 
   /// Attaches the [ids] that are not attached, detaches those that are, in
-  /// one transaction (a savepoint of an open one). Returns the keys under
+  /// one transaction (a savepoint of an open one). A map of ids gives those
+  /// it attaches pivot columns, as in [attach]. Returns the keys under
   /// `attached` (each once, in the order given) and `detached` (in the
   /// order the pivot returned them).
   Future<Map<String, List<Object?>>> toggle(
@@ -1066,11 +1115,10 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     DatabaseManager db,
     Object ids,
   ) async {
-    final changes = pivotToggleChanges(
-      _ids(ids),
-      await _currentKeys(parent, db),
-    );
-    await _apply(parent, db, changes);
+    final wanted = _ids(ids);
+    final values = _valuesOf(ids);
+    final changes = pivotToggleChanges(wanted, await _currentKeys(parent, db));
+    await _apply(parent, db, changes, values);
     return {'attached': changes.attach, 'detached': changes.detach};
   }
 
