@@ -165,6 +165,10 @@ dartisan upgrade --to=1.8.1     # a given version
 dartisan self-update            # only the global dartisan
 ```
 
+It asks for versions where `dart pub` takes the packages from: the server in
+`PUB_HOSTED_URL` when that is set (a mirror of your own; since 1.35.0), else
+pub.dev.
+
 The global `dartisan` runs both itself, so they also work in a project
 whose own CLI is older than the commands. Read the
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md)

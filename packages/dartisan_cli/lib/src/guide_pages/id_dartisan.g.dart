@@ -171,6 +171,10 @@ dartisan upgrade --to=1.8.1     # versi tertentu
 dartisan self-update            # hanya dartisan global
 ```
 
+Versi ditanyakan ke tempat `dart pub` mengambil package: server di
+`PUB_HOSTED_URL` bila diisi (mirror milik Anda; sejak 1.35.0), selain itu
+pub.dev.
+
 `dartisan` global menjalankan keduanya sendiri, jadi keduanya juga bekerja
 di proyek yang CLI-nya lebih tua dari command ini. Baca
 [changelog](https://github.com/daravel-dev/daravel/blob/main/CHANGELOG.md)

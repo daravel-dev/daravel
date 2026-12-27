@@ -61,18 +61,41 @@ typedef DartRunner = Future<int> Function(
   String? workingDirectory,
 });
 
-/// Whether pub.dev has [package] at [version]: `true` for 200, `false`
+/// Where `dart pub` takes hosted packages from, and so what `dartisan
+/// upgrade` asks: `PUB_HOSTED_URL` of [environment] (that of the process),
+/// else pub.dev. Ends in `/`. A value that is not a http(s) URL is a
+/// [FormatException], as pub refuses it.
+Uri pubHost([Map<String, String>? environment]) {
+  final given = (environment ?? Platform.environment)['PUB_HOSTED_URL'];
+  if (given == null || given.isEmpty) {
+    return Uri.parse('https://pub.dev/');
+  }
+  final url = Uri.tryParse(given);
+  if (url == null ||
+      !(url.isScheme('http') || url.isScheme('https')) ||
+      url.host.isEmpty) {
+    throw const FormatException('PUB_HOSTED_URL is not a http(s) URL');
+  }
+  return url.path.endsWith('/') ? url : url.replace(path: '${url.path}/');
+}
+
+/// Whether [pubHost] has [package] at [version]: `true` for 200, `false`
 /// for 404, an error for anything else. The request carries the package
 /// name and version in its path and nothing about the project: a fixed
 /// `User-Agent`, no cookies, no body. Connecting is bounded by 5 s and the
 /// answer by 10 s.
-Future<bool> pubDevHasVersion(String package, String version) async {
+Future<bool> pubDevHasVersion(
+  String package,
+  String version, {
+  Map<String, String>? environment,
+}) async {
+  final host = pubHost(environment);
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 5)
     ..userAgent = 'dartisan-upgrade';
   try {
     final request = await client.getUrl(
-      Uri.parse('https://pub.dev/api/packages/$package/versions/$version'),
+      host.resolve('api/packages/$package/versions/$version'),
     );
     request.headers.set('accept', 'application/vnd.pub.v2+json');
     final response = await request.close().timeout(const Duration(seconds: 10));
@@ -80,25 +103,24 @@ Future<bool> pubDevHasVersion(String package, String version) async {
     return switch (response.statusCode) {
       200 => true,
       404 => false,
-      final status => throw HttpException('pub.dev answered $status.'),
+      final status => throw HttpException('${host.host} answered $status.'),
     };
   } finally {
     client.close(force: true);
   }
 }
 
-/// The latest version of `daravel` on pub.dev.
-Future<String> pubDevLatest() async {
+/// The latest version of `daravel` on [pubHost].
+Future<String> pubDevLatest({Map<String, String>? environment}) async {
+  final host = pubHost(environment);
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
   try {
-    final request = await client.getUrl(
-      Uri.parse('https://pub.dev/api/packages/daravel'),
-    );
+    final request = await client.getUrl(host.resolve('api/packages/daravel'));
     request.headers.set('accept', 'application/vnd.pub.v2+json');
     final response = await request.close().timeout(const Duration(seconds: 10));
     final body = await response.transform(utf8.decoder).join();
     if (response.statusCode != 200) {
-      throw HttpException('pub.dev answered ${response.statusCode}.');
+      throw HttpException('${host.host} answered ${response.statusCode}.');
     }
     final latest =
         (jsonDecode(body) as Map<String, Object?>)['latest']!
@@ -318,6 +340,15 @@ final class UpgradeCommand extends Command<int> {
   String get description =>
       'Upgrade the project to the latest Daravel release (all packages).';
 
+  /// What the messages call [pubHost].
+  static String get _host {
+    try {
+      return pubHost().host;
+    } on FormatException {
+      return 'PUB_HOSTED_URL';
+    }
+  }
+
   @override
   Future<int> run() async {
     final root = ProjectPaths.locate().root;
@@ -331,7 +362,7 @@ final class UpgradeCommand extends Command<int> {
       target = argResults!['to'] as String? ?? await _latest();
     } on Object catch (error) {
       stderr.writeln(
-        'Could not read the latest version from pub.dev ($error). '
+        'Could not read the latest version from $_host ($error). '
         'Pass --to=<version> to choose one.',
       );
       return 1;
@@ -394,7 +425,7 @@ final class UpgradeCommand extends Command<int> {
       for (var i = 0; i < asked.length; i += checkBatch) {
         final left = deadline.difference(DateTime.now());
         if (left <= Duration.zero) {
-          throw TimeoutException('pub.dev did not answer', checkDeadline);
+          throw TimeoutException('$_host did not answer', checkDeadline);
         }
         found.addAll(
           await Future.wait([
@@ -409,14 +440,14 @@ final class UpgradeCommand extends Command<int> {
       ];
     } on Object catch (error) {
       stderr.writeln(
-        'Could not ask pub.dev which packages are at $target ($error); '
+        'Could not ask $_host which packages are at $target ($error); '
         'nothing changed.',
       );
       return 1;
     }
     if (missing.isNotEmpty) {
       stderr.writeln(
-        'Not on pub.dev at $target yet: ${missing.join(', ')}. A release '
+        'Not on $_host at $target yet: ${missing.join(', ')}. A release '
         'reaches pub.dev package by package; try again later. Nothing '
         'changed.',
       );

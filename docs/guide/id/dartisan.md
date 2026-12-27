@@ -146,7 +146,7 @@ atau `--path`) mengambil paket dari checkout yang sama, termasuk paket
 database dan Redis (`db:install`, `redis:install`).
 
 ### Upgrade
-<!-- sha256:0eedc3afac09 -->
+<!-- sha256:323365bb00cd -->
 
 `dartisan upgrade` memindahkan proyek ke rilis terbaru di pub.dev: semua
 paket Daravel di `pubspec.yaml` (`daravel`, `dartisan_cli`, `daravel_test`,
@@ -172,6 +172,10 @@ dartisan upgrade                # rilis terbaru
 dartisan upgrade --to=1.8.1     # versi tertentu
 dartisan self-update            # hanya dartisan global
 ```
+
+Versi ditanyakan ke tempat `dart pub` mengambil package: server di
+`PUB_HOSTED_URL` bila diisi (mirror milik Anda; sejak 1.35.0), selain itu
+pub.dev.
 
 `dartisan` global menjalankan keduanya sendiri, jadi keduanya juga bekerja
 di proyek yang CLI-nya lebih tua dari command ini. Baca
