@@ -6,6 +6,7 @@ import 'package:daravel_session/daravel_session.dart';
 
 import 'broadcasting.dart';
 import 'client.dart';
+import 'commands.dart';
 import 'config.dart';
 import 'events.dart';
 import 'horizon_store.dart';
@@ -125,7 +126,8 @@ extension RedisApplicationBuilder on ApplicationBuilder {
 
 /// `PING` on the default connection, and on those that requests are
 /// authenticated through, which may be other servers.
-final class _RedisHealthCheck implements LeveledHealthCheck {
+final class _RedisHealthCheck
+    implements LeveledHealthCheck, AdvisingHealthCheck {
   const _RedisHealthCheck();
 
   @override
@@ -157,6 +159,89 @@ final class _RedisHealthCheck implements LeveledHealthCheck {
             .healthCritical ??
         _authenticating(container).isNotEmpty;
   }
+
+  /// A Redis that is full deletes keys when its `maxmemory-policy` lets it,
+  /// whatever they are: told where one holds what nobody can bring back.
+  @override
+  Future<List<({String title, String detail})>> advice() async {
+    final found = <({String title, String detail})>[];
+    for (final MapEntry(key: client, value: holds) in _holding(
+      Container.current,
+    ).entries) {
+      final policies = <String>{};
+      for (final master in await client.masterClients()) {
+        final info = parseRedisInfo(await master.command(['INFO', 'memory']));
+        final policy = info['maxmemory_policy'];
+        // Without a limit it is never full.
+        if (policy != null &&
+            policy != 'noeviction' &&
+            info['maxmemory'] != '0') {
+          policies.add(policy);
+        }
+      }
+      if (policies.isNotEmpty) {
+        found.add((
+          title:
+              'Redis ${client.config.redacted} holds ${holds.join(' and ')} '
+              'and may delete them (maxmemory-policy ${policies.join(', ')})',
+          detail:
+              'Once its maxmemory is reached it evicts keys without a word: a '
+              'job never runs, a user is logged out, a lock is free while its '
+              'holder works. Set maxmemory-policy noeviction there, and keep '
+              'a cache that may be evicted on a Redis of its own.',
+        ));
+      }
+    }
+    return found;
+  }
+}
+
+/// The connections that hold queued jobs, sessions or locks, and which.
+Map<RedisClient, Set<String>> _holding(Container container) {
+  final config = container.make<ConfigRepository>();
+  final cache = container.make<CacheManager>();
+  final holding = <RedisClient, Set<String>>{};
+  void add(RedisClient client, String what) =>
+      (holding[client] ??= {}).add(what);
+
+  if (container.make<QueueManager>().connection() case final RedisQueue queue) {
+    add(queue.client, 'queued jobs');
+  }
+  if (config.hasSection<SessionConfig>()) {
+    if (_sessionClient(container) case final client?) {
+      add(client, 'sessions');
+    }
+  }
+  for (final name in {null, config.section<QueueConfig>().uniqueLockStore}) {
+    switch (cache.store(name).store) {
+      case final RedisStore store:
+        add(store.lockClient, 'locks');
+      case final TieredStore store:
+        add(store.shared.lockClient, 'locks');
+    }
+  }
+  return holding;
+}
+
+/// The values' connection of [store], when it is one in Redis.
+RedisClient? _clientOf(CacheStore store) => switch (store) {
+  RedisStore() => store.client,
+  TieredStore() => store.shared.client,
+  _ => null,
+};
+
+/// The connection that sessions are kept on, when they are in Redis.
+RedisClient? _sessionClient(Container container) {
+  final session = container.make<ConfigRepository>().section<SessionConfig>();
+  return switch (session.driver) {
+    'redis' => container.make<RedisManager>().connection(
+      session.connection ?? 'default',
+    ),
+    'cache' => _clientOf(
+      container.make<CacheManager>().store(session.store).store,
+    ),
+    _ => null,
+  };
 }
 
 /// The connections without which a request cannot tell who sent it: its
@@ -165,31 +250,14 @@ final class _RedisHealthCheck implements LeveledHealthCheck {
 Set<RedisClient> _authenticating(Container container) {
   final config = container.make<ConfigRepository>();
   final clients = <RedisClient>{};
-  void add(CacheStore store) {
-    if (store is RedisStore) {
-      clients.add(store.client);
-    } else if (store is TieredStore) {
-      clients.add(store.shared.client);
-    }
-  }
-
   if (config.hasSection<SessionConfig>()) {
-    final session = config.section<SessionConfig>();
-    if (session.driver == 'redis') {
-      clients.add(
-        container.make<RedisManager>().connection(
-          session.connection ?? 'default',
-        ),
-      );
-    } else if (session.driver == 'cache') {
-      add(container.make<CacheManager>().store(session.store).store);
-    }
+    clients.addAll([?_sessionClient(container)]);
   }
   final auth = container.make<AuthManager>();
   for (final guard in auth.guardNames.map(auth.guard)) {
     if (guard is JwtGuard) {
       if (guard.denylist case final CacheJwtDenylist denylist) {
-        add(denylist.store);
+        clients.addAll([?_clientOf(denylist.store)]);
       }
     }
   }

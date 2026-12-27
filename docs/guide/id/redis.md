@@ -91,7 +91,7 @@ atau Redis Cluster, yang hanya punya database 0. Dalam keadaan itu, kosongkan
 cache dari Daravel (`dartisan cache:clear`), bukan dari Laravel.
 
 ## Konfigurasi
-<!-- sha256:e30b7cc217c1 -->
+<!-- sha256:9ebd2129f756 -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -127,6 +127,16 @@ dijalankan tetap dianggap belum siap, sehingga `REDIS_URL` yang salah tidak
 lolos deployment. Queue di Redis tidak dihitung: hanya request yang mem-push
 job yang gagal. `REDIS_HEALTH_CRITICAL=true` atau `false` menggantikan
 aturan ini. Password tidak pernah muncul di log maupun error.
+
+Redis yang `maxmemory`-nya tercapai menghapus key bila `maxmemory-policy`-nya
+bukan `noeviction`, tanpa memberi tahu siapa pun: job yang antre tidak pernah
+berjalan, pengguna keluar dari session-nya, lock bebas sementara pemegangnya
+masih bekerja. Layanan terkelola sering memasang policy seperti itu, karena
+cocok untuk cache. `dartisan doctor` memperingatkan bila Redis dengan batas dan
+policy seperti itu menyimpan queue bawaan, session, atau lock (dengan
+`--production` berupa catatan). Beri cache Redis tersendiri, dan yang lain Redis
+dengan `noeviction`: push yang menemukannya penuh lalu gagal, di tempat yang
+terlihat.
 
 ## Sentinel dan Cluster
 <!-- sha256:b8d7b82ed848 -->

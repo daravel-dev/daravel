@@ -1373,6 +1373,32 @@ final class DoctorCommand extends DaravelCommand {
         ),
       );
     }
+    for (final check
+        in app.healthChecker.checks.whereType<AdvisingHealthCheck>()) {
+      try {
+        for (final (:title, :detail) in await check.advice().timeout(
+          const Duration(seconds: 10),
+        )) {
+          checks.add(
+            // A note with --production: a container starts with that gate,
+            // and the application has worked with the service as it is.
+            DoctorCheck(
+              production ? CheckStatus.notice : CheckStatus.warning,
+              title,
+              detail,
+            ),
+          );
+        }
+      } on Object catch (error) {
+        checks.add(
+          DoctorCheck(
+            CheckStatus.notice,
+            'How [${check.name}] is set up could not be read',
+            redactUrlInText('$error'),
+          ),
+        );
+      }
+    }
     // `serve` would refuse to start: an error, and the checks that need
     // what it reads are left out.
     final (serve, refused) = _serveOptionsOf(

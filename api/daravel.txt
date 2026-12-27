@@ -10,6 +10,7 @@ ctor AcceptanceRule.new(1) required bool Function(Object?)
 ctor AcceptanceRule.new(other:) optional String?
 ctor AcceptanceRule.new(values:) optional List<String> = const <String>[]
 ctor ActiveUrlRule.new const generative
+ctor AdvisingHealthCheck.new generative
 ctor AdvisoryLock.new generative
 ctor AdvisoryLock.new(check:) required Future<bool> Function()
 ctor AdvisoryLock.new(join:) optional Future<bool> Function(QueryExecutor)?
@@ -3024,6 +3025,7 @@ lib daravel.dart AcceptanceConditionRule
 lib daravel.dart AcceptanceRule
 lib daravel.dart AccessorFn
 lib daravel.dart ActiveUrlRule
+lib daravel.dart AdvisingHealthCheck
 lib daravel.dart AdvisoryLock
 lib daravel.dart AdvisoryLockingDriver
 lib daravel.dart AfterCommitHook
@@ -4758,6 +4760,7 @@ member ActiveUrlRule.name getter -> String
 member ActiveUrlRule.passes method -> Future<String?>
 member ActiveUrlRule.passes(0) required ValidationContext
 member ActiveUrlRule.schemaHint getter -> Map<String, Object?>
+member AdvisingHealthCheck.advice abstract method -> Future<List<({String detail, String title})>>
 member AdvisoryLock.checkedName static method -> String
 member AdvisoryLock.checkedName(0) required String
 member AdvisoryLock.isHeld method -> Future<bool>
@@ -17514,6 +17517,7 @@ type AcceptanceConditionRule final class extends Rule
 type AcceptanceRule final class extends Rule
 type AccessorFn <T extends Model> typedef Object? Function(T)
 type ActiveUrlRule final class extends Rule
+type AdvisingHealthCheck abstract interface class implements HealthCheck
 type AdvisoryLock final class
 type AdvisoryLockingDriver abstract interface class implements DatabaseDriver
 type AfterCommitHook typedef Future<void> Function(FutureOr<void> Function())

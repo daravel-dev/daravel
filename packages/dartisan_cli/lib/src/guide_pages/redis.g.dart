@@ -124,6 +124,15 @@ A queue in Redis does not count: only the requests that push a job fail.
 `REDIS_HEALTH_CRITICAL=true` or `false` decides instead of this rule.
 Passwords never appear in logs or errors.
 
+A Redis whose `maxmemory` is reached deletes keys when its
+`maxmemory-policy` is another than `noeviction`, and tells nobody: a queued job
+never runs, a user is logged out, a lock is free while its holder still works.
+Managed services often set such a policy, since it suits a cache.
+`dartisan doctor` warns when a Redis with a limit and such a policy holds the
+default queue, the sessions or the locks (with `--production` it is a note).
+Give the cache a Redis of its own, and the others one with `noeviction`: a push
+that finds it full fails then, where somebody sees it.
+
 ## Sentinel and Cluster
 
 ```dotenv
