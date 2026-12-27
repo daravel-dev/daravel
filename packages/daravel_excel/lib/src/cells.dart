@@ -21,6 +21,18 @@ String columnLetter(int index) {
 /// the file format (ECMA-376, and Excel's).
 const int maxColumns = 16384;
 
+/// PhpSpreadsheet's longest cell text; longer text is cut, as it does.
+const int maxCellLength = 32767;
+
+/// [text], or its first [length] UTF-16 units; one less where that would
+/// leave half of a character such as an emoji.
+String cutText(String text, int length) => text.length <= length
+    ? text
+    : text.substring(
+        0,
+        text.codeUnitAt(length - 1) & 0xFC00 == 0xD800 ? length - 1 : length,
+      );
+
 /// `A` → `0`, `AA` → `26` (letters to zero-based index), ignoring case.
 ///
 /// A column past `XFD` (index 16 383) is a [FormatException]: no workbook

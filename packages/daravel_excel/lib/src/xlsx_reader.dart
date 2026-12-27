@@ -143,7 +143,10 @@ final class XlsxReader {
               // Once for each `<si>`: no copy of the text for a lone `</si>`.
               case 'si' when inItem:
                 inItem = false;
-                shared.add(unescapeControls(text.toString()));
+                // The file has it once, and any number of cells refer to it.
+                shared.add(
+                  cutText(unescapeControls(text.toString()), maxCellLength),
+                );
               case 'rPh':
                 phonetic--;
               case 't':

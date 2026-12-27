@@ -183,7 +183,7 @@ valid melempar error sebelum byte pertama ditulis. CSV mengabaikan gaya dan
 sel gabungan.
 
 ## Impor
-<!-- sha256:92500b9932b3 -->
+<!-- sha256:91407c6b1c74 -->
 
 <!-- include: packages/daravel_excel/test/guide_examples_test.dart#excel-import -->
 ```dart
@@ -309,7 +309,8 @@ sheet.
 Sebuah worksheet memuat paling banyak 16 384 kolom (`A` sampai `XFD`,
 `maxColumns`), sesuai batas format dan Excel: sel di luar `XFD` membuat
 pembacaan gagal dengan `FormatException`, bukan mengisi baris sampai ke
-sana.
+sana. Teks yang disimpan sekali untuk beberapa sel dibaca sampai 32 767
+karakter, batas isi satu sel di Excel, seperti di Laravel.
 
 ### Format
 <!-- sha256:76c387a1889f -->

@@ -50,6 +50,14 @@ Future<List<int>> _workbookOf(Map<String, String> parts) async {
   return [for (final part in writer.take()) ...part];
 }
 
+/// Reads the text of each cell, to skip the rows that are empty.
+final class _FilledRows with SkipsEmptyRows implements ToCollection {
+  int? rows;
+
+  @override
+  void collection(List<Map<String, Object?>> rows) => this.rows = rows.length;
+}
+
 const String _relationships = 'xl/_rels/workbook.xml.rels';
 const String _workbookPart = 'xl/workbook.xml';
 const String _strings = 'xl/sharedStrings.xml';
@@ -156,6 +164,65 @@ void main() {
       type: ExcelType.xlsx,
     )).single.single;
     expect(row, {('name_of_' * 32).substring(0, 255): null});
+  });
+
+  // Laravel reads a shared text up to there too, and Excel writes no longer
+  // one.
+  test('a shared text is read up to what a cell holds', () async {
+    Future<List<Object?>> cells(String text) async {
+      final bytes = await _workbookOf({
+        _relationships: _relationshipsOf({
+          'rId1': 'worksheets/sheet1.xml',
+          'rId2': 'sharedStrings.xml',
+        }),
+        _strings:
+            '<sst><si><t>$text</t></si>'
+            '<si><r><t>$text</t></r><r><t>b</t></r></si></sst>',
+        'xl/worksheets/sheet1.xml':
+            '<worksheet><sheetData><row><c t="s"><v>0</v></c>'
+            '<c t="s"><v>1</v></c></row></sheetData></worksheet>',
+      });
+      return (await _rows(bytes).single).cells;
+    }
+
+    final most = 'x' * 32767;
+    expect(await cells('x'), ['x', 'xb']);
+    expect(await cells(most), [most, most]);
+    expect(await cells('${most}y'), [most, most]);
+    // Not half of a character.
+    final before = 'x' * 32766;
+    expect(await cells('$before😀'), [before, before]);
+  });
+
+  test('rows that share a long text are read in time that goes with their '
+      'number', () async {
+    Future<List<int>> workbook(int rows) => _workbookOf({
+      _relationships: _relationshipsOf({
+        'rId1': 'worksheets/sheet1.xml',
+        'rId2': 'sharedStrings.xml',
+      }),
+      _strings: '<sst><si><t>${' ' * (64 * rows)}</t></si></sst>',
+      'xl/worksheets/sheet1.xml':
+          '<worksheet><sheetData>'
+          '${'<row><c t="s"><v>0</v></c></row>' * rows}'
+          '<row><c><v>7</v></c></row></sheetData></worksheet>',
+    });
+    final books = {
+      for (final rows in [512, 8192]) rows: await workbook(rows),
+    };
+    await expectLinear(8192, (rows) {
+      return () async {
+        final import = _FilledRows();
+        await Excel.import(
+          import,
+          books[rows]!,
+          type: ExcelType.xlsx,
+          transaction: false,
+        );
+        expect(import.rows, 1);
+        return import;
+      };
+    });
   });
 
   test('a sheet larger than the limit is read to its end', () async {

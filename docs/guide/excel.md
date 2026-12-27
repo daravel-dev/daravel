@@ -295,7 +295,9 @@ it, and the delimiter is detected among `,`, `;`, tab and `|`.
 
 A worksheet holds at most 16 384 columns (`A` to `XFD`, `maxColumns`), as
 the format and Excel allow: a cell past `XFD` makes the read fail with a
-`FormatException` instead of padding the row up to it.
+`FormatException` instead of padding the row up to it. A text that a
+workbook has once for several cells is read up to 32 767 characters, the
+most that Excel puts in a cell, as in Laravel.
 
 ### Formats
 

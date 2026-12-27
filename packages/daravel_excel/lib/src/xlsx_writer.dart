@@ -9,9 +9,6 @@ const String _rel =
 const String _xmlHead =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 
-/// PhpSpreadsheet's longest cell text; longer text is cut, as it does.
-const int maxCellLength = 32767;
-
 /// Writes an XLSX workbook one row at a time. Rows go straight into the
 /// sheet's deflated ZIP entry; strings are inline (`t="inlineStr"`), so no
 /// shared-strings table grows in memory. [take] hands over the bytes
@@ -312,10 +309,10 @@ final class XlsxWriter {
           '<c r="$ref"${_s(style)}><v>${_number(ExcelDate.fromDateTime(value))}</v></c>',
         );
       default:
-        var text = value is Enum ? value.name : '$value';
-        if (text.length > maxCellLength) {
-          text = _cut(text, maxCellLength);
-        }
+        final text = cutText(
+          value is Enum ? value.name : '$value',
+          maxCellLength,
+        );
         final space = text != text.trim() ? ' xml:space="preserve"' : '';
         _buffer.write(
           '<c r="$ref"${_s(style)} t="inlineStr"><is><t$space>${escapeXml(text)}</t></is></c>',
@@ -573,9 +570,7 @@ final class XlsxWriter {
     if (clean.isEmpty) {
       clean = 'Worksheet';
     }
-    if (clean.length > 31) {
-      clean = _cut(clean, 31);
-    }
+    clean = cutText(clean, 31);
     var candidate = clean;
     for (
       var i = 1;
@@ -583,18 +578,10 @@ final class XlsxWriter {
       i++
     ) {
       final suffix = ' $i';
-      candidate =
-          '${clean.length + suffix.length > 31 ? _cut(clean, 31 - suffix.length) : clean}$suffix';
+      candidate = '${cutText(clean, 31 - suffix.length)}$suffix';
     }
     return candidate;
   }
-
-  /// The first [length] UTF-16 units of [text], which is longer; one less
-  /// where that would leave half of a character such as an emoji.
-  static String _cut(String text, int length) => text.substring(
-    0,
-    text.codeUnitAt(length - 1) & 0xFC00 == 0xD800 ? length - 1 : length,
-  );
 
   static const Map<String, int> _builtinFormats = {
     'General': 0,
