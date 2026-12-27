@@ -239,4 +239,48 @@ void main(List<String> args) {
     final out = await dart(['run', 'bin/read.dart', jsonEncode(json)]);
     expect(jsonDecode(const LineSplitter().convert(out).last), json);
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a schema that names itself', () async {
+    Future<Response> nothing(Request _) async => Response.json(const {});
+    const user = {r'$ref': '#/components/schemas/User'};
+    const other = {r'$ref': '#/components/schemas/Other'};
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withRouting(
+          api: (r) {
+            // Before the route that says what a User is.
+            r.get('/me', nothing).name('me').returns(user, name: 'User');
+            r.get('/user', nothing).name('users.show').returns(const {
+              'type': 'object',
+              'properties': {
+                'id': {'type': 'integer'},
+                'friends': {'type': 'array', 'items': user},
+              },
+              'required': ['id', 'friends'],
+            }, name: 'User');
+            r.get('/tree', nothing).name('tree').returns(const {
+              'type': 'array',
+              'items': {r'$ref': '#/components/schemas/Tree'},
+            }, name: 'Tree');
+            r.get('/one', nothing).name('one').returns(other, name: 'One');
+            r.get('/other', nothing).name('other').returns(const {
+              r'$ref': '#/components/schemas/One',
+            }, name: 'Other');
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    final files = generateClient(
+      routesUnder(app.router.routes, '/api'),
+      packageName: 'names_client',
+      baseUrl: 'http://127.0.0.1:8000',
+    ).files.values.join('\n');
+    expect(files, contains('Future<User> me('));
+    expect(files, contains('Future<User> show('));
+    expect(files, contains('final List<User> friends;'));
+    expect(files, isNot(contains('class User2')));
+    expect(files, matches(RegExp(r'Future<List<.*Object\?>+ tree\(')));
+    expect(files, contains('Future<Object?> one('));
+  });
 }

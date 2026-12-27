@@ -447,7 +447,11 @@ final class _Generator {
         :final name?,
         :final schema,
       )) {
-        _components[_pascal(name)] ??= schema;
+        final model = _pascal(name);
+        // One that only names itself says nothing; another route may.
+        if (_refOf(schema) != model) {
+          _components[model] ??= schema;
+        }
       }
     }
     for (final route in routes) {
@@ -781,13 +785,22 @@ final class _Generator {
     if (single != null) {
       return _typeOf(single, name, models: models);
     }
-    final ref = schema[r'$ref'];
-    if (ref is String && ref.startsWith('#/components/schemas/')) {
-      final model = _pascal(ref.split('/').last);
+    if (_refOf(schema) case final model?) {
       final component = _components[model];
-      return component == null
-          ? _object
-          : _typeOf(component, model, models: models);
+      if (component == null) {
+        return _object;
+      }
+      // An object may hold itself: its class has a name. A list of itself, or
+      // two names for each other, would have no end.
+      final outermost = _open.add(model);
+      if (!outermost && component['properties'] is! Map) {
+        return _object;
+      }
+      final type = _typeOf(component, model, models: models);
+      if (outermost) {
+        _open.remove(model);
+      }
+      return type;
     }
     final type = _primaryType(schema);
     final format = schema['format'];
@@ -846,6 +859,17 @@ final class _Generator {
       default:
         return _object;
     }
+  }
+
+  /// The names of `$ref` that [_typeOf] is resolving.
+  final Set<String> _open = {};
+
+  /// The model that the `$ref` of [schema] names, or null without one.
+  static String? _refOf(Map<String, Object?> schema) {
+    final ref = schema[r'$ref'];
+    return ref is String && ref.startsWith('#/components/schemas/')
+        ? _pascal(ref.split('/').last)
+        : null;
   }
 
   static String? _primaryType(Map<String, Object?> schema) {
