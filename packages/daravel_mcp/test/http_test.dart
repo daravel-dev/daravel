@@ -488,6 +488,17 @@ void main() {
       ]);
     });
 
+    test('also when the only one is sent right before the response', () async {
+      (await mcp.request('logging/setLevel', {
+        'level': 'error',
+      })).assertSuccessful();
+      final response = await mcp.callTool('import', {'steps': 1}, 'tok-1');
+      response
+        ..assertStructured({'imported': 1})
+        ..assertNotified('notifications/progress');
+      expect(response.streamed, isTrue);
+    });
+
     test('logging/setLevel changes what the session receives', () async {
       (await mcp.request('logging/setLevel', {
         'level': 'debug',

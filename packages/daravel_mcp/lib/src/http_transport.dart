@@ -442,8 +442,8 @@ final class McpHttpEndpoint {
           : null;
       final streamed = await Future.any<bool>([
         // A notification may come right before the answer, and both be here
-        // at once. Older revisions get the answer alone, as they always did.
-        work.then((_) => modern && early.isNotEmpty),
+        // at once.
+        work.then((_) => early.isNotEmpty),
         firstNotification.future.then((_) => true),
         silence.future.then((_) => true),
       ]);
