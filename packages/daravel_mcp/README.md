@@ -70,6 +70,9 @@ Application createApp() =>
   becomes a server-sent event stream when the tool reports progress
   (`context.progress`) or logs (`context.log`); `GET` streams server
   messages with `Last-Event-ID` replay and `DELETE` ends the session.
+- **2026-07-28**, which has no `initialize` and no session, on the same
+  endpoints and over stdio: each request is answered on its own, behind the
+  same middleware.
 - **stdio**: `dartisan mcp:app [name]` with `mcpAppCommands` in
   `bootstrap/commands.dart`, for local clients such as Claude Desktop.
 - **Security**: `Origin` checked against DNS rebinding, sessions bound to
@@ -89,4 +92,5 @@ This is your application's MCP server. `dartisan mcp:serve` (in
 project's routes and schema; the two never share a class name.
 
 Guide: [MCP servers](https://daravel.dev/mcp.html). Not covered yet:
-sampling, elicitation, roots, completions and resource subscriptions.
+sampling, elicitation, roots, completions and resource subscriptions, and
+the optional extensions of 2026-07-28.

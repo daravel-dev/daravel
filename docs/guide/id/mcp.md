@@ -118,7 +118,7 @@ Exception lain dicatat ke log beserta stack trace-nya, dan model membaca
 `An internal error occurred.` (pesannya juga ikut jika `APP_DEBUG=true`).
 
 ### Progres, log, dan pembatalan
-<!-- sha256:fadd8ddc9e46 -->
+<!-- sha256:13ab52ef1114 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-progress -->
 ```dart
@@ -155,8 +155,10 @@ final class RestockAll extends McpServerTool {
 memintanya (`_meta.progressToken`); setiap nilai harus lebih tinggi dari
 yang sebelumnya. `context.log` mengirim `notifications/message` pada atau
 di atas level yang dipilih client dengan `logging/setLevel` (`info` sampai
-client memilih). Lewat HTTP, notifikasi pertama mengubah respons menjadi
-stream server-sent event: notifikasi dikirim begitu muncul, lalu hasilnya.
+client memilih); client 2026-07-28 menyebut levelnya di setiap request,
+atau tidak mendapat pesan log. Lewat HTTP, notifikasi pertama mengubah
+respons menjadi stream server-sent event: notifikasi dikirim begitu muncul,
+lalu hasilnya.
 Client harus menerima `application/json` dan `text/event-stream`, seperti
 yang diminta spesifikasinya; kalau tidak, jawabannya 406. Endpoint dengan
 `streaming: false` hanya menjawab dalam JSON, tanpa notifikasi.
@@ -165,14 +167,15 @@ yang diminta spesifikasinya; kalau tidak, jawabannya 406. Endpoint dengan
 `CancellationToken` Daravel: `isCancelled` menjadi true,
 `throwIfCancelled()` melempar exception, query baru tidak dijalankan, dan
 `DB.transaction` di-rollback alih-alih di-commit. Request yang dibatalkan
-tidak dijawab. Hal yang sama terjadi pada panggilan yang request HTTP-nya
+tidak dijawab. Client 2026-07-28 membatalkan lewat HTTP dengan menutup
+koneksinya. Hal yang sama terjadi pada panggilan yang request HTTP-nya
 melewati timeout sebelum jawabannya dimulai, dengan
 `HTTP_CANCEL_ON_TIMEOUT=enforce`; klien mendapat `503`. Jika pembatalan
 sampai ke isolate lain dari isolate yang menjalankan tool, pembatalan itu
 lewat session store dan terlihat dalam `MCP_STREAM_POLL`.
 
 ## Resource, template, dan prompt
-<!-- sha256:74cb6b004aae -->
+<!-- sha256:3c6e8ab4ccf5 -->
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-resources -->
 ```dart
@@ -222,9 +225,9 @@ dikirim base64), `McpResourceContents` atau list-nya, atau nilai JSON lain.
 Template mengikuti RFC 6570 level 1 dan 2: `{name}` cocok dengan satu nilai
 tanpa `/`, `{+name}` boleh berisi `/`. Variabelnya divalidasi dengan
 `rules` (`-32602` beserta error-nya); URI yang tidak cocok dengan apa pun,
-atau 404, menjadi `-32002` (resource tidak ditemukan). Pencocokan tidak
-pernah backtrack, sehingga URI yang direkayasa tidak bisa membuatnya
-lambat.
+atau 404, menjadi `-32002` (resource tidak ditemukan), dan `-32602` untuk
+client 2026-07-28. Pencocokan tidak pernah backtrack, sehingga URI yang
+direkayasa tidak bisa membuatnya lambat.
 
 <!-- include: packages/daravel_mcp/test/guide_examples_test.dart#mcp-prompt -->
 ```dart
@@ -322,6 +325,43 @@ audio sejak 2025-03-26). Batch JSON-RPC hanya diterima di dua revisi yang
 lebih lama, karena spesifikasinya menghapus batch di 2025-06-18, dan berisi
 paling banyak `MCP_MAX_BATCH` pesan.
 
+### Client 2026-07-28
+<!-- sha256:dd3b74686f3e -->
+
+Revisi 2026-07-28 didukung di samping keempat revisi itu, di setiap endpoint
+dan lewat stdio, tanpa pengaturan apa pun. Revisi ini tidak punya
+`initialize` dan tidak punya session: setiap request menyebut di `_meta`-nya
+revisi yang dipakainya, siapa client-nya, dan apa yang bisa dilakukannya.
+`server/discover` memberi tahu client apa yang didukung dan ditawarkan
+server.
+
+- **Tanpa session.** `context.session` berisi apa yang disebut request itu
+  sendiri, dan tidak punya `id`; tidak ada yang disimpan untuk request
+  berikutnya, juga di endpoint stateful. `GET` dan `DELETE` menjadi 405, dan
+  `Mcp.notify` tidak bisa menjangkau client seperti ini.
+- **Penjagaan yang sama.** Middleware route berjalan sebelum setiap request.
+  Apa yang disebut `_meta` tentang client hanyalah pengakuannya sendiri:
+  user-nya adalah user yang diautentikasi middleware.
+- **Header.** Lewat HTTP, `MCP-Protocol-Version`, `Mcp-Method`, dan, untuk
+  tool, prompt, atau resource, `Mcp-Name` mengulang isi body. Jika salah
+  satunya tidak ada atau berbeda dari body, request itu menjadi 400
+  (`-32020`), jadi proxy harus meneruskannya apa adanya.
+- **Pergi berarti membatalkan.** Server baru tahu bahwa client sudah menutup
+  koneksi saat ia menulis ke koneksi itu. Karena itu panggilan yang belum
+  mengirim apa pun selama 5 detik dijawab dengan event stream sejak saat
+  itu, yang tidak punya request timeout dan menulis komentar setiap 15 detik
+  sampai hasilnya ada. Saat server melakukan drain, stream itu berakhir dan
+  panggilannya dibatalkan. Endpoint dengan `streaming: false` tidak tahu
+  bahwa client-nya sudah pergi, begitu pula panggilan yang tidak mengirim apa
+  pun dengan `HTTP_CANCEL_ON_TIMEOUT=enforce`: di sana timeout yang
+  menghentikannya.
+- **Cache.** Daftar dan resource menyebut bahwa isinya tidak untuk di-cache
+  (`ttlMs: 0`, `cacheScope: private`), karena `authorize` bisa menampilkan
+  hal lain ke user berikutnya.
+
+Revisi yang tidak dikenal server menjadi 400 dengan `-32022` dan daftar
+revisi yang dikenalnya.
+
 ### Pesan ke session
 <!-- sha256:141fd39b4f11 -->
 
@@ -375,7 +415,7 @@ dengan `Limit` per user); session juga dihitung ke jumlah entri cache store
 (`CACHE_PROCESS_MAX_ENTRIES`).
 
 ## Testing
-<!-- sha256:8048ee40cbf5 -->
+<!-- sha256:97d9d66428d9 -->
 
 `McpTestClient` (`package:daravel_mcp/testing.dart`) berbicara Streamable
 HTTP lewat `TestClient`, sehingga test yang sama berjalan di dalam proses
@@ -406,12 +446,17 @@ await mcp.initialize();
 ```
 <!-- /include -->
 
-`assertToolFailed`, `assertTextContains`, `assertError(code)`, dan
-`assertNotified('notifications/progress')` memeriksa sisanya; notifikasi
+Dengan `protocolVersion: '2026-07-28'` client ini memakai revisi tersebut;
+`initialize()` lalu memanggil `server/discover`, sehingga test yang sama
+berjalan dengan keduanya. `assertToolFailed`, `assertTextContains`,
+`assertError(code)`, dan `assertNotified('notifications/progress')`
+memeriksa sisanya; notifikasi
 dari respons yang di-stream ada di `notifications`. Aplikasi
 [`mcp_demo`](https://github.com/daravel-dev/daravel/tree/main/apps/mcp_demo)
 punya server publik stateless dan server workspace yang dilindungi token,
 dengan policy, transaksi, dan progres, beserta test-nya.
 
 Belum didukung: sampling, elicitation, roots, completions, dan subscription
-resource.
+resource; dari 2026-07-28 juga `subscriptions/listen`, input-required
+result, parameter tool di header (`x-mcp-header`), dan extension seperti
+tasks.
