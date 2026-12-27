@@ -165,6 +165,43 @@ void main() {
     expect((refused! as HttpException).status, 400);
   });
 
+  test('of a parameter that comes twice the last counts, and filename* '
+      'before filename', () async {
+    Future<Map<String, Object?>> read(String parameters) async {
+      final body = await parseMultipart(
+        Stream.value(
+          latin1.encode(
+            '--$boundary\r\ncontent-disposition: form-data; $parameters\r\n'
+            '\r\nvalue\r\n--$boundary--\r\n',
+          ),
+        ),
+        boundary,
+      );
+      addTearDown(() async {
+        for (final file in body.files) {
+          await file.delete();
+        }
+      });
+      return body.fields;
+    }
+
+    String? fileName(Object? value) => (value! as UploadedFile).clientName;
+
+    expect(await read('name="a"; NAME="b"; other="c"'), {'b': 'value'});
+    expect(await read('other="c"'), isEmpty);
+    var fields = await read('name="a"; filename="x.txt"; FileName="y.txt"');
+    expect(fileName(fields['a']), 'y.txt');
+    fields = await read(
+      "name=\"a\"; filename*=UTF-8''%C3%A9.txt; filename=\"y.txt\"",
+    );
+    expect(fileName(fields['a']), 'é.txt');
+    // Bytes that are not UTF-8 leave the parameter out.
+    fields = await read(
+      "name=\"a\"; filename*=UTF-8''%FF.txt; filename=\"y.txt\"",
+    );
+    expect(fileName(fields['a']), 'y.txt');
+  });
+
   test('the same parts as package:mime alone, on 2 000 random bodies cut '
       'at random', () async {
     final random = Random(20261112);

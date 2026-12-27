@@ -551,15 +551,13 @@ Future<MultipartBody> _parse(
       if (++count > limits.maxParts) {
         throw const BadRequestHttpException('Too many form fields.');
       }
-      final disposition = _parseDisposition(
+      final (:name, :filename) = _parseDisposition(
         part.headers['content-disposition'],
       );
-      final name = disposition['name'];
       if (name == null || name.isEmpty) {
         await parts.read(part, _ignore);
         continue;
       }
-      final filename = disposition['filename*'] ?? disposition['filename'];
       if (filename == null) {
         pairs.add((name, await _readField(parts, part, limits.maxFieldBytes)));
         continue;
@@ -723,31 +721,35 @@ Future<void> deleteUploadedFiles(List<UploadedFile> files) async {
   }
 }
 
-/// `form-data; name="a"; filename="b.png"` → `{name: a, filename: b.png}`,
-/// including RFC 5987 `filename*=UTF-8''...`.
-Map<String, String> _parseDisposition(String? header) {
-  final result = <String, String>{};
+/// `form-data; name="a"; filename="b.png"` → `(name: a, filename: b.png)`,
+/// an RFC 5987 `filename*=UTF-8''...` before the plain one. Of a parameter
+/// that comes twice the last counts. The others are not kept: a client may
+/// write thousands, with names that collide in a map.
+({String? name, String? filename}) _parseDisposition(String? header) {
+  String? name, filename, extended;
   if (header == null) {
-    return result;
+    return (name: name, filename: filename);
   }
-  for (final (rawKey, rawValue) in dispositionParameters(header)) {
-    final key = rawKey.toLowerCase();
-    var value = rawValue;
-    if (key == 'filename*') {
-      final quote = value.indexOf("''");
-      if (quote != -1) {
+  for (final (key, value) in dispositionParameters(header)) {
+    switch (key.toLowerCase()) {
+      case 'name':
+        name = value;
+      case 'filename':
+        filename = value;
+      case 'filename*':
+        final quote = value.indexOf("''");
         try {
-          value = Uri.decodeComponent(value.substring(quote + 2));
+          extended = quote == -1
+              ? value
+              : Uri.decodeComponent(value.substring(quote + 2));
         } on ArgumentError {
-          continue;
+          // Not percent-encoded: the parameter is left out.
         } on FormatException {
-          continue; // Bytes that are not UTF-8: the parameter is left out.
+          // Bytes that are not UTF-8: likewise.
         }
-      }
     }
-    result[key] = value;
   }
-  return result;
+  return (name: name, filename: extended ?? filename);
 }
 
 /// The `key=value` parameters of a `Content-Disposition` header, values
