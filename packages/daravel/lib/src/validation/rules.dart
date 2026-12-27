@@ -2209,10 +2209,13 @@ final class _Leaves {
   /// Where they are.
   final Set<InputPath> keys = {};
   final PhpValueIndex _there = PhpValueIndex(const []);
-  final PhpValueIndex _gone = PhpValueIndex(const []);
+  PhpValueIndex? _gone;
 
   /// How many of them [of] gives.
-  int count(int Function(PhpValueIndex index) of) => of(_there) - of(_gone);
+  int count(int Function(PhpValueIndex index) of) => switch (_gone) {
+    null => of(_there),
+    final gone => of(_there) - of(gone),
+  };
 
   void _add(Map<String, Object?> input) {
     final read = _read(input);
@@ -2228,7 +2231,7 @@ final class _Leaves {
       if (gone) {
         final read = _read(input);
         keys.removeAll(read.keys);
-        read.values.forEach(_gone.add);
+        read.values.forEach((_gone ??= PhpValueIndex(const [])).add);
       } else {
         _add(input);
       }
