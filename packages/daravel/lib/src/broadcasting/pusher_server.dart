@@ -772,7 +772,8 @@ final class _Comparisons {
   /// The most channels of one read.
   static const int _most = 100;
 
-  /// The most members compared before others have their turn.
+  /// The most members of one read, but for a channel that has more, and the
+  /// most compared before others have their turn.
   static const int _atOnce = 10000;
 
   /// Where it runs: beside the relay, not in the request of a connection.
@@ -846,13 +847,11 @@ final class _Comparisons {
   Future<void> _step() async {
     _timer = null;
     _due = min(_due + _watched.length / _steps, _most.toDouble());
-    var count = _due.floor();
-    _due -= count;
-    if (_behind > 0) {
-      count = max(count, min(_behind, _most));
-      _behind = max(_behind - count, 0);
-    }
-    final topics = _watched.keys.take(count).toList();
+    final due = _due.floor();
+    final topics = _nextTopics(max(due, min(_behind, _most)));
+    // Those there was no room for are still due.
+    _due -= min(due, topics.length);
+    _behind = max(_behind - topics.length, 0);
     if (topics.isNotEmpty) {
       for (final topic in topics) {
         _watched[topic] = _watched.remove(topic)!; // the last one now
@@ -862,6 +861,22 @@ final class _Comparisons {
       _reading = false;
     }
     _next();
+  }
+
+  /// The first [count] of [_watched], or as many as have [_atOnce] members
+  /// together, by what a client of each was told.
+  List<String> _nextTopics(int count) {
+    final topics = <String>[];
+    var members = 0;
+    for (final MapEntry(key: topic, value: watching) in _watched.entries) {
+      members +=
+          watching.first._members[PusherServer.channelOf(topic)]?.length ?? 0;
+      if (topics.length >= count || topics.isNotEmpty && members > _atOnce) {
+        break;
+      }
+      topics.add(topic);
+    }
+    return topics;
   }
 
   Future<void> _compare(List<String> topics) async {

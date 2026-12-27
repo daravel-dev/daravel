@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- With `REVERB_SCALING_ENABLED` each worker isolate now reads the members of the presence channels it has clients on every 30 seconds, one read for up to 100 channels, spread over that time. `REVERB_SCALING_RECONCILE` sets another time, and `0` turns it off.
+- With `REVERB_SCALING_ENABLED` each worker isolate now reads the members of the presence channels it has clients on every 30 seconds, one read for up to 100 channels with up to 10,000 members together (or one larger channel), spread over that time. `REVERB_SCALING_RECONCILE` sets another time, and `0` turns it off.
 - A `ChannelState` of your own (`PusherServer(state:)`) with a relay is asked for a new operation, `members`: `{'channels': [...]}`, answered by channel with `{'members': {userId: userInfo}, 'silent': [userId, ...]}`, or with null when it cannot tell now. One that refuses it is told of once in the log, and its clients are told what they were told before.
 - `ReconnectingRelay` is a new public name in `package:daravel/daravel.dart`: a `BroadcastRelay` whose connection can be lost, and that says so when it is back.
 

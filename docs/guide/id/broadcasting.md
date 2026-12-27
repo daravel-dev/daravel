@@ -469,7 +469,7 @@ Laravel (dengan `encryption_master_key_base64`) dan Daravel mengenkripsi
 dengan cara yang sama.
 
 ## Beberapa server
-<!-- sha256:165f38e9e104 -->
+<!-- sha256:2caa8b64720d -->
 
 ```dotenv
 REVERB_SCALING_ENABLED=true
@@ -552,12 +552,13 @@ diberitahukannya kepada setiap client, setiap `REVERB_SCALING_RECONCILE` (`30s`,
 `0` untuk tidak pernah) dan segera setelah koneksinya ke Redis pulih. Client
 yang menampilkan sesuatu yang lain menerima `member_added` atau `member_removed`
 yang belum diterimanya; client lain tidak menerima apa-apa. Isolate itu membaca
-sampai 100 channel sekaligus, untuk semua client-nya di channel itu, dan
-menyebar pembacaannya sepanjang waktu tersebut; dengan lebih dari 3.000 channel
-seperti itu satu putaran berlangsung lebih lama. Yang dibandingkan adalah siapa
-yang hadir: `user_info` yang berubah tidak dikirim lagi. Setelah Redis
-kehilangan datanya ia menunggu empat heartbeat, selama server-server mencatat
-lagi anggotanya.
+sampai 100 channel sekaligus, dengan sampai 10.000 anggota seluruhnya atau satu
+channel yang lebih besar, untuk semua client-nya di channel itu, dan menyebar
+pembacaannya sepanjang waktu tersebut; dengan lebih dari 3.000 channel seperti
+itu, atau 300.000 anggota di dalamnya, satu putaran berlangsung lebih lama. Yang
+dibandingkan adalah siapa yang hadir: `user_info` yang berubah tidak dikirim
+lagi. Setelah Redis kehilangan datanya ia menunggu empat heartbeat, selama
+server-server mencatat lagi anggotanya.
 
 Daftar yang diterima client saat subscribe (`here`) dan `users` dari API HTTP
 dibaca dari state bersama. Pakailah event itu untuk memperbarui daftar di layar,

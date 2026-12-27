@@ -556,6 +556,28 @@ void main() {
     expect(sizes, contains(100));
   }, timeout: const Timeout(Duration(seconds: 60)));
 
+  test('a read has at most ten thousand members, or one channel', () async {
+    const large = {'presence-0', 'presence-1', 'presence-2'};
+    final here = await cluster.server(every: const Duration(milliseconds: 200));
+    final watcher = await _Client.connect(here);
+    for (final channel in large) {
+      cluster.crowds[channel] = channel == 'presence-0' ? 12000 : 6000;
+      await watcher.join(channel, 'watcher');
+    }
+    for (var i = 0; i < 20; i++) {
+      await watcher.join('presence-small-$i', 'watcher');
+    }
+    for (var i = 0; i < 3; i++) {
+      here.store.asked.clear();
+      here.relay.back(); // every channel at once
+      await here.reads(1, of: 23);
+      for (final channels in here.store.asked) {
+        expect(channels.where(large.contains).length, lessThan(2));
+      }
+    }
+    expect(here.store.asked.any((channels) => channels.length > 5), isTrue);
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
   test('a store that fails is told of once, and asked again', () async {
     final here = await cluster.server();
     final watcher = await _Client.connect(here);
@@ -623,6 +645,13 @@ final class _Cluster {
 
   /// Users whose server is silent: they do not count.
   final Set<String> silent = {};
+
+  /// How many more users are on a channel, whom nobody was told of one by one.
+  final Map<String, int> crowds = {};
+
+  Map<String, Object?> _crowd(Object? channel) => {
+    for (var i = 0; i < (crowds[channel] ?? 0); i++) 'user-$i': null,
+  };
 
   /// Messages are lost.
   bool losing = false;
@@ -829,6 +858,7 @@ final class _Store implements ChannelState {
           'members': {
             for (final MapEntry(:key, :value) in members.entries)
               if (!_cluster.silent.contains(key)) '$key': value,
+            ..._cluster._crowd(args['channel']),
           },
         };
       }
@@ -852,7 +882,10 @@ final class _Store implements ChannelState {
     final all = (await _cluster.call(op, args))! as Map;
     final answer = {
       for (final channel in channels)
-        channel: _counted((all[channel] as Map)['members']! as Map),
+        channel: _counted({
+          ...(all[channel] as Map)['members']! as Map,
+          ..._cluster._crowd(channel),
+        }),
     };
     if (hold != null && !hold.before) {
       hold._reached.complete();

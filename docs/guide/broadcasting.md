@@ -532,8 +532,9 @@ clients on with what it told each client, every `REVERB_SCALING_RECONCILE`
 (`30s`, `0` for never) and as soon as its connection to Redis is back. A client
 that shows something else gets the `member_added` or `member_removed` it is
 missing, the others get nothing. The isolate reads up to 100 channels at once,
-for all its clients on them, and spreads the reads over that time; with more
-than 3,000 such channels a round takes longer. It compares who is there: a
+with up to 10,000 members together or one larger channel, for all its clients on
+them, and spreads the reads over that time; with more than 3,000 such channels,
+or 300,000 members on them, a round takes longer. It compares who is there: a
 `user_info` that changed is not sent again. After Redis lost its data it waits
 for four heartbeats, in which the servers write their members down again.
 

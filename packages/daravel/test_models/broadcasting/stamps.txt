@@ -54,7 +54,7 @@ packages/daravel/lib/src/broadcasting/pusher_server.dart
   31703f81ae23 _Comparisons.heard: Reconcile.Hand
   63e28b2bf2bf _Comparisons.hurry: Reconcile.Begin
   407eb037c523 _Comparisons._next: Reconcile.Begin
-  0a7ff10f9100 _Comparisons._step: Reconcile.Begin Reconcile.Compare
+  4236881c98e6 _Comparisons._step: Reconcile.Begin Reconcile.Compare
   c9a1c7811933 _Comparisons._compare: Reconcile.Begin Reconcile.Read Reconcile.Compare
   0ce289c06ee3 _Comparisons._tell: Reconcile.Compare
   d80577222937 _Connection._shown: Reconcile.Begin Reconcile.Compare
