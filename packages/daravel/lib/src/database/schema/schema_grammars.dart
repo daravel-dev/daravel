@@ -176,12 +176,23 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
     r'^\(\s*-\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*\)$',
   );
 
+  /// The default of a serial column; in quotes, as each name the server
+  /// prints, when its `quote_all_identifiers` is on.
+  static final RegExp _nextval = RegExp(r'^"?nextval"?\(');
+
+  /// A name in quotes that needs none: it has them with that setting only.
+  /// (The type `"char"` is another than `char`.)
+  static final RegExp _plainName = RegExp(r'"((?!char")[a-z_][a-z0-9_$]*)"');
+
   @override
   ColumnInfo columnInfo(Map<String, Object?> row) {
     final dflt = row['dflt'] as String?;
     return ColumnInfo(
       name: row['name'] as String,
-      type: row['type'] as String,
+      type: (row['type'] as String).replaceAllMapped(
+        _plainName,
+        (match) => match[1]!,
+      ),
       primary: row['pkey'] == true,
       nullable: row['nullable'] == 'YES',
       defaultValue: dflt,
@@ -192,8 +203,7 @@ final class PostgresSchemaGrammar extends SchemaGrammar {
           !_negativeNumber.hasMatch(dflt.trim()),
       // A serial column (nextval) or an identity one.
       autoIncrement:
-          (dflt != null && dflt.startsWith('nextval(')) ||
-          row['identity'] == 'YES',
+          (dflt != null && _nextval.hasMatch(dflt)) || row['identity'] == 'YES',
       // Laravel's `PostgresProcessor::processColumns`: `v` virtual, `s`
       // stored; before PostgreSQL 18 every generated column is stored.
       generation: row['generated'] == 'ALWAYS'
