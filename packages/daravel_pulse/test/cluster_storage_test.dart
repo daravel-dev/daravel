@@ -722,10 +722,13 @@ void storageTests({String? databaseUrl}) {
       ),
     );
     expect(await get(app, '/api/users/1'), 200);
+    // The migrations are recorded too: on a slow server the timer has
+    // written before the stop.
+    final before = counting.stores;
     await app.shutdown();
     apps.remove(app);
     final atStop = counting.stores;
-    expect(atStop, 1, reason: 'the last write, at the stop');
+    expect(atStop, greaterThan(before), reason: 'the last write, at the stop');
     await Future<void>.delayed(const Duration(milliseconds: 1600));
     expect(counting.stores, atStop);
     // Nor before a dashboard read.
