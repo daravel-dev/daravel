@@ -524,7 +524,7 @@ final class ServeOptions {
   /// request the handler is bounded by [requestTimeout], and a body the
   /// application does not read is not waited for (see
   /// [ServerEngine.unreadBodyDrainLimit]): a client that takes nothing of
-  /// that answer for this long is let go.
+  /// that answer for this long is let go, of one up to 64 KB after a second.
   final Duration idleTimeout;
 
   /// How long shutdown waits for requests in progress (`SHUTDOWN_TIMEOUT`).
@@ -1782,7 +1782,9 @@ final class ServerEngine {
   ///
   /// The response itself may take as long as its client goes on reading, as
   /// any other may. One that takes nothing of it is let go after
-  /// [ServeOptions.idleTimeout], and after [_linger] when the server stops.
+  /// [ServeOptions.idleTimeout], and after [_linger] when the server stops or
+  /// the response is short: refusals are, and what is refused is not to keep
+  /// a server that has too much to do.
   ///
   /// The detached socket belongs to the zone the server accepts in, and
   /// so do the futures of its end: all of this runs in that zone, and its
@@ -1832,6 +1834,7 @@ final class ServerEngine {
 
     var isWritten = false;
     var hasSentAll = false;
+    final isShort = payload.length <= _part;
     // How long the client has taken nothing. Looked at again and again, for the
     // server may stop meanwhile.
     final still = Stopwatch();
@@ -1845,7 +1848,9 @@ final class ServerEngine {
       }
       final hasIt = isWritten && (now?.isAll ?? true);
       final idle = options.idleTimeout;
-      final most = hasIt || _stopping || idle < _linger ? _linger : idle;
+      final most = isShort || hasIt || _stopping || idle < _linger
+          ? _linger
+          : idle;
       final left = most - still.elapsed;
       if (left > Duration.zero) {
         timer = Timer(left < _look ? left : _look, look);
@@ -1873,7 +1878,7 @@ final class ServerEngine {
       );
       List<int> part(int from) =>
           payload.sublist(from, min(from + _part, payload.length));
-      socket.add(payload.length > _part ? part(0) : payload);
+      socket.add(isShort ? payload : part(0));
       // Sends the response and then FIN; reading continues.
       Future<void> send() async {
         for (

@@ -333,6 +333,31 @@ void main() {
     }
   });
 
+  for (final (what, path, after) in const [
+    ('a refusal', '/nowhere', 1000),
+    ('a longer answer', '/large?size=400000', 3000),
+  ]) {
+    test('$what that does not reach its client any more is let go after '
+        '${after == 1000 ? 'a second' : 'the idle timeout'}', () async {
+      final watch = Stopwatch();
+      int? closed;
+      final port = await serve(
+        idleTimeout: const Duration(seconds: 3),
+        accept: (socket) =>
+            _Unreached(socket, () => closed ??= watch.elapsedMilliseconds),
+      );
+      final client = await _Client.connect(port)
+        ..send(
+          'POST $path HTTP/1.1\r\nHost: x\r\n'
+          'Content-Length: 900000\r\n\r\nab',
+        );
+      await _until(() => client.length > 0);
+      watch.start();
+      await _until(() => closed != null);
+      expect(closed, inInclusiveRange(after - 300, after + 900));
+    }, testOn: 'linux');
+  }
+
   test('a stop that is forced does not wait for a refusal', () async {
     final port = await serve();
     final client = await _Client.connect(port);
@@ -453,6 +478,32 @@ final class _FailsToWrite extends StreamView<Uint8List> implements Socket {
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A connection whose system says that nothing of what was sent reaches the
+/// client, nor the end of it.
+final class _Unreached extends _FailsToWrite {
+  _Unreached(Socket socket, this._onDestroy) : super(socket, 1 << 30);
+
+  final void Function() _onDestroy;
+
+  @override
+  Uint8List getRawOption(RawSocketOption option) {
+    final value = super.getRawOption(option);
+    if (option.level == RawSocketOption.levelTcp && option.option == 11) {
+      value
+        ..[0] =
+            4 // The state: FIN_WAIT1.
+        ..fillRange(120, 128, 0); // How many bytes were acknowledged.
+    }
+    return value;
+  }
+
+  @override
+  void destroy() {
+    _onDestroy();
+    super.destroy();
+  }
 }
 
 final class _Client {
