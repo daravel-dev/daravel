@@ -93,12 +93,13 @@ final class ChannelRegistry {
         for (var i = 0; i < names.length; i++) names[i]: values[i],
       });
       // As Laravel: false refuses, a truthy answer admits, and a falsy
-      // one lets the next pattern decide.
+      // one lets the next pattern decide. What PHP has as an array may be
+      // a set here, or what `where` gives.
       switch (result) {
         case false:
           return null;
         case null || '' || '0' || 0:
-        case List<Object?>(isEmpty: true) ||
+        case Iterable<Object?>(isEmpty: true) ||
             Map<Object?, Object?>(isEmpty: true):
           continue patterns;
         default:

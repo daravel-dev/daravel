@@ -9,7 +9,7 @@ lewat Reverb (atau Pusher Channels). Satu `.env` dipakai kedua framework:
 key-nya sama dengan Laravel.
 
 ## Melayani Echo
-<!-- sha256:e289fd727e86 -->
+<!-- sha256:45cadba238ba -->
 
 ```dotenv
 REVERB_APP_ID=my-app
@@ -46,8 +46,10 @@ titik berikutnya dan tiba sebagai string
 `['orderId' => $orderId] = $params;` di PHP), dan callback yang
 mengembalikan `false` untuk menolak, `true` untuk channel private, atau data
 publik user untuk channel presence. Seperti di Laravel, jawaban kosong
-(`null`, list, map, atau teks kosong, `0`) tidak menerima siapa pun: pola
-berikutnya yang cocok yang ditanya. Route-nya:
+(`null`, `0`, `'0'`, atau teks, list, atau map kosong) tidak menerima siapa
+pun: pola berikutnya yang cocok yang ditanya. `Set` kosong, atau hasil
+`where` tanpa yang cocok, di sini dihitung sebagai list kosong; di Laravel,
+`Collection` kosong tetap menerima. Route-nya:
 
 | Route | Kegunaan |
 | :-- | :-- |
