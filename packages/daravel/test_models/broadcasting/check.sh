@@ -12,6 +12,7 @@ version=v1.7.4
 known='936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 v1.7.4
 b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7 v1.8.0, build of 2026-12-16'
 all='Presence Relay Listing ListingCluster SQL SQLFound Redis RedisFound Cluster ClusterFound'
+all+=' Rounds Mends Scripts Losses LossMends'
 
 jar=${TLA2TOOLS:-${XDG_CACHE_HOME:-$HOME/.cache}/daravel/tla2tools-$version.jar}
 if [[ ! -f $jar ]]; then
@@ -38,6 +39,7 @@ module_of() {
   case $1 in
     SQL* | Redis* | Cluster*) echo Lease ;;
     Listing*) echo Listing ;;
+    Rounds | *Mends | Scripts | Losses) echo Reconcile ;;
     *) echo "$1" ;;
   esac
 }
@@ -91,7 +93,7 @@ case ${1:-all} in
     name=${1%%.*} property=${1#*.} kind=INVARIANT
     [[ -f $name.cfg ]] && grep -Eq "^$property ==" "$(module_of "$name").tla" ||
       { echo "Unknown check $1" >&2; exit 2; }
-    [[ $name = *Found ]] && kind=PROPERTY
+    [[ $name = *Found || $name = *Mends ]] && kind=PROPERTY
     sed '/^\(INVARIANT\|PROPERTY\)/d' "$name.cfg" > "$work/one.cfg"
     echo "$kind $property" >> "$work/one.cfg"
     run "$name" "$work/one.cfg" "$(module_of "$name").tla" 1

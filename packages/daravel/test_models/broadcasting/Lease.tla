@@ -32,10 +32,14 @@ VARIABLE x
 \* o       the user's other connection, on another server: it leaves once,
 \*         and does not count the connections of a server that is silent
 \* twice   the connection subscribed again, which it does once
+\* tells   who tells the clients of a user who had no entry: A as it has the
+\*         reply, or the script that writes it (Redis, without a limit of
+\*         members); added: A is to tell it
 vars == x
 Init ==
-  \E pending \in BOOLEAN :
+  \E pending \in BOOLEAN, tells \in IF SQL THEN {"A"} ELSE {"A","script"} :
     x = [life |-> "up", hb |-> 0, ver |-> 1, beats |-> 0, quiet |-> 0,
+         tells |-> tells, added |-> FALSE,
          listed |-> TRUE, row |-> IF pending THEN 0 ELSE 1, old |-> 0,
          row2 |-> FALSE, joined2 |-> FALSE,
          mem |-> ~pending, view |-> ~pending, wrong |-> FALSE,
@@ -51,6 +55,7 @@ Go(y) ==
                  !.looked = @ \/ y.p[1] = "idle",
                  !.dead = @ /\ y.p[1] # "idle",
                  !.jl = IF y.j \in {"write","reply"} THEN @ ELSE 0,
+                 !.added = @ /\ y.j \in {"new","write","reply"},
                  !.s = [i \in 0..2 |-> IF y.p[i] \in {"idle","finish","recheck"}
                                        THEN 0 ELSE @[i]],
                  !.hb = IF y.life = "back" /\ ~SQL THEN Silent ELSE @]
@@ -69,8 +74,7 @@ Tick ==
 
 \* ---- the heartbeat of A: beat, _restore
 Beat ==
-  /\ x.life = "up" /\ x.a = "idle" /\ x.beats < Beats
-  /\ x.hb > 0 \/ (x.j = "lease" /\ x.quiet = Silent)
+  /\ x.life = "up" /\ x.a = "idle" /\ x.beats < Beats /\ x.hb > 0
   /\ IF SQL
      THEN IF x.hb # NoRow
           THEN LET lost == x.hb >= Mute \* mute guard
@@ -80,15 +84,16 @@ Beat ==
                                !.restores = left,
                                !.a = IF left > 0 THEN "scan" ELSE "idle"])
           ELSE Go([x EXCEPT !.a = "insert", !.beats = @+1])
-     ELSE Go([x EXCEPT !.had = x.hb < Silent, !.hb = 0,
-                       !.beats = @+1, !.a = "register"])
+     ELSE LET list == Together \* list guard
+          IN Go([x EXCEPT !.had = x.hb < Silent, !.hb = 0, !.listed = @ \/ list,
+                          !.beats = @+1, !.a = "register"])
 Insert ==
   /\ x.a = "insert"
   /\ LET lost == TRUE \* row guard
      IN Go([x EXCEPT !.hb = 0, !.ver = x.beats+1, !.a = "scan",
                      !.losses = IF lost THEN @+1 ELSE @,
                      !.restores = IF lost THEN 2 ELSE @])
-\* _renew: SADD, then what the key said.
+\* _renew: SADD, where the script could not do it, then what the key said.
 Register ==
   /\ x.a = "register"
   /\ LET lost == ~x.had \* expiry guard
@@ -113,26 +118,38 @@ Check ==
                      !.view = IF left THEN FALSE ELSE @])
 
 \* ---- the connection: _join, _write, _leave
-Join ==
-  /\ x.life = "up" /\ x.j \in {"new","lease"}
-  /\ LET fresh == SQL \/ x.quiet < Silent \* lease guard
-     IN Go([x EXCEPT !.jl = x.losses, !.j = IF fresh THEN "write" ELSE "lease"])
-\* A connection subscribes again; _join waits for a _restore that is at it.
+\* A connection subscribes again.
 Again ==
   /\ x.life = "up" /\ x.j = "joined" /\ ~x.twice
-  /\ LET free == x.a \notin {"put","check"} \* returning guard
-     IN free
-  /\ Go([x EXCEPT !.twice = TRUE, !.mem = FALSE, !.j = "new"])
+  /\ Go([x EXCEPT !.twice = TRUE, !.j = "again"])
+\* It waits for a heartbeat, unless the script looks at that itself, whatever
+\* A's clock says, and for a _restore that is at the connection.
+Join ==
+  /\ x.life = "up" /\ x.j \in {"new","again"}
+  /\ LET fresh == Store # "Cluster" \/ x.quiet < Silent \* lease guard
+         free == x.j = "new" \/ x.a \notin {"put","check"} \* returning guard
+         told == x.j = "again" /\ x.restores > 0 \* again guard
+     IN /\ fresh /\ free
+        /\ Go([x EXCEPT !.jl = x.losses, !.added = @ \/ told,
+                        !.mem = @ /\ x.j = "new", !.j = "write"])
 \* On its way as A dies, it arrives all the same.
 Write ==
   /\ x.j = "write"
-  /\ Go([x EXCEPT !.row = x.jl+1, !.old = 0,
-                  !.j = IF x.life = "up" THEN "reply" ELSE "dead"])
+  /\ LET beats == ~Together \/ x.hb < Silent \* key guard
+         new == x.row = 0
+     IN IF beats
+        THEN Go([x EXCEPT !.row = x.jl+1, !.old = 0,
+                          !.view = @ \/ (new /\ x.tells = "script"),
+                          !.added = @ \/ (new /\ x.tells = "A"),
+                          !.j = IF x.life = "up" THEN "reply" ELSE "dead"])
+        ELSE Go([x EXCEPT !.j = IF x.life = "up" THEN "new" ELSE "dead",
+                          !.added = TRUE])
 Reply ==
   /\ x.life = "up" /\ x.j = "reply"
   /\ LET same == x.losses = x.jl \* losses guard
-     IN Go([x EXCEPT !.mem = TRUE, !.view = IF same THEN TRUE ELSE @,
-                     !.j = IF same THEN "joined" ELSE "new"])
+         also == ~same \* told guard
+     IN Go([x EXCEPT !.mem = TRUE, !.j = IF same THEN "joined" ELSE "new",
+                     !.added = @ \/ also, !.view = @ \/ (same /\ x.added)])
 Leave ==
   /\ x.life = "up" /\ x.j = "joined"
   /\ Go([x EXCEPT !.mem = FALSE, !.j = "leave"])
@@ -141,9 +158,11 @@ LeaveRead ==
   \* A connection A remembers and does not find was deleted by others.
   /\ LET none == x.row = 0 /\ FALSE \* memory guard
      IN Go([x EXCEPT !.j = IF none THEN "gone" ELSE "delete"])
+\* In Redis the script that deletes tells it.
 LeaveDelete ==
   /\ x.life = "up" /\ x.j = "delete"
-  /\ Go([x EXCEPT !.row = 0, !.j = "tell"])
+  /\ Go([x EXCEPT !.row = 0, !.j = IF SQL THEN "tell" ELSE "gone",
+                  !.view = @ /\ SQL])
 LeaveTell ==
   /\ x.life = "up" /\ x.j = "tell"
   /\ Go([x EXCEPT !.view = FALSE, !.j = "gone"])
