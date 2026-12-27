@@ -255,6 +255,21 @@ void main() {
       expect(validated.string('name'), 'Ana');
     });
 
+    test('merged input is kept as given, but for a transformer added '
+        'later', () async {
+      final request =
+          Request.fake(method: 'POST', json: const {'name': ' Ana '})
+            ..addInputTransformer(
+              (key, value) => value is String ? value.trim() : value,
+            );
+      await request.merge({'city': ' Rome '});
+      expect(await request.all(), {'name': 'Ana', 'city': ' Rome '});
+      request.addInputTransformer(
+        (key, value) => value is String ? '<$value>' : value,
+      );
+      expect(await request.all(), {'name': '<Ana>', 'city': '< Rome >'});
+    });
+
     test('replace keeps the query and drops the old body', () async {
       final request = Request.fake(
         method: 'POST',

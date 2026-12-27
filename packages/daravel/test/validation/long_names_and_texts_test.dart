@@ -178,6 +178,30 @@ void main() {
         expect(asked, ['items.3']);
       },
     );
+
+    test('`exists` is asked for it again in the next run', () async {
+      final asked = <String>[];
+      final data = <String, Object?>{'kind': 'x', 'code': 'x', 'day': 'x'};
+      late final Validator validator;
+      validator = Validator(data, {
+        'kind': 'integer',
+        'code': [Rules.integer(), _Exists(asked)],
+        'day': [
+          Rules.custom((context) {
+            if (context.value == 'x') {
+              validator.addError('day', 'Not this one.');
+            }
+            return null;
+          }),
+          _Exists(asked),
+        ],
+      });
+      expect((await validator.run()).keys, ['kind', 'code', 'day']);
+      expect(asked, isEmpty);
+      data['code'] = data['day'] = 1;
+      expect((await validator.run()).keys, ['kind']);
+      expect(asked, ['code', 'day']);
+    });
   });
 
   group('beside a long name that no rule asks for', () {
@@ -269,6 +293,27 @@ void main() {
         ).run(),
         isEmpty,
       );
+      // Nothing to the one, a text to the other.
+      expect(
+        (await Validator(
+          {'other': '\u3000' * 70, 'number': 1},
+          {'text': 'required_with:other', 'number': 'prohibits:other'},
+        ).run()).keys,
+        ['number'],
+      );
+    });
+
+    test('is another one for each element', () async {
+      final errors = await Validator(
+        {
+          'items': [
+            for (final length in [70, 80, 90])
+              {'text': 'x' * 75, 'other': 'x' * length},
+          ],
+        },
+        {'items.*.text': 'string|lt:items.*.other'},
+      ).run();
+      expect(errors.keys, ['items.0.text']);
     });
   });
 
@@ -382,6 +427,18 @@ void main() {
         '*.*': ['The names of these fields are too long.'],
       });
       expect(asked, lessThan(3000));
+    });
+
+    test('is asked about as many in the next run', () async {
+      // The names of both runs together would be too long.
+      final validator = Validator(
+        {'k' * 8000: List<Object?>.filled(1200, 1)},
+        {
+          '*.*': Rules.forEach((ForEachItem item) => [Rules.integer()]),
+        },
+      );
+      expect(await validator.run(), isEmpty);
+      expect(await validator.run(), isEmpty);
     });
 
     test('the names of the fields below an element count too', () async {

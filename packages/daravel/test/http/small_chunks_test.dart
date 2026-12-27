@@ -9,9 +9,11 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
+import 'package:daravel/src/http/body_chunks.dart';
 import 'package:daravel/src/http/multipart.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
 import '../support/temp_directory.dart';
 import 'support/vm_heap.dart';
 
@@ -86,6 +88,17 @@ void main() {
       ];
       final held = await heldOf(chunks) ~/ kib * (64 * kib);
       expect(held, lessThan(4 * parts * kib));
+    });
+
+    test('takes time in proportion to its length, byte by byte', () {
+      return expectLinear(BodyChunks.most, (length) {
+        final chunks = oneByOne(length);
+        return () {
+          final body = BodyChunks();
+          chunks.forEach(body.add);
+          return body.take().length;
+        };
+      });
     });
 
     test('has the bytes in their order, whatever the chunks', () async {

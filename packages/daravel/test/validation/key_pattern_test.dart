@@ -45,6 +45,48 @@ void main() {
     expect(matched, greaterThan(2000));
   });
 
+  test('the same for one pattern and many paths, some of long keys', () {
+    // What became of a long key is kept for the next path that has it.
+    final random = Random(20261227);
+    final keys = ['a', 'b', 'a' * 70, 'b' * 70, '${'a' * 70}b', 'ab' * 40];
+    var matched = 0;
+    for (final written in [
+      '*', 'a*', '*b', '*.*', 'a*.*b', '*.b*.a*', '*ab*.*', '*.*.*.*b', //
+      'a*b*.b', '${'a' * 70}.*',
+    ]) {
+      final whole = KeyPattern(written, crossDots: true);
+      final parts = KeyPattern(written, crossDots: false);
+      for (var i = 0; i < 500; i++) {
+        final path = [
+          for (var n = 1 + random.nextInt(4); n > 0; n--)
+            keys[random.nextInt(keys.length)],
+        ];
+        final dotted = path.join('.');
+        var state = whole.start;
+        for (final (depth, key) in path.indexed) {
+          state = whole.readKey(
+            depth == 0 ? state : whole.readDot(state),
+            key,
+            depth,
+          );
+        }
+        final expected = reference(written, crossDots: true).hasMatch(dotted);
+        expect(whole.isMatch(state), expected, reason: '$written: $dotted');
+        if (path.length == parts.length) {
+          expect(
+            path.indexed.every((part) => parts.matchesPart(part.$1, part.$2)),
+            reference(written, crossDots: false).hasMatch(dotted),
+            reason: '$written: $dotted',
+          );
+        }
+        if (expected) {
+          matched++;
+        }
+      }
+    }
+    expect(matched, inInclusiveRange(1000, 4000));
+  });
+
   // How many times as long [run] takes with 16 times [n] as with [n]: 16
   // when it is linear, 256 when it is quadratic. The limit of 64 is four
   // times away from both.

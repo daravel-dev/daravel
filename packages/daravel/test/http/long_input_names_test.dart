@@ -66,6 +66,10 @@ void main() {
           {'b': 'c'},
         ],
       });
+      // What is directly below it is not at the top.
+      expect(await through(template, '{"$name":{"password":" a "}}'), {
+        name: {'password': 'a'},
+      });
     });
 
     test('leave a password as sent, and only at the top', () async {
@@ -93,7 +97,7 @@ void main() {
       expect(
         await through(
           [
-            TrimStringsMiddleware(except: {'user.pin', 'codes.1', long}),
+            TrimStringsMiddleware(except: {long, 'user.pin', 'codes.1'}),
           ],
           '{"user":{"pin":" 1 ","pins":" 2 ","pin2":{"pin":" 3 "}},'
           '"codes":[" a "," b "," c "],"pin":" 4 ","$long":" 5 ",'
@@ -147,9 +151,9 @@ void main() {
     test('is given every key, however many there are', () async {
       // Together they are longer than what long ones may be.
       final names = List.filled(1000000, '1').join(',');
-      final keys = await keysOf('{"items":[$names]}');
+      final keys = await keysOf('{"order_lines":[$names]}');
       expect(keys, hasLength(1000000));
-      expect(keys.last, 'items.999999');
+      expect(keys.last, 'order_lines.999999');
     });
 
     test('is not given a name of thousands of characters for thousands of '

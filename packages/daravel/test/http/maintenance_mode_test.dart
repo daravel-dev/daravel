@@ -65,6 +65,23 @@ void main() {
     );
   });
 
+  test(
+    'except: `/` is the root alone, and an empty entry is no path',
+    () async {
+      for (final (entry, path, status) in [
+        ('api/ping/', '/api/ping', 200),
+        ('/', '/api/ping', 503),
+        ('/', '/', 404),
+        ('', '/', 503),
+      ]) {
+        mode.activate(except: [entry]);
+        app = await boot();
+        final response = await app.handle(Request.fake(path: path));
+        expect(response.status, status, reason: '"$entry" for $path');
+      }
+    },
+  );
+
   test('a request answered 503 is not logged; an error during it is, and a '
       'reporter hears of both', () async {
     final log = MemoryHandler();

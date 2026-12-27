@@ -46,13 +46,14 @@ void main() {
     });
 
     test('reads half of a surrogate pair in a text, as jsonDecode does', () {
+      final large = jsonEncode({for (var i = 0; i < 5000; i++) '$i': i});
       for (final lone in ['\ud800', '\udc00', '\udc00\ud800']) {
         for (final text in [
           '"$lone"',
           '{"$lone":"a$lone\u{1f600}"}',
           '"\\$lone"',
-          jsonEncode({for (var i = 0; i < 5000; i++) '$i': i})
-              .replaceFirst('"7"', '"$lone"'),
+          large.replaceFirst('"7"', '"$lone"'),
+          '$large$lone',
         ]) {
           expect(
             outcome(() => decodeUntrustedJsonText(text)),

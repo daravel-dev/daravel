@@ -195,11 +195,31 @@ void main() {
       "name=\"a\"; filename*=UTF-8''%C3%A9.txt; filename=\"y.txt\"",
     );
     expect(fileName(fields['a']), 'é.txt');
-    // Bytes that are not UTF-8 leave the parameter out.
-    fields = await read(
-      "name=\"a\"; filename*=UTF-8''%FF.txt; filename=\"y.txt\"",
+    // Also when it is a plain text.
+    fields = await read('name="a"; filename*=z.txt; filename="y.txt"');
+    expect(fileName(fields['a']), 'z.txt');
+    // Bytes that are not UTF-8 leave the parameter out, and so does what is
+    // no percent-encoding.
+    for (final value in ['%FF.txt', '%ZZ.txt', '%']) {
+      fields = await read(
+        "name=\"a\"; filename*=UTF-8''$value; filename=\"y.txt\"",
+      );
+      expect(fileName(fields['a']), 'y.txt', reason: value);
+    }
+  });
+
+  test('a field may be as long as the limit, and no longer', () async {
+    Future<Object?> parse(int maxFieldBytes) => parseMultipart(
+      Stream.value(latin1.encode(body())),
+      boundary,
+      limits: MultipartLimits(maxFieldBytes: maxFieldBytes),
+    ).then((body) => body.fields['a']);
+
+    expect(await parse('value'.length), 'value');
+    await expectLater(
+      parse('value'.length - 1),
+      throwsA(isA<PayloadTooLargeHttpException>()),
     );
-    expect(fileName(fields['a']), 'y.txt');
   });
 
   test('the same parts as package:mime alone, on 2 000 random bodies cut '
