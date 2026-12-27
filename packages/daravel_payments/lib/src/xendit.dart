@@ -188,7 +188,7 @@ final class XenditGateway implements PaymentGateway, PaymentLookup {
     }
     final Object? body;
     try {
-      body = jsonDecode(utf8.decode(await request.bytes()));
+      body = decodeUntrustedJson(await request.bytes());
     } on FormatException {
       throw const BadRequestHttpException('Not a Xendit callback.');
     }

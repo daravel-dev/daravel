@@ -236,7 +236,7 @@ final class MidtransGateway implements PaymentGateway {
   Future<PaymentEvent> parseWebhook(Request request) async {
     final Object? decoded;
     try {
-      decoded = jsonDecode(utf8.decode(await request.bytes()));
+      decoded = decodeUntrustedJson(await request.bytes());
     } on FormatException {
       throw const InvalidPaymentSignatureException(
         'Not a Midtrans notification.',

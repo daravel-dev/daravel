@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'package:meta/meta.dart';
 
 import '../foundation/container.dart';
+import '../foundation/key_index.dart';
 import 'input_path.dart';
 import 'messages.dart';
 import 'object_rules.dart';
@@ -57,10 +58,11 @@ final class Validator {
   /// `forEach` are expanded, as Laravel's
   /// `shouldConvertToBoolean` reads `$this->rules` once they are; filled
   /// by [run].
-  Set<String> _booleans = const <String>{};
+  BooleanFields? _booleans;
 
-  // ValidationContext.dateFormats, set by each run.
-  Map<String, String> _dateFormats = const <String, String>{};
+  // The first format of each attribute with a `date_format` rule, where a
+  // rule compares dates; set by each run.
+  Map<InputPath, String> _dateFormats = const <InputPath, String>{};
 
   /// Custom messages keyed by `attribute.rule` or `rule`.
   final Map<String, String> messages;
@@ -93,11 +95,47 @@ final class Validator {
   /// Adds a literal error message for [attribute], unless it has that one
   /// already (Laravel's `MessageBag::add`).
   void addError(String attribute, String message) {
-    final messages = (_errors ??= {}).putIfAbsent(attribute, () => []);
+    if (_running) {
+      (_named ??= {}).add(attribute);
+    }
+    _addError(attribute, message);
+  }
+
+  void _addError(String attribute, String message) {
+    final errors = _errors ??= {};
+    final messages = errors.putIfAbsent(attribute, () => []);
     if (!messages.contains(message)) {
       messages.add(message);
+      if (attribute.length > _shortText) {
+        _longErrors += attribute.length + message.length - _shortText;
+      }
+    }
+    if (errors.length > _mostUnseenNames) {
+      final names = _errorNames ??= KeyIndex.of(errors.keys);
+      names.add(attribute.hashCode, isNew: errors.length > names.keys);
     }
   }
+
+  // The keys of the input are the client's, and one of them may be as long as
+  // the request allows: it is in the name of every element below it, and in
+  // each of their errors. So what a name of more than [_shortText] characters
+  // has beyond them is counted, and the error with it, and a run ends when
+  // they are too many together. Names of a usual length never come to that,
+  // however many there are and however long the messages of the application.
+  static const int _shortText = 256;
+  static const int _mostLongErrors = 4 << 20;
+  static const int _mostLongNames = 16 << 20;
+  int _longErrors = 0;
+  int _longNames = 0;
+
+  // The client can also choose its keys so that the names with them want the
+  // same places of a map. A run ends at them too: whoever takes the errors
+  // over puts the names into another map. So many do not matter.
+  static const int _mostUnseenNames = 1000;
+  KeyIndex? _errorNames;
+
+  static int _beyondShort(int length) =>
+      length > _shortText ? length - _shortText : 0;
 
   /// Errors from the last [run] (empty when valid).
   Map<String, List<String>> get errors {
@@ -108,6 +146,15 @@ final class Validator {
   }
 
   final Map<String, List<String>> _failed = {};
+
+  // Which attributes have an error: those whose rules gave one, by path, and
+  // those that [addError] named. To ask by the name alone, that of every
+  // attribute would have to be written.
+  Set<InputPath> _failedAt = const {};
+  Set<String>? _named;
+
+  bool _hasFailed(InputPath path) =>
+      _failedAt.contains(path) || (_named?.contains(path.dotted) ?? false);
 
   /// The rules that failed in the last [run], by attribute: rule names
   /// only, never the input. Laravel's `$validator->failed()` keys each
@@ -147,13 +194,18 @@ final class Validator {
     var waits = false;
     try {
       _errors = null;
+      _errorNames = null;
+      _longErrors = _longNames = 0;
       _failed.clear();
+      _failedAt = const {};
+      _named = null;
       _excluded = const {};
       _nestedPatterns = const {};
       _parents = const {};
       _unnamed = const {};
       _input = _left = data;
       _own = const {};
+      _maps = InputMaps();
       _memo = {};
       final plan = _planned();
       final waiting = _next(plan);
@@ -203,6 +255,11 @@ final class Validator {
       for (final path in _attributes(pattern)) {
         _plan(path, pattern, list, plan.attributes);
       }
+      if (_longNames > _mostLongNames) {
+        // `forEach` is given the name of each element.
+        addError(key, 'The names of these fields are too long.');
+        return _Plan();
+      }
     }
     if (_unnamed.isNotEmpty) {
       _unnamed.removeAll([for (final planned in plan.attributes) planned.path]);
@@ -211,20 +268,20 @@ final class Validator {
       plan.attributes = _merged(plan.attributes);
     }
     _booleans = !expanding && !boolean
-        ? const {}
-        : {
+        ? null
+        : BooleanFields({
             for (final _Planned(:path, :rules) in plan.attributes)
               // Laravel's shouldConvertToBoolean compares the whole rule string
               // with `boolean`, so a `boolean:strict` field is not one.
-              if (_hasBoolean(rules)) path.dotted,
-          };
+              if (_hasBoolean(rules)) path,
+          });
     _dateFormats = !expanding && !compared
         ? const {}
         : {
             for (final _Planned(:path, :rules) in plan.attributes)
               if (rules.whereType<DateFormatRule>().firstOrNull
                   case final rule?)
-                path.dotted: rule.formats.first,
+                path: rule.formats.first,
           };
     return plan;
   }
@@ -265,7 +322,13 @@ final class Validator {
     }
   }
 
-  bool get _stops => stopOnFirstFailure && (_errors?.isNotEmpty ?? false);
+  /// Whether the attributes that are left are not validated any more: after
+  /// the first that failed, if so asked, or once the errors are as long as
+  /// they may be or their names collide.
+  bool get _stops =>
+      _longErrors > _mostLongErrors ||
+      (_errorNames?.isCrowded ?? false) ||
+      stopOnFirstFailure && (_errors?.isNotEmpty ?? false);
 
   /// Whether every rule passes.
   Future<bool> passes() async => (await run()).isEmpty;
@@ -344,7 +407,9 @@ final class Validator {
     for (final path in _excluded) {
       shape.leaveOut(
         path,
-        gap: path.length > 1 && path.parent.lookup(input).value is ListWithGaps,
+        gap:
+            path.length > 1 &&
+            path.parent.lookup(input, _maps).value is ListWithGaps,
       );
     }
     for (final MapEntry(:key, value: list) in resolved.entries) {
@@ -377,7 +442,8 @@ final class Validator {
   /// Laravel's `Validator::parseData` makes it with placeholders, for every
   /// lookup of the attribute and its place in [validated]. Its error key
   /// is the keys joined with dots, as Laravel writes them back.
-  List<InputPath> _attributes(PathPattern pattern) => pattern.expand(_input);
+  List<InputPath> _attributes(PathPattern pattern) =>
+      pattern.expand(_input, _maps);
 
   /// [data] without the excluded attributes, as Laravel's `removeAttribute`:
   /// a later rule sees them as missing. [data] itself stays as given.
@@ -388,6 +454,9 @@ final class Validator {
   /// a field would be copied for each of them otherwise.
   late Map<String, Object?> _left = data;
   Set<Object> _own = const {};
+
+  // To follow a path through [_input]: one per run.
+  InputMaps _maps = InputMaps();
 
   // ValidationContext.memo, one per run.
   Map<Object, Object?> _memo = const {};
@@ -476,10 +545,15 @@ final class Validator {
       return;
     }
     _checkNesting(depth, pattern.written);
+    if (_longNames > _mostLongNames) {
+      return;
+    }
+    final attribute = path.dotted;
+    _longNames += _beyondShort(attribute.length);
     final ForEachItem item = (
-      value: path.lookup(_input).value,
-      attribute: path.dotted,
-      parent: path.length == 1 ? null : path.parent.lookup(_input).value,
+      value: path.lookup(_input, _maps).value,
+      attribute: attribute,
+      parent: path.length == 1 ? null : path.parent.lookup(_input, _maps).value,
       input: data,
     );
     final own = <Rule>[];
@@ -499,6 +573,8 @@ final class Validator {
         );
       }
     }
+    // Each of them is written with the name of the element before it.
+    _longNames += _beyondShort(attribute.length) * nested.length;
     if (own.isEmpty && nested.isNotEmpty) {
       _unnamed = _with(_unnamed, path);
     } else {
@@ -556,18 +632,18 @@ final class Validator {
 
   void _exclude(InputPath path) {
     _excluded = _with(_excluded, path);
-    if (!_left.containsKey(path.segments.first.key)) {
+    if (!_maps.of(_left).containsKey(path.segments.first.key)) {
       return;
     }
     if (_own.isEmpty) {
       _own = Set.identity();
     }
-    final was = path.lookup(_left);
+    final was = path.lookup(_left, _maps);
     _left = _without(_left, path, 0) as Map<String, Object?>;
     // An object of its own each time: a rule keeps what it has worked out for
     // an input under that input ([ValidationContext.memo]).
-    _input = MapView(_left);
-    ((_memo[LeftOut] ??= LeftOut()) as LeftOut).note(path, was, _input);
+    _input = _maps.view(_left);
+    ((_memo[LeftOut] ??= LeftOut()) as LeftOut).note(path, was, _input, _maps);
   }
 
   /// Copies [source] along [path] from its segment [at] on, so nothing the
@@ -577,7 +653,7 @@ final class Validator {
     final segment = path.segments[at];
     final last = at == path.length - 1;
     if (source is Map<String, Object?> && source.containsKey(segment.key)) {
-      final own = _own.contains(source) ? source : {...source};
+      final own = _own.contains(source) ? source : _maps.copy(source);
       _own.add(own);
       if (last) {
         own.remove(segment.key);
@@ -619,7 +695,7 @@ final class Validator {
   /// of them gives one.
   FutureOr<void> _validateAttribute(_Planned planned) {
     final _Planned(:path, rules: ruleList) = planned;
-    final (found: present, :value) = path.lookup(_input);
+    final (found: present, :value) = path.lookup(_input, _maps);
     var nullable = false;
     var sometimes = false;
     var bail = false;
@@ -669,10 +745,11 @@ final class Validator {
     value: value,
     present: present,
     data: _input,
+    maps: _maps,
     container: container,
     locale: locale,
     numeric: numeric,
-    booleans: _booleans,
+    booleanFields: _booleans,
     attributeNames: attributes,
     memo: _memo,
     isArray: isArray,
@@ -708,7 +785,7 @@ final class Validator {
       // attribute that already failed another rule.
       if (_errors != null &&
           (rule.name == 'unique' || rule.name == 'exists') &&
-          (_errors?[context.attribute]?.isNotEmpty ?? false)) {
+          _hasFailed(path)) {
         continue;
       }
       if (patterns != null && !identical(patterns[i], context.rulePattern)) {
@@ -779,7 +856,8 @@ final class Validator {
       return true;
     }
     final attribute = context.attribute;
-    addError(attribute, _message(failure, context, rule));
+    _failedAt = _with(_failedAt, path);
+    _addError(attribute, _message(failure, context, rule));
     _failed.putIfAbsent(attribute, () => []).add(rule.name);
     // Laravel's shouldStopValidating: `bail` stops at any failure; a
     // failed rule of Laravel's $implicitRules stops too, since the other

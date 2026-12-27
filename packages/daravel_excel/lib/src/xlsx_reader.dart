@@ -2,6 +2,7 @@ import 'package:xml/xml_events.dart';
 
 import 'cells.dart';
 import 'format.dart';
+import 'names.dart';
 import 'sheet_rows.dart';
 import 'xls_reader.dart' show XlsReader;
 import 'xml_chunks.dart';
@@ -65,7 +66,7 @@ final class XlsxReader {
         'Not an XLSX workbook: xl/workbook.xml is missing.',
       );
     }
-    final rels = <String, (String, String)>{};
+    final rels = mapOfNames<(String, String)>();
     if (zip.entries.containsKey('xl/_rels/workbook.xml.rels')) {
       await for (final event in _part(zip, 'xl/_rels/workbook.xml.rels')) {
         if (event is XmlStartElementEvent &&
@@ -85,7 +86,7 @@ final class XlsxReader {
       }
     }
     final sheets = <SheetInfo>[];
-    final paths = <String>{};
+    final paths = setOfNames();
     var date1904 = false;
     await for (final event in _part(zip, 'xl/workbook.xml')) {
       if (event is XmlStartElementEvent &&
@@ -142,7 +143,10 @@ final class XlsxReader {
               // Once for each `<si>`: no copy of the text for a lone `</si>`.
               case 'si' when inItem:
                 inItem = false;
-                shared.add(unescapeControls(text.toString()));
+                // The file has it once, and any number of cells refer to it.
+                shared.add(
+                  cutText(unescapeControls(text.toString()), maxCellLength),
+                );
               case 'rPh':
                 phonetic--;
               case 't':

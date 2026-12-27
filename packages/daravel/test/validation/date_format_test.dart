@@ -193,6 +193,20 @@ void main() {
           'The items.1.to field must be a date after items.1.from.',
         ],
       });
+      // Below a `*` too each is read in the format of its own.
+      const formats = {
+        'items.*.from': 'date_format:d/m/Y',
+        'items.*.to': 'date_format:d.m.Y|after:items.*.from',
+      };
+      expect(
+        await Validator({
+          'items': [
+            {'from': '31/01/2026', 'to': '01.02.2026'},
+            {'from': '01/02/2026', 'to': '31.01.2026'},
+          ],
+        }, formats).run(),
+        errors,
+      );
     });
 
     test('a format containing a comma goes through the builder', () async {

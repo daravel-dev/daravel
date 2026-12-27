@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 void main() {
   late Directory base;
   late MaintenanceMode mode;
@@ -62,6 +64,23 @@ void main() {
       isNot(503),
     );
   });
+
+  test(
+    'except: `/` is the root alone, and an empty entry is no path',
+    () async {
+      for (final (entry, path, status) in [
+        ('api/ping/', '/api/ping', 200),
+        ('/', '/api/ping', 503),
+        ('/', '/', 404),
+        ('', '/', 503),
+      ]) {
+        mode.activate(except: [entry]);
+        app = await boot();
+        final response = await app.handle(Request.fake(path: path));
+        expect(response.status, status, reason: '"$entry" for $path');
+      }
+    },
+  );
 
   test('a request answered 503 is not logged; an error during it is, and a '
       'reporter hears of both', () async {
@@ -286,6 +305,18 @@ void main() {
     expect(mode.deactivate(), isTrue);
     expect((await send()).status, 200);
     expect(mode.deactivate(), isFalse);
+  });
+
+  test('a long path is looked up in time that grows with its length', () async {
+    mode.activate(except: ['/api/status']);
+    final middleware = PreventRequestsDuringMaintenance(mode);
+    await expectLinear(16 * 1024, (n) {
+      final request = Request.fake(path: '/a${'/' * n}b');
+      return () => expectLater(
+        middleware.handle(request, (_) async => Response.text('ok')),
+        throwsA(isA<HttpException>()),
+      );
+    });
   });
 
   test('the down file has the shape Laravel writes', () async {

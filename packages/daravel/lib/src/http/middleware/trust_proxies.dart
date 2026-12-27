@@ -91,12 +91,13 @@ final class Cidr {
   /// Whether [ip] (textual) falls inside this network.
   bool contains(String ip) {
     final other = InternetAddress.tryParse(ip.trim());
-    if (other == null) {
-      return false;
-    }
+    return other != null && _holds(_unmapped(other.rawAddress));
+  }
+
+  // Whether the address of the bytes [b] is inside: a mapped address meets
+  // ranges as its IPv4 address ([_unmapped]).
+  bool _holds(List<int> b) {
     final a = _bytes;
-    // A mapped address meets ranges as its IPv4 address.
-    final b = _unmapped(other.rawAddress);
     if (a.length != b.length) {
       return false;
     }
@@ -123,9 +124,10 @@ final class Cidr {
 ///
 /// `X-Forwarded-For` is walked from the right: every trusted proxy is
 /// skipped and the first untrusted address is the client; when every hop
-/// is trusted, the leftmost. With `trustAll` (`*`) only the peer itself
-/// counts as a trusted hop, as in Laravel, which trusts the socket address
-/// for `*`.
+/// is trusted, the leftmost. The walk ends at the client: what is on the
+/// left of it are the client's own words, read only for [Request.ips]. With
+/// `trustAll` (`*`) only the peer itself counts as a trusted hop, as in
+/// Laravel, which trusts the socket address for `*`.
 ///
 /// The request id of `REQUEST_ID_TRUST_HEADER` is taken from any trusted
 /// peer, whatever [headers] holds.
@@ -315,21 +317,32 @@ final class TrustProxiesMiddleware implements MiddlewareStep {
   final List<Cidr> _networks;
 
   /// Whether [ip] is a trusted proxy: with [trustAll], every peer.
-  bool isTrusted(String ip) =>
-      trustAll || _networks.any((network) => network.contains(ip));
+  bool isTrusted(String ip) {
+    if (trustAll) {
+      return true;
+    }
+    final address = InternetAddress.tryParse(ip.trim());
+    return address != null && _isIn(_networks, address);
+  }
 
-  /// Whether the `X-Forwarded-For` hop [ip] is a trusted proxy. With
-  /// [trustAll] only the [peer] itself is, as Laravel puts the socket
+  static bool _isIn(List<Cidr> networks, InternetAddress address) {
+    final bytes = Cidr._unmapped(address.rawAddress);
+    return networks.any((network) => network._holds(bytes));
+  }
+
+  /// The ranges of the `X-Forwarded-For` hops that are trusted proxies. With
+  /// [trustAll] only the [peer] itself is one, as Laravel puts the socket
   /// address in place of `*`: the client is the rightmost hop that is not
-  /// the peer, whatever addresses it wrote further left.
-  bool _isTrustedHop(String ip, String peer) {
+  /// the peer, whatever addresses it wrote further left. None is, when the
+  /// peer is not an address.
+  List<Cidr> _trustedHops(String peer) {
     if (!trustAll) {
-      return isTrusted(ip);
+      return _networks;
     }
     try {
-      return Cidr.parse(peer).contains(ip);
+      return [Cidr.parse(peer)];
     } on FormatException {
-      return ip.trim() == peer;
+      return const [];
     }
   }
 
@@ -351,53 +364,75 @@ final class TrustProxiesMiddleware implements MiddlewareStep {
   @override
   Response after(Request request, Response response) => response;
 
+  /// The client of [forwarded], the values of `X-Forwarded-For`, as Symfony's
+  /// normalizeAndFilterClientIps (7.4) finds it: the [peer] ends the chain,
+  /// each hop loses its port, a hop that is not an address is dropped, and
+  /// the client is the rightmost hop left that is not a trusted proxy. A hop
+  /// like `unknown` hides the client: the hops on its left are not believed,
+  /// and without an untrusted hop on its right the client is the first
+  /// trusted hop after it. Null when nothing is left (a peer that is not an
+  /// address hiding the chain): the request keeps its own.
+  ///
+  /// So the walk goes from the right, and ends at the first hop that is not
+  /// trusted or not an address.
+  String? _client(List<String> forwarded, String peer) {
+    final trusted = _trustedHops(peer);
+    String? client;
+    // Whether the walk goes on to the left of [hop].
+    bool passes(String hop) {
+      final ip = _withoutPort(hop);
+      if (ip.isEmpty) {
+        return true;
+      }
+      final address = _address(ip);
+      if (address == null) {
+        return false;
+      }
+      client = ip;
+      return _isIn(trusted, address);
+    }
+
+    if (!passes(peer)) {
+      return client;
+    }
+    for (final value in forwarded.reversed) {
+      for (var end = value.length; end >= 0;) {
+        final comma = end == 0 ? -1 : value.lastIndexOf(',', end - 1);
+        if (!passes(_phpTrim(value.substring(comma + 1, end)))) {
+          return client;
+        }
+        end = comma;
+      }
+    }
+    return client;
+  }
+
+  /// Every hop of [forwarded] that is an address, without its port, and the
+  /// [peer] behind them.
+  static List<String> _hops(List<String> forwarded, String peer) => [
+    for (final value in forwarded)
+      for (final hop in value.split(','))
+        if (_withoutPort(_phpTrim(hop)) case final ip when _address(ip) != null)
+          ip,
+    if (_withoutPort(peer) case final ip when _address(ip) != null) ip,
+  ];
+
+  /// [ip] as an address, or null. A zone (`fe80::1%eth0`) is not one to PHP's
+  /// FILTER_VALIDATE_IP, whereas dart:io takes it when this host has that
+  /// interface: refused whatever the host has.
+  static InternetAddress? _address(String ip) =>
+      ip.contains('%') ? null : InternetAddress.tryParse(ip);
+
   void _apply(Request request) {
     String? clientIp;
-    List<String>? chain;
     if (headers.contains(ForwardedHeader.forwardedFor)) {
-      final forwarded = request.headers
-          .all('x-forwarded-for')
-          .expand((value) => value.split(','))
-          .map(_phpTrim)
-          .where((value) => value.isNotEmpty)
-          .toList();
-      if (forwarded.isNotEmpty) {
+      final forwarded = request.headers.all('x-forwarded-for');
+      // A header of commas and spaces alone names nobody.
+      bool isBetween(int unit) => unit == 0x2C || _phpSpace(unit);
+      if (forwarded.any((value) => !value.codeUnits.every(isBetween))) {
         final peer = request.remoteAddress;
-        // As Symfony's normalizeAndFilterClientIps (7.4): the peer ends the
-        // chain, each hop loses its port, a hop that is not an address is
-        // dropped, and the client is the rightmost hop left that is not a
-        // trusted proxy. A hop like `unknown` hides the client: the hops
-        // on its left are not believed, and without an untrusted hop on
-        // its right the client is the first trusted hop after it.
-        chain = <String>[];
-        final untrusted = <String>[];
-        String? firstTrusted;
-        var hidden = false;
-        for (final hop in [...forwarded, peer]) {
-          final ip = _withoutPort(hop);
-          // A zone (`fe80::1%eth0`) is not an address to PHP's
-          // FILTER_VALIDATE_IP, whereas dart:io takes one when this host
-          // has that interface: refused whatever the host has.
-          if (ip.contains('%') || InternetAddress.tryParse(ip) == null) {
-            if (ip.isNotEmpty) {
-              hidden = true;
-              firstTrusted = null;
-            }
-            continue;
-          }
-          chain.add(ip);
-          if (_isTrustedHop(ip, peer)) {
-            firstTrusted ??= ip;
-          } else {
-            untrusted.add(ip);
-            hidden = false;
-          }
-        }
-        // Symfony leaves no client IP when nothing is left (a peer that is
-        // not an address hiding the chain): the request keeps its own.
-        clientIp = untrusted.isNotEmpty && !hidden
-            ? untrusted.last
-            : firstTrusted;
+        clientIp = _client(forwarded, peer);
+        request.applyForwardedIps(() => _hops(forwarded, peer));
       }
     }
     String? scheme;
@@ -449,7 +484,6 @@ final class TrustProxiesMiddleware implements MiddlewareStep {
     }
     request.applyForwarded(
       ip: clientIp,
-      ips: chain,
       scheme: scheme,
       host: host,
       port: port,

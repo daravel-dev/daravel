@@ -99,6 +99,22 @@ void main() {
     expect(read, lessThan(4 * 1024 * 1024));
   });
 
+  test('a disk that has failed before the upload waits for it', () async {
+    disk.fails = const FileSystemException('No space left on device');
+    Stream<List<int>> slow() async* {
+      await for (final chunk in upload(400)) {
+        yield chunk;
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+    }
+
+    await expectLater(
+      parse(slow()),
+      throwsA(isA<FileSystemException>()),
+    ).timeout(const Duration(seconds: 10));
+    expect(read, lessThan(4 * 1024 * 1024));
+  });
+
   test('a body that fails while the upload waits for the disk', () async {
     const lost = SocketException('Connection reset');
     Stream<List<int>> cut() async* {

@@ -185,6 +185,7 @@ import '../../daravel/test/http/pool_exhausted_answer_test.dart'
     as http_pool_exhausted_answer;
 import '../../daravel/test/http/singleton_scope_socket_test.dart'
     as http_singleton_scope_socket;
+import '../../daravel/test/http/small_chunks_test.dart' as http_small_chunks;
 import '../../daravel/test/http/request_timeout_report_test.dart'
     as http_request_timeout_report;
 import '../../daravel/test/conformance/http_conformance_test.dart'
@@ -438,6 +439,7 @@ void main() {
     'http/singleton_scope_socket_test.dart',
     http_singleton_scope_socket.main,
   );
+  group('http/small_chunks_test.dart', http_small_chunks.main);
   group(
     'http/request_timeout_report_test.dart',
     http_request_timeout_report.main,

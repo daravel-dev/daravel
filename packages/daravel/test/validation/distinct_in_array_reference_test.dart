@@ -120,9 +120,23 @@ void main() {
     expect(await fails(['1e999', '2e999']), isFalse);
     expect(await fails(['1e999', '1e999']), isTrue);
     expect(await fails(['1e20', '100000000000000000000']), isTrue);
+    expect(await fails(['1E20', '100000000000000000000']), isTrue);
     expect(
       await fails(['9223372036854775807', '9223372036854775808']),
       isFalse,
+    );
+    expect(
+      await fails(['-9223372036854775808', '-9223372036854775808 ']),
+      isFalse,
+    );
+    // With one digit less they are the same float.
+    expect(
+      await fails(['10000000000000000001.0', '10000000000000000002.0']),
+      isFalse,
+    );
+    expect(
+      await fails(['1000000000000000001.0', '1000000000000000002.0']),
+      isTrue,
     );
 
     // The index counts what the comparison of each pair says.
@@ -134,12 +148,24 @@ void main() {
       '-9223372036854775808', '-9223372036854775808 ', //
       '-9223372036854775809', '007', '7', '7.0', '7e0', '', 'x', //
       9223372036854775807, 1e20, 7, 7.0, double.infinity, null, true, false,
+      double.infinity, double.negativeInfinity, double.nan, 1.5, //
+      'INF', '-INF', 'NAN', //
+      // About 2^53 two integers begin to have one float.
+      for (var i = -2; i <= 3; i++)
+        for (final whole in [(1 << 53) + i, -(1 << 53) - i]) ...[
+          whole, whole.toDouble(), '$whole', '$whole.0', //
+        ],
     ];
     final index = PhpValueIndex(all);
     for (final value in all) {
       expect(
         index.loose(value),
         all.where((other) => phpLooseEquals(value, other)).length,
+        reason: '$value (${value.runtimeType})',
+      );
+      expect(
+        index.identical(value),
+        all.where((other) => phpIdentical(value, other)).length,
         reason: '$value (${value.runtimeType})',
       );
     }

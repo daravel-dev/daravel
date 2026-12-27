@@ -1,7 +1,7 @@
-import 'dart:convert';
 import 'dart:math';
 
 import '../database/orm/keys.dart';
+import '../foundation/untrusted_json.dart';
 
 /// String helpers with Laravel's `Str` semantics (BLUEPRINT_V2 §7.12).
 ///
@@ -350,7 +350,7 @@ abstract final class Str {
   /// Whether [value] is valid JSON.
   static bool isJson(String value) {
     try {
-      jsonDecode(value);
+      decodeUntrustedJsonText(value);
       return true;
     } on FormatException {
       return false;

@@ -1,17 +1,20 @@
 import 'dart:collection';
 import 'dart:math' as math;
 
+import 'names.dart';
 import 'sparse_cells.dart';
 
 /// The keys that the heading row gives to the columns of a sheet. A column
 /// without a heading has its index as its key.
 final class Headings {
-  /// The headings of a row with [cells], each made a key by [keyOf].
+  /// The headings of a row with [cells], each made a key by [keyOf]. Those
+  /// that collide are a [FormatException].
   factory Headings(
     List<Object?> cells,
     String Function(Object? cell, int column) keyOf,
   ) {
     final names = CellsBuilder();
+    final places = HeadingPlaces();
     final first = <String, int>{};
     final last = <String, int>{};
     var distinct = true;
@@ -22,11 +25,15 @@ final class Headings {
         continue;
       }
       names.put(column, name);
-      if (last.containsKey(name) || index >= 0) {
+      final before = last[name];
+      if (before == null) {
+        places.add(name);
+      }
+      if (before != null || index >= 0) {
         distinct = false;
       }
       first[name] = math.min(first[name] ?? column, column);
-      last[name] = math.max(last[name] ?? column, column);
+      last[name] = math.max(before ?? column, column);
     }
     final width = cells.length;
     final named = names.take();

@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:meta/meta.dart';
 
 import '../foundation/container.dart';
 import '../foundation/locale.dart';
+import '../foundation/secret_hash.dart';
 import 'input_path.dart';
 
 /// The `validation.attributes` translation lines one validation run asked
@@ -42,6 +44,22 @@ final class _AttributeLines {
 String? _displayable(String? name) =>
     name == null || name.isEmpty || name == '0' ? null : name;
 
+/// The attributes with a `boolean` rule of one validation. The client writes
+/// the keys of the input, so a name may be long, and there may be one for each
+/// element: the [names] are written only when a rule asks for them.
+@internal
+final class BooleanFields {
+  /// Those at [paths].
+  BooleanFields(this.paths);
+
+  /// Where they are.
+  final Set<InputPath> paths;
+
+  /// Their dotted names.
+  late final Set<String> names = LinkedHashSet(hashCode: secretHash)
+    ..addAll([for (final path in paths) path.dotted]);
+}
+
 /// Everything a [Rule] needs to evaluate one attribute (BLUEPRINT_V2 §7.4.1).
 final class ValidationContext {
   /// The context of [attribute] (the concrete path, such as `items.2.id`),
@@ -56,13 +74,15 @@ final class ValidationContext {
     this.container,
     this.locale = 'en',
     this.numeric = false,
-    this.booleans = const <String>{},
+    Set<String> this._booleans = const <String>{},
     this.attributeNames = const <String, String>{},
     this.memo,
   }) : _path = null,
        _rulePattern = null,
+       booleanFields = null,
+       _maps = null,
        isArray = false,
-       dateFormats = const <String, String>{};
+       _dateFormats = const <InputPath, String>{};
 
   /// The context of the attribute at [path], matched by the rule key
   /// [rulePattern]: as the unnamed constructor, with [attribute] and
@@ -75,15 +95,17 @@ final class ValidationContext {
     required this.value,
     required this.present,
     required this.data,
+    this._maps,
     this.container,
     this.locale = 'en',
     this.numeric = false,
-    this.booleans = const <String>{},
+    this.booleanFields,
     this.attributeNames = const <String, String>{},
     this.memo,
     this.isArray = false,
-    this.dateFormats = const <String, String>{},
+    this._dateFormats = const <InputPath, String>{},
   }) : _attribute = null,
+       _booleans = null,
        pattern = rulePattern.written,
        _rulePattern = rulePattern;
 
@@ -101,7 +123,30 @@ final class ValidationContext {
 
   /// The attributes with a `boolean` rule (Laravel's
   /// `shouldConvertToBoolean`).
-  final Set<String> booleans;
+  Set<String> get booleans =>
+      _booleans ?? booleanFields?.names ?? const <String>{};
+
+  final Set<String>? _booleans;
+
+  /// [booleans] in a context the validator made; null when there are none.
+  @internal
+  final BooleanFields? booleanFields;
+
+  /// Whether the field [other], as a rule names it, has a `boolean` rule.
+  @internal
+  bool isBoolean(String other) {
+    final names = _booleans;
+    if (names != null) {
+      return names.isNotEmpty &&
+          (names.contains(resolve(other)) || names.contains(other));
+    }
+    final paths = booleanFields?.paths;
+    if (paths == null) {
+      return false;
+    }
+    final written = PathPattern.parse(other);
+    return paths.contains(_resolved(written)) || paths.contains(written.own);
+  }
 
   /// The custom attribute names of this validation.
   final Map<String, String> attributeNames;
@@ -214,11 +259,22 @@ final class ValidationContext {
   @internal
   final bool isArray;
 
-  /// The first format of each attribute with a `date_format` rule, by which
-  /// `after`, `before` and `date_equals` read a date (Laravel's
-  /// `getDateFormat`).
+  // The first format of each attribute with a `date_format` rule, by which
+  // `after`, `before` and `date_equals` read a date (Laravel's
+  // `getDateFormat`).
+  final Map<InputPath, String> _dateFormats;
+
+  /// The first format of this attribute's `date_format` rule.
   @internal
-  final Map<String, String> dateFormats;
+  String? get dateFormat =>
+      _dateFormats.isEmpty ? null : _dateFormats[inputPath];
+
+  /// The first format of the `date_format` rule of the field [other], as a
+  /// rule names it.
+  @internal
+  String? dateFormatOf(String other) => _dateFormats.isEmpty
+      ? null
+      : _dateFormats[_resolved(PathPattern.parse(other))];
 
   /// Concrete attribute path (`items.2.id`).
   String get attribute => _attribute ?? _path!.dotted;
@@ -239,6 +295,9 @@ final class ValidationContext {
   /// The complete input.
   final Map<String, Object?> data;
 
+  /// Those of the run, to follow a path through [data] with.
+  final InputMaps? _maps;
+
   /// Container for rules that need services (`unique`, `exists`).
   final Container? container;
 
@@ -257,17 +316,17 @@ final class ValidationContext {
   /// Looks up another attribute by dot path from the root; a `*` in [path]
   /// is [resolve]d first.
   Object? root(String path) =>
-      _resolved(PathPattern.parse(path)).lookup(data).value;
+      _resolved(PathPattern.parse(path)).lookup(data, _maps).value;
 
   /// Whether another attribute's key exists, by dot path from the root
   /// (Laravel's `Arr::has`); a `*` in [path] is [resolve]d first.
   bool has(String path) =>
-      _resolved(PathPattern.parse(path)).lookup(data).found;
+      _resolved(PathPattern.parse(path)).lookup(data, _maps).found;
 
   /// Looks up a sibling of the current attribute (`items.2.qty` from
   /// `items.2.id` when [key] is `qty`).
   Object? sibling(String key) =>
-      inputPath.parent.descend(InputPath.parse(key)).lookup(data).value;
+      inputPath.parent.descend(InputPath.parse(key)).lookup(data, _maps).value;
 
   /// What is at `<attribute>_confirmation`: the key of this attribute with
   /// `_confirmation` added, in the map or list that holds it. A key with a
@@ -279,7 +338,7 @@ final class ValidationContext {
     final key = path.segments.last.key;
     return path.parent
         .child(PathSegment('${key}_confirmation'))
-        .lookup(data)
+        .lookup(data, _maps)
         .value;
   }
 

@@ -12,7 +12,7 @@ import 'package:cryptography/cryptography.dart' as cg;
 import '../foundation/exceptions.dart';
 import '../foundation/hmac_keys.dart';
 import '../foundation/hmac_sha256.dart';
-import '../foundation/utf8_json.dart';
+import '../foundation/untrusted_json.dart';
 import '../http/request.dart';
 import 'contracts.dart';
 import 'ed25519_key_pairs.dart';
@@ -781,7 +781,7 @@ final class JwtCodec {
   static final _LastHeader _headers = _LastHeader();
 
   static Map<String, Object?> _json(String segment) {
-    final decoded = decodeUtf8Json(_segment(segment));
+    final decoded = decodeUntrustedJson(_segment(segment));
     if (decoded is! Map<String, Object?>) {
       throw const FormatException('JWT segment is not a JSON object.');
     }

@@ -6,6 +6,7 @@ import 'package:postgres/postgres.dart' as pg;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../foundation/clock.dart';
+import '../../foundation/untrusted_json.dart';
 import '../../foundation/wall_clock.dart';
 import '../postgres/pg_time_text.dart';
 import '../postgres_infinity.dart';
@@ -1110,7 +1111,7 @@ final class JsonCast extends Cast {
 
   static bool _isJson(String text) {
     try {
-      jsonDecode(text);
+      decodeUntrustedJsonText(text);
       return true;
     } on FormatException {
       return false;

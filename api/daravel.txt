@@ -3949,6 +3949,8 @@ lib daravel.dart daravelLogoDataUri
 lib daravel.dart daravelVersion
 lib daravel.dart dataGet
 lib daravel.dart decodeSegment
+lib daravel.dart decodeUntrustedJson
+lib daravel.dart decodeUntrustedJsonText
 lib daravel.dart defaultBroadcastServerId
 lib daravel.dart defaultBuckets
 lib daravel.dart defaultIsolateRunBudget
@@ -4341,6 +4343,8 @@ lib foundation.dart commandFailureReport
 lib foundation.dart currentLaravelCompat
 lib foundation.dart currentLocale
 lib foundation.dart daravelVersion
+lib foundation.dart decodeUntrustedJson
+lib foundation.dart decodeUntrustedJsonText
 lib foundation.dart env
 lib foundation.dart escapeHtml
 lib foundation.dart inject
@@ -16658,7 +16662,7 @@ member ValidatedData.toJson method -> Map<String, Object?>
 member ValidatedData.toMap method -> Map<String, Object?>
 member ValidationContext.attribute getter -> String
 member ValidationContext.attributeNames field final Map<String, String>
-member ValidationContext.booleans field final Set<String>
+member ValidationContext.booleans getter -> Set<String>
 member ValidationContext.container field final Container?
 member ValidationContext.data field final Map<String, Object?>
 member ValidationContext.dig static method -> Object?
@@ -16967,6 +16971,10 @@ top dataGet(1) required String
 top dataGet(2) optional Object?
 top decodeSegment function -> (int, List<WalFrame>)
 top decodeSegment(0) required List<int>
+top decodeUntrustedJson function -> Object?
+top decodeUntrustedJson(0) required List<int>
+top decodeUntrustedJsonText function -> Object?
+top decodeUntrustedJsonText(0) required String
 top defaultBroadcastServerId function -> String
 top defaultBuckets const List<double>
 top defaultIsolateRunBudget const int

@@ -344,8 +344,11 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
     return _incomingBody().stream;
   }
 
-  _Incoming _incomingBody() =>
-      _incoming ??= _Incoming(_wire.body.read(), _chunkedBody);
+  _Incoming _incomingBody() => _incoming ??= _Incoming(
+    _wire.body.read(),
+    chunked: _chunkedBody,
+    length: _wire.body.contentLength,
+  );
 
   /// Whether the body comes in chunked framing: [headers] throws only for
   /// a chunked body it refuses.
@@ -382,12 +385,12 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
     // the client gets the response and not a reset. A body read whole (up
     // to [NativeTransport.inlineBody], or by the application) keeps the
     // connection, as on dart:io.
-    _result.complete(
-      _toRelic(
-        response,
-        closesForBody: _streamed && !(_incoming?.readToEnd ?? false),
-      ),
-    );
+    final closesForBody = _streamed && !(_incoming?.readToEnd ?? false);
+    final answer = _toRelic(response, closesForBody: closesForBody);
+    if (closesForBody && _outgoing == null) {
+      _incoming?.closing = true;
+    }
+    _result.complete(answer);
   }
 
   /// Completes when relic wrote the streamed body.
@@ -396,12 +399,19 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
     // microtasks after this; one it does not read (its client is gone)
     // is let go of.
     Timer.run(outgoing.unread);
-    await outgoing.written;
+    try {
+      await outgoing.written;
+    } finally {
+      // relic closes the connection behind it. Before that the request's
+      // body, of which the answer may be made, can still come to its end.
+      _incoming?.closing = true;
+    }
   }
 
   @override
   void abort() {
     if (!_result.isCompleted) {
+      _incoming?.closing = true;
       // Nothing was sent: the connection is taken over and closed.
       _result.complete(relic.Hijack((channel) => channel.sink.close()));
       return;
@@ -679,8 +689,11 @@ final class _Outgoing {
 /// A streamed request body, as the application reads it. What it leaves
 /// unread stays on the connection, which closes after the response.
 final class _Incoming {
-  /// [_chunked] when the body comes in chunked framing.
-  _Incoming(this._source, this._chunked) {
+  /// [chunked] when the body comes in chunked framing, else its [length], if
+  /// relic tells it.
+  _Incoming(this._source, {required bool chunked, required int? length})
+    : _chunked = chunked,
+      _length = chunked ? null : length {
     _controller = StreamController<List<int>>(
       onListen: _listen,
       onPause: () => _subscription?.pause(),
@@ -693,6 +706,8 @@ final class _Incoming {
 
   final Stream<Uint8List> _source;
   final bool _chunked;
+  final int? _length;
+  int _received = 0;
   late final StreamController<List<int>> _controller;
   StreamSubscription<Uint8List>? _subscription;
 
@@ -702,11 +717,26 @@ final class _Incoming {
   /// Whether it failed: cut short, or chunks that do not decode.
   bool _failed = false;
 
+  /// Whether the server closes the connection though the body has not ended:
+  /// behind an answer, or without one.
+  bool closing = false;
+
+  /// Whether the body that has ended is all that the client sent: relic ends
+  /// one that is still on its way like any other when the server closes the
+  /// connection. Of one in chunks nothing tells the two apart then.
+  bool get _whole => switch (_length) {
+    final length? => _received >= length,
+    null => !closing,
+  };
+
   Stream<List<int>> get stream => _controller.stream;
 
   void _listen() {
     _subscription = _source.listen(
-      _controller.add,
+      (chunk) {
+        _received += chunk.length;
+        _controller.add(chunk);
+      },
       onError: (Object error, StackTrace stackTrace) {
         _failed = true;
         _controller.addError(
@@ -722,6 +752,13 @@ final class _Incoming {
         );
       },
       onDone: () {
+        if (!_failed && !_whole) {
+          _failed = true;
+          // What dart:io says of it.
+          _controller.addError(
+            const HttpException('Connection closed while receiving data'),
+          );
+        }
         readToEnd = !_failed;
         unawaited(_controller.close());
       },

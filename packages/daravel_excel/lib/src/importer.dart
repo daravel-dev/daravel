@@ -8,6 +8,7 @@ import 'concerns.dart';
 import 'csv.dart';
 import 'exporter.dart';
 import 'failure.dart';
+import 'names.dart';
 import 'row_values.dart';
 import 'xls_reader.dart';
 import 'sheet_rows.dart';
@@ -268,7 +269,7 @@ Future<void> _importRows(
 
   await for (final (number, cells) in rows) {
     if (number == headingRow) {
-      headings = Headings(cells, _headingKey);
+      headings = Headings(cells, _headingKeys());
       continue;
     }
     if (number < startRow) {
@@ -296,14 +297,20 @@ Future<void> _importRows(
 }
 
 /// Laravel Excel's `slug` heading formatter; an empty heading is keyed by
-/// its column index.
-String _headingKey(Object? cell, int index) {
-  final text = cell == null ? '' : '$cell'.trim();
-  if (text.isEmpty) {
-    return '$index';
-  }
-  final slug = Str.slug(text, separator: '_');
-  return slug.isEmpty ? '$index' : slug;
+/// its column index. A text is made a key once: an XLSX file has it once as
+/// well, and all the cells of a row may refer to it.
+String Function(Object? cell, int index) _headingKeys() {
+  final slugs = <String, String>{};
+  final places = HeadingPlaces();
+  return (cell, index) {
+    final text = cell == null ? '' : '$cell';
+    var slug = slugs[text];
+    if (slug == null) {
+      places.add(text);
+      slugs[text] = slug = Str.slug(text.trim(), separator: '_');
+    }
+    return slug.isEmpty ? '$index' : slug;
+  };
 }
 
 Future<void> _handle(Object import, List<ExcelRow> rows) async {

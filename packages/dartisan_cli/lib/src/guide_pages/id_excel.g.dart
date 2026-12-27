@@ -308,7 +308,8 @@ sheet.
 Sebuah worksheet memuat paling banyak 16 384 kolom (`A` sampai `XFD`,
 `maxColumns`), sesuai batas format dan Excel: sel di luar `XFD` membuat
 pembacaan gagal dengan `FormatException`, bukan mengisi baris sampai ke
-sana.
+sana. Teks yang disimpan sekali untuk beberapa sel dibaca sampai 32 767
+karakter, batas isi satu sel di Excel, seperti di Laravel.
 
 ### Format
 

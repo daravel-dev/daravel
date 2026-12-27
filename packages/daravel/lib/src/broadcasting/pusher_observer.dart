@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../foundation/detached.dart';
+import '../foundation/untrusted_json.dart';
 import '../server/coordinator.dart';
 import '../server/worker_reports.dart';
 
@@ -163,7 +164,7 @@ final class PusherFrameLog extends PusherObserver {
     }
     final Object? decoded;
     try {
-      decoded = jsonDecode(payload);
+      decoded = decodeUntrustedJsonText(payload);
     } on FormatException {
       return _notJson(payload);
     }
@@ -204,7 +205,7 @@ final class PusherFrameLog extends PusherObserver {
       // show because the text began with a space or a `[`).
       case final String text when _isJsonContainer(text):
         try {
-          return jsonEncode(_walk(jsonDecode(text), depth + 1));
+          return jsonEncode(_walk(decodeUntrustedJsonText(text), depth + 1));
         } on FormatException {
           return _notJson(text);
         }

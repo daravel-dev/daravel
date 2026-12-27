@@ -56,5 +56,8 @@ void main() {
     // No key: a comparison with its text failed on a number column.
     expect(UniqueRule.skippedKey([1, 2]), isNull);
     expect(UniqueRule.skippedKey({'a': 1}), isNull);
+    // Longer than any key of a row: it does not go to the database.
+    expect(UniqueRule.skippedKey('k' * 8192), 'k' * 8192);
+    expect(UniqueRule.skippedKey('k' * 8193), isNull);
   });
 }

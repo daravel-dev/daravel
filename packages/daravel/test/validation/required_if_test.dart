@@ -122,6 +122,20 @@ void main() {
     expect(errors.keys, ['items.0.price']);
   });
 
+  test('a boolean rule on it is that of the same item', () async {
+    final errors = await Validator(
+      {
+        'items': [
+          {'flag': '1'},
+          {'flag': '0'},
+          {'flag': 1},
+        ],
+      },
+      {'items.*.flag': 'boolean', 'items.*.x': 'required_if:items.*.flag,true'},
+    ).run();
+    expect(errors.keys, ['items.0.x', 'items.2.x']);
+  });
+
   test('the messages: :value is the input, :values the rule (old)', () async {
     final ifErrors = await Validator(
       {'role': 'owner'},

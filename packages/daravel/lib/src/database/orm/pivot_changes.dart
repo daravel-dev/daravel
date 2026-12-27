@@ -1,6 +1,15 @@
+import 'dart:collection';
+
+import '../../foundation/secret_hash.dart';
+
 /// The pivot rows a `BelongsToMany` change writes: the keys to attach and
 /// the keys to detach.
 typedef PivotChanges = ({List<Object?> attach, List<Object?> detach});
+
+/// [keys] once each, in the order first given. A client may write them, and
+/// choose many that want the same places of a set.
+Set<Object?> _setOf(List<Object?> keys) =>
+    LinkedHashSet(hashCode: newSecretHash())..addAll(keys);
 
 /// What `sync` of [wanted] does to a pivot holding [current], as Laravel's
 /// `sync`: each requested key once, in the order first given, attached
@@ -13,8 +22,8 @@ PivotChanges pivotSyncChanges(
   List<Object?> current, {
   required bool detaching,
 }) {
-  final requested = wanted.toSet();
-  final present = current.toSet();
+  final requested = _setOf(wanted);
+  final present = _setOf(current);
   return (
     attach: [
       for (final id in requested)
@@ -34,8 +43,8 @@ PivotChanges pivotSyncChanges(
 /// the order of [current]; the others attached once each, in the order
 /// first given. Keys compare as in [pivotSyncChanges].
 PivotChanges pivotToggleChanges(List<Object?> wanted, List<Object?> current) {
-  final requested = wanted.toSet();
-  final present = current.toSet();
+  final requested = _setOf(wanted);
+  final present = _setOf(current);
   return (
     attach: [
       for (final id in requested)

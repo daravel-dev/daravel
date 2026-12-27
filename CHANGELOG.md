@@ -25,9 +25,33 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ### Fixed
 
+- Requests: a JSON body with an object whose keys collide in a map, each with many others, is answered with `400`. The time to fill the map grew with the square of their number. Ordinary keys do not collide like that. JSON that comes another way is read alike, and such an object counts there as text that is no JSON: in tokens, encrypted values, cursors, the `json` rule, `Str.isJson`, files, messages of a WebSocket, webhooks and calls to an MCP server.
+- Requests: the time to read the input of a request grows with the size of its body, also where one long name stands above many values. The name of each value was written out for `TrimStringsMiddleware` and `ConvertEmptyStringsToNullMiddleware`, which know no names but those of `except`. A transformer of the application's own (`Request.addInputTransformer`) is still given every name whole; there a body whose names are together many times as long as itself is answered with `413`, as in Laravel.
+- Requests: a body that comes in very small chunks takes about as much memory, and as few writes to the disk, as any other of its size.
+- Uploads: when the disk is full or the directory for temporary files is gone, a large upload fails at once, as a small one did. It waited until the time of the request was over.
+- `daravel_native` on its relic backend: a handler that still reads a body when its request is answered, such as an upload that is cut off at `HTTP_REQUEST_TIMEOUT`, gets an error, as on `dart:io` and on Daravel's own core. It got what had come so far as if that were all, and could save the half of a file.
+- Validation: the time of `distinct`, `in_array`, `boolean`, `exists`, `unique`, `Rules.forEachNested`, the date rules and the rules that name another field (`required_if:other`, `gt:other`, `after:other`, …) grows with the size of the input, also where one name or one text in it is very long. Where the names are thousands of characters long, the errors end after about four million characters; the validation fails all the same. `Rules.forEach` fails where the names it would be given are that long and come to more than about sixteen million characters.
+- Validation: the time hardly depends on which keys and values are sent, only on their number and length, also for a long list beside many other keys and for rules with more than one wildcard (`prices.*.*`). The errors of fields whose names collide in a map end the run, as those of very long names do.
+- Validation: `distinct` and `in_array` take half the time for a long list of numbers.
+- Validation: two fields whose names read alike, `{"a.b": …}` and `{"a": {"b": …}}`, are told apart where a rule asks whether another field is a `boolean` one, a date rule for the format of its own field, or `exists` and `unique` whether the field has failed already.
+- Maintenance mode and `TrustProxiesMiddleware`: a path with many slashes and a long `X-Forwarded-For` are read in time that goes with their length. The client and the hops are the same as before.
+- Requests: one with more headers than `HTTP_MAX_HEADERS` is still answered with `431`, on `dart:io` without all of them being kept, and before any other refusal. No more than the first 1,000 cookies are read, as in PHP. Of the parameters of a part in a multipart body those are kept that are used: `name`, `filename` and `filename*`.
+- JSON:API resources: `include` and `fields` are read once for an answer and no longer for each object in it.
+- Models: `sync` and `toggle` with many ids take as long for any ids of one length.
+- `daravel_excel`: the import of a workbook with many parts takes as long for any names of one length, and a heading that all the columns of a sheet share is made a key once. A text that a workbook has once for several cells is read up to 32,767 characters, the most that Excel puts in a cell, as in Laravel: a check of each of these cells took as long as the text. A sheet whose headings collide in a map, each with many others, is refused with a `FormatException`, as a JSON body with such keys is.
 - Validation: beside an exclude rule (`exclude_if`, `exclude_with`, …) the time and memory of `distinct` and `in_array` no longer grow with the square of the number of elements. They read every value again after each element that was left out; 1.34.0 had mended the exclude rules alone.
 - Broadcasting: a channel callback whose answer is an empty `Set`, or any other empty `Iterable`, such as what `memberships.where(…)` gives when nothing matches, admits nobody, as an empty list does since 1.34.0: the next pattern that matches is asked. Return `true`, or the public details of the user, to admit.
 - `daravel_permission`: the query in the notes of 1.34.0 finds the rows of deleted users whose key nobody has now. It cannot find a row whose key has come back already, for nothing in the table tells it from a role that was given on purpose: go through the users who hold a role that matters. In MySQL and MariaDB a backslash in a text is written twice, `'App\\Models\\User'`, unless `NO_BACKSLASH_ESCAPES` is set.
+
+### Added
+
+- `decodeUntrustedJson(bytes)` and `decodeUntrustedJsonText(text)`, for JSON that somebody else wrote and the application decodes itself: a raw body, a webhook, a token, a message. They give what `jsonDecode` gives, and refuse with a `FormatException` also an object whose keys collide in a map (see above).
+
+### Changed
+
+**Upgrading can change what an application sees:**
+
+- New public names: `decodeUntrustedJson` and `decodeUntrustedJsonText`. An application with a function of such a name that imports `package:daravel/daravel.dart` or `package:daravel/foundation.dart` hides it there: `hide decodeUntrustedJson`.
 
 ## 1.34.0
 

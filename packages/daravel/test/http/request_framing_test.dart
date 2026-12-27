@@ -459,8 +459,8 @@ void main() {
 
   group('RequestFraming', () {
     /// What [framing] hands on of [stream], cut into chunks at [cuts].
-    String handOn(String stream, List<int> cuts) {
-      final framing = RequestFraming();
+    String handOn(String stream, List<int> cuts, {int? maxHeaders}) {
+      final framing = RequestFraming(maxHeaders: maxHeaders);
       final bytes = latin1.encode(stream);
       final out = BytesBuilder();
       var from = 0;
@@ -652,6 +652,68 @@ void main() {
       }
       expect(handed, greaterThan(1024 * 1024));
       expect(framing.take(line), isNull);
+    });
+
+    test('of a head with too many headers no more than it may have are handed '
+        'on, and nothing comes after it', () {
+      const head = 'POST /echo HTTP/1.1\r\n';
+      final marked = '${RequestFraming.marker}: lines\r\n\r\n';
+      for (final (lines, handed) in [
+        ('Host: x\r\nA: 1\r\nB: 2\r\n', marked),
+        ('Host: x\nA: 1\n folded: 1\nB: 2\n', marked),
+        (
+          'Host: x\r\nTransfer-Encoding: chunked\r\nB:\r\n',
+          '${marked}0\r\n\r\n',
+        ),
+        ('Host: x\r\nContent-Length: 3\r\nB: 2\r\n', marked),
+        ('Host: x\r\nHost: y\r\nB: 2\r\n', marked),
+        ('Connection: Upgrade\r\nUpgrade: h2c\r\nB: 2\r\n', marked),
+      ]) {
+        final before = 'GET /a HTTP/1.1\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n';
+        final stream = '$before$head${lines}D: 4\r\nE: 5\r\n\r\nabc$follow';
+        for (final cuts in [
+          const <int>[],
+          for (var cut = 1; cut < stream.length; cut++) [cut],
+          [for (var at = 1; at < stream.length; at++) at],
+        ]) {
+          expect(
+            handOn(stream, cuts, maxHeaders: 3),
+            '$before$head$lines$handed',
+            reason: '$lines cut at $cuts',
+          );
+        }
+      }
+      // As many as it may have: handed on unchanged, also one that is
+      // refused for another reason.
+      final most = '${head}Host: x\r\nA: 1\r\nContent-Length: 3\r\n\r\nabc';
+      expect(handOn('$most$most', const [], maxHeaders: 3), '$most$most');
+      expect(
+        handOn(
+          '${head}Host: x\r\nHost: y\r\nA: 1\r\n\r\n',
+          const [],
+          maxHeaders: 3,
+        ),
+        '${head}Host: x\r\nHost: y\r\nA: 1\r\n'
+        '${RequestFraming.marker}: host\r\n\r\n',
+      );
+      // Until it ends it is not refused: its client would not read that yet.
+      const open = '${head}Host: x\r\nA: 1\r\nB: 2\r\n';
+      expect(handOn('${open}D: 4\r\nE:', const [], maxHeaders: 3), open);
+      // Unless a byte is wrong, or it is as long as dart:io lets none be.
+      expect(
+        handOn('${open}D: 4\r\nE\u0000: 5\r\n', const [], maxHeaders: 3),
+        '$open$marked',
+      );
+      final long = 'D: ${'4' * 65000}\r\n';
+      expect(
+        handOn('$open${long * 17}', [
+          for (var at = 60000; at < 17 * long.length; at += 60000) at,
+        ], maxHeaders: 3),
+        '$open$marked',
+      );
+      // Without a limit.
+      final many = '$head${'A: 1\r\n' * 5000}\r\n';
+      expect(handOn(many, const []), many);
     });
 
     test('fails closed where dart:io fails: nothing after that byte is '

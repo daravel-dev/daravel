@@ -684,7 +684,9 @@ List<String> releasedUpgradeNotes(String changelog, String version) {
 /// [releasedVersion] is set for a release commit (the version changed and
 /// `## Unreleased` holds no note, as `tool/release.dart` leaves it): the
 /// notes of [headChangelog] are then those under `## <releasedVersion>`,
-/// where the release moved them, and no other version's.
+/// where the release moved them, and no other version's. It is set as well
+/// for a change to a release that has no tag yet, when [baseVersion] is that
+/// version already: what counts is then a note that is new there.
 ///
 /// The upgrade notes of [baseFragments] and [headFragments] (in
 /// `changelog.d/`) count as well ([allUpgradeNotes]). [baseVersion] and
@@ -703,11 +705,13 @@ List<String> upgradeNoteProblems({
   if (addedExports.isEmpty) {
     return const [];
   }
-  final before = allUpgradeNotes(
-    baseChangelog,
-    baseFragments,
-    currentVersion: baseVersion,
-  );
+  final before = releasedVersion != null && releasedVersion == baseVersion
+      ? releasedUpgradeNotes(baseChangelog, releasedVersion)
+      : allUpgradeNotes(
+          baseChangelog,
+          baseFragments,
+          currentVersion: baseVersion,
+        );
   final after = releasedVersion == null
       ? allUpgradeNotes(
           headChangelog,

@@ -5,7 +5,7 @@ import '../merged_members.dart';
 import '../request.dart';
 import '../resources.dart';
 import '../response.dart';
-import 'json_api_request.dart';
+import 'json_api_query.dart';
 
 const String _mediaType = 'application/vnd.api+json';
 
@@ -126,7 +126,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   Map<String, Object?> toMeta(Request? request) => const {};
 
   /// Relations a parent asked for through `a.b`; null reads the query.
-  List<String>? _requested;
+  IncludedRelations? _requested;
 
   /// Set on included resources: what is loaded shows as well.
   bool _includesLoaded = false;
@@ -146,31 +146,10 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     throw StateError('$runtimeType needs a toId: its resource is no model.');
   }
 
-  List<String> _requestedRelations(JsonApiRequest query, [String? relation]) {
-    final requested = _requested;
-    if (requested == null) {
-      if (_includesLoaded) {
-        final model = resource;
-        return relation == null && model is Model
-            ? model.relations.keys.toList()
-            : const [];
-      }
-      return query.sparseIncluded(relation);
-    }
-    if (relation == null) {
-      final model = resource;
-      return <String>{
-        for (final name in requested) name.split('.').first,
-        if (_includesLoaded && model is Model) ...model.relations.keys,
-      }.toList();
-    }
-    return [
-      for (final name in requested)
-        if (name.startsWith('$relation.')) name.substring(relation.length + 1),
-    ];
-  }
+  IncludedRelations _requestedOf(JsonApiQuery query) =>
+      _requested ?? (_includesLoaded ? .none : query.included);
 
-  void _compile(JsonApiRequest query) {
+  void _compile(JsonApiQuery query) {
     if (_includes != null) {
       return;
     }
@@ -180,11 +159,14 @@ abstract class JsonApiResource<T> extends JsonResource<T>
       return;
     }
     final identifiers = <String, Object?>{};
-    final sparse = _requestedRelations(query);
+    final requested = _requestedOf(query);
     final relationships = toRelationships(query.request);
     for (final MapEntry(key: name, value: relationship)
         in relationships.entries) {
-      if (!sparse.contains(name)) {
+      final nested =
+          requested[name] ??
+          (_includesLoaded && model.relationLoaded(name) ? .none : null);
+      if (nested == null) {
         continue;
       }
       final Object? related;
@@ -195,10 +177,9 @@ abstract class JsonApiResource<T> extends JsonResource<T>
       } else {
         continue;
       }
-      final nested = _requestedRelations(query, name);
       Map<String, Object?> identify(Model child, {required bool unique}) {
         final included = relationship.wrap(child).._requested = nested;
-        if (nested.isNotEmpty) {
+        if (!nested.isEmpty) {
           included
             .._includesLoaded = true
             .._compile(query);
@@ -231,11 +212,10 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   /// The resource object.
   @override
   Map<String, Object?> resolve([Request? request]) {
-    final query = JsonApiRequest.of(request);
+    final query = JsonApiQuery.of(request);
     final type = toType(request);
     var attributes = filtered(toAttributes(request), request);
-    if (query.hasSparseFieldset(type)) {
-      final fields = query.sparseFields(type);
+    if (query.fieldsOf(type) case final fields?) {
       attributes = {
         for (final entry in attributes.entries)
           if (fields.contains(entry.key)) entry.key: entry.value,
@@ -255,7 +235,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
   }
 
   /// Breadth first, each object once per type: `chaperone`d relations loop.
-  List<(String, Map<String, Object?>)> _resolveIncludes(JsonApiRequest query) {
+  List<(String, Map<String, Object?>)> _resolveIncludes(JsonApiQuery query) {
     if (resource is! Model) {
       return const [];
     }
@@ -317,7 +297,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     if (resources.isEmpty) {
       return;
     }
-    final query = JsonApiRequest.of(request);
+    final query = JsonApiQuery.of(request);
     final first = resources.first;
     await _loadMissing(
       query,
@@ -326,29 +306,22 @@ abstract class JsonApiResource<T> extends JsonResource<T>
           if (resource.resource case final Model model) model,
       ],
       first,
-      [
-        for (final name in first._requestedRelations(query)) ...[
-          name,
-          for (final nested in first._requestedRelations(query, name))
-            '$name.$nested',
-        ],
-      ],
+      first._requestedOf(query),
     );
   }
 
   static Future<void> _loadMissing(
-    JsonApiRequest query,
+    JsonApiQuery query,
     List<Model> models,
     JsonApiResource<Object?> sample,
-    List<String> requested,
+    IncludedRelations requested,
   ) async {
     if (models.isEmpty) {
       return;
     }
     final relationships = sample.toRelationships(query.request);
-    final tops = {for (final name in requested) name.split('.').first};
     final loadable = [
-      for (final name in tops)
+      for (final name in requested.names)
         if (relationships[name] case final JsonApiRelationship<Model> found
             when !found.isCustom &&
                 models.first.modelDefinition.relation(name) != null)
@@ -356,10 +329,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
     ];
     await ModelCollection<Model>(models).loadMissing(loadable);
     for (final name in loadable) {
-      final nested = [
-        for (final item in requested)
-          if (item.startsWith('$name.')) item.substring(name.length + 1),
-      ];
+      final nested = requested[name]!;
       if (nested.isEmpty) {
         continue;
       }
@@ -391,7 +361,7 @@ abstract class JsonApiResource<T> extends JsonResource<T>
 
   @override
   Map<String, Object?> toPayload([Request? request]) {
-    final query = JsonApiRequest.of(request);
+    final query = JsonApiQuery.of(request);
     final data = resolve(request);
     final included = _unique(_resolveIncludes(query));
     return mergedMembers({
@@ -452,7 +422,7 @@ final class JsonApiCollection<T>
 
   /// The whole document: `data`, `included`, `links` and `meta`.
   Map<String, Object?> toPayload([Request? request]) {
-    final query = JsonApiRequest.of(request);
+    final query = JsonApiQuery.of(request);
     final data = resolveItems(request);
     final included = JsonApiResource._unique([
       for (final resource in _resources) ...resource._resolveIncludes(query),

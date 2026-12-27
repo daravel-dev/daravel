@@ -8,6 +8,7 @@ import 'package:meta/meta.dart';
 import 'package:mime/mime.dart';
 
 import '../foundation/env.dart';
+import 'body_chunks.dart';
 import 'http_exceptions.dart';
 import 'request.dart';
 import 'uploaded_file.dart';
@@ -550,15 +551,13 @@ Future<MultipartBody> _parse(
       if (++count > limits.maxParts) {
         throw const BadRequestHttpException('Too many form fields.');
       }
-      final disposition = _parseDisposition(
+      final (:name, :filename) = _parseDisposition(
         part.headers['content-disposition'],
       );
-      final name = disposition['name'];
       if (name == null || name.isEmpty) {
         await parts.read(part, _ignore);
         continue;
       }
-      final filename = disposition['filename*'] ?? disposition['filename'];
       if (filename == null) {
         pairs.add((name, await _readField(parts, part, limits.maxFieldBytes)));
         continue;
@@ -595,18 +594,23 @@ Directory _defaultTempDirectory() =>
       ..createSync(recursive: true);
 
 Future<String> _readField(_Parts parts, MimeMultipart part, int limit) async {
-  final builder = BytesBuilder(copy: false);
+  final value = BodyChunks();
   await parts.read(part, (chunk) {
-    builder.add(chunk);
-    if (builder.length > limit) {
+    value.add(chunk);
+    if (value.length > limit) {
       throw const PayloadTooLargeHttpException();
     }
   });
-  return utf8.decode(builder.takeBytes(), allowMalformed: true);
+  return utf8.decode(value.take(), allowMalformed: true);
 }
 
 /// How many bytes of an upload may wait in memory for the disk.
 const int _mostUnwritten = 1024 * 1024;
+
+/// How many bytes of an upload are written at once, at least. Each write is a
+/// trip to the disk, however little it takes along, and the body may come in
+/// pieces of any size.
+const int _leastWritten = 16 * 1024;
 
 /// Streams [part] to a temporary file; the file is deleted when the part
 /// or the write fails.
@@ -618,12 +622,15 @@ Future<UploadedFile> _writeFile(
   required String clientMimeType,
 }) async {
   final path = '${directory.path}/${_tempName()}';
-  final sink = File(path).openWrite();
-  // A write that fails is thrown by close, below. Left alone it is an error of
-  // the zone, which stands for a body that broke off: the client got a 400.
-  sink.done.ignore();
+  // A file that cannot be opened or written is thrown by close, below. Left
+  // alone it is an error of the zone, which stands for a body that broke off:
+  // the client got a 400. `openWrite` opens at once, but whether that failed
+  // is heard only by what is written: so it is called for that, not before.
+  late final sink = File(path).openWrite()..done.ignore();
   final header = BytesBuilder();
   var size = 0;
+  // What is written next, once there is enough of it.
+  final next = BodyChunks();
   // What the disk has not taken yet is held in memory: a body that comes
   // faster waits for it.
   var unwritten = 0;
@@ -632,7 +639,10 @@ Future<UploadedFile> _writeFile(
   StackTrace? failureStack;
   try {
     await parts.read(part, (chunk) {
-      sink.add(chunk);
+      next.add(chunk);
+      if (next.length >= _leastWritten) {
+        sink.add(next.take());
+      }
       size += chunk.length;
       if (header.length < UploadedFile.headerLength) {
         final room = UploadedFile.headerLength - header.length;
@@ -643,7 +653,8 @@ Future<UploadedFile> _writeFile(
         return null;
       }
       unwritten = 0;
-      return writing = sink.flush();
+      // Once a write has failed `flush` never ends, and only `done` tells.
+      return writing = Future.any<void>([sink.flush(), sink.done]);
     });
   } catch (error, stack) {
     failure = error;
@@ -653,6 +664,9 @@ Future<UploadedFile> _writeFile(
     // The part may have failed meanwhile, and a sink that is being flushed
     // cannot be closed.
     await writing;
+    if (failure == null && next.isNotEmpty) {
+      sink.add(next.take());
+    }
   } catch (error, stack) {
     failure ??= error;
     failureStack ??= stack;
@@ -707,31 +721,35 @@ Future<void> deleteUploadedFiles(List<UploadedFile> files) async {
   }
 }
 
-/// `form-data; name="a"; filename="b.png"` → `{name: a, filename: b.png}`,
-/// including RFC 5987 `filename*=UTF-8''...`.
-Map<String, String> _parseDisposition(String? header) {
-  final result = <String, String>{};
+/// `form-data; name="a"; filename="b.png"` → `(name: a, filename: b.png)`,
+/// an RFC 5987 `filename*=UTF-8''...` before the plain one. Of a parameter
+/// that comes twice the last counts. The others are not kept: a client may
+/// write thousands, with names that collide in a map.
+({String? name, String? filename}) _parseDisposition(String? header) {
+  String? name, filename, extended;
   if (header == null) {
-    return result;
+    return (name: name, filename: filename);
   }
-  for (final (rawKey, rawValue) in dispositionParameters(header)) {
-    final key = rawKey.toLowerCase();
-    var value = rawValue;
-    if (key == 'filename*') {
-      final quote = value.indexOf("''");
-      if (quote != -1) {
+  for (final (key, value) in dispositionParameters(header)) {
+    switch (key.toLowerCase()) {
+      case 'name':
+        name = value;
+      case 'filename':
+        filename = value;
+      case 'filename*':
+        final quote = value.indexOf("''");
         try {
-          value = Uri.decodeComponent(value.substring(quote + 2));
+          extended = quote == -1
+              ? value
+              : Uri.decodeComponent(value.substring(quote + 2));
         } on ArgumentError {
-          continue;
+          // Not percent-encoded: the parameter is left out.
         } on FormatException {
-          continue; // Bytes that are not UTF-8: the parameter is left out.
+          // Bytes that are not UTF-8: likewise.
         }
-      }
     }
-    result[key] = value;
   }
-  return result;
+  return (name: name, filename: extended ?? filename);
 }
 
 /// The `key=value` parameters of a `Content-Disposition` header, values

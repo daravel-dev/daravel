@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../foundation/slashes.dart';
 import '../foundation/container.dart';
+import '../foundation/untrusted_json.dart';
 import '../storage/storage.dart';
 
 /// A file sent in a `multipart/form-data` request (Laravel's
@@ -488,7 +489,7 @@ bool _isJson(String text) {
     return false;
   }
   try {
-    jsonDecode(text);
+    decodeUntrustedJsonText(text);
     return true;
   } on FormatException {
     return false;

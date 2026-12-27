@@ -6,8 +6,10 @@
 /// double, a String, or a list or map (a PHP array).
 library;
 
+import 'dart:collection';
 import 'dart:typed_data';
 
+import '../foundation/secret_hash.dart';
 import 'case_folding.dart';
 
 /// The number of a PHP 8 numeric string (`'5'`, `' 1.5 '`, `'1e3'`,
@@ -123,7 +125,7 @@ final class PhpLooseString {
   factory PhpLooseString(String text) {
     final number = phpNumeric(text);
     if (number == null) {
-      return PhpLooseString._(text, null, false);
+      return PhpLooseString._(text, null, null, beyond: false);
     }
     final length = text.length;
     var i = 0;
@@ -142,22 +144,22 @@ final class PhpLooseString {
       i++;
     }
     final digits = i - first;
-    if (digits >= _digitsOfOverflow) {
-      return PhpLooseString._(text, number.toDouble(), true);
-    }
     final next = i < length ? text.codeUnitAt(i) : 0;
-    if (next == 0x2E || next == 0x45 || next == 0x65) {
-      return PhpLooseString._(text, number, false); // . E e
-    }
-    if (number is double) {
-      return PhpLooseString._(text, number, true);
-    }
-    return number == _smallest && i < length
-        ? PhpLooseString._(text, number.toDouble(), true)
-        : PhpLooseString._(text, number, false);
+    final beyond =
+        digits >= _digitsOfOverflow ||
+        next != 0x2E && // .
+            next != 0x45 && // E
+            next != 0x65 && // e
+            (number is double || (number == _smallest && i < length));
+    return PhpLooseString._(
+      text,
+      beyond ? number.toDouble() : number,
+      number,
+      beyond: beyond,
+    );
   }
 
-  PhpLooseString._(this.text, this.number, this._beyond);
+  PhpLooseString._(this.text, this.number, this._read, {required this._beyond});
 
   // PHP's MAX_LENGTH_OF_LONG on 64 bits.
   static const int _digitsOfOverflow = 20;
@@ -172,6 +174,9 @@ final class PhpLooseString {
   /// Its number when it is numeric: as [phpNumeric], a float when PHP
   /// marks it as overflowed.
   final num? number;
+
+  // As [phpNumeric] reads it, which is how a number is compared with it.
+  final num? _read;
 
   final bool _beyond;
 
@@ -604,21 +609,18 @@ final class PhpValueIndex {
   int _trueBools = 0;
   int _falseBools = 0;
   int _emptyArrays = 0;
+  int _nans = 0;
   final _NumberCounts _numbers = _NumberCounts();
-  final _NumberCounts _numericStrings = _NumberCounts();
+  final _Counts<String> _strings = _Counts();
   // The numeric strings again, by what [PhpLooseString] compares two of
-  // them by: those within reach, and the floats of those marked as
-  // overflowed.
+  // them by: those within reach, and those marked as overflowed.
   final _NumberCounts _exactStrings = _NumberCounts();
-  final Map<double, int> _beyondStrings = {};
-  final Map<String, int> _otherStrings = {};
-  final Map<String, int> _numberForms = {};
+  final _NumberCounts _beyondStrings = _NumberCounts();
   final List<Object?> _arrays = [];
   // By instance, not by `==`: a class may define `==` as it likes, and
   // PHP's `===` of two objects asks for the same instance.
   final Map<Object, int> _objects = Map.identity();
-  final Map<Object, int> _identical = {};
-  Map<String, int>? _folded;
+  _Counts<String>? _folded;
   final List<Object?> _values = [];
 
   /// Counts [value] too.
@@ -636,20 +638,13 @@ final class PhpValueIndex {
       case false:
         _falseBools++;
       case final num n:
-        _numbers.add(n);
-        _count(_numberForms, phpNumberString(n));
+        // NaN equals nothing, itself included.
+        n.isNaN ? _nans++ : _numbers.add(n);
       case final String s:
-        if (phpNumeric(s) case final n?) {
-          _numericStrings.add(n);
-          final loose = PhpLooseString(s);
-          final number = loose.number!;
-          if (loose._beyond) {
-            _count(_beyondStrings, number.toDouble());
-          } else {
-            _exactStrings.add(number);
-          }
-        } else {
-          _count(_otherStrings, s);
+        _strings.add(s);
+        final loose = PhpLooseString(s);
+        if (loose._read case final number?) {
+          (loose._beyond ? _beyondStrings : _exactStrings).add(number);
         }
       default:
         if (_isEmptyArray(value)) {
@@ -657,7 +652,7 @@ final class PhpValueIndex {
         } else if (_isObject(value)) {
           // Counted by instance: scanning a list of them for every item
           // took time quadratic in their number.
-          _count(_objects, value);
+          _objects[value] = (_objects[value] ?? 0) + 1;
         } else if (_isArray(value)) {
           _arrays.add(value);
         }
@@ -665,51 +660,24 @@ final class PhpValueIndex {
       // kept nowhere: among [_arrays] each one was scanned against all the
       // others, in time quadratic in their number.
     }
-    if (_identityKey(value) case final key?) {
-      _count(_identical, key);
-    }
   }
-
-  static void _count<K>(Map<K, int> counts, K key) =>
-      counts[key] = (counts[key] ?? 0) + 1;
-
-  // A key equal for identical scalars only (an int is not a double; NaN
-  // has none, as NaN !== NaN). Arrays other than empty have none.
-  static Object? _identityKey(Object? value) => switch (value) {
-    null => 'null',
-    final bool b => ('bool', b),
-    final int i => ('int', i),
-    final double d when !d.isNaN => ('double', d),
-    final String s => ('string', s),
-    _ when _isEmptyArray(value) => 'emptyArray',
-    _ => null,
-  };
 
   /// How many of the values `==` [value].
   int loose(Object? value) => switch (value) {
     final bool b => b ? _truthy : _falsy,
     null =>
-      _nulls +
-          _falseBools +
-          (_otherStrings[''] ?? 0) +
-          _numbers.equal(0) +
-          _emptyArrays,
+      _nulls + _falseBools + _strings[''] + _numbers.equal(0) + _emptyArrays,
     final num n =>
       (phpTruthy(n) ? _trueBools : _falseBools + _nulls) +
           _numbers.equal(n) +
-          _numericStrings.equal(n) +
-          (_otherStrings[phpNumberString(n)] ?? 0),
-    final String s => switch (phpNumeric(s)) {
-      final n? =>
-        (phpTruthy(s) ? _trueBools : _falseBools) +
-            _numbers.equal(n) +
-            _stringsEqual(PhpLooseString(s)),
-      null =>
-        (phpTruthy(s) ? _trueBools : _falseBools) +
-            (s.isEmpty ? _nulls : 0) +
-            (_otherStrings[s] ?? 0) +
-            (_numberForms[s] ?? 0),
-    },
+          _exactStrings.equal(n) +
+          _beyondStrings.equal(n) +
+          // Any other number is written as a numeric string.
+          (n.isFinite ? 0 : _strings[phpNumberString(n)]),
+    final String s =>
+      (phpTruthy(s) ? _trueBools : _falseBools) +
+          (s.isEmpty ? _nulls : 0) +
+          _equalsString(PhpLooseString(s)),
     _ when _isEmptyArray(value) => _falseBools + _nulls + _emptyArrays,
     _ when _isObject(value) => _trueBools + (_objects[value] ?? 0),
     _ when _isArray(value) =>
@@ -720,24 +688,46 @@ final class PhpValueIndex {
     _ => _trueBools,
   };
 
+  // How many of the numbers and the strings `==` the string [value].
+  int _equalsString(PhpLooseString value) {
+    if (value._read case final number?) {
+      return _numbers.equal(number) + _numericStringsEqual(value);
+    }
+    final text = value.text;
+    // A string that is no number equals the same string, and a number that
+    // is written as that string.
+    return _strings[text] +
+        switch (text) {
+          'INF' => _numbers._doubles[double.infinity],
+          '-INF' => _numbers._doubles[double.negativeInfinity],
+          'NAN' => _nans,
+          _ => 0,
+        };
+  }
+
   // How many of the numeric strings `==` the numeric string [value], as
   // [PhpLooseString.equalsLoose] decides for each.
-  int _stringsEqual(PhpLooseString value) {
+  int _numericStringsEqual(PhpLooseString value) {
     final number = value.number!;
     if (number is double && number.isInfinite) {
-      return _identical[('string', value.text)] ?? 0;
+      return _strings[value.text];
     }
     if (!value._beyond) {
       return _exactStrings.equal(number) +
-          (number is double ? _beyondStrings[number] ?? 0 : 0);
+          (number is double ? _beyondStrings.equal(number) : 0);
     }
-    return (_exactStrings._doubles[number] ?? 0) +
-        (_identical[('string', value.text)] ?? 0);
+    return _exactStrings._doubles[number.toDouble()] + _strings[value.text];
   }
 
   /// How many of the values `===` [value].
-  int identical(Object? value) => switch (_identityKey(value)) {
-    final key? => _identical[key] ?? 0,
+  int identical(Object? value) => switch (value) {
+    null => _nulls,
+    final bool b => b ? _trueBools : _falseBools,
+    final int i => _numbers._ints[i],
+    // `-0.0` is identical to `0.0`, as in PHP, and NaN to nothing.
+    final double d => _numbers._doubles[d],
+    final String s => _strings[s],
+    _ when _isEmptyArray(value) => _emptyArrays,
     _ when _isObject(value) => _objects[value] ?? 0,
     _ when _isArray(value) =>
       _arrays.where((other) => phpIdentical(value, other)).length,
@@ -755,7 +745,7 @@ final class PhpValueIndex {
   /// unpaired surrogate.
   int caseInsensitive(String value) {
     final folded = _folded ??= () {
-      final counts = <String, int>{};
+      final counts = _Counts<String>();
       for (final other in _values) {
         _fold(other, counts);
       }
@@ -763,16 +753,39 @@ final class PhpValueIndex {
     }();
     final key = phpCaseFold(value);
     // Two lookups, whatever the number of values.
-    return key == null ? 0 : (folded[key] ?? 0) + (folded['$key\n'] ?? 0);
+    return key == null ? 0 : folded[key] + folded['$key\n'];
   }
 
-  static void _fold(Object? value, Map<String, int> counts) {
+  static void _fold(Object? value, _Counts<String> counts) {
     if (phpStringForm(value) case final form?) {
       if (phpCaseFold(form) case final key?) {
-        _count(counts, key);
+        counts.add(key);
       }
     }
   }
+}
+
+// How often each key was counted. The client writes them, and may choose many
+// that want the same places of a map: past a few, the places are secret.
+final class _Counts<K extends Object> {
+  static const int _few = 128;
+
+  Map<K, _Count> _counts = HashMap();
+  bool _secret = false;
+
+  void add(K key) {
+    _counts.putIfAbsent(key, _Count.new).times++;
+    if (!_secret && _counts.length > _few) {
+      _counts = HashMap(hashCode: secretHash)..addAll(_counts);
+      _secret = true;
+    }
+  }
+
+  int operator [](K key) => _counts[key]?.times ?? 0;
+}
+
+final class _Count {
+  int times = 0;
 }
 
 /// How many of a set of numbers equal one by PHP 8's `==`
@@ -781,22 +794,35 @@ final class PhpValueIndex {
 /// Dart's `==` between an int and a double is exact, and an int beyond
 /// 2^53 is no double, so neither a `Map<num, int>` nor `==` will do.
 final class _NumberCounts {
-  final Map<int, int> _ints = {};
-  final Map<double, int> _doubles = {};
-  final Map<double, int> _intsAsDoubles = {};
+  final _Counts<int> _ints = _Counts();
+  final _Counts<double> _doubles = _Counts();
+  // The ints beyond 2^53, as floats: several of them are one float.
+  final _Counts<double> _rounded = _Counts();
+
+  static const int _mostExact = 1 << 53;
 
   void add(num value) {
     switch (value) {
       case final int i:
-        PhpValueIndex._count(_ints, i);
-        PhpValueIndex._count(_intsAsDoubles, i.toDouble());
+        _ints.add(i);
+        if (i > _mostExact || i < -_mostExact) {
+          _rounded.add(i.toDouble());
+        }
       case final double d:
-        PhpValueIndex._count(_doubles, d);
+        _doubles.add(d);
     }
   }
 
   int equal(num value) => switch (value) {
-    final int i => (_ints[i] ?? 0) + (_doubles[i.toDouble()] ?? 0),
-    final double d => (_doubles[d] ?? 0) + (_intsAsDoubles[d] ?? 0),
+    final int i => _ints[i] + _doubles[i.toDouble()],
+    final double d => _doubles[d] + _intsEqual(d),
   };
+
+  int _intsEqual(double d) {
+    final size = d.abs();
+    final exact = size <= _mostExact && d == d.truncateToDouble();
+    // 2^53 + 1 is rounded to 2^53.
+    return (exact ? _ints[d.toInt()] : 0) +
+        (size >= _mostExact ? _rounded[d] : 0);
+  }
 }

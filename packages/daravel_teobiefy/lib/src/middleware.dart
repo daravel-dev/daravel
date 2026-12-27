@@ -138,8 +138,8 @@ final class TeobiefyMiddleware implements Middleware {
         if (nonce == null || sealed == null) {
           throw const FormatException('data_enc or nonce is not base64.');
         }
-        final payload = jsonDecode(
-          utf8.decode(await TeobiefyCrypto.open(sealed, key, nonce)),
+        final payload = decodeUntrustedJson(
+          await TeobiefyCrypto.open(sealed, key, nonce),
         );
         if (payload is! Map<String, Object?>) {
           throw const FormatException('The payload is not a JSON object.');

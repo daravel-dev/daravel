@@ -4,8 +4,9 @@ import 'dart:io';
 
 /// The Dart heap of another process, read through its VM service (a
 /// process started with `--enable-vm-service=0
-/// --disable-service-auth-codes`): JSON-RPC 2.0 over a WebSocket, the two
-/// calls the memory tests need, without `package:vm_service`.
+/// --disable-service-auth-codes`), or of a test itself: JSON-RPC 2.0 over a
+/// WebSocket, the few calls the memory tests need, without
+/// `package:vm_service`.
 final class VmHeap {
   VmHeap._(this._socket, this._isolate, this._replies);
 
@@ -19,9 +20,9 @@ final class VmHeap {
     r'VM service is listening on (http://[^\s]+)',
   );
 
-  /// Connects to the service at [http] (from [listening]) and picks the
-  /// process's first isolate (the guard server runs one).
-  static Future<VmHeap> connect(String http) async {
+  /// Connects to the service at [http] (from [listening]), for [isolate], or
+  /// for the process's first (the guard server runs one).
+  static Future<VmHeap> connect(String http, {String? isolate}) async {
     final uri = Uri.parse(http);
     // Closed by [close], with the VmHeap that keeps it.
     // ignore: close_sinks
@@ -36,6 +37,9 @@ final class VmHeap {
         replies.remove(id)?.complete(reply);
       }
     });
+    if (isolate != null) {
+      return VmHeap._(socket, isolate, replies);
+    }
     final vm = await VmHeap._(socket, '', replies)._call('getVM', {});
     final isolates = vm['isolates']! as List<Object?>;
     final first = (isolates.first! as Map<String, Object?>)['id']! as String;
@@ -72,6 +76,21 @@ final class VmHeap {
     await _call('getAllocationProfile', {'isolateId': _isolate, 'gc': true});
     final usage = await _call('getMemoryUsage', {'isolateId': _isolate});
     return usage['heapUsage']! as int;
+  }
+
+  /// The bytes of all objects alive after a full collection, counted class by
+  /// class: exact to some KiB, where [usedAfterGc] moves by a few MiB (what
+  /// the service itself does is in it).
+  Future<int> liveBytes() async {
+    final profile = await _call('getAllocationProfile', {
+      'isolateId': _isolate,
+      'gc': true,
+    });
+    var bytes = 0;
+    for (final members in profile['members']! as List<Object?>) {
+      bytes += (members! as Map<String, Object?>)['bytesCurrent']! as int;
+    }
+    return bytes;
   }
 
   Future<void> close() => _socket.close();

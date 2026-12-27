@@ -13,6 +13,7 @@ import '../foundation/slashes.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/ids.dart';
+import '../foundation/json_keys.dart';
 import '../foundation/locale.dart';
 import '../logging/logger.dart';
 import '../routing/domain_pattern.dart';
@@ -24,6 +25,7 @@ import '../validation/php_compare.dart';
 import '../validation/rule_plan.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
+import 'body_chunks.dart';
 import 'body_limit_refusal.dart' show BodyLimitArrival;
 import 'body_type.dart';
 import 'cookies.dart';
@@ -542,12 +544,19 @@ final class Request {
 
   String? _forwardedIp;
   List<String> _forwardedIps = const <String>[];
+  List<String> Function()? _readForwardedIps;
   String? _forwardedScheme;
   String? _forwardedHost;
   int? _forwardedPort;
   bool _fromTrustedProxy = false;
 
-  final List<InputTransformer> _inputTransformers = <InputTransformer>[];
+  final List<Object? Function(String? key, Object? value)> _inputTransformers =
+      [];
+
+  /// The longest key that the transformers ask for; a longer one is not
+  /// written for them.
+  int _longestKey = 0;
+  static const int _ofAnyLength = 0x7fffffffffffffff;
 
   /// How many of [_inputTransformers] the body's fields have been through
   /// already. 0 for the body as the client sent it. [merge] and [replace]
@@ -619,8 +628,13 @@ final class Request {
   String get ip => _forwardedIp ?? remoteAddress;
 
   /// Full forwarding chain, client first; `[remoteAddress]` without proxies.
-  List<String> get ips =>
-      _forwardedIps.isEmpty ? <String>[remoteAddress] : _forwardedIps;
+  List<String> get ips {
+    if (_readForwardedIps case final read?) {
+      _readForwardedIps = null;
+      _forwardedIps = List.unmodifiable(read());
+    }
+    return _forwardedIps.isEmpty ? <String>[remoteAddress] : _forwardedIps;
+  }
 
   /// Scheme as seen by the client (`X-Forwarded-Proto` when trusted).
   String get scheme => _forwardedScheme ?? _origin.scheme;
@@ -830,6 +844,7 @@ final class Request {
       _forwardedIp = ip;
     }
     if (ips != null) {
+      _readForwardedIps = null;
       _forwardedIps = List.unmodifiable(ips);
     }
     if (scheme != null) {
@@ -839,6 +854,12 @@ final class Request {
       _forwardedHost = host;
     }
   }
+
+  /// The `ips` of [applyForwarded], [read] when [ips] is first asked for: a
+  /// client may have written thousands, and most applications never ask.
+  @internal
+  void applyForwardedIps(List<String> Function() read) =>
+      _readForwardedIps = read;
 
   /// The matched route (set by the kernel).
   RouteEntry? get route => _route;
@@ -963,7 +984,7 @@ final class Request {
   /// one subscription and no stream in between.
   Future<List<int>> _readAll(Stream<List<int>> source) {
     final read = Completer<List<int>>();
-    final builder = BytesBuilder(copy: false);
+    final body = BodyChunks();
     late final StreamSubscription<List<int>> subscription;
     void refuse(Object error) {
       _abortRead = null;
@@ -974,10 +995,10 @@ final class Request {
 
     subscription = source.listen(
       (chunk) {
-        builder.add(chunk);
+        body.add(chunk);
         _streamedBytes += chunk.length;
         final limit = maxBodyBytes;
-        if (limit != null && builder.length > limit) {
+        if (limit != null && body.length > limit) {
           refuse(const PayloadTooLargeHttpException());
         }
       },
@@ -990,10 +1011,10 @@ final class Request {
       },
       onDone: () {
         _abortRead = null;
-        if (builder.isEmpty) {
+        if (body.isEmpty) {
           _bodyStreamedAway = false; // There was none.
         }
-        read.complete(_bodyBytes = builder.takeBytes());
+        read.complete(_bodyBytes = body.take());
       },
     );
     _abortRead = refuse;
@@ -1005,11 +1026,38 @@ final class Request {
   /// the server ([bodyRefusedWhileReading]) instead of cancelled: on a
   /// socket, cancelling it closed the connection before the `413` was
   /// written, so the client got no response at all.
+  ///
+  /// Small chunks that are here at the same time are handed on as one: the
+  /// client chooses their size ([BodyChunks]), and what is done with each,
+  /// down to a write to the disk, costs the same for a byte as for 64 KiB.
   Stream<List<int>> _guarded(Stream<List<int>> source) {
     late final StreamSubscription<List<int>> subscription;
     var refused = false;
     var total = 0;
     final controller = StreamController<List<int>>(sync: true);
+    final held = BodyChunks();
+    void handOn() {
+      if (held.isNotEmpty) {
+        controller.add(held.take());
+      }
+    }
+
+    // `dart:io` gives all chunks of one read of the socket in one call, but
+    // those that a pause kept back one by one, each in a microtask that queues
+    // the next. So no more are here once the microtasks queued meanwhile
+    // brought none. Nothing else happens before that, not even a timer.
+    var queued = false;
+    var quiet = false;
+    void handOnSoon() {
+      if (quiet) {
+        queued = false;
+        handOn();
+        return;
+      }
+      quiet = true;
+      scheduleMicrotask(handOnSoon);
+    }
+
     void refuse(Object error) {
       if (refused) {
         return;
@@ -1017,6 +1065,7 @@ final class Request {
       refused = true;
       _abortRead = null;
       _refuseRest(subscription);
+      handOn();
       controller
         ..addError(error)
         ..close();
@@ -1034,16 +1083,38 @@ final class Request {
               refuse(const PayloadTooLargeHttpException());
               return;
             }
-            controller.add(chunk);
+            if (chunk.length >= BodyChunks.small) {
+              handOn();
+              // Whoever got that may have refused the rest ([abortBodyRead]).
+              if (!refused) {
+                controller.add(chunk);
+              }
+              return;
+            }
+            held.add(chunk);
+            if (held.length >= BodyChunks.most) {
+              handOn();
+              return;
+            }
+            quiet = false;
+            if (!queued) {
+              queued = true;
+              scheduleMicrotask(handOnSoon);
+            }
           },
           // The connection, not the application ([_bodyReadError]).
-          onError: (Object error, StackTrace stackTrace) =>
-              controller.addError(_bodyReadError(error), stackTrace),
+          onError: (Object error, StackTrace stackTrace) {
+            handOn();
+            if (!refused) {
+              controller.addError(_bodyReadError(error), stackTrace);
+            }
+          },
           onDone: () {
             _abortRead = null;
             if (total == 0) {
               _bodyStreamedAway = false; // There was none.
             }
+            handOn();
             unawaited(controller.close());
           },
         );
@@ -1355,6 +1426,9 @@ final class Request {
         if (!reader.gaveUp) {
           return _parsedBody = value;
         }
+        if (reader.keysCollide) {
+          _refuseKeys();
+        }
       }
       if (lowest != null && raw.length >= lowest) {
         // Counted on the bytes, before the decoder: nothing that walks the
@@ -1373,6 +1447,9 @@ final class Request {
           // `(array) null` is no input at all.
           return _parsedBody = <String, Object?>{};
         }
+      }
+      if (jsonKeysCollide(raw)) {
+        _refuseKeys();
       }
       try {
         return _parsedBody = decodeJsonBody(raw);
@@ -1397,9 +1474,38 @@ final class Request {
     return _parsedBody = _lenientUtf8.decode(raw);
   }
 
+  static Never _refuseKeys() => throw const BadRequestHttpException(
+    'JSON body has an object whose keys collide.',
+  );
+
   /// Registers a transformer applied to every input value returned by
   /// [all] and [input] (strings are visited recursively inside maps/lists).
+  ///
+  /// It is given the whole key of each. A body in which one name of
+  /// thousands of characters stands above thousands of values has keys that
+  /// are together many times as long as itself, and is a `413` then.
   void addInputTransformer(InputTransformer transformer) {
+    _longestKey = _ofAnyLength;
+    _addTransformer((key, value) => transformer(key!, value));
+  }
+
+  /// As [addInputTransformer], for a transformer to which only [keys] matter:
+  /// it is given null for a key that is longer than all of them. The client
+  /// writes the keys: one may be long and have many values below it.
+  @internal
+  void addInputTransformerOf(
+    Set<String> keys,
+    Object? Function(String? key, Object? value) transformer,
+  ) {
+    for (final key in keys) {
+      _longestKey = math.max(_longestKey, key.length);
+    }
+    _addTransformer(transformer);
+  }
+
+  void _addTransformer(
+    Object? Function(String? key, Object? value) transformer,
+  ) {
     _inputTransformers.add(transformer);
     _allInput = null;
     _transformedQuery = null;
@@ -1503,7 +1609,7 @@ final class Request {
     if (_bodyTransformedBy >= _inputTransformers.length) {
       return fields;
     }
-    return _transform(fields, '', _bodyTransformedBy) as Map<String, Object?>;
+    return _transform(fields, _bodyTransformedBy);
   }
 
   /// Adds [input] to the body's fields, overwriting those of the same name,
@@ -1531,28 +1637,53 @@ final class Request {
     _allInput = null;
   }
 
-  /// Runs the transformers from index [from] on every leaf of [value]. The
+  /// Runs the transformers from index [from] on every leaf of [fields]. The
   /// key is the leaf's path in dot notation (`user.password`, `tags.0`), as
-  /// `TransformsRequest::cleanArray` builds it.
-  Object? _transform(Object? value, String key, [int from = 0]) {
-    String path(Object? child) => key.isEmpty ? '$child' : '$key.$child';
-    if (value is Map<Object?, Object?>) {
-      return <String, Object?>{
-        for (final entry in value.entries)
-          '${entry.key}': _transform(entry.value, path(entry.key), from),
-      };
+  /// `TransformsRequest::cleanArray` builds it; null when it is longer than
+  /// [_longestKey].
+  ///
+  /// Where every key is asked for, what they have beyond 256 characters each
+  /// may be 16 Mi characters together. More is a `413`, as in Laravel, whose
+  /// limit is 20 MiB for the keys and all that is before them
+  /// (`TransformsRequest::$maxKeyBytes`).
+  Map<String, Object?> _transform(Map<String, Object?> fields, [int from = 0]) {
+    var beyond = 0;
+    String? below(String? key, Object? child) {
+      if (key == null) {
+        return null;
+      }
+      final path = key.isEmpty ? '$child' : '$key.$child';
+      if (path.length > _longestKey) {
+        return null;
+      }
+      if (path.length > 256 && (beyond += path.length - 256) > 16 << 20) {
+        throw const PayloadTooLargeHttpException(
+          'The cumulative size of the input keys is too large.',
+        );
+      }
+      return path;
     }
-    if (value is List<Object?>) {
-      return <Object?>[
-        for (var i = 0; i < value.length; i++)
-          _transform(value[i], path(i), from),
-      ];
+
+    Object? walk(Object? value, String? key) {
+      if (value is Map<Object?, Object?>) {
+        return <String, Object?>{
+          for (final entry in value.entries)
+            '${entry.key}': walk(entry.value, below(key, entry.key)),
+        };
+      }
+      if (value is List<Object?>) {
+        return <Object?>[
+          for (var i = 0; i < value.length; i++) walk(value[i], below(key, i)),
+        ];
+      }
+      var current = value;
+      for (var i = from; i < _inputTransformers.length; i++) {
+        current = _inputTransformers[i](key, current);
+      }
+      return current;
     }
-    var current = value;
-    for (var i = from; i < _inputTransformers.length; i++) {
-      current = _inputTransformers[i](key, current);
-    }
-    return current;
+
+    return walk(fields, '')! as Map<String, Object?>;
   }
 
   /// Dot-notation input lookup across body and query (`user.email`).
@@ -1642,8 +1773,7 @@ final class Request {
     if (_inputTransformers.isEmpty) {
       return queryInput;
     }
-    return _transformedQuery ??=
-        _transform(queryInput, '') as Map<String, Object?>;
+    return _transformedQuery ??= _transform(queryInput);
   }
 
   static int _asInt(Object? value, int fallback) => switch (value) {

@@ -154,7 +154,7 @@ final class TeobiefyAesCbc {
     }
     final clear = await decryptBytes(cipherText, iv);
     try {
-      return jsonDecode(utf8.decode(clear));
+      return decodeUntrustedJson(clear);
     } on FormatException {
       throw const FormatException('The decrypted payload is not JSON.');
     }

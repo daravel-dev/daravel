@@ -89,6 +89,17 @@ void main() {
       expect(changes.detach, [1]);
     });
 
+    test('and 1 and 1.0 are one, as null and null', () {
+      const wanted = [1.0, null, 2, 2.0, '3'];
+      const current = [1, null, '3', 4];
+      final synced = pivotSyncChanges(wanted, current, detaching: true);
+      expect(synced.attach, [2]);
+      expect(synced.detach, [4]);
+      final toggled = pivotToggleChanges(wanted, current);
+      expect(toggled.attach, [2]);
+      expect(toggled.detach, [1, null, '3']);
+    });
+
     test('toggle: detached in the pivot order, attached as requested', () {
       final changes = pivotToggleChanges([2, 9, 1, 9, 2], [1, 5, 2]);
       expect(changes.detach, [1, 2]);
@@ -160,6 +171,13 @@ void main() {
     tearDown(() async {
       await app.shutdown();
       base.deleteSync(recursive: true);
+    });
+
+    test('one long key again and again: linear in the keys', () async {
+      await expectLinear(8192, (n) {
+        final wanted = List<Object?>.filled(n, 'x' * n);
+        return () => pivotSyncChanges(wanted, const [], detaching: true);
+      });
     });
 
     test('the changes of a sync and a toggle: linear in the keys', () async {

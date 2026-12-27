@@ -40,7 +40,17 @@ import 'stop_census.dart';
 /// here: for any other, such as the `h2c` that Java's `HttpClient` asks for
 /// with its first request, `upgrade` is taken out of `Connection`. Until the
 /// head ends or names `websocket`, it is held back from that line on.
+///
+/// `dart:io` puts each header it reads into a map, and a client can choose
+/// tens of thousands of names that want one place there. So of a head with
+/// more of them than [ServeOptions.maxHeaders] it is given no more than that
+/// many, and once all of it has come the head is refused.
 final class RequestFraming {
+  /// For requests that may have [maxHeaders] headers, or any number for null.
+  RequestFraming({this._maxHeaders});
+
+  final int? _maxHeaders;
+
   /// The header a refused head is handed on with: its name is drawn at
   /// random once per process, so a client cannot send it to be refused.
   static final String marker = 'x-daravel-framing-${_token()}';
@@ -61,8 +71,15 @@ final class RequestFraming {
   static bool hadMalformedTarget(HttpRequest request) =>
       request.headers.value(marker) == 'host';
 
+  /// Whether [request], one [isRefused], had more headers than it may have.
+  static bool hadTooManyHeaders(HttpRequest request) =>
+      request.headers.value(marker) == 'lines';
+
   static final Uint8List _markerLine = latin1.encode('$marker: 1\r\n');
   static final Uint8List _hostMarkerLine = latin1.encode('$marker: host\r\n');
+  static final Uint8List _linesMarkerLine = latin1.encode(
+    '$marker: lines\r\n\r\n', // with the empty line
+  );
   static final Uint8List _emptyBody = latin1.encode('0\r\n\r\n');
 
   /// `dart:io`'s limit on the bytes of a head (`_headerTotalSizeLimit`). A
@@ -107,7 +124,11 @@ final class RequestFraming {
   /// end of the last chunk so the marker can still go before it.
   bool _heldCr = false;
 
-  // The head being read.
+  // The head being read: how many headers it has so far, from where on in
+  // the chunk they are too many, and how many bytes of those came before it.
+  int _headers = 0;
+  int? _tooManyAt;
+  int _tooManyBytes = 0;
   final Uint8List _name = Uint8List(17);
   int _nameLength = 0;
   _Header _header = _Header.other;
@@ -493,6 +514,15 @@ final class RequestFraming {
     if (_mode == _Mode.failed) {
       return _fail(chunk, held, n);
     }
+    if (_tooManyAt case final at?) {
+      _tooManyBytes += n - at;
+      if (_tooManyBytes > _headLimit) {
+        _mode = _Mode.refused; // dart:io, which reads it no more, would
+        return _refuse(chunk, held, blank, n);
+      }
+      _tooManyAt = 0;
+      return _handOn(chunk, held, at);
+    }
     if (_holdFrom case final from when from >= 0) {
       if (n - from > _headLimit) {
         _mode = _Mode.failed; // dart:io refuses a head this large
@@ -597,6 +627,10 @@ final class RequestFraming {
   /// first of a header name, but for an `assert`: a NUL behind that one, which
   /// no name may hold, is what it fails on then.
   Uint8List? _fail(Uint8List chunk, bool held, int end) {
+    if (_tooManyAt != null) {
+      _mode = _Mode.refused;
+      return _refuse(chunk, held, -1, end);
+    }
     final bytes = _handOn(chunk, held, end);
     return bytes == null || !_isNoName
         ? bytes
@@ -616,13 +650,19 @@ final class RequestFraming {
 
   /// [chunk] up to [end], where a refused head ends, with the marker
   /// before the empty line that ends it (at [blank], or before the [held]
-  /// CR for -1) and after it an empty chunked body, if it announces one.
+  /// CR for -1) and after it an empty chunked body, if it announces one. One
+  /// with too many headers is handed on without those.
   Uint8List _refuse(Uint8List chunk, bool held, int blank, int end) {
     final out = BytesBuilder(copy: false);
     final markerLine = _hosts > 1 || _hasBackslash
         ? _hostMarkerLine
         : _markerLine;
-    if (blank < 0) {
+    if (_tooManyAt case final at?) {
+      if (_handOn(chunk, held, at) case final before?) {
+        out.add(before);
+      }
+      out.add(_linesMarkerLine);
+    } else if (blank < 0) {
       out.add(markerLine);
       if (held) {
         out.addByte(_cr);
@@ -661,13 +701,19 @@ final class RequestFraming {
   /// names that start with `t`, `c`, `h` or `u` are kept: the others are none
   /// of those read here.
   void _startName(int byte, int at) {
+    if (_headers++ == _maxHeaders) {
+      _tooManyAt = at;
+      _keepsUpgrade = true; // nothing is held back any more
+      _upgradeLines = const [];
+    }
     if (_isTokenByte[byte] == 0) {
       _isNoName = true;
       _mode = _Mode.failed;
       return;
     }
     final lower = _lower(byte);
-    if (lower != 0x74 && lower != 0x63 && lower != 0x68 && lower != 0x75) {
+    if (_tooManyAt != null ||
+        lower != 0x74 && lower != 0x63 && lower != 0x68 && lower != 0x75) {
       _header = _Header.other;
       _mode = _Mode.otherName;
       return;
@@ -805,6 +851,10 @@ final class RequestFraming {
   /// The end of a head: on to its body, as `dart:io` frames it
   /// (`_HttpParser._headersEnd`), unless it is refused.
   void _headEnd() {
+    if (_tooManyAt != null) {
+      _mode = _Mode.refused;
+      return;
+    }
     _ignoresUpgrade = _upgrade && !_keepsUpgrade;
     if (_transfer && _chunked && (_lengths > 0 || _chunkedCount > 1)) {
       _mode = _Mode.refused;
@@ -859,6 +909,7 @@ final class RequestFraming {
   }
 
   void _resetHead() {
+    _headers = 0;
     _nameLength = 0;
     _header = _Header.other;
     _valueLength = 0;
@@ -1081,7 +1132,9 @@ final class RequestFramingSocket extends Stream<Uint8List>
     this._connections,
     this._onFirst,
     Duration? idleTimeout,
-  }) : _peer = _peerOf(_inner),
+    int? maxHeaders,
+  }) : _framing = RequestFraming(maxHeaders: maxHeaders),
+       _peer = _peerOf(_inner),
        _unseenUs = idleTimeout == null
            ? null
            : idleTimeout.inMicroseconds ~/ 2 {
@@ -1525,7 +1578,7 @@ final class RequestFramingSocket extends Stream<Uint8List>
     }
   }
 
-  final RequestFraming _framing = RequestFraming();
+  final RequestFraming _framing;
 
   @override
   StreamSubscription<Uint8List> listen(

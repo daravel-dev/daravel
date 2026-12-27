@@ -215,7 +215,7 @@ final class McpHttpEndpoint {
     }
     final Object? payload;
     try {
-      payload = jsonDecode(utf8.decode(bytes));
+      payload = decodeUntrustedJson(bytes);
     } on FormatException {
       return _refuse(400, 'Parse error', code: McpErrorCode.parseError);
     }
