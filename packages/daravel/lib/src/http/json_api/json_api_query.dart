@@ -19,20 +19,20 @@ final class JsonApiQuery {
   static final JsonApiQuery _none = JsonApiQuery._(JsonApiRequest.of(null));
 
   final JsonApiRequest _query;
-  final Map<String, Set<String>?> _fields = {};
+  final Map<String, Set<String>> _fields = {};
 
   /// The request whose query it is.
   Request? get request => _query.request;
 
   /// The attributes that `?fields[type]=` names, or null when it does not
   /// name the [type].
-  Set<String>? fieldsOf(String type) => _fields.putIfAbsent(
-    type,
-    () => _query.hasSparseFieldset(type)
-        ? (HashSet<String>(hashCode: secretHash)
-            ..addAll(_query.sparseFields(type)))
-        : null,
-  );
+  Set<String>? fieldsOf(String type) {
+    if (!_query.hasSparseFieldset(type)) {
+      return null;
+    }
+    return _fields[type] ??= (HashSet(hashCode: secretHash)
+      ..addAll(_query.sparseFields(type)));
+  }
 
   /// The relations that `?include=` names.
   late final IncludedRelations included = () {
