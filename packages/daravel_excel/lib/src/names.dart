@@ -22,8 +22,8 @@ final int Function(String key) _secretHash = secretHashAt(
 int Function(String key) secretHashAt(int place) =>
     (key) => _mixed(_hashAt(key, place));
 
-/// [value], which is below 2^32, with a part of each of its bits in all
-/// others. No two values have one result.
+/// [value], which is below 2^32, with its high bits brought into the low ones,
+/// by two products and three shifts. No two values have one result.
 ///
 /// A map takes the lowest bits of a hash code for the place of a key, and the
 /// next free place when that is taken. Names that differ in a few characters

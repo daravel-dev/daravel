@@ -39,7 +39,7 @@ void main() {
   // With the plain value of the polynomial, a few thousand names with a number
   // each met more than ten taken places for about one place in twelve that is
   // drawn, and hundreds for one in two thousand.
-  group('wherever the hash is drawn, a key soon finds a free place: ', () {
+  group('for 2,000 places drawn, a key soon finds a free one: ', () {
     for (final (label, keyOf) in <(String, Object Function(int))>[
       ('names with a number', (i) => 'r$i'),
       ('names with a number inside', (i) => 'items.$i.name'),
