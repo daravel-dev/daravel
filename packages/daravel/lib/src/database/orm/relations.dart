@@ -315,17 +315,11 @@ final class _MatchedKeys {
     null => null,
     String() when _texts => key,
     num() when _numbers && !_texts && !_others => key,
-    String() when !_others => _number(key) ?? key,
+    String() when !_others => wholeNumber(key) ?? key,
     double() when key.isFinite && key == key.truncateToDouble() =>
       '${key.toInt()}',
     _ => '$key',
   };
-
-  /// The whole number [text] is written as, if it is one.
-  static int? _number(String text) {
-    final number = int.tryParse(text);
-    return number != null && '$number' == text ? number : null;
-  }
 }
 
 /// `hasMany`: related rows carry `foreignKey` = parent `localKey`.
@@ -1076,7 +1070,8 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   /// own, as [attach] takes it; those of an id that is attached already are
   /// updated. Returns the keys under `attached` (each once, in the order
   /// given), `detached` (in the order the pivot returned them) and `updated`
-  /// (whose row was). Keys compare with `==`: `'1'` is not `1`.
+  /// (whose row was). `'1'` is the key `1`, as in Laravel, so [ids] may come
+  /// from a form, or be the keys of a map in JSON.
   Future<Map<String, List<Object?>>> sync(
     Model parent,
     DatabaseManager db,
@@ -1092,11 +1087,17 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     );
     final updated = await _apply(parent, db, changes, values);
     return {
-      'attached': changes.attach,
+      'attached': _cast(changes.attach),
       'detached': changes.detach,
-      'updated': updated,
+      'updated': _cast(updated),
     };
   }
+
+  /// [ids] as the related model has them: numbers where it counts its keys.
+  List<Object?> _cast(List<Object?> ids) =>
+      related.keyType != .autoInt || relatedKey != related.primaryKey
+      ? ids
+      : [for (final id in ids) id is String ? wholeNumber(id) ?? id : id];
 
   /// `sync` that leaves the other rows.
   Future<Map<String, List<Object?>>> syncWithoutDetaching(
@@ -1109,7 +1110,7 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
   /// one transaction (a savepoint of an open one). A map of ids gives those
   /// it attaches pivot columns, as in [attach]. Returns the keys under
   /// `attached` (each once, in the order given) and `detached` (in the
-  /// order the pivot returned them).
+  /// order the pivot returned them). `'1'` is the key `1`, as in [sync].
   Future<Map<String, List<Object?>>> toggle(
     Model parent,
     DatabaseManager db,
@@ -1119,7 +1120,7 @@ final class BelongsToMany<R extends Model> extends Relation<R> {
     final values = _valuesOf(ids);
     final changes = pivotToggleChanges(wanted, await _currentKeys(parent, db));
     await _apply(parent, db, changes, values);
-    return {'attached': changes.attach, 'detached': changes.detach};
+    return {'attached': _cast(changes.attach), 'detached': changes.detach};
   }
 
   /// Updates the pivot row of [id], a key or a model.

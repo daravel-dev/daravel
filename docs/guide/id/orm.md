@@ -611,7 +611,7 @@ adanya dari driver: angka di SQLite, string untuk hasil `DECIMAL`/`numeric`
 di MySQL dan PostgreSQL, sama seperti PDO di Laravel.
 
 ### Tambahan untuk relasi
-<!-- sha256:4cf0a0b0fd0e -->
+<!-- sha256:551ab7d3be2c -->
 
 ```dart
 BelongsTo<User>(() => User.definition, foreignKey: 'user_id').withDefault();
@@ -637,16 +637,17 @@ await user.sync('roles', {
 dalam satu transaksi, berupa savepoint bila sudah ada transaksi terbuka: insert
 yang gagal membiarkan pivot seperti semula. Seperti di Laravel, `attached`
 memuat id sesuai urutan yang diberikan dan `detached` sesuai urutan yang
-dikembalikan pivot. Id dibandingkan sebagai nilai Dart, jadi `'1'` bukan `1`.
-Baris dalam jumlah banyak ditulis bertahap sesuai batas database, juga untuk
-`attach` dan `detach`.
+dikembalikan pivot, dan `'1'` adalah id `1`: id dari sebuah form bisa diberikan
+apa adanya, dan baris yang tetap ada mempertahankan kolom lainnya. Baris dalam
+jumlah banyak ditulis bertahap sesuai batas database, juga untuk `attach` dan
+`detach`.
 
 `attach`, `sync`, `syncWithoutDetaching` dan `toggle` juga menerima map berisi
 id beserta kolom pivot masing-masing: `sync([1 => ['expires' => true], 2])`
 milik Laravel. Kolom itu ditulis ke baris id yang di-attach. Kedua sync juga
 menulisnya ke baris id yang sudah ter-attach, dan memuat id itu di `updated`
-bila barisnya berubah. Key dari map yang dibaca dari JSON berupa string: parse
-dulu untuk tabel yang id-nya angka.
+bila barisnya berubah. Key dari map yang dibaca dari JSON berupa string, yang
+menunjuk id yang sama.
 
 Dalam JSON, pivot yang memiliki `created_at` memuat kolom itu dan `updated_at`
 sebagai tanggal (`2026-01-02T03:04:05.000000Z`), sama seperti timestamp sebuah
