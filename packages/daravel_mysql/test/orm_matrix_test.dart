@@ -71,6 +71,8 @@ import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
 import '../../daravel/test/database/schema_texts_test.dart'
     show schemaTextTests;
+import '../../daravel/test/database/schema_types_test.dart'
+    show schemaTypeTests;
 import '../../daravel/test/database/through_soft_deletes_test.dart'
     show throughSoftDeletesTests;
 import '../../daravel/test/database/statement_stacking_test.dart'
@@ -127,6 +129,7 @@ void main() {
   group('raw values', () => rawValueTests(open));
   group('a query in each dialect', () => queryDialectTests(open));
   group('texts in a migration', () => schemaTextTests(open));
+  group('types in a migration', () => schemaTypeTests(open));
   group('rows of Laravel', () => laravelRowsTests(open));
   group('through what is deleted', () => throughSoftDeletesTests(open));
   group('one of many', () => oneOfManyTests(open));

@@ -1644,6 +1644,32 @@ tambahkan kolom dengan tipe baru, isi, biarkan aplikasi memakainya, lalu hapus
 kolom lama di deploy berikutnya; atau jalankan dengan
 `DB_STATEMENT_CACHE_SIZE=0` selama perubahan itu.
 
+### Tipe yang bergantung pada database
+<!-- sha256:868ae382eba6 -->
+
+Seperti di Laravel, baris migration yang sama membuat tipe yang berbeda di
+tiap database:
+
+| Migration | PostgreSQL | MySQL | MariaDB | SQLite |
+| --- | --- | --- | --- | --- |
+| `table.float('ratio')` | `FLOAT(53)`: double | `FLOAT(53)`: double | `FLOAT(53)`: double | `FLOAT`: double |
+| `table.float('ratio', precision: 24)` | Presisi tunggal, sekitar tujuh digit | Presisi tunggal | Presisi tunggal | `FLOAT`: double |
+| `table.uuid('id')`, `foreignUuid`, `uuidMorphs` | `UUID` | `CHAR(36)` | `UUID` sejak 10.7 dengan driver `mariadb`, selain itu `CHAR(36)` | `VARCHAR(36)` |
+| `table.date('day').useCurrent()` | `DEFAULT CURRENT_DATE` | `DEFAULT (CURDATE())`, sejak 8.0.13 | `DEFAULT (CURDATE())` | `DEFAULT CURRENT_DATE` |
+
+Kolom `UUID` menolak teks yang bukan UUID, dan mengembalikan UUID yang ditulis
+dengan huruf besar dalam huruf kecil. Di MariaDB kolom ini tidak bisa menjadi
+foreign key ke id `CHAR(36)`: untuk tabel yang dibuat dengan driver `mysql`,
+atau sebelum Daravel 1.35, tulis kolomnya sama seperti id itu:
+
+```dart
+await schema.create('orders', (table) {
+  table.id();
+  table.char('user_id', length: 36);
+  table.foreign(['user_id']).references('id').on('users');
+});
+```
+
 ### Kolom generated
 <!-- sha256:f27003ab84fe -->
 

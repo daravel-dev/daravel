@@ -1519,6 +1519,31 @@ add a column of the new type, fill it, let the application use it, and drop
 the old one in a later deploy; or run with `DB_STATEMENT_CACHE_SIZE=0` during
 the change.
 
+### Types that depend on the database
+
+As in Laravel, the same line of a migration makes another type here and
+there:
+
+| Migration | PostgreSQL | MySQL | MariaDB | SQLite |
+| --- | --- | --- | --- | --- |
+| `table.float('ratio')` | `FLOAT(53)`: a double | `FLOAT(53)`: a double | `FLOAT(53)`: a double | `FLOAT`: a double |
+| `table.float('ratio', precision: 24)` | Single precision, about seven digits | Single precision | Single precision | `FLOAT`: a double |
+| `table.uuid('id')`, `foreignUuid`, `uuidMorphs` | `UUID` | `CHAR(36)` | `UUID` from 10.7 with the `mariadb` driver, else `CHAR(36)` | `VARCHAR(36)` |
+| `table.date('day').useCurrent()` | `DEFAULT CURRENT_DATE` | `DEFAULT (CURDATE())`, from 8.0.13 | `DEFAULT (CURDATE())` | `DEFAULT CURRENT_DATE` |
+
+A `UUID` column refuses a text that is no UUID and gives one written in
+capitals back in small letters. On MariaDB it takes no foreign key to a
+`CHAR(36)` id: for a table made with the `mysql` driver, or before Daravel
+1.35, write the column as that id is:
+
+```dart
+await schema.create('orders', (table) {
+  table.id();
+  table.char('user_id', length: 36);
+  table.foreign(['user_id']).references('id').on('users');
+});
+```
+
 ### Generated columns
 
 `virtualAs` and `storedAs` make a column generated, as in Laravel: the

@@ -22,6 +22,7 @@ final class SchemaBuilder {
   /// The grammar writing the DDL.
   final SchemaGrammar grammar;
   SqliteVersion? _sqliteVersion;
+  SchemaGrammar? _mariaDb;
 
   /// Whether this works on [connection] of [manager] (a `DatabaseManager`).
   @internal
@@ -58,7 +59,8 @@ final class SchemaBuilder {
       throw ArgumentError('Table [$table] must define at least one column.');
     }
     await _changing(() async {
-      for (final statement in grammar.compileCreate(blueprint)) {
+      final g = await _grammarFor(blueprint);
+      for (final statement in g.compileCreate(blueprint)) {
         await _executor.execute(statement);
       }
     });
@@ -82,8 +84,8 @@ final class SchemaBuilder {
   ) async {
     final blueprint = Blueprint(table, alter: true);
     define(blueprint);
-    final g = grammar;
     await _changing(() async {
+      final g = await _grammarFor(blueprint);
       if (g is SqliteSchemaGrammar) {
         final version = await _sqlite();
         if (g.requiresRebuild(blueprint, version)) {
@@ -298,6 +300,35 @@ final class SchemaBuilder {
         );
       }
     }
+  }
+
+  /// [grammar], or on MariaDB from 10.7 the one that writes its `UUID` type
+  /// for a [blueprint] with such a column (Laravel's
+  /// `MariaDbGrammar::typeUuid`). The server is asked for its version once,
+  /// and only for that.
+  Future<SchemaGrammar> _grammarFor(Blueprint blueprint) async {
+    final g = grammar;
+    if (g is! MySqlSchemaGrammar ||
+        g.dialect != .mariadb ||
+        g.nativeUuid ||
+        !blueprint.columns.any((column) => column.type == .uuid)) {
+      return g;
+    }
+    return _mariaDb ??= await _mariaDbGrammar(g);
+  }
+
+  Future<SchemaGrammar> _mariaDbGrammar(MySqlSchemaGrammar g) async {
+    final rows = await _executor.select('SELECT VERSION() AS v');
+    // MariaDB once announced itself as `5.5.5-10.x` to old clients.
+    final version = RegExp(r'^(?:5\.5\.5-)?(\d+)\.(\d+)')
+        .firstMatch('${rows.first['v']}');
+    if (version == null) {
+      return g;
+    }
+    final (major, minor) = (int.parse(version[1]!), int.parse(version[2]!));
+    return major > 10 || major == 10 && minor >= 7
+        ? MySqlSchemaGrammar(g.dialect, true)
+        : g;
   }
 
   Future<SqliteVersion> _sqlite() async {

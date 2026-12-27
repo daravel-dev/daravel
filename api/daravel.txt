@@ -1673,6 +1673,7 @@ ctor MySqlQueryGrammar.new const generative
 ctor MySqlQueryGrammar.new(0) optional SqlDialect = SqlDialect.mysql
 ctor MySqlSchemaGrammar.new const generative
 ctor MySqlSchemaGrammar.new(0) optional SqlDialect = SqlDialect.mysql
+ctor MySqlSchemaGrammar.new(1) optional bool = false
 ctor NestedWhere.new const generative
 ctor NestedWhere.new(0) required List<WhereClause>
 ctor NestedWhere.new(boolean:) optional String = 'AND'
@@ -5558,6 +5559,7 @@ member Blueprint.enumeration(0) required String
 member Blueprint.enumeration(1) required List<String>
 member Blueprint.float method -> ColumnDefinition
 member Blueprint.float(0) required String
+member Blueprint.float(precision:) optional int? = 53
 member Blueprint.foreign method -> ForeignKeyDefinition
 member Blueprint.foreign(0) required List<String>
 member Blueprint.foreign(name:) optional String?
@@ -11304,6 +11306,7 @@ member MySqlSchemaGrammar.foreignKeyBindings method -> List<Object?>
 member MySqlSchemaGrammar.foreignKeyBindings(0) required String
 member MySqlSchemaGrammar.literal method -> String
 member MySqlSchemaGrammar.literal(0) required Object?
+member MySqlSchemaGrammar.nativeUuid field final bool
 member MySqlSchemaGrammar.nullClause method -> String
 member MySqlSchemaGrammar.nullClause(0) required ColumnDefinition
 member MySqlSchemaGrammar.quoteClose getter -> String
