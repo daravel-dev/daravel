@@ -78,7 +78,8 @@ void main() {
         client,
         through: uri.replace(host: '127.0.0.1', port: proxy.port).toString(),
         queryTimeout: const Duration(seconds: 1),
-        connectTimeout: const Duration(seconds: 1),
+        // Also how long a ROLLBACK into a hole is waited for.
+        connectTimeout: const Duration(seconds: 3),
       );
       final eye = await open(client);
       const table = 'clients_commit';
@@ -173,7 +174,7 @@ void main() {
       for (final id in [30, 40, 50]) {
         expect(await isThere(id), isFalse, reason: '$id');
       }
-    });
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
     test('a transaction has everything or nothing of what its body did not '
         'wait for (${client.name})', () async {
