@@ -3347,9 +3347,13 @@ final class CompareRule extends Rule {
     final compared = context.root(target);
     final numeric = context.numeric || _decimalOf(context.value) != null;
     return {
-      'value': compared == null
-          ? context.displayName(target)
-          : _sizeOfTarget(context, numeric: numeric),
+      'value': switch (compared) {
+        null => context.displayName(target),
+        // Laravel's `getSize` counts the characters of PHP's text of it: `1`
+        // or none.
+        final bool compared => compared ? 1 : 0,
+        _ => _sizeOfTarget(context, numeric: numeric),
+      },
     };
   }
 
