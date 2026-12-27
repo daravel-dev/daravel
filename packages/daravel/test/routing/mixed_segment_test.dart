@@ -2,7 +2,8 @@ import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
 /// A segment is fixed text or one parameter. Both in one was registered as
-/// a path that no request has; it is refused, with the way to write it.
+/// fixed text, or as one parameter with a name nobody asks for
+/// (`id}-{token`); it is refused, with the way to write it.
 void main() {
   test('a parameter beside fixed text or another one is refused', () {
     for (final (path, segment) in [

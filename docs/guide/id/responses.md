@@ -969,8 +969,9 @@ di bawah 500.
 
 Dengan `APP_DEBUG=true` (tidak pernah di production: boot menolaknya
 dengan `APP_ENV=production`), exception yang bukan exception HTTP
-mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept:
-text/html`, bukan request JSON) melihat:
+mendapat halaman error, seperti Ignition di Laravel. Browser (`Accept` menyebut
+`text/html`, dan JSON bukan yang paling diinginkannya menurut `q` lalu urutan)
+melihat:
 
 - exception dan pesannya, serta frame stack trace, frame aplikasi
   dipisahkan dari frame framework, masing-masing dengan 15 baris source di

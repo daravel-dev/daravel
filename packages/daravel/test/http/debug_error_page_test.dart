@@ -171,7 +171,7 @@ void main() {
               (Request request) => throw StateError('in a short one'),
             );
             router.get(
-              '/pair/{id}-{token}',
+              '/pair/{token}',
               (Request request) => throw StateError('in a pair'),
             );
             router.get(
@@ -333,10 +333,16 @@ void main() {
           reason: '$accept',
         );
       }
-      // A client that takes both asks for JSON.
-      final both = await TestClient(await app())
-          .get('/boom', headers: {'accept': 'text/html, application/json'});
-      expect(both.headers.first('content-type'), 'application/json');
+      // A client that takes both gets the one it prefers.
+      for (final (accept, type) in [
+        ('application/json, text/html', 'application/json'),
+        ('text/html;q=0.5, application/json', 'application/json'),
+        ('text/html, application/json', 'text/html; charset=utf-8'),
+      ]) {
+        final both = await TestClient(await app())
+            .get('/boom', headers: {'accept': accept});
+        expect(both.headers.first('content-type'), type, reason: accept);
+      }
     });
 
     test('the solutions of the error, of the registered providers and the '

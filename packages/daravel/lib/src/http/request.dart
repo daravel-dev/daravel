@@ -25,6 +25,7 @@ import '../validation/php_compare.dart';
 import '../validation/rule_plan.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
+import 'accept.dart';
 import 'body_chunks.dart';
 import 'body_limit_refusal.dart' show BodyLimitArrival;
 import 'body_type.dart';
@@ -920,22 +921,37 @@ final class Request {
   /// Whether the body is JSON.
   bool get isJson => BodyType.of(headers.contentType).isJson;
 
-  /// Whether the client expects a JSON response.
-  bool get expectsJson {
-    final accept = (headers.first('accept') ?? '').toLowerCase();
-    if (accept.contains('/json') || accept.contains('+json')) {
-      return true;
-    }
-    // Laravel's `ajax() && acceptsAnyContentType()`: an Inertia visit is an
-    // XHR that asks for HTML.
-    final first = accept.split(',').first.split(';').first.trim();
-    return headers.first('x-requested-with') == 'XMLHttpRequest' &&
-        (first.isEmpty || first == '*/*' || first == '*');
+  /// The types of `Accept`, the preferred one first.
+  List<String> get _acceptable => acceptableTypes(headers.all('accept'));
+
+  static bool _isJsonType(String? type) {
+    final lower = type?.toLowerCase() ?? '';
+    return lower.contains('/json') || lower.contains('+json');
   }
 
-  /// Whether the client accepts HTML.
+  /// Whether JSON is what the client prefers: the type `Accept` gives the
+  /// highest `q`, the first of several with the same.
+  bool get wantsJson => _isJsonType(_acceptable.firstOrNull);
+
+  /// Whether the client expects a JSON response: it [wantsJson], or it is a
+  /// script (`X-Requested-With: XMLHttpRequest`, without `X-PJAX`) that
+  /// takes any type.
+  bool get expectsJson {
+    final first = _acceptable.firstOrNull;
+    if (_isJsonType(first)) {
+      return true;
+    }
+    // Laravel's `ajax() && ! pjax() && acceptsAnyContentType()`: an Inertia
+    // visit is an XHR that asks for HTML.
+    return headers.first('x-requested-with') == 'XMLHttpRequest' &&
+        (first == null || first == '*/*' || first == '*') &&
+        const {null, '', '0'}.contains(headers.first('x-pjax'));
+  }
+
+  /// Whether `Accept` names HTML, in any place. Unlike Laravel's, false for
+  /// a client that takes any type (`*/*`, or no `Accept`) and names none.
   bool get acceptsHtml =>
-      (headers.first('accept') ?? '').toLowerCase().contains('text/html');
+      _acceptable.any((type) => type.toLowerCase() == 'text/html');
 
   /// Token from an `Authorization: Bearer <token>` header, the scheme in any
   /// case.

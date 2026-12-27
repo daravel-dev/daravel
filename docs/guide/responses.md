@@ -904,8 +904,8 @@ for a failed validation and for every `HttpException` below 500.
 
 With `APP_DEBUG=true` (never in production: the boot refuses it with
 `APP_ENV=production`), an exception that is not an HTTP one gets an error
-page, as Laravel's Ignition. A browser (`Accept: text/html`, not a JSON
-request) sees:
+page, as Laravel's Ignition. A browser (`Accept` names `text/html`, and JSON
+is not what it prefers, by `q` and then by order) sees:
 
 - the exception and its message, and the frames of the stack trace, the
   application's apart from the framework's, each with the 15 lines of

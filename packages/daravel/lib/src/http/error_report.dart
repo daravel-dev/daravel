@@ -413,7 +413,7 @@ final class ErrorReport {
     // (`/reset/{token}`), masked in the path and URL by their structure:
     // a segment or query value that is one, whole, and inside one only
     // when it is long enough not to hit an id, the port or `api` by
-    // chance (`/x/{id}-{token}`). Never a query key, the host or port.
+    // chance. Never a query key, the host or port.
     final secrets = <String>[
       for (final MapEntry(:key, :value) in request.routeParams.entries)
         if (isSensitiveKeyName(key) && value.isNotEmpty) value,
