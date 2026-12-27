@@ -8,6 +8,7 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
 import '../../daravel/test/database/support/odd_ends.dart';
+import 'support/trusted_makers.dart';
 
 /// The bodies of `support/odd_ends.dart`, as PostgreSQL and SQLite have them, on
 /// MySQL or MariaDB: `DARAVEL_TEST_MYSQL=mysql://user:password@host/db`.
@@ -23,6 +24,8 @@ void main() {
   }
   final uri = Uri.parse(url);
   final user = uri.userInfo.split(':');
+  // Some bodies make a trigger or a function.
+  setUpAll(trustMakersOfFunctions);
   oddEnds({
     'MySQL': () => DatabaseManager(
       DatabaseConfig(

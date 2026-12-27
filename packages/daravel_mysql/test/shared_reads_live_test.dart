@@ -11,6 +11,7 @@ import 'package:daravel_mysql/daravel_mysql.dart';
 import 'package:test/test.dart';
 
 import 'support/given_up.dart';
+import 'support/trusted_makers.dart';
 
 /// Short reads that share a connection (`DB_MYSQL_SHARED_READS`) on a real
 /// server, with more of them at once than connections. Every read asks for a
@@ -259,23 +260,7 @@ void main() {
 
   test('nobody waits long for a read that is slow this time: it is undone, and '
       'runs once more, alone', () async {
-    // MySQL writes a binary log by default, and then lets only an
-    // administrator make a function, or everybody after this.
-    if (environment['DARAVEL_TEST_MYSQL_ROOT'] case final root?
-        when root.isNotEmpty) {
-      final [name, word] = Uri.parse(root).userInfo.split(':');
-      final driver = MySqlDriver(
-        host: uri.host,
-        port: uri.port,
-        database: uri.path.substring(1),
-        username: name,
-        password: Uri.decodeComponent(word),
-        allowPublicKeyRetrieval: true,
-      );
-      await driver.connect();
-      await driver.unprepared('SET GLOBAL log_bin_trust_function_creators = 1');
-      await driver.close();
-    }
+    await trustMakersOfFunctions();
     for (final sql in [
       'DROP VIEW IF EXISTS ${table}_naps',
       'DROP FUNCTION IF EXISTS ${table}_nap',
