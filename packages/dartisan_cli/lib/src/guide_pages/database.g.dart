@@ -2197,9 +2197,13 @@ as far as the database folds it:
 
 | Database | SQL | Letters whose case is ignored |
 | :-- | :-- | :-- |
-| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, with the pattern as given | those the database's `LOWER()` folds |
+| PostgreSQL | `LOWER(column::text) LIKE LOWER(?)`, with the pattern as given | those the database's `LOWER()` folds |
 | MySQL, MariaDB | `LOWER(column) LIKE`, with the pattern in lower case | those the database's `LOWER()` folds |
 | SQLite | `LIKE`, with the pattern as given | only `A` to `Z` |
+
+A column that is no text, such as a number, a date or a `uuid`, is compared
+as its text on each of them, by `where('id', 'like', '12%')` too, which takes
+case as the database's `LIKE` does.
 
 On SQLite this is what Laravel 12 and 13 write. SQLite's built-in `LIKE`
 folds only ASCII letters, so `É` and `é` are different letters there: of

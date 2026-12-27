@@ -788,7 +788,7 @@ abstract class QueryGrammar {
           continue;
         }
       }
-      _name(cond.first, c);
+      _compared(cond.first, operator, c);
       _operator(operator, c);
       c._write(
         cond.isValue
@@ -797,6 +797,11 @@ abstract class QueryGrammar {
       );
     }
   }
+
+  /// Writes [column], a name or a [RawExpression], to compare it with
+  /// [operator].
+  void _compared(Object column, String operator, Compilation c) =>
+      _name(column, c);
 
   /// Writes whether [column], a name or a JSON selector, is null.
   @internal
@@ -854,8 +859,9 @@ abstract class QueryGrammar {
         :final value,
         :final escaped,
       ):
-        _name(column, c);
-        _operator(SqlTokens.compiledOperator(operator), c);
+        final compared = SqlTokens.compiledOperator(operator);
+        _compared(column, compared, c);
+        _operator(compared, c);
         switch (value) {
           case final RawExpression raw:
             c._write(c.raw(raw));
@@ -1798,6 +1804,25 @@ final class PostgresQueryGrammar extends QueryGrammar {
   String _jsonb(Object? value, Compilation c) => value is RawExpression
       ? c.raw(value)
       : '${c.bind(jsonEncode(value))}::jsonb';
+
+  /// A number, a date or a uuid has no `LIKE` here: its text is compared,
+  /// as in Laravel's `whereBasic`. What a JSON path gives is text already.
+  @override
+  void _compared(Object column, String operator, Compilation c) {
+    super._compared(column, operator, c);
+    if (operator != '=' && operator.contains('LIKE') && column is String) {
+      c._write(_text(column));
+    }
+  }
+
+  /// The cast of the [column] to text; none for a JSON path.
+  static String _text(String column) => column.contains('->') ? '' : '::text';
+
+  /// The text of [column] in lower case, as [_compared].
+  @internal
+  @override
+  String caseInsensitiveLikeColumn(String column) =>
+      'LOWER($column${_text(column)})';
 
   /// [pattern] as given: [caseInsensitiveLikeOperand] lowers it in SQL.
   @internal

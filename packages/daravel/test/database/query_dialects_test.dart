@@ -111,6 +111,64 @@ void queryDialectTests(DatabaseOpener open) {
       expect((await post(1))['title'], 'p1');
     });
   });
+
+  group('LIKE on a column that is no text compares its text', () {
+    test('in a where', () async {
+      expect(await ids(posts().where('id', 'like', '1%')), [1, 10, 11, 12]);
+      expect(
+        await ids(posts().where('qd_posts.votes', 'not like', '%0')),
+        <Object?>[],
+      );
+      expect(await ids(posts().whereAny(['id', 'votes'], 'like', '12%')), [12]);
+    });
+
+    test('in a whereLike, with case and without', () async {
+      for (final caseSensitive in [false, true]) {
+        expect(
+          await ids(
+            posts().whereLike('id', '1_', caseSensitive: caseSensitive),
+          ),
+          [10, 11, 12],
+        );
+        expect(
+          await ids(
+            posts().whereNotLike('votes', '1%', caseSensitive: caseSensitive),
+          ),
+          [2, 3, 4, 5, 6, 7, 8, 9],
+        );
+      }
+    });
+
+    test('in a join', () async {
+      expect(
+        await db
+            .table('qd_posts')
+            .join(
+              'qd_posts as other',
+              (JoinBuilder join) => join
+                  .on('other.id', '=', 'qd_posts.id')
+                  .where('other.votes', 'like', '3%'),
+            )
+            .pluck('qd_posts.title'),
+        ['p3'],
+      );
+    });
+
+    test('and leaves what is text, at a JSON path too', () async {
+      expect(await ids(posts().where('title', 'like', 'p1%')), [1, 10, 11, 12]);
+      // An index into an array is a number, which a cast would take.
+      expect(await ids(posts().where('meta->tags[0]', 'like', 't1_')), [
+        10,
+        11,
+        12,
+      ]);
+      expect(await ids(posts().whereLike('meta->tags[0]', 'T1_')), [
+        10,
+        11,
+        12,
+      ]);
+    });
+  });
 }
 
 void main() => forEachDatabase(queryDialectTests);

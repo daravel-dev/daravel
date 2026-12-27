@@ -2360,7 +2360,7 @@ await DB.table('items').where('shop_id', 1).where('id', 7).update({'stock': 3});
 ```
 
 ## Mencocokkan pola
-<!-- sha256:1a7dfbba4330 -->
+<!-- sha256:feae048b6237 -->
 
 `whereLike(column, pattern)` menyimpan baris yang kolomnya cocok dengan pola
 `LIKE` (`%` untuk teks apa pun, `_` untuk satu karakter) dan mengabaikan
@@ -2368,9 +2368,13 @@ huruf besar-kecil, sejauh database melipatnya:
 
 | Database | SQL | Huruf yang besar-kecilnya diabaikan |
 | :-- | :-- | :-- |
-| PostgreSQL | `LOWER(column) LIKE LOWER(?)`, dengan pola apa adanya | huruf yang dilipat oleh `LOWER()` milik database |
+| PostgreSQL | `LOWER(column::text) LIKE LOWER(?)`, dengan pola apa adanya | huruf yang dilipat oleh `LOWER()` milik database |
 | MySQL, MariaDB | `LOWER(column) LIKE`, dengan pola dalam huruf kecil | huruf yang dilipat oleh `LOWER()` milik database |
 | SQLite | `LIKE`, dengan pola apa adanya | hanya `A` sampai `Z` |
+
+Kolom yang bukan teks, seperti angka, tanggal, atau `uuid`, dibandingkan
+sebagai teksnya di semua database itu, begitu juga dengan `where('id', 'like',
+'12%')`, yang membedakan huruf besar-kecil seperti `LIKE` milik database.
 
 Di SQLite inilah yang ditulis Laravel 12 dan 13. `LIKE` bawaan SQLite hanya
 melipat huruf ASCII, jadi `É` dan `é` adalah huruf yang berbeda di sana:
