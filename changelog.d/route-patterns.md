@@ -1,6 +1,7 @@
 ### Changed
 
 - Routing: a parameter whose constraint allows a slash takes several segments of the path, as in Laravel: `where('any', '.*')`, `whereIn('page', ['docs/start'])` and a router-wide `pattern` alike, with fixed text or parameters after it too, and `/{any}` with `.*` answers `/`. It took one segment, so the catch-all route of a single page application answered 404 below its first level. `router.url` keeps the slashes of such a value (`/app/a/b`, not `/app/a%2Fb`).
+- `router.url` and `router.has` find a route by its name in an index: a URL took longer the more routes there are (about 2 ms for the last of 20,000).
 
 ### Upgrade notes
 

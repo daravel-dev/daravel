@@ -724,9 +724,29 @@ final class Router {
     ];
   }
 
+  /// The routes [_named] finds, by name; filled by [compile].
+  Map<String, RouteEntry> _byName = const <String, RouteEntry>{};
+
+  /// The route named [name], which is no fallback. A route may be named
+  /// before the compile and renamed after it, so the index is only the
+  /// first place to look.
+  RouteEntry? _named(String name) {
+    final indexed = _byName[name];
+    if (indexed != null && indexed.routeName == name) {
+      return indexed;
+    }
+    for (final route in _routes) {
+      if (route.routeName == name) {
+        return route;
+      }
+    }
+    return null;
+  }
+
   void _compile(MiddlewareRegistry registry) {
     _trees.clear();
     final names = <String>{};
+    final byName = <String, RouteEntry>{};
     final all = compileOrder;
     _hasDomains = all.any((route) => route.domainPattern != null);
     _orderedFallbacks = [
@@ -744,6 +764,9 @@ final class Router {
       if (route.isFallback) {
         continue;
       }
+      if (name != null) {
+        byName[name] = route;
+      }
       final spanning = route.spanningPatterns(_patterns);
       for (final method in route.methods) {
         final tree = _trees.putIfAbsent(method, RadixTree<RouteEntry>.new);
@@ -755,6 +778,7 @@ final class Router {
         }
       }
     }
+    _byName = byName;
     _compiled = true;
   }
 
@@ -962,7 +986,7 @@ final class Router {
 
   /// Whether a route named [name] exists.
   bool has(String name) =>
-      _routes.any((route) => route.routeName == name) ||
+      _named(name) != null ||
       fallbackRoutes.any((route) => route.routeName == name);
 
   /// Generates a path for the named route, substituting [params] and
@@ -1000,10 +1024,8 @@ final class Router {
     Map<String, Object?> params,
     Map<String, Object?> query,
   ) {
-    final route = _routes.firstWhere(
-      (route) => route.routeName == name,
-      orElse: () => throw ArgumentError('Route [$name] is not defined.'),
-    );
+    final route =
+        _named(name) ?? (throw ArgumentError('Route [$name] is not defined.'));
     final segments = <String>[];
     final inPath = <String>{};
     for (final segment in RadixTree.splitPath(route.path)) {
