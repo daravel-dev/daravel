@@ -245,11 +245,24 @@ final class _DateArrayCodec extends _Codec {
   }
 }
 
+/// The [pg.DateTimeRange]s that were read from a `tstzrange`, which they do
+/// not say themselves, not from a `tsrange`.
+final Expando<bool> zonedRanges = Expando('tstzrange');
+
 /// A range with a bound that no [DateTime] can hold: the text of the whole
 /// range, `["2024-01-01 00:00:00",infinity)`, since a `DateRange` of
 /// `package:postgres` takes only dates.
 final class _DateRangeCodec extends _Codec {
   const _DateRangeCodec(super._element);
+
+  @override
+  FutureOr<Object?> decode(pg.EncodedValue input, pg.CodecContext context) {
+    final value = super.decode(input, context);
+    if (value is pg.DateTimeRange && _element == _timestamptz) {
+      zonedRanges[value] = true;
+    }
+    return value;
+  }
 
   // The flags in the first byte. A bound that is there follows as its length
   // and its bytes, the lower one first.

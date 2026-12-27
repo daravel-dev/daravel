@@ -238,7 +238,7 @@ timestamp (dan `deleted_at` dengan soft delete), serta relasi yang sudah
 dimuat: model terkait yang sama, dalam map milik salinan sendiri.
 
 ### Serialisasi
-<!-- sha256:08dcb1876d8d -->
+<!-- sha256:c92fd7e6c6bf -->
 
 `hidden:` dan `visible:` menentukan apa yang ditulis `toJson`, seperti
 `$hidden` dan `$visible`, dan `appends:` menambahkan accessor ke dalamnya.
@@ -269,6 +269,18 @@ JSON sebagai teks, seperti yang diberikan PDO (`2024-01-02 10:20:30`); kolom
 yang di-cast serta `created_at`, `updated_at`, dan `deleted_at` yang ditulis
 model, di setiap database dan tanpa cast, memakai ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
+
+Kolom bertipe yang hanya ada di PostgreSQL masuk ke JSON sebagai teks yang
+ditampilkan `::text`, seperti yang diberikan PDO: `timetz`, `interval`, `bit`,
+`xml`, range (`[1,5)`), `point` (`(1,2)`) dan bentuk geometri lain, `tsvector`,
+enum yang dibuat dengan `CREATE TYPE`, dan `citext`. Di Dart nilainya objek dari
+`package:postgres` (`IntRange`, `Point`, `UndecodedBytes`), kecuali model
+meng-cast kolom itu: `Cast.string` membaca teksnya, `EnumCast` enum-nya.
+Sebagian tidak punya teks sendiri di sana, dan jawaban yang memuatnya gagal:
+`money`, yang jumlah desimalnya bergantung pada `lc_monetary` server, array dari
+tipe-tipe ini, composite, dan tipe extension yang disimpan sebagai byte
+(`hstore`, `geometry`). Sembunyikan kolom seperti itu, atau pilih teksnya:
+`selectRaw('price::text AS price')`.
 
 Model yang ditemui lagi lewat relasinya sendiri yang sudah dimuat (post dengan
 author-nya, author dengan post-nya) ditulis di sana dengan atribut dan

@@ -8,7 +8,7 @@ import 'package:timezone/timezone.dart' as tz;
 import '../../foundation/clock.dart';
 import '../../foundation/untrusted_json.dart';
 import '../../foundation/wall_clock.dart';
-import '../postgres/pg_time_text.dart';
+import '../postgres/pg_value_text.dart';
 import '../postgres_infinity.dart';
 import '../query_executor.dart';
 
@@ -252,7 +252,7 @@ final class StringCast extends Cast {
   /// The string cast; use [Cast.string].
   const StringCast();
   @override
-  Object? get(Object? raw) => raw is String? ? raw : pgTimeText(raw) ?? '$raw';
+  Object? get(Object? raw) => raw is String? ? raw : pgValueText(raw) ?? '$raw';
   @override
   Object? set(Object? value) => get(value);
 }
@@ -1132,8 +1132,10 @@ final class EnumCast<E extends Enum> extends Cast {
     if (raw == null || raw is E) {
       return raw;
     }
+    // An enum of PostgreSQL's own arrives in bytes.
+    final name = pgValueText(raw) ?? '$raw';
     for (final value in values) {
-      if (value.name == '$raw') {
+      if (value.name == name) {
         return value;
       }
     }

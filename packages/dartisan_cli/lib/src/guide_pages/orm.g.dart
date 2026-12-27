@@ -257,6 +257,17 @@ database and without a cast, the `created_at`, `updated_at` and
 `deleted_at` the model writes are ISO-8601
 (`2024-01-02T10:20:30.000000Z`).
 
+A column of a type that only PostgreSQL has goes to JSON as the text that
+`::text` shows, as PDO gives it: a `timetz`, an `interval`, a `bit`, an `xml`,
+a range (`[1,5)`), a `point` (`(1,2)`) and the other shapes, a `tsvector`, an
+enum made with `CREATE TYPE` and a `citext`. In Dart it is an object of
+`package:postgres` (`IntRange`, `Point`, `UndecodedBytes`), unless the model
+casts it: `Cast.string` reads the text, `EnumCast` the enum. Some have no text
+of their own there, and an answer with one fails: a `money`, whose decimals
+depend on the server's `lc_monetary`, an array of these types, a composite, and
+an extension's type that is kept in bytes (`hstore`, `geometry`). Hide such a
+column, or select its text: `selectRaw('price::text AS price')`.
+
 A model that its own loaded relations lead back to (a post with its author, the
 author with its posts) is written there with its attributes and appends, without
 its relations, as in Laravel.

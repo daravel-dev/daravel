@@ -17,7 +17,7 @@ import '../../http/request.dart';
 import '../../http/response.dart';
 import '../column_rows.dart';
 import '../database_manager.dart';
-import '../postgres/pg_time_text.dart';
+import '../postgres/pg_value_text.dart';
 import '../query/query_ast.dart';
 import '../query_executor.dart';
 import '../result_buffer.dart';
@@ -2777,7 +2777,7 @@ abstract base class Model extends _ModelHooks {
     },
     Iterable<Object?>() => [for (final item in value) _serialize(item)],
     null || String() || num() || bool() => value,
-    _ => pgTimeText(value) ?? value,
+    _ => pgValueText(value) ?? value,
   };
 
   @override
