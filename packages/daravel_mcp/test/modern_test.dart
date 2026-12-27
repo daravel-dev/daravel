@@ -868,6 +868,48 @@ void main() {
       }
     });
 
+    test('and a transaction it was in is rolled back', () async {
+      final left = Completer<void>();
+      final ended = Completer<void>();
+      final app = buildApp(
+        server: McpServerDefinition(
+          name: 'notes',
+          tools: [
+            McpServerTool.from(
+              name: 'write',
+              description: 'Writes a note, and waits before it commits.',
+              handle: (input, context) async {
+                try {
+                  await DB.transaction(() async {
+                    await DB.table('notes').insert({'body': 'half done'});
+                    context.progress(1);
+                    await left.future;
+                  });
+                } finally {
+                  ended.complete();
+                }
+                return 'done';
+              },
+            ),
+          ],
+        ),
+      );
+      await app.boot();
+      addTearDown(app.shutdown);
+      await app.run(
+        () => Schema.create('notes', (table) => table.string('body')),
+      );
+      final response = await app.handle(
+        _request(_tool('write', meta: {'progressToken': 1})),
+      );
+      final reader = EventReader((response.body as StreamBody).stream);
+      await reader.waitFor(() => reader.events.isNotEmpty);
+      await reader.cancel();
+      left.complete();
+      await ended.future;
+      expect(await app.run(() => DB.table('notes').count()), 0);
+    });
+
     // The same paragraphs, with a real client that goes away.
     test('over a socket, too', () async {
       final engine = ServerEngine(
