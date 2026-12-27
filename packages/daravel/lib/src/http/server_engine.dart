@@ -716,7 +716,8 @@ final class ServeOptions {
 
   /// The most headers a request may have (`HTTP_MAX_HEADERS`,
   /// [defaultMaxHeaders]), a header sent several times counting each
-  /// time; refused like [maxHeaderBytes]. `null` (`0`) sets no limit.
+  /// time; refused like [maxHeaderBytes]. Of a request with more `dart:io` is
+  /// given no more than that many to read. `null` (`0`) sets no limit.
   final int? maxHeaders;
 
   /// Whether every request is logged at `info` when it ends (method, path,
@@ -2225,6 +2226,7 @@ final class ServerEngine {
         connections: _connections,
         onFirst: (connection) => socket.heard(connection),
         idleTimeout: options.idleTimeout,
+        maxHeaders: options.maxHeaders,
       ),
     );
     if (_stopping) {
@@ -3119,6 +3121,12 @@ final class ServerEngine {
     final connection = RequestFramingSocket.handing;
     final number = connection?.number ?? 0;
     (connection ?? RequestFramingSocket.of(httpRequest))?.gives();
+    if (RequestFraming.hadTooManyHeaders(httpRequest)) {
+      // Nothing behind its head is read any more: refused before any request
+      // is shed, which would keep the connection.
+      _refuseHeaders(httpRequest, 'more than ${options.maxHeaders} headers');
+      return;
+    }
     if (RequestFraming.isRefused(httpRequest)) {
       // Its body framing is ambiguous (a `Transfer-Encoding: chunked`
       // next to a `Content-Length`, or `chunked` named twice) and was

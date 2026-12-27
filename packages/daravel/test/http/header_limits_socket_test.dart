@@ -21,7 +21,7 @@ void main() {
 
   late bool reached;
 
-  Future<ServerEngine> serve(ServeOptions options) async {
+  Future<ServerEngine> serve(ServeOptions options, {LogHandler? log}) async {
     reached = false;
     final app = Application.configure(basePath: Directory.systemTemp.path)
         .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
@@ -46,7 +46,9 @@ void main() {
       app,
       options,
       kernel: app.kernel,
-      logger: Logger(minimumLevel: .critical),
+      logger: log == null
+          ? Logger(minimumLevel: .critical)
+          : Logger(handlers: [log]),
     );
     await engine.start();
     addTearDown(engine.stop);
@@ -155,6 +157,47 @@ void main() {
       status(await send(engine, [('x-a', '1'), ('x-a', '2'), ('x-a', '3')])),
       431,
     );
+  });
+
+  test('a head with more headers than that is refused as one, whatever they '
+      'are', () async {
+    if (dartIoOnly(
+          'relic_native refuses a request head over 16 KiB or 128 header fields itself (431)',
+        )
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
+    final log = MemoryHandler();
+    final engine = await serve(options(maxHeaders: 3), log: log);
+    for (final more in [
+      const <(String, String)>[],
+      const [('content-type', 'a/b'), ('content-type', 'c/d')],
+      const [('host', 'y')],
+      const [('transfer-encoding', 'chunked')],
+      const [('content-length', '3')],
+      const [('connection', 'upgrade'), ('upgrade', 'h2c')],
+      const [('connection', 'upgrade'), ('upgrade', 'websocket')],
+    ]) {
+      final reply = await send(engine, [
+        ...more,
+        for (var i = 0; i < 20000; i++) ('x-$i', '1'),
+      ]);
+      expect(status(reply), 431, reason: '$more');
+      expect(reply.toLowerCase(), contains('connection: close'));
+      expect(reached, isFalse);
+    }
+    if (onNativeCore) {
+      return; // It refuses them by itself, without a line in the log.
+    }
+    final refusals = log.matching(LogLevel.warning);
+    expect(refusals, isNotEmpty);
+    for (final record in refusals) {
+      expect(
+        record.message,
+        startsWith('Request headers too large: more than 3 headers; '),
+      );
+    }
   });
 
   test('null limits (HTTP_MAX_HEADER_*=0) turn the checks off', () async {

@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import 'support/engine.dart';
+
 /// A client may send its next request before it has read the last answer
 /// (RFC 9112 §9.3.2), and gets the answers in the order of its requests:
 /// also when one of them is refused, whatever the server is still doing for
@@ -192,6 +194,35 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 1));
       }
     }
+  });
+
+  test('a head with too many headers is refused as one, and its connection '
+      'closed: nothing behind it is read', () async {
+    if (dartIoOnly('the native engine reads what is behind such a head')
+        case final why?) {
+      markTestSkipped(why);
+      return;
+    }
+    final other = await Socket.connect('127.0.0.1', engine.port!);
+    addTearDown(other.destroy);
+    hold = Completer<void>();
+    other.write(held);
+    while (engine.inFlight == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    final socket = await Socket.connect('127.0.0.1', engine.port!);
+    addTearDown(socket.destroy);
+    final answers = _Answers(socket);
+    socket.write(
+      'GET /quick HTTP/1.1\r\nHost: a\r\n'
+      '${[for (var i = 0; i < 100; i++) 'X-$i: 1\r\n'].join()}\r\n$get',
+    );
+    expect((await answers.next('GET')).status, 431);
+    await expectLater(
+      answers._bytes.moveNext().timeout(const Duration(seconds: 10)),
+      completion(isFalse),
+    );
+    hold.complete();
   });
 }
 
