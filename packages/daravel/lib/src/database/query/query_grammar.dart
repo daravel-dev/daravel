@@ -65,14 +65,15 @@ final class Compilation {
 
   /// Writes the placeholders of [values] with `, ` between them. As one
   /// piece where they are `?` or `$n`: how many there are, and above it the
-  /// number of the first, or 0 when they have none.
+  /// number of the first, or 0 when they have none; not with a
+  /// [RawExpression] among them.
   void _bindAll(List<Object?> values) {
-    if (!grammar._keepsSelects) {
+    if (!grammar._keepsSelects || values.any(_isSql)) {
       for (var i = 0; i < values.length; i++) {
         if (i > 0) {
           _write(', ');
         }
-        _write(bind(values[i]));
+        _write(grammar._value(values[i], this));
       }
       return;
     }
@@ -81,6 +82,8 @@ final class Compilation {
     _add((numbered ? first * _listBound : 0) + values.length);
     bindings.addAll(values);
   }
+
+  static bool _isSql(Object? value) => value is RawExpression;
 
   /// More values than a list can have.
   static const int _listBound = 0x100000000;
@@ -888,9 +891,9 @@ abstract class QueryGrammar {
         c
           .._write(wrap(column))
           .._write(not ? ' NOT BETWEEN ' : ' BETWEEN ')
-          .._write(c.bind(from))
+          .._write(_value(from, c))
           .._write(' AND ')
-          .._write(c.bind(to));
+          .._write(_value(to, c));
       case NestedWhere(:final wheres, :final not):
         c._write(not ? 'NOT (' : '(');
         _wheres(wheres, c);
@@ -907,7 +910,7 @@ abstract class QueryGrammar {
       ):
         c._write(datePart(part, wrap(column)));
         _operator(SqlTokens.operator(operator), c);
-        c._write(c.bind(value));
+        c._write(_value(value, c));
       case JsonWhere(
         :final column,
         :final kind,
@@ -943,7 +946,7 @@ abstract class QueryGrammar {
       } else {
         _name(having.column!, c);
         _operator(SqlTokens.operator(having.operator!), c);
-        c._write(c.bind(having.value));
+        c._write(_value(having.value, c));
       }
     }
   }
@@ -1521,6 +1524,8 @@ abstract class QueryGrammar {
     return c._finish();
   }
 
+  /// [value] bound, or the SQL of a [RawExpression] as it is, as Laravel's
+  /// `Grammar::parameter()`.
   String _value(Object? value, Compilation c) =>
       value is RawExpression ? c.raw(value) : c.bind(value);
 
@@ -1602,10 +1607,13 @@ final class SqliteQueryGrammar extends QueryGrammar {
     Compilation c,
   ) {
     // Through json() so that true, a map and a string keep their JSON type.
-    final pairs = values.map(
-      (v) =>
-          "'${QueryGrammar.jsonPath(v.$1)}', json(${c.bind(jsonEncode(v.$2))})",
-    );
+    final pairs = values.map((v) {
+      final value = switch (v.$2) {
+        final RawExpression raw => c.raw(raw),
+        final other => 'json(${c.bind(jsonEncode(other))})',
+      };
+      return "'${QueryGrammar.jsonPath(v.$1)}', $value";
+    });
     return "json_set(ifnull($column, '{}'), ${pairs.join(', ')})";
   }
 
@@ -1649,7 +1657,7 @@ final class SqliteQueryGrammar extends QueryGrammar {
         ? target
         : "$target, '${QueryGrammar.jsonPath(path)}'";
     if (kind == 'length') {
-      return 'json_array_length($json) $operator ${c.bind(value)}';
+      return 'json_array_length($json) $operator ${_value(value, c)}';
     }
     final candidate = value is Map || value is List
         ? jsonDecode(jsonEncode(value))
@@ -1683,7 +1691,7 @@ final class SqliteQueryGrammar extends QueryGrammar {
       num() =>
         "$each.value = ${c.bind(value)} AND $each.type IN ('integer', 'real')",
       String() => "$each.value = ${c.bind(value)} AND $each.type = 'text'",
-      _ => '$each.value = ${c.bind(value)}',
+      _ => '$each.value = ${_value(value, c)}',
     };
     // A CASE, so that text which is no JSON of its own is never read as it.
     String all(String expected, List<String> conditions) => conditions.isEmpty
@@ -1766,10 +1774,15 @@ final class PostgresQueryGrammar extends QueryGrammar {
     for (final (path, value) in values) {
       // Quoted: a bare `null` in an array literal is NULL.
       final keys = _keys(path).map((key) => '"$key"').join(',');
-      sql = "jsonb_set($sql, '{$keys}', ${c.bind(jsonEncode(value))}::jsonb)";
+      sql = "jsonb_set($sql, '{$keys}', ${_jsonb(value, c)})";
     }
     return sql;
   }
+
+  /// [value] as a `jsonb`, which a [RawExpression] has to be itself.
+  String _jsonb(Object? value, Compilation c) => value is RawExpression
+      ? c.raw(value)
+      : '${c.bind(jsonEncode(value))}::jsonb';
 
   /// [pattern] as given: [caseInsensitiveLikeOperand] lowers it in SQL.
   @internal
@@ -1837,10 +1850,9 @@ final class PostgresQueryGrammar extends QueryGrammar {
     if (kind == 'length') {
       // A JSON null has no length: PostgreSQL would refuse the whole query.
       return "jsonb_array_length(nullif(($json)::jsonb, 'null')) "
-          '$operator ${c.bind(value)}';
+          '$operator ${_value(value, c)}';
     }
-    final candidate = c.bind(jsonEncode(value));
-    return '${not ? 'NOT ' : ''}(($json)::jsonb @> $candidate::jsonb)';
+    return '${not ? 'NOT ' : ''}(($json)::jsonb @> ${_jsonb(value, c)})';
   }
 
   @override
@@ -1934,7 +1946,7 @@ final class MySqlQueryGrammar extends QueryGrammar {
         // MariaDB has no `cast(? as json)`; both read this as JSON.
         final List<Object?> list => _jsonValue(c.bind(jsonEncode(list))),
         final Map<Object?, Object?> map => _jsonValue(c.bind(jsonEncode(map))),
-        final other => c.bind(other),
+        final other => _value(other, c),
       };
       return "'${QueryGrammar.jsonPath(v.$1)}', $value";
     });
@@ -1997,10 +2009,12 @@ final class MySqlQueryGrammar extends QueryGrammar {
         : (wrap(column), const <String>[]);
     final at = path.isEmpty ? '' : ", '${QueryGrammar.jsonPath(path)}'";
     if (kind == 'length') {
-      return 'JSON_LENGTH($target$at) $operator ${c.bind(value)}';
+      return 'JSON_LENGTH($target$at) $operator ${_value(value, c)}';
     }
     // `prepareBindingForJsonContains`: a JSON document, not a value.
-    final candidate = c.bind(jsonEncode(value));
+    final candidate = value is RawExpression
+        ? c.raw(value)
+        : c.bind(jsonEncode(value));
     return '${not ? 'NOT ' : ''}JSON_CONTAINS($target, $candidate$at)';
   }
 

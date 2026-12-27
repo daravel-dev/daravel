@@ -64,6 +64,7 @@ import '../../daravel/test/database/plain_find_test.dart' show plainFindTests;
 import '../../daravel/test/database/query_findings_test.dart'
     show queryFindingTests;
 import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
+import '../../daravel/test/database/raw_values_test.dart' show rawValueTests;
 import '../../daravel/test/database/relation_without_key_test.dart'
     show relationWithoutKeyTests;
 import '../../daravel/test/database/through_soft_deletes_test.dart'
@@ -119,6 +120,7 @@ void main() {
   group('writes keep to the query', () => limitedWriteTests(open));
   group('bulk increments', () => bulkIncrementTests(open));
   group('pivot values', () => pivotValueTests(open));
+  group('raw values', () => rawValueTests(open));
   group('rows of Laravel', () => laravelRowsTests(open));
   group('through what is deleted', () => throughSoftDeletesTests(open));
   group('one of many', () => oneOfManyTests(open));

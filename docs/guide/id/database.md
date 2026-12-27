@@ -2435,7 +2435,7 @@ kelas karakter `GLOB`. MySQL 8.4 menjawab dengan peringatan deprecation
 besar-kecil di SQLite dan di collation bawaan MySQL dan MariaDB.
 
 ## Nama kolom dari input
-<!-- sha256:d5f2c08ec191 -->
+<!-- sha256:b34ca2e1e567 -->
 
 Nilai masuk ke binding; nama kolom masuk ke teks SQL, di-quote oleh
 grammar, yang menolak karakter yang tidak semestinya ada di sebuah nama.
@@ -2471,6 +2471,19 @@ method `*Raw` menyisipkan SQL-nya apa adanya; `RawExpression.sql` adalah
 `SqlFragment`, sebuah `String` yang hanya dibuat oleh framework. Kedua tipe
 ini bukan jaminan terhadap injection: nilai tetap masuk ke binding, yang
 diperiksa oleh `no_sql_string_interpolation`.
+
+`DB.raw(...)` juga bisa dipakai di tempat sebuah kondisi atau penulisan
+menerima nilai, dengan binding-nya sendiri:
+
+```dart
+await DB.table('users').whereBetween('votes', 1, DB.raw('? * 2', [limit])).get();
+await DB.table('users').whereMonth('born_at', DB.raw('MONTH(CURRENT_DATE)')).get();
+await DB.table('users').update({'meta->votes': DB.raw('votes + 1')});
+```
+
+Begitu juga nilai `having` dan `whereJsonLength`, serta salah satu nilai
+`whereIn`. Untuk path JSON dan di `whereJsonContains`, PostgreSQL menerima
+`jsonb`: `DB.raw('to_jsonb(votes + 1)')`.
 
 ## Kolom JSON
 <!-- sha256:36f9beca4bb8 -->

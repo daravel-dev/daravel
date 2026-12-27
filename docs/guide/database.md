@@ -2292,6 +2292,19 @@ a `SqlFragment`, a `String` that only the framework makes. Neither type is
 a guarantee against injection: values belong in bindings, which
 `no_sql_string_interpolation` checks.
 
+`DB.raw(...)` can also stand where a condition or a write takes a value, with
+bindings of its own:
+
+```dart
+await DB.table('users').whereBetween('votes', 1, DB.raw('? * 2', [limit])).get();
+await DB.table('users').whereMonth('born_at', DB.raw('MONTH(CURRENT_DATE)')).get();
+await DB.table('users').update({'meta->votes': DB.raw('votes + 1')});
+```
+
+So can the value of `having` and `whereJsonLength` and one of `whereIn`. Of a
+JSON path and in `whereJsonContains` PostgreSQL takes a `jsonb`:
+`DB.raw('to_jsonb(votes + 1)')`.
+
 ## JSON columns
 
 `->` reads and writes inside a JSON column, on every driver:
