@@ -169,6 +169,19 @@ void queryDialectTests(DatabaseOpener open) {
       ]);
     });
   });
+
+  test('an offset without a limit skips rows', () async {
+    expect(await ids(posts().offset(9)), [10, 11, 12]);
+    expect(await posts().orderBy('id').offset(11).exists(), true);
+    expect(await posts().orderBy('id').offset(12).exists(), false);
+    final both = posts()
+        .select(['id'])
+        .where('id', '<', 4)
+        .union(posts().select(['id']).where('id', '>', 10))
+        .orderBy('id')
+        .offset(3);
+    expect([for (final row in await both.get()) row['id']], [11, 12]);
+  });
 }
 
 void main() => forEachDatabase(queryDialectTests);

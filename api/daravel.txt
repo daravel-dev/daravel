@@ -15811,6 +15811,10 @@ member SqliteDriver.transaction method <T> -> Future<T>
 member SqliteDriver.transaction(0) required Future<T> Function(QueryExecutor)
 member SqliteDriver.unprepared method -> Future<void>
 member SqliteDriver.unprepared(0) required String
+member SqliteQueryGrammar.compileLimitOffset method -> String
+member SqliteQueryGrammar.compileLimitOffset(0) required int?
+member SqliteQueryGrammar.compileLimitOffset(1) required int?
+member SqliteQueryGrammar.compileLimitOffset(2) required Compilation
 member SqliteQueryGrammar.compileUpsert method -> CompiledQuery
 member SqliteQueryGrammar.compileUpsert(0) required String
 member SqliteQueryGrammar.compileUpsert(1) required List<Map<String, Object?>>

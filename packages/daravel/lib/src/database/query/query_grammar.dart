@@ -993,7 +993,8 @@ abstract class QueryGrammar {
     }
   }
 
-  /// `LIMIT`/`OFFSET` fragment (MySQL needs a limit when offset is given).
+  /// `LIMIT`/`OFFSET` fragment (MySQL and SQLite need a limit when offset is
+  /// given).
   String compileLimitOffset(int? limit, int? offset, Compilation c) {
     final buffer = StringBuffer();
     if (limit != null) {
@@ -1640,6 +1641,14 @@ final class SqliteQueryGrammar extends QueryGrammar {
 
   @override
   SqlDialect get dialect => SqlDialect.sqlite;
+
+  @override
+  String compileLimitOffset(int? limit, int? offset, Compilation c) {
+    if (limit == null && offset != null) {
+      return ' LIMIT -1 OFFSET ${c.bind(offset)}';
+    }
+    return super.compileLimitOffset(limit, offset, c);
+  }
 
   @override
   String wrapUnion(String sql) => 'SELECT * FROM ($sql)';
