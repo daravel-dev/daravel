@@ -157,7 +157,7 @@ yang berbeda dari pesan server.
   menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
-<!-- sha256:dd1f489e341e -->
+<!-- sha256:6487185e533c -->
 
 - **Perbandingan:** `gt`, `gte`, `lt`, dan `lte` menerima angka jika nilainya
   numerik, atau field lain dengan tipe yang sama. Angka dibandingkan sebagai
@@ -208,6 +208,8 @@ yang berbeda dari pesan server.
   panjang), `url:https` atau `url:ftp,sftp` skema yang disebut. `uuid` menerima
   UUID apa pun, termasuk UUID nil dan GUID lama; `uuid:4` hanya UUID versi itu
   (1 sampai 8), `uuid:0` UUID nil, dan `uuid:max` UUID yang semuanya `f`.
+- **Parameter yang memuat koma** ditulis dalam tanda kutip ganda, seperti di
+  Laravel: `in:"merah, tua",biru`. Tanda kutip di dalamnya ditulis dua kali.
 - **Parameter yang tidak dikenal sebuah rule** (`alpha:asci`) diabaikan, seperti
   di Laravel; `dartisan lint` melaporkannya.
 - **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
@@ -644,7 +646,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Apa yang diterima sebuah rule
-<!-- sha256:64727a3ac5b2 -->
+<!-- sha256:581589d096fe -->
 
 Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
 batas yang diketahui:
@@ -654,7 +656,9 @@ batas yang diketahui:
   pesannya menyebut apa yang dikirim, untuk list "items". Laravel mengukur
   panjang angka itu sebagai teks, sehingga `min:1` menerima `0` di sana, dan
   menulis "characters" kecuali field-nya punya rule untuk tipenya. `true`,
-  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu.
+  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu. Batas
+  `min`, `max`, `size`, dan `between` adalah angka Dart, jadi sekitar 16
+  digitnya yang dihitung; Laravel membandingkan semuanya.
 - **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
   `encoding` menolak angka JSON; Laravel membacanya sebagai teks. `integer`
   menolak `true`, yang di Laravel dianggap `1`.
@@ -670,7 +674,8 @@ batas yang diketahui:
 - **Tanggal:** `date` membaca ISO 8601; untuk bentuk lain pakai `date_format`.
   Nilai pada `after`, `before`, `date_equals`, dan sejenisnya harus tanggal
   yang dibaca Daravel, begitu pula field lainnya: Laravel meloloskan `abc`
-  pada `before:2026-01-01`.
+  pada `before:2026-01-01`. Hanya dengan `date_format` pada atributnya, field
+  tanpa nilai tidak ikut dibandingkan, seperti di Laravel.
 - **`uppercase`** menerima `ß`, yang tidak punya huruf besar tunggal, dan
   **`ascii`** menerima karakter kontrol.
 - **Pesan:** `:index`, `:position`, dan `:ordinal-position` tidak diisi. Rule

@@ -207,6 +207,8 @@ yang berbeda dari pesan server.
   panjang), `url:https` atau `url:ftp,sftp` skema yang disebut. `uuid` menerima
   UUID apa pun, termasuk UUID nil dan GUID lama; `uuid:4` hanya UUID versi itu
   (1 sampai 8), `uuid:0` UUID nil, dan `uuid:max` UUID yang semuanya `f`.
+- **Parameter yang memuat koma** ditulis dalam tanda kutip ganda, seperti di
+  Laravel: `in:"merah, tua",biru`. Tanda kutip di dalamnya ditulis dua kali.
 - **Parameter yang tidak dikenal sebuah rule** (`alpha:asci`) diabaikan, seperti
   di Laravel; `dartisan lint` melaporkannya.
 - **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
@@ -643,7 +645,9 @@ batas yang diketahui:
   pesannya menyebut apa yang dikirim, untuk list "items". Laravel mengukur
   panjang angka itu sebagai teks, sehingga `min:1` menerima `0` di sana, dan
   menulis "characters" kecuali field-nya punya rule untuk tipenya. `true`,
-  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu.
+  `false`, dan `null` tidak punya ukuran di sini dan gagal pada rule itu. Batas
+  `min`, `max`, `size`, dan `between` adalah angka Dart, jadi sekitar 16
+  digitnya yang dihitung; Laravel membandingkan semuanya.
 - **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
   `encoding` menolak angka JSON; Laravel membacanya sebagai teks. `integer`
   menolak `true`, yang di Laravel dianggap `1`.
@@ -659,7 +663,8 @@ batas yang diketahui:
 - **Tanggal:** `date` membaca ISO 8601; untuk bentuk lain pakai `date_format`.
   Nilai pada `after`, `before`, `date_equals`, dan sejenisnya harus tanggal
   yang dibaca Daravel, begitu pula field lainnya: Laravel meloloskan `abc`
-  pada `before:2026-01-01`.
+  pada `before:2026-01-01`. Hanya dengan `date_format` pada atributnya, field
+  tanpa nilai tidak ikut dibandingkan, seperti di Laravel.
 - **`uppercase`** menerima `ß`, yang tidak punya huruf besar tunggal, dan
   **`ascii`** menerima karakter kontrol.
 - **Pesan:** `:index`, `:position`, dan `:ordinal-position` tidak diisi. Rule

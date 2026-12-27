@@ -28,6 +28,10 @@ String? ruleChainSource(String dsl) {
 
 /// One segment as a call (`max(255)`), or `null`.
 String? _call(String segment) {
+  // An argument in quotes may hold a comma.
+  if (segment.contains('"')) {
+    return null;
+  }
   final colon = segment.indexOf(':');
   final name = colon == -1 ? segment : segment.substring(0, colon);
   final args = colon == -1

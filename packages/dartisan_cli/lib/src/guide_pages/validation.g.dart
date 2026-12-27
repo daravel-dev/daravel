@@ -162,6 +162,8 @@ message can name a field differently from the server's.
   `url:https` or `url:ftp,sftp` the schemes named. `uuid` takes any UUID, the nil
   UUID and old GUIDs included; `uuid:4` one of that version (1 to 8), `uuid:0` the
   nil UUID and `uuid:max` the one of ones.
+- **A parameter with a comma in it** stands in double quotes, as in Laravel:
+  `in:"red, dark",blue`. A quote inside them is written twice.
 - **A parameter that a rule does not know** (`alpha:asci`) is ignored, as in
   Laravel; `dartisan lint` reports it.
 - **Bytes (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
@@ -611,7 +613,9 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
   and its message speaks of what was sent, a list of "items". Laravel measures
   the length of the number as text, so `min:1` takes `0` there, and writes
   "characters" unless the field has a rule for its type. `true`, `false` and
-  `null` have no size here and fail such a rule.
+  `null` have no size here and fail such a rule. The bound of `min`, `max`,
+  `size` and `between` is a Dart number, so about 16 of its digits count;
+  Laravel compares all of them.
 - **Text only:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json` and
   `encoding` refuse a JSON number; Laravel reads it as text. `integer` refuses
   `true`, which Laravel takes for `1`.
@@ -626,7 +630,8 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
 - **Dates:** `date` reads ISO 8601; for another form use `date_format`. The
   value of `after`, `before`, `date_equals` and their kind has to be a date
   that Daravel reads, and so has the other field: Laravel lets `abc` pass
-  `before:2026-01-01`.
+  `before:2026-01-01`. Only with `date_format` on the attribute is a field
+  without a value not compared with, as in Laravel.
 - **`uppercase`** takes `ß`, which has no upper case of one letter, and
   **`ascii`** takes control characters.
 - **Messages:** `:index`, `:position` and `:ordinal-position` are not filled

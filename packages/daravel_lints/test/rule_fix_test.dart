@@ -339,6 +339,16 @@ Future<void> f(Request request) => request.validate({
       ]);
     });
 
+    test('no fix for an argument in quotes, which may hold a comma', () {
+      final result = fix('''
+import 'package:daravel/daravel.dart';
+
+final rules = {'color': 'in:"red, dark",blue'};
+''');
+      expect(result.fixes, everyElement(isNull));
+      expect(result.fixed, contains('in:"red, dark",blue'));
+    });
+
     test('null when nothing is fixed, or the rule skips the path', () {
       const source =
           "Future<void> f(dynamic r) => r.validate({'a': 'required'});";

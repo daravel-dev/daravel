@@ -140,13 +140,55 @@ abstract final class RuleParser {
   static const int _mostKept = 512;
   static const int _longestKept = 512;
 
+  /// The arguments of [text], which are read as Laravel's `str_getcsv` reads
+  /// them, but trimmed: one in double quotes may hold a comma, and a quote
+  /// written twice (`in:"a,b","5"""`), and is taken as it is.
+  static List<String> _arguments(String text) {
+    if (!text.contains('"')) {
+      return [for (final part in text.split(',')) part.trim()];
+    }
+    final arguments = <String>[];
+    var at = 0;
+    while (true) {
+      final quote = _quote.matchAsPrefix(text, at);
+      final argument = StringBuffer();
+      if (quote != null) {
+        at = quote.end;
+        while (at < text.length) {
+          final char = text[at++];
+          if (char == '"') {
+            if (!text.startsWith('"', at)) {
+              break;
+            }
+            at++;
+          } else if (char == r'\' && at < text.length) {
+            // As PHP: what follows is no end of the text, and both stay.
+            argument.write(char);
+            argument.write(text[at++]);
+            continue;
+          }
+          argument.write(char);
+        }
+      }
+      final comma = text.indexOf(',', at);
+      final rest = text.substring(at, comma < 0 ? text.length : comma);
+      arguments.add(quote == null ? rest.trim() : '$argument$rest');
+      if (comma < 0) {
+        return arguments;
+      }
+      at = comma + 1;
+    }
+  }
+
+  static final RegExp _quote = RegExp(r'\s*"');
+
   /// Parses one `name[:arg,arg]` segment.
   static Rule parseOne(String segment) {
     final colon = segment.indexOf(':');
     final name = colon == -1 ? segment : segment.substring(0, colon);
     final args = colon == -1
         ? const <String>[]
-        : segment.substring(colon + 1).split(',').map((a) => a.trim()).toList();
+        : _arguments(segment.substring(colon + 1));
     num number(int i) => num.parse(args[i]);
     int integer(int i) => int.parse(args[i]);
     // Laravel's validateBoolean: only a first parameter that is exactly `strict`.

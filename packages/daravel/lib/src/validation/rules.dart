@@ -3088,7 +3088,8 @@ final class DateCompareRule extends Rule {
   ///    A field named `today` is therefore not read by `after:today`, as
   ///    in Laravel;
   /// 3. otherwise the value of another field (`'start_date'`,
-  ///    `'items.*.start'`); a value that is not a date fails the rule.
+  ///    `'items.*.start'`); a value that is not a date fails the rule, and
+  ///    so does none, but with `date_format` on the attribute.
   ///
   /// With `date_format` on the attribute, the value and the parameter are
   /// read in its format first, and the other field in that of its own
@@ -3140,6 +3141,17 @@ final class DateCompareRule extends Rule {
         );
     if (other == null && !c.has(dateOrField)) {
       _warnUnreadDate(dateOrField, c);
+    }
+    // Laravel's `checkDateTimeOrder`: with a format, a field without a value
+    // is not compared with. A date that is not read here (`2026-01-15Z`,
+    // `next monday`) is no such field.
+    if (other == null &&
+        format != null &&
+        c.root(dateOrField) == null &&
+        dateOrField.isNotEmpty &&
+        !_beginsNumber(dateOrField.codeUnitAt(0)) &&
+        !_looksLikeDate(dateOrField)) {
+      return null;
     }
     if (value == null || other == null) {
       return operator;
@@ -3515,10 +3527,13 @@ final class TimezoneRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
+    final region = group.toLowerCase();
     final ok =
         value is String &&
         Clock.isTimeZone(value) &&
-        (group == 'all' || value.toLowerCase().startsWith(group.toLowerCase()));
+        (region == 'all' ||
+            region == 'all_with_bc' ||
+            value.toLowerCase().startsWith(region));
     return ok ? null : 'timezone';
   }
 }
