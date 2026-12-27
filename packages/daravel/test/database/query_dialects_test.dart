@@ -182,6 +182,73 @@ void queryDialectTests(DatabaseOpener open) {
         .offset(3);
     expect([for (final row in await both.get()) row['id']], [11, 12]);
   });
+
+  group("'<=>' is equal, or both null:", () {
+    setUp(() async {
+      await posts().where('id', '<', 3).update({'note': 'p1'});
+      await posts().where('id', '>', 4).delete();
+    });
+
+    test('a column and a value', () async {
+      expect(await ids(posts().where('note', '<=>', null)), [3, 4]);
+      expect(await ids(posts().where('note', '<=>', 'p1')), [1, 2]);
+      expect(await ids(posts().where('id', 1).orWhere('note', '<=>', null)), [
+        1,
+        3,
+        4,
+      ]);
+    });
+
+    test('two columns, also in a join', () async {
+      expect(await ids(posts().whereColumn('note', '<=>', 'title')), [1]);
+      expect(
+        await db
+            .table('qd_posts')
+            .join(
+              'qd_posts as other',
+              (JoinBuilder join) => join
+                  .on('other.note', '<=>', 'qd_posts.note')
+                  .where('other.note', '<=>', null),
+            )
+            .where('other.id', 3)
+            .orderBy('qd_posts.id')
+            .pluck('qd_posts.title'),
+        ['p3', 'p4'],
+      );
+    });
+
+    test('a group and a length', () async {
+      expect(
+        await posts()
+            .select(['note'])
+            .groupBy(['note'])
+            .having('note', '<=>', null)
+            .pluck('note'),
+        [null],
+      );
+      expect(await ids(posts().whereJsonLength('meta->tags', '<=>', 2)), [
+        1,
+        2,
+        3,
+        4,
+      ]);
+    });
+  });
+
+  test('a raw JSON path compared with a bool', () async {
+    final on = db.raw(switch (db.dialectOf(null)) {
+      SqlDialect.postgres => "(meta->>'on')::boolean",
+      _ => r"json_extract(meta, '$.on')",
+    });
+    expect(await ids(posts().where(on, true)), [2, 4, 6, 8, 10, 12]);
+    expect(await ids(posts().where(on, false).where('id', '<', 6)), [1, 3, 5]);
+    expect(await ids(posts().where(on, '<>', true).where('id', '<', 4)), [
+      1,
+      3,
+    ]);
+    // Any other condition compared with one is as before.
+    expect(await ids(posts().where(db.raw('(id > 10)'), true)), [11, 12]);
+  });
 }
 
 void main() => forEachDatabase(queryDialectTests);

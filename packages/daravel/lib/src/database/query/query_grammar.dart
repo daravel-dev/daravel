@@ -774,7 +774,7 @@ abstract class QueryGrammar {
       // As `where` does: `= NULL` and `<> NULL` hold for no row.
       if (cond.isValue && cond.second == null) {
         final not = switch (operator) {
-          '=' || 'IS' => false,
+          '=' || 'IS' || '<=>' => false,
           '<>' || 'IS NOT' => true,
           _ => null,
         };
@@ -816,16 +816,21 @@ abstract class QueryGrammar {
       SqlTokens.boolean(boolean) == 'AND' ? ' AND ' : ' OR ';
 
   /// Writes the checked [operator] with a space on each side.
-  static void _operator(String operator, Compilation c) {
+  void _operator(String operator, Compilation c) {
     if (operator == '=') {
       c._write(' = ');
     } else {
       c
         .._write(' ')
-        .._write(operator)
+        .._write(_spelled(operator))
         .._write(' ');
     }
   }
+
+  /// The checked [operator] as this database has it: `<=>`, equal or both
+  /// null (Laravel's `whereNullSafeEquals`), is one of MySQL.
+  String _spelled(String operator) =>
+      operator == '<=>' ? 'IS NOT DISTINCT FROM' : operator;
 
   /// ` WHERE ` and [wheres]; nothing when they write nothing.
   void _whereClause(List<WhereClause> wheres, Compilation c) {
@@ -868,7 +873,7 @@ abstract class QueryGrammar {
           case final QueryAst query:
             _subSelect(query, c, '(');
           default:
-            c._write(c.bind(_operand(column, value)));
+            c._write(_value(_operand(column, value), c));
         }
         if (escaped) {
           c._write(" ESCAPE '${BasicWhere.likeEscape}'");
@@ -931,7 +936,7 @@ abstract class QueryGrammar {
             jsonWhere(
               column,
               kind,
-              SqlTokens.operator(operator),
+              _spelled(SqlTokens.operator(operator)),
               value,
               not,
               c,
@@ -952,7 +957,7 @@ abstract class QueryGrammar {
       } else {
         _name(having.column!, c);
         _operator(SqlTokens.operator(having.operator!), c);
-        c._write(_value(having.value, c));
+        c._write(_value(_operand(having.column!, having.value), c));
       }
     }
   }
@@ -1643,6 +1648,9 @@ final class SqliteQueryGrammar extends QueryGrammar {
   SqlDialect get dialect => SqlDialect.sqlite;
 
   @override
+  String _spelled(String operator) => operator == '<=>' ? 'IS' : operator;
+
+  @override
   String compileLimitOffset(int? limit, int? offset, Compilation c) {
     if (limit == null && offset != null) {
       return ' LIMIT -1 OFFSET ${c.bind(offset)}';
@@ -1953,9 +1961,20 @@ final class MySqlQueryGrammar extends QueryGrammar {
   String caseSensitiveLike({required bool not}) =>
       not ? 'NOT LIKE BINARY' : 'LIKE BINARY';
 
+  @override
+  String _spelled(String operator) => operator;
+
   // `json_unquote` gives 'true', which the driver's 1 would not match.
   @override
   Object? jsonOperand(Object? value) => value is bool ? '$value' : value;
+
+  // Nor is it the JSON true that `meta->'$.on'` gives: written as SQL, `true`
+  // is that and 1.
+  @override
+  Object? _operand(Object column, Object? value) =>
+      column is RawExpression && value is bool
+      ? RawExpression('$value')
+      : super._operand(column, value);
 
   @override
   String jsonSelector(String column, List<String> path) =>

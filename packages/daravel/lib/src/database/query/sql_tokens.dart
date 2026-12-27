@@ -6,7 +6,8 @@
 /// either. Structural arguments are whitelisted; values are bound. Not
 /// exported from the barrel.
 abstract final class SqlTokens {
-  /// The comparison operators a query may write, in upper case.
+  /// The comparison operators a query may write, in upper case. `<=>`, equal
+  /// or both null, is written as each database has it.
   static const Set<String> operators = {
     '=',
     '<',
@@ -15,6 +16,7 @@ abstract final class SqlTokens {
     '>=',
     '<>',
     '!=',
+    '<=>',
     'LIKE',
     'NOT LIKE',
     'ILIKE',
