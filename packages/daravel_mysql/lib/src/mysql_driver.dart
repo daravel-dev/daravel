@@ -3670,9 +3670,9 @@ final class _MySqlExecutor
     ];
   }
 
-  /// A row as Laravel reads it: numbers as numbers, TINYINT(1) as 0/1 (not
-  /// bool), and dates and times as the server's `Y-m-d H:i:s` text rather
-  /// than a local-time `DateTime` (the ORM parses them as UTC).
+  /// A row as Laravel reads it: numbers as numbers, those of a TINYINT(1)
+  /// too (not bool), and dates and times as the server's `Y-m-d H:i:s` text
+  /// rather than a local-time `DateTime` (the ORM parses them as UTC).
   ///
   /// One pass over the values with the column's reader. It replaced
   /// `assoc()` + `typedAssoc()` + a third map per row, which parsed every

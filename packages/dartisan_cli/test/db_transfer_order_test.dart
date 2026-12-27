@@ -390,6 +390,34 @@ void main() {
   }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
 
   final mysql = Platform.environment['DARAVEL_TEST_MYSQL'] ?? '';
+  test('a TINYINT(1) of MySQL comes over as the number it holds', () async {
+    final source = open(mysql);
+    final target = open('sqlite::memory:');
+    addTearDown(target.closeAll);
+    addTearDown(source.closeAll);
+    addTearDown(() => source.statement('DROP TABLE IF EXISTS xfer_state'));
+    await source.statement('DROP TABLE IF EXISTS xfer_state');
+    const columns = 'id INT PRIMARY KEY, state TINYINT(1)';
+    for (final manager in [source, target]) {
+      await manager.statement('CREATE TABLE xfer_state ($columns)');
+    }
+    await source.statement(
+      'INSERT INTO xfer_state VALUES (1, 0), (2, 1), (3, 2), (4, -1)',
+    );
+    await DatabaseTransfer(
+      source: source,
+      target: target,
+      migrations: const [],
+      migrate: false,
+    ).run();
+    expect(await target.table('xfer_state').orderBy('id').pluck('state'), [
+      0,
+      1,
+      2,
+      -1,
+    ]);
+  }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false);
+
   group('MySQL, a key', () {
     for (final (what, columns, key) in [
       (

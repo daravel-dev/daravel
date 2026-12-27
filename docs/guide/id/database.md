@@ -1,5 +1,5 @@
 <!-- source: database.md -->
-<!-- sha256:9afb7e097e52 -->
+<!-- sha256:2428c7c2594f -->
 # Database
 
 `DB_CONNECTION` memilih SQLite (`sqlite`, default), PostgreSQL (`pgsql`),
@@ -18,7 +18,7 @@ koneksi](#driver-dan-koneksi) untuk paket driver dan untuk memakai beberapa
 database sekaligus.
 
 Di MySQL, hasil query terbaca seperti di Laravel (`TINYINT(1)` sebagai
-`0`/`1`, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
+angkanya, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
 `Y-m-d H:i:s`). Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
 (sampai 1.28.0 mengikuti server): lihat
 [Zona waktu session](#zona-waktu-session) untuk akibatnya pada kolom

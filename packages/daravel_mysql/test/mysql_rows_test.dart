@@ -211,6 +211,35 @@ void main() {
     }
   });
 
+  test('a TINYINT(1) is the number it holds, as in Laravel', () {
+    for (final (flags, numbers) in [
+      (0, [0, 1, 2, 127, -1, -128]),
+      (unsigned, [0, 1, 2, 127, 200, 255]),
+    ]) {
+      final columns = columnsOf([
+        description('flag', 1, length: 1, flags: flags),
+      ]);
+      for (final number in numbers) {
+        for (final (payload, binary) in [
+          (
+            binaryRow([
+              [number & 0xff],
+            ]),
+            true,
+          ),
+          (Uint8List.fromList(counted(utf8.encode('$number'))), false),
+        ]) {
+          for (final row in [
+            asBefore(columns, payload, binary: binary),
+            rowsOf(columns, [payload], binary: binary).single,
+          ]) {
+            expect(row, {'flag': number});
+          }
+        }
+      }
+    }
+  });
+
   test('rows of the text protocol have the values they had', () {
     final values = <(Uint8List, List<String>)>[
       (description('bool', 1, length: 1), ['0', '1', '-1', '127']),

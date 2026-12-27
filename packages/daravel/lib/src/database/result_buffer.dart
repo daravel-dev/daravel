@@ -24,13 +24,14 @@ abstract final class CellKind {
   /// that does not fit an `int` is a [BigInt].
   static const int digits = 3;
 
-  /// Such an integer read as 0 or 1: MySQL's `TINYINT(1)`.
+  /// Such an integer read as 0 or 1: how `daravel_mysql` before 1.35 has
+  /// `TINYINT(1)`.
   static const int flagDigits = 4;
 
   /// One byte, true unless it is 0.
   static const int boolean = 5;
 
-  /// A signed byte read as 1 when it is above 0, else as 0: `TINYINT(1)`.
+  /// A signed byte read as 1 when it is above 0, else as 0, as [flagDigits].
   static const int flag = 6;
 
   /// Integers of one, two, four and eight bytes. A [uint64Le] above

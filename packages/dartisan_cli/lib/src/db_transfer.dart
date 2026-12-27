@@ -376,8 +376,7 @@ final class DatabaseTransfer {
     // SQLite takes a NULL in a key, and `>` finds no row beside one. It
     // compares every other value as it gave it. MySQL sorts an ENUM by its
     // number and compares it as text, and a DECIMAL with a text as a double: a
-    // row would be missing. A TINYINT(1) is read as 0 or 1 whatever it holds:
-    // the same page would come again without end.
+    // row would be missing.
     if (keys.any((c) => sqlite ? c.nullable : !_isIntegerOrText(c.type))) {
       return const [];
     }
@@ -496,10 +495,9 @@ final class DatabaseTransfer {
   ).hasMatch(type);
 
   /// Whether [type] is that of a whole number, a text or a UUID, which come
-  /// back to the server as they were read; not a `TINYINT(1)`.
+  /// back to the server as they were read.
   static bool _isIntegerOrText(String type) => RegExp(
-    r'^(?!tinyint\(1\))((tiny|small|medium|big)?int(eger)?\d?\b|'
-    r'(big|small)?serial|'
+    r'^((tiny|small|medium|big)?int(eger)?\d?\b|(big|small)?serial|'
     r'(var)?char\b|character\b|bpchar|(tiny|medium|long)?text\b|uuid)',
     caseSensitive: false,
   ).hasMatch(type);

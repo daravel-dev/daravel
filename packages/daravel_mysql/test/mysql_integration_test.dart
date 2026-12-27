@@ -146,6 +146,30 @@ void main() {
     expect(await db.table('my_items').count(), 2);
   });
 
+  test('a TINYINT(1) reads as the number it holds, as in Laravel', () async {
+    // A column that a PHP application counts in: 0, 1, 2, ...
+    await db.statement('DROP TABLE IF EXISTS my_states');
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_states'));
+    await db.statement(
+      'CREATE TABLE my_states (id INT PRIMARY KEY, state TINYINT(1), '
+      'level TINYINT(1) UNSIGNED, active TINYINT(1))',
+    );
+    await db.statement(
+      'INSERT INTO my_states VALUES (1, 2, 200, 2), (2, -1, 0, 0), '
+      '(3, 1, 1, NULL)',
+    );
+    const rows = [
+      {'id': 1, 'state': 2, 'level': 200, 'active': 2},
+      {'id': 2, 'state': -1, 'level': 0, 'active': 0},
+      {'id': 3, 'state': 1, 'level': 1, 'active': null},
+    ];
+    // The text protocol, and a prepared statement.
+    expect(await db.select('SELECT * FROM my_states ORDER BY id'), rows);
+    final all = db.table('my_states').where('id', '<', 9).orderBy('id');
+    expect(await all.get(), rows);
+    expect(await db.table('my_states').where('state', 2).value('state'), 2);
+  });
+
   test('CRUD, ids, upsert, named bindings and value types', () async {
     final id = await db.table('my_items').insertGetId({
       'name': 'a',

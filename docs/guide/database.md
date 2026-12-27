@@ -14,7 +14,7 @@ SQLite and PostgreSQL are built in for now. See [Drivers and
 connections](#drivers-and-connections) for the driver packages and for
 using several databases at once.
 
-On MySQL, results read as in Laravel (`TINYINT(1)` as `0`/`1`, `DECIMAL` and
+On MySQL, results read as in Laravel (`TINYINT(1)` as its number, `DECIMAL` and
 `JSON` as strings, dates as `Y-m-d H:i:s`). The session time zone is UTC
 unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
 [Session time zone](#session-time-zone) for what that means for `TIMESTAMP`

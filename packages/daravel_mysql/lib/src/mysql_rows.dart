@@ -107,8 +107,6 @@ final class MySqlColumns {
   static (int, int, int) _ofBinary(MySQLColumnDefinitionPacket column) {
     final unsigned = column.flags & _unsignedFlag != 0;
     return switch (column.type.intVal) {
-      mysqlColumnTypeTiny when column.columnLength == 1 =>
-        unsigned ? _boxed : (CellKind.flag, _fixed, 1),
       mysqlColumnTypeTiny => (
         unsigned ? CellKind.uint8 : CellKind.int8,
         _fixed,
@@ -165,7 +163,8 @@ final class MySqlColumns {
       return (CellKind.digits, _counted, 0);
     }
     return switch (column.type.intVal) {
-      mysqlColumnTypeTiny => (CellKind.flagDigits, _counted, 0),
+      // TINYINT(1), which the client leaves as text.
+      mysqlColumnTypeTiny => (CellKind.digits, _counted, 0),
       mysqlColumnTypeFloat || mysqlColumnTypeDouble => _boxed,
       mysqlColumnTypeDate ||
       _newDate ||
@@ -186,12 +185,9 @@ final class MySqlColumns {
   /// DOUBLE of the text protocol) are read here.
   static ColumnReader? readerOf(MySQLColumnDefinitionPacket column) =>
       switch (column.type.intVal) {
-        // TINYINT(1) is a boolean to mysql_dart; Laravel reads 0/1.
-        0x01 when column.columnLength == 1 => (
-          text,
-        ) => int.parse(text) > 0 ? 1 : 0,
         // TINY, SHORT, LONG, LONGLONG, INT24, YEAR; BIGINT UNSIGNED above
-        // 2^63 - 1 does not fit a Dart int.
+        // 2^63 - 1 does not fit a Dart int. TINYINT(1) too: Laravel's
+        // booleans, and what else an application counts in it.
         0x01 ||
         0x02 ||
         0x03 ||
