@@ -85,6 +85,21 @@ nilai yang Anda masukkan ke HTML dengan `escapeHtml`. Sertakan bagian teks
 selain HTML bila bisa, karena aplikasi email dan filter spam lebih menyukai
 pesan yang punya keduanya.
 
+Gambar yang ditampilkan HTML disematkan dengan `embed`, yaitu
+`$message->embed()` di Laravel: dipanggil di `content`, ia memasukkan filenya
+ke dalam pesan dan memberikan alamat `cid:` untuk `src`, baik di `html` maupun
+di `markdown`.
+
+<!-- include: packages/daravel/test/docs/guide_examples_test.dart#mail-embed -->
+```dart
+@override
+MailContent content() {
+  final logo = embed(MailAttachment.file('public/images/logo.png'));
+  return MailContent(html: '<img src="$logo" alt="Example Ltd">');
+}
+```
+<!-- /include -->
+
 ```dart
 await Mail.to(user).send(OrderShipped(order));
 await Mail.to('Ops <ops@example.com>')
@@ -98,7 +113,8 @@ Penerima bisa berupa alamat, string `Name <address>`, model dengan atribut
 envelope, atau `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME`.
 
 Pesannya berupa MIME standar: teks dan HTML sebagai
-`multipart/alternative`, body quoted-printable, lampiran base64, dan encoding
+`multipart/alternative`, HTML beserta file yang disematkannya sebagai
+`multipart/related`, body quoted-printable, lampiran base64, dan encoding
 RFC 2047 / 2231 untuk subjek, nama, dan nama file non-ASCII. Penerima Bcc
 menerima pesan tanpa tercantum di dalamnya. Subjek, nama, alamat, dan header
 yang mengandung pemisah baris, dan alamat dengan karakter kontrol apa pun,

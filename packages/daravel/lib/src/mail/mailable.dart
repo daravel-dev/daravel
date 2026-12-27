@@ -95,6 +95,22 @@ abstract class Mailable {
   /// Files attached to the message.
   List<MailAttachment> attachments() => const [];
 
+  final List<MailAttachment> _embedded = [];
+
+  /// Embeds [file] in the message and gives the address that shows it there,
+  /// for an image in [content] (Laravel's `$message->embed()`):
+  ///
+  /// ```dart
+  /// MailContent content() => MailContent(
+  ///   html: '<img src="${embed(MailAttachment.file('assets/logo.png'))}">',
+  /// );
+  /// ```
+  String embed(MailAttachment file) {
+    final part = file.embedded();
+    _embedded.add(part);
+    return 'cid:${part.contentId}';
+  }
+
   final List<MailAddress> _to = [];
   final List<MailAddress> _cc = [];
   final List<MailAddress> _bcc = [];
@@ -134,6 +150,7 @@ abstract class Mailable {
   /// The message to send, [defaultFrom] when the envelope names no sender.
   MailMessage build({required MailAddress defaultFrom, MailTheme? theme}) {
     final envelope = this.envelope();
+    _embedded.clear();
     final content = this.content();
     final markdown = content.markdown;
     final style = theme ?? const MailTheme(appName: 'Daravel');
@@ -154,7 +171,7 @@ abstract class Mailable {
           (markdown == null
               ? null
               : markdownToText([markdown, ?content.subcopy].join('\n\n'))),
-      attachments: attachments(),
+      attachments: [...attachments(), ..._embedded],
       headers: envelope.headers,
     );
   }

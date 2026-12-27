@@ -34,6 +34,29 @@ final class ReportMail extends Mailable {
   ];
 }
 
+/// With an image in the text, and a file beside it.
+final class LogoMail extends Mailable {
+  LogoMail({this.markdown = false, this.attach = true});
+  final bool markdown;
+  final bool attach;
+
+  @override
+  Envelope envelope() => const Envelope(subject: 'Logo');
+
+  @override
+  MailContent content() {
+    final logo = embed(MailAttachment.bytes([1, 2, 3], 'logo.png'));
+    return markdown
+        ? MailContent(markdown: '![Logo]($logo)')
+        : MailContent(html: '<img src="$logo">', text: 'Logo');
+  }
+
+  @override
+  List<MailAttachment> attachments() => [
+    if (attach) MailAttachment.bytes([4, 5, 6], 'terms.pdf'),
+  ];
+}
+
 /// A model with an address.
 final class _Person extends Model {
   @override
@@ -190,6 +213,56 @@ void main() {
       expect(mime, contains("filename*=utf-8''laporan-%C3%BC.csv"));
       expect(mime, contains('Content-Type: text/csv; name="laporan-_.csv"'));
       expect(mime, contains(base64.encode(utf8.encode('a,b\n1,2\n'))));
+    });
+
+    test('an embedded image goes with the html that shows it', () {
+      final from = MailAddress('noreply@daravel.dev');
+      final mail = LogoMail();
+      final message = mail.build(defaultFrom: from);
+      // As Symfony nests them: mixed > alternative > related.
+      for (final sent in [message, MailMessage.fromJson(message.toJson())]) {
+        final mime = sent.toMime(messageId: 'r@d', date: date);
+        final parts = [
+          for (final match in RegExp(
+            r'^(?:Content-Type: ([\w/]+)|Content-Disposition: (\w+)|(--.*--)$)',
+            multiLine: true,
+          ).allMatches(mime))
+            match[1] ?? match[2] ?? 'end',
+        ];
+        expect(parts, [
+          'multipart/mixed',
+          'multipart/alternative',
+          'text/plain',
+          'multipart/related',
+          'text/html',
+          'image/png',
+          'inline',
+          'end',
+          'end',
+          'application/pdf',
+          'attachment',
+          'end',
+        ]);
+        final id = RegExp(r'Content-ID: <([^>\r]+)>\r\n').firstMatch(mime)![1]!;
+        expect(sent.html, '<img src="cid:$id">');
+        expect(mime, contains('\r\n\r\n${base64.encode([1, 2, 3])}\r\n'));
+      }
+      // Rendered again it is embedded once, not twice.
+      expect(mail.build(defaultFrom: from).attachments, hasLength(2));
+
+      final markdown = LogoMail(
+        markdown: true,
+        attach: false,
+      ).build(defaultFrom: from);
+      final id = markdown.attachments.single.contentId;
+      expect(markdown.html, contains('src="cid:$id"'));
+      expect(
+        markdown.toMime(messageId: 'r@d', date: date),
+        allOf(
+          contains('Content-Type: multipart/alternative; '),
+          isNot(contains('multipart/mixed')),
+        ),
+      );
     });
   });
 

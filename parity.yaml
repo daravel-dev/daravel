@@ -88,6 +88,7 @@ sections:
     symbols:
       - { php: "Mail::to($user)->send(new OrderShipped($order))", dart: "await Mail.to(user).send(OrderShipped(order))", symbol: Mail.to, async: true }
       - { php: "class OrderShipped extends Mailable (envelope, content, attachments)", dart: "final class OrderShipped extends Mailable", symbol: Mailable.envelope }
+      - { php: "<img src=\"{{ $message->embed($pathToImage) }}\">", dart: "'<img src=\"${embed(MailAttachment.file(path))}\">'", symbol: Mailable.embed, note: "Called in content()." }
       - { php: "Mail::to($user)->queue(new OrderShipped) / later($delay, ...)", dart: "await Mail.to(user).queue(OrderShipped()) / later(delay, ...)", symbol: PendingMail.queue, async: true, note: "Rendered when queued; the job carries the message." }
       - { php: "class OrderShipped extends Mailable implements ShouldQueue", dart: "final class OrderShipped extends Mailable with ShouldQueue", symbol: ShouldQueue, note: "Also for notifications." }
       - { php: "Mail::fake(); Mail::assertSent(OrderShipped::class)", dart: "final mail = Mail.fake(); mail.assertSent<OrderShipped>()", symbol: MailFake.assertSent }
