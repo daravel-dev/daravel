@@ -22,6 +22,7 @@ export 'src/foundation/service_provider.dart';
 export 'src/foundation/url_redaction.dart';
 export 'src/foundation/detached.dart';
 export 'src/foundation/shared_result.dart';
+export 'src/foundation/untrusted_json.dart';
 export 'src/foundation/php.dart';
 export 'src/foundation/processors.dart' show usableMemory, usableProcessors;
 export 'src/foundation/server_sizing.dart'

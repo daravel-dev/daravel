@@ -11,6 +11,7 @@ import '../../foundation/detached.dart';
 import '../../foundation/glob.dart';
 import '../../foundation/maintenance_mode.dart';
 import '../../foundation/slashes.dart';
+import '../../foundation/untrusted_json.dart';
 import '../../logging/logger.dart';
 import '../headers.dart';
 import '../http_exceptions.dart';
@@ -318,7 +319,7 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
       return false;
     }
     try {
-      final payload = jsonDecode(utf8.decode(base64.decode(raw)));
+      final payload = decodeUntrustedJson(base64.decode(raw));
       if (payload is! Map<String, Object?>) {
         return false;
       }

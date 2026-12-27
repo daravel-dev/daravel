@@ -145,7 +145,7 @@ final class McpStdioRunner {
       }
       final Object? payload;
       try {
-        payload = jsonDecode(utf8.decode(line));
+        payload = decodeUntrustedJson(line);
       } on FormatException {
         write(jsonRpcError(null, McpErrorCode.parseError, 'Parse error'));
         continue;

@@ -1,13 +1,16 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../foundation/json_keys.dart';
+
 /// Reads the JSON that clients send, in one pass over its bytes.
 ///
 /// Not exported. It knows less than `dart:convert`: at anything out of the
 /// ordinary (what is no JSON, a number with an exponent or of many digits, a
 /// text that is not UTF-8, a deep nesting) it gives up, and the caller asks
 /// `jsonDecode`, which also has the words for what is wrong. What it does
-/// read is what `jsonDecode` makes of the same bytes.
+/// read is what `jsonDecode` makes of the same bytes. Only an object whose
+/// [keysCollide] is not to be read at all.
 final class JsonReader {
   /// Reads [_bytes], a whole body. It gives up before it opens an array or
   /// object that nests [below] levels deep or deeper.
@@ -20,6 +23,13 @@ final class JsonReader {
   /// Whether [read] could not read the body.
   bool get gaveUp => _gaveUp;
   bool _gaveUp = false;
+
+  /// Whether it [gaveUp] at an object whose keys collide. `jsonDecode` would
+  /// read it, and take as long over it as the one who sent it wants.
+  bool get keysCollide => _keysCollide;
+  bool _keysCollide = false;
+
+  late final KeyAllowance _allowance = KeyAllowance();
 
   /// The deepest nesting it reads: the calls nest as the body does.
   final int _deepest;
@@ -98,6 +108,7 @@ final class JsonReader {
 
   Map<String, dynamic>? _object(int depth) {
     final map = <String, dynamic>{};
+    ObjectKeys? keys;
     _at++;
     var byte = _next();
     if (byte == 0x7D) {
@@ -115,9 +126,17 @@ final class JsonReader {
         return null;
       }
       map[key] = value;
+      if (map.length > ObjectKeys.few) {
+        keys ??= ObjectKeys(map, _allowance, _at);
+        if (keys.collide(key, map.length, _at)) {
+          _keysCollide = true;
+          return _giveUp();
+        }
+      }
       byte = _next();
       _at++;
       if (byte == 0x7D) {
+        keys?.end(_at);
         return map;
       }
       if (byte != 0x2C) {

@@ -11,6 +11,7 @@ import '../foundation/clock.dart';
 import '../foundation/detached.dart';
 import '../foundation/glob.dart';
 import '../foundation/shared_result.dart';
+import '../foundation/untrusted_json.dart';
 import '../http/request.dart';
 import '../http/response.dart';
 import '../server/broadcast.dart';
@@ -545,7 +546,7 @@ final class PusherServer {
 
   Future<Map<String, Object?>?> _json(Request request) async {
     try {
-      final decoded = jsonDecode(utf8.decode(await request.bytes()));
+      final decoded = decodeUntrustedJson(await request.bytes());
       return decoded is Map<String, Object?> ? decoded : null;
     } on FormatException {
       return null;
@@ -758,7 +759,7 @@ final class _Frame {
 
 Map<String, Object?> _decodeMap(String text) {
   try {
-    final decoded = jsonDecode(text);
+    final decoded = decodeUntrustedJsonText(text);
     return decoded is Map<String, Object?> ? decoded : const {};
   } on FormatException {
     return const {};
@@ -1075,7 +1076,7 @@ final class _Connection {
     _server.observer.frame(_app.id, id, 'in', message);
     final Map<String, Object?> payload;
     try {
-      final decoded = jsonDecode(message);
+      final decoded = decodeUntrustedJsonText(message);
       if (decoded is! Map<String, Object?> || decoded['event'] is! String) {
         return _error(4200, 'Invalid message format');
       }

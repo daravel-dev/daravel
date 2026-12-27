@@ -7,6 +7,7 @@ import '../foundation/hmac_sha256.dart';
 import '../foundation/native_cipher.dart';
 import '../foundation/php_serialize.dart';
 import '../foundation/secure_random.dart';
+import '../foundation/untrusted_json.dart';
 import 'aes.dart';
 import 'hashing.dart' show constantTimeEquals;
 
@@ -323,7 +324,7 @@ final class Encrypter {
       if (plain != null) {
         return plain;
       }
-      decoded = jsonDecode(utf8.decode(bytes));
+      decoded = decodeUntrustedJson(bytes);
     } on FormatException {
       throw const DecryptException('The payload is invalid.');
     }

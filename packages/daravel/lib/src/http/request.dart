@@ -13,6 +13,7 @@ import '../foundation/slashes.dart';
 import '../foundation/container.dart';
 import '../foundation/env.dart';
 import '../foundation/ids.dart';
+import '../foundation/json_keys.dart';
 import '../foundation/locale.dart';
 import '../logging/logger.dart';
 import '../routing/domain_pattern.dart';
@@ -1425,6 +1426,9 @@ final class Request {
         if (!reader.gaveUp) {
           return _parsedBody = value;
         }
+        if (reader.keysCollide) {
+          _refuseKeys();
+        }
       }
       if (lowest != null && raw.length >= lowest) {
         // Counted on the bytes, before the decoder: nothing that walks the
@@ -1443,6 +1447,9 @@ final class Request {
           // `(array) null` is no input at all.
           return _parsedBody = <String, Object?>{};
         }
+      }
+      if (jsonKeysCollide(raw)) {
+        _refuseKeys();
       }
       try {
         return _parsedBody = decodeJsonBody(raw);
@@ -1466,6 +1473,10 @@ final class Request {
     }
     return _parsedBody = _lenientUtf8.decode(raw);
   }
+
+  static Never _refuseKeys() => throw const BadRequestHttpException(
+    'JSON body has an object whose keys collide.',
+  );
 
   /// Registers a transformer applied to every input value returned by
   /// [all] and [input] (strings are visited recursively inside maps/lists).

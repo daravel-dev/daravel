@@ -392,7 +392,7 @@ final class TeobiefyProfiles {
     }
     final Object? json;
     try {
-      json = jsonDecode(utf8.decode(decoded));
+      json = decodeUntrustedJson(decoded);
     } on FormatException {
       throw const TeobiefyInvalidPayload('Payload is not valid JSON.');
     }
@@ -562,7 +562,7 @@ final class TeobiefyProfiles {
   Future<Uint8List> _unwrapReplay(Uint8List wrapped) async {
     final Object? data;
     try {
-      data = jsonDecode(utf8.decode(wrapped));
+      data = decodeUntrustedJson(wrapped);
     } on FormatException {
       throw const TeobiefyInvalidPayload('Replay envelope is not valid JSON.');
     }

@@ -8,6 +8,7 @@ import '../../foundation/config.dart';
 import '../../foundation/container.dart';
 import '../../foundation/locale.dart';
 import '../../foundation/php.dart';
+import '../../foundation/untrusted_json.dart';
 import '../../http/request.dart';
 import '../../http/response.dart';
 import '../orm/casts.dart' show formatDateTime;
@@ -508,8 +509,8 @@ final class Cursor {
     }
     final Object? decoded;
     try {
-      decoded = jsonDecode(
-        utf8.decode(base64Url.decode(base64Url.normalize(encoded))),
+      decoded = decodeUntrustedJson(
+        base64Url.decode(base64Url.normalize(encoded)),
       );
     } on FormatException {
       return null;

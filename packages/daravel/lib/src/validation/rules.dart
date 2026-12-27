@@ -9,6 +9,7 @@ import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
+import '../foundation/untrusted_json.dart';
 import '../http/uploaded_file.dart';
 import '../logging/logger.dart';
 import 'auth_rules.dart';
@@ -1620,7 +1621,7 @@ final class JsonRule extends Rule {
       return 'json';
     }
     try {
-      jsonDecode(value);
+      decodeUntrustedJsonText(value);
       return null;
     } on FormatException {
       return 'json';
