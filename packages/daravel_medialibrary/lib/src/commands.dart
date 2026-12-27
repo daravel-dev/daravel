@@ -12,6 +12,9 @@ const List<CommandFactory> mediaLibraryCommands = [
   MediaCleanCommand.new,
 ];
 
+/// How many rows of `media` a command reads at once.
+const int _chunk = 500;
+
 /// `media:regenerate [modelType] [--ids=1,2] [--only=thumb] [--only-missing]`
 /// (Spatie's): generates the conversions again, here and now, after their
 /// definitions changed.
@@ -42,7 +45,7 @@ final class MediaRegenerateCommand extends DaravelCommand {
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
-    var query = Media.query().orderBy('id');
+    var query = Media.query();
     final type = results.rest.firstOrNull;
     if (type != null) {
       query = query.where('model_type', type);
@@ -53,21 +56,24 @@ final class MediaRegenerateCommand extends DaravelCommand {
     }
     var done = 0;
     var failed = 0;
-    for (final media in await query.get()) {
-      try {
-        await MediaLibrary.performConversions(
-          media,
-          only: list('only'),
-          onlyMissing: results['only-missing'] as bool,
-          now: true,
-          urgent: false,
-        );
-        done++;
-      } on Object catch (error) {
-        failed++;
-        stderr.writeln('Media ${media.id} (${media.fileName}): $error');
+    await query.chunkById(_chunk, (page) async {
+      for (final media in page) {
+        try {
+          await MediaLibrary.performConversions(
+            media,
+            only: list('only'),
+            onlyMissing: results['only-missing'] as bool,
+            now: true,
+            urgent: false,
+          );
+          done++;
+        } on Object catch (error) {
+          failed++;
+          stderr.writeln('Media ${media.id} (${media.fileName}): $error');
+        }
       }
-    }
+      return true;
+    });
     stdout.writeln(
       'Regenerated $done media${failed > 0 ? ', $failed failed' : ''}.',
     );
@@ -127,39 +133,56 @@ final class MediaCleanCommand extends DaravelCommand {
     }
 
     // Conversions no longer defined, of media on this disk.
-    final media = await Media.query()
-        .where('conversions_disk', diskName)
-        .orderBy('id')
-        .get();
-    for (final item in media) {
-      final owner = await MediaLibrary.ownerOf(item);
-      if (owner == null) {
-        continue;
-      }
-      final expected = {
-        for (final conversion in MediaLibrary.conversionsOf(owner, item))
-          if (conversion.shouldBePerformedOn(item.collectionName))
-            item.path(conversion.name),
-      };
-      for (final file in await disk.files('${item.directory}/conversions')) {
-        if (!expected.contains(file)) {
-          await remove(file);
+    await Media.query().where('conversions_disk', diskName).chunkById(_chunk, (
+      page,
+    ) async {
+      for (final item in page) {
+        final owner = await MediaLibrary.ownerOf(item);
+        if (owner == null) {
+          continue;
+        }
+        final expected = {
+          for (final conversion in MediaLibrary.conversionsOf(owner, item))
+            if (conversion.shouldBePerformedOn(item.collectionName))
+              item.path(conversion.name),
+        };
+        for (final file in await disk.files('${item.directory}/conversions')) {
+          if (!expected.contains(file)) {
+            await remove(file);
+          }
         }
       }
-    }
+      return true;
+    });
 
     // Directories named after a media id that no row has any more.
-    final prefix = MediaLibrary.config.prefix;
-    final ids = {
-      for (final row in await Media.query().where('disk', diskName).get())
-        row.id,
-      for (final row in media) row.id,
-    };
-    for (final directory in await disk.directories(prefix)) {
-      final name = directory.split('/').last;
-      final id = int.tryParse(name);
-      if (id != null && !ids.contains(id)) {
-        await remove(directory, directory: true);
+    final directories = [
+      for (final directory in await disk.directories(
+        MediaLibrary.config.prefix,
+      ))
+        if (int.tryParse(directory.split('/').last) case final id?)
+          (id, directory),
+    ];
+    for (var from = 0; from < directories.length; from += _chunk) {
+      final part = directories.skip(from).take(_chunk).toList();
+      final kept = {
+        for (final row
+            in await DB
+                .table('media')
+                .whereIn('id', [for (final (id, _) in part) id])
+                .whereNested(
+                  (q) => q
+                      .where('disk', diskName)
+                      .orWhere('conversions_disk', diskName),
+                )
+                .select(['id'])
+                .get())
+          int.parse('${row['id']}'),
+      };
+      for (final (id, directory) in part) {
+        if (!kept.contains(id)) {
+          await remove(directory, directory: true);
+        }
       }
     }
     stdout.writeln('${dryRun ? 'Would delete' : 'Deleted'} $deleted path(s).');
