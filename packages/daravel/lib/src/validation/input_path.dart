@@ -107,6 +107,47 @@ final class ListWithGaps extends ListBase<Object?> {
   void operator []=(int index, Object? value) => _values[index] = value;
 }
 
+/// What the exclude rules of a run left out of its input, for a rule that
+/// counts the values of the whole input: it takes them off its count. To read
+/// what is left again after each of them takes time quadratic in their number.
+///
+/// The validator keeps it in the memo of the run, under this type, from the
+/// first of them on.
+final class LeftOut {
+  /// The one in [memo], when [data] is what it has left of the input.
+  static LeftOut? of(Map<Object, Object?> memo, Map<String, Object?> data) =>
+      switch (memo[LeftOut]) {
+        final LeftOut leftOut when identical(leftOut._input, data) => leftOut,
+        _ => null,
+      };
+
+  Map<String, Object?>? _input;
+
+  /// Each change of the input, in their order: the [value] that is [gone]
+  /// from [path], or the empty map that is left there of what held one.
+  final List<({InputPath path, Object? value, bool gone})> changes = [];
+
+  /// Notes that [input] is what the rules see now, and that nothing is at
+  /// [path], where [was] was before.
+  void note(InputPath path, PathLookup was, Map<String, Object?> input) {
+    _input = input;
+    // Below a map without a key type nothing is left out, for it is not
+    // written to.
+    if (!was.found || path.lookup(input).found) {
+      return;
+    }
+    changes.add((path: path, value: was.value, gone: true));
+    final holder = path.parent;
+    if (holder.lookup(input).value case Map<Object?, Object?>(isEmpty: true)) {
+      changes.add((
+        path: holder,
+        value: const <String, Object?>{},
+        gone: false,
+      ));
+    }
+  }
+}
+
 /// What [InputPath.lookup] found.
 typedef PathLookup = ({bool found, Object? value});
 
@@ -180,6 +221,15 @@ final class InputPath {
   /// This path continued by [below].
   InputPath descend(InputPath below) =>
       InputPath._([...segments, ...below.segments]);
+
+  /// An input with [value] at this path and nothing else.
+  Map<String, Object?> holding(Object? value) {
+    var input = value;
+    for (final segment in segments.reversed) {
+      input = <String, Object?>{segment.key: input};
+    }
+    return input! as Map<String, Object?>;
+  }
 
   /// The path of what holds this one. The root has none.
   InputPath get parent => segments.isEmpty

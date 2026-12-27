@@ -21,6 +21,14 @@ upgrade note, and Laravel-facing formats change only to match Laravel more close
 
 ### Fixed
 
+## 1.34.1
+
+### Fixed
+
+- Validation: beside an exclude rule (`exclude_if`, `exclude_with`, …) the time and memory of `distinct` and `in_array` no longer grow with the square of the number of elements. They read every value again after each element that was left out; 1.34.0 had mended the exclude rules alone.
+- Broadcasting: a channel callback whose answer is an empty `Set`, or any other empty `Iterable`, such as what `memberships.where(…)` gives when nothing matches, admits nobody, as an empty list does since 1.34.0: the next pattern that matches is asked. Return `true`, or the public details of the user, to admit.
+- `daravel_permission`: the query in the notes of 1.34.0 finds the rows of deleted users whose key nobody has now. It cannot find a row whose key has come back already, for nothing in the table tells it from a role that was given on purpose: go through the users who hold a role that matters. In MySQL and MariaDB a backslash in a text is written twice, `'App\\Models\\User'`, unless `NO_BACKSLASH_ESCAPES` is set.
+
 ## 1.34.0
 
 These are the changes since 1.33.1. To upgrade, run `dartisan self-update` and then `dartisan upgrade` in the project (the notes at its end are those of the `dartisan` that runs), or name `^1.34.0` in `pubspec.yaml` for `daravel` and for every other Daravel package the application uses. 1.34 requires Dart 3.14 or later, as 1.33 does.

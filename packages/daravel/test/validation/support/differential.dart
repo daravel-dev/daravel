@@ -890,7 +890,7 @@ final class Probe extends RuleSpec {
       )
       ..write(' names=${c.attributeNames}')
       ..write(' data=${_dataOf(c.data, log)}')
-      ..write(' memo=${_memoKeys(c.memo, c.data)}');
+      ..write(' memo=${_memoKeys(c.memo)}');
     log.add(line.toString());
     return failure;
   }
@@ -909,24 +909,22 @@ final class Probe extends RuleSpec {
     return describe(data);
   }
 
-  // The keys of [memo] in its order, each with the type of its value; the
-  // input a key holds is `data` when it is the one the rule is shown. An
-  // earlier one is not looked at: an exclusion may have changed it since.
-  static List<String> _memoKeys(
-    Map<Object, Object?>? memo,
-    Map<String, Object?> data,
-  ) => [
-    if (memo == null)
-      'none'
-    else
-      for (final MapEntry(:key, :value) in memo.entries)
-        '${switch (key) {
-          Type() => 'type $key',
-          (final String a, final Map<Object?, Object?> b, final String c) => '($a, ${identical(b, data) ? 'data' : 'earlier'}, $c)',
-          (final String a, final String b) => '($a, $b)',
-          _ => 'other ${key.runtimeType}',
-        }}: ${'${value.runtimeType}'.split('<').first}',
-  ];
+  // What [memo] keeps, in its order: each kind once, by its key without the
+  // input it was read from. The frozen copy reads the input again after each
+  // exclusion, and today what was left out ([LeftOut]) is taken off.
+  static List<String> _memoKeys(Map<Object, Object?>? memo) => memo == null
+      ? const ['none']
+      : {
+          for (final key in memo.keys)
+            if (key != LeftOut)
+              switch (key) {
+                Type() => 'type $key',
+                (final String rule, Map<Object?, Object?>(), final String of) ||
+                ((final String rule, final String of), Object()) => '$rule $of',
+                (final String a, final String b) => '($a, $b)',
+                _ => 'other ${key.runtimeType}',
+              },
+        }.toList();
 
   @override
   String toString() =>

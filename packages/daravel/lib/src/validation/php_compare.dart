@@ -595,9 +595,7 @@ String? phpCaseFold(String value) => tryCaseFold(value);
 final class PhpValueIndex {
   /// An index of [values].
   PhpValueIndex(Iterable<Object?> values) {
-    for (final value in values) {
-      _add(value);
-    }
+    values.forEach(add);
   }
 
   int _truthy = 0;
@@ -623,8 +621,12 @@ final class PhpValueIndex {
   Map<String, int>? _folded;
   final List<Object?> _values = [];
 
-  void _add(Object? value) {
+  /// Counts [value] too.
+  void add(Object? value) {
     _values.add(value);
+    if (_folded case final folded?) {
+      _fold(value, folded);
+    }
     phpTruthy(value) ? _truthy++ : _falsy++;
     switch (value) {
       case null:
@@ -755,17 +757,21 @@ final class PhpValueIndex {
     final folded = _folded ??= () {
       final counts = <String, int>{};
       for (final other in _values) {
-        if (phpStringForm(other) case final form?) {
-          if (phpCaseFold(form) case final key?) {
-            _count(counts, key);
-          }
-        }
+        _fold(other, counts);
       }
       return counts;
     }();
     final key = phpCaseFold(value);
     // Two lookups, whatever the number of values.
     return key == null ? 0 : (folded[key] ?? 0) + (folded['$key\n'] ?? 0);
+  }
+
+  static void _fold(Object? value, Map<String, int> counts) {
+    if (phpStringForm(value) case final form?) {
+      if (phpCaseFold(form) case final key?) {
+        _count(counts, key);
+      }
+    }
   }
 }
 

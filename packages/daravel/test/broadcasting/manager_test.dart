@@ -136,6 +136,10 @@ void main() {
     for (final Object? empty in [
       null,
       const <Object?>[],
+      const <Object?>{},
+      const Iterable<Object?>.empty(),
+      // As an application writes it: the rooms of the user, one looked for.
+      ['1', '2'].where((room) => room == '7'),
       const <String, Object?>{},
       '',
       '0',
@@ -160,6 +164,8 @@ void main() {
       '0.0',
       ' ',
       const [0],
+      const {0},
+      ['1', '7'].where((room) => room == '7'),
       const {'id': 0},
     ]) {
       final channels = ChannelRegistry()..channel('r.{x}', (_, _) => answer);

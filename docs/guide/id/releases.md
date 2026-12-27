@@ -1,5 +1,5 @@
 <!-- source: releases.md -->
-<!-- sha256:5220d8112c32 -->
+<!-- sha256:05cc1dca6042 -->
 # Rilis dan versioning
 
 Daravel `1.x` adalah lini rilis stabil. Paket-paketnya (didaftar
@@ -11,6 +11,7 @@ terverifikasi `framework.daravel.dev`.
 
 | Versi | Sorotan |
 | :-- | :-- |
+| `1.34.1` | Daravel 1.34.1. Aturan distinct dan in_array tetap cepat di samping aturan exclude, callback channel yang menjawab dengan Set atau Iterable kosong tidak menerima siapa pun, dan catatan tentang role milik user yang sudah dihapus menyebutkan apa yang ditemukan query-nya dan apa yang tidak |
 | `1.34.0` | Daravel 1.34.0. DB.transaction yang dibatalkan oleh SQL-nya sendiri tidak lagi dianggap berhasil, setiap kali berhenti server menulis nasib setiap koneksi, penulisan biasa di PostgreSQL menyimpan rencananya, dan dart:io menerima koneksi baru sampai sekitar dua kali lebih cepat |
 | `1.33.1` | Daravel 1.33.1. Server yang berhenti saat bebannya berat menjawab atau menolak semua yang sudah tersambung dan menepati batas waktunya, tidak ada handler yang mulai setelah servernya berakhir, dan transaksi bersarang di PostgreSQL yang savepoint-nya hilang kembali gagal seperti di 1.32 |
 | `1.33.0` | Daravel 1.33.0. Pemakaian CPU yang lebih kecil untuk setiap request dan untuk database, client PostgreSQL milik Daravel sendiri, singleton yang menolak menyimpan apa yang menjadi milik satu request, 503 dengan Retry-After selama database mati, transaksi yang di-rollback saat query yang tidak ditunggunya gagal, UnknownCommitException, DB_REQUIRE_AUTH, DB_SOCKET untuk MySQL dan MariaDB, pembacaan singkat yang berbagi koneksi, presence channel yang memberi tahu siapa yang pergi saat sebuah server mati, core native eksperimental milik Daravel sendiri untuk DARAVEL_ENGINE=native, dan banyak perbaikan |
