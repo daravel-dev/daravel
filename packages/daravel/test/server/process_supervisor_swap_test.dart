@@ -361,7 +361,13 @@ void main() {
       ready[port + 2] = 401;
       hits.clear();
       final outcome = manager.swap();
-      await pumpUntil(() => (hits[port + 2] ?? 0) >= 1);
+      SwapOutcome? early;
+      unawaited(outcome.then((outcome) => early = outcome));
+      await pumpUntil(() => (hits[port + 2] ?? 0) >= 1 || early != null);
+      if (early case SwapRolledBack(:final reason)
+          when (hits[port + 2] ?? 0) == 0) {
+        fail('Round $round was over before the readiness was asked: $reason');
+      }
       ready[port + 2] = -1;
       final reason = (await outcome as SwapRolledBack).reason;
       expect(reason, contains('last: answered 401'));
