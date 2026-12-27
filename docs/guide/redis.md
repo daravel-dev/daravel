@@ -125,7 +125,8 @@ A Redis whose `maxmemory` is reached deletes keys when its
 never runs, a user is logged out, a lock is free while its holder still works.
 Managed services often set such a policy, since it suits a cache.
 `dartisan doctor` warns when a Redis with a limit and such a policy holds the
-default queue, the sessions or the locks (with `--production` it is a note).
+default queue, the sessions or the locks (with `--production` it is a note). The
+`volatile-*` policies take only keys that expire: sessions and locks, no job.
 Give the cache a Redis of its own, and the others one with `noeviction`: a push
 that finds it full fails then, where somebody sees it.
 

@@ -133,7 +133,8 @@ berjalan, pengguna keluar dari session-nya, lock bebas sementara pemegangnya
 masih bekerja. Layanan terkelola sering memasang policy seperti itu, karena
 cocok untuk cache. `dartisan doctor` memperingatkan bila Redis dengan batas dan
 policy seperti itu menyimpan queue bawaan, session, atau lock (dengan
-`--production` berupa catatan). Beri cache Redis tersendiri, dan yang lain Redis
+`--production` berupa catatan). Policy `volatile-*` hanya mengambil key yang
+kedaluwarsa: session dan lock, bukan job. Beri cache Redis tersendiri, dan yang lain Redis
 dengan `noeviction`: push yang menemukannya penuh lalu gagal, di tempat yang
 terlihat.
 

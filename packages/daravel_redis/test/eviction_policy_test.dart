@@ -110,6 +110,21 @@ void main() {
     expect(redis.commands, isEmpty, reason: 'it is not asked');
   });
 
+  test('a policy for keys that expire takes sessions and locks, and no '
+      'job', () async {
+    policy = 'volatile-lru';
+    // The locks of unique jobs are where the queue is, unless told.
+    expect(
+      await found({
+        'QUEUE_CONNECTION': 'redis',
+        'QUEUE_UNIQUE_LOCK_STORE': 'process',
+      }),
+      isEmpty,
+    );
+    final check = (await found({'QUEUE_CONNECTION': 'redis'})).single;
+    expect(check.title, contains('holds locks and may'));
+  });
+
   test('one that does not tell its policy is noted, not failed', () async {
     refusal = '-NOPERM this user has no permissions to run INFO';
     final check = (await found({'QUEUE_CONNECTION': 'redis'})).single;

@@ -179,7 +179,10 @@ final class _RedisHealthCheck
           policies.add(policy);
         }
       }
-      if (policies.isNotEmpty) {
+      if (policies.every((policy) => policy.startsWith('volatile-'))) {
+        holds.remove(_jobs); // No key of a queue expires.
+      }
+      if (policies.isNotEmpty && holds.isNotEmpty) {
         found.add((
           title:
               'Redis ${client.config.redacted} holds ${holds.join(' and ')} '
@@ -196,6 +199,8 @@ final class _RedisHealthCheck
   }
 }
 
+const String _jobs = 'queued jobs';
+
 /// The connections that hold queued jobs, sessions or locks, and which.
 Map<RedisClient, Set<String>> _holding(Container container) {
   final config = container.make<ConfigRepository>();
@@ -205,7 +210,7 @@ Map<RedisClient, Set<String>> _holding(Container container) {
       (holding[client] ??= {}).add(what);
 
   if (container.make<QueueManager>().connection() case final RedisQueue queue) {
-    add(queue.client, 'queued jobs');
+    add(queue.client, _jobs);
   }
   if (config.hasSection<SessionConfig>()) {
     if (_sessionClient(container) case final client?) {
