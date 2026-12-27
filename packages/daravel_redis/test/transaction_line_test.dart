@@ -340,11 +340,18 @@ void main() {
       addTearDown(watcher.close);
       final key = 'test_${Random().nextInt(1 << 32)}_n';
       addTearDown(() => watcher.del([key]));
+      // Only those that come from here. A container asks its server for its
+      // health every few seconds, each time as a client of its own.
+      String hostOf(String client) =>
+          RegExp(r' addr=(\S*):\d+ ').firstMatch(client)![1]!;
+      final here = hostOf(
+        (await watcher.command(['CLIENT', 'INFO']))! as String,
+      );
       Future<Set<String>> clients() async => {
         for (final line in LineSplitter.split(
           (await watcher.command(['CLIENT', 'LIST']))! as String,
         ))
-          line.split(' ').first,
+          if (hostOf(line) == here) line.split(' ').first,
       };
       final before = await clients();
       var most = 0;
