@@ -540,8 +540,9 @@ const Map<String, (int, String)> _knownLongLived = {
         'listened to only to be cancelled at once, in the request',
   ),
   'http/server_engine.dart': (
-    6,
-    'the engine at start (lag sampler, sockets), and per connection',
+    7,
+    'the engine at start (lag sampler, sockets, signals), and per '
+        'connection',
   ),
   'http/transport_handshake.dart': (
     1,
@@ -582,7 +583,7 @@ const Map<String, (int, String)> _knownLongLived = {
         '(a swap), the parent watch',
   ),
   'server/supervisor.dart': (
-    8,
+    9,
     'the isolate supervisor; a worker\'s session reports until it drains',
   ),
   'support/facades.dart': (1, 'DB.listen, a call'),

@@ -93,6 +93,29 @@ void main() {
       );
     }
 
+    for (final (code, expected, what) in [
+      (1, 1, 'whose worker crashed'),
+      (0, 0, 'that ended well'),
+      (12, 0, 'that ended for its memory'),
+      (-9, 0, 'that was killed'),
+    ]) {
+      test('a child $what in the stop: exit code $expected', () async {
+        final starts = <(int, Completer<Process>)>[];
+        final manager = supervisor(1, starts);
+        final child = _FakeChild(301, exitOnSignal: false);
+        final starting = manager.start().then<void>((_) {}, onError: (_) {});
+        await pumpEventQueue();
+        starts.single.$2.complete(child);
+        await pumpEventQueue();
+        final stopping = manager.stop();
+        await pumpEventQueue();
+        child.exit(code);
+        await stopping.timeout(const Duration(seconds: 10));
+        await starting.timeout(const Duration(seconds: 10));
+        expect(manager.exitCode, expected);
+      });
+    }
+
     test('start() spawns no further child once stop() ran', () async {
       final starts = <(int, Completer<Process>)>[];
       final manager = supervisor(3, starts);
@@ -357,9 +380,9 @@ final class _FakeChild implements Process {
 
   bool get exited => _exit.isCompleted;
 
-  void exit() {
+  void exit([int code = 0]) {
     if (!_exit.isCompleted) {
-      _exit.complete(0);
+      _exit.complete(code);
     }
   }
 

@@ -1117,6 +1117,18 @@ and the process ends with exit code 0. A boot that hangs is given
 `SHUTDOWN_TIMEOUT` as well; then the process exits, with a warning. A
 second signal ends it at once.
 
+On Linux `SIGHUP` stops a server in the same way: a process gets it when its
+terminal goes away. A server that was started to outlive the terminal
+(`nohup`) goes on, and with `APP_PROCESSES` above 1 the signal is the
+[swap](#swapping-to-a-new-release). On macOS it ends the process at once.
+
+The exit code of a stop is 0, also when `SHUTDOWN_TIMEOUT` ended it. It is 1
+when a worker isolate crashed while it drained (the line below has it among
+`missing_workers`), or when a process of `APP_PROCESSES` ended with an error of
+its own: whoever stopped the server learns that the stop was not a clean one.
+systemd then shows the unit as failed, and does not start it again after a
+`systemctl stop`.
+
 A connection made in the moment in which the listening socket closes is
 reset, and a later one is refused: point the load balancer's health check at `/up/ready`
 and give it time to take the server out of rotation before the signal

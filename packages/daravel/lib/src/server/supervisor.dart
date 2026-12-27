@@ -9,6 +9,7 @@ import '../cache/stores.dart';
 import '../database/database_manager.dart';
 import '../database/query_executor.dart' show SessionReassignedException;
 import '../foundation/application.dart';
+import '../foundation/processors.dart';
 import '../foundation/serve_guard.dart';
 import '../http/rate_limiter.dart';
 import '../http/server_engine.dart';
@@ -846,6 +847,14 @@ final class Supervisor {
     }
     worker.exitPort?.close();
     worker.errorPort?.close();
+    if (_stopping &&
+        worker.isServing &&
+        !worker.killed &&
+        !worker.drained &&
+        _exitCode == 0) {
+      // It crashed while it drained: the stop was not a clean one.
+      _exitCode = 1;
+    }
     _takeCensus(worker);
     if (worker.killed || !worker.drained) {
       // Killed (a rolling restart whose drain timed out: its server may
@@ -1590,9 +1599,14 @@ final class Supervisor {
         ProcessSignal.sigterm.watch().listen((_) => _onSignal('SIGTERM')),
       );
     }
+    if (hangupStops()) {
+      _signals.add(
+        ProcessSignal.sighup.watch().listen((_) => _onSignal('SIGHUP')),
+      );
+    }
   }
 
-  /// Whether `SIGINT` or `SIGTERM` stopped the server: its process is to
+  /// Whether `SIGINT`, `SIGTERM` or `SIGHUP` stopped the server: its process is to
   /// end.
   @internal
   bool get stoppedBySignal => _stoppedBySignal;

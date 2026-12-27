@@ -2907,9 +2907,14 @@ final class ServerEngine {
         ProcessSignal.sigterm.watch().listen((_) => _onSignal('SIGTERM')),
       );
     }
+    if (hangupStops()) {
+      _signals.add(
+        ProcessSignal.sighup.watch().listen((_) => _onSignal('SIGHUP')),
+      );
+    }
   }
 
-  /// Whether `SIGINT` or `SIGTERM` stopped this server: its process is to
+  /// Whether `SIGINT`, `SIGTERM` or `SIGHUP` stopped this server: its process is to
   /// end.
   @internal
   bool get stoppedBySignal => _stoppedBySignal;

@@ -1163,7 +1163,7 @@ untuk Anda:
   dengan `keepalive`.
 
 ## Shutdown yang rapi dan deploy bergilir
-<!-- sha256:79e996317ac9 -->
+<!-- sha256:95544f364a3a -->
 
 Saat menerima `SIGTERM` (atau `Application.restart`, `reverb:restart`),
 server menguras koneksinya dengan urutan berikut:
@@ -1209,6 +1209,19 @@ sedang boot selesai dulu, lalu melepas provider sebelumnya seperti pada
 penghentian biasa, dan proses berakhir dengan exit code 0. Boot yang
 menggantung juga diberi waktu `SHUTDOWN_TIMEOUT`; setelah itu proses keluar
 dengan sebuah peringatan. Sinyal kedua langsung mengakhiri proses.
+
+Di Linux `SIGHUP` menghentikan server dengan cara yang sama: proses
+menerimanya ketika terminalnya hilang. Server yang dijalankan agar hidup lebih
+lama dari terminalnya (`nohup`) terus berjalan, dan dengan `APP_PROCESSES` di
+atas 1 sinyal itu adalah [swap](#berganti-ke-rilis-baru). Di macOS
+sinyal itu langsung mengakhiri proses.
+
+Exit code sebuah penghentian adalah 0, juga bila `SHUTDOWN_TIMEOUT` yang
+mengakhirinya. Nilainya 1 bila sebuah worker isolate crash saat drain (baris di
+bawah menyebutnya di `missing_workers`), atau bila sebuah proses dari
+`APP_PROCESSES` berakhir dengan galatnya sendiri: siapa pun yang menghentikan
+server jadi tahu bahwa penghentiannya tidak bersih. systemd lalu menampilkan
+unit itu sebagai failed, dan tidak menjalankannya lagi setelah `systemctl stop`.
 
 Koneksi yang dibuat tepat saat socket pendengar ditutup akan di-reset, dan
 yang datang sesudahnya ditolak. Karena itu arahkan health check load balancer ke `/up/ready` dan

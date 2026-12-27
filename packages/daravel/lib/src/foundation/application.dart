@@ -3080,7 +3080,7 @@ final class Application {
   /// own does not check.
   ///
   /// Returns the exit code for `exitCode`: 0 after a stop, 1 after a crash
-  /// loop, and [MemoryThresholds.exitCode] when the server stopped near its
+  /// loop or a stop in which a worker crashed, and [MemoryThresholds.exitCode] when the server stopped near its
   /// memory limit (`SERVER_MEMORY_RESTART_PERCENT`) to be started again.
   static Future<int> serveWith(
     ApplicationFactory factory, {

@@ -172,6 +172,24 @@ int? _affinity(String root) {
   return null;
 }
 
+/// Whether `SIGHUP` (the terminal is gone, or somebody sent it) is to stop a
+/// server as `SIGTERM` does, instead of ending it at once. Not where the
+/// process was started to outlive its terminal (`nohup`): the signal is
+/// ignored then, and listening to it would undo that. Only Linux tells
+/// (`SigIgn` in `/proc/self/status`), so elsewhere it stays as it is.
+bool hangupStops({String root = ''}) {
+  const name = 'SigIgn:';
+  for (final line in _lines('$root/proc/self/status')) {
+    if (line.startsWith(name)) {
+      final mask = line.trimRight();
+      // SIGHUP is signal 1, the lowest bit of the mask.
+      final last = int.tryParse(mask.substring(mask.length - 1), radix: 16);
+      return last != null && last.isEven;
+    }
+  }
+  return false;
+}
+
 int? _count(String list) {
   final ranges = <(int, int)>[];
   for (final part in list.split(',')) {

@@ -599,6 +599,11 @@ final class ProcessSupervisor {
     }
     _children.remove(index);
     if (_stopping) {
+      if (code > 0 && code != MemoryThresholds.exitCode && _exitCode == 0) {
+        // Not one that a signal ended (below 0), as the kill of a child that
+        // did not stop in time does.
+        _exitCode = 1;
+      }
       _finishIfStopped();
       return;
     }
