@@ -752,6 +752,9 @@ listed types, where Laravel reads the distinct types from the table.
   writes no accessor of that name. Relations and queries about the model
   (`media()`, `activities()`, a `hasMany`) read by the key it holds, as in
   Laravel.
+- A model that does not exist, never saved or deleted, is inserted by
+  `save()`. `update()` of it returns `false`, with nothing assigned or
+  written, and `refresh()` gives it back as it is, as in Laravel.
 - A model read without its key (`select(['title'])`) can be read, not
   written: `save()` with a change, `delete()`, `forceDelete()`, `restore()`,
   `refresh()`, `fresh()` and `increment()` throw a `MissingAttributeException`

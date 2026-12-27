@@ -721,7 +721,7 @@ harus dicantumkan di `types:` atau di morph map. Karena alasan yang sama,
 Laravel membaca tipe yang berbeda-beda dari tabelnya.
 
 ## Scope, soft delete, dan event
-<!-- sha256:d1f7f96583d4 -->
+<!-- sha256:cc38c21690a3 -->
 
 - Local scope (`scopes:`) dipanggil dengan `query.scope('published')`;
   `globalScopes:` dan `namedGlobalScopes:` berlaku untuk setiap query.
@@ -800,6 +800,10 @@ Laravel membaca tipe yang berbeda-beda dari tabelnya.
   `model:sync` tidak menulis accessor dengan nama itu. Relasi dan query
   tentang model (`media()`, `activities()`, `hasMany`) membaca dengan key
   yang dipegangnya sekarang, seperti di Laravel.
+- Model yang tidak ada barisnya, karena belum pernah disimpan atau sudah
+  dihapus, di-insert oleh `save()`. `update()` padanya mengembalikan `false`
+  tanpa mengisi atau menulis apa pun, dan `refresh()` mengembalikannya apa
+  adanya, seperti di Laravel.
 - Model yang dibaca tanpa key-nya (`select(['title'])`) bisa dibaca, tidak bisa
   ditulis: `save()` yang membawa perubahan, `delete()`, `forceDelete()`,
   `restore()`, `refresh()`, `fresh()`, dan `increment()` melempar

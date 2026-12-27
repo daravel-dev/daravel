@@ -1450,8 +1450,13 @@ abstract base class Model extends _ModelHooks {
   /// Deletes without firing events.
   Future<bool> deleteQuietly() => withoutEvents(delete);
 
-  /// Mass assigns and saves.
+  /// Mass assigns and saves a model that [exists]. Any other, new or
+  /// deleted, is left as it is and nothing is written: the result is
+  /// `false`, as in Laravel. [save] inserts one.
   Future<bool> update(Map<String, Object?> attributes) {
+    if (!exists) {
+      return Future.value(false);
+    }
     fill(attributes);
     return save();
   }
@@ -1578,8 +1583,13 @@ abstract base class Model extends _ModelHooks {
   /// Reloads attributes (and drops loaded relations) from the database:
   /// the row the model was read or last saved as. The generated columns
   /// ([ModelDefinition.generated]) come back as the database computed
-  /// them.
+  /// them. A model that does not [exists] is given back as it is, as in
+  /// Laravel; one whose row is gone all the same is a
+  /// [ModelNotFoundException].
   Future<Model> refresh() async {
+    if (!exists) {
+      return this;
+    }
     _requireKey();
     if (_unsureKeys != null) {
       await _requireRow();
