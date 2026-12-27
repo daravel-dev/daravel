@@ -333,7 +333,7 @@ void main() {
           'id': 1,
           'result': {
             'resultType': 'complete',
-            'supportedVersions': _allVersions,
+            'supportedVersions': ['2026-07-28'],
             'capabilities': {
               'logging': <String, Object?>{},
               'tools': {'listChanged': false},
@@ -1075,7 +1075,7 @@ void main() {
         ..send(_call('server/discover', id: 'probe'))
         ..send(_tool('add', arguments: {'a': 20, 'b': 22}, id: 2));
       final discovered = (await stdio.response('probe'))['result']! as Map;
-      expect(discovered['supportedVersions'], _allVersions);
+      expect(discovered['supportedVersions'], ['2026-07-28']);
       expect(discovered['resultType'], 'complete');
       final added = (await stdio.response(2))['result']! as Map;
       expect(jsonEncode(added), contains('Sum: 42'));

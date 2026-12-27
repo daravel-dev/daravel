@@ -407,7 +407,9 @@ final class McpServerDefinition {
     try {
       result = switch (method) {
         'server/discover' => <String, Object?>{
-          'supportedVersions': supportedProtocolVersions,
+          // The client picks one for the requests that follow. The older
+          // revisions are none for them: they begin with `initialize`.
+          'supportedVersions': modernProtocolVersions,
           'capabilities': _capabilities,
           'instructions': ?instructions,
         },
