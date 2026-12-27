@@ -8,6 +8,7 @@ import 'package:meta/meta.dart';
 import 'package:mime/mime.dart';
 
 import '../foundation/env.dart';
+import 'body_chunks.dart';
 import 'http_exceptions.dart';
 import 'request.dart';
 import 'uploaded_file.dart';
@@ -595,18 +596,23 @@ Directory _defaultTempDirectory() =>
       ..createSync(recursive: true);
 
 Future<String> _readField(_Parts parts, MimeMultipart part, int limit) async {
-  final builder = BytesBuilder(copy: false);
+  final value = BodyChunks();
   await parts.read(part, (chunk) {
-    builder.add(chunk);
-    if (builder.length > limit) {
+    value.add(chunk);
+    if (value.length > limit) {
       throw const PayloadTooLargeHttpException();
     }
   });
-  return utf8.decode(builder.takeBytes(), allowMalformed: true);
+  return utf8.decode(value.take(), allowMalformed: true);
 }
 
 /// How many bytes of an upload may wait in memory for the disk.
 const int _mostUnwritten = 1024 * 1024;
+
+/// How many bytes of an upload are written at once, at least. Each write is a
+/// trip to the disk, however little it takes along, and the body may come in
+/// pieces of any size.
+const int _leastWritten = 16 * 1024;
 
 /// Streams [part] to a temporary file; the file is deleted when the part
 /// or the write fails.
@@ -618,12 +624,15 @@ Future<UploadedFile> _writeFile(
   required String clientMimeType,
 }) async {
   final path = '${directory.path}/${_tempName()}';
-  final sink = File(path).openWrite();
-  // A write that fails is thrown by close, below. Left alone it is an error of
-  // the zone, which stands for a body that broke off: the client got a 400.
-  sink.done.ignore();
+  // A file that cannot be opened or written is thrown by close, below. Left
+  // alone it is an error of the zone, which stands for a body that broke off:
+  // the client got a 400. `openWrite` opens at once, but whether that failed
+  // is heard only by what is written: so it is called for that, not before.
+  late final sink = File(path).openWrite()..done.ignore();
   final header = BytesBuilder();
   var size = 0;
+  // What is written next, once there is enough of it.
+  final next = BodyChunks();
   // What the disk has not taken yet is held in memory: a body that comes
   // faster waits for it.
   var unwritten = 0;
@@ -632,7 +641,10 @@ Future<UploadedFile> _writeFile(
   StackTrace? failureStack;
   try {
     await parts.read(part, (chunk) {
-      sink.add(chunk);
+      next.add(chunk);
+      if (next.length >= _leastWritten) {
+        sink.add(next.take());
+      }
       size += chunk.length;
       if (header.length < UploadedFile.headerLength) {
         final room = UploadedFile.headerLength - header.length;
@@ -653,6 +665,9 @@ Future<UploadedFile> _writeFile(
     // The part may have failed meanwhile, and a sink that is being flushed
     // cannot be closed.
     await writing;
+    if (failure == null && next.isNotEmpty) {
+      sink.add(next.take());
+    }
   } catch (error, stack) {
     failure ??= error;
     failureStack ??= stack;

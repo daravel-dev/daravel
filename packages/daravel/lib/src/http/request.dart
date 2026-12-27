@@ -24,6 +24,7 @@ import '../validation/php_compare.dart';
 import '../validation/rule_plan.dart';
 import '../validation/validated_data.dart';
 import '../validation/validator.dart';
+import 'body_chunks.dart';
 import 'body_limit_refusal.dart' show BodyLimitArrival;
 import 'body_type.dart';
 import 'cookies.dart';
@@ -982,7 +983,7 @@ final class Request {
   /// one subscription and no stream in between.
   Future<List<int>> _readAll(Stream<List<int>> source) {
     final read = Completer<List<int>>();
-    final builder = BytesBuilder(copy: false);
+    final body = BodyChunks();
     late final StreamSubscription<List<int>> subscription;
     void refuse(Object error) {
       _abortRead = null;
@@ -993,10 +994,10 @@ final class Request {
 
     subscription = source.listen(
       (chunk) {
-        builder.add(chunk);
+        body.add(chunk);
         _streamedBytes += chunk.length;
         final limit = maxBodyBytes;
-        if (limit != null && builder.length > limit) {
+        if (limit != null && body.length > limit) {
           refuse(const PayloadTooLargeHttpException());
         }
       },
@@ -1009,10 +1010,10 @@ final class Request {
       },
       onDone: () {
         _abortRead = null;
-        if (builder.isEmpty) {
+        if (body.isEmpty) {
           _bodyStreamedAway = false; // There was none.
         }
-        read.complete(_bodyBytes = builder.takeBytes());
+        read.complete(_bodyBytes = body.take());
       },
     );
     _abortRead = refuse;
@@ -1024,11 +1025,38 @@ final class Request {
   /// the server ([bodyRefusedWhileReading]) instead of cancelled: on a
   /// socket, cancelling it closed the connection before the `413` was
   /// written, so the client got no response at all.
+  ///
+  /// Small chunks that are here at the same time are handed on as one: the
+  /// client chooses their size ([BodyChunks]), and what is done with each,
+  /// down to a write to the disk, costs the same for a byte as for 64 KiB.
   Stream<List<int>> _guarded(Stream<List<int>> source) {
     late final StreamSubscription<List<int>> subscription;
     var refused = false;
     var total = 0;
     final controller = StreamController<List<int>>(sync: true);
+    final held = BodyChunks();
+    void handOn() {
+      if (held.isNotEmpty) {
+        controller.add(held.take());
+      }
+    }
+
+    // `dart:io` gives all chunks of one read of the socket in one call, but
+    // those that a pause kept back one by one, each in a microtask that queues
+    // the next. So no more are here once the microtasks queued meanwhile
+    // brought none. Nothing else happens before that, not even a timer.
+    var queued = false;
+    var quiet = false;
+    void handOnSoon() {
+      if (quiet) {
+        queued = false;
+        handOn();
+        return;
+      }
+      quiet = true;
+      scheduleMicrotask(handOnSoon);
+    }
+
     void refuse(Object error) {
       if (refused) {
         return;
@@ -1036,6 +1064,7 @@ final class Request {
       refused = true;
       _abortRead = null;
       _refuseRest(subscription);
+      handOn();
       controller
         ..addError(error)
         ..close();
@@ -1053,16 +1082,38 @@ final class Request {
               refuse(const PayloadTooLargeHttpException());
               return;
             }
-            controller.add(chunk);
+            if (chunk.length >= BodyChunks.small) {
+              handOn();
+              // Whoever got that may have refused the rest ([abortBodyRead]).
+              if (!refused) {
+                controller.add(chunk);
+              }
+              return;
+            }
+            held.add(chunk);
+            if (held.length >= BodyChunks.most) {
+              handOn();
+              return;
+            }
+            quiet = false;
+            if (!queued) {
+              queued = true;
+              scheduleMicrotask(handOnSoon);
+            }
           },
           // The connection, not the application ([_bodyReadError]).
-          onError: (Object error, StackTrace stackTrace) =>
-              controller.addError(_bodyReadError(error), stackTrace),
+          onError: (Object error, StackTrace stackTrace) {
+            handOn();
+            if (!refused) {
+              controller.addError(_bodyReadError(error), stackTrace);
+            }
+          },
           onDone: () {
             _abortRead = null;
             if (total == 0) {
               _bodyStreamedAway = false; // There was none.
             }
+            handOn();
             unawaited(controller.close());
           },
         );
