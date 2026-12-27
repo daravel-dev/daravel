@@ -154,6 +154,7 @@ final class ServerProxy {
       final commands = <int>[0];
       proxy
         .._open.addAll([client, upstream])
+        .._clients.add(client.remotePort)
         .._forward(client, upstream, toServer: true, commands: commands)
         .._forward(upstream, client, commands: commands);
     });
@@ -162,6 +163,9 @@ final class ServerProxy {
 
   final ServerSocket _server;
   final Set<Socket> _open = {};
+
+  /// The ports of the clients in [_open].
+  final Set<int> _clients = {};
   bool _away = false;
 
   /// Nothing passes, and nothing is closed: a host that vanished.
@@ -201,11 +205,27 @@ final class ServerProxy {
 
   void back() => _away = false;
 
+  /// Does [cut], which ends the connections, and waits until this process has
+  /// been told of it, however busy the machine is: a connection of its own,
+  /// the last to be ended, has heard of its end.
+  Future<void> untilHeard(void Function() cut) async {
+    final last = await Socket.connect(InternetAddress.loopbackIPv4, port);
+    addTearDown(last.destroy);
+    last.done.ignore();
+    final ended = last.drain<void>().then((_) {}, onError: (_) {});
+    while (!_clients.contains(last.port)) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+    cut();
+    await ended;
+  }
+
   void _cut() {
     for (final socket in _open.toList()) {
       socket.destroy();
     }
     _open.clear();
+    _clients.clear();
   }
 
   /// Takes SERVER_STATUS_IN_TRANS out of the answers in [bytes], whole packets

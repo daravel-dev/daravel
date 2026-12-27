@@ -829,6 +829,13 @@ final class _Outage {
     String sleep = 'SELECT 1',
     void Function()? cut,
   }) async {
+    // Work that is not the database's, until the loss is known and a proxy
+    // that comes back is there again.
+    Future<void> cutAndWork() async {
+      await (proxy ?? otherProxy)!.untilHeard(cut!);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+
     final app = await server.boot(
       proxy: proxy,
       env: env,
@@ -925,9 +932,7 @@ final class _Outage {
               ..get('/cut-at-the-end', (_) {
                 return DB.transaction(() async {
                   await DB.table('orders').insert({'item': 'stand'});
-                  cut!();
-                  // Work that is not the database's, until the loss is known.
-                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  await cutAndWork();
                   return 'done';
                 });
               })
@@ -935,8 +940,7 @@ final class _Outage {
                 return DB.transaction(() async {
                   await DB.table('orders').insert({'item': 'stand'});
                   await DB.unprepared('COMMIT');
-                  cut!();
-                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  await cutAndWork();
                   return 'done';
                 });
               })
@@ -956,8 +960,7 @@ final class _Outage {
                   await DB.transaction(
                     () => DB.table('orders').insert({'item': 'stool'}),
                   );
-                  cut!();
-                  await Future<void>.delayed(const Duration(milliseconds: 100));
+                  await cutAndWork();
                   return 'done';
                 });
               })
@@ -1048,10 +1051,7 @@ final class _Outage {
                       'item': 'stand',
                     });
                     await DB.manager.unprepared('COMMIT', 'other');
-                    cut!();
-                    await Future<void>.delayed(
-                      const Duration(milliseconds: 100),
-                    );
+                    await cutAndWork();
                     return 'done';
                   }, connection: 'other'),
                 );
