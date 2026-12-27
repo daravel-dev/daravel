@@ -1067,7 +1067,8 @@ final class FileStore
         LockFlushingCacheStore,
         LockRefreshingCacheStore,
         PrunableCacheStore,
-        StrictReadCacheStore {
+        StrictReadCacheStore,
+        WindowCounterStore {
   /// A store of one file per key in [directory].
   FileStore(
     this.directory, {
@@ -1835,6 +1836,59 @@ final class FileStore
 
   @override
   Future<int> decrement(String key, [int by = 1]) => increment(key, -by);
+
+  /// Atomic across processes and the isolates of each, and in one write: the
+  /// entry holds the hits, and its expiration is the end of the window, so a
+  /// process killed at any moment leaves no count without an end. What is no
+  /// count with an end starts over, a damaged entry too.
+  @override
+  Future<({bool allowed, int hits, DateTime resetAt})> hitWindow(
+    String key,
+    int maxHits,
+    Duration window,
+  ) async {
+    if (maxHits <= 0) {
+      return (
+        allowed: false,
+        hits: 0,
+        resetAt: _time(_now + window.inMilliseconds),
+      );
+    }
+    return _exclusive(key, () async {
+      final open = _window(await _readUndamaged(key));
+      if (open != null && open.hits >= maxHits) {
+        return (allowed: false, hits: maxHits, resetAt: open.resetAt);
+      }
+      final hits = (open?.hits ?? 0) + 1;
+      final now = _now;
+      final end =
+          open?.resetAt.millisecondsSinceEpoch ?? now + window.inMilliseconds;
+      await _write(key, hits, Duration(milliseconds: end - now));
+      return (allowed: true, hits: hits, resetAt: _time(end));
+    });
+  }
+
+  @override
+  Future<({int hits, DateTime resetAt})?> currentWindow(String key) async {
+    try {
+      return _window(await _readStrict(key));
+    } on DamagedCacheEntryException {
+      return null; // The next hit starts over: [hitWindow].
+    }
+  }
+
+  /// The window that [entry] counts, or null when it is none.
+  static ({int hits, DateTime resetAt})? _window(Map<String, Object?>? entry) =>
+      switch (entry) {
+        {'e': final int end, 'v': final int hits} => (
+          hits: hits,
+          resetAt: _time(end),
+        ),
+        _ => null,
+      };
+
+  static DateTime _time(int milliseconds) =>
+      DateTime.fromMillisecondsSinceEpoch(milliseconds, isUtc: true);
 
   @override
   Future<void> forever(String key, Object? value) => _write(key, value, null);

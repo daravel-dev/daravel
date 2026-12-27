@@ -8296,6 +8296,8 @@ member FileStore.add method -> Future<bool>
 member FileStore.add(0) required String
 member FileStore.add(1) required Object?
 member FileStore.add(ttl:) optional Duration?
+member FileStore.currentWindow method -> Future<({int hits, DateTime resetAt})?>
+member FileStore.currentWindow(0) required String
 member FileStore.decrement method -> Future<int>
 member FileStore.decrement(0) required String
 member FileStore.decrement(1) optional int = 1
@@ -8313,6 +8315,10 @@ member FileStore.get method -> Future<Object?>
 member FileStore.get(0) required String
 member FileStore.getStrict method -> Future<Object?>
 member FileStore.getStrict(0) required String
+member FileStore.hitWindow method -> Future<({bool allowed, int hits, DateTime resetAt})>
+member FileStore.hitWindow(0) required String
+member FileStore.hitWindow(1) required int
+member FileStore.hitWindow(2) required Duration
 member FileStore.increment method -> Future<int>
 member FileStore.increment(0) required String
 member FileStore.increment(1) optional int = 1
@@ -17837,7 +17843,7 @@ type FeatureStore abstract interface class
 type Field <T> extension type (String) implements String
 type FileBasedMaintenanceMode final class implements MaintenanceModeDriver
 type FileRule final class extends Rule
-type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, MachineCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore
+type FileStore final class implements LockFlushingCacheStore, LockRefreshingCacheStore, MachineCacheStore, PrunableCacheStore, ReplacingCacheStore, StrictReadCacheStore, TouchableCacheStore, WindowCounterStore
 type FilledRule final class extends Rule
 type ForEachItem typedef ({String attribute, Map<String, Object?> input, Object? parent, Object? value})
 type ForEachRule final class extends ExpandingRule

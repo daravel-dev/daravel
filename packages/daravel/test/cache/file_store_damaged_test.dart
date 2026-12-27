@@ -184,32 +184,22 @@ void main() {
     expect(await store.getStrict('hits'), 1);
   });
 
-  test('a rate limit counts on, over a damaged count and a damaged '
-      'window', () async {
+  test('a rate limit counts on, over a damaged count', () async {
     const minute = Duration(minutes: 1);
     final errors = <Object>[];
     final limits = CacheRateLimitStore(() => store, onError: errors.add);
-    for (final (key, part) in [('a', 'a'), ('b', 'b:timer')]) {
-      await limits.attempt(key, 2, minute);
-      fileOf('rate_limiter:$part').writeAsStringSync('');
-      expect(await limits.attempts(key, minute), lessThan(2));
-      for (var i = 0; i < 2; i++) {
-        final hit = await limits.attempt(key, 2, minute);
-        expect(hit.degraded, isFalse, reason: part);
-      }
-      final over = await limits.attempt(key, 2, minute);
-      expect(over.allowed, isFalse, reason: part);
-      expect(
-        await limits.availableIn(key, 2, minute),
-        allOf(greaterThan(Duration.zero), lessThanOrEqualTo(minute)),
-        reason: part,
-      );
+    await limits.attempt('a', 2, minute);
+    fileOf('rate_limiter:a:window').writeAsStringSync('');
+    expect(await limits.attempts('a', minute), 0);
+    expect(await limits.availableIn('a', 2, minute), Duration.zero);
+    for (var i = 0; i < 2; i++) {
+      final hit = await limits.attempt('a', 2, minute);
+      expect((hit.allowed, hit.degraded), (true, false));
     }
-    // Asked before any attempt finds the damage.
-    fileOf('rate_limiter:a:timer').writeAsStringSync('');
+    expect((await limits.attempt('a', 2, minute)).allowed, isFalse);
     expect(
       await limits.availableIn('a', 2, minute),
-      greaterThan(Duration.zero),
+      allOf(greaterThan(Duration.zero), lessThanOrEqualTo(minute)),
     );
     expect(errors, isEmpty);
   });
