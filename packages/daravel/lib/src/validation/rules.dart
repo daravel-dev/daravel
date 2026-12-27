@@ -11,7 +11,7 @@ import '../database/query/query_builder.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
 import '../foundation/secret_hash.dart';
-import '../foundation/untrusted_json.dart';
+import '../foundation/json_text.dart';
 import '../http/uploaded_file.dart';
 import '../logging/logger.dart';
 import 'auth_rules.dart';
@@ -1674,15 +1674,7 @@ final class JsonRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
-    if (value is! String) {
-      return 'json';
-    }
-    try {
-      decodeUntrustedJsonText(value);
-      return null;
-    } on FormatException {
-      return 'json';
-    }
+    return value is String && isJsonText(value) ? null : 'json';
   }
 }
 
