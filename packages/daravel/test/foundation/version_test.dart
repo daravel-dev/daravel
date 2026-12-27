@@ -51,6 +51,31 @@ void main() {
     );
   });
 
+  test('every constraint of one package on another is ^daravelVersion', () {
+    // `tool/release.dart` raises those that name the version before. One that
+    // was left behind once stays behind, and allows a version that what
+    // depends on it does not compile with.
+    final root = p.normalize(p.join(Directory.current.path, '..', '..'));
+    final packages = {
+      for (final directory in Directory(
+        p.join(root, 'packages'),
+      ).listSync().whereType<Directory>())
+        p.basename(directory.path): loadYaml(
+          File(p.join(directory.path, 'pubspec.yaml')).readAsStringSync(),
+        ) as YamlMap,
+    };
+    expect([
+      for (final MapEntry(key: package, value: pubspec) in packages.entries)
+        for (final section in ['dependencies', 'dev_dependencies'])
+          if (pubspec[section] case final YamlMap dependencies)
+            for (final MapEntry(key: name, value: constraint)
+                in dependencies.entries)
+              if (packages.containsKey(name) &&
+                  constraint != '^$daravelVersion')
+                '$package: $section: $name: $constraint',
+    ], isEmpty);
+  });
+
   test('published packages carry the root LICENSE and a changelog entry', () {
     final root = p.normalize(p.join(Directory.current.path, '..', '..'));
     final license = File(p.join(root, 'LICENSE')).readAsStringSync();
