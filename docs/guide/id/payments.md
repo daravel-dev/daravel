@@ -155,7 +155,7 @@ Yang terjadi pada checkout yang tidak berakhir baik:
   dibuat sebelum gateway ditanya tetap menemukan ordernya.
 
 ## Notifikasi
-<!-- sha256:86c6ec63b472 -->
+<!-- sha256:fe0ad2121075 -->
 
 Atur URL notifikasi setiap gateway ke `https://<aplikasi Anda>/payments/webhook/<gateway>`:
 `/payments/webhook/midtrans`, `/xendit`, atau `/stripe`. Setiap notifikasi:
@@ -293,6 +293,11 @@ menjawabnya 200 seperti sebelumnya. Pada semua kasus lain jawabannya 200
 Notifikasi `amountMismatch` yang dikirim ulang diperiksa lagi dan mengirim
 `PaymentAmountMismatch` lagi, jadi listener-nya sebaiknya idempoten. Order
 yang dibayar dua kali dijawab `unchanged`.
+
+Notifikasi dari gateway yang kuncinya belum lengkap di `.env` dijawab 503,
+yang dikirim ulang oleh gateway (Midtrans empat kali), dan log menyebut
+setelan yang belum ada: `The stripe gateway needs STRIPE_WEBHOOK_SECRET in
+.env.`
 
 ## Rekonsiliasi
 <!-- sha256:ec8b78f276ee -->

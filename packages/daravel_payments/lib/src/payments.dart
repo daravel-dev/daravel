@@ -468,11 +468,29 @@ final class PaymentManager {
           webhookSecret: c.stripeWebhookSecret!,
         );
       case 'midtrans' || 'xendit' || 'stripe':
-        throw ConfigException('The $name gateway has no keys in .env.');
+        throw ConfigException(
+          'The $name gateway needs ${_missingKeys(name).join(' and ')} in .env.',
+        );
       default:
         throw NotFoundHttpException('No payment gateway [$name].');
     }
   }
+
+  /// The settings of the gateway [name] that have no value.
+  List<String> _missingKeys(String name) => [
+    for (final (setting, value) in switch (name) {
+      'midtrans' => [('MIDTRANS_SERVER_KEY', config.midtransServerKey)],
+      'xendit' => [
+        ('XENDIT_SECRET_KEY', config.xenditSecretKey),
+        ('XENDIT_WEBHOOK_TOKEN', config.xenditWebhookToken),
+      ],
+      _ => [
+        ('STRIPE_SECRET', config.stripeSecret),
+        ('STRIPE_WEBHOOK_SECRET', config.stripeWebhookSecret),
+      ],
+    })
+      if (value == null) setting,
+  ];
 
   /// Replaces every gateway with a [FakePaymentGateway].
   FakePaymentGateway installFake() => _fake = FakePaymentGateway();
@@ -943,9 +961,20 @@ final class PaymentManager {
   }
 
   /// Verifies a webhook for [gateway] and applies it. Order and event ids
-  /// longer than 255 Unicode characters receive a 400 before storage.
+  /// longer than 255 Unicode characters receive a 400 before storage. A
+  /// gateway without its keys is a 503, so that it sends the notification
+  /// again; the log names the settings that are missing.
   Future<PaymentOutcome> handleWebhook(String gateway, Request request) async {
-    final event = await this.gateway(gateway).parseWebhook(request);
+    final PaymentGateway verifier;
+    try {
+      verifier = this.gateway(gateway);
+    } on ConfigException catch (error, stack) {
+      Error.throwWithStackTrace(
+        ServiceUnavailableHttpException('Service Unavailable', error),
+        stack,
+      );
+    }
+    final event = await verifier.parseWebhook(request);
     if (!_identifiersFit(event)) {
       throw const BadRequestHttpException(
         'Payment identifiers must not exceed 255 characters.',
@@ -1334,6 +1363,9 @@ abstract final class Payment {
   ///   listeners should be idempotent.
   /// - 401 for a bad signature, 400 for a malformed notification, 404 for
   ///   an unknown gateway.
+  /// - 503 while a setting of the gateway is missing in `.env`: the log names
+  ///   it, and the gateway sends the notification again (Midtrans four times,
+  ///   but once after a 500).
   static void webhookRoutes(
     Router router, {
     String path = '/payments/webhook',

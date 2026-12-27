@@ -810,6 +810,50 @@ void main() {
     });
   });
 
+  // A gateway without its keys is not a fault of the notification: 503,
+  // which the gateways send again (Midtrans four times, after a 500 only
+  // once), and a log line that names the settings that are missing.
+  for (final (gateway, missing) in [
+    ('midtrans', 'MIDTRANS_SERVER_KEY'),
+    ('xendit', 'XENDIT_SECRET_KEY and XENDIT_WEBHOOK_TOKEN'),
+    ('stripe', 'STRIPE_WEBHOOK_SECRET'),
+  ]) {
+    test('$gateway without $missing answers 503 and logs it', () async {
+      final dir = Directory.systemTemp.createTempSync('daravel_payments_keys_');
+      addTearDown(() => deleteTempDirectory(dir));
+      final app = Application.configure(basePath: dir.path)
+          .withEnv({
+            'APP_ENV': 'testing',
+            'DB_DATABASE': '${dir.path}/app.sqlite',
+            'LOG_CHANNEL': 'daily',
+            'STRIPE_SECRET': 'sk_test_hidden',
+          })
+          .withPayments()
+          .create();
+      await app.boot();
+      final response = await app.handle(
+        Request.fake(
+          method: 'POST',
+          path: '/payments/webhook/$gateway',
+          headers: {'content-type': 'application/json'},
+          body: '{}',
+        ),
+      );
+      final body = await response.bodyText();
+      await app.shutdown();
+      Container.setRoot(null);
+      expect(response.status, 503, reason: body);
+      expect(body, isNot(contains(missing.split(' ').first)));
+      final log = Directory('${dir.path}/storage/logs')
+          .listSync()
+          .whereType<File>()
+          .map((file) => file.readAsStringSync())
+          .join();
+      expect(log, contains('The $gateway gateway needs $missing in .env.'));
+      expect(log, isNot(contains('sk_test_hidden')));
+    });
+  }
+
   // A body that is not UTF-8, sent as raw bytes through a real
   // server (Request.fake would encode it), never reaches a 500.
   test('a body that is not UTF-8 is refused as unsigned (401)', () async {
