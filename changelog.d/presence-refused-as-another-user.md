@@ -1,0 +1,5 @@
+### Fixed
+
+- Presence channels on several servers with `REVERB_APP_MAX_PRESENCE_MEMBERS`: a client that was on a full channel and asked to join it as another user was refused, as it should be, but its server then no longer knew that it was on the channel as the first one: after a loss of Redis or a pause of the database that user was missing until the client joined again.
+- `package:daravel_redis`: a server that joins somebody to a presence channel now looks at its own heartbeat in Redis in the same step, not only at its own clock. After a restart of Redis, or with a clock that was set back, a server that died right after such a join left a member in Redis that nobody deleted.
+- Presence channels on several servers: when a server was silent for half a minute (a pause of its process, or of its database), and the last connection of a user on the other servers left meanwhile, their clients were told that the user had left. When the user's connection on the first server subscribed once more just then, nobody told those clients that the user was there. They are told now.

@@ -599,8 +599,10 @@ final class DatabaseChannelState implements ChannelState {
       await _returning[(channel, socket)];
     }
     // Not to be put back as it was, while it is written anew.
-    _forget(channel, socket);
-    var added = false;
+    final before = _forget(channel, socket);
+    // The clients may have been told that the user left, while this server was
+    // silent. One that knows the user does not hear of it again.
+    var added = userId != null && before != null && _restores > 0;
     while (true) {
       final losses = _losses;
       final joined = userId != null && maxMembers > 0
@@ -608,6 +610,10 @@ final class DatabaseChannelState implements ChannelState {
           : await _write(channel, socket, present);
       if (joined['full'] == true) {
         _forget(channel, socket);
+        if (before != null) {
+          // Refused as another user: it is on the channel as it was.
+          (_present[channel] ??= {})[socket] = before;
+        }
         return joined;
       }
       (_present[channel] ??= {})[socket] = present;
@@ -616,7 +622,8 @@ final class DatabaseChannelState implements ChannelState {
         return {...joined, 'added': added};
       }
       // This server was taken for dead as the row was on its way, and did
-      // not know of it as it put the others back: written again.
+      // not know of it as it put the others back: written again, and told.
+      added = userId != null;
     }
   }
 
@@ -627,11 +634,13 @@ final class DatabaseChannelState implements ChannelState {
     }
   }
 
-  void _forget(String channel, String socket) {
+  _Present? _forget(String channel, String socket) {
     final sockets = _present[channel];
-    if (sockets != null && sockets.remove(socket) != null && sockets.isEmpty) {
+    final present = sockets?.remove(socket);
+    if (sockets != null && sockets.isEmpty) {
       _present.remove(channel);
     }
+    return present;
   }
 
   /// A new user past the limit is refused, nothing written. The count and the

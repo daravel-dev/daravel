@@ -611,6 +611,8 @@ const Map<String, String> _knownFutureFields = {
       'completed with no error, in the finally of its subscription',
   'broadcasting/pusher_server.dart:_serving':
       'each completed with no error, in the finally of its connection',
+  'broadcasting/pusher_server.dart:_waiting':
+      'completed with no error, also when the relay is closed',
   'cache/cache.dart:_turn':
       'completed with no error, by a joined caller in its finally',
   'cache/stores.dart:_lastRun':

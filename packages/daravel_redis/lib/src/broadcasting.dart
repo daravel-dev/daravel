@@ -73,8 +73,8 @@ final class RedisChannelState implements ChannelState {
   int _unsure = 0;
 
   /// Whether a [RedisBroadcastRelay] hands the servers what this publishes. An
-  /// application may have another relay beside this state: then the server that
-  /// asked tells them.
+  /// application may have another relay beside this state, or one on another
+  /// Redis: then the server that asked tells them.
   bool _relayed = false;
 
   /// When the last heartbeat that arrived was sent (wall clock).
@@ -157,13 +157,17 @@ final class RedisChannelState implements ChannelState {
   Future<void> _renew() async {
     final last = _leased;
     final sent = DateTime.now();
+    final keys = [_server(_life), _servers];
+    final together = _together(keys);
     final had = await client.eval(
       _renewLease,
-      keys: [_server(_life)],
-      args: [liveness.inMilliseconds],
+      keys: together ? keys : keys.sublist(0, 1),
+      args: [liveness.inMilliseconds, _life],
     );
-    // After the key: who takes a server off this list looks at its key then.
-    await client.command(['SADD', _servers, _life]);
+    if (!together) {
+      // After the key: who takes a server off this list looks at its key then.
+      await client.command(['SADD', _servers, _life]);
+    }
     _leased = sent;
     if (last == null
         ? _present.isNotEmpty
@@ -182,10 +186,14 @@ final class RedisChannelState implements ChannelState {
     _restores = 2;
   }
 
-  /// Sets the heartbeat; returns whether the last one was there still.
+  /// Sets the heartbeat, and puts the server on the list of them where one
+  /// script may have both; returns whether the last heartbeat was there still.
   static final RedisScript _renewLease = RedisScript('''
 local had = redis.call('EXISTS', KEYS[1])
 redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
+if KEYS[2] then
+  redis.call('SADD', KEYS[2], ARGV[2])
+end
 return had
 ''');
 
@@ -450,6 +458,17 @@ if redis.call('EXISTS', KEYS[1]) == 0 then
 end
 ''');
 
+  /// The [keys] of [_listed], and this server's heartbeat where one script may
+  /// have it too. A connection is not written without one: it has to be found
+  /// if this server dies.
+  List<String> _beating(List<String> keys) {
+    final beat = _server(_life);
+    // The script of the heartbeat has the list of servers then (_renew).
+    return keys.length > 1 && _together([...keys, beat, _servers])
+        ? [...keys, beat]
+        : keys;
+  }
+
   /// Whether one script may have all of [keys]: always on one server, in a
   /// cluster when they share a slot (a prefix with a hash tag).
   bool _together(List<String> keys) =>
@@ -635,10 +654,12 @@ end
   /// the user is not a member and the channel holds the limit's number of
   /// users, else the entry written (`{1, previous entry}`).
   ///
-  /// KEYS: the channel's members, and the list where one script may have
-  /// both ([_listed]). ARGV: the channel, the socket, the user, the limit,
+  /// KEYS: see [_beating]. ARGV: the channel, the socket, the user, the limit,
   /// the entry, and the servers whose connections do not count.
   static final RedisScript _joinCapped = RedisScript('''
+if KEYS[3] and redis.call('EXISTS', KEYS[3]) == 0 then
+  return {-1}
+end
 local users, count, member_already = {}, 0, false
 local dead = {}
 for i = 6, #ARGV do
@@ -676,9 +697,12 @@ return {1, previous}
   /// is written, and when the user had none, everybody is told (PUBLISH).
   /// Returns whether that was so, and the entries there were before.
   ///
-  /// KEYS: see [_listed]. ARGV: the channel, the socket, the user, the user as
+  /// KEYS: see [_beating]. ARGV: the channel, the socket, the user, the user as
   /// [_inEntry], the entry, the topic and the message.
   static final RedisScript _joinPresence = RedisScript('''
+if KEYS[3] and redis.call('EXISTS', KEYS[3]) == 0 then
+  return {-1}
+end
 local before, new = redis.call('HGETALL', KEYS[1]), 1
 for i = 2, #before, 2 do
   if string.find(before[i], ARGV[4], 1, true) then
@@ -810,9 +834,10 @@ return reply
       await _returning[(channel, socket)];
     }
     // Not to be put back as it was, while it is written anew.
-    _forget(channel, socket);
-    var added = false;
-    var relayed = false;
+    final before = _forget(channel, socket);
+    // The clients may have been told that the user left, while this server was
+    // silent. One that knows the user does not hear of it again.
+    var added = userId != null && before != null && _restores > 0;
     while (true) {
       final losses = _losses;
       final joined = await _write(
@@ -822,28 +847,37 @@ return reply
         userInfo,
         maxMembers,
       );
-      if (joined['full'] == true) {
+      if (joined == null) {
+        // Its heartbeat is gone, which the clock did not say.
+        await _lease();
+      } else if (joined['full'] == true) {
         _forget(channel, socket);
+        if (before != null) {
+          // Refused as another user: it is on the channel as it was.
+          (_present[channel] ??= {})[socket] = before;
+        }
         return joined;
-      }
-      added = added || joined['added'] == true;
-      relayed = relayed || joined['relayed'] == true;
-      if (losses == _losses) {
-        return {...joined, 'added': added, if (relayed) 'relayed': true};
+      } else if (losses == _losses) {
+        return {...joined, 'added': added || joined['added'] == true};
       }
       // This server was taken for dead as the entry was on its way, and did
-      // not know of it as it put the others back: written again.
+      // not know of it as it put the others back: written again, and told.
+      added = userId != null;
     }
   }
 
-  void _forget(String channel, String socket) {
+  _Present? _forget(String channel, String socket) {
     final sockets = _present[channel];
-    if (sockets != null && sockets.remove(socket) != null && sockets.isEmpty) {
+    final present = sockets?.remove(socket);
+    if (sockets != null && sockets.isEmpty) {
       _present.remove(channel);
     }
+    return present;
   }
 
-  Future<Map<String, Object?>> _write(
+  /// The entry of a connection on a presence channel, or null when this
+  /// server's heartbeat is gone, where a script sees that ([_beating]).
+  Future<Map<String, Object?>?> _write(
     String channel,
     String socket,
     String? userId,
@@ -866,12 +900,12 @@ return reply
       (_present[channel] ??= {})[socket] = present;
       return {'added': false, 'members': null};
     }
-    final [Object? told, Object? entries] =
+    final reply =
         (await _listed(
               channel,
               (keys) => client.eval(
                 _joinPresence,
-                keys: keys,
+                keys: _beating(keys),
                 args: [
                   channel,
                   socket,
@@ -887,6 +921,10 @@ return reply
               ),
             ))!
             as List;
+    if (reply.first == -1) {
+      return null;
+    }
+    final [Object? told, Object? entries] = reply;
     (_present[channel] ??= {})[socket] = present;
     final before = _decode(entries!);
     final (members, _) = await _read(
@@ -913,7 +951,7 @@ return reply
     };
   }
 
-  Future<Map<String, Object?>> _writeCapped(
+  Future<Map<String, Object?>?> _writeCapped(
     String channel,
     String socket,
     String userId,
@@ -931,7 +969,7 @@ return reply
               channel,
               (keys) => client.eval(
                 _joinCapped,
-                keys: keys,
+                keys: _beating(keys),
                 args: [
                   channel,
                   socket,
@@ -943,6 +981,9 @@ return reply
               ),
             ))!
             as List;
+    if (reply.first == -1) {
+      return null;
+    }
     if (reply.first == 0) {
       return {'full': true, 'added': false, 'members': null};
     }
@@ -1074,7 +1115,7 @@ final class _Member {
 final class RedisBroadcastRelay implements ReconnectingRelay {
   /// Relays broadcasts between servers through Redis pub/sub.
   RedisBroadcastRelay(this.client, {required this.state, this.prefix = ''}) {
-    state._relayed = prefix == state.prefix;
+    state._relayed = identical(client, state.client) && prefix == state.prefix;
   }
 
   /// The Redis connection.

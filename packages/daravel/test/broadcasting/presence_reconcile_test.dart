@@ -201,6 +201,26 @@ void main() {
       },
     );
 
+    test('and one that does so twice at once waits for the first', () async {
+      final here = await cluster.server(every: Duration.zero);
+      final watcher = await _Client.connect(here);
+      final first = here.store.answer('join');
+      watcher.join('presence-room', 'watcher').ignore();
+      watcher.join('presence-room', 'watcher').ignore();
+      await first.reached;
+      here.relay.deliver(
+        'presence-room',
+        await cluster.change('presence-room', 'ana', joins: true),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(here.store.joins, 1);
+      first.open();
+      await watcher.shows('presence-room', {'watcher', 'ana'});
+      await _eventually(() => here.store.joins == 2);
+      await watcher.subscribe('news');
+      expect(watcher.members['presence-room'], {'watcher', 'ana'});
+    });
+
     test('also when it is refused then', () async {
       final here = await cluster.server(every: Duration.zero, most: 1);
       final watcher = await _Client.connect(here);
@@ -771,6 +791,9 @@ final class _Store implements ChannelState {
 
   final _Cluster _cluster;
 
+  /// How often somebody joined.
+  int joins = 0;
+
   /// The channels of each read, and how many were answered.
   final List<List<String>> asked = [];
   int answers = 0;
@@ -793,6 +816,7 @@ final class _Store implements ChannelState {
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
     if (op != 'members') {
+      joins += op == 'join' ? 1 : 0;
       final held = _answers.remove(op);
       final answer = _told(args, await _cluster.call(op, args));
       if (held != null) {

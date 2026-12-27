@@ -238,7 +238,31 @@ void clusterRaceTests(RacingOpener open) {
     caseSensitive: false,
   );
 
+  test('the members of a silent server take no place under a limit', () async {
+    final (a, _) = await server('a');
+    await join(a, '7.1', '7', max: 1);
+    // Too young to drop anybody: they only do not count.
+    final (b, _) = await server('b');
+    expect((await join(b, '8.1', '8', max: 1))['full'], isTrue);
+    await silence('a');
+    expect((await join(b, '8.1', '8', max: 1))['added'], isTrue);
+    expect(await rows(), 2);
+  });
+
   group('a server that lives', () {
+    test('puts a member back whose connection was refused as another '
+        'user', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7', max: 1);
+      expect((await join(a, '7.1', '8', max: 1))['full'], isTrue);
+      final (b, _) = await steady('b');
+      await silence('a');
+      await b.prune();
+      expect(await users(b), isEmpty);
+      await a.beat();
+      expect(await users(b), ['7']);
+    });
+
     test('keeps its members when it sends a heartbeat after another one '
         'chose it as dead', () async {
       final (a, _) = await server('a');
@@ -381,6 +405,44 @@ void clusterRaceTests(RacingOpener open) {
       await a.beat();
       expect(await users(a), ['7']);
       expect(await told(), ['+7']);
+    });
+
+    test('tells once more of a member who subscribes again after it was '
+        'silent', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      expect((await join(a, '7.1', '7'))['added'], isFalse);
+      final (b, _) = await server('b');
+      await join(b, '7.2', '7');
+      addTearDown(Clock.restore);
+      Clock.travel(const Duration(seconds: 40));
+      await b.beat();
+      expect(await leave(b, '7.2'), {'removed': '7'}); // that was told
+      await a.beat();
+      expect((await join(a, '7.1', '7'))['added'], isTrue);
+      await a.beat();
+      expect((await join(a, '7.1', '7'))['added'], isFalse);
+    });
+
+    test('and of one whose answer took as long', () async {
+      final (a, gate) = await server('a');
+      await join(a, '7.1', '7');
+      final (b, _) = await server('b');
+      await join(b, '7.2', '7');
+      final read = gate.hold(
+        RegExp('^select.*broadcast_members.*order by', caseSensitive: false),
+        after: true,
+      );
+      final joined = join(a, '7.1', '7');
+      await read.reached;
+      addTearDown(Clock.restore);
+      Clock.travel(const Duration(seconds: 40));
+      await b.beat();
+      expect(await leave(b, '7.2'), {'removed': '7'});
+      await a.beat();
+      await a.beat();
+      read.open();
+      expect((await joined)['added'], isTrue);
     });
 
     test('keeps a member who subscribes again as it is put back', () async {

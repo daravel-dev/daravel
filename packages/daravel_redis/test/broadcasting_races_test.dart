@@ -247,6 +247,74 @@ void _suite(String url, {required bool cluster}) {
       expect(await heard(), ['+7', '+8', '+7']);
     });
 
+    test('puts a member back whose connection was refused as another '
+        'user', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7', max: 1);
+      expect((await join(a, '7.1', '8', max: 1))['full'], isTrue);
+      final (b, _) = await steady('b');
+      await silence('a');
+      expect(await users(b), isEmpty);
+      await a.beat();
+      expect(await users(b), ['7']);
+    });
+
+    for (final max in [null, 10]) {
+      test(
+        'is found when it dies after a join, also when it did not know '
+        'that its heartbeat had ended${max == null ? '' : ' (a limit)'}',
+        () async {
+          // As after a restart of Redis, or with a clock that was set back.
+          final (a, _) = await server('a');
+          final (b, _) = await steady('b');
+          await silence('a');
+          await minute(b); // takes it off the list of servers
+          await join(a, '7.1', '7', max: max); // the last thing it does
+          for (final beat in await keys('server:a')) {
+            await direct.del([beat]);
+          }
+          await minute(b);
+          await minute(b);
+          expect(await keys('members:'), isEmpty);
+        },
+      );
+    }
+
+    if (!cluster) {
+      test('and when it dies in the heartbeat before the join', () async {
+        final (a, proxy) = await server('a');
+        // So that Redis knows the script.
+        await join(a, '9.1', '9', channel: 'presence-other');
+        final (b, _) = await steady('b');
+        await silence('a');
+        await minute(b); // takes it off the list of servers
+        proxy!.cut = RegExp('^SADD.*broadcast:servers');
+        final joined = join(a, '7.1', '7');
+        final beaten = a.beat();
+        await joined.then((_) {}, onError: (Object _) {});
+        await beaten.then((_) {}, onError: (Object _) {});
+        await silence('a');
+        await minute(b);
+        await minute(b);
+        expect(await keys('members:'), isEmpty);
+      });
+    }
+
+    test('tells once more of a member who subscribes again after it was '
+        'silent', () async {
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      expect((await join(a, '7.1', '7'))['added'], isFalse);
+      final (b, _) = await server('b');
+      await join(b, '7.2', '7');
+      await silence('a');
+      expect(await leave(b, '7.2'), {'removed': '7'}); // that was told
+      await a.beat();
+      expect((await join(a, '7.1', '7'))['added'], isTrue);
+      await a.beat();
+      expect((await join(a, '7.1', '7'))['added'], isFalse);
+    });
+
     test('keeps the members who joined before its first heartbeat', () async {
       final (a, _) = await server('a', beats: 0);
       await join(a, '7.1', '7');
@@ -275,10 +343,10 @@ void _suite(String url, {required bool cluster}) {
         // So that Redis knows the script.
         await join(a, '9.1', '9', channel: 'presence-other');
         final (b, _) = await steady('b');
-        await silence('a');
         final written = proxy!.hold(RegExp('^EVAL.*members:'), after: true);
         final joined = join(a, '7.1', '7');
         await written.reached;
+        await silence('a');
         expect(await users(b), isEmpty);
         expect(await heard(), ['+7', '-7']);
         written.open();
@@ -536,6 +604,23 @@ void _suite(String url, {required bool cluster}) {
           await watchers.last.hears(['+7', '-7']);
         },
       );
+    });
+
+    test('a server is to tell of a change itself when its relay may not hear '
+        'the script', () async {
+      Future<bool> relayed(String name, {RedisClient? on, String? of}) async {
+        final (state, _) = await server(name);
+        RedisBroadcastRelay(
+          on ?? state.client,
+          state: state,
+          prefix: of ?? prefix,
+        );
+        return (await join(state, '$name.1', name)).containsKey('relayed');
+      }
+
+      expect(await relayed('7'), isTrue);
+      expect(await relayed('8', of: 'other_'), isFalse);
+      expect(await relayed('9', on: direct), isFalse); // maybe another Redis
     });
 
     test('who died with a server is told, also when the one that deletes them '

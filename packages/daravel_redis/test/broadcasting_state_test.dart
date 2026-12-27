@@ -209,6 +209,7 @@ void _suite(String url) {
       'user_id': '99',
       'user_info': null,
     });
+    await silence('daravel-worker-9');
     final alone =
         (await worker.call('join', {
               'channel': 'presence-other',
