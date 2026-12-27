@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:daravel_excel/src/row_values.dart';
@@ -188,6 +189,20 @@ void main() {
       expect(builder.take(), hasLength(16384));
     }
     expect(watch.elapsed, lessThan(const Duration(seconds: 6)));
+  });
+
+  // A row that an import hands to another isolate, as to `Isolate.run`.
+  test('a row of a wide sheet finds its keys in another isolate', () async {
+    final row = RowValues(
+      Headings([for (var i = 0; i < 200; i++) 'h$i'], _key),
+      [for (var i = 0; i < 200; i++) i],
+    );
+    expect(
+      await Isolate.run(
+        () => (row['h7'], row.containsKey('h199'), Map.of(row)['h70']),
+      ),
+      (7, true, 70),
+    );
   });
 
   test('a row is counted without going through its columns', () {

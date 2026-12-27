@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'names.dart';
+
 /// CRC-32 (IEEE 802.3), as ZIP stores it, computed incrementally.
 final class Crc32 {
   static final Uint32List _table = () {
@@ -440,7 +442,7 @@ final class ZipReader {
     }
     final dir = await source.read(dirOffset, dirSize);
     final data = ByteData.sublistView(dir);
-    final entries = <String, ZipEntry>{};
+    final entries = mapOfNames<ZipEntry>();
     final places = <(int, int)>[];
     var p = 0;
     for (var i = 0; i < count; i++) {
