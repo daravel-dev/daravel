@@ -655,7 +655,8 @@ Future<UploadedFile> _writeFile(
         return null;
       }
       unwritten = 0;
-      return writing = sink.flush();
+      // Once a write has failed `flush` never ends, and only `done` tells.
+      return writing = Future.any<void>([sink.flush(), sink.done]);
     });
   } catch (error, stack) {
     failure = error;
