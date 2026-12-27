@@ -3,8 +3,8 @@ part of 'application.dart';
 /// A setting whose state is kept in each isolate (`SESSION_DRIVER=array`)
 /// or in each process (`SESSION_STORE=process`), as `scope` says
 /// ([StateScope.isolate] or [StateScope.process]), and what a server of
-/// several HTTP isolates or processes is told of it: [setting] as
-/// `NAME=value`, [advice] one sentence or two on what goes wrong and what
+/// several HTTP isolates or processes is told of it: `setting` as
+/// `NAME=value`, `advice` one sentence or two on what goes wrong and what
 /// to use instead.
 typedef IsolateScopedSetting = ({
   String setting,
