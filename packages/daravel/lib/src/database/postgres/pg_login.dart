@@ -48,8 +48,9 @@ final class PgLogin {
   /// seconds.
   static const int maxIterations = 1000000;
 
-  /// The most rounds worked out at once (about 40 ms): more go to an isolate
-  /// of their own, as nothing else would be served meanwhile.
+  /// The most rounds worked out at once (about 100 ms, and only for the first
+  /// login of a user): more go to an isolate of their own, as nothing else
+  /// would be served meanwhile.
   static const int _roundsHere = 20000;
 
   _Scram? _scram;
@@ -202,16 +203,48 @@ final class _Scram {
         '${PgLogin.maxIterations} this client does.',
       );
     }
-    final password = _password;
-    final salt = _bytes(fields['s']);
-    if (iterations <= PgLogin._roundsHere) {
-      return _proved(_salted(password, salt, iterations), challenge, nonce);
+    final salted = _saltedOnce(_password, _bytes(fields['s']), iterations);
+    return salted is Future<List<int>>
+        ? salted.then((salted) => _proved(salted, challenge, nonce))
+        : _proved(salted, challenge, nonce);
+  }
+
+  /// What [_salted] gave before, or gives once it is worked out, the newest
+  /// last. RFC 5802 lets a client keep it, and a user has one salt on a server:
+  /// a pool that opens its connections again after an outage would otherwise
+  /// hold up its isolate for some 20 ms with each.
+  static final Map<(String, String, int), FutureOr<List<int>>> _known = {};
+
+  /// Not many: a server may name another salt each time.
+  static const int _mostKnown = 16;
+
+  static FutureOr<List<int>> _saltedOnce(
+    String password,
+    List<int> salt,
+    int iterations,
+  ) {
+    final key = (password, base64.encode(salt), iterations);
+    if (_known[key] case final known?) {
+      return known;
     }
-    return _saltedApart(
-      password,
-      salt,
-      iterations,
-    ).then((salted) => _proved(salted, challenge, nonce));
+    void keep(FutureOr<List<int>> salted) {
+      _known.remove(key);
+      while (_known.length >= _mostKnown) {
+        _known.remove(_known.keys.first);
+      }
+      _known[key] = salted;
+    }
+
+    if (iterations <= PgLogin._roundsHere) {
+      final salted = _salted(password, salt, iterations);
+      keep(salted);
+      return salted;
+    }
+    final work = _saltedApart(password, salt, iterations);
+    keep(work);
+    // Who waits for it gets the error as well; the next login tries again.
+    work.then(keep, onError: (Object _) => _known.remove(key)).ignore();
+    return work;
   }
 
   String _proved(List<int> salted, String challenge, String nonce) {
