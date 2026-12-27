@@ -165,7 +165,7 @@ void main() {
     });
 
     test('the header overrides without reading the body; GET, HEAD, '
-        'CONNECT, TRACE and other values are ignored', () async {
+        'CONNECT and TRACE are ignored, what is no word is refused', () async {
       expect(
         (await post(
           '/header',
@@ -174,7 +174,15 @@ void main() {
         )).json,
         {'method': 'PUT', 'readBefore': 0},
       );
-      for (final value in ['GET', 'HEAD', 'CONNECT', 'TRACE', 'P-T']) {
+      expect(
+        (await post(
+          '/header',
+          form(10),
+          headers: {'x-http-method-override': 'P-T'},
+        )).status,
+        400,
+      );
+      for (final value in ['GET', 'HEAD', 'CONNECT', 'TRACE']) {
         expect(
           (await post(
             '/header',

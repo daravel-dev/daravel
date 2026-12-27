@@ -18,9 +18,11 @@ import '../response.dart';
 /// the query string).
 ///
 /// Only form bodies are read, so JSON and raw uploads stay untouched
-/// (Laravel also reads `_method` from a JSON body). Symfony takes any verb
-/// but GET, HEAD, CONNECT and TRACE; this takes the three that forms need,
-/// and ignores the others.
+/// (Laravel also reads `_method` from a JSON body). As in Symfony any word
+/// is taken, so one that no route has (`FOO`) is a 405, and what is no word
+/// (`P-T`) is a 400. GET, HEAD, OPTIONS, CONNECT and TRACE are ignored: a
+/// `POST` that names one stays a `POST` (Symfony 8 ignores them too, but
+/// for OPTIONS).
 ///
 /// It runs before routing, so it reads a body only where that can change
 /// the route: when [router] is given and the path has a `PUT`, `PATCH` or
@@ -55,8 +57,18 @@ final class MethodOverrideMiddleware implements MiddlewareStep {
     this.defaultTimeout,
   });
 
-  /// The methods a form may ask for.
+  /// The methods a form asks for: with a route for one of them, its body is
+  /// read.
   static const Set<String> allowed = {'PUT', 'PATCH', 'DELETE'};
+
+  static const Set<String> _ignored = {
+    'GET',
+    'HEAD',
+    'OPTIONS',
+    'CONNECT',
+    'TRACE',
+  };
+  static final RegExp _word = RegExp(r'^[A-Z]+$');
 
   /// Whether a form's raw bytes are kept for `Request.bodyStream()`.
   final bool keepRawBody;
@@ -86,9 +98,14 @@ final class MethodOverrideMiddleware implements MiddlewareStep {
   }
 
   static Response? _override(Request request, String? target) {
-    if (allowed.contains(target)) {
-      request.overrideMethod(target!);
+    if (target == null || target.isEmpty || _ignored.contains(target)) {
+      return null;
     }
+    if (!_word.hasMatch(target)) {
+      // Symfony's SuspiciousOperationException, as Laravel answers it.
+      throw const BadRequestHttpException('Bad request.');
+    }
+    request.overrideMethod(target);
     return null;
   }
 
