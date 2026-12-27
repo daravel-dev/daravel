@@ -547,7 +547,13 @@ final class Request {
   int? _forwardedPort;
   bool _fromTrustedProxy = false;
 
-  final List<InputTransformer> _inputTransformers = <InputTransformer>[];
+  final List<Object? Function(String? key, Object? value)> _inputTransformers =
+      [];
+
+  /// The longest key that the transformers ask for; a longer one is not
+  /// written for them.
+  int _longestKey = 0;
+  static const int _ofAnyLength = 0x7fffffffffffffff;
 
   /// How many of [_inputTransformers] the body's fields have been through
   /// already. 0 for the body as the client sent it. [merge] and [replace]
@@ -1399,7 +1405,32 @@ final class Request {
 
   /// Registers a transformer applied to every input value returned by
   /// [all] and [input] (strings are visited recursively inside maps/lists).
+  ///
+  /// It is given the whole key of each. A body in which one name of
+  /// thousands of characters stands above thousands of values has keys that
+  /// are together many times as long as itself, and is a `400` then.
   void addInputTransformer(InputTransformer transformer) {
+    _longestKey = _ofAnyLength;
+    _addTransformer((key, value) => transformer(key!, value));
+  }
+
+  /// As [addInputTransformer], for a transformer to which only [keys] matter:
+  /// it is given null for a key that is longer than all of them. The client
+  /// writes the keys: one may be long and have many values below it.
+  @internal
+  void addInputTransformerOf(
+    Set<String> keys,
+    Object? Function(String? key, Object? value) transformer,
+  ) {
+    for (final key in keys) {
+      _longestKey = math.max(_longestKey, key.length);
+    }
+    _addTransformer(transformer);
+  }
+
+  void _addTransformer(
+    Object? Function(String? key, Object? value) transformer,
+  ) {
     _inputTransformers.add(transformer);
     _allInput = null;
     _transformedQuery = null;
@@ -1503,7 +1534,7 @@ final class Request {
     if (_bodyTransformedBy >= _inputTransformers.length) {
       return fields;
     }
-    return _transform(fields, '', _bodyTransformedBy) as Map<String, Object?>;
+    return _transform(fields, _bodyTransformedBy);
   }
 
   /// Adds [input] to the body's fields, overwriting those of the same name,
@@ -1531,28 +1562,53 @@ final class Request {
     _allInput = null;
   }
 
-  /// Runs the transformers from index [from] on every leaf of [value]. The
+  /// Runs the transformers from index [from] on every leaf of [fields]. The
   /// key is the leaf's path in dot notation (`user.password`, `tags.0`), as
-  /// `TransformsRequest::cleanArray` builds it.
-  Object? _transform(Object? value, String key, [int from = 0]) {
-    String path(Object? child) => key.isEmpty ? '$child' : '$key.$child';
-    if (value is Map<Object?, Object?>) {
-      return <String, Object?>{
-        for (final entry in value.entries)
-          '${entry.key}': _transform(entry.value, path(entry.key), from),
-      };
+  /// `TransformsRequest::cleanArray` builds it; null when it is longer than
+  /// [_longestKey].
+  ///
+  /// Where every key is asked for, what they have beyond 256 characters each
+  /// may be 16 Mi characters together. More is a `413`, as in Laravel, whose
+  /// limit is 20 MiB for the keys and all that is before them
+  /// (`TransformsRequest::$maxKeyBytes`).
+  Map<String, Object?> _transform(Map<String, Object?> fields, [int from = 0]) {
+    var beyond = 0;
+    String? below(String? key, Object? child) {
+      if (key == null) {
+        return null;
+      }
+      final path = key.isEmpty ? '$child' : '$key.$child';
+      if (path.length > _longestKey) {
+        return null;
+      }
+      if (path.length > 256 && (beyond += path.length - 256) > 16 << 20) {
+        throw const PayloadTooLargeHttpException(
+          'The cumulative size of the input keys is too large.',
+        );
+      }
+      return path;
     }
-    if (value is List<Object?>) {
-      return <Object?>[
-        for (var i = 0; i < value.length; i++)
-          _transform(value[i], path(i), from),
-      ];
+
+    Object? walk(Object? value, String? key) {
+      if (value is Map<Object?, Object?>) {
+        return <String, Object?>{
+          for (final entry in value.entries)
+            '${entry.key}': walk(entry.value, below(key, entry.key)),
+        };
+      }
+      if (value is List<Object?>) {
+        return <Object?>[
+          for (var i = 0; i < value.length; i++) walk(value[i], below(key, i)),
+        ];
+      }
+      var current = value;
+      for (var i = from; i < _inputTransformers.length; i++) {
+        current = _inputTransformers[i](key, current);
+      }
+      return current;
     }
-    var current = value;
-    for (var i = from; i < _inputTransformers.length; i++) {
-      current = _inputTransformers[i](key, current);
-    }
-    return current;
+
+    return walk(fields, '')! as Map<String, Object?>;
   }
 
   /// Dot-notation input lookup across body and query (`user.email`).
@@ -1642,8 +1698,7 @@ final class Request {
     if (_inputTransformers.isEmpty) {
       return queryInput;
     }
-    return _transformedQuery ??=
-        _transform(queryInput, '') as Map<String, Object?>;
+    return _transformedQuery ??= _transform(queryInput);
   }
 
   static int _asInt(Object? value, int fallback) => switch (value) {

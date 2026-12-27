@@ -35,8 +35,9 @@ final class TrimStringsMiddleware implements MiddlewareStep {
   @internal
   @override
   Response? before(Request request) {
-    request.addInputTransformer((key, value) {
-      if (value is String && !except.contains(key)) {
+    request.addInputTransformerOf(except, (key, value) {
+      // Without a key it is longer than each of those.
+      if (value is String && (key == null || !except.contains(key))) {
         return value.trim();
       }
       return value;
@@ -62,8 +63,9 @@ final class ConvertEmptyStringsToNullMiddleware implements MiddlewareStep {
   @internal
   @override
   Response? before(Request request) {
-    request.addInputTransformer(
-      (key, value) => value is String && value.isEmpty ? null : value,
+    request.addInputTransformerOf(
+      const <String>{},
+      (_, value) => value is String && value.isEmpty ? null : value,
     );
     return null;
   }
