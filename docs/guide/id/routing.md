@@ -107,6 +107,10 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   batasan. Bila beberapa parameter dalam satu route mengizinkan garis
   miring, salah satunya mengambil segmen lebihnya: yang pertama yang membuat
   semua batasan terpenuhi.
+- Satu segmen adalah teks tetap atau satu parameter. `/files/{name}.{ext}`
+  dan `/@{user}`, yang dipecah oleh Laravel, di sini menghasilkan
+  `ArgumentError` saat route didaftarkan: pakai `/files/{file}` dengan
+  `where('file', r'[\w-]+\.(?:pdf|csv)')` dan pecah nilainya di handler.
 - `dart run bin/dartisan.dart route:list` mencetak tabelnya, dan
   `route:explain GET /posts/42` mengapa satu request cocok, meleset, atau
   menjalankan middleware-nya

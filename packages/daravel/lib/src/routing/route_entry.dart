@@ -86,7 +86,20 @@ final class RouteEntry {
     return this;
   }
 
+  static final RegExp _oneParameter = RegExp(r'^\{[^{}]+\}$');
+  static final RegExp _mixed = RegExp(r'[{}]|^:.*[.:]');
+
   static Map<String, String> _bindingFieldsOf(String path) {
+    for (final segment in RadixTree.splitPath(path)) {
+      if (_mixed.hasMatch(segment) && !_oneParameter.hasMatch(segment)) {
+        throw ArgumentError(
+          'A path segment is fixed text or one parameter, but "$segment" in '
+          'the route "$path" is more than that. Take the whole segment as '
+          "one parameter (`{file}`), give its form with `where('file', "
+          "r'...')`, and divide the value in the handler.",
+        );
+      }
+    }
     final fields = <String, String>{};
     for (final match in RegExp(r'\{([^{}:]+):([^{}]*)\}').allMatches(path)) {
       final column = match[2]!.replaceFirst(RegExp(r'\?$'), '');

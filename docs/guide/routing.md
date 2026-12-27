@@ -99,6 +99,11 @@ outside a request.
   such a value. `{any*}` takes the rest of the path without a constraint.
   Where several parameters of one route allow a slash, one of them takes
   the extra segments, the first for which the constraints hold.
+- A segment is fixed text or one parameter. `/files/{name}.{ext}` and
+  `/@{user}`, which Laravel divides, are an `ArgumentError` here when the
+  route is registered: take `/files/{file}` with
+  `where('file', r'[\w-]+\.(?:pdf|csv)')` and divide the value in the
+  handler.
 - `dart run bin/dartisan.dart route:list` prints the table, and
   `route:explain GET /posts/42` why one request matches, misses or runs its
   middleware ([Explaining a request](#explaining-a-request)).
