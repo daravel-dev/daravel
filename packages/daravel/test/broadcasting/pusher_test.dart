@@ -834,6 +834,39 @@ void main() {
     await a.close();
   });
 
+  test('terminate_connections closes the connections of a user', () async {
+    Future<_Client> join(String token, String channel) async {
+      final client = await connect();
+      final (_, body) = await authorize(client.socketId, channel, token: token);
+      await client.subscribe(
+        channel,
+        auth: body['auth']! as String,
+        channelData: body['channel_data']! as String,
+      );
+      return client;
+    }
+
+    final teo = await join('user-1', 'presence-chat.1');
+    final again = await join('user-1', 'presence-chat.2');
+    final ana = await join('user-2', 'presence-chat.3');
+    Future<(int, String)> terminate(String user, {String? secret}) => api(
+      'POST',
+      '/apps/$appId/users/$user/terminate_connections',
+      null,
+      secret: secret ?? appSecret,
+    );
+    expect((await terminate('1', secret: 'wrong')).$1, 401);
+    expect(await terminate('1'), (200, '{}'));
+    await teo.reading.asFuture<void>().timeout(const Duration(seconds: 5));
+    await again.reading.asFuture<void>().timeout(const Duration(seconds: 5));
+    // As Reverb: a plain close, after which a client connects again and has
+    // to be authorized again.
+    expect(teo.socket.closeCode, WebSocketStatus.noStatusReceived);
+    ana.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+    expect(await ana.next(), {'event': 'pusher:pong'});
+    await ana.close();
+  });
+
   test('socket_id leaves the sender out (toOthers)', () async {
     final a = await connect();
     final b = await connect();

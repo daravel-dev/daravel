@@ -365,6 +365,35 @@ final class PusherServer {
       channel.startsWith('private-cache-') ||
       channel.startsWith('presence-cache-');
 
+  /// The connections of this isolate.
+  final Set<_Connection> _connections = {};
+
+  /// The topic on which every isolate of every server is told whose
+  /// connections to close. No client reaches it: a channel name has no `:`.
+  static const String _terminations = ':terminate';
+
+  SharedResult<void>? _listening;
+
+  /// Listens to [_terminations], once, from the first presence member of
+  /// this isolate on. Detached, as it outlives the connection that starts it.
+  Future<void> _listen() => (_listening ??= SharedResult(() async {
+    try {
+      await runDetachedAsync(() async {
+        final orders = await _broadcaster.subscribe(_terminations);
+        orders.messages.listen((message) {
+          if (jsonDecode(message) case [final String app, final String user]) {
+            for (final connection in [..._connections]) {
+              connection.terminate(app, user);
+            }
+          }
+        });
+      }, name: 'broadcast terminations').value;
+    } on Object {
+      _listening = null; // the next member tries again
+      rethrow;
+    }
+  })).value;
+
   Future<Object?> _call(ChannelsOp call) =>
       _state.call(call.name, call.toArgs());
 
@@ -504,9 +533,11 @@ final class PusherServer {
         }),
       }),
     );
+    _connections.add(connection);
     try {
       await connection.run();
     } finally {
+      _connections.remove(connection);
       try {
         await connection.close();
       } finally {
@@ -805,6 +836,25 @@ final class PusherServer {
         for (final id in ids) {'id': id},
       ],
     });
+  }
+
+  /// `POST /apps/{id}/users/{userId}/terminate_connections`: closes the
+  /// connections that are on a presence channel as [userId], on every server.
+  /// The close has no code, as Reverb's, so a Pusher client connects again and
+  /// asks for its channels anew: refuse the user there first.
+  Future<Response> terminateConnections(
+    Request request,
+    String appId,
+    String userId,
+  ) async {
+    final (app, refused) = await _verify(request, appId);
+    if (refused != null) {
+      return refused;
+    }
+    final order = jsonEncode([app!.id, userId]);
+    await _broadcaster.publish(_terminations, order);
+    await relay?.send(_terminations, order);
+    return Response.json(<String, Object?>{});
   }
 
   static Response _invalid(String message) =>
@@ -1380,6 +1430,14 @@ final class _Connection {
     }
   }
 
+  /// Closes the connection when it is [userId] of [app] on a presence channel.
+  void terminate(String app, String userId) {
+    if (!_over && _app.id == app && _selves.containsValue(userId)) {
+      _closing = _socket.close();
+      _peerLeft();
+    }
+  }
+
   /// The coordinator or the scaling store failed, or does not answer: the
   /// client reconnects, rather than staying with a connection that hears
   /// nothing. 4100, after a backoff: at once (4200), every client would
@@ -1649,6 +1707,9 @@ final class _Connection {
           'Presence user_info is too large (at most $infoBytes bytes)',
         );
       }
+    }
+    if (userId != null) {
+      await _server._listen();
     }
     if (presence) {
       await _server._relayBack();

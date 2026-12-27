@@ -59,6 +59,7 @@ pun: pola berikutnya yang cocok yang ditanya. `Set` kosong, atau hasil
 | `POST /apps/{id}/events`, `/apps/{id}/batch_events` | Penerbitan event, untuk Laravel dan client HTTP Pusher lain; dengan `info` (`user_count,subscription_count`) jawabannya memuat jumlah di channel-channel itu |
 | `GET /apps/{id}/channels`, `/channels/{channel}`, `/channels/{channel}/users` | Informasi channel, dengan `info=user_count,subscription_count` beserta jumlahnya |
 | `GET /apps/{id}/connections` | Jumlah koneksi yang mengikuti suatu channel |
+| `POST /apps/{id}/users/{userId}/terminate_connections` | Menutup koneksi pengguna yang berada di channel presence, di semua server. Client akan tersambung lagi dan diotorisasi ulang, seperti di Reverb, jadi tolak dulu pengguna itu di `/broadcasting/auth` |
 
 Front end-nya sama dengan Laravel:
 

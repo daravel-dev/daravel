@@ -2437,6 +2437,14 @@ final class Application {
         (request) =>
             server.batchEvents(request, request.param<String>('appId')),
       )
+      ..post(
+        '$prefix/apps/{appId}/users/{userId}/terminate_connections',
+        (request) => server.terminateConnections(
+          request,
+          request.param<String>('appId'),
+          request.param<String>('userId'),
+        ),
+      )
       ..get(
         '$prefix/apps/{appId}/connections',
         (request) =>

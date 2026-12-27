@@ -321,6 +321,24 @@ void scalingTests({
     await teo.close();
   });
 
+  test('terminate_connections on one server closes the connections of the '
+      'user on the other', () async {
+    final teo = await connect(0);
+    final ana = await connect(1);
+    await joinPresence(teo, 'presence-room', 1, 'Teo');
+    await joinPresence(ana, 'presence-room', 2, 'Ana');
+    expect((await teo.next())['event'], 'pusher_internal:member_added');
+    expect(await api(0, 'POST', '/apps/$appId/users/2/terminate_connections'), (
+      200,
+      '{}',
+    ));
+    final removed = await teo.next();
+    expect(removed['event'], 'pusher_internal:member_removed');
+    expect(jsonDecode(removed['data']! as String), {'user_id': '2'});
+    expect(ana.socket.closeCode, WebSocketStatus.noStatusReceived);
+    await teo.close();
+  });
+
   test('a server that stops leaves with its presence members: the clients '
       'of the others are told, and the shared list is right', () async {
     final watcher = await connect(0);
