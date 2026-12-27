@@ -33,7 +33,7 @@ import 'vary.dart';
 /// `Last-Modified` (`last_modified`: a Unix timestamp or a date), and
 /// answers `304 Not Modified` when `If-None-Match` (or, without it,
 /// `If-Modified-Since`) shows the client's copy is current. Headers are
-/// written as Symfony writes them for Laravel: directives sorted, `private`
+/// written as in Laravel: directives sorted, `private`
 /// added when neither `public`, `private` nor `s-maxage` is given.
 final class CacheHeadersMiddleware implements Middleware {
   /// Sets the response headers from [options]: `max_age=60;etag`, as
@@ -76,7 +76,7 @@ final class CacheHeadersMiddleware implements Middleware {
     'private': 'private',
   };
 
-  /// Headers a `304` drops, as Symfony's `setNotModified`.
+  /// Headers a `304` drops, as in Laravel.
   static const List<String> _notModifiedDrops = [
     'allow',
     'content-encoding',
@@ -182,8 +182,8 @@ final class CacheHeadersMiddleware implements Middleware {
         : '$value, private';
   }
 
-  /// Symfony's `isNotModified` (RFC 7232: `If-Modified-Since` only without
-  /// `If-None-Match`).
+  /// Whether the client's copy is current (RFC 7232: `If-Modified-Since` only
+  /// without `If-None-Match`), as Laravel's `isNotModified` asks.
   static bool _notModified(Request request, Headers headers) {
     // Every line of the field, joined (RFC 9110 §5.3).
     final ifNoneMatch = request.headers.all('if-none-match').join(', ');

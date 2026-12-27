@@ -13,16 +13,14 @@ import '../request.dart';
 import '../response.dart';
 
 /// HTML forms and multipart uploads can only POST: `_method` or the
-/// `X-HTTP-Method-Override` header names the real verb, as Symfony's
-/// `Request::getMethod()` reads them (the header first, then the body, then
-/// the query string).
+/// `X-HTTP-Method-Override` header names the real verb, as in Laravel (the
+/// header first, then the body, then the query string).
 ///
 /// Only form bodies are read, so JSON and raw uploads stay untouched
-/// (Laravel also reads `_method` from a JSON body). As in Symfony any word
+/// (Laravel also reads `_method` from a JSON body). As there, any word
 /// is taken, so one that no route has (`FOO`) is a 405, and what is no word
 /// (`P-T`) is a 400. GET, HEAD, OPTIONS, CONNECT and TRACE are ignored: a
-/// `POST` that names one stays a `POST` (Symfony 8 ignores them too, but
-/// for OPTIONS).
+/// `POST` that names one stays a `POST`.
 ///
 /// It runs before routing, so it reads a body only where that can change
 /// the route: when [router] is given and the path has a `PUT`, `PATCH` or
@@ -102,7 +100,7 @@ final class MethodOverrideMiddleware implements MiddlewareStep {
       return null;
     }
     if (!_word.hasMatch(target)) {
-      // Symfony's SuspiciousOperationException, as Laravel answers it.
+      // As Laravel answers it.
       throw const BadRequestHttpException('Bad request.');
     }
     request.overrideMethod(target);

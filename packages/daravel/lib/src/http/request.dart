@@ -663,11 +663,11 @@ final class Request {
   bool hasCookie(String name) => cookies.containsKey(name);
 
   /// Host as seen by the client, without a port (`X-Forwarded-Host` when
-  /// trusted; Symfony's `getHost()`). An IPv6 address comes without its
+  /// trusted; Laravel's `getHost()`). An IPv6 address comes without its
   /// brackets.
   String get host => _forwardedHost ?? _origin.host;
 
-  /// Port as seen by the client (Symfony's `getPort()`): from a trusted
+  /// Port as seen by the client (Laravel's `getPort()`): from a trusted
   /// proxy's `X-Forwarded-Port`, else the port of its `X-Forwarded-Host`,
   /// else the port of the request's `Host`, else the default of [scheme]
   /// (443 for `https`, 80 otherwise).

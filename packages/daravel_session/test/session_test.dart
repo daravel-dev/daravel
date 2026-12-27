@@ -894,7 +894,7 @@ void main() {
       },
     );
 
-    test('both cookies are Partitioned, as Symfony 7.4 writes it', () async {
+    test('both cookies are Partitioned, as Laravel writes it', () async {
       final response = await client.get('/get');
       for (final name in ['my_app_session', 'XSRF-TOKEN']) {
         final line = response.headers

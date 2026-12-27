@@ -400,7 +400,7 @@ void main() {
       expect(body['ip'], '203.0.113.9');
     });
 
-    test('TRUSTED_HEADERS chooses the headers, aws-elb as Symfony', () async {
+    test('TRUSTED_HEADERS chooses the headers, aws-elb as Laravel', () async {
       var body = await where(
         await boot({'TRUSTED_PROXIES': '*', 'TRUSTED_HEADERS': 'for, proto'}),
       );

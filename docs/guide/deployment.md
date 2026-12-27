@@ -1453,7 +1453,8 @@ and probes of both engines found them:
     not in capitals (`get`, `PURGE`, `QUERY`): an empty `400`, and the
     connection closes;
   - a head that does not parse (a NUL byte in a field, two
-    `Content-Type` fields): an empty `400`, and the connection closes;
+    `Content-Type` fields, a byte past ASCII in the target, `/é` for
+    `/%C3%A9`): an empty `400`, and the connection closes;
   - more than one `Host` field, also when they are equal: the same;
   - no `Host` field on HTTP/1.1, also with an absolute target: the same.
     `dart:io` serves it under the address it listens on, so a health check
@@ -1772,7 +1773,7 @@ choose `request.host`, `request.port` and `fullUrl`:
   address there, the one the peer saw. Use it only when nothing but the
   proxy can reach the application, since any peer may set the scheme and
   host.
-- Each hop of `X-Forwarded-For` is read as Symfony reads it:
+- Each hop of `X-Forwarded-For` is read as Laravel reads it:
   `203.0.113.7:50001` is `203.0.113.7` (a gateway such as Azure
   Application Gateway appends the client's port, which would otherwise
   give each connection its own `request.ip` and its own rate limit),
@@ -1785,7 +1786,7 @@ choose `request.host`, `request.port` and `fullUrl`:
 - An IPv4 peer on a dual-stack socket (`::ffff:10.0.0.1`) matches IPv4
   ranges, and a range written `::ffff:10.0.0.0/104` (IPv4-mapped, /96 or
   longer) is an IPv4 range. Other IPv6 ranges (`::/0`, `::ffff:0:0/95`)
-  hold no IPv4 address, mapped or not. Symfony's IpUtils also matches a
+  hold no IPv4 address, mapped or not. Laravel also matches a
   mapped address against IPv6 ranges and never an IPv4 peer against a
   mapped range; Daravel reads a mapped address as the IPv4 host it is, so
   that `::/0` does not trust every IPv4 client of a dual-stack socket.

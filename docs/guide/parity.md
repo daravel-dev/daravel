@@ -56,13 +56,13 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$request->ip()` | `request.ip` |  |
 | `$request->url()` | `request.url` |  |
 | `$request->fullUrl() / fullUrlWithQuery([...]) / fullUrlWithoutQuery([...])` | `request.fullUrl / fullUrlWithQuery({...}) / fullUrlWithoutQuery([...])` | fullUrl keeps the query string in the order the client sent it (escapes of characters that need none decoded, as Dart's Uri reads it), where Laravel sorts it by key and encodes it again; the other two encode it as http_build_query. |
-| `$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)` | `middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)` | Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read. X-Forwarded-For hops are read as Symfony 7.4 reads them; request.ips lists every hop that is an address in forwarding order, trusted proxies and the peer included, where Symfony's getClientIps() leaves out the trusted ones and starts from the nearest. An IPv4-mapped address meets ranges as its IPv4 host, where Symfony's IpUtils also matches it against IPv6 ranges and never matches an IPv4 peer against a mapped range. |
+| `$middleware->trustProxies(at: '*', headers: Request::HEADER_X_FORWARDED_AWS_ELB)` | `middleware.trustProxies(at: '*', headers: TrustProxiesMiddleware.awsElbHeaders)` | Or TRUSTED_PROXIES / TRUSTED_HEADERS; X-Forwarded-Prefix and the Forwarded header are not read. X-Forwarded-For hops are read as Laravel reads them; request.ips lists every hop that is an address in forwarding order, trusted proxies and the peer included, where Laravel's ips() leaves out the trusted ones and starts from the nearest. An IPv4-mapped address meets ranges as its IPv4 host, where Laravel also matches it against IPv6 ranges and never matches an IPv4 peer against a mapped range. |
 | `$request->route('id')` | `request.param<int>('id')` |  |
 | `(none)` | `request.param<PostId>('post', parse: PostId.parse); .withIds((ids) => ids.register<PostId>('post', PostId.parse))` | Daravel-only, opt-in: typed id parsers by route parameter name (bootstrap/ids.dart); a parser that throws answers 404. |
 | `$request->expectsJson()` | `request.expectsJson` |  |
 | `$request->wantsJson()` | `request.wantsJson` |  |
 | `$request->cookie('theme') / ->cookies->all()` | `request.cookie('theme') / request.cookies` | Decoded like $_COOKIE; EncryptCookies is not applied. |
-| `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: 60.minutes)` | Same Set-Cookie text as Symfony's Cookie. |
+| `response(...)->withCookie(cookie('theme', 'dark', 60))` | `response.withCookie('theme', 'dark', maxAge: 60.minutes)` | Same Set-Cookie text as Laravel's. |
 | `response(...)->withoutCookie('theme') / Cookie::forget('theme')` | `response.withoutCookie('theme')` |  |
 | `response()->json($data, $status)` | `Response.json(data, status: status)` | phpCompatible: true writes json_encode's bytes (\/, \u escapes, [] for an empty map). |
 | `Blade views ({{ $name }}, {!! $html !!})` | `div([user.name]) / raw(html) from package:daravel/html.dart` | Typed builder, escaped by default; a separate import. |
@@ -481,7 +481,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Auth::id() / check() / guest()` | `await Auth.id() / check() / guest()` | **async** |
 | `Auth::guard('api')` | `Auth.guard('api')` |  |
 | `$request->getRealMethod()` | `request.originalMethod` |  |
-| `<input name="_method"> / X-HTTP-Method-Override` | `on by default; middleware.methodOverride = false` | The header first, then a form body, then the query, as Symfony. A form body is read for it only where the path has a PUT, PATCH or DELETE route, under the loosest limit and timeout of the routes it may reach; elsewhere it stays unread, so a _method in the body of a path with only POST stays POST (Laravel: 405), while one in the query still gives 405. JSON bodies are not read for it (Laravel does). GET, HEAD, OPTIONS, CONNECT and TRACE are ignored (Symfony 7.4: honoured, deprecated but for OPTIONS); any other word is taken, so FOO is a 405, and a value that is no word a 400, as there. |
+| `<input name="_method"> / X-HTTP-Method-Override` | `on by default; middleware.methodOverride = false` | The header first, then a form body, then the query, as in Laravel. A form body is read for it only where the path has a PUT, PATCH or DELETE route, under the loosest limit and timeout of the routes it may reach; elsewhere it stays unread, so a _method in the body of a path with only POST stays POST (Laravel: 405), while one in the query still gives 405. JSON bodies are not read for it (Laravel does). GET, HEAD, OPTIONS, CONNECT and TRACE are ignored (Laravel takes them); any other word is taken, so FOO is a 405, and a value that is no word a 400, as there. |
 | `back()` | `Response.back(request)` |  |
 | `session()->get('errors') / old('name')` | `session.errors / session.old('name')` |  |
 | `Auth::viaRemember()` | `guard.viaRemember` |  |
@@ -577,7 +577,7 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Storage::download($path, $name)` | `await Storage.download(path, name: name)` |  |
 | `Storage::response($path)` | `await Storage.response(path, request: request)` |  |
 | `response()->download($path, $name)->deleteFileAfterSend()` | `await Response.download(path, name: name, deleteFileAfterSend: true)` |  |
-| `response()->streamDownload($callback, $name)` | `Response.streamDownload(stream, name: name) / Response.downloadBytes(bytes, name: name)` | The content type comes from the name (else application/octet-stream), where Laravel leaves Symfony's text/html; a stream instead of a callback that echoes. |
+| `response()->streamDownload($callback, $name)` | `Response.streamDownload(stream, name: name) / Response.downloadBytes(bytes, name: name)` | The content type comes from the name (else application/octet-stream), where Laravel sends text/html; a stream instead of a callback that echoes. |
 | `response()->file($path)` | `await Response.file(path, request: request)` |  |
 | `public/ (served by the web server)` | `.withStatic('public', prefix: '/assets')` | Scanned at boot, served by name only; dartisan static:hash writes the versions for production. |
 | `asset('css/app.css')` | `asset('css/app.css')` | Adds ?v= with a SHA-256 prefix; that URL is cached for a year (immutable). |

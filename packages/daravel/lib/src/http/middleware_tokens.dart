@@ -45,7 +45,7 @@ abstract final class Mw {
 
   /// `cache.headers:public;max_age=3600;etag`: the response's
   /// `Cache-Control`, `ETag` and `Last-Modified`, as Laravel's
-  /// `cache.headers` (the directives Symfony writes).
+  /// `cache.headers`.
   static MiddlewareToken cacheHeaders({
     bool public = false,
     bool private = false,

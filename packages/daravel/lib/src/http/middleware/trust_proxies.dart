@@ -199,7 +199,7 @@ final class TrustProxiesMiddleware implements MiddlewareStep {
     ForwardedHeader.forwardedPort,
   };
 
-  /// What an AWS load balancer sends (Symfony's
+  /// What an AWS load balancer sends (Laravel's
   /// `HEADER_X_FORWARDED_AWS_ELB`): for, proto and port, no host. For
   /// `X-Forwarded-For`, an Application Load Balancer must keep its
   /// processing mode `append`, the default: in `preserve` it passes the
@@ -364,8 +364,8 @@ final class TrustProxiesMiddleware implements MiddlewareStep {
   @override
   Response after(Request request, Response response) => response;
 
-  /// The client of [forwarded], the values of `X-Forwarded-For`, as Symfony's
-  /// normalizeAndFilterClientIps (7.4) finds it: the [peer] ends the chain,
+  /// The client of [forwarded], the values of `X-Forwarded-For`, as Laravel's
+  /// `$request->ip()` finds it: the [peer] ends the chain,
   /// each hop loses its port, a hop that is not an address is dropped, and
   /// the client is the rightmost hop left that is not a trusted proxy. A hop
   /// like `unknown` hides the client: the hops on its left are not believed,
@@ -465,7 +465,7 @@ final class TrustProxiesMiddleware implements MiddlewareStep {
         port = authority.port;
       }
     }
-    // As Symfony's getPort(): X-Forwarded-Port first, then the port of
+    // As Laravel's `getPort()`: X-Forwarded-Port first, then the port of
     // X-Forwarded-Host. Only digits up to 65535; anything else is ignored.
     // Port 0 is no port there (`'0'` is falsy in PHP): the scheme's default
     // is taken, not the port of a host.
@@ -493,7 +493,7 @@ final class TrustProxiesMiddleware implements MiddlewareStep {
 
 /// [value] without what PHP's `trim()` takes off both ends: space, tab,
 /// line feed, carriage return, NUL and vertical tab. Dart's `trim()` also
-/// takes off other white space (`\f`, U+00A0, U+2003), which Symfony
+/// takes off other white space (`\f`, U+00A0, U+2003), which Laravel
 /// leaves on a hop, so the hop is then not an address.
 String _phpTrim(String value) {
   var start = 0;
@@ -510,7 +510,7 @@ String _phpTrim(String value) {
 bool _phpSpace(int c) =>
     c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x00 || c == 0x0B;
 
-/// [hop] without its port, as Symfony takes it off: `[address]:port` and
+/// [hop] without its port, as Laravel takes it off: `[address]:port` and
 /// `[address]` are the address (up to the first `]`, or without the last
 /// character when there is none), and `a.b.c.d:port` is `a.b.c.d` when the
 /// hop has one colon only and a dot after its first character. Anything

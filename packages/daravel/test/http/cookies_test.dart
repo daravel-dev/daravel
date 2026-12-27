@@ -51,7 +51,7 @@ void main() {
   });
 
   group('Response.withCookie', () {
-    test('writes what Laravel (Symfony Cookie) writes', () {
+    test('writes what Laravel writes', () {
       Clock.fake(DateTime.utc(2026, 10, 29, 8));
       final response = Response.text('ok')
           .withCookie('session', 'a b/c;d', maxAge: const Duration(hours: 2))
@@ -91,7 +91,7 @@ void main() {
       );
     });
 
-    test('partitioned comes last, as Symfony 7.4 writes it', () {
+    test('partitioned comes last, as Laravel writes it', () {
       final response = Response.text(
         'ok',
       ).withCookie('a', 'b', secure: true, sameSite: 'none', partitioned: true);

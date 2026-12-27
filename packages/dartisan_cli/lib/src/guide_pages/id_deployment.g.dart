@@ -1553,7 +1553,8 @@ celah, lihat "Start" di bawah). Berikut perbedaannya di jaringan, sebagaimana di
     tidak ditulis dengan huruf kapital (`get`, `PURGE`, `QUERY`): `400`
     kosong, dan koneksi ditutup;
   - head yang tidak bisa di-parse (byte NUL di sebuah field, dua field
-    `Content-Type`): `400` kosong, dan koneksi ditutup;
+    `Content-Type`, byte di luar ASCII pada target, `/é` alih-alih
+    `/%C3%A9`): `400` kosong, dan koneksi ditutup;
   - lebih dari satu field `Host`, juga jika isinya sama: sama;
   - HTTP/1.1 tanpa field `Host`, juga dengan target absolut: sama. `dart:io`
     melayaninya dengan alamat tempat ia listen, jadi health check yang memakai
@@ -1893,7 +1894,7 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
   adalah alamat paling kanan di sana, alamat yang dilihat peer itu.
   Pakai hanya bila tidak ada yang bisa menjangkau aplikasi selain proxy,
   karena peer mana pun bisa mengisi skema dan host.
-- Setiap hop `X-Forwarded-For` dibaca seperti Symfony membacanya:
+- Setiap hop `X-Forwarded-For` dibaca seperti Laravel membacanya:
   `203.0.113.7:50001` adalah `203.0.113.7` (gateway seperti Azure
   Application Gateway menambahkan port klien, yang tanpa ini memberi
   setiap koneksi `request.ip` dan batas laju sendiri),
@@ -1906,8 +1907,8 @@ sehingga klien bisa memilih `request.host`, `request.port`, dan `fullUrl`:
 - Peer IPv4 di socket dual-stack (`::ffff:10.0.0.1`) cocok dengan rentang
   IPv4, dan rentang yang ditulis `::ffff:10.0.0.0/104` (IPv4-mapped, /96
   atau lebih panjang) adalah rentang IPv4. Rentang IPv6 lain (`::/0`,
-  `::ffff:0:0/95`) tidak memuat alamat IPv4, mapped atau tidak. IpUtils
-  Symfony juga mencocokkan alamat mapped dengan rentang IPv6 dan tidak
+  `::ffff:0:0/95`) tidak memuat alamat IPv4, mapped atau tidak.
+  Laravel juga mencocokkan alamat mapped dengan rentang IPv6 dan tidak
   pernah mencocokkan peer IPv4 dengan rentang mapped; Daravel membaca
   alamat mapped sebagai host IPv4-nya, agar `::/0` tidak memercayai setiap
   klien IPv4 di socket dual-stack.

@@ -686,7 +686,7 @@ int _afterQuoted(String text, int start) {
   return text.length;
 }
 
-/// The usual extension for [mimeType] (Symfony's `guessExtension`).
+/// The usual extension for [mimeType] (Laravel's `guessExtension`).
 String? extensionForMimeType(String mimeType) => switch (mimeType) {
   'image/jpeg' => 'jpg',
   'image/png' => 'png',

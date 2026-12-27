@@ -321,7 +321,7 @@ final class _SmtpSession {
           methods,
     ];
     if (offers.isEmpty) {
-      // As Symfony's mailer: a server that asks for no login gets none. One
+      // As in Laravel: a server that asks for no login gets none. One
       // that needs it refuses MAIL FROM.
       return;
     }

@@ -14,7 +14,7 @@ final class _Stamp implements Middleware {
       (await next(request)).withHeader('x-stamp', '1');
 }
 
-/// Cache-Control values are Laravel 12's (SetCacheHeaders on Symfony 7),
+/// Cache-Control values are Laravel 12's (`SetCacheHeaders`),
 /// captured by running the middleware; ETag values differ on purpose
 /// (Laravel hashes with xxh128, Daravel with MD5).
 void main() {

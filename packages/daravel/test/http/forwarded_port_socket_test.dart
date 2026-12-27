@@ -8,8 +8,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
-/// Through a real socket: the port a request was made on, as Symfony's
-/// `Request::getPort()` reads it. From a trusted proxy, `X-Forwarded-Port`
+/// Through a real socket: the port a request was made on, as Laravel's
+/// `$request->getPort()` reads it. From a trusted proxy, `X-Forwarded-Port`
 /// first, then the port of `X-Forwarded-Host`; else the port of `Host`;
 /// else the default of the scheme. `url` carries a port only when it is not
 /// that default, and `host` never carries one.
@@ -156,7 +156,7 @@ void main() {
     },
   );
 
-  // Symfony 7.4 and 8.0 Request::getPort(): the trusted X-Forwarded-Port
+  // Laravel's getPort(): the trusted X-Forwarded-Port
   // becomes '0.0.0.0:0', its port '0' is falsy in PHP, and the scheme's
   // default is returned; the port of Host is not read. ('00' is not falsy
   // there and gives 0, a port no URL can carry; it is taken as 0 here.)
