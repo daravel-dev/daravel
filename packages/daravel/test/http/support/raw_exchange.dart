@@ -194,18 +194,18 @@ Future<Exchange> exchange(
 /// The receive buffer a client that stops reading asks for.
 const int pausedReceiveBuffer = 4096;
 
-/// Asks the kernel for a receive buffer of [pausedReceiveBuffer] bytes for
+/// Asks the kernel for a receive buffer of so many [bytes] for
 /// [socket] (`SO_RCVBUF`), which also keeps Linux from growing it to
 /// `tcp_rmem`'s maximum for a client that read fast; false where the
-/// system refuses it. Linux takes it and doubles it (8192), Windows takes
+/// system refuses it. Linux takes it and doubles it, Windows takes
 /// it as given.
-bool shrinkReceiveBuffer(Socket socket) {
+bool shrinkReceiveBuffer(Socket socket, [int bytes = pausedReceiveBuffer]) {
   try {
     socket.setRawOption(
       RawSocketOption.fromInt(
         RawSocketOption.levelSocket,
         Platform.isLinux || Platform.isAndroid ? 8 : 0x1002,
-        pausedReceiveBuffer,
+        bytes,
       ),
     );
     return true;

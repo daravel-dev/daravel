@@ -1209,9 +1209,9 @@ What to do when something was lost:
   and never ends them.
 - **`write_failed`.** With `timed_out`, clients that read too slowly, or
   streams that do not end by themselves: raise `SHUTDOWN_TIMEOUT`, or end the
-  stream when the server stops. Without it, clients that left, a client that did
-  not take a refusal or an answer to a body still on its way within a second, or a
-  body whose source failed, which has a warning of its own.
+  stream when the server stops. Without it, clients that left, a client that took
+  nothing for a second of a refusal or of an answer to a body still on its way, or
+  a body whose source failed, which has a warning of its own.
 - **`missing_workers`.** Look for `Killing worker` or `exited unexpectedly`
   above the line. A worker that is killed without a report was blocked, mostly
   by a handler that computes without pause. One that was held by something the

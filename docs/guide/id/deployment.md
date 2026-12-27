@@ -1237,7 +1237,7 @@ health check milik Caddy). Server berbicara HTTP biasa; TLS diakhiri di
 depannya.
 
 ### Nasib setiap koneksi
-<!-- sha256:6f1d62b43596 -->
+<!-- sha256:3499a5d22d8e -->
 
 Di akhir penghentian, server menulis satu baris log yang mempertanggungjawabkan
 setiap koneksi, dengan angkanya di field:
@@ -1312,9 +1312,9 @@ Yang perlu dilakukan bila ada yang hilang:
 - **`write_failed`.** Bersama `timed_out`: klien yang membaca terlalu lambat,
   atau stream yang tidak berakhir sendiri. Naikkan `SHUTDOWN_TIMEOUT`, atau
   akhiri stream itu saat server berhenti. Tanpa `timed_out`: klien yang pergi,
-  klien yang dalam satu detik belum menerima penolakan atau jawaban atas body
-  yang masih dikirimnya, atau body yang sumbernya gagal, yang punya warning
-  sendiri.
+  klien yang selama satu detik tidak mengambil apa pun dari penolakan atau dari
+  jawaban atas body yang masih dikirimnya, atau body yang sumbernya gagal, yang
+  punya warning sendiri.
 - **`missing_workers`.** Cari `Killing worker` atau `exited unexpectedly` di
   atas baris itu. Worker yang dimatikan paksa tanpa melapor sedang terblokir,
   biasanya oleh handler yang menghitung tanpa jeda. Worker yang tertahan oleh

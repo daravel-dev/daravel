@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:daravel/daravel.dart' hide HttpException;
 import 'package:test/test.dart';
 
+import 'support/raw_exchange.dart';
+
 /// Answers that do not wait for the body of their request, or that are given
 /// before there is a [Request]: to a client that reads slowly, on real
 /// sockets.
@@ -26,6 +28,7 @@ void main() {
   /// before the one that was accepted.
   Future<int> serve({
     Duration shutdownTimeout = const Duration(seconds: 10),
+    Duration idleTimeout = const Duration(seconds: 60),
     Socket Function(Socket socket)? accept,
   }) async {
     final app = Application.configure(basePath: Directory.systemTemp.path)
@@ -62,6 +65,7 @@ void main() {
         handleSignals: false,
         engine: ServeOptions.ioEngine,
         shutdownTimeout: shutdownTimeout,
+        idleTimeout: idleTimeout,
         drainGrace: const Duration(milliseconds: 200),
         maxInFlight: 1,
         maxHeaderLineBytes: 1000,
@@ -92,9 +96,20 @@ void main() {
   };
 
   group('a client that has sent all and closed its side', () {
-    for (final stops in [false, true]) {
+    for (final (how, stops, rest, every) in const [
+      ('', false, 200, null),
+      (', also from a server that stops', true, 200, null),
+      (', also when it reads on after more than a second', false, 1200, null),
+      (', also when it reads for more than a second', false, 300, 4 << 20),
+      (
+        ', also when it reads for more than a second and the server stops',
+        true,
+        300,
+        4 << 20,
+      ),
+    ]) {
       test('gets the whole of an answer that did not wait for that'
-          '${stops ? ', also from a server that stops' : ''}', () async {
+          '$how', () async {
         final port = await serve();
         final client = await _Client.connect(port, readsOn: false)
           ..send(
@@ -106,12 +121,50 @@ void main() {
         final stopping = stops ? engine.stop() : null;
         client.send('c' * 899998);
         await client.halfClose();
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-        client.resume();
+        await Future<void>.delayed(Duration(milliseconds: rest));
+        client.resume(
+          every: every,
+          rest: Duration(milliseconds: rest),
+        );
         await client.ended;
         expect(client.length, greaterThan(size));
         await (stopping ?? engine.stop());
         expect(ends(), stops ? {'answered': 1} : isEmpty);
+      });
+    }
+
+    for (final (what, idle, leave) in [
+      (
+        'reads nothing more: it is let go after the idle timeout',
+        const Duration(seconds: 2),
+        (_Client client) {},
+      ),
+      (
+        'closes the connection: it is let go at once',
+        const Duration(seconds: 60),
+        (_Client client) => client.destroy(),
+      ),
+    ]) {
+      test('and then $what', () async {
+        final port = await serve(idleTimeout: idle);
+        final client = await _Client.connect(port, readsOn: false)
+          ..send(
+            'POST /large HTTP/1.1\r\nHost: x\r\n'
+            'Content-Length: 900000\r\n\r\nab',
+          );
+        await _until(() => client.length > 0);
+        final watch = Stopwatch()..start();
+        await client.halfClose();
+        leave(client);
+        expect(engine.inFlight, 1);
+        // No longer than ten seconds.
+        await _until(() => engine.inFlight == 0);
+        if (idle < const Duration(seconds: 10)) {
+          expect(
+            watch.elapsed,
+            greaterThan(const Duration(milliseconds: 1500)),
+          );
+        }
       });
     }
 
@@ -349,6 +402,10 @@ final class _Client {
           pause();
         }
         length += bytes.length;
+        if (_rests case (final every, final rest)? when length >= _restsAt) {
+          _restsAt = length + every;
+          _reading.pause(Future<void>.delayed(rest));
+        }
         // The bytes before the answer are zeros.
         for (final byte in bytes) {
           if (byte != 0 && _text.length < 1000) {
@@ -370,6 +427,11 @@ final class _Client {
     // ignore: close_sinks
     final socket = await Socket.connect('127.0.0.1', port);
     addTearDown(socket.destroy);
+    if (!readsOn) {
+      // Linux takes more and more ahead for one that reads now and then, up to
+      // 32 MB.
+      shrinkReceiveBuffer(socket, 256 << 10);
+    }
     return _Client._(socket, readsOn: readsOn);
   }
 
@@ -396,7 +458,17 @@ final class _Client {
 
   void pause() => _reading.pause();
 
-  void resume() => _reading.resume();
+  /// Reads on, and has a [rest] after [every] so many bytes, if any.
+  void resume({int? every, Duration rest = Duration.zero}) {
+    if (every != null) {
+      _rests = (every, rest);
+      _restsAt = length + every;
+    }
+    _reading.resume();
+  }
+
+  (int, Duration)? _rests;
+  int _restsAt = 0;
 
   void destroy() => _socket.destroy();
 

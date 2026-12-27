@@ -523,7 +523,8 @@ final class ServeOptions {
   /// sockets a client opens and never uses, between requests. Within a
   /// request the handler is bounded by [requestTimeout], and a body the
   /// application does not read is not waited for (see
-  /// [ServerEngine.unreadBodyDrainLimit]).
+  /// [ServerEngine.unreadBodyDrainLimit]): a client that takes nothing of
+  /// that answer for this long is let go.
   final Duration idleTimeout;
 
   /// How long shutdown waits for requests in progress (`SHUTDOWN_TIMEOUT`).
@@ -1705,8 +1706,13 @@ final class ServerEngine {
 
   /// How long a connection closed under a client still sending its body
   /// keeps reading (and throwing away) what arrives after the response,
-  /// so the client reads the response before the connection goes.
+  /// so the client reads the response before the connection goes. And how
+  /// long a stop waits for a client that takes nothing of that response.
   static const Duration _linger = Duration(seconds: 1);
+
+  /// How much of such a response is written at a time, to see that the client
+  /// goes on taking it. `dart:io` hands Windows no more at once either.
+  static const int _part = 64 << 10;
 
   /// Takes the body of [httpRequest] off `dart:io` and throws it away, or
   /// returns `null` for a request without a body: one without
@@ -1771,6 +1777,10 @@ final class ServerEngine {
   /// for up to [_linger]. Only for a response held in memory; a streamed
   /// one goes out through [Response.writeTo].
   ///
+  /// The response itself may take as long as its client goes on reading, as
+  /// any other may. One that takes nothing of it is let go after
+  /// [ServeOptions.idleTimeout], and after [_linger] when the server stops.
+  ///
   /// The detached socket belongs to the zone the server accepts in, and
   /// so do the futures of its end: all of this runs in that zone, and its
   /// outcome is handed to the caller's (see [Response.writeTo]).
@@ -1791,7 +1801,7 @@ final class ServerEngine {
       )
       .value;
 
-  static Future<void> _writeDetached(
+  Future<void> _writeDetached(
     HttpRequest httpRequest,
     Response response,
     ConnectionEnd answered,
@@ -1809,7 +1819,9 @@ final class ServerEngine {
     );
     out.persistentConnection = false;
     final closed = Completer<void>();
+    Timer? timer;
     void end() {
+      timer?.cancel();
       if (!closed.isCompleted) {
         closed.complete();
       }
@@ -1817,6 +1829,20 @@ final class ServerEngine {
 
     var isWritten = false;
     var hasSentAll = false;
+    // How long the client has taken nothing. Looked at each second at least,
+    // for the server may stop meanwhile.
+    final still = Stopwatch();
+    void look() {
+      final idle = options.idleTimeout;
+      final most = isWritten || _stopping || idle < _linger ? _linger : idle;
+      final left = most - still.elapsed;
+      if (left > Duration.zero) {
+        timer = Timer(left < _linger ? left : _linger, look);
+      } else {
+        end();
+      }
+    }
+
     final Socket socket;
     final Future<void> written;
     try {
@@ -1834,12 +1860,28 @@ final class ServerEngine {
         },
         cancelOnError: true,
       );
-      socket.add(payload);
+      List<int> part(int from) =>
+          payload.sublist(from, min(from + _part, payload.length));
+      socket.add(payload.length > _part ? part(0) : payload);
       // Sends the response and then FIN; reading continues.
-      written = socket.close().then<void>(
+      Future<void> send() async {
+        for (
+          var from = _part;
+          from < payload.length && !closed.isCompleted;
+          from += _part
+        ) {
+          await socket.flush();
+          still.reset();
+          socket.add(part(from));
+        }
+        await socket.close();
+      }
+
+      written = send().then<void>(
         (_) {
           connection?.endedAs(answered, isLast: true);
           isWritten = true;
+          still.reset();
           if (hasSentAll) {
             end();
           }
@@ -1857,12 +1899,12 @@ final class ServerEngine {
         ..destroy();
       rethrow;
     }
-    final gone = closed.future.timeout(_linger, onTimeout: () {}).whenComplete(
-      () {
-        connection?.giveUp();
-        socket.destroy();
-      },
-    );
+    still.start();
+    look();
+    final gone = closed.future.whenComplete(() {
+      connection?.giveUp();
+      socket.destroy();
+    });
     // The request is over when its answer is out, as with any other: a stop
     // that did not wait ended the process with a part of it unsent.
     await Future.any([written, gone]);
