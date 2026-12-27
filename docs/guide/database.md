@@ -812,9 +812,11 @@ databases.
   later rows (a category whose parent comes after it) or tables that
   reference each other copy too. Their definitions are restored before
   the commit.
-- **Values.** `0`/`1` become booleans on PostgreSQL, JSON documents from
-  PostgreSQL become text, and dates become Laravel's `Y-m-d H:i:s` on SQLite
-  and MySQL, so a fraction of a second is not copied there.
+- **Values.** `0`/`1` become booleans on PostgreSQL. A JSON document, a time,
+  an interval or a range of PostgreSQL arrives as the text that PostgreSQL
+  shows, with all its digits. Dates become Laravel's `Y-m-d H:i:s` on SQLite
+  and MySQL, with the fraction of the second that the column keeps (since
+  1.35.0): six digits in a `DATETIME(6)`, none in a plain `DATETIME`.
 - **Generated columns.** The target computes its own generated columns,
   and the copy writes nothing into them; when the source's column of that
   name is a plain one, a note says it was not copied. A generated column

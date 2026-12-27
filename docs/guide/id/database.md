@@ -867,9 +867,12 @@ database.
   selama penyalinan dan dicek sekali di akhir, sehingga baris yang merujuk
   baris setelahnya (kategori yang induknya datang belakangan) atau tabel
   yang saling merujuk tetap tersalin. Definisinya dipulihkan sebelum commit.
-- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL, dokumen JSON dari
-  PostgreSQL menjadi teks, dan tanggal menjadi `Y-m-d H:i:s` dari Laravel di
-  SQLite dan MySQL, jadi pecahan detik tidak tersalin ke sana.
+- **Nilai.** `0`/`1` menjadi boolean di PostgreSQL. Dokumen JSON, jam,
+  interval, atau range dari PostgreSQL tiba sebagai teks yang ditampilkan
+  PostgreSQL, dengan semua digitnya. Tanggal menjadi `Y-m-d H:i:s` dari
+  Laravel di SQLite dan MySQL, dengan pecahan detik sebanyak yang disimpan
+  kolomnya (sejak 1.35.0): enam digit di `DATETIME(6)`, tanpa pecahan di
+  `DATETIME` biasa.
 - **Kolom generated.** Target menghitung kolom generated-nya sendiri, dan
   penyalinan tidak menulis apa pun ke kolom itu; bila kolom bernama sama
   di sumber adalah kolom biasa, sebuah catatan menyebut kolom itu tidak

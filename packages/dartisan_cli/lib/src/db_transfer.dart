@@ -304,6 +304,11 @@ final class DatabaseTransfer {
       return 0;
     }
     final names = [for (final c in shared) c.name];
+    final written = {
+      if (source.dialectOf() == SqlDialect.postgres)
+        for (final c in shared)
+          if (!_isRead(c.type, dialect)) c.name,
+    };
     final keys = [
       for (final c in from)
         if (c.primary) c,
@@ -317,8 +322,11 @@ final class DatabaseTransfer {
     var offset = 0;
     while (true) {
       var query = rowsOf().select([
-        ...{...names, ...key},
+        ...{...names, ...key}.difference(written),
       ]);
+      for (final name in written) {
+        query = query.selectRaw('${_pgQuote(name)}::text AS ${_pgQuote(name)}');
+      }
       if (key.isNotEmpty) {
         for (final column in key) {
           query = query.orderBy(column);
@@ -486,6 +494,22 @@ final class DatabaseTransfer {
     ].join(', ');
   }
 
+  /// Whether a value of PostgreSQL's [type] is one that the [target] takes
+  /// as the driver reads it: a number, a text, a date, bytes. The others are
+  /// read as PostgreSQL writes them. A `time`, an `interval` or a range is an
+  /// object no other driver knows, and a document has lost what tells a text
+  /// from JSON, its `null` from `NULL` and the last digits of a long number.
+  static bool _isRead(String type, SqlDialect target) =>
+      _readTypes.hasMatch(type) ||
+      // A list becomes a JSON document elsewhere.
+      type == 'ARRAY' && target != SqlDialect.postgres;
+
+  // `inet::text` would add the mask that the value is shown without.
+  static final RegExp _readTypes = RegExp(
+    r'^(smallint|integer|bigint|boolean|real|double precision|numeric|text|'
+    r'character|name|uuid|bytea|date$|timestamp|inet|cidr|macaddr)',
+  );
+
   /// Whether MySQL compares all of a value of [type], and as it is: a number
   /// or a date.
   static bool _isPlain(String type) => RegExp(
@@ -649,7 +673,8 @@ final class DatabaseTransfer {
 
 /// [value] read from another database, as [dialect] stores a column of
 /// [type]: bytes as they are, JSON documents as text, 0/1 as booleans on
-/// PostgreSQL, dates as Laravel's `Y-m-d H:i:s` text on SQLite and MySQL.
+/// PostgreSQL, dates as Laravel's `Y-m-d H:i:s` text on SQLite and MySQL, with
+/// the fraction of the second that the column keeps.
 Object? adaptValue(Object? value, String type, SqlDialect dialect) {
   if (value == null) {
     return null;
@@ -687,9 +712,22 @@ Object? adaptValue(Object? value, String type, SqlDialect dialect) {
         '${d.year.toString().padLeft(4, '0')}-${two(d.month)}-${two(d.day)}';
     return t == 'date'
         ? date
-        : '$date ${two(d.hour)}:${two(d.minute)}:${two(d.second)}';
+        : '$date ${two(d.hour)}:${two(d.minute)}:${two(d.second)}'
+              '${_fraction(d.millisecond * 1000 + d.microsecond, t, dialect)}';
   }
   return value;
+}
+
+/// [micros] as the digits behind a second, cut to those that a column of
+/// [type] keeps: MySQL would round them, up to the next year.
+String _fraction(int micros, String type, SqlDialect dialect) {
+  final column = dialect.isMySqlFamily
+      ? RegExp(r'^(datetime|timestamp)(\((\d)\))?').firstMatch(type)
+      : null;
+  final digits = column == null ? 6 : int.parse(column[3] ?? '0');
+  return micros == 0 || digits == 0
+      ? ''
+      : '.${'$micros'.padLeft(6, '0').substring(0, digits)}';
 }
 
 /// `db:transfer --from=<connection> --to=<connection>`: copies an

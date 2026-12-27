@@ -1,0 +1,211 @@
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:daravel_mysql/daravel_mysql.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:test/test.dart';
+
+/// What arrives is what the source holds, to the last digit.
+void main() {
+  DatabaseManager open(String url, {String? searchPath}) {
+    final named = connectionFromSpec(
+      url,
+      const DatabaseConfig(defaultConnection: 'sqlite', connections: {}),
+      basePath: '.',
+    );
+    final connection = ConnectionConfig(
+      driver: named.driver,
+      database: named.database,
+      host: named.host,
+      port: named.port,
+      username: named.username,
+      password: named.password,
+      options: {...named.options, 'search_path': ?searchPath},
+    );
+    final manager = DatabaseManager(
+      DatabaseConfig(defaultConnection: 'db', connections: {'db': connection}),
+      drivers: {
+        'mysql': MySqlDriver.fromConfig,
+        'mariadb': MySqlDriver.fromConfig,
+      },
+    );
+    addTearDown(manager.closeAll);
+    return manager;
+  }
+
+  Future<void> copy(DatabaseManager source, DatabaseManager target) =>
+      DatabaseTransfer(
+        source: source,
+        target: target,
+        migrations: const [],
+        migrate: false,
+        tables: const {'xfer_values'},
+        chunk: 2,
+      ).run();
+
+  Future<void> make(DatabaseManager db, List<String> statements) async {
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS xfer_values'));
+    await db.statement('DROP TABLE IF EXISTS xfer_values');
+    for (final sql in statements) {
+      await db.statement(sql);
+    }
+  }
+
+  final postgres = Platform.environment['DARAVEL_TEST_PG'] ?? '';
+  final mysql = Platform.environment['DARAVEL_TEST_MYSQL'] ?? '';
+
+  group('of PostgreSQL', () {
+    /// A value of [type] in the column `v`, as it arrives in the column of
+    /// [into] in [target].
+    Future<List<Object?>> sent(
+      DatabaseManager target,
+      String type,
+      List<String> values,
+      String into,
+    ) async {
+      final source = open(postgres);
+      await make(source, [
+        'CREATE TABLE xfer_values (id INT PRIMARY KEY, v $type)',
+        for (final (i, value) in values.indexed)
+          'INSERT INTO xfer_values VALUES ($i, $value)',
+      ]);
+      await make(target, [
+        'CREATE TABLE xfer_values (id INT PRIMARY KEY, v $into)',
+      ]);
+      await copy(source, target);
+      return await target.table('xfer_values').orderBy('id').pluck('v')
+          as List<Object?>;
+    }
+
+    for (final (type, values, texts) in const [
+      (
+        'timestamp(6)',
+        [
+          "'2024-01-02 03:04:05.123456'",
+          "'1969-12-31 23:59:59.999999'",
+          "'2024-01-02 03:04:05'",
+        ],
+        [
+          '2024-01-02 03:04:05.123456',
+          '1969-12-31 23:59:59.999999',
+          '2024-01-02 03:04:05',
+        ],
+      ),
+      (
+        'timestamptz(3)',
+        ["'2024-01-02 03:04:05.12+07'"],
+        ['2024-01-01 20:04:05.120000'],
+      ),
+      ('time(3)', ["'01:02:03.45'", "'24:00:00'"], ['01:02:03.45', '24:00:00']),
+      ('interval', ["'1 day 2 hours'"], ['1 day 02:00:00']),
+      ('bit(3)', ["B'101'"], ['101']),
+      ('int4range', ["'[1,5)'"], ['[1,5)']),
+      (
+        'jsonb',
+        ["'\"a text\"'", "'null'", 'NULL', "'true'", "'{\"b\": 1}'"],
+        ['"a text"', 'null', null, 'true', '{"b": 1}'],
+      ),
+      (
+        'json',
+        ["'{\"n\":12345678901234567890.10,  \"n\":1}'"],
+        ['{"n":12345678901234567890.10,  "n":1}'],
+      ),
+    ]) {
+      test('$type to SQLite', () async {
+        expect(
+          await sent(open('sqlite::memory:'), type, values, 'TEXT'),
+          texts,
+        );
+      });
+    }
+
+    test('to PostgreSQL: each type is the same', () async {
+      const columns = {
+        'at': ('timestamp(6)', "'2024-01-02 03:04:05.123456'"),
+        'zoned': ('timestamptz(6)', "'2024-01-02 03:04:05.123456+07'"),
+        'day': ('date', "'0044-03-15 BC'"),
+        'clock': ('time(6)', "'01:02:03.000001'"),
+        'there': ('timetz(3)', "'01:02:03.45+07'"),
+        'span': ('interval', "'-1 year 2 mons 3 days 04:05:06.789'"),
+        'doc': ('jsonb', "'{\"n\": 12345678901234567890.10}'"),
+        'word': ('jsonb', "'\"a text\"'"),
+        'nothing': ('jsonb', "'null'"),
+        'plain': ('json', "'{\"b\": 1,  \"b\": 2}'"),
+        'bits': ('bit varying', "B'1011'"),
+        'price': ('money', '1234.5'),
+        'numbers': ('int[]', "'{{1,2},{3,NULL}}'"),
+        'names': ('text[]', "'{a,\"b, c\",\"\",NULL}'"),
+        'days': ('date[]', "'{2024-02-29}'"),
+        'within': ('tstzrange', "'[2024-01-01 00:00+00,)'"),
+        'sizes': ('numrange', "'(0.10,2]'"),
+        'spot': ('point', "'(1.5,-2)'"),
+        'words': ('tsvector', "'fat:2 cat:3A'"),
+        'from_ip': ('inet', "'10.0.0.1'"),
+        'nets': ('cidr', "'10.0.0.0/8'"),
+        'exact': ('numeric', "'NaN'"),
+        'single': ('real', '16777216'),
+        'far': ('timestamp', "'infinity'"),
+        'kind': ('xfer_kind', "'it''s'"),
+        'raw': ('bytea', r"'\x00ff27'"),
+        'padded': ('char(4)', "'a'"),
+        'mark': ('"char"', "'x'"),
+      };
+      final source = open(postgres);
+      Future<void> clean() async {
+        await source.statement('DROP SCHEMA IF EXISTS xfer_target CASCADE');
+        await source.statement('DROP TYPE IF EXISTS xfer_kind CASCADE');
+      }
+
+      addTearDown(clean);
+      await clean();
+      await source.statement("CREATE TYPE xfer_kind AS ENUM ('it''s', 'b')");
+      await source.statement('CREATE SCHEMA xfer_target');
+      final target = open(postgres, searchPath: 'xfer_target,public');
+      final made =
+          'CREATE TABLE xfer_values (id INT PRIMARY KEY, '
+          '${[for (final MapEntry(:key, :value) in columns.entries) '$key ${value.$1}'].join(', ')})';
+      await make(source, [
+        made,
+        'INSERT INTO xfer_values VALUES (1, '
+            '${[for (final (_, value) in columns.values) value].join(', ')})',
+        'INSERT INTO xfer_values (id) VALUES (2)',
+      ]);
+      await target.statement(made);
+      await copy(source, target);
+      Future<List<Map<String, Object?>>> shown(DatabaseManager db) => db.select(
+        'SELECT ${[for (final name in columns.keys) '$name::text'].join(', ')} '
+        'FROM xfer_values ORDER BY id',
+      );
+      expect(await shown(target), await shown(source));
+      expect(await target.table('xfer_values').count(), 2);
+    });
+
+    test('to MySQL: a second keeps the digits that the column has, and none '
+        'is rounded up', () async {
+      final target = open(mysql);
+      const last = "'9999-12-31 23:59:59.999999'";
+      for (final (into, text) in const [
+        ('DATETIME(6)', '9999-12-31 23:59:59.999999'),
+        ('DATETIME(3)', '9999-12-31 23:59:59.999'),
+        ('DATETIME', '9999-12-31 23:59:59'),
+        ('VARCHAR(30)', '9999-12-31 23:59:59.999999'),
+      ]) {
+        await sent(target, 'timestamp(6)', const [last], into);
+        expect(await target.select('SELECT CONCAT(v) AS v FROM xfer_values'), [
+          {'v': text},
+        ], reason: into);
+      }
+      for (final (type, value, into, text) in const [
+        ('time(6)', "'23:59:59.5'", 'TIME(3)', '23:59:59.500'),
+        ('jsonb', "'\"a text\"'", 'JSON', '"a text"'),
+        ('jsonb', "'null'", 'JSON', 'null'),
+        ('int[]', "'{1}'", 'JSON', '[1]'),
+      ]) {
+        await sent(target, type, [value], into);
+        expect(await target.select('SELECT CONCAT(v) AS v FROM xfer_values'), [
+          {'v': text},
+        ], reason: '$type $value');
+      }
+    }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false);
+  }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+}
