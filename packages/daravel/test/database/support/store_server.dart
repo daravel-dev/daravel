@@ -154,7 +154,7 @@ final class ServerProxy {
       final commands = <int>[0];
       proxy
         .._open.addAll([client, upstream])
-        .._clients.add(client.remotePort)
+        .._clients[client] = Completer<void>()
         .._forward(client, upstream, toServer: true, commands: commands)
         .._forward(upstream, client, commands: commands);
     });
@@ -164,8 +164,11 @@ final class ServerProxy {
   final ServerSocket _server;
   final Set<Socket> _open = {};
 
-  /// The ports of the clients in [_open].
-  final Set<int> _clients = {};
+  /// The clients in [_open] and those of [untilHeard], each with its end.
+  final Map<Socket, Completer<void>> _clients = {};
+
+  /// The ends that [untilHeard] waits for, while it cuts.
+  List<Future<void>>? _heard;
   bool _away = false;
 
   /// Nothing passes, and nothing is closed: a host that vanished.
@@ -205,27 +208,33 @@ final class ServerProxy {
 
   void back() => _away = false;
 
-  /// Does [cut], which ends the connections, and waits until this process has
-  /// been told of it, however busy the machine is: a connection of its own,
-  /// the last to be ended, has heard of its end.
+  /// Does [cut], which ends the connections, and waits until every client has
+  /// heard of it, however long that takes: it has ended its side too.
+  ///
+  /// No time is long enough. When it is short of memory, Linux sends the end
+  /// of a connection with the next packet that it has to repeat, 200 ms later,
+  /// and one connection may have heard of its end long before the other.
   Future<void> untilHeard(void Function() cut) async {
-    final last = await Socket.connect(InternetAddress.loopbackIPv4, port);
-    addTearDown(last.destroy);
-    last.done.ignore();
-    final ended = last.drain<void>().then((_) {}, onError: (_) {});
-    while (!_clients.contains(last.port)) {
-      await Future<void>.delayed(const Duration(milliseconds: 1));
-    }
+    final heard = _heard = [];
     cut();
-    await ended;
+    _heard = null;
+    await Future.wait(heard).timeout(const Duration(seconds: 20));
   }
 
   void _cut() {
+    final heard = _heard;
     for (final socket in _open.toList()) {
-      socket.destroy();
+      final end = _clients[socket];
+      if (heard == null || end == null) {
+        _clients.remove(socket);
+        socket.destroy();
+      } else {
+        // Its end is on the way, and what it does then can still be heard.
+        heard.add(end.future);
+        socket.close().ignore();
+      }
     }
     _open.clear();
-    _clients.clear();
   }
 
   /// Takes SERVER_STATUS_IN_TRANS out of the answers in [bytes], whole packets
@@ -274,6 +283,9 @@ final class ServerProxy {
     bool toServer = false,
   }) => from.listen(
     (bytes) {
+      if (!_open.contains(from)) {
+        return; // Cut: the other side is not there any more.
+      }
       if (hidesTransaction && toServer && bytes.length > 4 && bytes[3] == 0) {
         commands[0] = bytes[4];
       } else if (hidesTransaction && !toServer) {
@@ -302,10 +314,10 @@ final class ServerProxy {
     },
     onError: (_) {},
     onDone: () {
-      _open
-        ..remove(from)
-        ..remove(to);
-      to.destroy();
+      _clients.remove(from)?.complete();
+      if (_open.remove(from) | _open.remove(to)) {
+        to.destroy();
+      }
     },
   );
 }
