@@ -37,11 +37,11 @@ packages/daravel/lib/src/foundation/process_clock.dart
 
 packages/daravel/lib/src/cache/stores.dart
   29fc1fb4c3e3 MemoryStore._now: Locks.serve Locks.acquireB
-  748c183d604d MemoryStore.acquireLockSync: Locks.serve Locks.acquireB
-  9b3fb9559631 MemoryStore.refreshLockSync: Locks.serve
+  ac5475a8f4a0 MemoryStore.acquireLockSync: Locks.serve Locks.acquireB
+  5ea2e6d40b22 MemoryStore.refreshLockSync: Locks.serve
   f3a7f5cf74e5 MemoryStore.releaseLockSync: Locks.serve Locks.undoAcquire
   fcdd00c1b021 MemoryStore.forceReleaseLock: Order.Effect
-  6d68d1f0ee54 MemoryStore.lockOwnerSync: Order.Effect
+  1dea5fe6c1c2 MemoryStore.lockOwnerSync: Order.Effect
   384c7d432b9a MemoryStore.flushLocks: Order.Effect
   0eb24e10d39f ProcessCacheService.priority: Cleanup.route
   c30340a7f143 ProcessCacheService.priorityFor: Order.FlushClass Locks.undoAcquire
@@ -118,7 +118,7 @@ packages/daravel/lib/src/server/supervisor.dart
   5e71d4577d3c Supervisor._runWorker/supervisor: Ready.workerReady Ready.onMessage Ready.exit
   aef5d26b939b Supervisor._onMessage: Ready.onMessage Ready.workerReady
   f5b144e7947e Supervisor._released: Ready.exit Cleanup.kill
-  581ec7f66d9c Supervisor._onWorkerExit: Ready.exit Cleanup.forgetWorker Stop.exit
+  a78ad85e8d6d Supervisor._onWorkerExit: Ready.exit Cleanup.forgetWorker Stop.exit
   9b5631829038 Supervisor._forget: Cleanup.forgetWorker
   a7bbed3647a8 Supervisor._respawn: Stop.respawn
   9fc974fde443 Supervisor.stop: Stop.stop Stop.deadline Stop.finish
