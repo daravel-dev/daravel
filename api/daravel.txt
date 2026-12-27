@@ -9760,7 +9760,9 @@ member MailAddress.header getter -> String
 member MailAddress.name field final String?
 member MailAddress.toString method -> String
 member MailAttachment.bytes getter -> List<int>
+member MailAttachment.contentId field final String?
 member MailAttachment.contentType field final String
+member MailAttachment.embedded method -> MailAttachment
 member MailAttachment.filename field final String
 member MailAttachment.toJson method -> Map<String, Object?>
 member MailChannel.appName field final String
@@ -9889,6 +9891,8 @@ member Mailable.build(defaultFrom:) required MailAddress
 member Mailable.build(theme:) optional MailTheme?
 member Mailable.cc getter -> List<MailAddress>
 member Mailable.content abstract method -> MailContent
+member Mailable.embed method -> String
+member Mailable.embed(0) required MailAttachment
 member Mailable.envelope abstract method -> Envelope
 member Mailable.hasBcc method -> bool
 member Mailable.hasBcc(0) required String
@@ -12267,6 +12271,9 @@ member PusherServer.connect(0) required WebSocket
 member PusherServer.connect(1) required Request
 member PusherServer.connect(2) required String
 member PusherServer.connect(lookup:) optional FutureOr<BroadcastApp?> Function()?
+member PusherServer.connections method -> Future<Response>
+member PusherServer.connections(0) required Request
+member PusherServer.connections(1) required String
 member PusherServer.events method -> Future<Response>
 member PusherServer.events(0) required Request
 member PusherServer.events(1) required String
@@ -12285,6 +12292,10 @@ member PusherServer.publish(app:) optional BroadcastApp?
 member PusherServer.publish(exceptSocket:) optional String?
 member PusherServer.relay field final BroadcastRelay?
 member PusherServer.slowClientCode field static const int
+member PusherServer.terminateConnections method -> Future<Response>
+member PusherServer.terminateConnections(0) required Request
+member PusherServer.terminateConnections(1) required String
+member PusherServer.terminateConnections(2) required String
 member PusherServer.topicOf method -> String
 member PusherServer.topicOf(0) required BroadcastApp?
 member PusherServer.topicOf(1) required String
