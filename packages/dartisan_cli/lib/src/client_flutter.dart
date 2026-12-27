@@ -1095,7 +1095,7 @@ final class _Generator {
     final checks = StringBuffer();
     final validators = StringBuffer();
     for (final MapEntry(key: path, value: list) in parsed.entries) {
-      if (path.contains('*')) {
+      if (path.contains('*') || _holdsDot(path)) {
         serverOnly.add('`$path`');
         continue;
       }
@@ -1299,6 +1299,10 @@ final class _Generator {
 
   static const _webSchemes = {'http', 'https'};
 
+  /// Whether a rule names a key with a dot in it (`a\.b`): the client reads
+  /// each dot as a step into the data, so only the server finds it.
+  static bool _holdsDot(String name) => name.contains(r'\.');
+
   /// The `Check` expression of [rule], or `null` when only the server can
   /// check it (database lookups, dates, files, closures, ...). [file]: the
   /// field is a file, whose size rules count kilobytes.
@@ -1357,6 +1361,7 @@ final class _Generator {
         'Check.startsWith(${m('starts_with')}, [${prefixes.map(_str).join(', ')}])',
       EndsWithRule(:final suffixes) =>
         'Check.endsWith(${m('ends_with')}, [${suffixes.map(_str).join(', ')}])',
+      ConfirmedRule(:final field?) when _holdsDot(field) => null,
       ConfirmedRule(:final field) =>
         'Check.confirmed(${m('confirmed')}, ${_str(field ?? '${path}_confirmation')})',
       PasswordRule(

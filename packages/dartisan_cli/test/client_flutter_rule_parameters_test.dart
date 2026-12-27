@@ -23,6 +23,8 @@ void main() {
                   'file': 'required|url:ftp,https',
                   'code': 'alpha:ascii',
                   'id': 'uuid:4',
+                  r'meta\.key': 'required|string',
+                  'again': r'confirmed:meta\.key',
                 });
           },
         )
@@ -57,4 +59,13 @@ void main() {
     expect(inputs, contains(r"Check.pattern('alpha', '^[a-zA-Z]+\$'"));
     expect(inputs, contains('-4[0-9a-fA-F]{3}-[89abAB]'));
   });
+
+  test(
+    'a key that holds a dot, and a field named so, are left to the server',
+    () {
+      // The client reads each dot of a name as a step into the data.
+      expect(inputs, isNot(contains(r"meta\\.key': FieldChecks")));
+      expect(inputs, isNot(contains('Check.confirmed(')));
+    },
+  );
 }
