@@ -113,12 +113,33 @@ final class Env {
     Map<String, String> context = const {},
   }) => _parse(contents, context: context, os: const {});
 
+  /// The keys of dotenv [contents] whose value has a `#` that [parse] keeps
+  /// and at which Laravel ends the value: `KEY=ab#cd`, without quotes, is
+  /// `ab#cd` here and `ab` there.
+  static List<String> keysCutByLaravel(String contents) {
+    final cut = <String, bool>{};
+    _parse(
+      contents,
+      context: const {},
+      os: const {},
+      onValue: (key, raw) => cut[key] =
+          !raw.startsWith('"') &&
+          !raw.startsWith("'") &&
+          raw.split(_commentPattern).first.contains('#'),
+    );
+    return [
+      for (final MapEntry(:key, :value) in cut.entries)
+        if (value) key,
+    ];
+  }
+
   /// [parse], where a `${VAR}` that [os] has is that of [os]: the process
   /// environment wins over the file there too, as in Laravel.
   static Map<String, String> _parse(
     String contents, {
     required Map<String, String> context,
     required Map<String, String> os,
+    void Function(String key, String raw)? onValue,
   }) {
     final values = <String, String>{};
     String? lookup(String name) => os[name] ?? values[name] ?? context[name];
@@ -167,6 +188,7 @@ final class Env {
           }
         }
       }
+      onValue?.call(key, rawValue);
       values[key] = _parseValue(rawValue.trimRight(), lookup, startLine);
     }
     return values;

@@ -23,6 +23,7 @@ sama di Laravel dan Daravel.
 Beri tanda kutip pada nilai yang berisi `#`. Tanpa kutip, Laravel mengakhiri
 nilai di `#` mana pun (`ab#cd` menjadi `ab`), sedangkan Daravel hanya di `#`
 yang didahului spasi atau tab, jadi keduanya membaca nilai yang berbeda.
+`dartisan doctor` menyebutkan key seperti itu, bukan nilainya (sejak 1.35.0).
 
 `dartisan key:generate` menulis `APP_KEY` baru. Tanpa `.env`, `APP_ENV`
 default-nya `production`. Dengan `APP_ENV=production`, server (`serve`,

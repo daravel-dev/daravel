@@ -3347,6 +3347,30 @@ Future<void> main() async {
       expect(result.output, isNot(contains('All checks passed.')));
     });
 
+    test('names the keys whose value Laravel ends at a `#`', () async {
+      deployed();
+      File(p.join(root.path, '.env')).writeAsStringSync(
+        'APP_ENV=local\nMAIL_PASSWORD=s3cr#t\nPLAIN=ab # a comment\n'
+        'QUOTED="s3cr#t"\n',
+      );
+      File(p.join(root.path, '.env.local')).writeAsStringSync('TOKEN=x#y\n');
+      final result = await doctor(root.path, DoctorCommand(appWith(const {})), [
+        '--production',
+      ]);
+      final lines = const LineSplitter().convert(result.output);
+      final at = lines.indexWhere((line) => line.contains('Laravel ends'));
+      expect(lines[at], startsWith('[note] '));
+      expect(
+        lines[at + 1],
+        allOf(contains('MAIL_PASSWORD (.env)'), contains('TOKEN (.env.local)')),
+      );
+      expect(
+        lines[at + 1],
+        isNot(anyOf(contains('PLAIN'), contains('QUOTED'))),
+      );
+      expect(result.output, isNot(anyOf(contains('s3cr'), contains('x#y'))));
+    });
+
     test('the production gate: passes when healthy, notes a plain .env, '
         'fails without storage/', () async {
       deployed();

@@ -20,7 +20,8 @@ a password such as `p$ss` reads the same in Laravel and Daravel.
 
 Put a value with a `#` in quotes. Without them Laravel ends the value at any
 `#` (`ab#cd` is `ab`), Daravel only at one with a blank in front of it, so
-the two read different values.
+the two read different values. `dartisan doctor` names such keys, not their
+values (since 1.35.0).
 
 `dartisan key:generate` writes a fresh `APP_KEY`. Without a `.env`,
 `APP_ENV` defaults to `production`. Under `APP_ENV=production` the server
