@@ -1,4 +1,5 @@
 import 'radix_tree.dart';
+import '../http/resources.dart';
 import '../support/idempotent_middleware.dart';
 import '../validation/schema.dart';
 import 'route_entry.dart';
@@ -244,8 +245,9 @@ Map<String, Object?> buildOpenApi(
   };
 }
 
-/// The response schema of [response] in Laravel's envelope; named item
-/// schemas are registered in [schemas] and referenced.
+/// The response schema of [response] in Laravel's envelope, its rows under
+/// [ResourceWrapping.key]; named item schemas are registered in [schemas]
+/// and referenced.
 Map<String, Object?> _envelope(
   RouteResponse response,
   Map<String, Object?> schemas,
@@ -264,11 +266,21 @@ Map<String, Object?> _envelope(
   const nullableInt = {
     'type': ['integer', 'null'],
   };
+  final key = ResourceWrapping.key;
+  Map<String, Object?> wrapped(Map<String, Object?> data) => key == null
+      ? data
+      : {
+          'type': 'object',
+          'required': [key],
+          'properties': {key: data},
+        };
+  // Without a wrapper the rows of a page are under `data`.
+  final rows = key ?? 'data';
   Map<String, Object?> page(Map<String, Object?> meta) => {
     'type': 'object',
-    'required': ['data', 'links', 'meta'],
+    'required': [rows, 'links', 'meta'],
     'properties': {
-      'data': {'type': 'array', 'items': item},
+      rows: {'type': 'array', 'items': item},
       'links': {
         'type': 'object',
         'properties': {
@@ -283,18 +295,8 @@ Map<String, Object?> _envelope(
   };
   return switch (response.shape) {
     ResponseShape.raw => item,
-    ResponseShape.item => {
-      'type': 'object',
-      'required': ['data'],
-      'properties': {'data': item},
-    },
-    ResponseShape.collection => {
-      'type': 'object',
-      'required': ['data'],
-      'properties': {
-        'data': {'type': 'array', 'items': item},
-      },
-    },
+    ResponseShape.item => wrapped(item),
+    ResponseShape.collection => wrapped({'type': 'array', 'items': item}),
     // PaginatedResourceResponse: the paginator array minus data and URLs.
     ResponseShape.paginated => page({
       'current_page': {'type': 'integer'},

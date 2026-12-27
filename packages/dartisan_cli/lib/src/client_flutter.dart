@@ -743,7 +743,11 @@ final class _Generator {
     final model = _nullableType(schema) ? named.orNull : named;
     final item = model.decode('e', nullable: false);
     final itemFn = item == 'e' ? '(e) => e' : '(e) => $item';
-    final data = "jsonObject(json)['data']";
+    // Where the server writes the rows: under a key, or as the body itself.
+    // A page has them under `data` then.
+    final key = ResourceWrapping.key;
+    final data = key == null ? 'json' : 'jsonObject(json)[${_str(key)}]';
+    final rows = key == null || key == 'data' ? '' : ', rows: ${_str(key)}';
     return switch (response.shape) {
       ResponseShape.item => (model.name, model.decode(data, nullable: false)),
       ResponseShape.raw => (model.name, model.decode('json', nullable: false)),
@@ -753,15 +757,15 @@ final class _Generator {
       ),
       ResponseShape.paginated => (
         'ApiPage<${model.name}>',
-        'ApiPage.fromJson(json, $itemFn)',
+        'ApiPage.fromJson(json, $itemFn$rows)',
       ),
       ResponseShape.simplePaginated => (
         'SimplePage<${model.name}>',
-        'SimplePage.fromJson(json, $itemFn)',
+        'SimplePage.fromJson(json, $itemFn$rows)',
       ),
       ResponseShape.cursorPaginated => (
         'CursorPage<${model.name}>',
-        'CursorPage.fromJson(json, $itemFn)',
+        'CursorPage.fromJson(json, $itemFn$rows)',
       ),
     };
   }

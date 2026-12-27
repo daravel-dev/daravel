@@ -180,11 +180,12 @@ final class ApiPage<T> {
 
   static ApiPage<T> fromJson<T>(
     Object? json,
-    T Function(Object? item) item,
-  ) {
+    T Function(Object? item) item, {
+    String rows = 'data',
+  }) {
     final body = _map(json);
     return ApiPage<T>._(
-      _list(body['data']).map(item).toList(),
+      _list(body[rows]).map(item).toList(),
       _map(body['meta']),
       _map(body['links']),
     );
@@ -213,11 +214,12 @@ final class SimplePage<T> {
 
   static SimplePage<T> fromJson<T>(
     Object? json,
-    T Function(Object? item) item,
-  ) {
+    T Function(Object? item) item, {
+    String rows = 'data',
+  }) {
     final body = _map(json);
     return SimplePage<T>._(
-      _list(body['data']).map(item).toList(),
+      _list(body[rows]).map(item).toList(),
       _map(body['meta']),
       _map(body['links']),
     );
@@ -241,11 +243,12 @@ final class CursorPage<T> {
 
   static CursorPage<T> fromJson<T>(
     Object? json,
-    T Function(Object? item) item,
-  ) {
+    T Function(Object? item) item, {
+    String rows = 'data',
+  }) {
     final body = _map(json);
     return CursorPage<T>._(
-      _list(body['data']).map(item).toList(),
+      _list(body[rows]).map(item).toList(),
       _map(body['meta']),
     );
   }
