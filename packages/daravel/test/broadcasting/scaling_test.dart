@@ -89,7 +89,10 @@ void scalingTests({
   late Directory dir;
   final servers = <(Application, ServerEngine)>[];
 
-  Future<ServerEngine> server(String id) async {
+  Future<ServerEngine> server(
+    String id, [
+    Map<String, String> more = const {},
+  ]) async {
     final builder = Application.configure(basePath: dir.path);
     final app = (configure?.call(builder) ?? builder)
         .withEnv({
@@ -107,6 +110,7 @@ void scalingTests({
           'REVERB_SCALING_POLL': '20ms',
           'REVERB_SERVER_ID': id,
           ...env,
+          ...more,
         })
         .withBroadcasting(
           apps: provider
@@ -353,13 +357,19 @@ void scalingTests({
   // Where the servers keep it (PusherServer.topicOf).
   final room = provider ? '$appId:presence-room' : 'presence-room';
 
-  Future<void> ghost(ChannelState state, String socket, String user) =>
-      state.call('join', {
-        'channel': room,
-        'socket': socket,
-        'user_id': user,
-        'user_info': {'name': user},
-      });
+  // Tells nobody.
+  Future<void> ghost(
+    ChannelState state,
+    String socket,
+    String user, {
+    String? channel,
+  }) => state.call('join', {
+    'channel': channel ?? room,
+    'socket': socket,
+    'user_id': user,
+    'user_info': {'name': user},
+    'max_members': 100,
+  });
 
   Future<(String, Object?)> memberEvent(_Client client) async {
     final frame = await client.next();
@@ -416,6 +426,79 @@ void scalingTests({
       },
     );
   }
+
+  test('clients are told of who joined and left while the messages of it '
+      'were lost', () async {
+    await server('often', {'REVERB_SCALING_RECONCILE': '300ms'});
+    final watcher = await connect(2);
+    final other = await dying.start(relayOf(2), 'other');
+    await joinPresence(watcher, 'presence-room', 0, 'zero');
+    await ghost(other, '7.1', '7');
+    expect(await watcher.next(), {
+      'event': 'pusher_internal:member_added',
+      'data': jsonEncode({
+        'user_id': '7',
+        'user_info': {'name': '7'},
+      }),
+      'channel': 'presence-room',
+    });
+    await other.call('leave', {'channel': room, 'socket': '7.1'});
+    expect(await memberEvent(watcher), ('member_removed', '7'));
+
+    // One whose server is silent is left alone until somebody takes that
+    // server for dead.
+    await ghost(other, '7.2', '7');
+    expect(await memberEvent(watcher), ('member_added', '7'));
+    await dying.silence(relayOf(2), 'other');
+    final late = await connect(2);
+    expect(
+      _presence(await joinPresence(late, 'presence-room', 1, 'one'))['ids'],
+      unorderedEquals(['0', '1']),
+    );
+    expect(await memberEvent(watcher), ('member_added', '1'));
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect([...watcher.pending, ...late.pending], isEmpty);
+    await dying.twoMinutes(relayOf(2));
+    expect(await memberEvent(watcher), ('member_removed', '7'));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect([...watcher.pending, ...late.pending], isEmpty);
+    await watcher.close();
+    await late.close();
+  });
+
+  test('the members of several channels are read at once, those of silent '
+      'servers apart', () async {
+    final reader = await dying.start(relayOf(0), 'reader');
+    final other = await dying.start(relayOf(0), 'other');
+    const busy = 'presence-busy';
+    await ghost(reader, '1.1', '1', channel: busy);
+    await ghost(other, '1.2', '1', channel: busy);
+    await ghost(other, '7.1', '7', channel: busy);
+    Future<Object?> read() => reader.call('members', {
+      'channels': [busy, 'presence-empty'],
+    });
+    const nobody = {'members': <String, Object?>{}, 'silent': <String>[]};
+    expect(await read(), {
+      busy: {
+        'members': {
+          '1': {'name': '1'},
+          '7': {'name': '7'},
+        },
+        'silent': <String>[],
+      },
+      'presence-empty': nobody,
+    });
+    await dying.silence(relayOf(0), 'other');
+    expect(await read(), {
+      busy: {
+        'members': {
+          '1': {'name': '1'},
+        },
+        'silent': ['7'],
+      },
+      'presence-empty': nobody,
+    });
+  });
 
   test('a server that was silent itself waits for the others before it '
       'takes them for dead', () async {

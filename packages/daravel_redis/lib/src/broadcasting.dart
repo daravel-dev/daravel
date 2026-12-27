@@ -67,6 +67,11 @@ final class RedisChannelState implements ChannelState {
   /// With how many heartbeats [_present] is still written again.
   int _restores = 0;
 
+  /// For how many heartbeats more nobody can tell who left a channel: entries
+  /// of this server were gone, so those of the others may be, who write them
+  /// again with their heartbeats.
+  int _unsure = 0;
+
   /// When the last heartbeat that arrived was sent (wall clock).
   DateTime? _leased;
 
@@ -130,6 +135,9 @@ final class RedisChannelState implements ChannelState {
         _restores--;
       }
     }
+    if (_unsure > 0) {
+      _unsure--;
+    }
     if (_mayBury && _steady % _sweepEvery == 0) {
       await _sweep();
     }
@@ -155,12 +163,18 @@ final class RedisChannelState implements ChannelState {
     if (last == null
         ? _present.isNotEmpty
         : had == 0 || sent.difference(last) >= liveness) {
-      _losses++;
-      // Once more with the next heartbeat: a server of 1.32 drops by the
-      // socket alone, also what was put back. And by then nobody is about to
-      // tell that a member left because this server did not count.
-      _restores = 2;
+      _lost();
     }
+  }
+
+  /// Entries of this server are gone, or may be, that it did not drop.
+  void _lost() {
+    _losses++;
+    _unsure = 4;
+    // Once more with the next heartbeat: a server of 1.32 drops by the
+    // socket alone, also what was put back. And by then nobody is about to
+    // tell that a member left because this server did not count.
+    _restores = 2;
   }
 
   /// Sets the heartbeat; returns whether the last one was there still.
@@ -552,6 +566,61 @@ end
     return (members..sort((a, b) => a.order.compareTo(b.order)), dead);
   }
 
+  /// The users on [channels], and those whose servers are all silent: they do
+  /// not count, and are not gone before somebody has dropped them.
+  ///
+  /// Null when Redis has lost what was written to it (it started again with
+  /// nothing, or a replica that was behind took its place): the servers write
+  /// their entries again with their heartbeats, and before all of them have,
+  /// nobody can tell who left. It is seen by the entries of this server.
+  Future<Map<String, Object?>?> _listMembers(List<String> channels) async {
+    final written = [
+      for (final channel in channels) {...?_present[channel]},
+    ];
+    final all = await Future.wait(channels.map(_entries));
+    for (final (i, channel) in channels.indexed) {
+      final there = {for (final member in all[i]) member.socket};
+      if (written[i].entries.any(
+        (entry) =>
+            !there.contains(entry.key) &&
+            !entry.value.left &&
+            identical(_present[channel]?[entry.key], entry.value),
+      )) {
+        _lost();
+        break;
+      }
+    }
+    if (_unsure > 0) {
+      return null;
+    }
+    final silent = await _silent(
+      ({
+        for (final members in all)
+          for (final member in members) member.server,
+      }..remove(_life)).toList(),
+    );
+    return {
+      for (final (i, channel) in channels.indexed)
+        channel: _counted(all[i], silent),
+    };
+  }
+
+  static Map<String, Object?> _counted(List<_Member> all, Set<String> silent) {
+    final members = _users([
+      for (final member in all)
+        if (!silent.contains(member.server)) member,
+    ]);
+    return {
+      'members': members,
+      'silent': {
+        for (final member in all)
+          if (member.userId case final userId?
+              when !members.containsKey(userId))
+            userId,
+      }.toList(),
+    };
+  }
+
   /// A presence join under a member limit, atomic: refused (`{0}`) when
   /// the user is not a member and the channel holds the limit's number of
   /// users, else the entry written (`{1, previous entry}`).
@@ -630,6 +699,8 @@ return {1, previous}
         return counts;
       case 'users':
         return _users(await _live(args['channel']! as String)).keys.toList();
+      case 'members':
+        return _listMembers((args['channels']! as List).cast());
       case 'connections':
         final names = ((await client.command(['SMEMBERS', _channels]))! as List)
             .cast<String>();
@@ -855,7 +926,7 @@ final class _Member {
 /// (`REVERB_SCALING_DRIVER=redis`), as Laravel Reverb does: each frame is
 /// published once with the server that sent it, and every other server
 /// hands it to its own connections. At most once, as Pub/Sub is.
-final class RedisBroadcastRelay implements BroadcastRelay {
+final class RedisBroadcastRelay implements ReconnectingRelay {
   /// Relays broadcasts between servers through Redis pub/sub.
   RedisBroadcastRelay(this.client, {required this.state, this.prefix = ''});
 
@@ -871,6 +942,9 @@ final class RedisBroadcastRelay implements BroadcastRelay {
   String get _topic => '${prefix}daravel:broadcast';
   RedisSubscription? _subscription;
   Timer? _heartbeat;
+
+  @override
+  Stream<void> get resumed => _subscription?.resumed ?? const Stream.empty();
 
   @override
   Future<void> send(String channel, String envelope) => client.publish(

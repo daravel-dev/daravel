@@ -145,6 +145,27 @@ void main() {
     await subscription.ready.timeout(_bound);
   });
 
+  test('says each time it is confirmed again', () async {
+    redis.answer = (args, _) => args.first == 'SUBSCRIBE'
+        ? '*3\r\n\$9\r\nsubscribe\r\n\$1\r\nc\r\n:1'
+        : null;
+    final subscription = client.subscribe(['c']);
+    var resumed = 0;
+    subscription.resumed.listen((_) => resumed++);
+    await subscription.ready.timeout(_bound);
+    for (var times = 1; times <= 2; times++) {
+      expect(resumed, times - 1);
+      final again = subscription.resumed.first;
+      redis
+        ..mode = FakeRedisMode.dropping
+        ..mode = FakeRedisMode.up;
+      await again.timeout(_bound);
+    }
+    await subscription.cancel();
+    expect(resumed, 2);
+    await expectLater(subscription.resumed, emitsDone);
+  });
+
   final url = Platform.environment['DARAVEL_TEST_REDIS'];
   test(
     'against Redis: cancelled at once, or closed with its client',

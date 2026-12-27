@@ -128,6 +128,11 @@ final class ChannelMembershipService
         };
       case ListUsers(:final channel):
         return _users(channel).keys.toList();
+      case ListMembers(:final channels):
+        return {
+          for (final channel in channels)
+            channel: {'members': _users(channel), 'silent': const <String>[]},
+        };
       case CountConnections():
         return _sockets.length;
       case OpenConnection(:final socket, :final max, :final app, :final worker):

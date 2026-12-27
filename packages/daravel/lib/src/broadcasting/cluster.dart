@@ -41,6 +41,16 @@ abstract interface class BroadcastRelay {
   Future<void> close();
 }
 
+/// A [BroadcastRelay] whose connection can be lost, and with it what the other
+/// servers send until it is back: Redis' Pub/Sub keeps nothing. (The database
+/// does: [DatabaseBroadcastRelay] reads on where it stopped.)
+abstract interface class ReconnectingRelay implements BroadcastRelay {
+  /// An event each time it listens again after it was away, from when it was
+  /// started ([start]). The Pusher server then compares the members of the
+  /// presence channels it has clients on with what it told them.
+  Stream<void> get resumed;
+}
+
 /// The channel state and relay of a scaling driver.
 typedef BroadcastScaling = ({ChannelState state, BroadcastRelay relay});
 
@@ -497,6 +507,8 @@ final class DatabaseChannelState implements ChannelState {
         return counts;
       case ListUsers(:final channel):
         return _users(await _members(channel)).keys.toList();
+      case ListMembers(:final channels):
+        return _listMembers(channels);
       case CountConnections():
         final rows = await _table('broadcast_members')
             .whereIn('server', await _liveServers())
@@ -524,6 +536,43 @@ final class DatabaseChannelState implements ChannelState {
       case OpenConnection() || CloseConnection() || null:
         throw StateError('Unknown channels operation [$op].');
     }
+  }
+
+  /// The users on [channels], and those whose servers are all silent: they do
+  /// not count, and are not gone before somebody has buried them.
+  Future<Map<String, Object?>> _listMembers(List<String> channels) async {
+    final live = (await _liveServers()).toSet();
+    final rows = await _table('broadcast_members')
+        .whereIn('channel', channels)
+        .whereNotNull('user_id')
+        .orderBy('id')
+        .get();
+    final byChannel = {
+      for (final channel in channels) channel: <Map<String, Object?>>[],
+    };
+    for (final row in rows) {
+      byChannel['${row['channel']}']?.add(row);
+    }
+    return byChannel.map((channel, rows) => MapEntry(channel, _by(live, rows)));
+  }
+
+  /// The users in [rows], by whether a server of theirs is among those that
+  /// [live].
+  static Map<String, Object?> _by(
+    Set<String> live,
+    List<Map<String, Object?>> rows,
+  ) {
+    final members = _users([
+      for (final row in rows)
+        if (live.contains('${row['server']}')) row,
+    ]);
+    return {
+      'members': members,
+      'silent': {
+        for (final row in rows)
+          if (!members.containsKey('${row['user_id']}')) '${row['user_id']}',
+      }.toList(),
+    };
   }
 
   Future<Map<String, Object?>> _join(

@@ -518,6 +518,9 @@ sealed class ChannelsOp {
         DescribeChannel.op => DescribeChannel(args['channel']! as String),
         ListChannels.op => ListChannels(args['prefix'] as String? ?? ''),
         ListUsers.op => ListUsers(args['channel']! as String),
+        ListMembers.op => ListMembers(
+          (args['channels']! as List).cast<String>(),
+        ),
         CountConnections.op => const CountConnections(),
         OpenConnection.op => OpenConnection(
           socket: args['socket']! as String,
@@ -675,6 +678,28 @@ final class ListUsers extends ChannelsOp {
 
   @override
   Map<String, Object?> toArgs() => {'channel': channel};
+}
+
+/// `members`: who is on the presence [channels], to compare with what their
+/// clients were told. By channel: `members`, user id to user info, and
+/// `silent`, the users whose servers are all silent. A new client is not told
+/// of these; whether they are there is seen when a server comes back, or is
+/// taken for dead. Null when the state cannot tell now who left.
+final class ListMembers extends ChannelsOp {
+  /// Who is on [channels].
+  const ListMembers(this.channels);
+
+  /// Its name.
+  static const String op = 'members';
+
+  /// The presence channels.
+  final List<String> channels;
+
+  @override
+  String get name => op;
+
+  @override
+  Map<String, Object?> toArgs() => {'channels': channels};
 }
 
 /// `connections`: how many connections are subscribed to something.

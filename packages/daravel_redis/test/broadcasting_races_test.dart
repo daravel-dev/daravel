@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:daravel/daravel.dart';
 import 'package:daravel_redis/daravel_redis.dart';
 import 'package:test/test.dart';
 
@@ -45,8 +46,8 @@ void _suite(String url, {required bool cluster}) {
     told = [];
     final listening = direct.subscribe(['${prefix}daravel:broadcast']);
     listening.messages.listen((message) {
-      final frame = '${(jsonDecode(message.payload) as Map)['f']}'.substring(1);
-      final event = jsonDecode(frame) as Map;
+      final frame = '${(jsonDecode(message.payload) as Map)['f']}';
+      final event = jsonDecode(frame.substring(frame.indexOf('\n'))) as Map;
       if (event['channel'] == _room) {
         final joined = '${event['event']}'.endsWith('added');
         final user = (jsonDecode('${event['data']}') as Map)['user_id'];
@@ -191,6 +192,58 @@ void _suite(String url, {required bool cluster}) {
       final (b, _) = await server('b');
       expect(await users(b), ['7']);
       expect(await b.call('channels', {}), {_room: 1});
+    });
+
+    test('cannot tell who left while the members Redis lost are written '
+        'again', () async {
+      final (a, _) = await server('a');
+      final (b, _) = await server('b');
+      await join(a, '7.1', '7');
+      await join(b, '8.1', '8');
+      Future<Object?> members() async => (await a.call('members', {
+        'channels': [_room],
+      })) as Map?;
+      const both = {
+        _room: {
+          'members': {
+            '7': {'name': 'user 7'},
+            '8': {'name': 'user 8'},
+          },
+          'silent': <String>[],
+        },
+      };
+      expect(await members(), both);
+      // Redis started again with nothing.
+      await direct.del(await keys(''));
+      expect(await members(), isNull);
+      await a.beat();
+      expect(await users(a), ['7']);
+      expect(await members(), isNull);
+      await b.beat();
+      for (var i = 0; i < 3; i++) {
+        expect(await members(), isNull);
+        await a.beat();
+      }
+      expect(await members(), both);
+    });
+
+    test('writes a member again that Redis lost alone', () async {
+      // As a replica that was behind has it: its heartbeat is there.
+      final (a, _) = await server('a');
+      await join(a, '7.1', '7');
+      await join(a, '8.1', '8');
+      final entries = (await keys('members:$_room')).single;
+      await direct.command(['HDEL', entries, '7.1']);
+      expect(await users(a), ['8']);
+      expect(
+        await a.call('members', {
+          'channels': [_room],
+        }),
+        isNull,
+      );
+      await a.beat();
+      expect(await users(a), unorderedEquals(['7', '8']));
+      expect(await heard(), ['+7']);
     });
 
     test('keeps the members who joined before its first heartbeat', () async {
@@ -382,6 +435,24 @@ void _suite(String url, {required bool cluster}) {
   });
 
   if (!cluster) {
+    test(
+      'the clients of a server hear who came while its relay was away',
+      () async {
+        final (here, proxy) = await server('here');
+        final url = await _serve(here, prefix, closing);
+        final client = await _Client.connect(url);
+        closing.add(client.close);
+        await client.join(_room, 'watcher');
+        final (there, _) = await server('there');
+        final again = proxy!.hold(RegExp('^SUBSCRIBE'));
+        proxy.drop();
+        await again.reached;
+        await join(there, '7.1', '7');
+        again.open();
+        expect(await client.member(), ('member_added', '7'));
+      },
+    );
+
     test('who died with a server is told, also when the one that deletes them '
         'dies before it can', () async {
       final (a, _) = await server('a');
@@ -433,6 +504,103 @@ void _suite(String url, {required bool cluster}) {
       },
     );
   }
+}
+
+/// Serves WebSockets on [state] and a relay of its own; the URL. It compares
+/// what its clients were told too seldom for a test.
+Future<String> _serve(
+  RedisChannelState state,
+  String prefix,
+  List<Future<void> Function()> closing,
+) async {
+  final channel = LocalCoordinatorChannel(createStandardCoordinator());
+  final broadcaster = Broadcaster(channel);
+  final server = PusherServer(
+    const BroadcastConfig(
+      appId: '1',
+      appKey: 'key',
+      appSecret: 'secret',
+      scalingReconcile: Duration(minutes: 10),
+    ),
+    broadcaster,
+    channel,
+    state: state,
+    relay: RedisBroadcastRelay(state.client, state: state, prefix: prefix),
+  );
+  final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  http.listen((request) async {
+    final socket = await WebSocketTransformer.upgrade(request);
+    await server.connect(socket, Request.fake(path: '/app/key'), 'key');
+  });
+  closing.add(() async {
+    await http.close(force: true);
+    await server.close();
+    await server.relay!.close();
+    await broadcaster.close();
+  });
+  return 'ws://127.0.0.1:${http.port}/app/key';
+}
+
+/// A client of [_serve].
+final class _Client {
+  _Client._(this._socket) : _frames = StreamIterator(_socket);
+
+  static Future<_Client> connect(String url) async {
+    final client = _Client._(await WebSocket.connect(url));
+    final data = await client._next('pusher:connection_established');
+    client._id = '${data['socket_id']}';
+    return client;
+  }
+
+  final WebSocket _socket;
+  final StreamIterator<Object?> _frames;
+  late final String _id;
+
+  Future<Map<String, Object?>> _next([String? event]) async {
+    expect(
+      await _frames.moveNext().timeout(const Duration(seconds: 5)),
+      isTrue,
+    );
+    final frame = jsonDecode('${_frames.current}') as Map<String, Object?>;
+    if (event != null) {
+      expect(frame['event'], event);
+    }
+    return {
+      ...jsonDecode('${frame['data']}') as Map<String, Object?>,
+      'event': '${frame['event']}'.split(':').last,
+    };
+  }
+
+  /// Subscribes to [channel] as [user]; the users on it.
+  Future<Object?> join(String channel, String user) async {
+    final channelData = jsonEncode({'user_id': user});
+    _socket.add(
+      jsonEncode({
+        'event': 'pusher:subscribe',
+        'data': {
+          'channel': channel,
+          'channel_data': channelData,
+          ...PusherSignature.authorizeChannel(
+            key: 'key',
+            secret: 'secret',
+            socketId: _id,
+            channel: channel,
+            channelData: channelData,
+          ),
+        },
+      }),
+    );
+    final data = await _next('pusher_internal:subscription_succeeded');
+    return (data['presence'] as Map?)?['ids'];
+  }
+
+  /// The next member who came or left.
+  Future<(Object?, Object?)> member() async {
+    final data = await _next();
+    return (data['event'], data['user_id']);
+  }
+
+  Future<void> close() => _socket.close();
 }
 
 /// Passes the commands of one client on to Redis, one after the other, and

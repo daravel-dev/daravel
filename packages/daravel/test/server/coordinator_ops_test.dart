@@ -118,6 +118,13 @@ void main() {
     (const DescribeChannel('a'), 'channel', {'channel': 'a'}),
     (const ListChannels('app:'), 'channels', {'prefix': 'app:'}),
     (const ListUsers('presence-a'), 'users', {'channel': 'presence-a'}),
+    (
+      const ListMembers(['presence-a', 'presence-b']),
+      'members',
+      {
+        'channels': ['presence-a', 'presence-b'],
+      },
+    ),
     (const CountConnections(), 'connections', <String, Object?>{}),
     (
       const OpenConnection(socket: '1.2', max: 3, app: 'app', worker: 'w'),
@@ -222,6 +229,7 @@ void main() {
         CloseConnection() => 7,
         CacheFrame() => 8,
         CachedFrame() => 9,
+        ListMembers() => 10,
       };
       int broadcastArm(BroadcastOp op) => switch (op) {
         Subscribe() => 0,
@@ -235,7 +243,7 @@ void main() {
       };
       Set<int> upTo(int n) => {for (var i = 0; i < n; i++) i};
       expect({for (final (op, _, _) in cache) cacheArm(op)}, upTo(19));
-      expect({for (final (op, _, _) in channels) channelsArm(op)}, upTo(10));
+      expect({for (final (op, _, _) in channels) channelsArm(op)}, upTo(11));
       expect({for (final (op, _, _) in broadcast) broadcastArm(op)}, upTo(3));
       expect({for (final (op, _, _) in reports) reportsArm(op)}, upTo(3));
     });
