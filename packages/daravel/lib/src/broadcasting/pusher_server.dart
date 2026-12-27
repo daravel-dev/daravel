@@ -677,28 +677,32 @@ final class PusherServer {
     if (info == null) {
       return Response.json(<String, Object?>{});
     }
-    final counts = await Future.wait([
-      for (final channel in channels) _countsOf(app, channel, info),
-    ]);
+    final described = await _describe(app, channels);
     return Response.json({
       'channels': {
-        for (final (index, channel) in channels.indexed) channel: counts[index],
+        for (final MapEntry(key: channel, :value) in described.entries)
+          channel: _counts(channel, value, info),
       },
     });
   }
 
+  /// Each of [channels] as the shared state describes it, read once and one
+  /// after the other: the event is out, so the answer must not fail because
+  /// many lists of members came at once.
+  Future<Map<String, Map<Object?, Object?>>> _describe(
+    BroadcastApp? app,
+    Iterable<String> channels,
+  ) async {
+    final described = <String, Map<Object?, Object?>>{};
+    for (final channel in channels) {
+      described[channel] ??=
+          (await _call(DescribeChannel(topicOf(app, channel))))! as Map;
+    }
+    return described;
+  }
+
   /// The counts of [channel] that [info] names (`user_count` of a presence
   /// channel, `subscription_count`), as [channel] of the HTTP API gives them.
-  Future<Map<String, Object?>> _countsOf(
-    BroadcastApp? app,
-    String channel,
-    String info,
-  ) async => _counts(
-    channel,
-    (await _call(DescribeChannel(topicOf(app, channel))))! as Map,
-    info,
-  );
-
   static Map<String, Object?> _counts(
     String channel,
     Map<Object?, Object?> described,
@@ -752,14 +756,21 @@ final class PusherServer {
     if (items.every((item) => item['info'] == null)) {
       return Response.json({'batch': <String, Object?>{}});
     }
+    final described = await _describe(app, [
+      for (final item in items)
+        if (item['info'] != null) item['channel']! as String,
+    ]);
     return Response.json({
-      'batch': await Future.wait([
+      'batch': [
         for (final item in items)
-          if (item['info'] case final String info)
-            _countsOf(app, item['channel']! as String, info)
+          if (item case {
+            'channel': final String channel,
+            'info': final String info,
+          })
+            _counts(channel, described[channel]!, info)
           else
-            Future.value(const <String, Object?>{}),
-      ]),
+            const <String, Object?>{},
+      ],
     });
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
@@ -600,6 +601,71 @@ void main() {
     expect(watcher._socket.closeCode, isNull);
   });
 
+  test('the counts an event asks for are read one channel after the other, '
+      'and each once', () async {
+    final here = await cluster.server();
+    final channels = [for (var i = 0; i < 5; i++) 'presence-$i'];
+    for (final channel in channels) {
+      await cluster.change(channel, 'ana', joins: true);
+    }
+    Future<Object?> post(
+      Future<Response> Function(Request request, String appId) endpoint,
+      String path,
+      Map<String, Object?> body,
+    ) async {
+      final text = jsonEncode(body);
+      final response = await endpoint(
+        Request.fake(
+          method: 'POST',
+          path: path,
+          body: text,
+          headers: {'content-type': 'application/json'},
+          query: PusherSignature.signRequest(
+            key: 'key',
+            secret: 'secret',
+            method: 'POST',
+            path: path,
+            body: text,
+          ),
+        ),
+        '1',
+      );
+      return jsonDecode(utf8.decode((response.body as BytesBody).bytes));
+    }
+
+    const event = {'name': 'news', 'data': '{}', 'info': 'user_count'};
+    expect(
+      await post(here.pusher.events, '/apps/1/events', {
+        ...event,
+        'channels': [...channels, ...channels],
+      }),
+      {
+        'channels': {
+          for (final channel in channels) channel: {'user_count': 1},
+        },
+      },
+    );
+    expect(here.store.described, channels);
+    here.store.described.clear();
+    expect(
+      await post(here.pusher.batchEvents, '/apps/1/batch_events', {
+        'batch': [
+          for (final channel in [...channels, ...channels])
+            {...event, 'channel': channel},
+          {'name': 'news', 'data': '{}', 'channel': 'presence-0'},
+        ],
+      }),
+      {
+        'batch': [
+          for (var i = 0; i < 10; i++) {'user_count': 1},
+          <String, Object?>{},
+        ],
+      },
+    );
+    expect(here.store.described, channels);
+    expect(here.store.mostAtOnce, 1);
+  });
+
   test('a store that fails is told of once, and asked again', () async {
     final here = await cluster.server();
     final watcher = await _Client.connect(here);
@@ -845,6 +911,11 @@ final class _Store implements ChannelState {
   /// How often somebody joined.
   int joins = 0;
 
+  /// The channels whose counts were asked for, and how many at once at most.
+  final List<String> described = [];
+  int _describing = 0;
+  int mostAtOnce = 0;
+
   /// The channels of each read, and how many were answered.
   final List<List<String>> asked = [];
   int answers = 0;
@@ -866,6 +937,12 @@ final class _Store implements ChannelState {
 
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
+    if (op == 'channel') {
+      described.add('${args['channel']}');
+      mostAtOnce = max(mostAtOnce, ++_describing);
+      await Future<void>.delayed(Duration.zero);
+      _describing--;
+    }
     if (op != 'members') {
       joins += op == 'join' ? 1 : 0;
       final held = _answers.remove(op);
