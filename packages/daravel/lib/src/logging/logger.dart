@@ -358,6 +358,14 @@ final class ConsoleHandler implements LogHandler {
       _err = _lineWriter(err, error: true),
       _std = out == null || err == null;
 
+  /// Every level to stderr: `stderr` of Laravel, and `errorlog`, which PHP
+  /// writes there outside a web server.
+  ConsoleHandler._toStderr()
+    : _out = _lineWriter(null, error: true),
+      _err = _lineWriter(null, error: true),
+      _std = true,
+      showChannel = false;
+
   final void Function(String line) _out;
   final void Function(String line) _err;
   final bool _std;
@@ -472,13 +480,27 @@ final class DailyFileHandler implements LogHandler {
     int maxPendingBytes = LogLineQueue.defaultMaxPendingBytes,
     this.retryAfter = const Duration(seconds: 5),
     this.closeTimeout = const Duration(seconds: 10),
-  }) {
+  }) : _dated = true {
     _queue = LogLineQueue(
       _writeTo,
       maxPendingBytes: maxPendingBytes,
       label: 'The log file in $directory',
     );
   }
+
+  /// `single` of Laravel: `daravel.log` in the directory, one file that is
+  /// never rotated here (a `logrotate` may).
+  DailyFileHandler._single(this._directory)
+    : name = 'daravel',
+      days = 0,
+      retryAfter = const Duration(seconds: 5),
+      closeTimeout = const Duration(seconds: 10),
+      _dated = false {
+    _queue = LogLineQueue(_writeTo, label: 'The log file in $directory');
+  }
+
+  /// Whether the files are named by their day.
+  final bool _dated;
 
   /// The directory of the log files.
   String get directory => _directory;
@@ -568,6 +590,9 @@ final class DailyFileHandler implements LogHandler {
 
   /// Path of the file written for [date].
   String pathFor(DateTime date) {
+    if (!_dated) {
+      return p.join(directory, '$name.log');
+    }
     final d = date.toUtc();
     String two(int v) => v.toString().padLeft(2, '0');
     return p.join(
@@ -945,7 +970,8 @@ final class LoggingConfig implements ConfigSection {
   /// whatever the case and `-`/`_`) — BLUEPRINT_V2 §7.6.5.
   static const List<String> defaultRedactedKeys = sensitiveKeyNames;
 
-  /// Default channel (`stack`, `console`, `json`, `daily`, `null`).
+  /// Default channel (`stack`, `console`, `json`, `daily`, `null`, or another
+  /// one of Laravel's `config/logging.php`).
   final String channel;
 
   /// Channels combined by `stack`.
@@ -975,6 +1001,8 @@ final class LoggingConfig implements ConfigSection {
       'console': {'driver': 'console'},
       'json': {'driver': 'json'},
       'daily': {'driver': 'daily', 'path': path, 'days': days},
+      'single': {'driver': 'single', 'path': path},
+      'stderr': {'driver': 'stderr'},
       'null': {'driver': 'null'},
     },
   };
@@ -997,10 +1025,16 @@ final class Logger {
        _redact = redact.map(_normalizeKey).toList();
 
   /// Builds the default channel and every named channel from [config].
+  ///
+  /// The channels of Laravel's `config/logging.php` that Daravel does not
+  /// have (`slack`, `papertrail`, `syslog`) are left out of a stack with one
+  /// that writes, and are stderr otherwise. One warning says so, for the
+  /// default channel only with [warnOfMissing].
   factory Logger.fromConfig(
     LoggingConfig config, {
     required String basePath,
     LogLevel? minimumLevel,
+    bool warnOfMissing = true,
   }) {
     final level = minimumLevel ?? config.level;
     final directory = p.isAbsolute(config.path)
@@ -1011,52 +1045,90 @@ final class Logger {
         p.isAbsolute(config.path) || !Directory(basePath).existsSync()
         ? null
         : p.absolute(basePath);
-    List<LogHandler> handlersFor(String name, Set<String> seen) {
+    List<LogHandler> handlersFor(
+      String name,
+      Set<String> seen,
+      List<String> missing,
+    ) {
       if (!seen.add(name)) {
         throw ConfigException('Log stack [$name] references itself.');
       }
-      return switch (name) {
-        'console' => <LogHandler>[ConsoleHandler()],
-        'json' => <LogHandler>[JsonHandler()],
-        'daily' => <LogHandler>[
-          if (application == null)
-            DailyFileHandler(directory, days: config.days)
-          else
-            DailyFileHandler(directory, days: config.days).._within(
+      LogHandler file(DailyFileHandler handler) => application == null
+          ? handler
+          : (handler.._within(
               application,
               doubled:
                   seen.contains('stack') &&
-                  config.stack.any(const {'console', 'json'}.contains),
-            ),
-        ],
-        'null' => <LogHandler>[],
-        'stack' => <LogHandler>[
-          for (final child in config.stack) ...handlersFor(child, seen),
-        ],
-        _ => throw ConfigException(
-          'Unknown log channel [$name] (console, json, daily, stack, null).',
-        ),
-      };
+                  config.stack.any(
+                    const {'console', 'json', 'stderr', 'errorlog'}.contains,
+                  ),
+            ));
+      switch (name) {
+        case 'console':
+          return <LogHandler>[ConsoleHandler()];
+        case 'json':
+          return <LogHandler>[JsonHandler()];
+        case 'daily':
+          return <LogHandler>[
+            file(DailyFileHandler(directory, days: config.days)),
+          ];
+        // Laravel's `emergency` is the file that `single` writes as well.
+        case 'single' || 'emergency':
+          return <LogHandler>[file(DailyFileHandler._single(directory))];
+        case 'stderr' || 'errorlog':
+          return <LogHandler>[ConsoleHandler._toStderr()];
+        case 'slack' || 'papertrail' || 'syslog':
+          missing.add(name);
+          return <LogHandler>[];
+        case 'null':
+          return <LogHandler>[];
+        case 'stack':
+          return <LogHandler>[
+            for (final child in config.stack)
+              ...handlersFor(child, seen, missing),
+          ];
+        default:
+          throw ConfigException(
+            'Unknown log channel [$name] (${_channelNames.join(', ')}).',
+          );
+      }
     }
 
-    final root = Logger(
-      minimumLevel: level,
-      handlers: handlersFor(config.channel, <String>{}),
-      channel: config.channel,
-      redact: config.redact,
-    );
-    for (final name in const <String>['console', 'json', 'daily', 'null']) {
+    Logger build(String name, {bool warn = true}) {
+      final missing = <String>[];
+      final handlers = handlersFor(name, <String>{}, missing);
+      final instead = handlers.isEmpty && missing.isNotEmpty;
+      final logger = Logger(
+        minimumLevel: level,
+        handlers: instead ? [ConsoleHandler._toStderr()] : handlers,
+        channel: name,
+        redact: config.redact,
+      );
+      if (missing.isNotEmpty && warn) {
+        logger.warning(
+          'Config: Daravel does not have the log channel '
+          '[${missing.join(', ')}]: its lines go to '
+          '${instead ? 'stderr' : 'the other channels of LOG_STACK only'}.',
+        );
+      }
+      return logger;
+    }
+
+    final root = build(config.channel, warn: warnOfMissing);
+    for (final name in _channelNames) {
       if (name != config.channel) {
-        root._channels[name] = () => Logger(
-          minimumLevel: level,
-          handlers: handlersFor(name, <String>{}),
-          channel: name,
-          redact: config.redact,
-        ).._shared = root._shared;
+        root._channels[name] = () => build(name).._shared = root._shared;
       }
     }
     return root;
   }
+
+  static const List<String> _channelNames = <String>[
+    ...['console', 'json', 'daily', 'stack', 'null'],
+    // The others of Laravel's config/logging.php.
+    ...['single', 'stderr', 'errorlog', 'emergency'],
+    ...['slack', 'papertrail', 'syslog'],
+  ];
 
   /// Messages below this level are dropped.
   final LogLevel minimumLevel;

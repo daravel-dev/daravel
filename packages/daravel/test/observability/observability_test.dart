@@ -107,7 +107,7 @@ void main() {
       expect(logger.channelNamed('null').handlers, isEmpty);
       expect(logger.channelNamed('stack'), same(logger));
       expect(
-        () => logger.channelNamed('slack'),
+        () => logger.channelNamed('carrier-pigeon'),
         throwsA(isA<ConfigException>()),
       );
       expect(

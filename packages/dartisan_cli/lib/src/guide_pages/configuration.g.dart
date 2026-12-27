@@ -178,7 +178,7 @@ frozen after boot.
 | `QUEUE_SIGNAL_STORE` | `file` with the database queue, else the lock store | Cache store of `queue:restart` and `queue:pause` signals; `database` reaches workers on every machine |
 | `HASH_DRIVER`, `BCRYPT_ROUNDS` | `bcrypt`, `12` | Password hashing (as Laravel) |
 | `HASH_CONCURRENCY`, `HASH_QUEUE`, `HASH_QUEUE_TIMEOUT` | what the isolates the VM runs at a time leave, at most each HTTP isolate's share of the processors (2 with several, when that is less and the processors and the VM allow it) ([Deployment](deployment.md#isolates-that-run-at-the-same-time)), `1024`, `30s` | Hashes run at once (in warm isolates), hashes waiting, and how long one waits before a `503` ([Hashing](auth.md#hashing)) |
-| `LOG_LEVEL`, `LOG_STACK` | `debug`, `console` | The lowest level written, and the channels, comma separated (`json` for production) |
+| `LOG_LEVEL`, `LOG_STACK` | `debug`, `console` | The lowest level written, and the channels, comma separated (`json` for production); the names are below |
 | `HTTP_ACCESS_LOG` | `true` | One `info` line per request (method, path, status, time); `false` when a proxy in front already logs requests. Console, JSON and daily file output never blocks a worker: past 8 MiB waiting, lines are dropped and counted (`log_lines_dropped_total`) |
 | `TRUSTED_PROXIES` | unset (none) | The proxies whose `X-Forwarded-*` headers are trusted: addresses and CIDR ranges, comma-separated, or `*` for every peer; mounts `TrustProxiesMiddleware`; a bad value stops the boot, since 1.30.0 ([Deployment](deployment.md#behind-a-load-balancer)) |
 | `TRUSTED_HEADERS` | all | The forwarded headers taken from a trusted proxy: `for`, `proto`, `host`, `port`, or `aws-elb` (`for,proto,port`), since 1.30.0 |
@@ -208,6 +208,24 @@ frozen after boot.
 | `HTTP_COMPRESS_OFFLOAD_WAIT` | `2s` | How long a body of 1 MiB or more waits for a worker isolate of `CompressResponseMiddleware`, a new one's start included; past it the body is sent uncompressed. `0` never waits for a busy worker, only for one it starts, however long that takes ([Compression](responses.md#caching-and-compression)) |
 | `SERVER_EMBED_QUEUE`, `SERVER_EMBED_SCHEDULER` | `false` | Queue worker and scheduler in the server process |
 | `SERVER_EMBED_QUEUE_WORKERS` | none (one worker on `SERVER_EMBED_QUEUES`) | [Embedded queue workers](deployment.md#one-process-embedded-queue-and-scheduler) per group of queues: `webhooks,messages;media*2` |
+
+`LOG_CHANNEL` (`stack`) and `LOG_STACK` take these names:
+
+| Channel | Writes |
+|---|---|
+| `console` | Lines to read: warnings and above to stderr, the rest to stdout |
+| `json` | A JSON object per line, to stdout |
+| `daily` | `daravel-2026-12-28.log` in `LOG_PATH` (`storage/logs`), a JSON object per line, a file a day, `LOG_DAILY_DAYS` (`14`) of them |
+| `single` | `daravel.log` in `LOG_PATH`, one file that grows until something rotates it (`logrotate`); since 1.35.0 |
+| `stderr`, `errorlog` | As `console`, but every level to stderr; since 1.35.0 |
+| `stack` | To all of `LOG_STACK` |
+| `null` | Nothing |
+
+The other names of Laravel's `config/logging.php` do not stop the boot since
+1.35.0. `emergency` is `single`. Daravel has no `slack`, `papertrail` or
+`syslog`: beside a channel that writes they are left out, otherwise their lines
+go to stderr, and a warning at boot says which. `LOG_STDERR_FORMATTER` and the
+`LOG_SLACK_*` variables are not read.
 
 `dartisan doctor` checks the configuration and the database connection;
 `doctor --production` treats warnings as failures and requires

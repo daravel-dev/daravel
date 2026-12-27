@@ -661,8 +661,8 @@ final class McpServer {
     ),
     _tool(
       'read_logs',
-      'The newest records of the daily log files (LOG_STACK must include '
-          '"daily"), oldest first.',
+      'The newest records of the log files (LOG_STACK must include '
+          '"daily" or "single"), oldest first.',
       const {
         'count': {'type': 'integer', 'description': 'Records (default 20).'},
         'level': {
@@ -850,8 +850,8 @@ final class McpServer {
         if (records.isEmpty) {
           return last
               ? 'No error is logged in $directory.'
-              : 'No log records in $directory (LOG_STACK needs "daily" '
-                    'for log files).';
+              : 'No log records in $directory (LOG_STACK needs "daily" or '
+                    '"single" for log files).';
         }
         return last ? records.single : records;
       case 'conventions':
@@ -1250,8 +1250,8 @@ final class _Rollback implements Exception {
   const _Rollback();
 }
 
-/// The newest [count] records of the daily log files in [directory]
-/// (`LOG_STACK` with `daily`), newest last; [minLevel] filters by severity.
+/// The newest [count] records of the log files in [directory] (`LOG_STACK`
+/// with `daily` or `single`), newest last; [minLevel] filters by severity.
 List<Map<String, Object?>> readLogRecords(
   String directory, {
   int count = 20,

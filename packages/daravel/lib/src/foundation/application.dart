@@ -1094,6 +1094,8 @@ final class Application {
       loggingConfig,
       basePath: basePath,
       minimumLevel: _builder._logLevel,
+      // The main isolate says it, for its workers too.
+      warnOfMissing: !_supervised,
     );
     _hasLogger = true;
     exceptions.logger = logger;
