@@ -689,15 +689,18 @@ end
 return {1, previous}
 ''');
 
-  /// A user as an entry has them (`u`), to find those of one without decoding
-  /// all of them.
-  static String _inEntry(String userId) => '"u":${jsonEncode(userId)}';
+  /// A user as an entry has them ([_entry]), to find those of one as text:
+  /// Redis' own JSON does not read all that Dart's writes (half of a surrogate
+  /// pair, a deep `user_info`). In every version the entry begins with `s` and
+  /// `u`, and no text in JSON has a `"` without a `\` before it, so the first
+  /// `,"u":` is the user.
+  static String _inEntry(String userId) => ',"u":${jsonEncode(userId)}';
 
   /// A presence join without a limit, in one step for whoever looks: the entry
   /// is written, and when the user had none, everybody is told (PUBLISH).
   /// Returns whether that was so, and the entries there were before.
   ///
-  /// KEYS: see [_beating]. ARGV: the channel, the socket, the user, the user as
+  /// KEYS: see [_beating]. ARGV: the channel, the socket, the user as
   /// [_inEntry], the entry, the topic and the message.
   static final RedisScript _joinPresence = RedisScript('''
 if KEYS[3] and redis.call('EXISTS', KEYS[3]) == 0 then
@@ -705,27 +708,26 @@ if KEYS[3] and redis.call('EXISTS', KEYS[3]) == 0 then
 end
 local before, new = redis.call('HGETALL', KEYS[1]), 1
 for i = 2, #before, 2 do
-  if string.find(before[i], ARGV[4], 1, true) then
-    local ok, member = pcall(cjson.decode, before[i])
-    if ok and type(member) == 'table' and member.u == ARGV[3] then
-      new = 0
-      break
-    end
+  local at = string.find(before[i], ',"u":', 1, true)
+  if at and string.sub(before[i], at, at + #ARGV[3] - 1) == ARGV[3] then
+    new = 0
+    break
   end
 end
-redis.call('HSET', KEYS[1], ARGV[2], ARGV[5])
+redis.call('HSET', KEYS[1], ARGV[2], ARGV[4])
 if KEYS[2] then
   redis.call('SADD', KEYS[2], ARGV[1])
 end
 if new == 1 then
-  redis.call('PUBLISH', ARGV[6], ARGV[7])
+  redis.call('PUBLISH', ARGV[5], ARGV[6])
 end
 return {new, before}
 ''');
 
   /// A connection leaves, in one step for whoever looks: the entry is dropped,
   /// and when the user has none left, everybody is told. Returns whether the
-  /// channel holds any connection, and the servers of the user's others.
+  /// channel holds any connection, and the servers of the user's others, each
+  /// as the JSON of its entry has it.
   ///
   /// KEYS: see [_listed]. ARGV: the channel, the socket, and with a user those
   /// of [_joinPresence] without the entry.
@@ -734,15 +736,13 @@ redis.call('HDEL', KEYS[1], ARGV[2])
 local reply = {redis.call('EXISTS', KEYS[1])}
 if ARGV[3] then
   for _, raw in ipairs(redis.call('HVALS', KEYS[1])) do
-    if string.find(raw, ARGV[4], 1, true) then
-      local ok, member = pcall(cjson.decode, raw)
-      if ok and type(member) == 'table' and member.u == ARGV[3] then
-        reply[#reply + 1] = tostring(member.s)
-      end
+    local at = string.find(raw, ',"u":', 1, true)
+    if at and string.sub(raw, at, at + #ARGV[3] - 1) == ARGV[3] then
+      reply[#reply + 1] = string.sub(raw, #'{"s":' + 1, at - 1)
     end
   end
   if #reply == 1 then
-    redis.call('PUBLISH', ARGV[5], ARGV[6])
+    redis.call('PUBLISH', ARGV[4], ARGV[5])
   end
 end
 if KEYS[2] and reply[1] == 0 then
@@ -909,7 +909,6 @@ return reply
                 args: [
                   channel,
                   socket,
-                  userId,
                   _inEntry(userId),
                   entry,
                   _topic,
@@ -1035,7 +1034,6 @@ return reply
                 channel,
                 socket,
                 if (userId != null) ...[
-                  userId,
                   _inEntry(userId),
                   _topic,
                   _memberEvent('removed', channel, {
@@ -1053,7 +1051,10 @@ return reply
     }
     // The user's last connection on any server. One whose others are all on
     // servers that are silent, and do not count, is told by who asked.
-    return userId == null || await _anyLives({...others.cast<String>()})
+    return userId == null ||
+            await _anyLives({
+              for (final server in others) '${jsonDecode('$server')}',
+            })
         ? (removed: null, told: false)
         : (removed: userId, told: others.isEmpty);
   }

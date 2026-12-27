@@ -606,6 +606,37 @@ void _suite(String url, {required bool cluster}) {
       );
     });
 
+    // Redis' own JSON refuses both, so its scripts may not have to read them.
+    Object nested = 'x';
+    for (var i = 0; i < 1100; i++) {
+      nested = [nested];
+    }
+    for (final (what, user, info) in [
+      ('id has half a surrogate pair', 'a\uD800', null),
+      ('name has half a surrogate pair', '7', 'a\uD800'),
+      ('info is nested deeply', '7', nested),
+    ]) {
+      test('a user whose $what is told of once, and stays while one of their '
+          'connections does', () async {
+        final (a, _) = await server('a');
+        final (b, _) = await server('b');
+        Future<Object?> joins(RedisChannelState state, String socket) async =>
+            ((await state.call('join', {
+                  'channel': _room,
+                  'socket': socket,
+                  'user_id': user,
+                  'user_info': info,
+                }))!
+                as Map)['added'];
+        expect(await joins(a, 'a.1'), isTrue);
+        expect(await joins(b, 'b.1'), isFalse);
+        expect(await leave(a, 'a.1'), {'removed': null});
+        expect(await heard(), ['+$user']);
+        expect(await leave(b, 'b.1'), {'removed': user});
+        expect(await heard(), ['+$user', '-$user']);
+      });
+    }
+
     test('a server is to tell of a change itself when its relay may not hear '
         'the script', () async {
       Future<bool> relayed(String name, {RedisClient? on, String? of}) async {
