@@ -529,15 +529,15 @@ final class McpServerDefinition {
   }
 
   Map<String, Object?> _describeTool(McpServerTool tool, String version) {
-    final modern = mcpProtocolAtLeast(version, '2025-06-18');
+    final sinceJune2025 = mcpProtocolAtLeast(version, '2025-06-18');
     final schema = rulesToJsonSchema(tool.rules);
     final annotations = tool.annotations?.toJson();
     return <String, Object?>{
       'name': tool.name,
-      if (modern) 'title': ?tool.title,
+      if (sinceJune2025) 'title': ?tool.title,
       'description': tool.description,
       'inputSchema': schema,
-      if (modern) 'outputSchema': ?tool.outputSchema,
+      if (sinceJune2025) 'outputSchema': ?tool.outputSchema,
       if (annotations != null &&
           annotations.isNotEmpty &&
           mcpProtocolAtLeast(version, '2025-03-26'))
