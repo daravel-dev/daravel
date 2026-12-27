@@ -52,11 +52,15 @@ void main() {
     final failures = <String>[];
     var refusals = 0;
     var ignoredUpgrades = 0;
+    var escapedTargets = 0;
     for (var n = 0; n < 10000; n++) {
       final streamCase = cases.next();
       final chunks = cases.split(streamCase.bytes);
       final handed = _handOn(chunks);
-      final out = handed.bytes;
+      final out = _asSent(handed.bytes, streamCase.bytes);
+      if (out.length < handed.bytes.length) {
+        escapedTargets++;
+      }
       // An upgrade nobody serves was taken out. dart:io alone is given the
       // stream with another word in its place, of the same length.
       final takenOut =
@@ -73,7 +77,7 @@ void main() {
               _startsWith(streamCase.bytes, out.sublist(0, out.length - 1)))) {
         failures.add('handed on what was not sent: ${streamCase.text}');
       }
-      final [plain, framed] = await Future.wait([
+      final [unescaped, framed] = await Future.wait([
         _serve(
           takenOut ? _otherWord(chunks) : chunks,
           framed: false,
@@ -81,6 +85,11 @@ void main() {
         ),
         _serve(chunks, framed: true, endsLate: takenOut),
       ]);
+      final plain = _Served(
+        [for (final it in unescaped.records) _escapedOnce(it)],
+        unescaped.output,
+        timedOut: unescaped.timedOut,
+      );
       if (framed.records.any((r) => r.startsWith('REFUSED'))) {
         refusals++;
       }
@@ -103,6 +112,7 @@ void main() {
     // The streams do hold what it refuses.
     expect(refusals, greaterThan(100));
     expect(ignoredUpgrades, greaterThan(100));
+    expect(escapedTargets, greaterThan(10));
   }, timeout: const Timeout(Duration(minutes: 5)));
 
   test('a request that may be answered without dart:io is one that dart:io '
@@ -184,6 +194,37 @@ void main() {
     expect(RequestFraming().takeWhole(head(limit)).isWhole, isFalse);
   });
 }
+
+/// [bytes], handed on of [sent], with each byte past ASCII that is
+/// percent-encoded in them, as in a target, as it was sent.
+Uint8List _asSent(Uint8List bytes, List<int> sent) {
+  final out = BytesBuilder();
+  var at = 0;
+  for (final byte in sent) {
+    if (at >= bytes.length) {
+      break;
+    }
+    final escape = '%${byte.toRadixString(16).toUpperCase()}';
+    if (bytes[at] != byte &&
+        byte >= 0x80 &&
+        at + 3 <= bytes.length &&
+        latin1.decode(bytes.sublist(at, at + 3)) == escape) {
+      out.addByte(byte);
+      at += 3;
+    } else {
+      out.addByte(bytes[at++]);
+    }
+  }
+  return (out..add(bytes.sublist(at))).takeBytes();
+}
+
+/// [record] of dart:io alone, which reads such a byte as a character and
+/// encodes that in UTF-8 (`%C3%A9` for 0xE9), with the byte encoded.
+String _escapedOnce(String record) => record.replaceAllMapped(
+  RegExp('%C([23])%([89AB][0-9A-F])'),
+  (it) =>
+      '%${(int.parse(it[2]!, radix: 16) + (it[1] == '3' ? 0x40 : 0)).toRadixString(16).toUpperCase()}',
+);
 
 /// Whether the target of [head] is a path: the engine leaves any other to
 /// `dart:io` ([ServerEngine]).

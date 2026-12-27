@@ -435,9 +435,20 @@ final class _Server implements daravel.ServerTransportCounted, CoreHttpEvents {
 /// The target of a request line as a [Uri]. One such as `//x` is a path
 /// here, written as `dart:io` gives it, which takes `x` for an authority as
 /// it reads it, and refuses what is none. A `\` before the query is refused
-/// too: RFC 3986 allows none there, and [Uri] would read a `/`.
+/// too: RFC 3986 allows none there, and [Uri] would read a `/`. A byte past
+/// ASCII, here a character of its own, is percent-encoded: [Uri] would
+/// encode the character, `Ã` for the first byte of an `é`.
 @visibleForTesting
 Uri coreTarget(String target) {
+  for (var i = 0; i < target.length; i++) {
+    if (target.codeUnitAt(i) >= 0x80) {
+      target = target.replaceAllMapped(
+        RegExp(r'[\x80-\xff]'),
+        (byte) => '%${byte[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}',
+      );
+      break;
+    }
+  }
   final backslash = target.indexOf(r'\');
   if (backslash >= 0 && !target.substring(0, backslash).contains('?')) {
     throw const FormatException('A path has no backslash');

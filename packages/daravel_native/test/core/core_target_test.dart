@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:daravel_native/src/core/transport.dart';
 import 'package:test/test.dart';
 
@@ -18,6 +20,15 @@ void main() {
     expect(coreTarget(r'/a?b=c\d').path, '/a');
     expect(coreTarget(r'/a?b=c\d').queryParameters, {'b': r'c\d'});
     expect(coreTarget('/a%5Cb').path, '/a%5Cb');
+  });
+
+  test('bytes past ASCII are percent-encoded, each as it came', () {
+    // The core gives the target a character a byte.
+    final raw = String.fromCharCodes(utf8.encode('/é?z=€'));
+    expect('${coreTarget(raw)}', '/%C3%A9?z=%E2%82%AC');
+    expect(coreTarget(raw).queryParameters, {'z': '€'});
+    expect('${coreTarget('/${String.fromCharCode(0xe9)}')}', '/%E9');
+    expect('${coreTarget('/%C3%83%C2%A9')}', '/%C3%83%C2%A9');
   });
 
   test('two slashes at the start are a path', () {

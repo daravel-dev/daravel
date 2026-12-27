@@ -45,6 +45,11 @@ import 'stop_census.dart';
 /// tens of thousands of names that want one place there. So of a head with
 /// more of them than [ServeOptions.maxHeaders] it is given no more than that
 /// many, and once all of it has come the head is refused.
+///
+/// A target may come as the bytes of its text, `/é` in UTF-8, which RFC 3986
+/// does not allow and PHP takes. `dart:io` reads each byte as a character
+/// and encodes that, so nobody could tell `é` from `Ã©` afterwards. Such a
+/// byte is handed on percent-encoded.
 final class RequestFraming {
   /// For requests that may have [maxHeaders] headers, or any number for null.
   RequestFraming({this._maxHeaders});
@@ -293,6 +298,11 @@ final class RequestFraming {
               _inQuery = true;
             } else if (byte == _backslash && !_inQuery) {
               _hasBackslash = true;
+            } else if (byte >= 0x80) {
+              // The two digits behind the `%` are read as the rest of it.
+              chunk = _escapedTarget(chunk, i - 1);
+              n = chunk.length;
+              words = null;
             }
             _uriLength++;
           }
@@ -606,6 +616,37 @@ final class RequestFraming {
     _heldLength = 0;
     return Uint8List.sublistView(buffer, 0, length);
   }
+
+  /// [chunk] with every byte past ASCII percent-encoded, from the one at
+  /// [from] to the end of the target it is in.
+  static Uint8List _escapedTarget(Uint8List chunk, int from) {
+    var end = from;
+    var more = 0;
+    for (; end < chunk.length; end++) {
+      final byte = chunk[end];
+      if (byte == _sp || byte == _cr || byte == _lf) {
+        break;
+      }
+      if (byte >= 0x80) {
+        more += 2;
+      }
+    }
+    final out = Uint8List(chunk.length + more)..setRange(0, from, chunk);
+    var at = from;
+    for (var i = from; i < end; i++) {
+      final byte = chunk[i];
+      if (byte < 0x80) {
+        out[at++] = byte;
+      } else {
+        out[at++] = 0x25;
+        out[at++] = _upperHex.codeUnitAt(byte >> 4);
+        out[at++] = _upperHex.codeUnitAt(byte & 0xf);
+      }
+    }
+    return out..setRange(at, out.length, chunk, end);
+  }
+
+  static const String _upperHex = '0123456789ABCDEF';
 
   /// [chunk] with [_upgradeLines] replaced.
   Uint8List _withoutUpgrade(Uint8List chunk) {
