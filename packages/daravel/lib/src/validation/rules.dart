@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -9,6 +10,7 @@ import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
+import '../foundation/secret_hash.dart';
 import '../foundation/untrusted_json.dart';
 import '../http/uploaded_file.dart';
 import '../logging/logger.dart';
@@ -4044,18 +4046,20 @@ final class ExistsRule extends Rule {
       if (value.any((v) => v is List<Object?> || v is Map<Object?, Object?>)) {
         return 'exists';
       }
-      final distinct = <String, Object?>{};
+      // The client writes them, and may choose many that want the same places
+      // of a map: these places are secret.
+      final distinct = LinkedHashMap<String, Object?>(hashCode: secretHash);
       for (final v in value) {
         distinct.putIfAbsent(_phpText(v), () => v);
+        // Each value is a placeholder, and drivers cap them (SQLite 32 766,
+        // PostgreSQL 65 535): above this many, the rule fails, where Laravel
+        // gets a database error.
+        if (distinct.length > maxListValues) {
+          return 'exists';
+        }
       }
       if (distinct.isEmpty) {
         return null;
-      }
-      // Each value is a placeholder, and drivers cap them (SQLite 32 766,
-      // PostgreSQL 65 535): above this many, the rule fails, where Laravel
-      // gets a database error.
-      if (distinct.length > maxListValues) {
-        return 'exists';
       }
       final bindings = [
         for (final v in distinct.values)

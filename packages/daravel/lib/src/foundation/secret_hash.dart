@@ -1,0 +1,71 @@
+import 'dart:math';
+import 'dart:typed_data';
+
+/// The hash code of [key], a text or a number of the input, for a map of many
+/// that the client writes: `HashMap(hashCode: secretHash)`.
+///
+/// `hashCode` of a text or a number is the same in every process, so whoever
+/// writes the values can choose them to want the same places of a map, and the
+/// time to fill it then grows with the square of their number. This one is the
+/// value of a polynomial, whose coefficients are the characters of the text or
+/// the bits of the number, at a place that is drawn for each isolate: two
+/// values that were chosen without knowing it have one hash code with a
+/// probability of their length in 2^30.
+///
+/// A map that is handed to another isolate is copied with the places its keys
+/// have, and with this function. So the function has its place with it, and is
+/// not one that asks the isolate it runs in.
+final int Function(Object? key) secretHash = _secretHashAt(
+  1 + Random.secure().nextInt((1 << 30) - 1),
+);
+
+int Function(Object? key) _secretHashAt(int place) =>
+    (key) => _hashAt(key, place);
+
+int _hashAt(Object? key, int place) {
+  switch (key) {
+    case null:
+      return 0;
+    case final String text:
+      final length = text.length;
+      var hash = 1;
+      for (var i = 0; i < length; i++) {
+        final sum = hash * place + text.codeUnitAt(i);
+        // Modulo the prime 2^31 - 1, to a number below 2^32: the next
+        // product is below 2^62.
+        hash = (sum & _prime) + (sum >> 31);
+      }
+      return hash;
+    case final int number:
+      return _ofBits(number, place);
+    // Equal numbers have one hash code: `1` and `1.0` are equal, `0.0` and
+    // `-0.0` as well.
+    case final double number:
+      if (number.truncateToDouble() == number &&
+          number >= -_twoTo63 &&
+          number < _twoTo63) {
+        return _ofBits(number.toInt(), place);
+      }
+      _double[0] = number;
+      return _ofBits(_bits[0], place);
+    default:
+      return key.hashCode;
+  }
+}
+
+int _ofBits(int bits, int place) {
+  var hash = 1;
+  for (var shift = 0; shift < 64; shift += 30) {
+    final sum = hash * place + (bits >>> shift & 0x3FFFFFFF);
+    hash = (sum & _prime) + (sum >> 31);
+  }
+  return hash;
+}
+
+const int _prime = (1 << 31) - 1;
+
+/// The first whole number that an [int] cannot hold.
+const double _twoTo63 = 9223372036854775808;
+
+final Float64List _double = Float64List(1);
+final Int64List _bits = Int64List.sublistView(_double);

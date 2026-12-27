@@ -9,6 +9,7 @@ library;
 import 'dart:collection';
 import 'dart:typed_data';
 
+import '../foundation/secret_hash.dart';
 import 'case_folding.dart';
 
 /// The number of a PHP 8 numeric string (`'5'`, `' 1.5 '`, `'1e3'`,
@@ -764,11 +765,21 @@ final class PhpValueIndex {
   }
 }
 
-// How often each key was counted.
+// How often each key was counted. The client writes them, and may choose many
+// that want the same places of a map: past a few, the places are secret.
 final class _Counts<K extends Object> {
-  final Map<K, _Count> _counts = HashMap();
+  static const int _few = 128;
 
-  void add(K key) => _counts.putIfAbsent(key, _Count.new).times++;
+  Map<K, _Count> _counts = HashMap();
+  bool _secret = false;
+
+  void add(K key) {
+    _counts.putIfAbsent(key, _Count.new).times++;
+    if (!_secret && _counts.length > _few) {
+      _counts = HashMap(hashCode: secretHash)..addAll(_counts);
+      _secret = true;
+    }
+  }
 
   int operator [](K key) => _counts[key]?.times ?? 0;
 }
