@@ -640,10 +640,16 @@ void contract(
       }, skip: isDartIoOnWindows ? 'a reset throws away what is unread' : null);
     }
 
-    test('who writes on hears of it, and need not read first', () async {
+    test('the writer hears of it without reading, at once or when it writes '
+        'again', () async {
       final (socket, heard, _) = await left(isPaused: false);
       socket.writeEventsEnabled = true;
-      await heard.until(() => heard.said.where((w) => w == 'write').length > 1);
+      // dart:io on macOS may say at once that the peer is gone.
+      await heard.until(
+        () =>
+            heard.said.where((w) => w == 'write').length > 1 ||
+            isDartIoOnMacOS && heard.said.contains('error'),
+      );
       // The first may still find room in the system, and on Windows the
       // second one of dart:io does when the peer had read all before it left.
       for (var i = 0; i < (isDartIoOnWindows ? 20 : 2); i++) {
@@ -683,8 +689,8 @@ void contract(
     expect(socket.read(), isNull);
   });
 
-  test('both sides ended, and the peer leaves without what waited for it: an '
-      'error, whoever read first', () async {
+  test('both sides ended, and the peer leaves without what waited for it: '
+      'that is told, whoever read first', () async {
     final (socket, peer) = await rawPair();
     final heard = Heard(socket);
     await heard.says('write');
@@ -702,9 +708,13 @@ void contract(
     await settle();
     socket.readEventsEnabled = true;
     await heard.says('done');
-    // dart:io says so before what is unread, which is lost then.
+    // dart:io says so before what is unread, which is lost then. On Windows it
+    // may say either.
     expect(heard.once.skip(heard.once.length - 3), [
-      isDartIoOnWindows || isDartIoOnMacOS ? 'readClosed' : 'error',
+      if (isDartIoOnWindows)
+        anyOf('readClosed', 'error')
+      else
+        isDartIoOnMacOS ? 'readClosed' : 'error',
       'closed',
       'done',
     ]);
