@@ -2010,6 +2010,14 @@ final class InvalidValidationRule extends LintRule {
         return 'The where conditions of $rule come in column,value pairs; '
             'one has no value in "$dsl".';
       }
+      if (knownParameters[rule] case final known?) {
+        for (final parameter in arguments) {
+          if (!known.contains(parameter)) {
+            return 'Validation rule "$rule" does not know the parameter '
+                '"$parameter" (it knows ${known.join(', ')}) in "$dsl".';
+          }
+        }
+      }
       if (rule == 'encoding' &&
           arguments.isNotEmpty &&
           !supportedEncodings.contains(
@@ -2033,6 +2041,23 @@ final class InvalidValidationRule extends LintRule {
     }
     return null;
   }
+
+  /// The parameters of the rules that also go without one: any other is
+  /// ignored, as in Laravel (`uuid` reads it as the version 0), so a
+  /// misspelt one would go unseen.
+  static const Map<String, Set<String>> knownParameters = {
+    'alpha': {'ascii'},
+    'alpha_num': {'ascii'},
+    'alpha_dash': {'ascii'},
+    'integer': {'strict'},
+    'int': {'strict'},
+    'numeric': {'strict'},
+    'boolean': {'strict'},
+    'bool': {'strict'},
+    'distinct': {'strict', 'ignore_case'},
+    'image': {'allow_svg'},
+    'uuid': {'0', '1', '2', '3', '4', '5', '6', '7', '8', 'max'},
+  };
 
   /// The `email:` modes `EmailRule` checks (kept equal, with `spoof`, by
   /// `packages/daravel/test/validation/rule_names_lint_test.dart`).

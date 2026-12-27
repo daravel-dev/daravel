@@ -22,8 +22,11 @@ ctor AggregateClause.new(0) required String
 ctor AggregateClause.new(1) required Object
 ctor AlgorithmRateLimitStore.new generative
 ctor AlphaDashRule.new const generative
+ctor AlphaDashRule.new(ascii:) optional bool = false
 ctor AlphaNumRule.new const generative
+ctor AlphaNumRule.new(ascii:) optional bool = false
 ctor AlphaRule.new const generative
+ctor AlphaRule.new(ascii:) optional bool = false
 ctor AnonymousNotifiable.new generative
 ctor AnonymousNotifiable.new(0) required NotificationManager
 ctor AnonymousNotifiable.new(1) required Map<String, Object>
@@ -1050,6 +1053,7 @@ ctor IndexDefinition.new(unique:) required bool
 ctor IndexDefinition.new(vector:) optional bool = false
 ctor IntCast.new const generative
 ctor IntegerRule.new const generative
+ctor IntegerRule.new(strict:) optional bool = false
 ctor IntegerSchema.new generative
 ctor IpRule.new const generative
 ctor IpRule.new(version:) optional int?
@@ -1710,6 +1714,7 @@ ctor NullableRule.new const generative
 ctor Number.new generative
 ctor NumberSchema.new generative
 ctor NumericRule.new const generative
+ctor NumericRule.new(strict:) optional bool = false
 ctor ObjectSchema.new generative
 ctor ObjectSchema.new(0) required Map<String, SchemaType>
 ctor OpenTransaction.new generative
@@ -2825,6 +2830,7 @@ ctor UpstreamProxy.new(preserveHost:) optional bool = false
 ctor UpstreamProxy.new(stripResponseHeaders:) optional Iterable<String> = const ['x-powered-by']
 ctor UpstreamProxy.new(timeout:) optional Duration = const Duration(seconds: 60)
 ctor UrlRule.new const generative
+ctor UrlRule.new(protocols:) optional List<String> = const []
 ctor UrlSigner.fromAppKey factory
 ctor UrlSigner.fromAppKey(0) required String
 ctor UrlSigner.fromAppKey(onSkippedPreviousKey:) optional void Function(int)?
@@ -2835,6 +2841,7 @@ ctor UrlSigner.new(0) required List<int>
 ctor UrlSigner.new(previousKeys:) optional Iterable<List<int>> = const <List<int>>[]
 ctor UserProvider.new generative
 ctor UuidRule.new const generative
+ctor UuidRule.new(version:) optional String?
 ctor ValidateSignatureMiddleware.new const generative
 ctor ValidateSignatureMiddleware.new(0) required UrlSigner
 ctor ValidatedData.new const generative
@@ -4786,14 +4793,17 @@ member AlgorithmRateLimitStore.attemptWith(2) required int
 member AlgorithmRateLimitStore.attemptWith(3) required Duration
 member AlgorithmRateLimitStore.supports abstract method -> bool
 member AlgorithmRateLimitStore.supports(0) required RateLimitAlgorithm
+member AlphaDashRule.ascii field final bool
 member AlphaDashRule.name getter -> String
 member AlphaDashRule.passes method -> String?
 member AlphaDashRule.passes(0) required ValidationContext
 member AlphaDashRule.pattern getter -> RegExp
+member AlphaNumRule.ascii field final bool
 member AlphaNumRule.name getter -> String
 member AlphaNumRule.passes method -> String?
 member AlphaNumRule.passes(0) required ValidationContext
 member AlphaNumRule.pattern getter -> RegExp
+member AlphaRule.ascii field final bool
 member AlphaRule.name getter -> String
 member AlphaRule.passes method -> String?
 member AlphaRule.passes(0) required ValidationContext
@@ -8945,6 +8955,7 @@ member IntegerRule.name getter -> String
 member IntegerRule.passes method -> String?
 member IntegerRule.passes(0) required ValidationContext
 member IntegerRule.schemaHint getter -> Map<String, Object?>
+member IntegerRule.strict field final bool
 member IntegerSchema.max method -> IntegerSchema
 member IntegerSchema.max(0) required int
 member IntegerSchema.min method -> IntegerSchema
@@ -11502,6 +11513,7 @@ member NumericRule.name getter -> String
 member NumericRule.passes method -> String?
 member NumericRule.passes(0) required ValidationContext
 member NumericRule.schemaHint getter -> Map<String, Object?>
+member NumericRule.strict field final bool
 member ObjectSchema.properties field final Map<String, SchemaType>
 member ObjectSchema.withoutAdditionalProperties method -> ObjectSchema
 member OpenTransaction.hasEnded abstract getter -> bool
@@ -14217,8 +14229,11 @@ member RuleBuilder.after(0) required String
 member RuleBuilder.afterOrEqual method -> RuleBuilder
 member RuleBuilder.afterOrEqual(0) required String
 member RuleBuilder.alpha method -> RuleBuilder
+member RuleBuilder.alpha(ascii:) optional bool = false
 member RuleBuilder.alphaDash method -> RuleBuilder
+member RuleBuilder.alphaDash(ascii:) optional bool = false
 member RuleBuilder.alphaNum method -> RuleBuilder
+member RuleBuilder.alphaNum(ascii:) optional bool = false
 member RuleBuilder.anyOf method -> RuleBuilder
 member RuleBuilder.anyOf(0) required List<List<Rule>>
 member RuleBuilder.anyOfKeyed method -> RuleBuilder
@@ -14347,6 +14362,7 @@ member RuleBuilder.inArrayKeys(0) required List<String>
 member RuleBuilder.inList method -> RuleBuilder
 member RuleBuilder.inList(0) required List<Object?>
 member RuleBuilder.integer method -> RuleBuilder
+member RuleBuilder.integer(strict:) optional bool = false
 member RuleBuilder.ip method -> RuleBuilder
 member RuleBuilder.ipv4 method -> RuleBuilder
 member RuleBuilder.ipv6 method -> RuleBuilder
@@ -14392,6 +14408,7 @@ member RuleBuilder.notRegex method -> RuleBuilder
 member RuleBuilder.notRegex(0) required RegExp
 member RuleBuilder.nullable method -> RuleBuilder
 member RuleBuilder.numeric method -> RuleBuilder
+member RuleBuilder.numeric(strict:) optional bool = false
 member RuleBuilder.password method -> RuleBuilder
 member RuleBuilder.password(letters:) optional bool = false
 member RuleBuilder.password(min:) optional int = 8
@@ -14480,7 +14497,9 @@ member RuleBuilder.unlessInput(1) required List<Rule>
 member RuleBuilder.unlessInput(otherwise:) optional List<Rule> = const []
 member RuleBuilder.uppercase method -> RuleBuilder
 member RuleBuilder.url method -> RuleBuilder
+member RuleBuilder.url(protocols:) optional List<String> = const []
 member RuleBuilder.uuid method -> RuleBuilder
+member RuleBuilder.uuid(version:) optional Object?
 member RuleBuilder.when method -> RuleBuilder
 member RuleBuilder.when(0) required bool
 member RuleBuilder.when(1) required List<Rule>
@@ -14499,8 +14518,11 @@ member RuleChain.after(0) required String
 member RuleChain.afterOrEqual method -> RuleBuilder
 member RuleChain.afterOrEqual(0) required String
 member RuleChain.alpha method -> RuleBuilder
+member RuleChain.alpha(ascii:) optional bool = false
 member RuleChain.alphaDash method -> RuleBuilder
+member RuleChain.alphaDash(ascii:) optional bool = false
 member RuleChain.alphaNum method -> RuleBuilder
+member RuleChain.alphaNum(ascii:) optional bool = false
 member RuleChain.anyOf method -> RuleBuilder
 member RuleChain.anyOf(0) required List<List<Rule>>
 member RuleChain.anyOfKeyed method -> RuleBuilder
@@ -14629,6 +14651,7 @@ member RuleChain.inArrayKeys(0) required List<String>
 member RuleChain.inList method -> RuleBuilder
 member RuleChain.inList(0) required List<Object?>
 member RuleChain.integer method -> RuleBuilder
+member RuleChain.integer(strict:) optional bool = false
 member RuleChain.ip method -> RuleBuilder
 member RuleChain.ipv4 method -> RuleBuilder
 member RuleChain.ipv6 method -> RuleBuilder
@@ -14674,6 +14697,7 @@ member RuleChain.notRegex method -> RuleBuilder
 member RuleChain.notRegex(0) required RegExp
 member RuleChain.nullable method -> RuleBuilder
 member RuleChain.numeric method -> RuleBuilder
+member RuleChain.numeric(strict:) optional bool = false
 member RuleChain.password method -> RuleBuilder
 member RuleChain.password(letters:) optional bool = false
 member RuleChain.password(min:) optional int = 8
@@ -14759,7 +14783,9 @@ member RuleChain.unlessInput(1) required List<Rule>
 member RuleChain.unlessInput(otherwise:) optional List<Rule> = const []
 member RuleChain.uppercase method -> RuleBuilder
 member RuleChain.url method -> RuleBuilder
+member RuleChain.url(protocols:) optional List<String> = const []
 member RuleChain.uuid method -> RuleBuilder
+member RuleChain.uuid(version:) optional Object?
 member RuleChain.when method -> RuleBuilder
 member RuleChain.when(0) required bool
 member RuleChain.when(1) required List<Rule>
@@ -14786,8 +14812,11 @@ member Rules.after(0) required String
 member Rules.afterOrEqual static method -> Rule
 member Rules.afterOrEqual(0) required String
 member Rules.alpha static method -> Rule
+member Rules.alpha(ascii:) optional bool = false
 member Rules.alphaDash static method -> Rule
+member Rules.alphaDash(ascii:) optional bool = false
 member Rules.alphaNum static method -> Rule
+member Rules.alphaNum(ascii:) optional bool = false
 member Rules.anyOf static method -> Rule
 member Rules.anyOf(0) required List<List<Rule>>
 member Rules.anyOfKeyed static method -> Rule
@@ -14916,6 +14945,7 @@ member Rules.inArrayKeys(0) required List<String>
 member Rules.inList static method -> Rule
 member Rules.inList(0) required List<Object?>
 member Rules.integer static method -> Rule
+member Rules.integer(strict:) optional bool = false
 member Rules.ip static method -> Rule
 member Rules.ipv4 static method -> Rule
 member Rules.ipv6 static method -> Rule
@@ -14961,6 +14991,7 @@ member Rules.notRegex static method -> Rule
 member Rules.notRegex(0) required RegExp
 member Rules.nullable static method -> Rule
 member Rules.numeric static method -> Rule
+member Rules.numeric(strict:) optional bool = false
 member Rules.of static method <M extends Model> -> ModelRules<M>
 member Rules.of(0) required ModelDefinition<M>
 member Rules.password static method -> Rule
@@ -15048,7 +15079,9 @@ member Rules.unlessInput(1) required List<Rule>
 member Rules.unlessInput(otherwise:) optional List<Rule> = const []
 member Rules.uppercase static method -> Rule
 member Rules.url static method -> Rule
+member Rules.url(protocols:) optional List<String> = const []
 member Rules.uuid static method -> Rule
+member Rules.uuid(version:) optional Object?
 member Rules.when static method -> Rule
 member Rules.when(0) required bool
 member Rules.when(1) required List<Rule>
@@ -16643,6 +16676,7 @@ member UrlRule.maxLength field static const int
 member UrlRule.name getter -> String
 member UrlRule.passes method -> String?
 member UrlRule.passes(0) required ValidationContext
+member UrlRule.protocols field final List<String>
 member UrlRule.schemaHint getter -> Map<String, Object?>
 member UrlSigner.expiresParam field static const String
 member UrlSigner.sign method -> String
@@ -16677,6 +16711,7 @@ member UuidRule.passes method -> String?
 member UuidRule.passes(0) required ValidationContext
 member UuidRule.pattern getter -> RegExp
 member UuidRule.schemaHint getter -> Map<String, Object?>
+member UuidRule.version field final String?
 member ValidateSignatureMiddleware.handle method -> Future<Response>
 member ValidateSignatureMiddleware.handle(0) required Request
 member ValidateSignatureMiddleware.handle(1) required Future<Response> Function(Request)

@@ -1297,6 +1297,8 @@ final class _Generator {
     },
   );
 
+  static const _webSchemes = {'http', 'https'};
+
   /// The `Check` expression of [rule], or `null` when only the server can
   /// check it (database lookups, dates, files, closures, ...). [file]: the
   /// field is a file, whose size rules count kilobytes.
@@ -1335,7 +1337,11 @@ final class _Generator {
         regex,
         negate: negate,
       ),
-      UrlRule() => 'Check.url(${m('url')})',
+      // The client knows `http` and `https`; other schemes are the server's.
+      UrlRule(:final protocols) =>
+        protocols.every((p) => _webSchemes.contains(p.toLowerCase()))
+            ? 'Check.url(${m('url')})'
+            : null,
       LowercaseRule() => 'Check.lowercase(${m('lowercase')})',
       UppercaseRule() => 'Check.uppercase(${m('uppercase')})',
       MinRule(:final min) => "Check.size('min', ${sizes('min')}, a: $min)",

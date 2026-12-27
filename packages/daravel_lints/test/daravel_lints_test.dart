@@ -182,6 +182,28 @@ Future<void> f(Request request, Map<String, Object?> data) async {
     expect(lintSource(source, 'lib/src/x.dart'), isEmpty);
   });
 
+  test('invalid_validation_rule: a parameter that the rule does not know', () {
+    String? problem(String dsl) => InvalidValidationRule.problemIn(dsl);
+    for (final dsl in [
+      'alpha:ascii|alpha_num:ascii|alpha_dash:ascii',
+      'integer:strict|numeric:strict|boolean:strict',
+      'distinct:strict,ignore_case|image:allow_svg',
+      'uuid|uuid:0|uuid:4|uuid:max',
+      'url:https,ftp|array:a,b',
+    ]) {
+      expect(problem(dsl), isNull, reason: dsl);
+    }
+    expect(
+      problem('required|alpha:asci'),
+      'Validation rule "alpha" does not know the parameter "asci" (it knows '
+      'ascii) in "required|alpha:asci".',
+    );
+    for (final dsl in ['integer:strikt', 'uuid:9', 'uuid:v4', 'image:svg']) {
+      expect(problem(dsl), contains('does not know the parameter'));
+    }
+    expect(problem('distinct:strict,ignorecase'), contains('"ignorecase"'));
+  });
+
   test('invalid_validation_rule: a | in a pattern that is an entry of a list '
       'is the pattern\'s', () {
     const source = r'''

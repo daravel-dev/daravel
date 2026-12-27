@@ -150,7 +150,16 @@ message can name a field differently from the server's.
 - **Comparing:** `gt`, `gte`, `lt` and `lte` take a number when the value is
   numeric, or another field of the same type. Numbers compare as exact decimals.
 - **Numbers:** `decimal:2` and `decimal:0,4`, `multiple_of:5`, `min_digits:3`,
-  `max_digits:5`.
+  `max_digits:5`. `integer:strict` and `numeric:strict` refuse a number sent as
+  a string (`'5'`), as every form and query field is.
+- **Texts:** `alpha`, `alpha_num` and `alpha_dash` take the letters and digits of
+  every script; `alpha:ascii`, `alpha_num:ascii` and `alpha_dash:ascii` take those
+  of ASCII only. `url` takes `http` and `https` (Laravel: a long list of schemes),
+  `url:https` or `url:ftp,sftp` the schemes named. `uuid` takes any UUID, the nil
+  UUID and old GUIDs included; `uuid:4` one of that version (1 to 8), `uuid:0` the
+  nil UUID and `uuid:max` the one of ones.
+- **A parameter that a rule does not know** (`alpha:asci`) is ignored, as in
+  Laravel; `dartisan lint` reports it.
 - **Bytes (Daravel):** `max_bytes:65535` (`Rules.string().maxBytes(65535)`)
   limits a string's length once UTF-8 encoded, for a column limited in bytes:
   a MySQL or MariaDB `TEXT` holds 65,535 bytes, and under `utf8mb4` a
@@ -607,12 +616,9 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
   count digits (`digits`, `decimal` and the like); in PHP it is `1`.
 - **The end of a text:** `$` in a `regex`, `decimal` and `url` do not take a
   line break after the last character. Those of PHP take one.
-- **`url`** takes `http` and `https` alone. Its host and path are read as
+- **`url`** without schemes takes `http` and `https`. Its host and path are read as
   Dart's `Uri` reads them, which takes some that Laravel refuses
   (`http://a..b.com`, an emoji in the path).
-- **`uuid`** takes versions 1 to 8 as RFC 9562 writes them. Laravel takes any
-  hexadecimal digits in that form, so also the nil UUID and the GUIDs of old
-  Microsoft software: use `regex` for those.
 - **Dates:** `date` reads ISO 8601; for another form use `date_format`. The
   value of `after`, `before`, `date_equals` and their kind has to be a date
   that Daravel reads, and so has the other field: Laravel lets `abc` pass

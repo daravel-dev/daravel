@@ -68,6 +68,9 @@ void main() {
     final modes = (RuleParser.parse('email:rfc').single as EmailRule).modes;
     modes.clear();
     expect((RuleParser.parse('email:rfc').single as EmailRule).modes, {'rfc'});
+    final schemes = (RuleParser.parse('url:ftp').single as UrlRule).protocols;
+    schemes.add('http');
+    expect((RuleParser.parse('url:ftp').single as UrlRule).protocols, ['ftp']);
   });
 
   test('a rule that is kept has nothing in it that can be changed', () {
