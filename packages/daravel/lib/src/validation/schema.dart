@@ -1,5 +1,6 @@
 import 'input_path.dart';
 import 'object_rules.dart';
+import 'php_compare.dart';
 import 'rule.dart';
 import 'rule_parser.dart';
 import 'rules.dart';
@@ -389,7 +390,7 @@ final class _Node {
   /// The [values] of `in` as a field of [type] has them in JSON, without
   /// those that none has: `in` compares texts, so `01` is not the integer 1.
   static List<Object?> _ofType(List<Object?> values, Object? type) {
-    final typed = [
+    final typed = {
       for (final value in values)
         ...switch (type) {
           'string' => ['$value'],
@@ -400,13 +401,15 @@ final class _Node {
               [number],
             _ => const <Object?>[],
           },
-          'boolean' => [
-            if ('$value' == 'true') true else if ('$value' == 'false') false,
-          ],
+          'boolean' => switch (phpStringForm(value)) {
+            '1' || 'true' => [true],
+            '' || 'false' => [false],
+            _ => const <Object?>[],
+          },
           _ => [value],
         },
-    ];
-    return typed.isEmpty ? values : typed;
+    };
+    return typed.isEmpty ? values : typed.toList();
   }
 
   /// The schema type implied by the rules alone (before bounds/nullable).

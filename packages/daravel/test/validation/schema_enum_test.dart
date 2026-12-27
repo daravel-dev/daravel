@@ -40,6 +40,11 @@ void main() {
       'type': 'boolean',
       'enum': [true],
     });
+    // `0` is the number or the text, never false: PHP writes that as ''.
+    expect(property('n', {'n': 'boolean|in:1,0'}), {
+      'type': 'boolean',
+      'enum': [true],
+    });
   });
 
   test('without a type they are as written', () {

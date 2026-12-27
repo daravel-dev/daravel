@@ -862,7 +862,10 @@ final class Check {
             ? null
             : message;
       case 'in':
-        final contained = values.any((v) => v == value || '$v' == '$value');
+        final text = _plain(value);
+        final contained = values.any(
+          (v) => v == value || '$v' == '$value' || _plain(v) == text,
+        );
         return contained != negate ? null : message;
       case 'starts_with':
         return value is String && values.any((v) => value.startsWith('$v')) ? null : message;
@@ -1017,6 +1020,15 @@ bool? _asBool(Object? value) => switch (value) {
       1 || '1' || 'true' => true,
       0 || '0' || 'false' => false,
       _ => null,
+    };
+
+/// [value] as the server compares it with those of `in`: true is `1`, false
+/// is empty, and a whole number has no point.
+String _plain(Object? value) => switch (value) {
+      null || false => '',
+      true => '1',
+      double() when value == value.roundToDouble() && value.abs() < 1e15 => value.toStringAsFixed(0),
+      _ => '$value',
     };
 
 num? _sizeOf(Object? value, {bool numeric = false}) => switch (value) {

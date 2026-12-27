@@ -2139,8 +2139,18 @@ final class InRule extends Rule {
         });
   }
 
-  bool _lists(Object? value) =>
-      values.any((v) => v == value || '$v' == '$value');
+  /// Whether [value] is listed, as PHP writes it (true as `1`, 1.0 too), or
+  /// as Dart does: `in:true` lists true here.
+  bool _lists(Object? value) {
+    final text = '$value';
+    final form = phpStringForm(value);
+    return values.any(
+      (v) =>
+          v == value ||
+          '$v' == text ||
+          form != null && phpStringForm(v) == form,
+    );
+  }
 }
 
 /// `distinct`: see [Rules.distinct].

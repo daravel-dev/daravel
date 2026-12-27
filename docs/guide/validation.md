@@ -615,9 +615,10 @@ Compared with Laravel 12.75.0 rule by rule; these are meant, or known limits:
 - **Text only:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json` and
   `encoding` refuse a JSON number; Laravel reads it as text. `integer` refuses
   `true`, which Laravel takes for `1`.
-- **`in`** compares the text Dart gives a value: `true` is `true`, where
-  Laravel reads `1`. A JSON `1.0` stays `1.0` there and in the rules that
-  count digits (`digits`, `decimal` and the like); in PHP it is `1`.
+- **`in`** compares the text PHP gives a value, as Laravel does: `true` is
+  `1`, `false` is empty, and a JSON `1.0` is `1`. `in:true` takes `true` as
+  well, which Laravel refuses. In the rules that count digits (`digits`,
+  `decimal` and the like) a JSON `1.0` stays `1.0`; in PHP it is `1`.
 - **The end of a text:** `$` in a `regex`, `decimal` and `url` do not take a
   line break after the last character. Those of PHP take one.
 - **`url`** without schemes takes `http` and `https`. Its host and path are read as

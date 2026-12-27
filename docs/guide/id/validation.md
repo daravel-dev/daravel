@@ -646,7 +646,7 @@ menghilangkan nilainya, tulis pesan kustom untuk rule itu tanpa `:value`
 (`'x.required_if': 'A company needs a tax number.'`).
 
 ### Apa yang diterima sebuah rule
-<!-- sha256:581589d096fe -->
+<!-- sha256:ec77d6f39f4a -->
 
 Dibandingkan dengan Laravel 12.75.0 rule demi rule; semua ini disengaja, atau
 batas yang diketahui:
@@ -662,10 +662,11 @@ batas yang diketahui:
 - **Hanya teks:** `regex`, `not_regex`, `alpha_num`, `alpha_dash`, `json`, dan
   `encoding` menolak angka JSON; Laravel membacanya sebagai teks. `integer`
   menolak `true`, yang di Laravel dianggap `1`.
-- **`in`** membandingkan teks yang diberikan Dart untuk sebuah nilai: `true`
-  adalah `true`, sedangkan Laravel membaca `1`. `1.0` dari JSON tetap `1.0` di
-  sana dan di rule yang menghitung digit (`digits`, `decimal`, dan
-  sejenisnya); di PHP itu `1`.
+- **`in`** membandingkan teks yang ditulis PHP untuk sebuah nilai, seperti
+  Laravel: `true` adalah `1`, `false` kosong, dan `1.0` dari JSON adalah `1`.
+  `in:true` juga menerima `true`, yang ditolak Laravel. Di rule yang menghitung
+  digit (`digits`, `decimal`, dan sejenisnya) `1.0` dari JSON tetap `1.0`; di
+  PHP itu `1`.
 - **Akhir teks:** `$` di `regex`, `decimal`, dan `url` tidak menerima ganti
   baris sesudah karakter terakhir. Milik PHP menerima satu.
 - **`url`** tanpa skema menerima `http` dan `https`. Host dan path dibaca seperti
