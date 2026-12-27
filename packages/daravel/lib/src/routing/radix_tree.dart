@@ -76,9 +76,19 @@ final class _RequestPath {
     return all[index] ??= between(index, segments.length);
   }
 
+  (int, int, String)? _between;
+
   /// The segments from [start] to before [end], decoded and joined by `/`.
-  String between(int start, int end) =>
-      [for (var i = start; i < end; i++) decoded(i)].join('/');
+  /// The last one asked for is kept: the routes at a node ask for the same.
+  String between(int start, int end) {
+    if (_between case (final from, final to, final text)
+        when from == start && to == end) {
+      return text;
+    }
+    final text = [for (var i = start; i < end; i++) decoded(i)].join('/');
+    _between = (start, end, text);
+    return text;
+  }
 }
 
 /// Segment-based route tree with static > parameter > wildcard priority and

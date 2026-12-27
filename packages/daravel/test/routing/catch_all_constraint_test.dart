@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
@@ -173,5 +175,31 @@ void main() {
       () => router.url('x', params: {'p': 'a/../b'}),
       throwsA(isA<ArgumentError>()),
     );
+  });
+
+  test('the text before what follows is joined once, not for each route', () {
+    // No text begins as the constraint asks, so little but the joining is
+    // left; the time of one route stands for the path itself.
+    final path = '/a' * 4000;
+    void Function() find(int count) {
+      final router = routes((r) {
+        for (var i = 0; i < count; i++) {
+          r.get('/{any}/{last}', (_) => null).where('any', '[0-9/]+');
+        }
+      });
+      return () => params(router, path);
+    }
+
+    int best(void Function() work) {
+      var least = 1 << 40;
+      for (var i = 0; i < 9; i++) {
+        final watch = Stopwatch()..start();
+        work();
+        least = min(least, watch.elapsedMicroseconds);
+      }
+      return least;
+    }
+
+    expect(best(find(1000)), lessThan(best(find(1)) * 100 + 1000));
   });
 }
