@@ -208,4 +208,74 @@ void main() {
       }
     }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false);
   }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+
+  group('of MySQL', () {
+    const columns = {
+      'yes': ('BIT(1)', "b'1'", 'BOOLEAN', 1, 'true'),
+      'bits': ('BIT(12)', '2049', 'INT', 2049, '2049'),
+      'state': ('TINYINT(1)', '2', 'INT', 2, '2'),
+      'single': ('FLOAT', '16777216', 'REAL', 16777216.0, '1.6777216e+07'),
+      'at': (
+        'DATETIME(3)',
+        "'2024-01-02 03:04:05.12'",
+        'TIMESTAMP(3)',
+        '2024-01-02 03:04:05.120',
+        '2024-01-02 03:04:05.12',
+      ),
+      'clock': (
+        'TIME(6)',
+        "'23:59:59.000001'",
+        'TIME(6)',
+        '23:59:59.000001',
+        '23:59:59.000001',
+      ),
+      'doc': ('JSON', "'\"a text\"'", 'JSONB', '"a text"', '"a text"'),
+      'blank': ('JSON', "'null'", 'JSONB', 'null', 'null'),
+    };
+
+    Future<DatabaseManager> filled() async {
+      final source = open(mysql);
+      final types = [
+        for (final MapEntry(:key, :value) in columns.entries)
+          '$key ${value.$1}',
+      ];
+      await make(source, [
+        'CREATE TABLE xfer_values (id INT PRIMARY KEY, ${types.join(', ')})',
+        'INSERT INTO xfer_values VALUES (1, '
+            '${[for (final value in columns.values) value.$2].join(', ')})',
+      ]);
+      return source;
+    }
+
+    test('to SQLite', () async {
+      final target = open('sqlite::memory:');
+      await make(target, [
+        'CREATE TABLE xfer_values (id INTEGER, ${columns.keys.join(', ')})',
+      ]);
+      await copy(await filled(), target);
+      expect(await target.table('xfer_values').first(), {
+        'id': 1,
+        for (final MapEntry(:key, :value) in columns.entries) key: value.$4,
+      });
+    });
+
+    test('to PostgreSQL', () async {
+      final target = open(postgres);
+      final types = [
+        for (final MapEntry(:key, :value) in columns.entries)
+          '$key ${value.$3}',
+      ];
+      await make(target, [
+        'CREATE TABLE xfer_values (id INT PRIMARY KEY, ${types.join(', ')})',
+      ]);
+      await copy(await filled(), target);
+      final shown = [for (final name in columns.keys) '$name::text'];
+      expect(
+        await target.select('SELECT ${shown.join(', ')} FROM xfer_values'),
+        [
+          {for (final MapEntry(:key, :value) in columns.entries) key: value.$5},
+        ],
+      );
+    }, skip: postgres.isEmpty ? 'DARAVEL_TEST_PG not set' : false);
+  }, skip: mysql.isEmpty ? 'DARAVEL_TEST_MYSQL not set' : false);
 }

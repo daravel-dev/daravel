@@ -268,10 +268,9 @@ enum _Stored { boolean, integer, float, decimal, temporal, json, bytes, text }
 /// [name] (`information_schema.columns.column_type` up to its first space,
 /// so without `unsigned`), and for the aliases the servers accept:
 ///
-/// - `year` is a number: `MySqlDriver` reads it with the integers;
-/// - `bit` and the spatial types are bytes: `mysql_dart` keeps the BIT and
-///   GEOMETRY types as it receives them (`columnShouldBeBinary`), and the
-///   driver passes them on;
+/// - `year` and `bit` are numbers: `MySqlDriver` reads them with the integers;
+/// - the spatial types are bytes: `mysql_dart` keeps a GEOMETRY as it receives
+///   it (`columnShouldBeBinary`), and the driver passes it on;
 /// - a name that is not listed below is text: `char`, `varchar`, the `text`
 ///   types, `enum`, `set`, `uuid`.
 ///
@@ -286,6 +285,7 @@ _Stored _mysqlStored(String name) => switch (name) {
   'integer' ||
   'bigint' ||
   'serial' ||
+  'bit' ||
   'year' => .integer,
   'float' || 'double' || 'real' => .float,
   'decimal' || 'numeric' => .decimal,
@@ -297,7 +297,6 @@ _Stored _mysqlStored(String name) => switch (name) {
   'longblob' ||
   'binary' ||
   'varbinary' ||
-  'bit' ||
   'geometry' ||
   'point' ||
   'linestring' ||

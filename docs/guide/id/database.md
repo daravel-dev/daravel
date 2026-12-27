@@ -17,9 +17,16 @@ SQLite dan PostgreSQL untuk saat ini sudah tertanam. Lihat [Driver dan
 koneksi](#driver-dan-koneksi) untuk paket driver dan untuk memakai beberapa
 database sekaligus.
 
-Di MySQL, hasil query terbaca seperti di Laravel (`TINYINT(1)` sebagai
-angkanya, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
-`Y-m-d H:i:s`). Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
+Di MySQL, hasil query terbaca seperti di Laravel: `TINYINT(1)` dan `BIT`
+sebagai angka isinya, `DECIMAL` dan `JSON` sebagai string, tanggal sebagai
+`Y-m-d H:i:s` dengan digit detik sebanyak yang dimiliki kolomnya. Hanya
+`FLOAT` presisi tunggal yang berbeda, dalam query dengan binding: ia terbaca
+sebagai angka yang benar-benar disimpannya, `1.100000023841858` untuk `1.1`,
+yang oleh PHP dibulatkan menjadi enam digit. Dengan angka itu
+`cursorPaginate` dan `db:transfer` tidak kehilangan apa pun; pakai `DOUBLE`
+atau `DECIMAL` untuk angka yang ditampilkan.
+
+Zona waktu session adalah UTC kecuali `DB_TIMEZONE` di-set
 (sampai 1.28.0 mengikuti server): lihat
 [Zona waktu session](#zona-waktu-session) untuk akibatnya pada kolom
 `TIMESTAMP`, pada aplikasi Laravel di database yang sama, dan pada upgrade.

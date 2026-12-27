@@ -14,8 +14,15 @@ SQLite and PostgreSQL are built in for now. See [Drivers and
 connections](#drivers-and-connections) for the driver packages and for
 using several databases at once.
 
-On MySQL, results read as in Laravel (`TINYINT(1)` as its number, `DECIMAL` and
-`JSON` as strings, dates as `Y-m-d H:i:s`). The session time zone is UTC
+On MySQL, results read as in Laravel: `TINYINT(1)` and `BIT` as the number they
+hold, `DECIMAL` and `JSON` as strings, dates as `Y-m-d H:i:s` with as many
+digits of the second as their column has. Only a `FLOAT` of single precision
+differs, in a query with a binding: it reads as the number it holds,
+`1.100000023841858` for `1.1`, which PHP rounds to six digits. With that number
+`cursorPaginate` and `db:transfer` lose nothing; take a `DOUBLE` or a
+`DECIMAL` for one that is shown.
+
+The session time zone is UTC
 unless `DB_TIMEZONE` is set (until 1.28.0 it was the server's): see
 [Session time zone](#session-time-zone) for what that means for `TIMESTAMP`
 columns, for a Laravel application on the same database and for an upgrade.

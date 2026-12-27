@@ -3657,16 +3657,14 @@ final class _MySqlExecutor
     my.IResultSet result,
     MySqlColumns columns,
   ) {
-    final names = columns.names;
-    final readers = columns.readers;
     Map<String, Object?>? first;
     return [
       for (final row in result.rows)
         // A row after the first starts as a copy of it, in one block: every
         // value is then written over, and no hash table grows (#750).
         first == null
-            ? first = _row(row.values, names, readers, <String, Object?>{})
-            : _row(row.values, names, readers, Map<String, Object?>.of(first)),
+            ? first = _row(row.values, columns, <String, Object?>{})
+            : _row(row.values, columns, Map<String, Object?>.of(first)),
     ];
   }
 
@@ -3680,16 +3678,12 @@ final class _MySqlExecutor
   /// 40-entry maps per row: half of the time a 1 000 x 40 result took.
   static Map<String, Object?> _row(
     List<Object?> cells,
-    List<String> names,
-    List<ColumnReader?> readers,
+    MySqlColumns columns,
     Map<String, Object?> values,
   ) {
+    final names = columns.names;
     for (var i = 0; i < names.length; i++) {
-      final value = cells[i];
-      final reader = readers[i];
-      values[names[i]] = reader == null || value is! String
-          ? value
-          : reader(value);
+      values[names[i]] = columns.read(i, cells[i]);
     }
     return values;
   }

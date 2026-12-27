@@ -17,6 +17,7 @@ final class MySqlColumns {
     : names = [for (final column in columns.packets) column.name],
       readers = [for (final column in columns.packets) readerOf(column)],
       _types = [for (final column in columns.packets) column.type.intVal],
+      _fractions = [for (final column in columns.packets) _digitsOf(column)],
       _ways = Uint8List(columns.packets.length),
       _widths = Uint8List(columns.packets.length) {
     final kinds = Uint8List(names.length);
@@ -60,10 +61,34 @@ final class MySqlColumns {
   /// How the text of each column is read, null for as it comes.
   final List<ColumnReader?> readers;
 
+  /// The [value] that the client made for the column at [i], as the
+  /// application gets it.
+  @pragma('vm:prefer-inline')
+  Object? read(int i, Object? value) {
+    if (value is String) {
+      final reader = readers[i];
+      return reader == null ? value : reader(value);
+    }
+    return value is Uint8List && _types[i] == mysqlColumnTypeBit
+        ? _bits(value)
+        : value;
+  }
+
+  /// The number whose bits are [bytes]: a [BigInt] when it does not fit an
+  /// `int`.
+  static Object _bits(Uint8List bytes) {
+    var number = 0;
+    for (final byte in bytes) {
+      number = number << 8 | byte;
+    }
+    return number < 0 ? BigInt.from(number).toUnsigned(64) : number;
+  }
+
   /// The columns of the rows by position, null when two have one name.
   late final ColumnTable? table;
 
   final List<int> _types;
+  final List<int> _fractions;
 
   /// How [MySqlRows] finds each value, and the bytes of a [_fixed] one.
   final Uint8List _ways;
@@ -83,8 +108,10 @@ final class MySqlColumns {
     for (var i = 0; i < names.length; i++) {
       if (names[i] != other.names[i] ||
           kinds[i] != others[i] ||
-          // One kind can be read in two ways: a DATE and a DATETIME as text.
-          _types[i] != other._types[i]) {
+          // One kind can be read in two ways: a DATE and a DATETIME as text,
+          // a TIME(2) and a TIME(3).
+          _types[i] != other._types[i] ||
+          _fractions[i] != other._fractions[i]) {
         return false;
       }
     }
@@ -131,8 +158,11 @@ final class MySqlColumns {
       mysqlColumnTypeFloat => (CellKind.float32Le, _fixed, 4),
       mysqlColumnTypeDouble => (CellKind.float64Le, _fixed, 8),
       mysqlColumnTypeDate => (CellKind.mysqlDate, _date, 0),
-      mysqlColumnTypeDateTime ||
-      mysqlColumnTypeTimestamp => (CellKind.mysqlDateTime, _date, 0),
+      mysqlColumnTypeDateTime || mysqlColumnTypeTimestamp => (
+        CellKind.mysqlDateTime + _digitsOf(column),
+        _date,
+        0,
+      ),
       mysqlColumnTypeEnum ||
       mysqlColumnTypeSet ||
       mysqlColumnTypeJson ||
@@ -149,13 +179,15 @@ final class MySqlColumns {
         _counted,
         0,
       ),
-      mysqlColumnTypeGeometry ||
-      mysqlColumnTypeBit => (CellKind.bytes, _counted, 0),
+      mysqlColumnTypeGeometry => (CellKind.bytes, _counted, 0),
       _ => _boxed,
     };
   }
 
   static (int, int, int) _ofText(MySQLColumnDefinitionPacket column) {
+    if (column.type.intVal == mysqlColumnTypeBit) {
+      return _boxed;
+    }
     if (columnShouldBeBinary(column)) {
       return (CellKind.bytes, _counted, 0);
     }
@@ -178,39 +210,59 @@ final class MySqlColumns {
   static const int _unsignedFlag = 0x20;
   static const int _newDate = 0x0e;
 
+  /// The digits of the second that a date or a time of [column] has; 0 for
+  /// any other column too, whose `decimals` go up to 31 and 81.
+  static int _digitsOf(MySQLColumnDefinitionPacket column) =>
+      column.decimals <= 6 ? column.decimals : 0;
+
+  /// [text] with [digits] digits of its second, as the text protocol has it:
+  /// from the binary one the client writes six, and none for a zero.
+  static String _withDigits(String text, int digits) {
+    final dot = text.indexOf('.');
+    final has = dot < 0 ? 0 : text.length - dot - 1;
+    return digits == 0 || has == digits
+        ? text
+        : has > digits
+        ? text.substring(0, dot + 1 + digits)
+        : '$text${has == 0 ? '.' : ''}${'0' * (digits - has)}';
+  }
+
   /// How the text of [column] is read, or `null` to keep it as it comes
   /// (strings, decimals, JSON, bytes). Both protocols deliver dates and times
   /// as text; the driver asks for numbers as numbers, and those that do not
   /// come so (TINYINT(1), an integer that may not fit an `int`, a FLOAT or
   /// DOUBLE of the text protocol) are read here.
-  static ColumnReader? readerOf(MySQLColumnDefinitionPacket column) =>
-      switch (column.type.intVal) {
-        // TINY, SHORT, LONG, LONGLONG, INT24, YEAR; BIGINT UNSIGNED above
-        // 2^63 - 1 does not fit a Dart int. TINYINT(1) too: Laravel's
-        // booleans, and what else an application counts in it.
-        0x01 ||
-        0x02 ||
-        0x03 ||
-        0x08 ||
-        0x09 ||
-        0x0d => (text) => int.tryParse(text) ?? BigInt.parse(text),
-        // FLOAT, DOUBLE.
-        0x04 || 0x05 => double.parse,
-        // DATE and NEWDATE: the binary protocol decoder adds a midnight time
-        // that Laravel never sees.
-        0x0a || 0x0e =>
-          (text) => !_representableDate(text)
-              ? null
-              : text.length > 10
-              ? text.substring(0, 10)
-              : text,
-        // TIMESTAMP, DATETIME, TIMESTAMP2, DATETIME2.
-        0x07 ||
-        0x0c ||
-        0x11 ||
-        0x12 => (text) => _representableDate(text) ? text : null,
-        _ => null,
-      };
+  static ColumnReader? readerOf(MySQLColumnDefinitionPacket column) {
+    final digits = _digitsOf(column);
+    return switch (column.type.intVal) {
+      // TINY, SHORT, LONG, LONGLONG, INT24, YEAR; BIGINT UNSIGNED above
+      // 2^63 - 1 does not fit a Dart int. TINYINT(1) too: Laravel's
+      // booleans, and what else an application counts in it.
+      0x01 ||
+      0x02 ||
+      0x03 ||
+      0x08 ||
+      0x09 ||
+      0x0d => (text) => int.tryParse(text) ?? BigInt.parse(text),
+      // FLOAT, DOUBLE.
+      0x04 || 0x05 => double.parse,
+      // DATE and NEWDATE: the binary protocol decoder adds a midnight time
+      // that Laravel never sees.
+      0x0a || 0x0e =>
+        (text) => !_representableDate(text)
+            ? null
+            : text.length > 10
+            ? text.substring(0, 10)
+            : text,
+      // TIMESTAMP, DATETIME, TIMESTAMP2, DATETIME2.
+      0x07 || 0x0c || 0x11 || 0x12 => (
+        text,
+      ) => _representableDate(text) ? _withDigits(text, digits) : null,
+      // TIME, TIME2.
+      0x0b || 0x13 when digits > 0 => (text) => _withDigits(text, digits),
+      _ => null,
+    };
+  }
 
   /// Whether the date in [text] (`Y-m-d`, with or without a time) is one a
   /// `DateTime` can represent. The zero date `0000-00-00`, a zero month or
@@ -304,7 +356,7 @@ final class MySqlRows implements my.RowCollector {
   }
 
   /// The values of a row in a list, as the client and then
-  /// [MySqlColumns.readers] read them.
+  /// [MySqlColumns.read] read them.
   List<Object?> _values(Uint8List buffer, int start, int end) {
     final packets = columns.packets;
     final values = _plan.binary
@@ -323,20 +375,15 @@ final class MySqlRows implements my.RowCollector {
             columns.binary,
             integers: columns.integers,
           );
-    final readers = _plan.readers;
-    for (var i = 0; i < readers.length; i++) {
-      final value = values[i];
-      if (value is String) {
-        if (readers[i] case final reader?) {
-          values[i] = reader(value);
-        }
-      } else if (value is Uint8List) {
-        // Not a view that keeps the whole reply.
-        values[i] = Uint8List.fromList(value);
-      }
+    for (var i = 0; i < values.length; i++) {
+      values[i] = _own(_plan.read(i, values[i]));
     }
     return values;
   }
+
+  /// Bytes that are a view keep the whole reply.
+  static Object? _own(Object? value) =>
+      value is Uint8List ? Uint8List.fromList(value) : value;
 
   /// Copies a row of the binary protocol and notes its cells; false, with
   /// nothing noted, for one with a date no server sends.
@@ -383,14 +430,7 @@ final class MySqlRows implements my.RowCollector {
           unsigned: column.flags & MySqlColumns._unsignedFlag != 0,
         );
         cells[cell] = rows.boxed.length;
-        final reader = plan.readers[i];
-        rows.boxed.add(
-          value is String && reader != null
-              ? reader(value)
-              : value is Uint8List
-              ? Uint8List.fromList(value)
-              : value,
-        );
+        rows.boxed.add(_own(plan.read(i, value)));
         at += size;
         continue;
       }
@@ -477,7 +517,14 @@ final class MySqlRows implements my.RowCollector {
       final way = ways[i];
       if (way == MySqlColumns._decoded) {
         cells[cell] = rows.boxed.length;
-        rows.boxed.add(plan.readers[i]!(String.fromCharCodes(buffer, at, to)));
+        rows.boxed.add(
+          plan.read(
+            i,
+            plan._types[i] == mysqlColumnTypeBit
+                ? Uint8List.sublistView(buffer, at, to)
+                : String.fromCharCodes(buffer, at, to),
+          ),
+        );
         at = to;
         continue;
       }

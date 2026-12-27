@@ -23,6 +23,7 @@ Uint8List description(
   int length = 20,
   int charset = 255,
   int flags = 0,
+  int decimals = 0,
   String schema = 'shop',
 }) => Uint8List.fromList([
   for (final text in ['def', schema, 't', 't', name, name])
@@ -37,7 +38,7 @@ Uint8List description(
   type,
   flags & 0xff,
   flags >> 8,
-  0,
+  decimals,
   0,
   0,
 ]);
@@ -57,12 +58,13 @@ ResultColumns columnsOf(List<Uint8List> descriptions, [ResultColumns? known]) {
   return columns!;
 }
 
-/// What the client's own rows and the driver's readers make of [payload].
+/// What the client's own rows and [MySqlColumns.read] make of [payload].
 Map<String, Object?> asBefore(
   ResultColumns columns,
   Uint8List payload, {
   required bool binary,
 }) {
+  final plan = MySqlColumns.of(columns, binary: binary);
   final values = binary
       ? readBinaryRow(
           payload,
@@ -81,10 +83,7 @@ Map<String, Object?> asBefore(
         );
   return {
     for (final (i, column) in columns.packets.indexed)
-      column.name: switch ((values[i], MySqlColumns.readerOf(column))) {
-        (final String text, final reader?) => reader(text),
-        (final Object? value, _) => value,
-      },
+      column.name: plan.read(i, values[i]),
   };
 }
 
@@ -126,19 +125,29 @@ final types = <(Uint8List, List<int> Function(Random random))>[
   (description('float', 4), (r) => many(r, 4)),
   (description('double', 5), (r) => many(r, 8)),
   (description('date', 0x0a), date),
-  (description('datetime', 0x0c), date),
-  (description('timestamp', 7), date),
-  (
-    description('time', 0x0b),
-    (r) => counted(r.nextBool() ? [] : [r.nextInt(2), 0, 0, 0, 0, 9, 8, 7]),
-  ),
+  for (final digits in [0, 1, 3, 6]) ...[
+    (description('datetime$digits', 0x0c, decimals: digits), date),
+    (description('timestamp$digits', 7, decimals: digits), date),
+    (
+      description('time$digits', 0x0b, decimals: digits),
+      (r) => counted(
+        [
+          ...[r.nextInt(2), r.nextInt(3), 0, 0, 0, 9, 8, 7],
+          ...[...many(r, 2), 0, 0],
+        ].sublist(0, const [0, 8, 12][r.nextInt(3)]),
+      ),
+    ),
+  ],
   (description('text', 0xfd), text),
   (description('json', 0xf5, charset: 63), text),
   (description('decimal', 0xf6, charset: 63), text),
   (description('enum', 0xfe), text),
   (description('blob', 0xfc, charset: 63), text),
   (description('longtext', 0xfc), text),
-  (description('bit', 0x10), text),
+  (
+    description('bit', 0x10, charset: 63),
+    (r) => counted(many(r, 1 + r.nextInt(8))),
+  ),
 ];
 
 int byte(Random random) =>
@@ -235,6 +244,69 @@ void main() {
           ]) {
             expect(row, {'flag': number});
           }
+        }
+      }
+    }
+  });
+
+  test('a BIT is the number it holds, as in Laravel', () {
+    final columns = columnsOf([
+      description('bits', 0x10, charset: 63, flags: unsigned),
+    ]);
+    for (final (bytes, number) in [
+      ([0], 0),
+      ([1], 1),
+      ([255], 255),
+      ([8, 1], 2049),
+      ([0x7f, 255, 255, 255, 255, 255, 255, 255], 0x7fffffffffffffff),
+      (List.filled(8, 255), BigInt.parse('18446744073709551615')),
+    ]) {
+      for (final (payload, binary) in [
+        (binaryRow([counted(bytes)]), true),
+        (Uint8List.fromList(counted(bytes)), false),
+      ]) {
+        for (final row in [
+          asBefore(columns, payload, binary: binary),
+          rowsOf(columns, [payload], binary: binary).single,
+        ]) {
+          expect(row, {'bits': number});
+        }
+      }
+    }
+  });
+
+  test('a second has the digits of its column, as in the text protocol', () {
+    const tenth = [0xa0, 0x86, 0x01, 0]; // 100000
+    for (final (digits, fraction, none) in [
+      (0, '', ''),
+      (1, '.1', '.0'),
+      (3, '.100', '.000'),
+      (6, '.100000', '.000000'),
+    ]) {
+      final columns = columnsOf([
+        description('at', 0x0c, decimals: digits),
+        description('stamp', 7, decimals: digits),
+        description('clock', 0x0b, decimals: digits),
+      ]);
+      for (final (some, end) in [
+        (digits > 0 ? tenth : const <int>[], fraction),
+        (const <int>[], none),
+      ]) {
+        final day = counted([232, 7, 2, 29, 10, 20, 30, ...some]);
+        final payload = binaryRow([
+          day,
+          day,
+          counted([1, 1, 0, 0, 0, 2, 3, 4, ...some]),
+        ]);
+        for (final row in [
+          asBefore(columns, payload, binary: true),
+          rowsOf(columns, [payload], binary: true).single,
+        ]) {
+          expect(row, {
+            'at': '2024-02-29 10:20:30$end',
+            'stamp': '2024-02-29 10:20:30$end',
+            'clock': '-26:03:04$end',
+          });
         }
       }
     }
@@ -409,6 +481,15 @@ void main() {
       final time = MySqlColumns.of(times, binary: false, known: days);
       expect(time.table, isNot(isSame(day.table)));
       expect(time.readers.single!('2024-01-01 10:00:00'), hasLength(19));
+      // Nor a TIME of another number of digits, in either.
+      final two = columnsOf([description('clock', 0x0b, decimals: 2)]);
+      final clock = MySqlColumns.of(two, binary: true);
+      expect(clock.read(0, '10:00:00.5'), '10:00:00.50');
+      final three = columnsOf([description('clock', 0x0b, decimals: 3)], two);
+      expect(
+        MySqlColumns.of(three, binary: true, known: two).read(0, '10:00:00.5'),
+        '10:00:00.500',
+      );
       expect(
         MySqlColumns.of(first, binary: false).table,
         isNot(isSame(plan.table)),

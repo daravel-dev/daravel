@@ -81,16 +81,16 @@ const List<_Row> _mysql = [
   ('numeric(8,2)', 'Object', 'decimal:2'),
 ];
 
-/// The types `daravel_mysql` does not hand over as text: `year` as a
-/// number, `bit` and the spatial types as bytes. They were typed `String`,
+/// The types `daravel_mysql` does not hand over as text: `year` and `bit` as
+/// a number, the spatial types as bytes. They were typed `String`,
 /// and `point` and `multipoint`, which hold the letters of `int`, `int`.
 /// From the drivers' source; `model_sync_types_integration_test.dart` beside
 /// this file asks a real server.
 const List<_Row> _mysqlAsDriver = [
   ('year', 'int', null),
   ('year(4)', 'int', null),
-  ('bit(1)', 'List<int>', null),
-  ('bit(8)', 'List<int>', null),
+  ('bit(1)', 'int', null),
+  ('bit(8)', 'int', null),
   ('geometry', 'List<int>', null),
   ('point', 'List<int>', null),
   ('linestring', 'List<int>', null),

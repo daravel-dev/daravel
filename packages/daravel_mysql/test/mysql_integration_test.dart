@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:daravel/daravel.dart';
 import 'package:daravel_mysql/daravel_mysql.dart';
@@ -167,7 +168,10 @@ void main() {
     expect(await db.select('SELECT * FROM my_states ORDER BY id'), rows);
     final all = db.table('my_states').where('id', '<', 9).orderBy('id');
     expect(await all.get(), rows);
-    expect(await db.table('my_states').where('state', 2).value('state'), 2);
+    expect(
+      await db.table('my_states').where('state', 2).value<int>('state'),
+      2,
+    );
   });
 
   test('CRUD, ids, upsert, named bindings and value types', () async {
@@ -738,6 +742,79 @@ void main() {
       await manager.statement('DROP TABLE my_types');
     } finally {
       await manager.closeAll();
+    }
+  });
+
+  test('a BIT is a number and a second has the digits of its column, in both '
+      'protocols', () async {
+    addTearDown(() => db.statement('DROP TABLE IF EXISTS my_digits'));
+    await db.statement('DROP TABLE IF EXISTS my_digits');
+    await db.statement(
+      'CREATE TABLE my_digits (id INT PRIMARY KEY, yes BIT(1), wide BIT(12), '
+      'most BIT(64), at DATETIME(3), stamp TIMESTAMP(6) NULL, '
+      'clock TIME(2), whole DATETIME)',
+    );
+    await db.statement(
+      "INSERT INTO my_digits VALUES (1, b'1', 2049, ~0, "
+      "'2026-02-28 13:14:15.12', '2026-02-28 13:14:15.000001', "
+      "'-26:03:04.5', '2026-02-28 13:14:15'), "
+      "(2, b'0', 0, 1, '2026-02-28 13:14:15', '2026-02-28 13:14:15', "
+      "'10:00:00', '2026-02-28 13:14:15'), "
+      '(3, NULL, NULL, NULL, NULL, NULL, NULL, NULL)',
+    );
+    final text = await db.select('SELECT * FROM my_digits ORDER BY id');
+    expect(text, [
+      {
+        'id': 1,
+        'yes': 1,
+        'wide': 2049,
+        'most': BigInt.parse('18446744073709551615'),
+        'at': '2026-02-28 13:14:15.120',
+        'stamp': '2026-02-28 13:14:15.000001',
+        'clock': '-26:03:04.50',
+        'whole': '2026-02-28 13:14:15',
+      },
+      {
+        'id': 2,
+        'yes': 0,
+        'wide': 0,
+        'most': 1,
+        'at': '2026-02-28 13:14:15.000',
+        'stamp': '2026-02-28 13:14:15.000000',
+        'clock': '10:00:00.00',
+        'whole': '2026-02-28 13:14:15',
+      },
+      {
+        'id': 3,
+        for (final name in [
+          ...['yes', 'wide', 'most', 'at', 'stamp', 'clock', 'whole'],
+        ])
+          name: null,
+      },
+    ]);
+    // With a binding, the rows come in the binary protocol.
+    for (final rows in [
+      await db.select('SELECT * FROM my_digits WHERE id > ? ORDER BY id', [0]),
+      await db.table('my_digits').where('id', '>', 0).orderBy('id').get(),
+    ]) {
+      expect(rows, text);
+    }
+    for (final (i, yes) in [
+      1,
+      true,
+      Uint8List.fromList([1]),
+    ].indexed) {
+      await db.table('my_digits').insert({'id': 10 + i, 'yes': yes});
+      final row = await db.table('my_digits').where('id', 10 + i).first();
+      expect(row!['yes'], 1, reason: '$yes');
+    }
+    // What was read finds its row again.
+    for (final row in text.take(2)) {
+      expect(
+        await db.table('my_digits').where({...row}).count(),
+        1,
+        reason: '$row',
+      );
     }
   });
 
