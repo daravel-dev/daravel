@@ -3084,6 +3084,8 @@ final class Application {
   /// [arguments] are those of the program (`main(List<String> args)` of
   /// `bin/server.dart`). There are none: with any, nothing is served, a
   /// message says where the settings come from, and the exit code is 64.
+  /// Those of a child of [processes] are [childArguments], and are let
+  /// through.
   ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
@@ -3118,7 +3120,8 @@ final class Application {
     List<String> childArguments = const <String>[],
     List<String> arguments = const <String>[],
   }) async {
-    if (arguments.isNotEmpty) {
+    if (arguments.isNotEmpty &&
+        !Platform.environment.containsKey('DARAVEL_PROCESS_INDEX')) {
       // Without what follows a `=`, which may be a secret.
       final given = arguments.map((a) => a.split('=').first).join(' ');
       _writeToStderr(
