@@ -62,7 +62,13 @@ final class PostResource extends JsonResource<Post> {
   paginators produces Laravel's `{data, links: {first, last, prev, next},
   meta}`, where `meta` is the paginator array without `data` and the URLs.
 - `when`, `whenLoaded`, `mergeWhen`, `additional({...})` and
-  `withMeta(request)` (Laravel's `with()`) are available.
+  `withMeta(request)` (Laravel's `with()`) are available. A key that an
+  entry and a merge both give keeps the value that comes first, as in
+  Laravel, and `whenLoaded` gives null for a loaded relation that is null,
+  without calling its function.
+- `ResourceWrapping.wrap('items')` names another key than `data`, for the
+  rows of a page too; `ResourceWrapping.disable()` leaves it out, except for
+  a page.
 
 ### JSON:API
 

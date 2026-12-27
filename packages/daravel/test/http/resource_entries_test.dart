@@ -14,20 +14,26 @@ final class _Resource extends JsonResource<Map<String, Object?>> {
   Map<String, Object?> toArray(Request? request) => resource;
 }
 
-/// The attributes as they were resolved before, each map a new one.
+/// The attributes as Laravel's `filter()` and `mergeData()` resolve them,
+/// each map a new one: what is before the first merge, the merge, and the
+/// rest, filtered for itself; of a key that is there twice the first stays,
+/// and only then what is missing goes.
 Map<String, Object?> _resolved(Map<String, Object?> data) {
+  final entries = data.entries.toList();
+  final at = entries.indexWhere((entry) => entry.value is MergeValue);
   final result = <String, Object?>{};
-  for (final MapEntry(:key, :value) in data.entries) {
-    if (value is MissingValue) {
-      continue;
-    }
-    if (value is MergeValue) {
-      result.addAll(_resolved(value.values));
-      continue;
-    }
-    result[key] = _value(value);
+  void add(Map<String, Object?> more) =>
+      more.forEach((key, value) => result.putIfAbsent(key, () => value));
+
+  add(Map.fromEntries(at < 0 ? entries : entries.take(at)));
+  if (at >= 0) {
+    add(_resolved((entries[at].value! as MergeValue).values));
+    add(_resolved(Map.fromEntries(entries.skip(at + 1))));
   }
-  return result;
+  return {
+    for (final MapEntry(:key, :value) in result.entries)
+      if (value is! MissingValue) key: _value(value),
+  };
 }
 
 Object? _value(Object? value) => switch (value) {

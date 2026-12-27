@@ -68,7 +68,13 @@ final class PostResource extends JsonResource<Post> {
   meta}` dari Laravel, dengan `meta` berisi array paginator tanpa `data` dan
   URL-nya.
 - `when`, `whenLoaded`, `mergeWhen`, `additional({...})`, dan
-  `withMeta(request)` (`with()` dari Laravel) tersedia.
+  `withMeta(request)` (`with()` dari Laravel) tersedia. Key yang diberikan
+  oleh sebuah entri dan sebuah merge mempertahankan nilai yang datang lebih
+  dulu, seperti di Laravel, dan `whenLoaded` memberi null untuk relasi yang
+  sudah dimuat tetapi null, tanpa memanggil fungsinya.
+- `ResourceWrapping.wrap('items')` memakai key selain `data`, juga untuk
+  baris-baris sebuah halaman paginator; `ResourceWrapping.disable()`
+  menghilangkannya, kecuali untuk halaman paginator.
 
 ### JSON:API
 <!-- sha256:1f1a68472432 -->
