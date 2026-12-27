@@ -494,9 +494,12 @@ What one server sends to a channel, one event after the other, arrives in that
 order on every server. Between events of different servers there is no order,
 and Pusher Channels promises none either: a server hands its own events to its
 clients at once and reads those of the others a moment later, so two clients
-can get the same two events the other way round. This also holds for a user who
-leaves on one server and joins on another at the same moment. Where the order
-matters, send a number or the state itself with the event.
+can get the same two events the other way round. Where the order matters, send a
+number or the state itself with the event. Of a user who leaves on one server
+and joins on another at the same moment, clients hear in that order through
+Redis. With the database, and on channels with
+`REVERB_APP_MAX_PRESENCE_MEMBERS`, it can be the other way round until the
+members are compared (below).
 
 Presence members are shared too, unlike Reverb, whose `here` lists only
 the members on the same server: `here`, `member_added` (once per user,
@@ -517,19 +520,26 @@ its next heartbeat, within ten seconds of being back, and writes down again
 those who are still connected. The clients of the other servers get
 `member_added` for them. They also get it, within ten more seconds, for a user
 they were told had left because the connection on the silent server did not
-count. The members come back in the same way after Redis lost its data; on a
-Redis Cluster not when only one node lost it, unless that node had the
-heartbeat.
+count. The members come back in the same way after Redis lost its data. When it
+lost only some of them, as when one node of a Redis Cluster did, the servers
+that wrote those see it as they compare.
 
 `member_added` and `member_removed` tell a client what changed, and one of them
-can be missing: a server that is killed after it wrote the member down, or
-deleted it, and before it told the others, tells nobody, and no other server
-knows that something was left to say. What a client can count on is the list it
-gets as it subscribes (`here`), and `users` of the HTTP API: both are read from
-the shared state. A client that shows a wrong list is right again once it
-subscribes again, as after every reconnect. Use the events to keep a list on
-the screen up to date, and ask the server where something depends on who is
-there.
+can be missing: a server loses its connection to Redis for a moment, or is
+killed after it wrote a member to the database and before it told the others.
+So each worker isolate compares the members of the presence channels it has
+clients on with what it told each client, every `REVERB_SCALING_RECONCILE`
+(`30s`, `0` for never) and as soon as its connection to Redis is back. A client
+that shows something else gets the `member_added` or `member_removed` it is
+missing, the others get nothing. The isolate reads up to 100 channels at once,
+for all its clients on them, and spreads the reads over that time; with more
+than 3,000 such channels a round takes longer. It compares who is there: a
+`user_info` that changed is not sent again. After Redis lost its data it waits
+for four heartbeats, in which the servers write their members down again.
+
+The list a client gets as it subscribes (`here`) and `users` of the HTTP API are
+read from the shared state. Use the events to keep a list on the screen up to
+date, and ask the server where something depends on who is there.
 
 A server that stops takes its members with it: it waits for its connections
 to close (`REVERB_DRAIN_SPREAD`) before it closes Redis or the database, so
@@ -543,7 +553,9 @@ below that.
 
 With [daravel_redis](redis.md), `REVERB_SCALING_DRIVER=redis` shares the
 same things through Redis instead: frames over Pub/Sub, members and cache
-channels in Redis, so the database sees none of it.
+channels in Redis, so the database sees none of it. While a server has lost the
+connection on which it hears the others, a client that subscribes to a presence
+channel there waits until it is back, for up to five seconds.
 
 Give each server a stable `REVERB_SERVER_ID` if the host name and process
 id do not tell them apart. A load balancer needs no sticky sessions: a

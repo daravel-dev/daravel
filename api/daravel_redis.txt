@@ -250,9 +250,11 @@ member Redis.throttle static method -> RedisThrottleBuilder
 member Redis.throttle(0) required String
 member Redis.throttle(connection:) optional String = 'default'
 member RedisApplicationBuilder.withRedis method -> ApplicationBuilder
+member RedisBroadcastRelay.away getter -> bool
 member RedisBroadcastRelay.client field final RedisClient
 member RedisBroadcastRelay.close method -> Future<void>
 member RedisBroadcastRelay.prefix field final String
+member RedisBroadcastRelay.resumed getter -> Stream<void>
 member RedisBroadcastRelay.send method -> Future<void>
 member RedisBroadcastRelay.send(0) required String
 member RedisBroadcastRelay.send(1) required String
@@ -696,11 +698,13 @@ member RedisStore.tags(prefix:) optional String = ''
 member RedisStore.touch method -> Future<bool>
 member RedisStore.touch(0) required String
 member RedisStore.touch(1) required Duration
+member RedisSubscription.away getter -> bool
 member RedisSubscription.cancel method -> Future<void>
 member RedisSubscription.channels field final List<String>
 member RedisSubscription.messages getter -> Stream<RedisMessage>
 member RedisSubscription.pattern field final bool
 member RedisSubscription.ready getter -> Future<void>
+member RedisSubscription.resumed getter -> Stream<void>
 member RedisSubscription.sharded field final bool
 member RedisTaggedCacheStore.acquireLock method -> Future<bool>
 member RedisTaggedCacheStore.acquireLock(0) required String
@@ -898,7 +902,7 @@ type LimiterTimeoutException final class extends DaravelException
 type PhpSerializer abstract final class
 type Redis abstract final class
 type RedisApplicationBuilder extension on ApplicationBuilder
-type RedisBroadcastRelay final class implements BroadcastRelay
+type RedisBroadcastRelay final class implements ReconnectingRelay
 type RedisChannelState final class implements ChannelState
 type RedisCliCommand final class extends DaravelCommand
 type RedisClient abstract base class

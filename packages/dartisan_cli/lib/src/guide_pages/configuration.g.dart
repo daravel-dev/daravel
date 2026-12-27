@@ -151,6 +151,7 @@ frozen after boot.
 | `REVERB_SCALING_ENABLED`, `REVERB_SCALING_CONNECTION` | `false`, default connection | Several servers share broadcasting through the database ([Broadcasting](broadcasting.md#several-servers)) |
 | `REVERB_SCALING_DRIVER` | `database` | What the servers share through: `database`, or `redis` with [daravel_redis](redis.md) |
 | `REVERB_SCALING_POLL`, `REVERB_SERVER_ID` | `100ms`, host and process id | How often servers read each other's events without `NOTIFY` (PostgreSQL has it), and this server's name |
+| `REVERB_SCALING_RECONCILE` | `30s` | How often each server compares the members of its presence channels with what it told its clients, and sends them what they missed; `0` for never ([Broadcasting](broadcasting.md#several-servers)) |
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | none | 32 bytes in base64 that `private-encrypted-` channels are encrypted with (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` with `pusher`) |
 | `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL and MariaDB, as Laravel reads them. The session time zone is UTC since 1.28.0; set it for another zone, such as `SYSTEM` for the zone of the server's host (see [Database](database.md#session-time-zone)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | server's | MySQL and MariaDB session settings, as Laravel's `'strict'`, `'modes'` and `'isolation_level'` ([Database](database.md)) |

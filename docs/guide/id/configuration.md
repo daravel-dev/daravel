@@ -129,7 +129,7 @@ Daftarkan di `bootstrap/app.dart`, lalu baca dengan
 setelah boot.
 
 ## Variabel umum
-<!-- sha256:60353e4c1242 -->
+<!-- sha256:add82d80e9bf -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -159,6 +159,7 @@ setelah boot.
 | `REVERB_SCALING_ENABLED`, `REVERB_SCALING_CONNECTION` | `false`, koneksi default | Beberapa server berbagi broadcasting melalui database ([Broadcasting](broadcasting.md#beberapa-server)) |
 | `REVERB_SCALING_DRIVER` | `database` | Sarana berbagi antarserver: `database`, atau `redis` dengan [daravel_redis](redis.md) |
 | `REVERB_SCALING_POLL`, `REVERB_SERVER_ID` | `100ms`, nama host dan id proses | Seberapa sering server membaca event server lain tanpa `NOTIFY` (PostgreSQL memilikinya), dan nama server ini |
+| `REVERB_SCALING_RECONCILE` | `30s` | Seberapa sering setiap server membandingkan anggota channel presence-nya dengan apa yang sudah diberitahukannya kepada client, lalu mengirim yang belum mereka terima; `0` untuk tidak pernah ([Broadcasting](broadcasting.md#beberapa-server)) |
 | `REVERB_ENCRYPTION_MASTER_KEY_BASE64` | tidak ada | 32 byte dalam base64 untuk mengenkripsi channel `private-encrypted-` (`PUSHER_ENCRYPTION_MASTER_KEY_BASE64` dengan `pusher`) |
 | `DB_CHARSET`, `DB_COLLATION`, `DB_TIMEZONE` | `utf8mb4`, `utf8mb4_unicode_ci`, `+00:00` | MySQL dan MariaDB, sebagaimana dibaca Laravel. Zona waktu session adalah UTC sejak 1.28.0; set untuk memakai zona lain, misalnya `SYSTEM` untuk zona host server (lihat [Database](database.md#zona-waktu-session)) |
 | `DB_STRICT`, `DB_SQL_MODES`, `DB_ISOLATION_LEVEL` | dari server | Pengaturan session MySQL dan MariaDB, seperti `'strict'`, `'modes'`, dan `'isolation_level'` di Laravel ([Database](database.md)) |

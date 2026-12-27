@@ -226,6 +226,7 @@ ctor BroadcastConfig.new(scaling:) optional bool = false
 ctor BroadcastConfig.new(scalingConnection:) optional String?
 ctor BroadcastConfig.new(scalingDriver:) optional String = 'database'
 ctor BroadcastConfig.new(scalingPoll:) optional Duration = const Duration(milliseconds: 100)
+ctor BroadcastConfig.new(scalingReconcile:) optional Duration = const Duration(seconds: 30)
 ctor BroadcastConfig.new(scheme:) optional String = 'https'
 ctor BroadcastConfig.new(serverId:) optional String?
 ctor BroadcastConfig.new(validateChannelNames:) optional bool = true
@@ -2040,6 +2041,7 @@ ctor ReadThroughDisk.new(throwOnPromotionFailure:) optional bool = false
 ctor RecentErrors.new generative
 ctor RecentErrors.new(capacity:) optional int = 20
 ctor ReclaimableQueueDriver.new generative
+ctor ReconnectingRelay.new generative
 ctor RecordNotFound.new const generative
 ctor RecordNotFound.new(0) required String
 ctor RecordNotFoundException.new const generative
@@ -3679,6 +3681,7 @@ lib daravel.dart RawWhere
 lib daravel.dart ReadThroughDisk
 lib daravel.dart RecentErrors
 lib daravel.dart ReclaimableQueueDriver
+lib daravel.dart ReconnectingRelay
 lib daravel.dart RecordNotFound
 lib daravel.dart RecordNotFoundException
 lib daravel.dart RefusedValueErrors
@@ -5809,6 +5812,7 @@ member BroadcastConfig.scaling field final bool
 member BroadcastConfig.scalingConnection field final String?
 member BroadcastConfig.scalingDriver field final String
 member BroadcastConfig.scalingPoll field final Duration
+member BroadcastConfig.scalingReconcile field final Duration
 member BroadcastConfig.scheme field final String
 member BroadcastConfig.serverId field final String?
 member BroadcastConfig.serves getter -> bool
@@ -13268,6 +13272,8 @@ member RecentErrors.total getter -> int
 member ReclaimableQueueDriver.reclaim abstract method -> Future<bool>
 member ReclaimableQueueDriver.reclaim(0) required String
 member ReclaimableQueueDriver.reclaim(1) required Object
+member ReconnectingRelay.away abstract getter -> bool
+member ReconnectingRelay.resumed abstract getter -> Stream<void>
 member RecordNotFound.message field final String
 member RecordNotFound.toString method -> String
 member RefusedValueErrors.errorCode abstract method -> String?
@@ -18235,6 +18241,7 @@ type RawWhere final class extends WhereClause
 type ReadThroughDisk final class implements WriteOptionsDisk
 type RecentErrors final class implements LogHandler
 type ReclaimableQueueDriver abstract interface class implements QueueDriver
+type ReconnectingRelay abstract interface class implements BroadcastRelay
 type RecordNotFound class implements Exception
 type RecordNotFoundException final class extends HttpException
 type RefusedValueErrors abstract interface class
