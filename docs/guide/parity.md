@@ -539,6 +539,9 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `Event::fake() / Queue::fake()` | `Event.fake() / Queue.fake()` |  |
 | `Schedule::command('reports:send')->daily()` | `schedule.command('reports:send').daily()` |  |
 | `->everyFiveMinutes() / dailyAt('13:00')` | `.everyFiveMinutes() / .dailyAt('13:00')` |  |
+| `->twiceMonthly(1, 16, '13:00') / daysOfMonth(1, 10, 20) / quarterlyOn(4, '14:00') / yearlyOn(6, 1, '17:00')` | `.twiceMonthly(1, 16, '13:00') / .daysOfMonth([1, 10, 20]) / .quarterlyOn(4, '14:00') / .yearlyOn(6, 1, '17:00')` |  |
+| `->lastDayOfMonth('15:00')` | `.lastDayOfMonth('15:00')` | The cron day `L`, looked up in each month; Laravel puts the last day of the current month into the expression. |
+| `->days([0, 3]) / tuesdays() / saturdays()` | `.days([0, 3]) / .tuesdays() / .saturdays()` | A list of numbers; Laravel also takes '1-5' and separate arguments. |
 | `->withoutOverlapping() / onOneServer()` | `.withoutOverlapping() / .onOneServer()` |  |
 | `->everyTenSeconds() / everySecond()` | `.everyTenSeconds() / .everySecond()` | Ticks on fixed seconds of the minute; a tick still running is skipped. |
 | `->timezone('America/New_York')` | `.timezone('America/New_York')` |  |

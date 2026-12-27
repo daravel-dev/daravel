@@ -28,6 +28,42 @@ void main() {
     );
   });
 
+  test('L in the day-of-month field is the last day of the month', () {
+    // Laravel's cron-expression knows it too; only as the whole field here.
+    final cron = CronExpression.parse('0 0 L * *');
+    expect(
+      [
+        for (var day = 1; day <= 30; day++)
+          if (cron.matches(DateTime.utc(2026, 4, day))) day,
+      ],
+      [30],
+    );
+    expect(
+      CronExpression.parse('0 0 L 2 *').next(DateTime.utc(2027, 3)),
+      DateTime.utc(2028, 2, 29),
+    );
+    // Beside a restricted weekday: either of them.
+    final either = CronExpression.parse('0 0 L * 1');
+    expect(either.matches(DateTime.utc(2026, 4, 30)), isTrue); // Thursday
+    expect(either.matches(DateTime.utc(2026, 4, 27)), isTrue); // Monday
+    expect(either.matches(DateTime.utc(2026, 4, 28)), isFalse);
+    for (final invalid in [
+      'L * * * *',
+      '* L * * *',
+      '* * * L *',
+      '* * * * L',
+      '0 0 15,L * *',
+      '0 0 L-3 * *',
+      '0 0 L/2 * *',
+    ]) {
+      expect(
+        () => CronExpression.parse(invalid),
+        throwsA(isA<CronFormatException>()),
+        reason: invalid,
+      );
+    }
+  });
+
   test('every day and month name is its own number', () {
     const days = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
     for (final (at, name) in days.indexed) {

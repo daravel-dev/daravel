@@ -820,7 +820,7 @@ loop yang menambahkan key baru setiap kali membuatnya terus membesar
 selama isolate hidup.
 
 ## Penjadwalan
-<!-- sha256:4173b1c40c34 -->
+<!-- sha256:f9641ff0412c -->
 
 `routes/console.dart` mendeklarasikan jadwal:
 
@@ -917,6 +917,15 @@ sendiri, harinya harus cocok dengan keduanya. `cronExpression('0 0 */2 * 1')`
 berjalan pada hari Senin yang bertanggal ganjil, sedangkan Laravel
 menjalankannya pada setiap tanggal ganjil dan setiap hari Senin. Tulis `1-31/2`
 sebagai ganti `*/2` untuk hari-hari seperti di Laravel.
+
+Setiap frekuensi scheduler Laravel punya method-nya, dengan default Laravel:
+`twiceMonthly(1, 16, '13:00')`, `daysOfMonth([1, 10, 20])`,
+`quarterlyOn(4, '14:00')`, `yearlyOn(6, 1, '17:00')`, `everyOddHour()`,
+`days([DateTime.monday, DateTime.thursday])`, dan seterusnya.
+`lastDayOfMonth('23:30')` mengisi hari `L` pada ekspresi cron, yang dicari di
+setiap bulan: Laravel menulis tanggal terakhir bulan berjalan ke dalam
+ekspresinya, dan di sana itu benar karena setiap menit jadwalnya
+dideklarasikan ulang.
 
 ### Task sub-menit
 <!-- sha256:a6c0b13bb4b3 -->

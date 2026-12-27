@@ -501,6 +501,9 @@ sections:
       - { php: "Event::fake() / Queue::fake()", dart: "Event.fake() / Queue.fake()", symbol: Event.fake }
       - { php: "Schedule::command('reports:send')->daily()", dart: "schedule.command('reports:send').daily()", symbol: Schedule.command }
       - { php: "->everyFiveMinutes() / dailyAt('13:00')", dart: ".everyFiveMinutes() / .dailyAt('13:00')", symbol: ScheduledTask.dailyAt }
+      - { php: "->twiceMonthly(1, 16, '13:00') / daysOfMonth(1, 10, 20) / quarterlyOn(4, '14:00') / yearlyOn(6, 1, '17:00')", dart: ".twiceMonthly(1, 16, '13:00') / .daysOfMonth([1, 10, 20]) / .quarterlyOn(4, '14:00') / .yearlyOn(6, 1, '17:00')", symbol: ScheduledTask.twiceMonthly }
+      - { php: "->lastDayOfMonth('15:00')", dart: ".lastDayOfMonth('15:00')", symbol: ScheduledTask.lastDayOfMonth, note: "The cron day `L`, looked up in each month; Laravel puts the last day of the current month into the expression." }
+      - { php: "->days([0, 3]) / tuesdays() / saturdays()", dart: ".days([0, 3]) / .tuesdays() / .saturdays()", symbol: ScheduledTask.days, note: "A list of numbers; Laravel also takes '1-5' and separate arguments." }
       - { php: "->withoutOverlapping() / onOneServer()", dart: ".withoutOverlapping() / .onOneServer()", symbol: ScheduledTask.withoutOverlapping }
       - { php: "->everyTenSeconds() / everySecond()", dart: ".everyTenSeconds() / .everySecond()", symbol: ScheduledTask.everySeconds, note: "Ticks on fixed seconds of the minute; a tick still running is skipped." }
       - { php: "->timezone('America/New_York')", dart: ".timezone('America/New_York')", symbol: ScheduledTask.timezone }

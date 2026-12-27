@@ -222,6 +222,12 @@ final class ScheduledTask {
   /// Runs every two minutes.
   ScheduledTask everyTwoMinutes() => _set(minute: '*/2');
 
+  /// Runs every three minutes.
+  ScheduledTask everyThreeMinutes() => _set(minute: '*/3');
+
+  /// Runs every four minutes.
+  ScheduledTask everyFourMinutes() => _set(minute: '*/4');
+
   /// Runs every five minutes.
   ScheduledTask everyFiveMinutes() => _set(minute: '*/5');
 
@@ -240,8 +246,25 @@ final class ScheduledTask {
   /// Runs every hour at [minute].
   ScheduledTask hourlyAt(int minute) => _set(minute: '$minute', hour: '*');
 
-  /// Runs every two hours.
-  ScheduledTask everyTwoHours() => _set(minute: '0', hour: '*/2');
+  /// Runs every odd hour (01:00, 03:00, ...) at [minute].
+  ScheduledTask everyOddHour([int minute = 0]) =>
+      _set(minute: '$minute', hour: '1-23/2');
+
+  /// Runs every two hours at [minute].
+  ScheduledTask everyTwoHours([int minute = 0]) =>
+      _set(minute: '$minute', hour: '*/2');
+
+  /// Runs every three hours at [minute].
+  ScheduledTask everyThreeHours([int minute = 0]) =>
+      _set(minute: '$minute', hour: '*/3');
+
+  /// Runs every four hours at [minute].
+  ScheduledTask everyFourHours([int minute = 0]) =>
+      _set(minute: '$minute', hour: '*/4');
+
+  /// Runs every six hours at [minute].
+  ScheduledTask everySixHours([int minute = 0]) =>
+      _set(minute: '$minute', hour: '*/6');
 
   /// Runs every day at midnight.
   ScheduledTask daily() => _set(minute: '0', hour: '0');
@@ -257,7 +280,14 @@ final class ScheduledTask {
 
   /// Runs every day at the hours [first] and [second].
   ScheduledTask twiceDaily([int first = 1, int second = 13]) =>
-      _set(minute: '0', hour: '$first,$second');
+      twiceDailyAt(first, second);
+
+  /// Runs every day at the hours [first] and [second], at [minute].
+  ScheduledTask twiceDailyAt([
+    int first = 1,
+    int second = 13,
+    int minute = 0,
+  ]) => _set(minute: '$minute', hour: '$first,$second');
 
   /// Runs every Sunday at midnight.
   ScheduledTask weekly() => _set(minute: '0', hour: '0', weekday: '0');
@@ -277,12 +307,65 @@ final class ScheduledTask {
     return _set(minute: '$minute', hour: '$hour', day: '$day');
   }
 
+  /// Runs every month on the days [first] and [second] at [time].
+  ScheduledTask twiceMonthly([
+    int first = 1,
+    int second = 16,
+    String time = '0:00',
+  ]) {
+    final (hour, minute) = _parseTime(time);
+    return _set(minute: '$minute', hour: '$hour', day: '$first,$second');
+  }
+
+  /// Runs on the last day of every month at [time]: the cron day `L`, which
+  /// is looked up in each month, so that a scheduler that runs for months
+  /// stays right.
+  ScheduledTask lastDayOfMonth([String time = '0:00']) {
+    final (hour, minute) = _parseTime(time);
+    return _set(minute: '$minute', hour: '$hour', day: 'L');
+  }
+
+  /// Runs every month at midnight on [days] (1 to 31).
+  ScheduledTask daysOfMonth(List<int> days) =>
+      _set(minute: '0', hour: '0', day: days.join(','));
+
   /// Runs on the first day of every quarter.
   ScheduledTask quarterly() =>
       _set(minute: '0', hour: '0', day: '1', month: '1-12/3');
 
+  /// Runs every quarter on [dayOfQuarter], a day of its first month, at
+  /// [time].
+  ScheduledTask quarterlyOn([int dayOfQuarter = 1, String time = '0:00']) {
+    final (hour, minute) = _parseTime(time);
+    return _set(
+      minute: '$minute',
+      hour: '$hour',
+      day: '$dayOfQuarter',
+      month: '1-12/3',
+    );
+  }
+
   /// Runs on January 1st.
   ScheduledTask yearly() => _set(minute: '0', hour: '0', day: '1', month: '1');
+
+  /// Runs every year on [dayOfMonth] of [month] at [time].
+  ScheduledTask yearlyOn([
+    int month = 1,
+    int dayOfMonth = 1,
+    String time = '0:00',
+  ]) {
+    final (hour, minute) = _parseTime(time);
+    return _set(
+      minute: '$minute',
+      hour: '$hour',
+      day: '$dayOfMonth',
+      month: '$month',
+    );
+  }
+
+  /// Only on [days] of the week: `DateTime.monday`..`DateTime.sunday`, or 0
+  /// for Sunday as in cron.
+  ScheduledTask days(List<int> days) => _set(weekday: days.join(','));
 
   /// Only on Monday to Friday.
   ScheduledTask weekdays() => _set(weekday: '1-5');
@@ -296,8 +379,20 @@ final class ScheduledTask {
   /// Only on Mondays.
   ScheduledTask mondays() => _set(weekday: '1');
 
+  /// Only on Tuesdays.
+  ScheduledTask tuesdays() => _set(weekday: '2');
+
+  /// Only on Wednesdays.
+  ScheduledTask wednesdays() => _set(weekday: '3');
+
+  /// Only on Thursdays.
+  ScheduledTask thursdays() => _set(weekday: '4');
+
   /// Only on Fridays.
   ScheduledTask fridays() => _set(weekday: '5');
+
+  /// Only on Saturdays.
+  ScheduledTask saturdays() => _set(weekday: '6');
 
   /// Sets these fields of the expression and leaves the others, as Laravel's
   /// `spliceIntoPosition`: `weekdays().hourly()` is hourly on weekdays.

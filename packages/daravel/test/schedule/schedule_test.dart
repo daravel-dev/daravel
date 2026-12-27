@@ -103,6 +103,84 @@ void main() {
     expect(schedule.tasks, hasLength(9));
   });
 
+  test('every frequency of Laravel sets the fields Laravel sets', () {
+    // ManagesFrequencies.php (12.75), its default arguments included.
+    String cron(void Function(ScheduledTask task) calls) {
+      final task = Schedule().call(() {});
+      calls(task);
+      return task.cron.expression;
+    }
+
+    expect(cron((t) => t.everyThreeMinutes()), '*/3 * * * *');
+    expect(cron((t) => t.everyFourMinutes()), '*/4 * * * *');
+    expect(cron((t) => t.everyOddHour()), '0 1-23/2 * * *');
+    expect(cron((t) => t.everyOddHour(15)), '15 1-23/2 * * *');
+    expect(cron((t) => t.everyTwoHours()), '0 */2 * * *');
+    expect(cron((t) => t.everyTwoHours(15)), '15 */2 * * *');
+    expect(cron((t) => t.everyThreeHours()), '0 */3 * * *');
+    expect(cron((t) => t.everyThreeHours(15)), '15 */3 * * *');
+    expect(cron((t) => t.everyFourHours()), '0 */4 * * *');
+    expect(cron((t) => t.everyFourHours(15)), '15 */4 * * *');
+    expect(cron((t) => t.everySixHours()), '0 */6 * * *');
+    expect(cron((t) => t.everySixHours(15)), '15 */6 * * *');
+    expect(cron((t) => t.twiceDailyAt()), '0 1,13 * * *');
+    expect(cron((t) => t.twiceDailyAt(3, 15, 10)), '10 3,15 * * *');
+    expect(cron((t) => t.tuesdays()), '* * * * 2');
+    expect(cron((t) => t.wednesdays()), '* * * * 3');
+    expect(cron((t) => t.thursdays()), '* * * * 4');
+    expect(cron((t) => t.saturdays()), '* * * * 6');
+    expect(cron((t) => t.twiceMonthly()), '0 0 1,16 * *');
+    expect(cron((t) => t.twiceMonthly(5, 20, '13:30')), '30 13 5,20 * *');
+    expect(cron((t) => t.daysOfMonth([1, 10, 20])), '0 0 1,10,20 * *');
+    expect(cron((t) => t.quarterlyOn()), '0 0 1 1-12/3 *');
+    expect(cron((t) => t.quarterlyOn(4, '14:05')), '5 14 4 1-12/3 *');
+    expect(cron((t) => t.yearlyOn()), '0 0 1 1 *');
+    expect(cron((t) => t.yearlyOn(6, 17, '08:15')), '15 8 17 6 *');
+    expect(cron((t) => t.days([1, 3, 5])), '* * * * 1,3,5');
+    expect(
+      cron((t) => t.hourly().days([DateTime.sunday, DateTime.friday])),
+      '0 * * * 7,5',
+    );
+    expect(() => cron((t) => t.days([])), throwsA(isA<CronFormatException>()));
+    expect(() => cron((t) => t.days([8])), throwsA(isA<CronFormatException>()));
+    expect(
+      () => cron((t) => t.daysOfMonth([])),
+      throwsA(isA<CronFormatException>()),
+    );
+  });
+
+  test('lastDayOfMonth is the last day of the month under way', () {
+    // Laravel puts the current month's last day in the expression, in a
+    // process that lives for one minute; a scheduler here lives for months.
+    final task = Schedule().call(() {}).lastDayOfMonth('23:30');
+    expect(task.cron.expression, '30 23 L * *');
+    final runs = <DateTime>[];
+    var at = DateTime.utc(2027, 12, 31, 23, 30);
+    for (var i = 0; i < 4; i++) {
+      runs.add(at = task.nextRun(at)!);
+    }
+    expect(runs, [
+      DateTime.utc(2028, 1, 31, 23, 30),
+      DateTime.utc(2028, 2, 29, 23, 30),
+      DateTime.utc(2028, 3, 31, 23, 30),
+      DateTime.utc(2028, 4, 30, 23, 30),
+    ]);
+    expect(task.isDue(DateTime.utc(2028, 1, 30, 23, 30)), isFalse);
+    expect(task.isDue(DateTime.utc(2027, 2, 28, 23, 30)), isTrue);
+    expect(task.isDue(DateTime.utc(2028, 2, 28, 23, 30)), isFalse);
+    expect(
+      Schedule().call(() {}).lastDayOfMonth().cron.expression,
+      '0 0 L * *',
+    );
+    // The month of the task's zone: 31 January 00:00 there is the 30th here.
+    final jakarta = Schedule()
+        .call(() {})
+        .lastDayOfMonth()
+        .timezone('Asia/Jakarta');
+    expect(jakarta.isDue(DateTime.utc(2028, 1, 30, 17)), isTrue);
+    expect(jakarta.isDue(DateTime.utc(2028, 1, 31)), isFalse);
+  });
+
   test('an annual task lists the first occurrence of a repeated time', () {
     final task = Schedule()
         .call(() {})

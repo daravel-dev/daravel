@@ -15098,6 +15098,10 @@ member ScheduledTask.cronExpression(0) required String
 member ScheduledTask.daily method -> ScheduledTask
 member ScheduledTask.dailyAt method -> ScheduledTask
 member ScheduledTask.dailyAt(0) required String
+member ScheduledTask.days method -> ScheduledTask
+member ScheduledTask.days(0) required List<int>
+member ScheduledTask.daysOfMonth method -> ScheduledTask
+member ScheduledTask.daysOfMonth(0) required List<int>
 member ScheduledTask.description method -> ScheduledTask
 member ScheduledTask.description(0) required String
 member ScheduledTask.environments method -> ScheduledTask
@@ -15106,16 +15110,27 @@ member ScheduledTask.everyFifteenMinutes method -> ScheduledTask
 member ScheduledTask.everyFifteenSeconds method -> ScheduledTask
 member ScheduledTask.everyFiveMinutes method -> ScheduledTask
 member ScheduledTask.everyFiveSeconds method -> ScheduledTask
+member ScheduledTask.everyFourHours method -> ScheduledTask
+member ScheduledTask.everyFourHours(0) optional int = 0
+member ScheduledTask.everyFourMinutes method -> ScheduledTask
 member ScheduledTask.everyMinute method -> ScheduledTask
+member ScheduledTask.everyOddHour method -> ScheduledTask
+member ScheduledTask.everyOddHour(0) optional int = 0
 member ScheduledTask.everySecond method -> ScheduledTask
 member ScheduledTask.everySeconds method -> ScheduledTask
 member ScheduledTask.everySeconds(0) required int
+member ScheduledTask.everySixHours method -> ScheduledTask
+member ScheduledTask.everySixHours(0) optional int = 0
 member ScheduledTask.everyTenMinutes method -> ScheduledTask
 member ScheduledTask.everyTenSeconds method -> ScheduledTask
 member ScheduledTask.everyThirtyMinutes method -> ScheduledTask
 member ScheduledTask.everyThirtySeconds method -> ScheduledTask
+member ScheduledTask.everyThreeHours method -> ScheduledTask
+member ScheduledTask.everyThreeHours(0) optional int = 0
+member ScheduledTask.everyThreeMinutes method -> ScheduledTask
 member ScheduledTask.everyTwentySeconds method -> ScheduledTask
 member ScheduledTask.everyTwoHours method -> ScheduledTask
+member ScheduledTask.everyTwoHours(0) optional int = 0
 member ScheduledTask.everyTwoMinutes method -> ScheduledTask
 member ScheduledTask.everyTwoSeconds method -> ScheduledTask
 member ScheduledTask.fridays method -> ScheduledTask
@@ -15125,6 +15140,8 @@ member ScheduledTask.hourlyAt(0) required int
 member ScheduledTask.isDue method -> bool
 member ScheduledTask.isDue(0) required DateTime
 member ScheduledTask.isRepeatable getter -> bool
+member ScheduledTask.lastDayOfMonth method -> ScheduledTask
+member ScheduledTask.lastDayOfMonth(0) optional String = '0:00'
 member ScheduledTask.mondays method -> ScheduledTask
 member ScheduledTask.monthly method -> ScheduledTask
 member ScheduledTask.monthlyOn method -> ScheduledTask
@@ -15144,26 +15161,41 @@ member ScheduledTask.overlapProtected getter -> bool
 member ScheduledTask.passesFilters method -> Future<bool>
 member ScheduledTask.passesFilters(0) required String
 member ScheduledTask.quarterly method -> ScheduledTask
+member ScheduledTask.quarterlyOn method -> ScheduledTask
+member ScheduledTask.quarterlyOn(0) optional int = 1
+member ScheduledTask.quarterlyOn(1) optional String = '0:00'
 member ScheduledTask.repeatSeconds getter -> int?
 member ScheduledTask.runInBackground method -> ScheduledTask
 member ScheduledTask.runsInBackground getter -> bool
+member ScheduledTask.saturdays method -> ScheduledTask
 member ScheduledTask.singleServer getter -> bool
 member ScheduledTask.skip method -> ScheduledTask
 member ScheduledTask.skip(0) required FutureOr<bool> Function()
 member ScheduledTask.sundays method -> ScheduledTask
+member ScheduledTask.thursdays method -> ScheduledTask
 member ScheduledTask.timezone method -> ScheduledTask
 member ScheduledTask.timezone(0) required Object
 member ScheduledTask.timezoneName getter -> String
 member ScheduledTask.timezoneOffset getter -> Duration
+member ScheduledTask.tuesdays method -> ScheduledTask
 member ScheduledTask.twiceDaily method -> ScheduledTask
 member ScheduledTask.twiceDaily(0) optional int = 1
 member ScheduledTask.twiceDaily(1) optional int = 13
+member ScheduledTask.twiceDailyAt method -> ScheduledTask
+member ScheduledTask.twiceDailyAt(0) optional int = 1
+member ScheduledTask.twiceDailyAt(1) optional int = 13
+member ScheduledTask.twiceDailyAt(2) optional int = 0
+member ScheduledTask.twiceMonthly method -> ScheduledTask
+member ScheduledTask.twiceMonthly(0) optional int = 1
+member ScheduledTask.twiceMonthly(1) optional int = 16
+member ScheduledTask.twiceMonthly(2) optional String = '0:00'
 member ScheduledTask.unlessBetween method -> ScheduledTask
 member ScheduledTask.unlessBetween(0) required String
 member ScheduledTask.unlessBetween(1) required String
 member ScheduledTask.wallTime static method -> DateTime
 member ScheduledTask.wallTime(0) required DateTime
 member ScheduledTask.wallTime(1) required Object
+member ScheduledTask.wednesdays method -> ScheduledTask
 member ScheduledTask.weekdays method -> ScheduledTask
 member ScheduledTask.weekends method -> ScheduledTask
 member ScheduledTask.weekly method -> ScheduledTask
@@ -15175,6 +15207,10 @@ member ScheduledTask.when(0) required FutureOr<bool> Function()
 member ScheduledTask.withoutOverlapping method -> ScheduledTask
 member ScheduledTask.withoutOverlapping(expiresAfter:) optional Duration = const Duration(hours: 24)
 member ScheduledTask.yearly method -> ScheduledTask
+member ScheduledTask.yearlyOn method -> ScheduledTask
+member ScheduledTask.yearlyOn(0) optional int = 1
+member ScheduledTask.yearlyOn(1) optional int = 1
+member ScheduledTask.yearlyOn(2) optional String = '0:00'
 member ScheduledTaskFinished.duration field final Duration
 member ScheduledTaskFinished.error field final Object?
 member ScheduledTaskFinished.succeeded getter -> bool

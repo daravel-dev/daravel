@@ -828,6 +828,14 @@ itself, the day has to match both then. `cronExpression('0 0 */2 * 1')` runs on
 a Monday with an odd date, where Laravel runs it on every odd date and on every
 Monday. Write `1-31/2` instead of `*/2` for the days of Laravel.
 
+Every frequency of Laravel's scheduler has its method, with Laravel's
+defaults: `twiceMonthly(1, 16, '13:00')`, `daysOfMonth([1, 10, 20])`,
+`quarterlyOn(4, '14:00')`, `yearlyOn(6, 1, '17:00')`, `everyOddHour()`,
+`days([DateTime.monday, DateTime.thursday])` and so on. `lastDayOfMonth('23:30')`
+sets the day `L` of the cron expression, which is looked up in each month:
+Laravel writes the last day of the current month into the expression, which
+is right there because every minute declares the schedule again.
+
 ### Sub-minute tasks
 
 As in Laravel 10.x and later, a task can run more than once a minute:
