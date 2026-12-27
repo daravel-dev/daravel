@@ -64,7 +64,7 @@ packages/daravel/lib/src/broadcasting/pusher_server.dart
   02ae13a27419 _Connection._handOver: Reconcile.Install
   4f20854cb4cd _Connection._peerLeft: Presence.PeerLeft
   7e0cf4097442 _Connection.receive/_over: Presence.PeerLeft Presence.LeaveRead
-  9e1266e71887 _Connection._subscribe: Presence.Allocate Presence.Members Presence.PeerLeft Presence.SendJoined Reconcile.Ask Reconcile.Answer Reconcile.Install
+  dfbf9e85cd68 _Connection._subscribe: Presence.Allocate Presence.Members Presence.PeerLeft Presence.SendJoined Reconcile.Ask Reconcile.Answer Reconcile.Install
   b8a37f153311 _Connection._sendJoined: Presence.SendJoined Reconcile.Send Reconcile.Echo
   c427c438715c _Connection._unsubscribe: Presence.LeaveRead Lease.Leave Reconcile.Unsubscribe
   65621220e74f _Connection._leave: Presence.SendRemoved Lease.LeaveTell Lease.OtherTells Reconcile.Send Reconcile.Echo

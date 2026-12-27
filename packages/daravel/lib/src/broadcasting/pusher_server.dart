@@ -1409,9 +1409,12 @@ final class _Connection {
     }
   }
 
-  /// Closes the connection when it is [userId] of [app] on a presence channel.
+  /// Closes the connection when it is [userId] of [app] on a presence channel,
+  /// or about to be: the subscription on its way was authorized before.
   void terminate(String app, String userId) {
-    if (!_over && _app.id == app && _selves.containsValue(userId)) {
+    if (!_over &&
+        _app.id == app &&
+        (_selves.containsValue(userId) || _subscribing?.userId == userId)) {
       _closing = _socket.close();
       _peerLeft();
     }
@@ -1709,6 +1712,7 @@ final class _Connection {
       }
     }
     if (userId != null) {
+      subscribing.userId = userId;
       await _server._listen();
     }
     if (presence) {
@@ -2103,6 +2107,9 @@ final class _Subscribing {
   _Subscribing(this.channel, this.limit);
 
   final String channel;
+
+  /// The user it is for, on a presence channel, once that is verified.
+  String? userId;
 
   /// Gives it up ([PusherServer.subscriptionLimit]).
   final Timer limit;

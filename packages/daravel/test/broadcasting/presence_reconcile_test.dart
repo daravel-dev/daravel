@@ -578,6 +578,28 @@ void main() {
     expect(here.store.asked.any((channels) => channels.length > 5), isTrue);
   }, timeout: const Timeout(Duration(seconds: 60)));
 
+  test('who is to be disconnected is, also while they subscribe', () async {
+    final here = await cluster.server();
+    final watcher = await _Client.connect(here);
+    await watcher.join('presence-room', 'watcher');
+    final ana = await _Client.connect(here);
+    final joined = here.store.answer('join');
+    ana.join('presence-room', 'ana').ignore();
+    await joined.reached;
+    // As another server's terminate_connections sends it.
+    cluster._pass(null, ':terminate', jsonEncode(['1', 'ana']));
+    await pumpEventQueue();
+    joined.open();
+    await _eventually(
+      () => ana._socket.closeCode != null,
+      () => 'ana is connected still',
+    );
+    await _eventually(
+      () async => !(await cluster.users('presence-room')).contains('ana'),
+    );
+    expect(watcher._socket.closeCode, isNull);
+  });
+
   test('a store that fails is told of once, and asked again', () async {
     final here = await cluster.server();
     final watcher = await _Client.connect(here);
