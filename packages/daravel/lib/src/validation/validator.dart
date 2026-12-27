@@ -562,10 +562,12 @@ final class Validator {
     if (_own.isEmpty) {
       _own = Set.identity();
     }
+    final was = path.lookup(_left);
     _left = _without(_left, path, 0) as Map<String, Object?>;
     // An object of its own each time: a rule keeps what it has worked out for
     // an input under that input ([ValidationContext.memo]).
     _input = MapView(_left);
+    ((_memo[LeftOut] ??= LeftOut()) as LeftOut).note(path, was, _input);
   }
 
   /// Copies [source] along [path] from its segment [at] on, so nothing the

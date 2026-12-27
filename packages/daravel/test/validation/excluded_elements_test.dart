@@ -249,6 +249,30 @@ void main() {
         },
         {'items.*': 'exclude'},
       ),
+      for (final rules in const [
+        'exclude_if:items.*.b,1|distinct',
+        'distinct|exclude_if:items.*.b,1',
+        'exclude_if:items.*.b,1|distinct:ignore_case',
+        'exclude_if:items.*.b,1|in_array:items.*.a',
+      ])
+        (
+          'every second element, with $rules',
+          (n) => {
+            'items': [
+              for (var i = 0; i < n; i++) {'a': 'x$i', 'b': i % 2},
+            ],
+          },
+          {'items.*.a': rules},
+        ),
+      (
+        'every second element, which has no such field',
+        (n) => {
+          'items': [
+            for (var i = 0; i < n; i++) {if (i.isEven) 'a': 'x$i', 'b': i % 2},
+          ],
+        },
+        {'items.*.a': 'exclude_if:items.*.b,1|distinct'},
+      ),
     ]) {
       test('the time grows with their number: $name', () async {
         await expectLinear(20000, (n) {

@@ -2094,37 +2094,31 @@ final class DistinctRule extends Rule {
 
   @override
   String? passes(ValidationContext c) {
-    // The values of the pattern's keys, read once per run (in the memo),
-    // so each item is checked in constant time: scanning them for every
-    // item took time quadratic in their number.
-    final (:keys, :index) = _valuesOf(c);
+    // The values of the pattern's keys, kept for the run, so each item is
+    // checked in constant time: scanning them for every item took time
+    // quadratic in their number.
+    final pattern = c.rulePattern;
+    final leaves = _Leaves.of(c, ('distinct', c.pattern), (input) {
+      final leaves = _distinctLeaves(input, pattern);
+      return (keys: leaves.keys, values: leaves.values);
+    });
     final value = c.value;
-    final self = keys.contains(c.inputPath);
+    final self = leaves.keys.contains(c.inputPath);
     final int others;
     if (ignoreCase && value is String && _wellFormed(value)) {
-      others = index.caseInsensitive(value) - (self ? 1 : 0);
+      others =
+          leaves.count((index) => index.caseInsensitive(value)) -
+          (self ? 1 : 0);
     } else if (strict) {
       others =
-          index.identical(value) - (self && phpIdentical(value, value) ? 1 : 0);
+          leaves.count((index) => index.identical(value)) -
+          (self && phpIdentical(value, value) ? 1 : 0);
     } else {
       others =
-          index.loose(value) - (self && phpLooseEquals(value, value) ? 1 : 0);
+          leaves.count((index) => index.loose(value)) -
+          (self && phpLooseEquals(value, value) ? 1 : 0);
     }
     return others > 0 ? name : null;
-  }
-
-  ({Set<InputPath> keys, PhpValueIndex index}) _valuesOf(ValidationContext c) {
-    ({Set<InputPath> keys, PhpValueIndex index}) build() {
-      final leaves = _distinctLeaves(c.data, c.rulePattern);
-      return (keys: leaves.keys.toSet(), index: PhpValueIndex(leaves.values));
-    }
-
-    final memo = c.memo;
-    if (memo == null) {
-      return build();
-    }
-    return memo.putIfAbsent(('distinct', c.data, c.pattern), build)!
-        as ({Set<InputPath> keys, PhpValueIndex index});
   }
 
   // mb_check_encoding($value, 'UTF-8'): no lone surrogate.
@@ -2143,6 +2137,74 @@ final class DistinctRule extends Rule {
       }
     }
     return true;
+  }
+}
+
+typedef _ReadLeaves =
+    ({Iterable<InputPath> keys, Iterable<Object?> values}) Function(
+      Map<String, Object?> input,
+    );
+
+/// The values of the input that a rule compares its own with, kept for a run
+/// ([ValidationContext.memo]). They are read once, and once more after an
+/// exclude rule has left something out for the first time: what is left out
+/// from then on is taken off ([LeftOut]).
+final class _Leaves {
+  _Leaves._(this._read, Map<String, Object?> input, this._leftOut)
+    : _seen = _leftOut?.changes.length ?? 0 {
+    _add(input);
+  }
+
+  /// What [read] gives of the input of [c], with what it gave for the same
+  /// [rule] before.
+  factory _Leaves.of(ValidationContext c, Object rule, _ReadLeaves read) {
+    final ValidationContext(:data, :memo) = c;
+    if (memo == null) {
+      return _Leaves._(read, data, null);
+    }
+    final leftOut = LeftOut.of(memo, data);
+    final leaves =
+        memo.putIfAbsent((
+              rule,
+              leftOut ?? data,
+            ), () => _Leaves._(read, data, leftOut))!
+            as _Leaves;
+    return leaves.._follow();
+  }
+
+  final _ReadLeaves _read;
+  final LeftOut? _leftOut;
+
+  // How many of the changes are counted.
+  int _seen;
+
+  /// Where they are.
+  final Set<InputPath> keys = {};
+  final PhpValueIndex _there = PhpValueIndex(const []);
+  final PhpValueIndex _gone = PhpValueIndex(const []);
+
+  /// How many of them [of] gives.
+  int count(int Function(PhpValueIndex index) of) => of(_there) - of(_gone);
+
+  void _add(Map<String, Object?> input) {
+    final read = _read(input);
+    keys.addAll(read.keys);
+    read.values.forEach(_there.add);
+  }
+
+  void _follow() {
+    final changes = _leftOut?.changes ?? const [];
+    while (_seen < changes.length) {
+      final (:path, :value, :gone) = changes[_seen++];
+      final input = path.holding(value);
+      if (gone) {
+        final read = _read(input);
+        keys.removeAll(read.keys);
+        read.values.forEach(_gone.add);
+      } else {
+        _add(input);
+      }
+    }
   }
 }
 
@@ -4466,16 +4528,13 @@ final class InArrayRule extends Rule {
     // Laravel 13's validateInArray: the leaves of the input whose key
     // matches [other] by `Str::is` (`*` is any text, dots and line breaks
     // included), and `in_array($value, $others, true)`: strict, so `1` is
-    // not `1.0` or `'1'`. Gathered once per run (in the memo): walking the
-    // input for every item took time quadratic in its size.
-    PhpValueIndex build() =>
-        PhpValueIndex(_leavesMatching(c.data, PathPattern.parse(other)));
-    final memo = c.memo;
-    final index = memo == null
-        ? build()
-        : memo.putIfAbsent(('in_array', c.data, other), build)!
-              as PhpValueIndex;
-    return index.identical(c.value) > 0 ? null : name;
+    // not `1.0` or `'1'`. Kept for the run: walking the input for every item
+    // took time quadratic in its size.
+    final leaves = _Leaves.of(c, ('in_array', other), (input) {
+      final values = _leavesMatching(input, PathPattern.parse(other));
+      return (keys: const [], values: values);
+    });
+    return leaves.count((index) => index.identical(c.value)) > 0 ? null : name;
   }
 }
 

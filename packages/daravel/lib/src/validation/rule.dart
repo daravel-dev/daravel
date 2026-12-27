@@ -246,7 +246,9 @@ final class ValidationContext {
   /// attribute (`distinct` counts a list once, not once per item). A fresh
   /// map for each `Validator.run`; null for a context built elsewhere, where
   /// a rule computes as before. Keys hold [data] itself, so the input an
-  /// excluded attribute leaves behind (a new map) gets entries of its own.
+  /// excluded attribute leaves behind (a new map) gets entries of its own:
+  /// each excluded attribute makes another [data], and what a rule keeps
+  /// under it is computed again after each.
   final Map<Object, Object?>? memo;
 
   /// Locale used for messages.
