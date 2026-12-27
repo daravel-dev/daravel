@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 void main() {
   late Directory base;
   late MaintenanceMode mode;
@@ -286,6 +288,18 @@ void main() {
     expect(mode.deactivate(), isTrue);
     expect((await send()).status, 200);
     expect(mode.deactivate(), isFalse);
+  });
+
+  test('a long path is looked up in time that grows with its length', () async {
+    mode.activate(except: ['/api/status']);
+    final middleware = PreventRequestsDuringMaintenance(mode);
+    await expectLinear(16 * 1024, (n) {
+      final request = Request.fake(path: '/a${'/' * n}b');
+      return () => expectLater(
+        middleware.handle(request, (_) async => Response.text('ok')),
+        throwsA(isA<HttpException>()),
+      );
+    });
   });
 
   test('the down file has the shape Laravel writes', () async {

@@ -10,6 +10,7 @@ import '../../foundation/container.dart';
 import '../../foundation/detached.dart';
 import '../../foundation/glob.dart';
 import '../../foundation/maintenance_mode.dart';
+import '../../foundation/slashes.dart';
 import '../../logging/logger.dart';
 import '../headers.dart';
 import '../http_exceptions.dart';
@@ -237,8 +238,7 @@ final class PreventRequestsDuringMaintenance implements MiddlewareStep {
     if (except is! List) {
       return false;
     }
-    String trim(String value) =>
-        value == '/' ? value : value.replaceAll(RegExp(r'^/+|/+$'), '');
+    String trim(String value) => value == '/' ? value : trimSlashes(value);
     var uri = trim(path);
     try {
       uri = Uri.decodeComponent(uri);
