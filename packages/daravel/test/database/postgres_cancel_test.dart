@@ -438,8 +438,7 @@ void main() {
       );
       const rounds = 200;
       for (var i = 0; i < rounds; i++) {
-        aim += await status('/write/$i') == 200 ? 1 : -1;
-        aim = aim.clamp(0, 24);
+        aim = max(0, aim + (await status('/write/$i') == 200 ? 1 : -1));
       }
       // A handler goes on behind its 503, for as long as the server needs: one
       // that writes slowly for a moment has the last thirty still at work.
