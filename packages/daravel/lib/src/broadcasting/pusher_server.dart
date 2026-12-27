@@ -604,7 +604,9 @@ final class PusherServer {
   }
 
   /// `POST /apps/{id}/events`: `{"name", "data", "channels" | "channel",
-  /// "socket_id"?}`, as Pusher's HTTP clients send it.
+  /// "socket_id"?, "info"?}`, as Pusher's HTTP clients send it. With `info`
+  /// (`user_count,subscription_count`) the answer has the counts of each
+  /// channel.
   Future<Response> events(Request request, String appId) async {
     final (app, refused) = await _verify(request, appId);
     if (refused != null) {
@@ -630,6 +632,10 @@ final class PusherServer {
     if (!_socketIdOrNone(socketId)) {
       return _invalid('socket_id must be a socket id such as "123.456".');
     }
+    final info = body?['info'];
+    if (info is! String?) {
+      return _invalid('info must be a text such as "user_count".');
+    }
     await publish(
       name,
       channels,
@@ -637,11 +643,48 @@ final class PusherServer {
       exceptSocket: socketId as String?,
       app: app,
     );
-    return Response.json(<String, Object?>{});
+    if (info == null) {
+      return Response.json(<String, Object?>{});
+    }
+    final counts = await Future.wait([
+      for (final channel in channels) _countsOf(app, channel, info),
+    ]);
+    return Response.json({
+      'channels': {
+        for (final (index, channel) in channels.indexed) channel: counts[index],
+      },
+    });
+  }
+
+  /// The counts of [channel] that [info] names (`user_count` of a presence
+  /// channel, `subscription_count`), as [channel] of the HTTP API gives them.
+  Future<Map<String, Object?>> _countsOf(
+    BroadcastApp? app,
+    String channel,
+    String info,
+  ) async => _counts(
+    channel,
+    (await _call(DescribeChannel(topicOf(app, channel))))! as Map,
+    info,
+  );
+
+  static Map<String, Object?> _counts(
+    String channel,
+    Map<Object?, Object?> described,
+    String info,
+  ) {
+    final wanted = info.split(',');
+    return {
+      if (wanted.contains('subscription_count'))
+        'subscription_count': described['subscription_count'],
+      if (wanted.contains('user_count') && channel.startsWith('presence-'))
+        'user_count': described['user_count'],
+    };
   }
 
   /// `POST /apps/{id}/batch_events`: `{"batch": [{"name", "data",
-  /// "channel", "socket_id"?}, ...]}`.
+  /// "channel", "socket_id"?, "info"?}, ...]}`. When an item has `info`, the
+  /// answer has the counts of each item's channel, `{}` for one without.
   Future<Response> batchEvents(Request request, String appId) async {
     final (app, refused) = await _verify(request, appId);
     if (refused != null) {
@@ -656,14 +699,17 @@ final class PusherServer {
               item['data'] is! String ||
               item['channel'] is! String ||
               _scopedName(item['channel']! as String) ||
-              !_socketIdOrNone(item['socket_id']),
+              !_socketIdOrNone(item['socket_id']) ||
+              item['info'] is! String?,
         )) {
       return _invalid(
         'Each batch item needs name, data and a channel without ":" '
-        '(and socket_id, when given, a socket id such as "123.456").',
+        '(and socket_id, when given, a socket id such as "123.456", and '
+        'info, when given, a text such as "user_count").',
       );
     }
-    for (final item in batch.cast<Map<String, Object?>>()) {
+    final items = batch.cast<Map<String, Object?>>();
+    for (final item in items) {
       await publish(
         item['name']! as String,
         [item['channel']! as String],
@@ -672,7 +718,18 @@ final class PusherServer {
         app: app,
       );
     }
-    return Response.json({'batch': <String, Object?>{}});
+    if (items.every((item) => item['info'] == null)) {
+      return Response.json({'batch': <String, Object?>{}});
+    }
+    return Response.json({
+      'batch': await Future.wait([
+        for (final item in items)
+          if (item['info'] case final String info)
+            _countsOf(app, item['channel']! as String, info)
+          else
+            Future.value(const <String, Object?>{}),
+      ]),
+    });
   }
 
   /// `GET /apps/{id}/channels?filter_by_prefix=&info=user_count`.
@@ -713,13 +770,9 @@ final class PusherServer {
       return _invalid('Channel names cannot contain ":".');
     }
     final info = (await _call(DescribeChannel(topicOf(app, name))))! as Map;
-    final wanted = (request.query['info'] ?? '').split(',');
     return Response.json({
       'occupied': info['occupied'],
-      if (wanted.contains('subscription_count'))
-        'subscription_count': info['subscription_count'],
-      if (wanted.contains('user_count') && name.startsWith('presence-'))
-        'user_count': info['user_count'],
+      ..._counts(name, info, request.query['info'] ?? ''),
     });
   }
 

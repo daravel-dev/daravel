@@ -1,6 +1,7 @@
 ### Added
 
 - Broadcasting: a client event (`client-*`, Echo's `whisper`) on a presence channel carries the `user_id` its sender joined with, as Laravel Reverb and Pusher send it.
+- Broadcasting: `POST /apps/{id}/events` and `/batch_events` take `info` (`user_count,subscription_count`) and answer the counts of the channels, as Laravel Reverb does (`triggerBatch` and `trigger` of pusher-php-server with `['info' => ...]`). An `info` that is no text is a 422.
 
 ### Changed
 

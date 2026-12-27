@@ -51,7 +51,7 @@ routes:
 | :-- | :-- |
 | `GET /app/{key}` | The WebSocket endpoint Echo connects to (Pusher protocol 7) |
 | `POST /broadcasting/auth` | Signs private and presence channels, behind `authMiddleware` (`['auth']` by default) |
-| `POST /apps/{id}/events`, `/apps/{id}/batch_events` | Publishing, for Laravel and other Pusher HTTP clients |
+| `POST /apps/{id}/events`, `/apps/{id}/batch_events` | Publishing, for Laravel and other Pusher HTTP clients; with `info` (`user_count,subscription_count`) the answer has the counts of the channels |
 | `GET /apps/{id}/channels`, `/channels/{channel}`, `/channels/{channel}/users` | Channel information |
 
 The front end is Laravel's:

@@ -724,6 +724,73 @@ void main() {
     await client.close();
   });
 
+  test('events and batch_events answer the info they are asked for', () async {
+    final client = await connect();
+    await client.subscribe('news');
+    final (_, auth) = await authorize(
+      client.socketId,
+      'presence-chat.1',
+      token: 'user-2',
+    );
+    await client.subscribe(
+      'presence-chat.1',
+      auth: auth['auth']! as String,
+      channelData: auth['channel_data']! as String,
+    );
+    Future<Object?> post(String path, Object body, [int answer = 200]) async {
+      final (status, text) = await api('POST', '/apps/$appId/$path', body);
+      expect(status, answer, reason: text);
+      return jsonDecode(text);
+    }
+
+    final event = {'name': 'published', 'data': '{}'};
+    final news = {...event, 'channel': 'news'};
+    expect(
+      await post('events', {
+        ...event,
+        'channels': ['news', 'presence-chat.1', 'empty'],
+        'info': 'user_count,subscription_count',
+      }),
+      {
+        'channels': {
+          'news': {'subscription_count': 1},
+          'presence-chat.1': {'user_count': 1, 'subscription_count': 1},
+          'empty': {'subscription_count': 0},
+        },
+      },
+    );
+    expect(await post('events', news), <String, Object?>{});
+    expect(
+      await post('batch_events', {
+        'batch': [
+          {...news, 'info': 'subscription_count'},
+          news,
+          {...event, 'channel': 'presence-chat.1', 'info': 'user_count'},
+        ],
+      }),
+      {
+        'batch': [
+          {'subscription_count': 1},
+          <String, Object?>{},
+          {'user_count': 1},
+        ],
+      },
+    );
+    expect(
+      await post('batch_events', {
+        'batch': [news],
+      }),
+      {'batch': <String, Object?>{}},
+    );
+    await post('events', {...news, 'info': 1}, 422);
+    await post('batch_events', {
+      'batch': [
+        {...news, 'info': true},
+      ],
+    }, 422);
+    await client.close();
+  });
+
   test('socket_id leaves the sender out (toOthers)', () async {
     final a = await connect();
     final b = await connect();
