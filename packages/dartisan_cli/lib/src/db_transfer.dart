@@ -343,7 +343,8 @@ final class DatabaseTransfer {
     if (keys.any((c) => sqlite ? c.nullable : !_isIntegerOrText(c.type))) {
       return const [];
     }
-    if (keys.length < 2) {
+    // PostgreSQL is asked for one column too: see below.
+    if (keys.length < 2 && dialect != SqlDialect.postgres) {
       return [for (final c in keys) c.name];
     }
     final rows = switch (dialect) {
