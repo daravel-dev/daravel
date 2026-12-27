@@ -52,6 +52,24 @@ final class _RequestPath {
   /// The segments as sent.
   final List<String> segments;
 
+  /// The index of the first segment after an empty one (`b` of `/a//b`), or
+  /// -1. No route has an empty segment, so only what takes the rest of a path
+  /// takes this one, as in Laravel.
+  late final int afterEmpty = _afterEmpty();
+
+  int _afterEmpty() {
+    final empty = _path.indexOf('//');
+    if (empty < 0) {
+      return -1;
+    }
+    for (var i = empty; i < _path.length; i++) {
+      if (_path.codeUnitAt(i) != 0x2F) {
+        return RadixTree.splitPath(_path.substring(0, empty)).length;
+      }
+    }
+    return -1; // At the end of the path, which may have a slash or more.
+  }
+
   /// Looked for once, and only when a parameter captures something.
   late final bool _escaped = _path.contains('%');
 
@@ -245,17 +263,15 @@ final class RadixTree<T extends Object> {
       return _select(node, params, accept) ??
           (index == 0 ? _matchRoot(params, accept) : null);
     }
-    final segment = path.segments[index];
-
-    final staticChild = node.statics[segment];
-    if (staticChild != null) {
-      final found = _match(staticChild, path, index + 1, params, accept);
-      if (found != null) {
-        return found;
+    if (index != path.afterEmpty) {
+      final staticChild = node.statics[path.segments[index]];
+      if (staticChild != null) {
+        final found = _match(staticChild, path, index + 1, params, accept);
+        if (found != null) {
+          return found;
+        }
       }
-    }
 
-    if (segment.isNotEmpty) {
       for (final paramChild in node.params) {
         final name = paramChild.name!;
         final previous = params[name];
@@ -306,7 +322,7 @@ final class RadixTree<T extends Object> {
   ) {
     final after = route.after;
     final end = path.segments.length - after.length;
-    if (end - index < 2) {
+    if (end - index < 2 || path.afterEmpty >= end) {
       return null;
     }
     for (var i = 0; i < after.length; i++) {

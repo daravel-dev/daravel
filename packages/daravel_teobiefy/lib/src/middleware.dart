@@ -75,7 +75,7 @@ final class TeobiefyMiddleware implements Middleware {
   /// `!Teobiefy.routeIs(request, const ['posts.index'])`, keeps them
   /// encrypted. Decide on the route (its name, or its template
   /// `request.route?.path`), not on `request.path`: `/api/posts/7/` and
-  /// `/api//posts/7` reach the route of `/api/posts/7` too. An exception
+  /// `/api/posts/%37` reach the route of `/api/posts/7` too. An exception
   /// thrown here reaches the exception handler like one from the handler,
   /// so the answer is an error, not clear data.
   final bool Function(Request request)? encryptResponse;

@@ -268,7 +268,7 @@ dua kali: lakukan handshake sebelum operasi tulis pertama, atau pasang
 `Idempotency-Key`.
 
 ### Jawaban yang terbuka
-<!-- sha256:abed9b3dc3a7 -->
+<!-- sha256:f50647be809a -->
 
 Aplikasi Laravel mengenkripsi jawaban route yang ada di daftar nama
 route-nya; route lain menjawab terbuka, dan client-nya mengandalkan hal itu
@@ -308,7 +308,7 @@ apa pun.
 Putuskan berdasarkan route, lewat namanya dengan `routeIs` atau lewat
 template-nya (`request.route?.path`, misalnya `/api/posts/{id}`), jangan
 berdasarkan path seperti yang dikirim client (`request.path`):
-`/api/posts/7/` dan `/api//posts/7` juga sampai ke `posts.show`, sehingga
+`/api/posts/7/` dan `/api/posts/%37` juga sampai ke `posts.show`, sehingga
 pemeriksaan path yang tidak memperhitungkannya membiarkan jawabannya
 terbuka. Jawaban yang tidak berasal dari route bernama dihitung sebagai
 tanpa nama: `router.fallback` tanpa `.name(...)`, dan, bila `teobiefy`

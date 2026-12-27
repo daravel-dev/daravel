@@ -99,6 +99,12 @@ outside a request.
   such a value. `{any*}` takes the rest of the path without a constraint.
   Where several parameters of one route allow a slash, one of them takes
   the extra segments, the first for which the constraints hold.
+- A path is taken as the client wrote it. Slashes at its end make no
+  difference (`/posts/` is `/posts`); an empty segment before its end does, as
+  in Laravel: `//posts` and `/posts//42` are a 404, unless a route takes the
+  rest of the path. A target with a segment `.` or `..`, also one written
+  `%2e`, is answered with 400 before anything runs: a client resolves those
+  itself before it sends them.
 - Which route answers does not depend on the order alone, as it does in
   Laravel. In each segment fixed text goes before a parameter, a parameter
   of one segment before one that takes several, and that before

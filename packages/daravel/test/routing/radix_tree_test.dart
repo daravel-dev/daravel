@@ -48,10 +48,12 @@ void main() {
     expect(tree.lookup('/users/new'), isNull);
   });
 
-  test('supports colon syntax and normalizes slashes', () {
+  test('supports colon syntax and slashes at the end', () {
     final tree = RadixTree<String>()..insert('posts/:slug/', 'post');
     expect(tree.lookup('/posts/hello-world/')!.params['slug'], 'hello-world');
-    expect(tree.lookup('//posts//hello')!.params['slug'], 'hello');
+    expect(tree.lookup('/posts/hello//')!.params['slug'], 'hello');
+    expect(tree.lookup('//posts/hello'), isNull);
+    expect(tree.lookup('/posts//hello'), isNull);
     expect(tree.lookup('/posts'), isNull);
     expect(tree.lookup('/posts/a/b'), isNull);
   });

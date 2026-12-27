@@ -289,7 +289,7 @@ route without a name matches nothing.
 
 Decide on the route, by its name through `routeIs` or by its template
 (`request.route?.path`, such as `/api/posts/{id}`), never on the path as
-the client sent it (`request.path`): `/api/posts/7/` and `/api//posts/7`
+the client sent it (`request.path`): `/api/posts/7/` and `/api/posts/%37`
 reach `posts.show` as well, so a test of the path that does not expect them
 leaves their answers in clear. An answer that no named route gave counts
 as unnamed: a `router.fallback` without `.name(...)`, and, where

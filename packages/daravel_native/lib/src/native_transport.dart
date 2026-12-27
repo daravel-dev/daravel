@@ -14,6 +14,7 @@ import 'package:relic_core/relic_core.dart' as relic;
 import 'package:relic_native/relic_native.dart' as rn;
 
 import 'preflight.dart';
+import 'request_path.dart';
 import 'version.dart';
 
 /// The native HTTP engine (`DARAVEL_ENGINE=native`, experimental, #762): a
@@ -284,11 +285,8 @@ final class _NativeExchange implements daravel.ServerTransportExchange {
 
   @override
   Uri get target {
-    // `Uri` would read a `\` in the path as a `/`. One that ends the host
-    // relic refuses itself.
-    if (_wire.target.path.contains(r'\')) {
-      throw const FormatException('A path has no backslash');
-    }
+    // A `\` that ends the host relic refuses itself.
+    checkRequestPath(_wire.target.path);
     return _wire.url;
   }
 

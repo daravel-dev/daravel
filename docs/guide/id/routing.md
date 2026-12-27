@@ -82,7 +82,7 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
 `request()` di Laravel; nilainya `null` di luar request.
 
 ## Fitur route
-<!-- sha256:ffb763468cc4 -->
+<!-- sha256:d14547e723a3 -->
 
 - Verb: `get`, `post`, `put`, `patch`, `delete`, `options`, `any`,
   `match([...])`, `redirect`, `permanentRedirect`, `fallback`.
@@ -107,6 +107,12 @@ dalam rantai pemanggilannya (sebuah helper, sebuah observer), seperti
   batasan. Bila beberapa parameter dalam satu route mengizinkan garis
   miring, salah satunya mengambil segmen lebihnya: yang pertama yang membuat
   semua batasan terpenuhi.
+- Path diterima seperti yang ditulis client. Garis miring di akhir tidak
+  berpengaruh (`/posts/` sama dengan `/posts`), tetapi segmen kosong sebelum
+  akhir path berpengaruh, seperti di Laravel: `//posts` dan `/posts//42`
+  dijawab 404, kecuali ada route yang mengambil sisa path. Target dengan
+  segmen `.` atau `..`, juga yang ditulis `%2e`, dijawab 400 sebelum apa pun
+  dijalankan: client menyelesaikannya sendiri sebelum mengirim.
 - Route mana yang menjawab tidak hanya bergantung pada urutan, berbeda
   dengan Laravel. Di setiap segmen, teks tetap didahulukan dari parameter,
   parameter satu segmen dari parameter yang mengambil beberapa segmen, dan

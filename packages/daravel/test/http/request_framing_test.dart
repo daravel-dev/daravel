@@ -693,6 +693,46 @@ void main() {
       }
     });
 
+    test('a target is refused for a segment that Uri resolves, however it is '
+        'written and cut', () {
+      const parts = ['/', '.', '%2e', '%2E', '%', '2', 'e', 'a', ';', '?'];
+      const seed = 135;
+      final random = Random(seed);
+      var refused = 0, served = 0;
+      for (var round = 0; round < 20000; round++) {
+        final target =
+            '${random.nextInt(8) == 0 ? 'http://h' : ''}/'
+            '${[for (var n = random.nextInt(9); n > 0; n--) parts[random.nextInt(parts.length)]].join()}';
+        final path = target.split('?').first.replaceFirst('http://h', '');
+        final expected = path
+            .replaceAll(RegExp('%2e', caseSensitive: false), '.')
+            .split('/')
+            .any((segment) => segment == '.' || segment == '..');
+        final head = 'GET $target HTTP/1.1\r\nHost: a\r\n\r\n';
+        final handed = handOn(head, [random.nextInt(head.length + 1)]);
+        expect(
+          handed.contains('${RequestFraming.marker}: host\r\n'),
+          expected,
+          reason: 'seed $seed, round $round: $target',
+        );
+        expected ? refused++ : served++;
+        // What is served, Uri reads as it was written, but for the case of
+        // an escape and a `%` that begins none, which it escapes.
+        if (!expected && Uri.tryParse(target) != null) {
+          String plain(String text) =>
+              text.toUpperCase().replaceAll('%25', '%').replaceAll('%2E', '.');
+          expect(
+            plain(Uri.parse('http://h$path').path),
+            plain(path),
+            reason: target,
+          );
+        }
+      }
+      // Neither side of the comparison stood empty.
+      expect(refused, greaterThan(2000));
+      expect(served, greaterThan(2000));
+    });
+
     test('a head that is held back is not held without an end', () {
       final framing = RequestFraming();
       final line = latin1.encode('X-Long: ${'a' * 65000}\r\n');

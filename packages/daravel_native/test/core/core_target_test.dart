@@ -31,6 +31,41 @@ void main() {
     expect('${coreTarget('/%C3%83%C2%A9')}', '/%C3%83%C2%A9');
   });
 
+  test('a dot segment is refused before the query and kept in it', () {
+    for (final target in [
+      '/a/../b',
+      '/a/./b',
+      '/a/..',
+      '/a/.',
+      '/..',
+      '/.',
+      '..',
+      '//../a',
+      '/a/%2e%2E/b',
+      '/a/.%2e/b',
+      '/a/%2E',
+      '/a/..?b=c',
+      '/a/..#b',
+      'http://a/b/../c',
+      'http://a/%2e%2e',
+    ]) {
+      expect(() => coreTarget(target), throwsFormatException, reason: target);
+    }
+    for (final (target, path) in [
+      ('/a?b=/../c', '/a'),
+      ('/...', '/...'),
+      ('/.well-known/a', '/.well-known/a'),
+      ('/a../b', '/a../b'),
+      ('/..a', '/..a'),
+      ('/%2e%2e%2e', '/...'),
+      ('/a/..%2Fb', '/a/..%2Fb'),
+      ('/a/%252e%252e/b', '/a/%252e%252e/b'),
+      ('http://a.b/c', '/c'),
+    ]) {
+      expect(coreTarget(target).path, path, reason: target);
+    }
+  });
+
   test('two slashes at the start are a path', () {
     expect(coreTarget('//x/y').path, '//x/y');
     expect(coreTarget('//x/y').hasAuthority, isFalse);
