@@ -1714,6 +1714,9 @@ final class ServerEngine {
   /// goes on taking it. `dart:io` hands Windows no more at once either.
   static const int _part = 64 << 10;
 
+  /// How often it is looked at whether its client takes it.
+  static const Duration _look = Duration(milliseconds: 250);
+
   /// Takes the body of [httpRequest] off `dart:io` and throws it away, or
   /// returns `null` for a request without a body: one without
   /// `Transfer-Encoding` that declares a length of 0 or no length at all, as
@@ -1829,15 +1832,23 @@ final class ServerEngine {
 
     var isWritten = false;
     var hasSentAll = false;
-    // How long the client has taken nothing. Looked at each second at least,
-    // for the server may stop meanwhile.
+    // How long the client has taken nothing. Looked at again and again, for the
+    // server may stop meanwhile.
     final still = Stopwatch();
+    var reached = 0;
     void look() {
+      // A stop waits for nobody once the system has all of the response.
+      final now = isWritten && _stopping ? null : connection?.reached;
+      if (now != null && now.bytes > reached) {
+        reached = now.bytes;
+        still.reset();
+      }
+      final hasIt = isWritten && (now?.isAll ?? true);
       final idle = options.idleTimeout;
-      final most = isWritten || _stopping || idle < _linger ? _linger : idle;
+      final most = hasIt || _stopping || idle < _linger ? _linger : idle;
       final left = most - still.elapsed;
       if (left > Duration.zero) {
-        timer = Timer(left < _linger ? left : _linger, look);
+        timer = Timer(left < _look ? left : _look, look);
       } else {
         end();
       }
@@ -1900,7 +1911,7 @@ final class ServerEngine {
       rethrow;
     }
     still.start();
-    look();
+    timer = Timer(_look, look);
     final gone = closed.future.whenComplete(() {
       connection?.giveUp();
       socket.destroy();

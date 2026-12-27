@@ -47,8 +47,8 @@ void main() {
               })
               ..post(
                 '/large',
-                (_) => Response.bytes(
-                  Uint8List(size),
+                (request) => Response.bytes(
+                  Uint8List(int.parse(request.query['size'] ?? '$size')),
                   contentType: 'application/octet-stream',
                 ),
               );
@@ -133,6 +133,30 @@ void main() {
       });
     }
 
+    test('gets the whole of it from a server that stops, also when it reads so '
+        'slowly that the buffer of the system hides it', () async {
+      final port = await serve();
+      final client = await _Client.connect(port, readsOn: false)
+        ..send(
+          'POST /large HTTP/1.1\r\nHost: x\r\n'
+          'Content-Length: 900000\r\n\r\nab',
+        );
+      await _until(() => client.length > 0);
+      final stopping = engine.stop();
+      await client.halfClose();
+      // Some 160 KB in a second. The system asks for more of the answer once a
+      // third of its buffer of megabytes is free.
+      client
+        ..takesAhead(16 << 10)
+        ..resume();
+      await Future<void>.delayed(const Duration(seconds: 3));
+      client.takesAhead(1 << 20);
+      await client.ended;
+      expect(client.length, greaterThan(size));
+      await stopping;
+      expect(ends(), {'answered': 1});
+    }, testOn: 'linux');
+
     for (final (what, idle, leave) in [
       (
         'reads nothing more: it is let go after the idle timeout',
@@ -192,6 +216,43 @@ void main() {
       }, testOn: 'linux');
     }
   });
+
+  for (final stops in [false, true]) {
+    test(
+      'a client that is still sending and needs more than a second for an '
+      'answer that the system took at once: '
+      '${stops ? 'a stop does not wait for it' : 'it gets all of it'}',
+      () async {
+        const size = 400000;
+        final client = await _Client.connect(await serve(), readsOn: false)
+          ..takesAhead(16 << 10)
+          ..send(
+            'POST /large?size=$size HTTP/1.1\r\nHost: x\r\n'
+            'Content-Length: 900000\r\n\r\nab',
+          );
+        await _until(() => client.length > 0);
+        // Not more often: through so small a window the system sends some 32 KB
+        // whenever it has heard nothing for 200 ms.
+        final sending = Timer.periodic(
+          const Duration(milliseconds: 600),
+          (_) => client.send('c'),
+        );
+        addTearDown(sending.cancel);
+        final watch = Stopwatch()..start();
+        client.resume();
+        if (stops) {
+          await engine.stop();
+        }
+        await client.ended;
+        if (stops) {
+          expect(watch.elapsed, lessThan(const Duration(milliseconds: 2400)));
+        } else {
+          expect(client.length, greaterThan(size));
+        }
+      },
+      testOn: 'linux',
+    );
+  }
 
   group('the last thing a server does is to write', () {
     const post =
@@ -455,6 +516,9 @@ final class _Client {
 
   /// Sends no more, once all is sent.
   Future<void> halfClose() => _socket.close();
+
+  /// How much its system takes that it has not read yet.
+  void takesAhead(int bytes) => shrinkReceiveBuffer(_socket, bytes);
 
   void pause() => _reading.pause();
 

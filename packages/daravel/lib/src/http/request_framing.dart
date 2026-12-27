@@ -1268,24 +1268,43 @@ final class RequestFramingSocket extends Stream<Uint8List>
   bool? _askedMore;
 
   bool get _waitsInSystem {
-    if (!Platform.isLinux) {
+    final info = _info;
+    if (info == null) {
       return false;
     }
+    // `tcpi_bytes_received`, with the end of the client's side as one more:
+    // it has come in the state `CLOSE_WAIT`.
+    final came = info.getUint64(128, Endian.host);
+    return came - (info.getUint8(0) == _closeWait ? 1 : 0) > _bytes;
+  }
+
+  /// How many bytes have reached the client (`tcpi_bytes_acked`), and whether
+  /// that is all once the server has closed its side. Only Linux tells, whose
+  /// own buffer takes megabytes that a slow client gets for seconds.
+  ({int bytes, bool isAll})? get reached => switch (_info) {
+    final info? => (
+      bytes: info.getUint64(120, Endian.host),
+      isAll: info.getUint8(0) != _finWait1,
+    ),
+    null => null,
+  };
+
+  ByteData? get _info {
+    if (!Platform.isLinux) {
+      return null;
+    }
     try {
-      final info = ByteData.sublistView(
+      return ByteData.sublistView(
         _inner.getRawOption(RawSocketOption(_tcp, _tcpInfo, Uint8List(136))),
       );
-      // `tcpi_bytes_received`, with the end of the client's side as one more:
-      // it has come in the state `CLOSE_WAIT`.
-      final came = info.getUint64(128, Endian.host);
-      return came - (info.getUint8(0) == _closeWait ? 1 : 0) > _bytes;
     } on Object {
-      return false; // No TCP, an older system, or the socket is gone.
+      return null; // No TCP, an older system, or the socket is gone.
     }
   }
 
   static const int _tcp = 6;
   static const int _tcpInfo = 11;
+  static const int _finWait1 = 4;
   static const int _closeWait = 8;
 
   /// The answer to its request is being written, and nobody waits for that:
