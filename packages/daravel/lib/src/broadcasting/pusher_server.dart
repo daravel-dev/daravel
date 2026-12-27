@@ -732,14 +732,14 @@ final class PusherServer {
     });
   }
 
-  /// `GET /apps/{id}/channels?filter_by_prefix=&info=user_count`.
+  /// `GET /apps/{id}/channels?filter_by_prefix=&info=user_count,subscription_count`.
   Future<Response> channels(Request request, String appId) async {
     final (app, refused) = await _verify(request, appId);
     if (refused != null) {
       return refused;
     }
     final prefix = request.query['filter_by_prefix'] ?? '';
-    final userCount = (request.query['info'] ?? '').contains('user_count');
+    final wanted = (request.query['info'] ?? '').split(',');
     final scoped = topicOf(app, prefix);
     final counts =
         (await _call(ListChannels(scoped)))! as Map<Object?, Object?>;
@@ -750,12 +750,13 @@ final class PusherServer {
         continue;
       }
       final name = channelOf(topic);
-      out[name] = userCount && name.startsWith('presence-')
-          ? {
-              'user_count':
-                  ((await _call(DescribeChannel(topic)))! as Map)['user_count'],
-            }
-          : <String, Object?>{};
+      out[name] = <String, Object?>{
+        if (wanted.contains('subscription_count'))
+          'subscription_count': counts[topic],
+        if (wanted.contains('user_count') && name.startsWith('presence-'))
+          'user_count':
+              ((await _call(DescribeChannel(topic)))! as Map)['user_count'],
+      };
     }
     return Response.json({'channels': out});
   }

@@ -791,6 +791,30 @@ void main() {
     await client.close();
   });
 
+  test('the list of channels has their subscription_count', () async {
+    final a = await connect();
+    final b = await connect();
+    await a.subscribe('news');
+    await b.subscribe('news');
+    await b.subscribe('sport');
+    Future<Object?> channels(String info) async => jsonDecode(
+      (await api(
+        'GET',
+        '/apps/$appId/channels',
+        null,
+        query: {'info': info},
+      )).$2,
+    );
+    expect(await channels('subscription_count,user_count'), {
+      'channels': {
+        'news': {'subscription_count': 2},
+        'sport': {'subscription_count': 1},
+      },
+    });
+    await a.close();
+    await b.close();
+  });
+
   test('socket_id leaves the sender out (toOthers)', () async {
     final a = await connect();
     final b = await connect();
