@@ -72,6 +72,11 @@ final class RedisChannelState implements ChannelState {
   /// again with their heartbeats.
   int _unsure = 0;
 
+  /// Whether a [RedisBroadcastRelay] hands the servers what this publishes. An
+  /// application may have another relay beside this state: then the server that
+  /// asked tells them.
+  bool _relayed = false;
+
   /// When the last heartbeat that arrived was sent (wall clock).
   DateTime? _leased;
 
@@ -259,7 +264,7 @@ return had
     for (final MapEntry(key: socket, value: present) in some) {
       if (present.left) {
         final left = await _leave(channel, socket, present);
-        if (left['removed'] case final String userId) {
+        if (left case (removed: final userId?, told: false)) {
           await client.publish(
             _topic,
             _memberEvent('removed', channel, {'user_id': userId}),
@@ -298,20 +303,21 @@ end
   });
 
   /// What the relay publishes when a user comes to or leaves [topic], to
-  /// everybody. Another application's topic is `<app id>:<channel>`, and
-  /// its clients know the channel alone.
+  /// everybody but the connection [except]. Another application's topic is
+  /// `<app id>:<channel>`, and its clients know the channel alone.
   static String _memberEvent(
     String what,
     String topic,
-    Map<String, Object?> data,
-  ) {
+    Map<String, Object?> data, {
+    String except = '',
+  }) {
     final frame = jsonEncode({
       'event': 'pusher_internal:member_$what',
       'data': jsonEncode(data),
       'channel': topic.substring(topic.indexOf(':') + 1),
     });
     // No server's own: each one hands it to its clients, this one too.
-    return jsonEncode({'o': '', 'c': topic, 'f': '\n$frame'});
+    return jsonEncode({'o': '', 'c': topic, 'f': '$except\n$frame'});
   }
 
   String get _topic => '${prefix}daravel:broadcast';
@@ -463,8 +469,10 @@ end
   }
 
   /// Every connection of [channel], of dead servers too.
-  Future<List<_Member>> _entries(String channel) async {
-    final reply = (await client.command(['HGETALL', _members(channel)]))!;
+  Future<List<_Member>> _entries(String channel) async =>
+      _decode((await client.command(['HGETALL', _members(channel)]))!);
+
+  static List<_Member> _decode(Object reply) {
     final fields = reply is Map
         ? [
             for (final e in reply.entries) ...[e.key, e.value],
@@ -543,12 +551,14 @@ end
       (await _read(channel)).$1;
 
   /// [_live], and the servers that stopped beating, whose connections are
-  /// dropped with [bury], or when this server may ([_mayBury]).
+  /// dropped with [bury], or when this server may ([_mayBury]). Of [entries]
+  /// when they were read already.
   Future<(List<_Member>, Set<String>)> _read(
     String channel, {
     bool bury = false,
+    List<_Member>? entries,
   }) async {
-    final members = await _entries(channel);
+    final members = entries ?? await _entries(channel);
     final dead = await _silent(
       ({for (final m in members) m.server}..remove(_life)).toList(),
     );
@@ -658,6 +668,65 @@ end
 return {1, previous}
 ''');
 
+  /// A user as an entry has them (`u`), to find those of one without decoding
+  /// all of them.
+  static String _inEntry(String userId) => '"u":${jsonEncode(userId)}';
+
+  /// A presence join without a limit, in one step for whoever looks: the entry
+  /// is written, and when the user had none, everybody is told (PUBLISH).
+  /// Returns whether that was so, and the entries there were before.
+  ///
+  /// KEYS: see [_listed]. ARGV: the channel, the socket, the user, the user as
+  /// [_inEntry], the entry, the topic and the message.
+  static final RedisScript _joinPresence = RedisScript('''
+local before, new = redis.call('HGETALL', KEYS[1]), 1
+for i = 2, #before, 2 do
+  if string.find(before[i], ARGV[4], 1, true) then
+    local ok, member = pcall(cjson.decode, before[i])
+    if ok and type(member) == 'table' and member.u == ARGV[3] then
+      new = 0
+      break
+    end
+  end
+end
+redis.call('HSET', KEYS[1], ARGV[2], ARGV[5])
+if KEYS[2] then
+  redis.call('SADD', KEYS[2], ARGV[1])
+end
+if new == 1 then
+  redis.call('PUBLISH', ARGV[6], ARGV[7])
+end
+return {new, before}
+''');
+
+  /// A connection leaves, in one step for whoever looks: the entry is dropped,
+  /// and when the user has none left, everybody is told. Returns whether the
+  /// channel holds any connection, and the servers of the user's others.
+  ///
+  /// KEYS: see [_listed]. ARGV: the channel, the socket, and with a user those
+  /// of [_joinPresence] without the entry.
+  static final RedisScript _dropEntry = RedisScript('''
+redis.call('HDEL', KEYS[1], ARGV[2])
+local reply = {redis.call('EXISTS', KEYS[1])}
+if ARGV[3] then
+  for _, raw in ipairs(redis.call('HVALS', KEYS[1])) do
+    if string.find(raw, ARGV[4], 1, true) then
+      local ok, member = pcall(cjson.decode, raw)
+      if ok and type(member) == 'table' and member.u == ARGV[3] then
+        reply[#reply + 1] = tostring(member.s)
+      end
+    end
+  end
+  if #reply == 1 then
+    redis.call('PUBLISH', ARGV[5], ARGV[6])
+  end
+end
+if KEYS[2] and reply[1] == 0 then
+  redis.call('SREM', KEYS[2], ARGV[1])
+end
+return reply
+''');
+
   static Map<String, Object?> _users(List<_Member> members) => {
     for (final m in members)
       if (m.userId != null) m.userId!: m.userInfo,
@@ -675,7 +744,11 @@ return {1, previous}
           (args['max_members'] as num?)?.toInt() ?? 0,
         );
       case 'leave':
-        return _leave(args['channel']! as String, args['socket']! as String);
+        final (:removed, :told) = await _leave(
+          args['channel']! as String,
+          args['socket']! as String,
+        );
+        return {'removed': removed, if (told && _relayed) 'relayed': true};
       case 'channel':
         final members = await _live(args['channel']! as String);
         return {
@@ -739,6 +812,7 @@ return {1, previous}
     // Not to be put back as it was, while it is written anew.
     _forget(channel, socket);
     var added = false;
+    var relayed = false;
     while (true) {
       final losses = _losses;
       final joined = await _write(
@@ -753,8 +827,9 @@ return {1, previous}
         return joined;
       }
       added = added || joined['added'] == true;
+      relayed = relayed || joined['relayed'] == true;
       if (losses == _losses) {
-        return {...joined, 'added': added};
+        return {...joined, 'added': added, if (relayed) 'relayed': true};
       }
       // This server was taken for dead as the entry was on its way, and did
       // not know of it as it put the others back: written again.
@@ -777,57 +852,102 @@ return {1, previous}
   ) async {
     // A connection subscribing again replaces its entry (HSET), and is not
     // announced again, as in Reverb.
-    final Object? previous;
-    final _Present present;
     if (userId != null && maxMembers > 0) {
-      // A new user past the limit is refused, nothing written. The count and
-      // the write are one script, so joins at once, on any server, cannot
-      // both take the last place.
-      final (_, dead) = await _read(channel);
-      final order = (await client.command(['INCR', _sequence]))! as int;
-      present = _Present(userId, userInfo, order);
-      final reply =
-          (await _listed(
-                channel,
-                (keys) => client.eval(
-                  _joinCapped,
-                  keys: keys,
-                  args: [
-                    channel,
-                    socket,
-                    userId,
-                    maxMembers,
-                    _entry(present),
-                    ...dead,
-                  ],
-                ),
-              ))!
-              as List;
-      if (reply.first == 0) {
-        return {'full': true, 'added': false, 'members': null};
-      }
-      previous = reply.length > 1 ? reply[1] : null;
-    } else {
-      final Object? order;
-      (previous, order) = await (
-        client.command(['HGET', _members(channel), socket]),
-        client.command(['INCR', _sequence]),
-      ).wait;
-      present = _Present(userId, userInfo, order! as int);
+      return _writeCapped(channel, socket, userId, userInfo, maxMembers);
+    }
+    final order = (await client.command(['INCR', _sequence]))! as int;
+    final present = _Present(userId, userInfo, order);
+    final entry = _entry(present);
+    if (userId == null) {
       await _listedBeside(
         channel,
-        () => client.command([
-          'HSET',
-          _members(channel),
-          socket,
-          _entry(present),
-        ]),
+        () => client.command(['HSET', _members(channel), socket, entry]),
       );
-    }
-    (_present[channel] ??= {})[socket] = present;
-    if (userId == null) {
+      (_present[channel] ??= {})[socket] = present;
       return {'added': false, 'members': null};
     }
+    final [Object? told, Object? entries] =
+        (await _listed(
+              channel,
+              (keys) => client.eval(
+                _joinPresence,
+                keys: keys,
+                args: [
+                  channel,
+                  socket,
+                  userId,
+                  _inEntry(userId),
+                  entry,
+                  _topic,
+                  _memberEvent('added', channel, {
+                    'user_id': userId,
+                    'user_info': ?userInfo,
+                  }, except: socket),
+                ],
+              ),
+            ))!
+            as List;
+    (_present[channel] ??= {})[socket] = present;
+    final before = _decode(entries!);
+    final (members, _) = await _read(
+      channel,
+      entries: [
+        for (final member in before)
+          if (member.socket != socket) member,
+        _Member.decode(socket, entry),
+      ],
+    );
+    return {
+      // The user's first connection on any server. One whose others are all on
+      // servers that are silent, and do not count, is told by who asked.
+      'added':
+          told == 1 ||
+          ![
+            for (final member in members)
+              if (member.socket != socket) member,
+            for (final member in before)
+              if (member.socket == socket) member,
+          ].any((member) => member.userId == userId),
+      if (told == 1 && _relayed) 'relayed': true,
+      'members': _users(members),
+    };
+  }
+
+  Future<Map<String, Object?>> _writeCapped(
+    String channel,
+    String socket,
+    String userId,
+    Object? userInfo,
+    int maxMembers,
+  ) async {
+    // A new user past the limit is refused, nothing written. The count and the
+    // write are one script, so joins at once, on any server, cannot both take
+    // the last place.
+    final (_, dead) = await _read(channel);
+    final order = (await client.command(['INCR', _sequence]))! as int;
+    final present = _Present(userId, userInfo, order);
+    final reply =
+        (await _listed(
+              channel,
+              (keys) => client.eval(
+                _joinCapped,
+                keys: keys,
+                args: [
+                  channel,
+                  socket,
+                  userId,
+                  maxMembers,
+                  _entry(present),
+                  ...dead,
+                ],
+              ),
+            ))!
+            as List;
+    if (reply.first == 0) {
+      return {'full': true, 'added': false, 'members': null};
+    }
+    final previous = reply.length > 1 ? reply[1] : null;
+    (_present[channel] ??= {})[socket] = present;
     final members = await _live(channel);
     return {
       // The user's first connection on any server: the first in join order,
@@ -843,7 +963,9 @@ return {1, previous}
     };
   }
 
-  Future<Map<String, Object?>> _leave(
+  /// Drops the connection. The user whose last one it was ([removed]), and
+  /// whether everybody was told.
+  Future<({String? removed, bool told})> _leave(
     String channel,
     String socket, [
     _Present? leaving,
@@ -852,30 +974,53 @@ return {1, previous}
     // with those of a server taken for dead, or by a try whose answer was
     // lost, and the clients may show the user still.
     final known = (leaving ?? _present[channel]?[socket])?..left = true;
-    final raw = await client.command(['HGET', _members(channel), socket]);
-    if (raw is! String && known == null) {
-      return {'removed': null};
+    final String? userId;
+    if (known != null) {
+      userId = known.userId;
+    } else {
+      // Written by a join whose answer was lost, or not at all.
+      final raw = await client.command(['HGET', _members(channel), socket]);
+      if (raw is! String) {
+        return (removed: null, told: false);
+      }
+      userId = _Member.decode(socket, raw).userId;
     }
-    if (raw is String) {
-      await client.command(['HDEL', _members(channel), socket]);
-    }
-    final members = await _live(channel);
-    if (members.isEmpty) {
+    final keys = [_members(channel), _channels];
+    final [Object? occupied, ...others] =
+        (await client.eval(
+              _dropEntry,
+              keys: _together(keys) ? keys : keys.sublist(0, 1),
+              args: [
+                channel,
+                socket,
+                if (userId != null) ...[
+                  userId,
+                  _inEntry(userId),
+                  _topic,
+                  _memberEvent('removed', channel, {
+                    'user_id': userId,
+                  }, except: socket),
+                ],
+              ],
+            ))!
+            as List;
+    if (occupied == 0 && !_together(keys)) {
       await _unlist(channel);
     }
     if (identical(_present[channel]?[socket], known)) {
       _forget(channel, socket); // unless the socket subscribed again since
     }
-    final userId = raw is String
-        ? _Member.decode(socket, raw).userId
-        : known?.userId;
-    return {
-      // The user's last connection on any server.
-      'removed': userId != null && !members.any((m) => m.userId == userId)
-          ? userId
-          : null,
-    };
+    // The user's last connection on any server. One whose others are all on
+    // servers that are silent, and do not count, is told by who asked.
+    return userId == null || await _anyLives({...others.cast<String>()})
+        ? (removed: null, told: false)
+        : (removed: userId, told: others.isEmpty);
   }
+
+  /// Whether one of [servers] is not silent.
+  Future<bool> _anyLives(Set<String> servers) async =>
+      servers.contains(_life) ||
+      (await _silent(servers.toList())).length < servers.length;
 }
 
 /// A connection on a channel, as [RedisChannelState] keeps it.
@@ -928,7 +1073,9 @@ final class _Member {
 /// hands it to its own connections. At most once, as Pub/Sub is.
 final class RedisBroadcastRelay implements ReconnectingRelay {
   /// Relays broadcasts between servers through Redis pub/sub.
-  RedisBroadcastRelay(this.client, {required this.state, this.prefix = ''});
+  RedisBroadcastRelay(this.client, {required this.state, this.prefix = ''}) {
+    state._relayed = prefix == state.prefix;
+  }
 
   /// The Redis connection.
   final RedisClient client;

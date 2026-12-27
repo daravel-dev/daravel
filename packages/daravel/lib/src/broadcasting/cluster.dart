@@ -20,6 +20,10 @@ import 'broadcast_config.dart';
 /// coordinator (one server, every isolate) or the database
 /// ([DatabaseChannelState], several servers). The operations and their
 /// results are the coordinator's `ChannelMembershipService`'s.
+///
+/// A state may tell the servers itself, as it changes the list, that a user
+/// joined or left: through the relay, this server too, and with `relayed: true`
+/// in its answer. The server then sends the others nothing.
 abstract interface class ChannelState {
   /// Runs [op] with [args] on the shared state.
   Future<Object?> call(String op, Map<String, Object?> args);

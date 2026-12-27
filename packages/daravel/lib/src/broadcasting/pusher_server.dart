@@ -139,6 +139,13 @@ final class PusherServer {
   @visibleForTesting
   Duration relayWait = const Duration(seconds: 5);
 
+  /// Whether nothing comes through the relay now.
+  bool get _relayAway => switch (relay) {
+    null => true,
+    ReconnectingRelay(:final away) => away,
+    _ => false,
+  };
+
   /// The wait for a relay that is away, which every subscription shares: one
   /// that comes when it is over goes on at once.
   Future<void>? _waiting;
@@ -295,12 +302,13 @@ final class PusherServer {
   /// One frame, encoded once, to every connection on [topic] ([topicOf])
   /// but [except]: `<socket id>\n<frame>`. A cache channel also keeps it
   /// for the next subscribers, unless [internal] (member_added and
-  /// _removed).
+  /// _removed). When it is [relayed] the other servers have it already.
   Future<void> _send(
     String topic,
     Map<String, Object?> frame,
     String? except, {
     bool internal = false,
+    bool relayed = false,
   }) async {
     final text = jsonEncode(frame);
     if (!internal && isCacheChannel(channelOf(topic))) {
@@ -309,7 +317,9 @@ final class PusherServer {
     final envelope = '${except ?? ''}\n$text';
     final watch = Stopwatch()..start();
     await _broadcaster.publish(topic, envelope);
-    await relay?.send(topic, envelope);
+    if (!relayed) {
+      await relay?.send(topic, envelope);
+    }
     observer.published(appOf(topic), watch.elapsed);
   }
 
@@ -1662,7 +1672,7 @@ final class _Connection {
       if (joined['announced'] == true) {
         _server.observer.published(_app.id, watch.elapsed);
       } else if (joined['added'] == true) {
-        await _sendJoined(channel, userId, userInfo);
+        await _sendJoined(channel, userId, userInfo, joined);
       }
       return;
     }
@@ -1734,18 +1744,26 @@ final class _Connection {
     if (joined['announced'] == true) {
       _server.observer.published(_app.id, watch.elapsed);
     } else if (joined['added'] == true) {
-      await _sendJoined(channel, userId, userInfo);
+      await _sendJoined(channel, userId, userInfo, joined);
     }
   }
 
-  /// Tells the others on [channel] that [userId] joined.
-  Future<void> _sendJoined(String channel, String? userId, Object? userInfo) =>
-      _server._send(
-        _topic(channel),
-        _memberAdded(channel, userId, userInfo),
-        id,
-        internal: true,
-      );
+  /// Tells the others on [channel] that [userId] joined. When the state has
+  /// told every server ([joined]: `relayed`), this one all the same, so its
+  /// clients know the user before they hear anything of them: what comes
+  /// through the relay as well is not told twice.
+  Future<void> _sendJoined(
+    String channel,
+    String? userId,
+    Object? userInfo,
+    Map<Object?, Object?> joined,
+  ) => _server._send(
+    _topic(channel),
+    _memberAdded(channel, userId, userInfo),
+    id,
+    internal: true,
+    relayed: joined['relayed'] == true,
+  );
 
   static Map<String, Object?> _memberAdded(
     String channel,
@@ -1801,14 +1819,24 @@ final class _Connection {
       return;
     }
     final removed = left['removed'];
-    if (removed != null) {
-      await _server._send(
-        topic,
-        _memberRemoved(channel, removed),
-        id,
-        internal: true,
-      );
+    if (removed == null) {
+      return;
     }
+    final relayed = left['relayed'] == true;
+    if (relayed && !_server._relayAway) {
+      // The state has told every server, and this one hears it through the
+      // relay: in the order of the changes, not in front of one that is on
+      // its way.
+      _server.observer.published(_app.id, watch.elapsed);
+      return;
+    }
+    await _server._send(
+      topic,
+      _memberRemoved(channel, removed),
+      id,
+      internal: true,
+      relayed: relayed,
+    );
   }
 
   /// Tries once more to leave [channel], after a [_leave] that failed. A

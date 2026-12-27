@@ -170,18 +170,19 @@ void _suite(String url, {required bool cluster}) {
       await silence('a');
       expect(await users(b), isEmpty);
       expect(await b.call('channels', {}), isEmpty);
-      expect(await heard(), ['-7']);
+      expect(await heard(), ['+7', '+8', '-8', '-7']);
+      told.clear();
       await a.beat();
       expect(await users(b), ['7']);
       expect(await b.call('channels', {}), {_room: 2, 'news': 1});
-      expect(await heard(), ['-7', '+7']);
+      expect(await heard(), ['+7']);
       await a.beat();
       await a.beat();
       // Told once more, of which a client that knows them does not hear.
-      expect(await heard(), ['-7', '+7', '+7']);
+      expect(await heard(), ['+7', '+7']);
       expect(await leave(a, '7.1'), {'removed': null});
       expect(await leave(a, '7.2'), {'removed': '7'});
-      expect(await heard(), ['-7', '+7', '+7']);
+      expect(await heard(), ['+7', '+7', '-7']);
     });
 
     test('puts its members back when Redis lost them all', () async {
@@ -243,7 +244,7 @@ void _suite(String url, {required bool cluster}) {
       );
       await a.beat();
       expect(await users(a), unorderedEquals(['7', '8']));
-      expect(await heard(), ['+7']);
+      expect(await heard(), ['+7', '+8', '+7']);
     });
 
     test('keeps the members who joined before its first heartbeat', () async {
@@ -271,14 +272,16 @@ void _suite(String url, {required bool cluster}) {
       test('says that a member left who was dropped before the join was '
           'answered', () async {
         final (a, proxy) = await server('a');
+        // So that Redis knows the script.
+        await join(a, '9.1', '9', channel: 'presence-other');
         final (b, _) = await steady('b');
         await silence('a');
-        // It has read the members, itself among them.
-        final read = proxy!.hold(RegExp('^HGETALL'), after: true);
+        final written = proxy!.hold(RegExp('^EVAL.*members:'), after: true);
         final joined = join(a, '7.1', '7');
-        await read.reached;
-        await users(b);
-        read.open();
+        await written.reached;
+        expect(await users(b), isEmpty);
+        expect(await heard(), ['+7', '-7']);
+        written.open();
         expect((await joined)['added'], isTrue, reason: 'they are told');
         expect(await leave(a, '7.1'), {'removed': '7'});
         expect(await leave(a, '7.1'), {'removed': null});
@@ -288,7 +291,10 @@ void _suite(String url, {required bool cluster}) {
           'again', () async {
         final (a, proxy) = await server('a');
         await join(a, '7.1', '7');
-        final deleted = proxy!.hold(RegExp('^HDEL'), after: true);
+        // So that Redis knows the script.
+        await join(a, '7.2', '7');
+        await leave(a, '7.2');
+        final deleted = proxy!.hold(RegExp('^EVAL.*members:'), after: true);
         final lost = expectLater(leave(a, '7.1'), throwsA(anything));
         await deleted.reached;
         proxy.drop();
@@ -415,7 +421,7 @@ void _suite(String url, {required bool cluster}) {
     await join(second, '8.1', '8');
     final (b, _) = await steady('b');
     expect(await users(b), ['8']);
-    expect(await heard(), ['-7']);
+    expect(await heard(), ['+7', '-7', '+8']);
   });
 
   test('a server deletes what its earlier life in 1.32 left', () async {
@@ -431,7 +437,7 @@ void _suite(String url, {required bool cluster}) {
     await direct.set('${prefix}daravel:broadcast:server:a', '1');
     await server('a');
     expect(await users(b), ['8']);
-    expect(await heard(), ['-7']);
+    expect(await heard(), ['+8', '-7']);
   });
 
   if (!cluster) {
@@ -441,33 +447,95 @@ void _suite(String url, {required bool cluster}) {
         final (here, proxy) = await server('here');
         final url = await _serve(here, prefix, closing);
         final client = await _Client.connect(url);
-        closing.add(client.close);
-        await client.join(_room, 'watcher');
+        await client.join('watcher');
         final (there, _) = await server('there');
         final again = proxy!.hold(RegExp('^SUBSCRIBE'));
         proxy.drop();
         await again.reached;
         await join(there, '7.1', '7');
         again.open();
-        expect(await client.member(), ('member_added', '7'));
+        await client.hears(['+7']);
       },
     );
 
     test('a client that subscribes while the relay is away is told of who is '
         'there once it is back', () async {
       final (here, proxy) = await server('here');
-      final url = await _serve(here, prefix, closing);
-      final client = await _Client.connect(url);
-      closing.add(client.close);
+      final client = await _Client.connect(await _serve(here, prefix, closing));
       final (there, _) = await server('there');
       final again = proxy!.hold(RegExp('^SUBSCRIBE'));
       proxy.drop();
       await again.reached;
-      final members = client.join(_room, 'watcher');
+      final members = client.join('watcher');
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await join(there, '7.1', '7'); // which the relay does not hear
       again.open();
-      expect(await members, unorderedEquals(['7', 'watcher']));
+      expect(await members, {'7', 'watcher'});
+    });
+
+    group('the clients of every server are told of a change,', () {
+      // Two servers and a client on each that watches. The message of a change
+      // is held where it has a command of its own.
+      late String first;
+      late String second;
+      late _Proxy proxy;
+      late List<_Client> watchers;
+      late RedisChannelState state;
+
+      setUp(() async {
+        final (a, held) = await server('a');
+        final (b, _) = await server('b');
+        proxy = held!;
+        state = b;
+        first = await _serve(a, prefix, closing);
+        second = await _serve(b, prefix, closing);
+        watchers = [
+          for (final url in [first, second]) await _Client.connect(url),
+        ];
+        await watchers.first.join('watcher');
+        await watchers.last.join('watcher');
+      });
+
+      Future<_Client> joins(String url) async {
+        final client = await _Client.connect(url);
+        await client.join('7');
+        return client;
+      }
+
+      Future<void> left(Object? users) async {
+        while ('${await direct.command(['HLEN', '${prefix}daravel:broadcast:members:$_room'])}' !=
+            '$users') {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      }
+
+      test('in the order of the changes', () async {
+        final tab = await joins(first);
+        for (final watcher in watchers) {
+          await watcher.hears(['+7']);
+        }
+        final message = proxy.hold(RegExp('^PUBLISH'));
+        await tab.close();
+        await left(2);
+        await joins(second);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        message.open();
+        for (final watcher in watchers) {
+          await watcher.hears(['+7', '-7', '+7']);
+        }
+        expect(await users(state), unorderedEquals(['watcher', '7']));
+      });
+
+      test(
+        'also when the server that wrote it loses Redis right after',
+        () async {
+          proxy.cut = RegExp('^PUBLISH');
+          final tab = await joins(first);
+          await watchers.last.hears(['+7']);
+          await tab.close();
+          await watchers.last.hears(['+7', '-7']);
+        },
+      );
     });
 
     test('who died with a server is told, also when the one that deletes them '
@@ -479,7 +547,7 @@ void _suite(String url, {required bool cluster}) {
       proxy!.cut = RegExp('^PUBLISH');
       await users(b).then((_) {}, onError: (Object _) {});
       expect(await keys('members:'), isEmpty);
-      expect(await heard(), ['-7']);
+      expect(await heard(), ['+7', '-7']);
     });
 
     test('a server that came back during a search for the dead, and died, is '
@@ -498,7 +566,7 @@ void _suite(String url, {required bool cluster}) {
       await minute(b);
       await minute(b);
       expect(await keys('members:'), isEmpty);
-      expect(await heard(), ['-7']);
+      expect(await heard(), ['+7', '-7']);
     });
 
     test(
@@ -558,63 +626,66 @@ Future<String> _serve(
   return 'ws://127.0.0.1:${http.port}/app/key';
 }
 
-/// A client of [_serve].
+/// A client of [_serve], which shows the members of a channel as pusher-js
+/// does.
 final class _Client {
-  _Client._(this._socket) : _frames = StreamIterator(_socket);
-
-  static Future<_Client> connect(String url) async {
-    final client = _Client._(await WebSocket.connect(url));
-    final data = await client._next('pusher:connection_established');
-    client._id = '${data['socket_id']}';
-    return client;
+  _Client._(this._socket) {
+    _socket.listen((message) {
+      final frame = jsonDecode('$message') as Map<String, Object?>;
+      final data = jsonDecode('${frame['data']}') as Map<String, Object?>;
+      switch ('${frame['event']}'.split(':').last) {
+        case 'connection_established':
+          _established.complete('${data['socket_id']}');
+        case 'subscription_succeeded':
+          final presence = data['presence']! as Map;
+          _joined.complete((presence['ids'] as List).cast<String>().toSet());
+        case 'member_added':
+          told.add('+${data['user_id']}');
+        case 'member_removed':
+          told.add('-${data['user_id']}');
+      }
+    });
   }
+
+  static Future<_Client> connect(String url) async =>
+      _Client._(await WebSocket.connect(url));
 
   final WebSocket _socket;
-  final StreamIterator<Object?> _frames;
-  late final String _id;
+  final Completer<String> _established = Completer();
+  final Completer<Set<String>> _joined = Completer();
 
-  Future<Map<String, Object?>> _next([String? event]) async {
-    expect(
-      await _frames.moveNext().timeout(const Duration(seconds: 5)),
-      isTrue,
-    );
-    final frame = jsonDecode('${_frames.current}') as Map<String, Object?>;
-    if (event != null) {
-      expect(frame['event'], event);
-    }
-    return {
-      ...jsonDecode('${frame['data']}') as Map<String, Object?>,
-      'event': '${frame['event']}'.split(':').last,
-    };
-  }
+  /// Who came (`+7`) and left (`-7`) since it subscribed.
+  final List<String> told = [];
 
-  /// Subscribes to [channel] as [user]; the users on it.
-  Future<Object?> join(String channel, String user) async {
+  /// Subscribes to the presence channel as [user]; the users on it.
+  Future<Set<String>> join(String user) async {
     final channelData = jsonEncode({'user_id': user});
     _socket.add(
       jsonEncode({
         'event': 'pusher:subscribe',
         'data': {
-          'channel': channel,
+          'channel': _room,
           'channel_data': channelData,
           ...PusherSignature.authorizeChannel(
             key: 'key',
             secret: 'secret',
-            socketId: _id,
-            channel: channel,
+            socketId: await _established.future,
+            channel: _room,
             channelData: channelData,
           ),
         },
       }),
     );
-    final data = await _next('pusher_internal:subscription_succeeded');
-    return (data['presence'] as Map?)?['ids'];
+    return _joined.future.timeout(const Duration(seconds: 5));
   }
 
-  /// The next member who came or left.
-  Future<(Object?, Object?)> member() async {
-    final data = await _next();
-    return (data['event'], data['user_id']);
+  /// Completes once it was told [all].
+  Future<void> hears(List<String> all) async {
+    final watch = Stopwatch()..start();
+    while ('$told' != '$all' && watch.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(told, all);
   }
 
   Future<void> close() => _socket.close();

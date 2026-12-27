@@ -180,30 +180,32 @@ void main() {
       expect(here.errors, isEmpty);
     });
 
-    test('a client that subscribes again gets what came after its new list',
-        () async {
-      final here = await cluster.server(every: Duration.zero);
-      final watcher = await _Client.connect(here);
-      await watcher.join('presence-room', 'watcher');
-      final answer = here.store.holdJoin();
-      final again = watcher.join('presence-room', 'watcher');
-      await answer.reached;
-      here.relay.deliver(
-        'presence-room',
-        await cluster.change('presence-room', 'ana', joins: true),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      answer.open();
-      await again;
-      await watcher.shows('presence-room', {'watcher', 'ana'});
-      expect(watcher.heard['presence-room'], ['+ana']);
-    });
+    test(
+      'a client that subscribes again gets what came after its new list',
+      () async {
+        final here = await cluster.server(every: Duration.zero);
+        final watcher = await _Client.connect(here);
+        await watcher.join('presence-room', 'watcher');
+        final answer = here.store.answer('join');
+        final again = watcher.join('presence-room', 'watcher');
+        await answer.reached;
+        here.relay.deliver(
+          'presence-room',
+          await cluster.change('presence-room', 'ana', joins: true),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        answer.open();
+        await again;
+        await watcher.shows('presence-room', {'watcher', 'ana'});
+        expect(watcher.heard['presence-room'], ['+ana']);
+      },
+    );
 
     test('also when it is refused then', () async {
       final here = await cluster.server(every: Duration.zero, most: 1);
       final watcher = await _Client.connect(here);
       await watcher.join('presence-room', 'watcher');
-      final answer = here.store.holdJoin();
+      final answer = here.store.answer('join');
       // As another user, of whom there is no room.
       watcher.join('presence-room', 'other').ignore();
       await answer.reached;
@@ -214,6 +216,61 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
       answer.open();
       await watcher.shows('presence-room', {'watcher', 'ana'});
+    });
+  });
+
+  group('a store that tells the servers itself, with the change:', () {
+    late _Server here;
+    late _Client watcher;
+    late _Server there;
+
+    setUp(() async {
+      cluster.tells = true;
+      here = await cluster.server(every: Duration.zero);
+      watcher = await _Client.connect(here);
+      await watcher.join('presence-room', 'watcher');
+      there = await cluster.server(every: Duration.zero);
+    });
+
+    test('who joins here is told here at once, and once', () async {
+      final far = await _Client.connect(there);
+      await far.join('presence-room', 'far');
+      await watcher.hears('presence-room', ['+far']);
+      final held = cluster.hold();
+      await (await _Client.connect(here)).join('presence-room', 'ana');
+      await watcher.hears('presence-room', ['+far', '+ana']);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(held.messages, hasLength(1), reason: 'the server sends none');
+      expect(far.heard['presence-room'], isEmpty);
+      held.release([0]);
+      await far.hears('presence-room', ['+ana']);
+      await cluster.tell('presence-room', 'end', joins: true);
+      await watcher.hears('presence-room', ['+far', '+ana', '+end']);
+    });
+
+    test('who leaves here is told in the order of the changes', () async {
+      final ana = await _Client.connect(here);
+      await ana.join('presence-room', 'ana');
+      await watcher.hears('presence-room', ['+ana']);
+      final answer = here.store.answer('leave');
+      await ana.close();
+      await answer.reached;
+      await (await _Client.connect(there)).join('presence-room', 'ana');
+      await watcher.hears('presence-room', ['+ana', '-ana', '+ana']);
+      answer.open();
+      await here.served();
+      await cluster.tell('presence-room', 'end', joins: true);
+      await watcher.hears('presence-room', ['+ana', '-ana', '+ana', '+end']);
+    });
+
+    test('also while the relay is away', () async {
+      final ana = await _Client.connect(here);
+      await ana.join('presence-room', 'ana');
+      await watcher.hears('presence-room', ['+ana']);
+      here.relay.away = true;
+      cluster.losing = true;
+      await ana.close();
+      await watcher.hears('presence-room', ['+ana', '-ana']);
     });
   });
 
@@ -549,6 +606,9 @@ final class _Cluster {
 
   /// Messages are lost.
   bool losing = false;
+
+  /// The store sends the messages itself, as the scripts for Redis do.
+  bool tells = false;
   _Held? _held;
   int _sockets = 0;
   final Map<(String channel, String user), String> _others = {};
@@ -581,7 +641,8 @@ final class _Cluster {
   /// Keeps the messages from here on, to be handed on by the test.
   _Held hold() => _held = _Held(this);
 
-  void _send(_Relay from, String channel, String envelope) {
+  /// To the others, or with no [from] to all of them.
+  void _send(_Relay? from, String channel, String envelope) {
     if (losing) {
       return;
     }
@@ -592,7 +653,7 @@ final class _Cluster {
     _pass(from, channel, envelope);
   }
 
-  void _pass(_Relay from, String channel, String envelope) {
+  void _pass(_Relay? from, String channel, String envelope) {
     for (final server in _servers) {
       if (!identical(server.relay, from)) {
         server.relay.deliver(channel, envelope);
@@ -631,6 +692,10 @@ final class _Cluster {
     return '\n$frame';
   }
 
+  /// [change], told to every server.
+  Future<void> tell(String channel, String user, {required bool joins}) async =>
+      _send(null, channel, await change(channel, user, joins: joins));
+
   Future<Set<String>> users(String channel) async =>
       ((await call('users', {'channel': channel}))! as List)
           .cast<String>()
@@ -648,7 +713,7 @@ final class _Held {
   _Held(this._cluster);
 
   final _Cluster _cluster;
-  final List<(_Relay, String, String)> messages = [];
+  final List<(_Relay?, String, String)> messages = [];
 
   Future<void> waits(int count) => _eventually(() => messages.length >= count);
 
@@ -717,23 +782,22 @@ final class _Store implements ChannelState {
   bool failing = false;
   int failed = 0;
   _Hold? _hold;
-  _Hold? _joining;
+  final Map<String, _Hold> _answers = {};
 
   /// Holds the answer of the next read, or with [before] the read itself.
   _Hold hold({bool before = false}) => _hold = _Hold(before);
 
-  /// Holds the answer of the next join.
-  _Hold holdJoin() => _joining = _Hold(false);
+  /// Holds the answer of the next [op].
+  _Hold answer(String op) => _answers[op] = _Hold(false);
 
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
     if (op != 'members') {
-      final joining = op == 'join' ? _joining : null;
-      final answer = await _cluster.call(op, args);
-      if (joining != null) {
-        _joining = null;
-        joining._reached.complete();
-        await joining._open.future;
+      final held = _answers.remove(op);
+      final answer = _told(args, await _cluster.call(op, args));
+      if (held != null) {
+        held._reached.complete();
+        await held._open.future;
       }
       if (answer case {'members': final Map<Object?, Object?> members}) {
         return {
@@ -774,6 +838,30 @@ final class _Store implements ChannelState {
     }
     answers++;
     return answer;
+  }
+
+  /// [answer], after the servers were told of the user it is about.
+  Object? _told(Map<String, Object?> args, Object? answer) {
+    final message = switch (answer) {
+      {'added': true} => (
+        'added',
+        {'user_id': args['user_id'], 'user_info': ?args['user_info']},
+      ),
+      {'removed': final String user} => ('removed', {'user_id': user}),
+      _ => null,
+    };
+    if (!_cluster.tells || message == null) {
+      return answer;
+    }
+    final (what, data) = message;
+    final channel = '${args['channel']}';
+    final frame = {
+      'event': 'pusher_internal:member_$what',
+      'data': jsonEncode(data),
+      'channel': channel,
+    };
+    _cluster._send(null, channel, '${args['socket']}\n${jsonEncode(frame)}');
+    return {...answer! as Map, 'relayed': true};
   }
 
   Map<String, Object?> _counted(Map<Object?, Object?> members) => {
