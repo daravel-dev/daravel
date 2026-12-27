@@ -39,6 +39,14 @@ was forgotten is not written back by a `replace`, as in every store. `put`,
 `increment` or a `touch` at the same moment can write the value it had read
 over theirs. `flush` of the `file` store waits for no turn either: a `replace`
 at the same moment can write its key back.
+A lock on the `process` and `memory` stores ends by the time that has passed,
+also when the system's time is set meanwhile; so a clock that is set forward
+does not hand a lock on the `file` store to another isolate of the same server.
+Across processes the lock file, as a row of the `database` store, holds the time
+of day at which it ends: a clock set forward past it hands the lock to another
+process while its holder still works, and one set back keeps a lock that nobody
+released for that much longer. Let the time service slew the clock instead of
+setting it.
 `increment` on the `database` store counts only a whole number
 (digits, or a whole number stored as one) and otherwise leaves the value
 alone and throws, where Laravel's answers `false`; the `memory`, `process`
@@ -51,6 +59,10 @@ by every write but `touch` and `replace`, which find nothing under it (use a has
 a long one). Cache values
 are not shared between Laravel and Daravel (each serializes its own way):
 give each its own `CACHE_PREFIX` on a shared table.
+These tables keep whole seconds, as Laravel's: a cache value can end up to a
+second before its `ttl` is over, on both. A lock's end is rounded up here, so
+it lasts its whole `ttl` and up to a second more; one that Laravel takes can
+end up to a second early.
 On the `process` store, a lock the coordinator granted after its answer
 timed out is released at once rather than held until its TTL, and
 `lock.block` counts such a try as not acquired and tries again. An answer

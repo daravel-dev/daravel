@@ -16,7 +16,7 @@ await Queue.dispatch(const PublishPost(1)).onQueue('posts');
 <!-- /include -->
 
 ## Cache
-<!-- sha256:e48020d78aba -->
+<!-- sha256:137a4c683957 -->
 
 Store: `process` (bawaan: dibagi semua isolate server melalui
 coordinator), `memory` (per isolate, LRU), `file`, dan `database` (tabel
@@ -40,7 +40,16 @@ gilirannya sendiri, jadi yang sudah dilupakan tidak ditulis kembali oleh
 menunggu giliran keempat operasi pertama: `increment` atau `touch` pada saat
 yang sama bisa menimpanya dengan nilai yang sudah dibacanya. `flush` pada store
 `file` juga tidak menunggu giliran: `replace` pada saat yang sama bisa menulis
-kembali key-nya. `increment` pada store
+kembali key-nya.
+Lock pada store `process` dan `memory` berakhir menurut waktu yang sudah
+berjalan, juga ketika jam sistem disetel di tengahnya; jadi jam yang dimajukan
+tidak menyerahkan lock pada store `file` ke isolate lain di server yang sama.
+Antar-proses, berkas lock, seperti baris pada store `database`, menyimpan jam
+berakhirnya: jam yang dimajukan melewatinya menyerahkan lock itu ke proses lain
+sementara pemegangnya masih bekerja, dan jam yang dimundurkan menahan lock yang
+tidak dilepas selama itu pula. Biarkan layanan waktu menggeser jam pelan-pelan
+(slew), bukan menyetelnya.
+`increment` pada store
 `database` hanya menghitung bilangan bulat (digit, atau bilangan bulat yang
 tersimpan sebagai angka) dan selebihnya tidak menyentuh nilai lalu melempar
 galat, sedangkan Laravel menjawab `false`; store `memory`,
@@ -54,6 +63,11 @@ tidak menemukan apa-apa di bawahnya (pakai hash dari kunci yang panjang). Nilai
 cache tidak dibagi antara Laravel dan Daravel (masing-masing punya
 serialisasi sendiri): beri masing-masing `CACHE_PREFIX` sendiri pada tabel
 bersama.
+Kedua tabel ini menyimpan detik utuh, seperti di Laravel: nilai cache bisa
+berakhir sampai satu detik sebelum `ttl`-nya habis, di keduanya. Akhir sebuah
+lock di sini dibulatkan ke atas, jadi lock bertahan selama `ttl`-nya penuh
+dan sampai satu detik lebih; lock yang diambil Laravel bisa berakhir sampai
+satu detik lebih awal.
 Di store `process`, lock yang diberikan coordinator setelah jawabannya
 timeout langsung dilepas alih-alih tertahan sampai TTL-nya habis, dan
 `lock.block` menganggap percobaan itu tidak berhasil lalu mencoba lagi. Jawaban

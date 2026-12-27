@@ -551,7 +551,10 @@ final class DailyFileHandler implements LogHandler {
   RandomAccessFile? _file;
   FileMutex? _turns;
   String? _currentDate;
-  DateTime? _retryAt;
+
+  /// Runs since the file could last not be written: until [retryAfter] it is
+  /// not tried again. Not the system's time, which may be set back meanwhile.
+  final Stopwatch _sinceFailure = Stopwatch();
   bool _failing = false;
 
   /// Bytes logged and not on disk yet.
@@ -598,8 +601,7 @@ final class DailyFileHandler implements LogHandler {
     }
     var file = _file;
     if (file == null || path != _currentDate) {
-      final retryAt = _retryAt;
-      if (retryAt != null && DateTime.now().isBefore(retryAt)) {
+      if (_sinceFailure.isRunning && _sinceFailure.elapsed < retryAfter) {
         throw StateError('The log file is unavailable.');
       }
       // The previous day's file is flushed and closed before the next opens.
@@ -620,7 +622,7 @@ final class DailyFileHandler implements LogHandler {
       _looked
         ..reset()
         ..start();
-      _retryAt = null;
+      _sinceFailure.stop();
       if (_failing) {
         _failing = false;
         _notice('[daravel] Writing log file $path again.');
@@ -786,7 +788,9 @@ final class DailyFileHandler implements LogHandler {
   }
 
   void _fail(String path, Object error) {
-    _retryAt = DateTime.now().add(retryAfter);
+    _sinceFailure
+      ..reset()
+      ..start();
     if (!_failing) {
       _failing = true;
       _notice(
