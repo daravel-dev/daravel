@@ -1,3 +1,6 @@
+import 'dart:collection';
+
+import '../../foundation/secret_hash.dart';
 import '../request.dart';
 import 'json_api_resource.dart';
 
@@ -35,7 +38,7 @@ final class JsonApiRequest {
   }
 
   Map<String, List<String?>> _parseIncluded() {
-    final included = <String, List<String?>>{};
+    final included = LinkedHashMap<String, List<String?>>(hashCode: secretHash);
     final include = request?.queryInput['include'];
     if (include is! String || include.isEmpty) {
       return included;

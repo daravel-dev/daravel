@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:daravel/daravel.dart';
 import 'package:test/test.dart';
 
+import '../support/growth.dart';
+
 final class Author extends Model {
   static final ModelDefinition<Author> definition = ModelDefinition<Author>(
     table: 'authors',
@@ -378,6 +380,61 @@ void main() {
         i['type'],
     };
     expect(types, {'notes'});
+  });
+
+  test('a path that leads nowhere asks for what comes before that', () async {
+    final whole = await get('/one?include=comments.author');
+    for (final include in [
+      'comments.author,comments.author',
+      'comments,comments.author',
+      'comments.author.nothing,nothing.author',
+      '.,,comments.author.,.author',
+    ]) {
+      expect(await get('/one?include=$include'), whole, reason: include);
+    }
+    final comments = await get('/one?include=comments');
+    for (final include in ['comments.', 'nothing,comments,nothing.a.b']) {
+      expect(await get('/one?include=$include'), comments, reason: include);
+    }
+  });
+
+  group('names in the query cost their length, not that for each object: ', () {
+    /// An article with a note for every fourth of [size] names.
+    Article article(int size) => Article()
+      ..forceFill({'id': 1, 'title': 'One', 'body': 'b'})
+      ..setRelation('comments', [
+        for (var id = 1; id <= size ~/ 4; id++)
+          Note()..forceFill({'id': id, 'body': 'n'}),
+      ]);
+
+    for (final (label, query) in <(String, Map<String, String> Function(int))>[
+      (
+        'relations below one that is included',
+        (size) => {
+          'include': [for (var i = 0; i < size; i++) 'comments.r$i'].join(','),
+        },
+      ),
+      (
+        'the same relation again',
+        (size) => {'include': List.filled(size, 'comments.author').join(',')},
+      ),
+      (
+        'attributes of a type that is included',
+        (size) => {
+          'include': 'comments',
+          'fields[notes]': [for (var i = 0; i < size; i++) 'f$i'].join(','),
+        },
+      ),
+    ]) {
+      test(label, () async {
+        await expectLinear(8192, (size) {
+          final resource = article(size);
+          final asked = query(size);
+          return () =>
+              ArticleResource(resource).toPayload(Request.fake(query: asked));
+        });
+      });
+    }
   });
 
   test('outside a route, what is not loaded is left out', () async {
