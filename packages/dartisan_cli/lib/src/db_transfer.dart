@@ -204,6 +204,7 @@ final class DatabaseTransfer {
         }
         for (final table in order) {
           report.rows[table] = await _copy(
+            await _rowsOf(table, order.toSet()),
             table,
             sourceColumns[table]!,
             columns[table]!,
@@ -251,7 +252,39 @@ final class DatabaseTransfer {
     return report;
   }
 
+  /// The rows of [table] of the source, without those of the tables of
+  /// [copied] that inherit from it or are its partitions: PostgreSQL gives
+  /// these with it, and they are copied with their own table.
+  Future<QueryBuilder Function()> _rowsOf(
+    String table,
+    Set<String> copied,
+  ) async {
+    if (source.dialectOf() != SqlDialect.postgres) {
+      return () => source.table(table);
+    }
+    final heirs = await source.select(
+      'WITH RECURSIVE heir(id) AS (SELECT inhrelid FROM pg_inherits '
+      'WHERE inhparent = to_regclass(?) UNION SELECT i.inhrelid '
+      'FROM pg_inherits i JOIN heir ON i.inhparent = heir.id) '
+      'SELECT c.oid::bigint AS id, c.relname::text AS name FROM heir '
+      'JOIN pg_class c ON c.oid = heir.id '
+      'JOIN pg_namespace n ON n.oid = c.relnamespace '
+      'WHERE n.nspname = current_schema()',
+      [_pgQuote(table)],
+    );
+    final apart = [
+      for (final heir in heirs)
+        if (copied.contains(heir['name'])) heir['id'],
+    ];
+    return apart.isEmpty
+        ? () => source.table(table)
+        : () => source
+              .table(table)
+              .whereRaw('tableoid NOT IN (${apart.join(', ')})');
+  }
+
   Future<int> _copy(
+    QueryBuilder Function() rowsOf,
     String table,
     List<ColumnInfo> from,
     List<ColumnInfo> to,
@@ -283,7 +316,7 @@ final class DatabaseTransfer {
     List<Object?>? last;
     var offset = 0;
     while (true) {
-      var query = source.table(table).select([
+      var query = rowsOf().select([
         ...{...names, ...key},
       ]);
       if (key.isNotEmpty) {
@@ -297,7 +330,8 @@ final class DatabaseTransfer {
         for (final column in keys) {
           query = query.orderBy(column.name);
         }
-        if (keys.isEmpty) {
+        // Rows of tables that inherit from this one may share a key with it.
+        if (keys.isEmpty || source.dialectOf() == SqlDialect.postgres) {
           query = query.orderByRaw(_anyOrder(from));
         }
         query = query.offset(offset);
@@ -332,16 +366,31 @@ final class DatabaseTransfer {
   /// the table).
   Future<List<String>> _pageKey(String table, List<ColumnInfo> keys) async {
     final dialect = source.dialectOf();
-    if (keys.length == 1 && _isInteger(keys.single.type)) {
+    final sqlite = dialect == SqlDialect.sqlite;
+    // The rowid itself, which is never NULL. An `INT PRIMARY KEY` may be.
+    if (sqlite &&
+        keys.length == 1 &&
+        keys.single.type.toLowerCase() == 'integer') {
       return [keys.single.name];
     }
-    final sqlite = dialect == SqlDialect.sqlite;
     // SQLite takes a NULL in a key, and `>` finds no row beside one. It
     // compares every other value as it gave it. MySQL sorts an ENUM by its
     // number and compares it as text, and a DECIMAL with a text as a double: a
-    // row would be missing.
+    // row would be missing. A TINYINT(1) is read as 0 or 1 whatever it holds:
+    // the same page would come again without end.
     if (keys.any((c) => sqlite ? c.nullable : !_isIntegerOrText(c.type))) {
       return const [];
+    }
+    // Nor where the key has another collation than its column, which is the one
+    // that `>` goes by: in a column without case 'a' and 'A' are one then.
+    if (sqlite) {
+      final made = await source.select(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+        [table],
+      );
+      if (made.any((row) => _collatedKey.hasMatch('${row['sql']}'))) {
+        return const [];
+      }
     }
     // PostgreSQL is asked for one column too: see below.
     if (keys.length < 2 && dialect != SqlDialect.postgres) {
@@ -375,6 +424,11 @@ final class DatabaseTransfer {
     final key = [for (final row in rows) '${row['name']}'];
     return key.length == keys.length ? key : const [];
   }
+
+  static final RegExp _collatedKey = RegExp(
+    r'primary\s+key\s*\([^)]*\bcollate\b',
+    caseSensitive: false,
+  );
 
   /// The rows of [query] whose [key] comes after [last].
   QueryBuilder _behind(
@@ -442,17 +496,13 @@ final class DatabaseTransfer {
   ).hasMatch(type);
 
   /// Whether [type] is that of a whole number, a text or a UUID, which come
-  /// back to the server as they were read.
+  /// back to the server as they were read; not a `TINYINT(1)`.
   static bool _isIntegerOrText(String type) => RegExp(
-    r'^((tiny|small|medium|big)?int(eger)?\d?\b|(big|small)?serial|'
+    r'^(?!tinyint\(1\))((tiny|small|medium|big)?int(eger)?\d?\b|'
+    r'(big|small)?serial|'
     r'(var)?char\b|character\b|bpchar|(tiny|medium|long)?text\b|uuid)',
     caseSensitive: false,
   ).hasMatch(type);
-
-  static bool _isInteger(String type) {
-    final t = type.toLowerCase();
-    return t.contains('int') || t.contains('serial');
-  }
 
   /// Continues each PostgreSQL sequence (of a serial or an identity column)
   /// after the copied ids. An empty table or ids entirely before the
