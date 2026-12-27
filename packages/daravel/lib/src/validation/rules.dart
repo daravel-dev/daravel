@@ -10,8 +10,9 @@ import '../database/orm/model_definition.dart';
 import '../database/query/query_builder.dart';
 import '../foundation/clock.dart';
 import '../foundation/container.dart';
-import '../foundation/secret_hash.dart';
 import '../foundation/json_text.dart';
+import '../foundation/secret_hash.dart';
+import '../foundation/untrusted_json.dart';
 import '../http/uploaded_file.dart';
 import '../logging/logger.dart';
 import 'auth_rules.dart';
@@ -1674,7 +1675,9 @@ final class JsonRule extends Rule {
   @override
   String? passes(ValidationContext c) {
     final value = c.value;
-    return value is String && isJsonText(value) ? null : 'json';
+    return value is String && isJsonText(value) && !jsonTextKeysCollide(value)
+        ? null
+        : 'json';
   }
 }
 

@@ -1,3 +1,3 @@
 ### Changed
 
-- Validation: the `json` rule and `Str.isJson` read a text without making its value, so a long one takes about a tenth of the time (890,000 characters in 6 ms, where it took 74). The answer is that of `jsonDecode`.
+- Validation: the `json` rule and `Str.isJson` read a text without making its value, which takes about half the time for a long one (890,000 characters in 9 ms, where it took 17) and a quarter for one of 9,000. They answer as `decodeUntrustedJsonText` reads.

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
 import 'json_keys.dart';
 import 'utf8_json.dart';
 
@@ -22,13 +24,19 @@ Object? decodeUntrustedJson(List<int> bytes) {
 
 /// [decodeUntrustedJson] for a [text], as of a message or a field.
 Object? decodeUntrustedJsonText(String text) {
-  if (hasRoomForManyKeys(text.length) &&
-      _mayHoldKeys(text) &&
-      jsonKeysCollide(_encoded(text))) {
+  if (jsonTextKeysCollide(text)) {
     throw const FormatException(_keysCollide);
   }
   return jsonDecode(text);
 }
+
+/// Whether [decodeUntrustedJsonText] refuses [text], where it is JSON, for the
+/// keys of an object in it.
+@internal
+bool jsonTextKeysCollide(String text) =>
+    hasRoomForManyKeys(text.length) &&
+    _mayHoldKeys(text) &&
+    jsonKeysCollide(_encoded(text));
 
 /// Whether JSON in [text] begins as an object or a list does: no other value
 /// has a key in it.
