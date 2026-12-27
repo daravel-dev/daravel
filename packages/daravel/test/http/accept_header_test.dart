@@ -26,9 +26,14 @@ void main() {
       // A comma in quotes divides nothing.
       ('text/html;a=", application/json;q=1, ";q=0.5, text/plain', false),
       ('text/html;a="x, y";q=0.1, application/json;q=0.2', true),
-      // What is no number leaves the weight at 1, as is_numeric does.
-      ('application/json;q=NaN, text/html;q=0.9', true),
-      ('text/html;q=high, application/json;q=0.9', false),
+      // The weight is what PHP's `(float)` reads of the text: 0 of none.
+      ('application/json;q=NaN, text/html;q=0.9', false),
+      ('text/html;q=high, application/json;q=0.9', true),
+      ('text/html;q=, application/json;q=0.1', true),
+      ('text/html;q=0.2x, application/json;q=0.3', true),
+      ('text/html;q=.2, application/json;q=1.', true),
+      ('text/html;q=-1, application/json;q=0', true),
+      ('text/html;q, application/json;q=0.9', false),
       // A type given twice counts as it was given last.
       ('application/json, text/html;q=0.5, application/json;q=0.1', false),
       (', ,application/json', true),

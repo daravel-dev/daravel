@@ -1,8 +1,12 @@
+import 'dart:collection';
+
+import '../foundation/secret_hash.dart';
+
 /// The media types of the `Accept` lines [values], the preferred one first:
 /// by `q`, then in the order they were sent, without their parameters. The
-/// order Symfony's `AcceptHeader` gives them to Laravel in: a `q` that is no
-/// number is 1, one of 0 comes last, and a type that is there twice counts
-/// as it was given last.
+/// order Laravel gets them in: a `q` is what PHP's `(float)` reads of it, so
+/// one that is no number is 0, one of 0 comes last, and a type that is there
+/// twice counts as it was given last.
 List<String> acceptableTypes(List<String> values) {
   final header = values.length == 1 ? values.first : values.join(',');
   if (!header.contains(',') && !header.contains('"')) {
@@ -10,7 +14,10 @@ List<String> acceptableTypes(List<String> values) {
     final only = (end < 0 ? header : header.substring(0, end)).trim();
     return [if (only.isNotEmpty) only];
   }
-  final found = <String, ({String type, double quality, int index})>{};
+  final found =
+      LinkedHashMap<String, ({String type, double quality, int index})>(
+        hashCode: secretHash,
+      );
   for (final (index, item) in _split(header, ',').indexed) {
     final parts = _split(item, ';');
     if (parts.isEmpty) {
@@ -25,12 +32,9 @@ List<String> acceptableTypes(List<String> values) {
         key.write(';$parameter');
         continue;
       }
-      final value = parameter.substring(name.length).replaceAll('"', '');
-      final number = value.isEmpty
-          ? null
-          : double.tryParse(value.substring(1).trim());
-      if (number != null && number.isFinite) {
-        quality = number;
+      if (equals >= 0) {
+        final value = parameter.substring(equals + 1).replaceAll('"', '');
+        quality = double.tryParse(_number.stringMatch(value) ?? '') ?? 0;
       }
     }
     found['$key'] = (type: parts.first, quality: quality, index: index);
@@ -42,6 +46,11 @@ List<String> acceptableTypes(List<String> values) {
     });
   return [for (final item in sorted) item.type];
 }
+
+/// What PHP's `(float)` reads of a text: the number it begins with.
+final RegExp _number = RegExp(
+  r'^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?',
+);
 
 /// The parts of [text] between each [separator] that is not in quotes,
 /// trimmed, without the empty ones.
