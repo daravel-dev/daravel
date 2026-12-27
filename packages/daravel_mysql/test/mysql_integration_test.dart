@@ -808,6 +808,15 @@ void main() {
       final row = await db.table('my_digits').where('id', 10 + i).first();
       expect(row!['yes'], 1, reason: '$yes');
     }
+    // The cast reads it, as in Laravel.
+    expect(
+      [
+        // ignore: invalid_use_of_internal_member
+        for (final model in _Digits.definition.hydrateAll(text))
+          model.getAttr<bool?>('yes'),
+      ],
+      [true, false, null],
+    );
     // What was read finds its row again.
     for (final row in text.take(2)) {
       expect(
@@ -971,6 +980,17 @@ final class _Item extends Model {
 
   @override
   ModelDefinition<_Item> get modelDefinition => _Item.definition;
+}
+
+final class _Digits extends Model {
+  static final ModelDefinition<_Digits> definition = ModelDefinition<_Digits>(
+    table: 'my_digits',
+    factory: _Digits.new,
+    casts: {'yes': Cast.boolean},
+  );
+
+  @override
+  ModelDefinition<_Digits> get modelDefinition => _Digits.definition;
 }
 
 final class _Ping extends Job {
