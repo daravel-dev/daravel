@@ -905,6 +905,105 @@ void main() {
       expect(server.sessions, 2, reason: 'both connections are whole');
     });
 
+    for (final (where, lost) in [
+      ('a connection that has become free', false),
+      ('the place of a connection that was lost', true),
+    ]) {
+      test('is not cancelled for those that were not sent: they go to $where, '
+          'though nothing ended sooner there', () async {
+        final server = _Server();
+        final driver = await open(server, pool: 2);
+        server.hold();
+        final slow = ask(driver, 1);
+        await until(() => server.asked.length == 1);
+        // It needs a connection alone, and takes as long as the slow one.
+        final other = all([
+          driver.select('$read FOR UPDATE', [2]),
+        ]);
+        await until(() => server.asked.length == 2);
+        final others = [for (var i = 0; i < 3; i++) ask(driver, 10 + i)];
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (lost) {
+          server
+            ..holdOnly({1, 2})
+            ..drop(of: 2);
+        } else {
+          server.holdOnly({1});
+        }
+        expect(await other, [lost ? isA<Exception>() : isA<List<Object?>>()]);
+        // From twice that time on it would be the slow one that is slow.
+        expect(await all(others).timeout(const Duration(milliseconds: 500)), [
+          for (var i = 0; i < 3; i++) 10 + i,
+        ]);
+        expect(server.cancels, 0);
+        server.open();
+        expect(await slow, 1);
+        expect(server.asked, [1, 2, 10, 11, 12]);
+        expect(server.sessions, lost ? 3 : 2);
+      });
+    }
+
+    test('keeps those behind it while the pool closes: no other connection '
+        'would take them', () async {
+      final server = _Server();
+      final driver = await open(server, pool: 2, shared: 600);
+      server.hold();
+      final heads = [ask(driver, 1), ask(driver, 2)];
+      await until(() => server.asked.length == 2);
+      final others = [for (var i = 0; i < 1198; i++) ask(driver, 10 + i)];
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // From now on the other connection gets on, a read at each turn of the
+      // event loop, and ends each sooner.
+      final closed = driver.close();
+      server
+        ..takes = ((_) => Duration.zero)
+        ..holdOnly({1});
+      await until(() => server.asked.length == 601);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      server.open();
+      expect(await all([...heads, ...others]), [
+        1,
+        2,
+        for (var i = 0; i < 1198; i++) 10 + i,
+      ]);
+      expect(server.cancels, 0);
+      await closed;
+    });
+
+    test('is left alone when the connection that was quick before does not '
+        'get on either, and reads share as before', () async {
+      // Where this process halts, one of them may seem to get on.
+      for (var attempt = 1; ; attempt++) {
+        final server = _Server();
+        final driver = await open(server, pool: 2);
+        final heldUp = _HeldUp();
+        server.hold();
+        final heads = [ask(driver, 0), ask(driver, 1)];
+        await until(() => server.asked.length == 2);
+        final batch = [for (var i = 0; i < 4; i++) ask(driver, 10 + i)];
+        server.release();
+        await all(heads);
+        await until(() => server.asked.length == 6);
+        // The first of each line.
+        server.holdOnly({10, 11});
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        batch.add(ask(driver, 14));
+        await pumpEventQueue();
+        final waiting = driver.poolUsage()!.waiting;
+        final longest = heldUp.stop();
+        server.open();
+        final got = await all(batch);
+        if (longest > const Duration(milliseconds: 30) && attempt < 20) {
+          continue;
+        }
+        expect(got, [10, 11, 12, 13, 14]);
+        expect(server.cancels, 0, reason: 'held up for $longest at most');
+        expect(waiting, 0, reason: 'the last one joined a line');
+        expect(server.asked, hasLength(7), reason: 'none ran twice');
+        return;
+      }
+    });
+
     test(
       'and whose cancel is not heeded keeps its answer, and theirs',
       () async {
