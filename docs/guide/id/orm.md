@@ -322,6 +322,12 @@ Proyek yang dibuat sebelum 1.3 bisa menambahkan file ini secara manual
 polimorfik `MorphOne`, `MorphMany`, `MorphTo`, `MorphToMany`, dan
 `MorphedByMany` (lihat [Relasi polimorfik](#relasi-polimorfik)).
 
+`HasManyThrough` dan `HasOneThrough` melewatkan apa yang dicapai lewat model
+yang di-soft-delete: komentar pada post yang dihapus tidak termasuk komentar
+milik penulisnya. `.withTrashedParents()` pada relasi itu menyertakannya,
+seperti di Laravel; `withTrashed()` pada query adalah tentang model terkait
+itu sendiri.
+
 `foreignKey:` boleh dihilangkan di tempat Laravel menebaknya: `BelongsTo`
 memakai nama relasi (`author` membaca `author_id`, `coAuthor` membaca
 `co_author_id`), sedangkan `HasMany` atau `HasOne` memakai nama class

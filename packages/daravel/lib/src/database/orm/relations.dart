@@ -1171,6 +1171,16 @@ class HasManyThrough<R extends Model> extends Relation<R> {
   /// The intermediate model's column [secondKey] points at.
   final String secondLocalKey;
 
+  bool _withTrashedParents = false;
+
+  /// Reaches the related models through soft deleted intermediate ones too,
+  /// which are left out otherwise. Whether a soft deleted related model is
+  /// found stays with `withTrashed()` on the query.
+  HasManyThrough<R> withTrashedParents() {
+    _withTrashedParents = true;
+    return this;
+  }
+
   /// The alias of the selected parent key, as Laravel names it.
   static const String throughKeyAlias = 'laravel_through_key';
 
@@ -1178,11 +1188,12 @@ class HasManyThrough<R extends Model> extends Relation<R> {
   List<String> get parentColumns => [localKey];
 
   /// The join of the intermediate table. What is soft deleted there is not
-  /// joined, as in Laravel: nothing is reached through it.
+  /// joined, as in Laravel: nothing is reached through it, unless
+  /// [withTrashedParents] was asked for.
   void Function(JoinBuilder join) _joined(String related) => (join) {
     final between = through();
     join.on('${between.table}.$secondLocalKey', '=', related);
-    if (between.softDeletes) {
+    if (between.softDeletes && !_withTrashedParents) {
       join.where('${between.table}.${between.deletedAt}', '=', null);
     }
   };
@@ -1276,6 +1287,12 @@ final class HasOneThrough<R extends Model> extends HasManyThrough<R> {
     super.localKey,
     super.secondLocalKey,
   });
+
+  @override
+  HasOneThrough<R> withTrashedParents() {
+    super.withTrashedParents();
+    return this;
+  }
 
   @override
   Future<void> eagerLoad(

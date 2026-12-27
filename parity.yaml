@@ -364,6 +364,7 @@ sections:
       - { php: "->whereHas('posts.comments', fn) / whereDoesntHave / orWhereHas", dart: ".whereHas('posts.comments', (q) {...})", symbol: ModelQuery.orWhereDoesntHave, note: "Nested relations become nested EXISTS, as in Laravel." }
       - { php: "->whereHasMorph('commentable', [Post::class], fn)", dart: ".whereHasMorph('commentable', [Post.definition], (q, type) {...})", symbol: ModelQuery.whereHasMorph }
       - { php: "$this->hasOneThrough(Owner::class, Car::class)", dart: "HasOneThrough<Owner>(() => Owner.definition, through: () => Car.definition, firstKey: 'mechanic_id', secondKey: 'car_id')", symbol: HasOneThrough }
+      - { php: "$this->hasManyThrough(...)->withTrashedParents()", dart: "HasManyThrough<Comment>(...).withTrashedParents()", symbol: HasManyThrough.withTrashedParents, note: "Also on HasOneThrough: soft deleted models between are gone through too." }
       - { php: "$this->morphMany(Comment::class, 'commentable')", dart: "MorphMany<Comment>(() => Comment.definition, morphName: 'commentable')", symbol: MorphMany }
       - { php: "$this->morphOne(Image::class, 'imageable')", dart: "MorphOne<Image>(() => Image.definition, morphName: 'imageable')", symbol: MorphOne }
       - { php: "$this->morphTo()", dart: "MorphTo(types: [() => Post.definition, () => Video.definition])", symbol: MorphTo, note: "No reflection: possible targets come from `types:` or the morph map." }
