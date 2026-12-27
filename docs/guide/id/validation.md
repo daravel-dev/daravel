@@ -115,7 +115,7 @@ baris-baris ini, sehingga pesannya bisa menyebut sebuah field dengan nama
 yang berbeda dari pesan server.
 
 ## Semantik yang dikunci ke Laravel
-<!-- sha256:5dcdb47b9c52 -->
+<!-- sha256:4203c1ca65a2 -->
 
 - `nullable` menghentikan rule berikutnya bila nilainya `null`.
 - Field yang tidak ada dan tidak `required` melewati rule non-implisit;
@@ -130,6 +130,11 @@ yang berbeda dari pesan server.
   menyimpannya seperti yang dikirim. Pesan kustom untuk key rule
   (`items.*.role.in`) tidak berlaku untuk key yang memuat titik, seperti di
   Laravel; pesan untuk field-nya (`items.a.b.role.in`) berlaku.
+- Garis miring terbalik di depan titik menjadikan titik itu bagian dari key:
+  key rule `r'a\.b'` adalah key `a.b` itu sendiri, bukan `b` di bawah `a`,
+  begitu juga field yang disebut sebuah rule (`r'required_with:a\.b'`). Error,
+  `validated()`, pesan kustom, dan nama kustom memakai key tanpa garis miring
+  itu (`'a.b.required'`).
 - Bila beberapa key mengenai satu field (`items.*.qty` dan `items.0.qty`),
   rule-rulenya menjadi rule field itu bersama-sama: `numeric` pada yang satu
   membuat `max:5` pada yang lain membandingkan angkanya. Di Laravel itu
@@ -152,7 +157,7 @@ yang berbeda dari pesan server.
   menerima list, agar jawabannya `422`.
 
 ## Aturan lainnya
-<!-- sha256:57f34bfd3f5d -->
+<!-- sha256:32b8005073fd -->
 
 - **Perbandingan:** `gt`, `gte`, `lt`, dan `lte` menerima angka jika nilainya
   numerik, atau field lain dengan tipe yang sama. Angka dibandingkan sebagai
@@ -195,8 +200,7 @@ yang berbeda dari pesan server.
   Laravel: `in_array:a.b` membaca key `b` dari `a`, tidak pernah key `a.b`,
   yang hanya terjangkau oleh `*` (`in_array:a*`), dan
   `{"a.b": 1, "a": {"b": 2}}` memberi kedua nilainya kepada `in_array:*`.
-  Seperti di Laravel, rule key maupun parameter tidak punya cara untuk
-  meng-escape titik.
+  Seperti di Laravel, `in_array` tidak membaca titik yang di-escape (`a\.b`).
 - **Tanggal:** `after`, `after_or_equal`, `before`, `before_or_equal`, dan
   `date_equals` membandingkan nilai dengan tanggal (`after:2026-01-01`),
   tanggal relatif (`after_or_equal:today`), atau field lain

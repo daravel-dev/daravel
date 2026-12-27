@@ -1506,6 +1506,10 @@ final class Differential {
       stats?.keysMeeting++;
       return null;
     }
+    if (difference != null && _escapesDot(plain, now)) {
+      stats?.dotsEscaped++;
+      return null;
+    }
     return difference;
   }
 
@@ -1566,6 +1570,14 @@ final class Differential {
     return c.rules.entries.any((e) => meets(PathPattern.parse(e.key), e.value));
   }
 
+  /// Whether a rule key or a field a rule names in [c] holds an escaped dot,
+  /// whose backslash the frozen copy takes for one of the key
+  /// (`escaped_dot_test.dart` has the rules for it), or a probe looked for
+  /// the name of an attribute that reads like one: a key of the input ends
+  /// with a backslash or holds `\.`.
+  static bool _escapesDot(DiffCase c, Outcome outcome) =>
+      '${c.rules}${outcome.log}'.contains(r'\.');
+
   static const String _cannotModify = 'Unsupported operation: Cannot modify';
 
   static Object? _writable(Object? value) => switch (value) {
@@ -1582,7 +1594,8 @@ final class Differential {
   /// [data]: `ValidationContext.dig` and `exists` and
   /// `Validator.expandPattern` for [path], and a `ValidationContext` built
   /// by its public constructor for [attribute] of [pattern], which [probe]
-  /// reads. Where the two libraries differ, null when they do not.
+  /// reads. Where the two libraries differ, null when they do not or only by
+  /// an escaped dot ([_escapesDot]), which `dig` and `exists` do not know.
   String? compareDirect({
     required Map<String, Object?> data,
     required String path,
@@ -1590,6 +1603,7 @@ final class Differential {
     required String pattern,
     required Map<String, String> attributes,
     required Probe probe,
+    DiffStats? stats,
   }) {
     String attempt(Object? Function() body) {
       try {
@@ -1649,6 +1663,10 @@ final class Differential {
       final mine = i < now.length ? now[i] : '(nothing)';
       final theirs = i < then.length ? then[i] : '(nothing)';
       if (mine != theirs) {
+        if (i > 1 && '$path $pattern $probe'.contains(r'\.')) {
+          stats?.dotsEscaped++;
+          return null;
+        }
         return 'the path API, answer $i\n  today:  $mine\n  frozen: $theirs';
       }
     }
@@ -1701,6 +1719,9 @@ final class DiffStats {
 
   /// Cases that differ where several keys reach one attribute.
   int keysMeeting = 0;
+
+  /// Cases that differ where a rule holds an escaped dot.
+  int dotsEscaped = 0;
 
   /// Keys holding a dot or an asterisk that both copies were given as
   /// they are, and those renamed first ([plainKeys]).
@@ -1758,7 +1779,7 @@ final class DiffStats {
         'was shown in $shown\n'
         '  differ where an exclude rule can leave out an element: '
         '$elementsLeftOut, where several keys reach one attribute: '
-        '$keysMeeting\n'
+        '$keysMeeting, where a rule holds an escaped dot: $dotsEscaped\n'
         '  exceptions, the same from both: $exceptions\n'
         '  path API calls compared without a validator: $direct sets\n'
         '  data keys with a dot or an asterisk: $keptKeys compared as they '

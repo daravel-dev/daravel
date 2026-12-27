@@ -41,7 +41,7 @@ Map<String, Object?> rulesToJsonSchema(Map<String, Object> rules) {
       final parent = node;
       final path = [
         if (parent.path.isNotEmpty) parent.path,
-        part ?? '*',
+        part?.replaceAll('.', r'\.') ?? '*',
       ].join('.');
       node = part == null
           ? (parent.items ??= _Node(parent, path))

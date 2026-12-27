@@ -30,7 +30,8 @@ import 'validation_exception.dart';
 ///
 /// Rule keys may contain `*` wildcards (`items.*.id`); each concrete
 /// attribute present in the input is validated separately and errors are
-/// reported under the concrete path (`items.2.id`). Semantics follow
+/// reported under the concrete path (`items.2.id`). `a\.b` is the key `a.b`
+/// itself, not `b` below `a`, reported as `a.b`. Semantics follow
 /// Laravel: implicit rules (`required*`, `present`, `prohibited`) always run;
 /// other rules are skipped for absent attributes and empty strings;
 /// `nullable` stops on `null`; `sometimes` skips absent attributes; `bail`
@@ -867,13 +868,13 @@ final class Validator {
   }
 
   String _message(String key, ValidationContext context, Rule rule) {
-    final ValidationContext(:attribute, :pattern) = context;
+    final ValidationContext(:attribute, :rulePattern) = context;
     final display = context.ownDisplayName;
     final override = messages.isEmpty
         ? null
         : messages['$attribute.${rule.name}'] ??
               (context.matchesRuleKey
-                  ? messages['$pattern.${rule.name}']
+                  ? messages['${rulePattern.dotted}.${rule.name}']
                   : null) ??
               messages[rule.name] ??
               messages[key];

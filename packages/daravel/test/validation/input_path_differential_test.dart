@@ -682,6 +682,7 @@ void main() {
             pattern: direct.pattern,
             attributes: direct.attributes,
             probe: direct.probe,
+            stats: stats,
           );
           if (difference != null) {
             fail(

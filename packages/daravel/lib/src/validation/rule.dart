@@ -159,14 +159,16 @@ final class ValidationContext {
   /// with `_` as spaces. A name that is empty or `'0'` is none.
   ///
   /// The entries of the path as written do not name a resolved path in
-  /// which a key holds a dot: Laravel matches each `*` of such an entry as
-  /// `[^.]*` against the resolved path, whose dots it has written back
-  /// (`getAttributeFromLocalArray`).
+  /// which a `*` is a key that holds a dot: Laravel matches each `*` of such
+  /// an entry as `[^.]*` against the resolved path, whose dots it has written
+  /// back (`getAttributeFromLocalArray`). A dot that is escaped in the path
+  /// (`a\.b`) is written alone in an entry.
   String displayName(String attribute) {
-    final resolved = _resolved(PathPattern.parse(attribute));
+    final written = PathPattern.parse(attribute);
+    final resolved = _resolved(written);
     return _displayName(
       resolved.dotted,
-      _holdsDot(resolved) ? resolved.dotted : attribute,
+      written.takesDot(resolved) ? resolved.dotted : written.dotted,
     );
   }
 
@@ -174,18 +176,15 @@ final class ValidationContext {
   /// [displayName], the path as written being the rule key [pattern].
   @internal
   String get ownDisplayName =>
-      _displayName(attribute, matchesRuleKey ? pattern : attribute);
+      _displayName(attribute, matchesRuleKey ? rulePattern.dotted : attribute);
 
   /// Whether the custom names and messages of the rule key [pattern] are
-  /// this attribute's: not when a key of its path holds a dot, which
+  /// this attribute's: not when a `*` of it is a key that holds a dot, which
   /// Laravel's `[^.]*` for a `*` does not match once the dot is written
   /// back (`FormatsMessages::getFromLocalArray` and
   /// `getAttributeFromLocalArray`, 12.x :100-146, :352-369).
   @internal
-  bool get matchesRuleKey => !_holdsDot(inputPath);
-
-  static bool _holdsDot(InputPath path) =>
-      path.segments.any((segment) => segment.key.contains('.'));
+  bool get matchesRuleKey => !rulePattern.takesDot(inputPath);
 
   /// [path] as a message shows it when a rule does not [resolve] its `*`
   /// (`in_array`, `date_equals`): as [displayName], for the path as written
@@ -314,7 +313,7 @@ final class ValidationContext {
   final String locale;
 
   /// Looks up another attribute by dot path from the root; a `*` in [path]
-  /// is [resolve]d first.
+  /// is [resolve]d first, and `a\.b` is the key `a.b`.
   Object? root(String path) =>
       _resolved(PathPattern.parse(path)).lookup(data, _maps).value;
 

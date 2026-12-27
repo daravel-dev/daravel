@@ -125,6 +125,10 @@ message can name a field differently from the server's.
   `validated()` keeps it as sent. A custom message of the rule key
   (`items.*.role.in`) does not apply to a key that holds a dot, as in
   Laravel; one of the field (`items.a.b.role.in`) does.
+- A backslash before a dot makes the dot part of the key: the rule key
+  `r'a\.b'` is the key `a.b` itself, not `b` below `a`, and so is a field that
+  a rule names (`r'required_with:a\.b'`). Errors, `validated()`, custom messages
+  and names have the key without the backslash (`'a.b.required'`).
 - When several keys reach one field (`items.*.qty` and `items.0.qty`), their
   rules are the rules of that field together: `numeric` under one makes
   `max:5` under the other compare the number. In Laravel that holds when the
@@ -183,8 +187,8 @@ message can name a field differently from the server's.
   key that holds a dot is one key there, as in Laravel: `in_array:a.b` reads
   the key `b` of `a`, never a key `a.b`, which only a `*` reaches
   (`in_array:a*`), and `{"a.b": 1, "a": {"b": 2}}` gives both values to
-  `in_array:*`. As in Laravel, a rule key or a parameter has no way to
-  escape a dot.
+  `in_array:*`. As in Laravel, `in_array` does not read an escaped dot
+  (`a\.b`).
 - **Dates:** `after`, `after_or_equal`, `before`, `before_or_equal` and
   `date_equals` compare the value with a date (`after:2026-01-01`), a relative
   date (`after_or_equal:today`) or another field (`after:start_date`), tried in
