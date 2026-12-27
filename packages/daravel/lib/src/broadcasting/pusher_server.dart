@@ -1409,6 +1409,14 @@ final class _Connection {
     }
   }
 
+  /// Closes the connection when it is [userId] of [app] on a presence channel.
+  void terminate(String app, String userId) {
+    if (!_over && _app.id == app && _selves.containsValue(userId)) {
+      _closing = _socket.close();
+      _peerLeft();
+    }
+  }
+
   /// The client is gone. What it sent before is still handled (a whisper
   /// as its page closes), except that it subscribes to nothing any more: a
   /// subscription on its way is left to end by itself.
@@ -1427,14 +1435,6 @@ final class _Connection {
     if (!_ended.isCompleted) {
       _patience?.cancel();
       _patience = Timer(_server.subscriptionLimit, _end);
-    }
-  }
-
-  /// Closes the connection when it is [userId] of [app] on a presence channel.
-  void terminate(String app, String userId) {
-    if (!_over && _app.id == app && _selves.containsValue(userId)) {
-      _closing = _socket.close();
-      _peerLeft();
     }
   }
 
