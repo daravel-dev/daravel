@@ -236,15 +236,21 @@ final class SheetRows {
   static bool _isDigit(int c) => c >= 0x30 && c <= 0x39;
 }
 
-final RegExp _escapedControl = RegExp(r'_x00(0[1-8BCEF]|1[0-9A-F])_');
+final RegExp _escapedControl = RegExp(
+  r'_x005F_(?=x[0-9A-Fa-f]{4}_)|_x00(0[1-8BCEF]|1[0-9A-F])_',
+);
 
 /// [text] of a shared or an inline string with the control characters that XML
 /// cannot hold, which Excel writes as `_x000B_`. Those that PhpSpreadsheet
 /// reads (its `controlCharacterOOXML2PHP`), but for the NUL: PostgreSQL stores
-/// none, so `_x0000_` stays text.
+/// none, so `_x0000_` stays text. An underscore that Excel escaped since the
+/// text after it reads like an escape (`_x005F_x000B_`) is that underscore.
 String unescapeControls(String text) => text.contains('_x00')
     ? text.replaceAllMapped(
         _escapedControl,
-        (match) => String.fromCharCode(int.parse(match[1]!, radix: 16)),
+        (match) => switch (match[1]) {
+          final code? => String.fromCharCode(int.parse(code, radix: 16)),
+          null => '_',
+        },
       )
     : text;
