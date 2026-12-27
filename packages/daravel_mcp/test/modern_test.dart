@@ -1414,4 +1414,37 @@ void main() {
       expect(response.http.headers.first('mcp-session-id'), hasLength(43));
     });
   });
+
+  group('McpTestClient', () {
+    test('speaks 2026-07-28 when asked to: no initialize, the metadata and '
+        'headers of each request', () async {
+      final mcp = McpTestClient(http, protocolVersion: '2026-07-28');
+      (await mcp.listTools())
+        ..assertToolExists('add')
+        ..assertToolHidden('admin_report');
+      (await mcp.callTool('add', {'a': 1, 'b': 2})).assertTextContains('3');
+      (await mcp.callTool('import', {
+        'steps': 1,
+      }, 'p')).assertNotified('notifications/progress');
+      (await mcp.getPrompt('Hello, 世界')).assertSuccessful();
+      (await mcp.readResource('docs://grüße')).assertSuccessful();
+      (await mcp.readResource('docs://nope')).assertError(-32602);
+      expect((await mcp.ping()).status, 404);
+      expect(mcp.sessionId, isNull);
+    });
+
+    test('its initialize asks server/discover then, so a test runs with '
+        'either', () async {
+      for (final version in _allVersions) {
+        final mcp = McpTestClient(http, protocolVersion: version);
+        (await mcp.initialize(clientInfo: {'name': 'mine', 'version': '9'}))
+            .assertSuccessful();
+        expect(mcp.protocolVersion, version);
+        expect(mcp.serverInfo!['instructions'], 'Use the tools.');
+        final caller = await mcp.callTool('caller');
+        caller.assertTextContains('"name":"mine"');
+        caller.assertTextContains('"version":"$version"');
+      }
+    });
+  });
 }
