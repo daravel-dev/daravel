@@ -777,6 +777,19 @@ final class PusherServer {
     });
   }
 
+  /// `GET /apps/{id}/connections`: how many connections are subscribed to a
+  /// channel of the application, on every server, as Reverb counts them.
+  Future<Response> connections(Request request, String appId) async {
+    final (app, refused) = await _verify(request, appId);
+    if (refused != null) {
+      return refused;
+    }
+    final own = app!.id == config.appId;
+    return Response.json({
+      'connections': await _call(CountConnections(app: own ? '' : app.id)),
+    });
+  }
+
   /// `GET /apps/{id}/channels/{channel}/users` (presence channels).
   Future<Response> users(Request request, String appId, String name) async {
     final (app, refused) = await _verify(request, appId);

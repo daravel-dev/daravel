@@ -307,6 +307,12 @@ void scalingTests({
       'subscription_count': 2,
       'user_count': 2,
     });
+    for (final index in [0, 1]) {
+      expect(await api(index, 'GET', '/apps/$appId/connections'), (
+        200,
+        '{"connections":2}',
+      ));
+    }
 
     await ana.close();
     final removed = await teo.next();

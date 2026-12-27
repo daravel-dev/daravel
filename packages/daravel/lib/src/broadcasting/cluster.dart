@@ -521,9 +521,12 @@ final class DatabaseChannelState implements ChannelState {
       case CountConnections():
         final rows = await _table('broadcast_members')
             .whereIn('server', await _liveServers())
-            .select(['socket'])
+            .select(['channel', 'socket'])
             .get();
-        return {for (final row in rows) row['socket']}.length;
+        return {
+          for (final row in rows)
+            if (call.counts('${row['channel']}')) row['socket'],
+        }.length;
       case CacheFrame(:final channel, :final frame):
         await _table('broadcast_cache').upsert(
           <String, Object?>{

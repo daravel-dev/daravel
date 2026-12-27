@@ -2438,6 +2438,11 @@ final class Application {
             server.batchEvents(request, request.param<String>('appId')),
       )
       ..get(
+        '$prefix/apps/{appId}/connections',
+        (request) =>
+            server.connections(request, request.param<String>('appId')),
+      )
+      ..get(
         '$prefix/apps/{appId}/channels',
         (request) => server.channels(request, request.param<String>('appId')),
       )

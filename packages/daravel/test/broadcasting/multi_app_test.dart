@@ -183,6 +183,15 @@ void main() {
 
     expect((await channels(appA))['channels'], {'only-a': <String, Object?>{}});
     expect((await channels(appB))['channels'], {'only-b': <String, Object?>{}});
+    await a.subscribe('only-a-too');
+    for (final target in [appA, appB]) {
+      final counted = await api(
+        target,
+        'GET',
+        '/apps/${target.id}/connections',
+      );
+      expect(await utf8.decodeStream(counted), '{"connections":1}');
+    }
     final forged = await api(
       appB,
       'GET',

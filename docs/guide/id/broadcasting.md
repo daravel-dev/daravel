@@ -9,7 +9,7 @@ lewat Reverb (atau Pusher Channels). Satu `.env` dipakai kedua framework:
 key-nya sama dengan Laravel.
 
 ## Melayani Echo
-<!-- sha256:3b44ae2d9543 -->
+<!-- sha256:65f0f495cb17 -->
 
 ```dotenv
 REVERB_APP_ID=my-app
@@ -57,6 +57,7 @@ pun: pola berikutnya yang cocok yang ditanya. `Set` kosong, atau hasil
 | `POST /broadcasting/auth` | Menandatangani channel private dan presence, di belakang `authMiddleware` (`['auth']` secara default) |
 | `POST /apps/{id}/events`, `/apps/{id}/batch_events` | Penerbitan event, untuk Laravel dan client HTTP Pusher lain; dengan `info` (`user_count,subscription_count`) jawabannya memuat jumlah di channel-channel itu |
 | `GET /apps/{id}/channels`, `/channels/{channel}`, `/channels/{channel}/users` | Informasi channel, dengan `info=user_count,subscription_count` beserta jumlahnya |
+| `GET /apps/{id}/connections` | Jumlah koneksi yang mengikuti suatu channel |
 
 Front end-nya sama dengan Laravel:
 

@@ -801,8 +801,13 @@ return reply
       case 'connections':
         final names = ((await client.command(['SMEMBERS', _channels]))! as List)
             .cast<String>();
+        // One application's: `<app>:<channel>`, or without `:` for ''.
+        final app = args['app'] as String?;
         return {
-          for (final name in names) ...(await _live(name)).map((m) => m.socket),
+          for (final name in names)
+            if (app == null ||
+                (app.isEmpty ? !name.contains(':') : name.startsWith('$app:')))
+              ...(await _live(name)).map((m) => m.socket),
         }.length;
       case 'cache_set':
         await client.set(

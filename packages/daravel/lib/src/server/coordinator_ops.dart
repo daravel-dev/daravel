@@ -521,7 +521,7 @@ sealed class ChannelsOp {
         ListMembers.op => ListMembers(
           (args['channels']! as List).cast<String>(),
         ),
-        CountConnections.op => const CountConnections(),
+        CountConnections.op => CountConnections(app: args['app'] as String?),
         OpenConnection.op => OpenConnection(
           socket: args['socket']! as String,
           max: (args['max'] as num?)?.toInt() ?? 0,
@@ -704,8 +704,19 @@ final class ListMembers extends ChannelsOp {
 
 /// `connections`: how many connections are subscribed to something.
 final class CountConnections extends ChannelsOp {
-  /// The subscribed connections.
-  const CountConnections();
+  /// The subscribed connections, of one [app] when given.
+  const CountConnections({this.app});
+
+  /// The application whose topics count (`<app>:<channel>`): the settings'
+  /// for an empty text, whose topics have no `:`, and every one for null.
+  final String? app;
+
+  /// Whether a connection on [topic] counts.
+  bool counts(String topic) => switch (app) {
+    null => true,
+    '' => !topic.contains(':'),
+    final app => topic.startsWith('$app:'),
+  };
 
   /// Its name.
   static const String op = 'connections';
@@ -714,7 +725,7 @@ final class CountConnections extends ChannelsOp {
   String get name => op;
 
   @override
-  Map<String, Object?> toArgs() => const {};
+  Map<String, Object?> toArgs() => {'app': ?app};
 }
 
 /// `open`: counts [socket] against the connection quota [max] of [app]

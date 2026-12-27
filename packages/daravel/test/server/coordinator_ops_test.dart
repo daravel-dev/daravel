@@ -126,6 +126,7 @@ void main() {
       },
     ),
     (const CountConnections(), 'connections', <String, Object?>{}),
+    (const CountConnections(app: '7'), 'connections', {'app': '7'}),
     (
       const OpenConnection(socket: '1.2', max: 3, app: 'app', worker: 'w'),
       'open',

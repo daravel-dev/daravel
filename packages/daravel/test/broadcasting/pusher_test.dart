@@ -815,6 +815,25 @@ void main() {
     await b.close();
   });
 
+  test('GET /connections counts the subscribed connections', () async {
+    Future<(int, String)> connections() =>
+        api('GET', '/apps/$appId/connections', null);
+    final a = await connect();
+    final b = await connect();
+    expect(await connections(), (200, '{"connections":0}'));
+    await a.subscribe('news');
+    await a.subscribe('sport');
+    await b.subscribe('news');
+    expect(await connections(), (200, '{"connections":2}'));
+    await b.close();
+    expect(await connections(), (200, '{"connections":1}'));
+    expect(
+      (await api('GET', '/apps/$appId/connections', null, secret: 'wrong')).$1,
+      401,
+    );
+    await a.close();
+  });
+
   test('socket_id leaves the sender out (toOthers)', () async {
     final a = await connect();
     final b = await connect();

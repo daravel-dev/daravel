@@ -133,8 +133,13 @@ final class ChannelMembershipService
           for (final channel in channels)
             channel: {'members': _users(channel), 'silent': const <String>[]},
         };
-      case CountConnections():
+      case CountConnections(app: null):
         return _sockets.length;
+      case CountConnections():
+        return {
+          for (final MapEntry(key: topic, value: sockets) in _channels.entries)
+            if (call.counts(topic)) ...sockets.keys,
+        }.length;
       case OpenConnection(:final socket, :final max, :final app, :final worker):
         // A connection counted against the quota (`REVERB_APP_MAX_CONNECTIONS`).
         if (max > 0 && (_openByApp[app] ?? 0) >= max) {
