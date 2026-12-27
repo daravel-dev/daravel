@@ -11,15 +11,31 @@ Map<String, V> mapOfNames<V>() => LinkedHashMap(hashCode: _secretHash);
 Set<String> setOfNames() => LinkedHashSet(hashCode: _secretHash);
 
 /// The value of a polynomial, whose coefficients are the characters of the
-/// key, at a place that is drawn for each isolate. The function has it with
-/// it: a row that is handed to another isolate is copied with the function,
-/// and with the places its keys have here.
-final int Function(String key) _secretHash = _secretHashAt(
+/// key, at a place that is drawn for each isolate, with its bits mixed. The
+/// function has the place with it: a row that is handed to another isolate is
+/// copied with the function, and with the places its keys have here.
+final int Function(String key) _secretHash = secretHashAt(
   1 + math.Random.secure().nextInt((1 << 30) - 1),
 );
 
-int Function(String key) _secretHashAt(int place) =>
-    (key) => _hashAt(key, place);
+/// The hash of an isolate that has drawn [place]; not private for the tests.
+int Function(String key) secretHashAt(int place) =>
+    (key) => _mixed(_hashAt(key, place));
+
+/// [value], which is below 2^32, with a part of each of its bits in all
+/// others. No two values have one result.
+///
+/// A map takes the lowest bits of a hash code for the place of a key, and the
+/// next free place when that is taken. Names that differ in a few characters
+/// have values in a few rows with equal steps, and with some places that can
+/// be drawn many of these rows lie over each other in the lowest bits.
+int _mixed(int value) {
+  // Odd, so that no two products are one, and below 2^27: they are below 2^59.
+  const factor = 0x45D9F3B;
+  final once = (value >> 16 ^ value) * factor & 0xFFFFFFFF;
+  final twice = (once >> 16 ^ once) * factor & 0xFFFFFFFF;
+  return twice >> 16 ^ twice;
+}
 
 int _hashAt(String key, int place) {
   var hash = 1;

@@ -1,6 +1,8 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 /// The hash code of [key], a text or a number of the input, for a map of many
 /// that the client writes: `HashMap(hashCode: secretHash)`.
 ///
@@ -10,7 +12,8 @@ import 'dart:typed_data';
 /// value of a polynomial, whose coefficients are the characters of the text or
 /// the bits of the number, at a place that is drawn for each isolate: two
 /// texts, or two whole numbers, that were chosen without knowing it have one
-/// hash code with a probability of their length in 2^30.
+/// hash code with a probability of their length in 2^30. The bits of the value
+/// are mixed then ([_mixed]).
 ///
 /// The whole text is read each time, where Dart keeps the `hashCode` of a text
 /// with it: a map that is asked for one key again and again has a
@@ -19,7 +22,7 @@ import 'dart:typed_data';
 /// A map that is handed to another isolate is copied with the places its keys
 /// have, and with this function. So the function has its place with it, and is
 /// not one that asks the isolate it runs in.
-final int Function(Object? key) secretHash = _secretHashAt(
+final int Function(Object? key) secretHash = secretHashAt(
   1 + Random.secure().nextInt((1 << 30) - 1),
 );
 
@@ -42,8 +45,26 @@ int Function(Object? key) newSecretHash() {
   };
 }
 
-int Function(Object? key) _secretHashAt(int place) =>
-    (key) => _hashAt(key, place);
+/// The [secretHash] of an isolate that has drawn [place].
+@visibleForTesting
+int Function(Object? key) secretHashAt(int place) =>
+    (key) => _mixed(_hashAt(key, place));
+
+/// [value] with a part of each of its bits in all others. Two values from 0 to
+/// 2^32 - 1 have two results.
+///
+/// A map takes the lowest bits of a hash code for the place of a key, and a
+/// linked one the next free place when that is taken. Names that differ in a
+/// few characters have values in a few rows with equal steps, and with some
+/// places that can be drawn many of these rows lie over each other in the
+/// lowest bits.
+int _mixed(int value) {
+  // Odd, so that no two products are one, and below 2^27: they are below 2^59.
+  const factor = 0x45D9F3B;
+  final once = (value >> 16 ^ value) * factor & 0xFFFFFFFF;
+  final twice = (once >> 16 ^ once) * factor & 0xFFFFFFFF;
+  return twice >> 16 ^ twice;
+}
 
 int _hashAt(Object? key, int place) {
   switch (key) {
