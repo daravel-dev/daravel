@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:daravel/daravel.dart';
 import 'package:path/path.dart' as p;
@@ -177,18 +178,34 @@ final class DbRestoreCommand extends DaravelCommand {
   String get description => 'Restore the SQLite database from its replica.';
 
   @override
-  Future<int> run() => withApp((app) async {
+  Future<int> run() async {
+    final r = argResults!;
+    if (r.rest.isNotEmpty) {
+      usageException(
+        'db:restore takes options only, but was given: ${r.rest.join(' ')}. '
+        'The file to restore to is --to=<file>, the moment --at=<time>.',
+      );
+    }
+    final at = r['at'] as String?;
+    final time = at == null ? null : DateTime.tryParse(at);
+    if (at != null && time == null) {
+      usageException(
+        '--at must be a time such as 2026-10-29T08:00Z, got "$at".',
+      );
+    }
+    return withApp((app) => _restore(app, r, time));
+  }
+
+  Future<int> _restore(Application app, ArgResults r, DateTime? at) async {
     final database = _sqlitePath(app);
     if (database == null) {
       return 1;
     }
-    final r = argResults!;
     final target = r['to'] as String? ?? database;
     if (File(target).existsSync() && r['if-missing'] == true) {
       stdout.writeln('${p.basename(target)} exists; nothing restored.');
       return 0;
     }
-    final at = r['at'] as String?;
     final (disk, path) = _replica(this, database);
     try {
       final result = await restoreReplica(
@@ -196,7 +213,7 @@ final class DbRestoreCommand extends DaravelCommand {
         path,
         target,
         generation: r['generation'] as String?,
-        at: at == null ? null : DateTime.parse(at),
+        at: at,
         overwrite: r['force'] == true,
       );
       stdout.writeln(
@@ -208,7 +225,7 @@ final class DbRestoreCommand extends DaravelCommand {
       stderr.writeln(error.message);
       return 1;
     }
-  });
+  }
 }
 
 /// `db:replicas`: the generations of the database's replica.
