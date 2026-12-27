@@ -183,7 +183,19 @@ final class HttpKernel {
   }
 
   static Response _itself(Object? response, Request request) =>
-      response! as Response;
+      _sendable(response! as Response);
+
+  /// [response], unless a header of it cannot be sent: that is an error of
+  /// whoever made it, and thrown here, so that the error page goes out
+  /// through the middleware around it (CORS, security headers).
+  static Response _sendable(Response response) {
+    final name = response.headers.unsendable(allowsDelete: true);
+    if (name == null || response.webSocket != null) {
+      return response;
+    }
+    response.letGoOfBody();
+    throw Headers.unsendableError(name);
+  }
 
   /// Handles a single request and always yields a response.
   Future<Response> handle(Request request) async =>
@@ -474,9 +486,11 @@ final class HttpKernel {
   static FutureOr<Response> _answer(Object? result, Request request) =>
       switch (result) {
         PreparedResponsable() =>
-          result.prepare(request).then((_) => toResponse(result, request)),
+          result
+              .prepare(request)
+              .then((_) => _sendable(toResponse(result, request))),
         // The application's, whatever it does with it.
-        Response() || Responsable() => toResponse(result, request),
+        Response() || Responsable() => _sendable(toResponse(result, request)),
         _ => toResponse(result, request)..isOwn = true,
       };
 

@@ -3032,6 +3032,8 @@ final class ServerEngine {
 
   /// The answer in place of [response], whose header [name] cannot be sent:
   /// the error page, and the error reported, as if the handler had thrown.
+  /// The kernel does so for what a route answers, behind the global
+  /// middleware; this is for a value one of those gave.
   Future<Response> _errorForHeader(
     String name,
     Request request,
@@ -3040,10 +3042,7 @@ final class ServerEngine {
     response.letGoOfBody();
     try {
       final answer = await kernel.exceptions.handle(
-        ArgumentError(
-          'A value of the header $name of the answer holds a control '
-          'character, which HTTP does not allow.',
-        ),
+        Headers.unsendableError(name),
         StackTrace.current,
         request,
       );

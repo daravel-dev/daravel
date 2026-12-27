@@ -289,6 +289,13 @@ final class Headers implements Loggable {
     return null;
   }
 
+  /// What a header [name] that is [unsendable] is reported as.
+  @internal
+  static ArgumentError unsendableError(String name) => ArgumentError(
+    'A value of the header $name of the answer holds a control '
+    'character, which HTTP does not allow.',
+  );
+
   /// [value] of [name] as it goes out, a character a byte: UTF-8, as PHP
   /// sends it. A value that is the bytes of UTF-8 already, as the answer of
   /// an upstream is read, stays as it is. `Location` is a URI, and so are

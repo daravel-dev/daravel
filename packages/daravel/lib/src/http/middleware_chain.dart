@@ -177,7 +177,7 @@ final class MiddlewareChain {
         } else {
           final response = convert(result, request);
           if (response is Future<Response>) {
-            return _whenAnswered(request, response, late);
+            return _whenAnswered(request, response, late, isAnswer: true);
           }
           answer = response;
         }
@@ -249,12 +249,13 @@ final class MiddlewareChain {
   Future<Response> _whenAnswered(
     Request request,
     Future<Object?> pending,
-    LateAnswer? late,
-  ) {
+    LateAnswer? late, {
+    bool isAnswer = false,
+  }) {
     late?._isTold = true;
     try {
       return pending.then<Response>(
-        (result) => _whenGiven(request, result, late),
+        (result) => _whenGiven(request, result, late, isAnswer: isAnswer),
         onError: (Object error, StackTrace stackTrace) => _told(
           request,
           _rescued(request, _steps.length, error, stackTrace),
@@ -268,15 +269,20 @@ final class MiddlewareChain {
     }
   }
 
-  /// [_whenAnswered] from the [result] on.
+  /// [_whenAnswered] from the [result] on, which [isAnswer] when a response
+  /// was made of it already.
   FutureOr<Response> _whenGiven(
     Request request,
     Object? result,
-    LateAnswer? late,
-  ) {
+    LateAnswer? late, {
+    required bool isAnswer,
+  }) {
     FutureOr<Response> response;
     try {
-      final answer = result is Response ? result : _answer!(result, request);
+      final convert = _answer;
+      final answer = isAnswer || convert == null
+          ? result! as Response
+          : convert(result, request);
       response = answer is Future<Response>
           ? _whenConverted(request, answer)
           : _back(request, _steps.length, answer);
