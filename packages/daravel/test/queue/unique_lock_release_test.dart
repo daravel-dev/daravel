@@ -228,6 +228,25 @@ void main() {
       expect(await push(3), isNull);
     });
 
+    test('the push whose answer was lost ends when its lock is given '
+        'back', () async {
+      final stalls = locks.stalls = Completer<void>();
+      locks.losesAnswer = true;
+      var ended = false;
+      final first = expectLater(
+        push(1).whenComplete(() => ended = true),
+        throwsStateError,
+      );
+      await pumpEventQueue();
+      expect(ended, isFalse);
+      locks
+        ..losesAnswer = false
+        ..down = false;
+      stalls.complete();
+      await first;
+      expect(await isFree(), isTrue);
+    });
+
     test('so it is after a thousand dispatches of the id that failed, and for '
         'an id that came after them', () async {
       locks.losesAnswer = true;

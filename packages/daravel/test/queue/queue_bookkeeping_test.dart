@@ -533,6 +533,35 @@ void main() {
     });
   }, timeout: const Timeout(Duration(seconds: 6)));
 
+  test('a unique push rolled back while it waits for the release of another '
+      'asks for no lock', () async {
+    await boot({'QUEUE_UNIQUE_LOCK_STORE': 'flaky'});
+    await app!.run(() async {
+      const job = Plain('unique');
+      final answer = Completer<void>();
+      var asked = 0;
+      flaky.beforeAcquire = () {
+        asked++;
+        return answer.future;
+      };
+      final pushes = <Future<Object?>>[];
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          DB.transaction(() async {
+            pushes.add(Queue.manager.push(job, afterCommit: true));
+            await pumpEventQueue();
+            throw StateError('abort');
+          }),
+          throwsStateError,
+        );
+      }
+      answer.complete();
+      expect(await Future.wait(pushes), [null, null]);
+      expect(asked, 1);
+      expect(await Queue.push(job), isNotNull);
+    });
+  }, timeout: const Timeout(Duration(seconds: 6)));
+
   group('a dispatch nobody awaits, its lock being taken when the body '
       'returns', () {
     test('is queued by the commit, with the locks in the database', () async {
