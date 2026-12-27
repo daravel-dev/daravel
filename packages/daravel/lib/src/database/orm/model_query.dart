@@ -16,6 +16,7 @@ import '../query/sql_tokens.dart';
 import '../query_executor.dart';
 import '../schema/schema_builder.dart';
 import 'casts.dart';
+import 'column_names.dart';
 import 'generated_columns.dart';
 import 'model.dart';
 import 'model_collection.dart';
@@ -1885,12 +1886,17 @@ final class ModelQuery<T extends Model> {
     refuseGeneratedColumns(definition, values.keys, 'update()', 'values');
     final written = {
       ...values,
-      if (definition.timestamps && !values.containsKey(definition.updatedAt))
+      if (definition.timestamps && !_writesUpdatedAt(values.keys))
         definition.updatedAt: _stamp(definition.updatedAt),
     };
     final query = await _guard(BulkWriteKind.update, written);
     return query.prepared().update(written);
   }
+
+  /// Whether one of [columns] is the `updated_at` of the model, named with
+  /// its table or without.
+  bool _writesUpdatedAt(Iterable<String> columns) =>
+      columns.any((name) => columnNameParts(name).last == definition.updatedAt);
 
   /// Bulk delete (soft delete when configured), after the definition's
   /// [ModelDefinition.bulkWriteGuards].
@@ -1962,9 +1968,7 @@ final class ModelQuery<T extends Model> {
     refuseGeneratedColumns(definition, extra.keys, method, 'extra');
     final ModelDefinition(:connection, :table, :updatedAt) = definition;
     final stamps =
-        definition.timestamps &&
-        name != updatedAt &&
-        !extra.containsKey(updatedAt);
+        definition.timestamps && !_writesUpdatedAt([name, ...extra.keys]);
     final written = {...extra, if (stamps) updatedAt: _stamp(updatedAt)};
     final query = await _guard(kind, {name: amount, ...written});
     Future<int> write() {

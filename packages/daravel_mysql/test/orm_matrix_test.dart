@@ -61,6 +61,8 @@ import '../../daravel/test/database/pagination_cursor_values_test.dart'
 import '../../daravel/test/database/pivot_values_test.dart'
     show pivotValueTests;
 import '../../daravel/test/database/plain_find_test.dart' show plainFindTests;
+import '../../daravel/test/database/query_dialects_test.dart'
+    show queryDialectTests;
 import '../../daravel/test/database/query_findings_test.dart'
     show queryFindingTests;
 import '../../daravel/test/database/query_path_test.dart' show queryPathTests;
@@ -121,6 +123,7 @@ void main() {
   group('bulk increments', () => bulkIncrementTests(open));
   group('pivot values', () => pivotValueTests(open));
   group('raw values', () => rawValueTests(open));
+  group('a query in each dialect', () => queryDialectTests(open));
   group('rows of Laravel', () => laravelRowsTests(open));
   group('through what is deleted', () => throughSoftDeletesTests(open));
   group('one of many', () => oneOfManyTests(open));

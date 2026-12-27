@@ -1165,7 +1165,11 @@ abstract class QueryGrammar {
     final json = <String, List<(List<String>, Object?)>>{};
     final sets = <String>[];
     for (final MapEntry(key: name, :value) in values.entries) {
-      final key = query.joins.isEmpty ? name : _ownColumn(query, name);
+      final key = query.joins.isNotEmpty
+          ? _ownColumn(query, name)
+          : dialect.isMySqlFamily
+          ? name
+          : _bareColumn(query, name);
       if (key.contains('->')) {
         final (column, path) = _jsonParts(key);
         (json[column] ??= []).add((path, value));
@@ -1182,6 +1186,17 @@ abstract class QueryGrammar {
       '${_writeWhere(query, c, 'NO KEY UPDATE', locked)}',
       c.bindings,
     );
+  }
+
+  /// [name], a column (or a JSON path), without the table of [query] before
+  /// it: the `SET` of PostgreSQL and SQLite takes none (Laravel's
+  /// `compileUpdateColumns`).
+  static String _bareColumn(QueryAst query, String name) {
+    final arrow = name.indexOf('->');
+    return arrow < 0
+        ? query.ownColumn(name)
+        : '${query.ownColumn(name.substring(0, arrow))}'
+              '${name.substring(arrow)}';
   }
 
   /// [name], a column (or a JSON path) that an update of [query] over a join

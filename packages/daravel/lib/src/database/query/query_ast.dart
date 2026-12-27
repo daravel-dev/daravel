@@ -434,8 +434,8 @@ final class QueryAst {
       table.split(_asAlias).first.trim();
 
   /// [column] without the name of this query's own table before it, or the
-  /// alias of that: what an insert returns has no other, and not every
-  /// database knows the alias there.
+  /// alias of that: what an insert returns and what an update sets have no
+  /// other, and not every database knows the alias there.
   @internal
   String ownColumn(String column) {
     final dot = column.lastIndexOf('.');
