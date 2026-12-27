@@ -9,7 +9,8 @@ import 'package:test/test.dart';
 /// `DateTime` can hold, numbers beyond 2^53, and rows by position as well as
 /// maps. The expected values are written out, so that every client of a driver
 /// (`DB_PGSQL_CLIENT`) and every server is held to the same ones: what the
-/// drivers of 1.32 gave.
+/// drivers of 1.32 gave, but for a `TINYINT(1)`, a `BIT` and the digits of a
+/// second of MySQL, which are as in Laravel since 1.35.
 ///
 /// [open] gives a driver that is not connected; one that gives maps only says
 /// so with [byPosition].
@@ -450,7 +451,7 @@ final _mysqlParameters = <(String, Object?, String)>[
   (
     'CAST(? AS DATETIME(6))',
     DateTime.utc(2024, 2, 29, 1, 2, 3, 4, 5),
-    'String 2024-02-29 01:02:03',
+    'String 2024-02-29 01:02:03.000000',
   ),
   ('HEX(?)', Uint8List.fromList([0, 255, 16]), 'String 00FF10'),
   ('LENGTH(?)', Uint8List(0), 'int 0'),
@@ -629,11 +630,7 @@ const _mysql = <(String, String, String?)>[
   ("DATE'9999-12-31'", 'String 9999-12-31', null),
   ("TIMESTAMP'2024-01-01 10:00:00'", 'String 2024-01-01 10:00:00', null),
   ("TIMESTAMP'2024-01-01 00:00:00'", 'String 2024-01-01 00:00:00', null),
-  (
-    "TIMESTAMP'2024-01-01 10:00:00.5'",
-    'String 2024-01-01 10:00:00.5',
-    'String 2024-01-01 10:00:00.500000',
-  ),
+  ("TIMESTAMP'2024-01-01 10:00:00.5'", 'String 2024-01-01 10:00:00.5', null),
   (
     "TIMESTAMP'2024-01-01 10:00:00.000001'",
     'String 2024-01-01 10:00:00.000001',
@@ -657,7 +654,7 @@ const _mysqlColumns = <(String, List<String>, List<String>, List<String>?)>[
   (
     'TINYINT(1)',
     ['1', '0', '5', '-3'],
-    ['int 1', 'int 0', 'int 1', 'int 0'],
+    ['int 1', 'int 0', 'int 5', 'int -3'],
     null,
   ),
   ('TINYINT UNSIGNED', ['255'], ['int 255'], null),
@@ -688,8 +685,8 @@ const _mysqlColumns = <(String, List<String>, List<String>, List<String>?)>[
   ),
   ('DOUBLE', ['0.1', '1e300'], ['double 0.1', 'double 1e+300'], null),
   ('DECIMAL(10,2)', ['1.10', '-0.05'], ['String 1.10', 'String -0.05'], null),
-  ('BIT(1)', ["b'1'"], ['bytes [1]'], null),
-  ('BIT(10)', ["b'1000000001'"], ['bytes [2, 1]'], null),
+  ('BIT(1)', ["b'1'"], ['int 1'], null),
+  ('BIT(10)', ["b'1000000001'"], ['int 513'], null),
   ('YEAR', ['2024'], ['int 2024'], null),
   (
     'DATE',
@@ -707,13 +704,13 @@ const _mysqlColumns = <(String, List<String>, List<String>, List<String>?)>[
     'DATETIME(6)',
     ["'2024-01-01 10:00:00.000001'", "'2024-01-01 00:00:00'"],
     ['String 2024-01-01 10:00:00.000001', 'String 2024-01-01 00:00:00.000000'],
-    ['String 2024-01-01 10:00:00.000001', 'String 2024-01-01 00:00:00'],
+    null,
   ),
   (
     'DATETIME(3)',
-    ["'2024-01-01 10:00:00.5'"],
-    ['String 2024-01-01 10:00:00.500'],
-    ['String 2024-01-01 10:00:00.500000'],
+    ["'2024-01-01 10:00:00.5'", "'2024-01-01 10:00:00'"],
+    ['String 2024-01-01 10:00:00.500', 'String 2024-01-01 10:00:00.000'],
+    null,
   ),
   (
     'TIMESTAMP NULL',
@@ -729,9 +726,9 @@ const _mysqlColumns = <(String, List<String>, List<String>, List<String>?)>[
   ),
   (
     'TIME(3)',
-    ["'10:11:12.5'"],
-    ['String 10:11:12.500'],
-    ['String 10:11:12.500000'],
+    ["'10:11:12.5'", "'-10:11:12'"],
+    ['String 10:11:12.500', 'String -10:11:12.000'],
+    null,
   ),
   ('CHAR(5)', ["'ab'"], ['String ab'], null),
   ('VARCHAR(20)', ["'é🎉'", "''"], ['String é🎉', 'String '], null),
