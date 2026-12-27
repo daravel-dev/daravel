@@ -2,12 +2,14 @@ import 'package:daravel/daravel.dart';
 
 import 'exceptions.dart';
 import 'models.dart';
+import 'morph_types.dart';
 import 'registrar.dart';
 
 /// Roles and permissions for a model (spatie/laravel-permission's
 /// `HasRoles`), stored in `model_has_roles` and `model_has_permissions`
-/// under the model's [Model.modelDefinition] morph class
-/// (`App\Models\User`), as Laravel stores them:
+/// under the model's alias in [Relation.morphMap], else its morph class
+/// (`App\Models\User`), as Laravel stores them. Rows under the class of a
+/// model that has an alias now still count:
 ///
 /// ```dart
 /// final class User extends Model with AuthenticatableModel, HasRoles { ... }
@@ -24,7 +26,21 @@ base mixin HasRoles on Model {
   /// `$guard_name`); `PERMISSION_GUARD` unless overridden.
   String get guardName => PermissionRegistrar.current.config.guard;
 
-  String get _type => modelDefinition.morphClass;
+  /// What the rows of this model hold as `model_type`: its alias in
+  /// [Relation.morphMap] and its class.
+  List<String> get _types {
+    final definition = modelDefinition;
+    for (final MapEntry(:key, :value) in Relation.morphMap().entries) {
+      if (identical(value(), definition)) {
+        return morphTypesOf(key);
+      }
+    }
+    return morphTypesOf(definition.morphClass);
+  }
+
+  /// What a new row holds, as in Laravel: a model that an enforced morph map
+  /// lacks is a [StateError].
+  String get _newType => Relation.morphClassOf(modelDefinition);
 
   Object get _id =>
       key ??
@@ -32,7 +48,7 @@ base mixin HasRoles on Model {
 
   Future<Access> _access(String? guard, Object? team) => PermissionRegistrar
       .current
-      .accessOf(_type, _id, guard ?? guardName, team: team);
+      .accessOf(_types.first, _id, guard ?? guardName, team: team);
 
   /// The team a check looks in: [team] when given, else the current one,
   /// read once when the check is called, so that a team set while it runs
@@ -95,15 +111,15 @@ base mixin HasRoles on Model {
   /// another team is not found.
   Future<void> assignRole(Object roles) async {
     final team = _changeTeam();
-    await _assign(await _roles(roles, team), team);
+    await _assign(await _roles(roles, team), team, _newType);
   }
 
-  Future<void> _assign(List<Role> roles, Object? team) async {
+  Future<void> _assign(List<Role> roles, Object? team, String type) async {
     await CancellationToken.unbroken(() async {
       for (final role in roles) {
         await DB.table('model_has_roles').insertOrIgnore({
           'role_id': role.id,
-          'model_type': _type,
+          'model_type': type,
           'model_id': _id,
           ..._teamColumn(team),
         });
@@ -122,7 +138,7 @@ base mixin HasRoles on Model {
         await _inTeam(
           DB
               .table('model_has_roles')
-              .where('model_type', _type)
+              .whereIn('model_type', _types)
               .where('model_id', _id)
               .whereIn('role_id', ids),
           'model_has_roles',
@@ -138,13 +154,14 @@ base mixin HasRoles on Model {
   Future<void> syncRoles(Object roles) async {
     final team = _changeTeam();
     final resolved = await _roles(roles, team);
+    final type = _newType;
     // The delete below keeps to the team's rows.
     final current = [
       for (final row
           in await DB
               .table('model_has_roles')
               .join('roles', 'roles.id', '=', 'model_has_roles.role_id')
-              .where('model_has_roles.model_type', _type)
+              .whereIn('model_has_roles.model_type', _types)
               .where('model_has_roles.model_id', _id)
               .where('roles.guard_name', guardName)
               .select(['roles.id'])
@@ -156,14 +173,14 @@ base mixin HasRoles on Model {
         await _inTeam(
           DB
               .table('model_has_roles')
-              .where('model_type', _type)
+              .whereIn('model_type', _types)
               .where('model_id', _id)
               .whereIn('role_id', current),
           'model_has_roles',
           team,
         ).delete();
       }
-      await _assign(resolved, team);
+      await _assign(resolved, team, type);
     });
   }
 
@@ -186,7 +203,7 @@ base mixin HasRoles on Model {
 
   Future<List<HeldRole>> _held(String? guard, Object? team) =>
       PermissionRegistrar.current.heldRoles(
-        _type,
+        _types.first,
         _id,
         guard ?? guardName,
         team: _checkTeam(team),
@@ -246,15 +263,23 @@ base mixin HasRoles on Model {
   /// With `PERMISSION_TEAMS` on, in the current team, which must be set.
   Future<void> givePermissionTo(Object permissions) async {
     final team = _changeTeam();
-    await _give(await Permission.resolve(permissions, guardName), team);
+    await _give(
+      await Permission.resolve(permissions, guardName),
+      team,
+      _newType,
+    );
   }
 
-  Future<void> _give(List<Permission> permissions, Object? team) async {
+  Future<void> _give(
+    List<Permission> permissions,
+    Object? team,
+    String type,
+  ) async {
     await CancellationToken.unbroken(() async {
       for (final permission in permissions) {
         await DB.table('model_has_permissions').insertOrIgnore({
           'permission_id': permission.id,
-          'model_type': _type,
+          'model_type': type,
           'model_id': _id,
           ..._teamColumn(team),
         });
@@ -275,7 +300,7 @@ base mixin HasRoles on Model {
         await _inTeam(
           DB
               .table('model_has_permissions')
-              .where('model_type', _type)
+              .whereIn('model_type', _types)
               .where('model_id', _id)
               .whereIn('permission_id', ids),
           'model_has_permissions',
@@ -291,6 +316,7 @@ base mixin HasRoles on Model {
   Future<void> syncPermissions(Object permissions) async {
     final team = _changeTeam();
     final resolved = await Permission.resolve(permissions, guardName);
+    final type = _newType;
     // Of this guard only: a direct permission of another guard stays.
     final current = [
       for (final row in await _inTeam(
@@ -302,7 +328,7 @@ base mixin HasRoles on Model {
               '=',
               'model_has_permissions.permission_id',
             )
-            .where('model_has_permissions.model_type', _type)
+            .whereIn('model_has_permissions.model_type', _types)
             .where('model_has_permissions.model_id', _id)
             .where('permissions.guard_name', guardName)
             .select(['permissions.id']),
@@ -316,14 +342,14 @@ base mixin HasRoles on Model {
         await _inTeam(
           DB
               .table('model_has_permissions')
-              .where('model_type', _type)
+              .whereIn('model_type', _types)
               .where('model_id', _id)
               .whereIn('permission_id', current),
           'model_has_permissions',
           team,
         ).delete();
       }
-      await _give(resolved, team);
+      await _give(resolved, team, type);
     });
   }
 
@@ -404,7 +430,7 @@ base mixin HasRoles on Model {
               '=',
               'model_has_permissions.permission_id',
             )
-            .where('model_has_permissions.model_type', _type)
+            .whereIn('model_has_permissions.model_type', _types)
             .where('model_has_permissions.model_id', _id)
             .where('permissions.name', permission)
             .where('permissions.guard_name', guardName),
@@ -470,7 +496,7 @@ base mixin HasRoles on Model {
         for (final table in ['model_has_roles', 'model_has_permissions']) {
           taken += await DB
               .table(table)
-              .where('model_type', _type)
+              .whereIn('model_type', _types)
               .where('model_id', id)
               .delete();
         }

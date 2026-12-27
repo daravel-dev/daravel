@@ -39,7 +39,13 @@ final class User extends Model with AuthenticatableModel, HasRoles {
 ```
 
 Assignment disimpan dengan morph class model (`App\Models\User` secara
-default), sama seperti cara Laravel menyimpannya.
+default), atau aliasnya jika ada di `Relation.morphMap()`, sama seperti cara
+Laravel menyimpannya. Baris dengan class dari model yang baru belakangan diberi
+alias tetap berlaku, dan ikut dihapus oleh `syncRoles`, `removeRole`, dan
+sejenisnya. Laravel hanya membaca aliasnya: pindahkan baris itu dengan
+`UPDATE model_has_roles SET model_type = 'user' WHERE model_type = 'App\Models\User'`
+(di string MySQL, backslash ditulis dua kali), begitu juga
+`model_has_permissions`.
 
 <!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-api -->
 ```dart

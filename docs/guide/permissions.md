@@ -34,7 +34,13 @@ final class User extends Model with AuthenticatableModel, HasRoles {
 ```
 
 Assignments are stored under the model's morph class (`App\Models\User` by
-default), as Laravel stores them.
+default), or its alias when `Relation.morphMap()` has one, as Laravel stores
+them. Rows under the class of a model that got an alias later still count, and
+`syncRoles`, `removeRole` and the like take them away too. Laravel reads the
+alias alone: bring such rows over with
+`UPDATE model_has_roles SET model_type = 'user' WHERE model_type = 'App\Models\User'`
+(a backslash in a MySQL string is written twice), and `model_has_permissions`
+likewise.
 
 <!-- include: packages/daravel_permission/test/guide_examples_test.dart#permission-api -->
 ```dart
