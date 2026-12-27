@@ -127,6 +127,96 @@ void main() {
     });
   });
 
+  group('a list of members is not older than what the relay brings:', () {
+    test('while that is away, a new client waits', () async {
+      final here = await cluster.server(every: Duration.zero);
+      await (await _Client.connect(here)).subscribe('news'); // starts it
+      here.relay.away = true;
+      final watcher = await _Client.connect(here);
+      final joined = watcher.join('presence-room', 'watcher');
+      // Other channels do not wait: no list goes with them.
+      await (await _Client.connect(here)).subscribe('news');
+      expect(await cluster.users('presence-room'), isEmpty);
+      await cluster.change('presence-room', 'ana', joins: true); // lost
+      here.relay.back();
+      await joined;
+      expect(watcher.members['presence-room'], {'watcher', 'ana'});
+    });
+
+    test('but not for ever', () async {
+      final here = await cluster.server(every: Duration.zero);
+      here.pusher.relayWait = const Duration(milliseconds: 100);
+      await (await _Client.connect(here)).subscribe('news');
+      here.relay.away = true;
+      final watcher = await _Client.connect(here);
+      await watcher.join('presence-room', 'watcher');
+      expect(watcher.members['presence-room'], {'watcher'});
+      // Nor again, while it is the same one.
+      here.pusher.relayWait = const Duration(seconds: 20);
+      await watcher
+          .join('presence-other', 'watcher')
+          .timeout(const Duration(seconds: 5));
+      here.relay.back();
+      here.relay.away = true;
+      final waits = watcher.join('presence-third', 'watcher');
+      await (await _Client.connect(here)).subscribe('news');
+      expect(await cluster.users('presence-third'), isEmpty);
+      here.relay.back();
+      await waits;
+    });
+
+    test('and one that goes away meanwhile joins nothing', () async {
+      final here = await cluster.server(every: Duration.zero);
+      await (await _Client.connect(here)).subscribe('news');
+      here.relay.away = true;
+      final watcher = await _Client.connect(here);
+      watcher.join('presence-room', 'watcher').ignore();
+      await (await _Client.connect(here)).subscribe('news');
+      await watcher.close();
+      await here.served();
+      here.relay.back();
+      await pumpEventQueue();
+      expect(await cluster.users('presence-room'), isEmpty);
+      expect(here.errors, isEmpty);
+    });
+
+    test('a client that subscribes again gets what came after its new list',
+        () async {
+      final here = await cluster.server(every: Duration.zero);
+      final watcher = await _Client.connect(here);
+      await watcher.join('presence-room', 'watcher');
+      final answer = here.store.holdJoin();
+      final again = watcher.join('presence-room', 'watcher');
+      await answer.reached;
+      here.relay.deliver(
+        'presence-room',
+        await cluster.change('presence-room', 'ana', joins: true),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      answer.open();
+      await again;
+      await watcher.shows('presence-room', {'watcher', 'ana'});
+      expect(watcher.heard['presence-room'], ['+ana']);
+    });
+
+    test('also when it is refused then', () async {
+      final here = await cluster.server(every: Duration.zero, most: 1);
+      final watcher = await _Client.connect(here);
+      await watcher.join('presence-room', 'watcher');
+      final answer = here.store.holdJoin();
+      // As another user, of whom there is no room.
+      watcher.join('presence-room', 'other').ignore();
+      await answer.reached;
+      here.relay.deliver(
+        'presence-room',
+        await cluster.change('presence-room', 'ana', joins: true),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      answer.open();
+      await watcher.shows('presence-room', {'watcher', 'ana'});
+    });
+  });
+
   test('a client that shows what is so hears nothing', () async {
     final here = await cluster.server();
     final there = await cluster.server();
@@ -467,8 +557,15 @@ final class _Cluster {
     Duration every = _every,
     BroadcastAppProvider? apps,
     bool shared = true,
+    int most = 0,
   }) async {
-    final server = await _Server.start(this, every, apps, shared: shared);
+    final server = await _Server.start(
+      this,
+      every,
+      apps,
+      shared: shared,
+      most: most,
+    );
     _servers.add(server);
     return server;
   }
@@ -590,8 +687,14 @@ final class _Relay implements ReconnectingRelay {
   @override
   Stream<void> get resumed => _resumed.stream;
 
+  @override
+  bool away = false;
+
   /// Its connection was away.
-  void back() => _resumed.add(null);
+  void back() {
+    away = false;
+    _resumed.add(null);
+  }
 
   @override
   Future<void> close() => _resumed.close();
@@ -614,14 +717,24 @@ final class _Store implements ChannelState {
   bool failing = false;
   int failed = 0;
   _Hold? _hold;
+  _Hold? _joining;
 
   /// Holds the answer of the next read, or with [before] the read itself.
   _Hold hold({bool before = false}) => _hold = _Hold(before);
 
+  /// Holds the answer of the next join.
+  _Hold holdJoin() => _joining = _Hold(false);
+
   @override
   Future<Object?> call(String op, Map<String, Object?> args) async {
     if (op != 'members') {
+      final joining = op == 'join' ? _joining : null;
       final answer = await _cluster.call(op, args);
+      if (joining != null) {
+        _joining = null;
+        joining._reached.complete();
+        await joining._open.future;
+      }
       if (answer case {'members': final Map<Object?, Object?> members}) {
         return {
           ...answer.cast<String, Object?>(),
@@ -701,6 +814,7 @@ final class _Server {
     Duration every,
     BroadcastAppProvider? apps, {
     required bool shared,
+    required int most,
   }) async {
     final channel = LocalCoordinatorChannel(createStandardCoordinator());
     final broadcaster = Broadcaster(channel);
@@ -716,6 +830,7 @@ final class _Server {
           appKey: 'key',
           appSecret: 'secret',
           maxChannelsPerConnection: 0,
+          maxPresenceMembers: most,
           scalingReconcile: every,
         ),
         broadcaster,

@@ -944,6 +944,9 @@ final class RedisBroadcastRelay implements ReconnectingRelay {
   Timer? _heartbeat;
 
   @override
+  bool get away => _subscription?.away ?? true;
+
+  @override
   Stream<void> get resumed => _subscription?.resumed ?? const Stream.empty();
 
   @override

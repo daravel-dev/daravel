@@ -133,6 +133,28 @@ final class PusherServer {
   @visibleForTesting
   Duration relayRetryPause = const Duration(seconds: 1);
 
+  /// How long a subscription to a presence channel waits for a relay that is
+  /// away ([ReconnectingRelay.away]): as long as its longest pause between two
+  /// tries. Then it goes on, and [_Comparisons] mends what it misses.
+  @visibleForTesting
+  Duration relayWait = const Duration(seconds: 5);
+
+  /// The wait for a relay that is away, which every subscription shares: one
+  /// that comes when it is over goes on at once.
+  Future<void>? _waiting;
+
+  /// Completes when the relay is not away, or was waited for as long as
+  /// [relayWait].
+  Future<void> _relayBack() async {
+    final relay = this.relay;
+    if (relay is ReconnectingRelay && relay.away) {
+      await (_waiting ??= relay.resumed.first
+          .then<void>((_) {}, onError: (Object _) {}) // it was closed
+          .whenComplete(() => _waiting = null)
+          .timeout(relayWait, onTimeout: () {}));
+    }
+  }
+
   /// The relay start to wait on: the one in progress or done, a new one,
   /// or null while the pause after a failed start lasts.
   SharedResult<void>? _relayStart(BroadcastRelay relay) {
@@ -1088,6 +1110,13 @@ final class _Connection {
     send(frame.text);
   }
 
+  /// Delivers what waited for a subscription to [channel].
+  void _handOver(String channel) {
+    for (final frame in _early.remove(channel) ?? const <_Frame>[]) {
+      _deliver(channel, frame);
+    }
+  }
+
   void send(String text) {
     if (_socket.closeCode != null) {
       return;
@@ -1529,13 +1558,20 @@ final class _Connection {
         );
       }
     }
+    if (presence) {
+      await _server._relayBack();
+      if (_over) {
+        return;
+      }
+    }
     final topic = _topic(channel);
     BroadcastSubscription? created;
+    // What arrives before subscription_succeeded waits for it: also on a
+    // channel it is on, whose list of members may be read before that.
+    _early[channel] = [];
+    _earlyBytes = 0;
     if (!_subscriptions.containsKey(channel)) {
-      // Listening first, so nothing published from here on is missed;
-      // what arrives before subscription_succeeded waits for it.
-      _early[channel] = [];
-      _earlyBytes = 0;
+      // Listening first, so nothing published from here on is missed.
       final subscription = created = await _server._broadcaster.subscribe(
         topic,
       );
@@ -1579,6 +1615,9 @@ final class _Connection {
               ))!
               as Map;
     } on Object {
+      if (created == null) {
+        _handOver(channel); // it is on the channel still
+      }
       _early.remove(channel); // nothing to wait for any more
       if (created != null && !_over) {
         // Not subscribed: the channel is not this connection's to leave
@@ -1600,8 +1639,10 @@ final class _Connection {
     if (joined['full'] == true) {
       // A new user of a full presence channel: not joined, so nothing to
       // leave; the connection stays open, as for the channel limit.
-      _early.remove(channel);
-      if (created != null) {
+      if (created == null) {
+        _handOver(channel); // it is on the channel as before
+      } else {
+        _early.remove(channel);
         _subscriptions.remove(channel);
         _unwatch(channel);
         await created.cancel();
@@ -1688,9 +1729,7 @@ final class _Connection {
     } else {
       // Now the frames that arrived meanwhile, after the snapshot they
       // follow.
-      for (final frame in _early.remove(channel) ?? const <_Frame>[]) {
-        _deliver(channel, frame);
-      }
+      _handOver(channel);
     }
     if (joined['announced'] == true) {
       _server.observer.published(_app.id, watch.elapsed);

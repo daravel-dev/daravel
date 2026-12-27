@@ -45,6 +45,11 @@ abstract interface class BroadcastRelay {
 /// servers send until it is back: Redis' Pub/Sub keeps nothing. (The database
 /// does: [DatabaseBroadcastRelay] reads on where it stopped.)
 abstract interface class ReconnectingRelay implements BroadcastRelay {
+  /// Whether it hears nothing now: its connection is lost. A client that
+  /// subscribes to a presence channel waits a moment for it to be back, since
+  /// what is sent until then is missing in the list of members it gets.
+  bool get away;
+
   /// An event each time it listens again after it was away, from when it was
   /// started ([start]). The Pusher server then compares the members of the
   /// presence channels it has clients on with what it told them.

@@ -155,11 +155,18 @@ void main() {
     await subscription.ready.timeout(_bound);
     for (var times = 1; times <= 2; times++) {
       expect(resumed, times - 1);
+      expect(subscription.away, isFalse);
       final again = subscription.resumed.first;
       redis
         ..mode = FakeRedisMode.dropping
         ..mode = FakeRedisMode.up;
+      final watch = Stopwatch()..start();
+      while (!subscription.away && watch.elapsed < _bound) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(subscription.away, isTrue);
       await again.timeout(_bound);
+      expect(subscription.away, isFalse);
     }
     await subscription.cancel();
     expect(resumed, 2);

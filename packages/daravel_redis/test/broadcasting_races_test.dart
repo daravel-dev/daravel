@@ -453,6 +453,23 @@ void _suite(String url, {required bool cluster}) {
       },
     );
 
+    test('a client that subscribes while the relay is away is told of who is '
+        'there once it is back', () async {
+      final (here, proxy) = await server('here');
+      final url = await _serve(here, prefix, closing);
+      final client = await _Client.connect(url);
+      closing.add(client.close);
+      final (there, _) = await server('there');
+      final again = proxy!.hold(RegExp('^SUBSCRIBE'));
+      proxy.drop();
+      await again.reached;
+      final members = client.join(_room, 'watcher');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await join(there, '7.1', '7'); // which the relay does not hear
+      again.open();
+      expect(await members, unorderedEquals(['7', 'watcher']));
+    });
+
     test('who died with a server is told, also when the one that deletes them '
         'dies before it can', () async {
       final (a, _) = await server('a');

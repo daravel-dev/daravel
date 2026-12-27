@@ -1515,6 +1515,12 @@ final class RedisSubscription {
   /// and [messages] has what comes once it may subscribe.
   Future<void> get ready => _ready.future;
 
+  /// Whether the connection was lost after the server had confirmed the
+  /// subscription, and it has not confirmed it again: what is published now
+  /// does not arrive.
+  bool get away => _away;
+  bool _away = false;
+
   /// An event each time the server confirmed the subscription once more: its
   /// connection was lost, and with it what was published until now.
   Stream<void> get resumed => _resumed.stream;
@@ -1546,6 +1552,7 @@ final class RedisSubscription {
         ]);
         _confirming = confirmed;
         await confirmed.future.timeout(_connectTimeout);
+        _away = false;
         if (!_ready.isCompleted) {
           _ready.complete();
         } else {
@@ -1553,6 +1560,7 @@ final class RedisSubscription {
         }
         backoff = const Duration(milliseconds: 100);
         await connection.done;
+        _away = true;
       } on RedisCommandException catch (error) {
         if (_isRefusal(error) && !_ready.isCompleted) {
           // Nobody has to wait for it: then it is no uncaught error.
