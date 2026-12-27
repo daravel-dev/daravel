@@ -1,0 +1,242 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:daravel/daravel.dart';
+import 'package:dartisan_cli/dartisan_cli.dart';
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// What `.returns()` and the rules say about a field is what the generated
+/// client has: a `null` inside a list, an answer that may be `null`, two
+/// models that share a title, a schema named by `$ref`, and fields whose names
+/// a Dart class cannot have as they are.
+void main() {
+  const integerOrNull = {
+    'type': ['integer', 'null'],
+  };
+  const tag = {
+    'type': 'object',
+    'title': 'Tag',
+    'properties': {
+      'name': {'type': 'string'},
+    },
+    'required': ['name'],
+  };
+  const report = {
+    'type': 'object',
+    'properties': {
+      'scores': {'type': 'array', 'items': integerOrNull},
+      'grid': {
+        'type': 'array',
+        'items': {'type': 'array', 'items': integerOrNull},
+      },
+      'days': {
+        'type': ['array', 'null'],
+        'items': {
+          'type': ['string', 'null'],
+          'format': 'date-time',
+        },
+      },
+      'tags': {
+        'type': 'array',
+        'items': {
+          'anyOf': [
+            tag,
+            {'type': 'null'},
+          ],
+        },
+      },
+      'parent': {
+        'anyOf': [
+          {r'$ref': '#/components/schemas/Report'},
+          {'type': 'null'},
+        ],
+      },
+      'owner': {r'$ref': '#/components/schemas/Nobody'},
+      'first_name': {'type': 'string'},
+      'firstName': {'type': 'string'},
+      'to_json': {'type': 'string'},
+      'to_string': {'type': 'string'},
+      'hash_code': {'type': 'string'},
+      'runtime_type': {'type': 'string'},
+    },
+    'required': ['scores', 'grid', 'tags', 'first_name', 'to_json'],
+  };
+
+  late GeneratedClient client;
+  late String models, inputs, api;
+
+  setUpAll(() async {
+    Future<Response> nothing(Request _) async => Response.json(const {});
+    final app = Application.configure(basePath: Directory.systemTemp.path)
+        .withEnv(const {'APP_ENV': 'testing', 'DB_DATABASE': ':memory:'})
+        .withRouting(
+          api: (r) {
+            r
+                .get('/report', nothing)
+                .name('reports.show')
+                .returns(report, name: 'Report');
+            r.get('/latest', nothing).name('reports.latest').returns({
+              ...report,
+              'type': ['object', 'null'],
+            }, name: 'Report');
+            r
+                .get('/scores', nothing)
+                .name('reports.scores')
+                .returns(integerOrNull, name: 'Score', shape: .collection);
+            r.get('/tag', nothing).name('tags.show').returns(const {
+              'type': 'object',
+              'title': 'Tag',
+              'properties': {
+                'name': {'type': 'string', 'description': 'As it is shown.'},
+                'uses': {'type': 'integer'},
+              },
+              'required': ['name', 'uses'],
+            });
+            r.get('/tag/plain', nothing).name('tags.plain').returns({
+              ...tag,
+              'description': 'The same class.',
+            });
+            r.post('/reports', nothing).name('reports.store').rules({
+              'scores': 'required|array',
+              'scores.*': 'nullable|integer',
+              'rules': 'required|string',
+              'files': 'required|string',
+              'avatar': 'required|file',
+            });
+            r.post('/notes', nothing).name('notes.store').rules({
+              'files': 'required|string',
+            });
+          },
+        )
+        .create();
+    await app.boot();
+    addTearDown(app.shutdown);
+    client = generateClient(
+      routesUnder(app.router.routes, '/api'),
+      packageName: 'types_client',
+      baseUrl: 'http://127.0.0.1:8000',
+      states: clientStates.toSet(),
+    );
+    String file(String end) => client.files.entries
+        .firstWhere((entry) => entry.key.endsWith(end))
+        .value;
+    models = file('models.dart');
+    inputs = file('inputs.dart');
+    api = file('api.dart');
+  });
+
+  test('a list whose elements may be null', () {
+    expect(models, contains('final List<int?> scores;'));
+    expect(models, contains('final List<List<int?>> grid;'));
+    expect(models, contains('final List<DateTime?>? days;'));
+    expect(models, contains('final List<Tag?> tags;'));
+    expect(inputs, contains('final List<int?> scores;'));
+    expect(api, contains('Future<List<int?>> scores('));
+  });
+
+  test('an answer that may be null', () {
+    expect(api, contains('Future<Report?> latest('));
+    expect(api, contains('Future<Report> show('));
+  });
+
+  test('two models of one title are two classes, the same one is one', () {
+    expect('final class Tag {'.allMatches(models), hasLength(1));
+    expect('final class Tag2 {'.allMatches(models), hasLength(1));
+    expect(models, isNot(contains('class Tag3')));
+    expect(models, contains('final int uses;'));
+    expect(api, contains('Future<Tag> plain('));
+    expect(api, contains('Future<Tag2> show('));
+    expect(client.notes, contains(contains('Tag2')));
+  });
+
+  test(r'a $ref is the model of that name, or what is not known', () {
+    expect(models, contains('final Report? parent;'));
+    expect(models, contains('final Object? owner;'));
+  });
+
+  test('names that a class cannot have', () {
+    for (final name in [
+      ...['firstName', 'firstName2', 'toJsonValue', 'toStringValue'],
+      ...['hashCodeValue', 'runtimeTypeValue'],
+    ]) {
+      expect(models, matches(RegExp('final String\\?? $name;')), reason: name);
+    }
+    expect(inputs, contains('final String rulesValue;'));
+    expect(inputs, contains('final String filesValue;'));
+    expect(inputs, contains("'rules': rulesValue"));
+    // Where nothing is in its way it stays.
+    expect(inputs, contains('final String files;'));
+  });
+
+  test('it analyzes clean, and reads and writes such JSON', () async {
+    final dir = await Directory.systemTemp.createTemp('client_types_');
+    addTearDown(() async {
+      try {
+        await dir.delete(recursive: true);
+      } on FileSystemException {
+        // Windows may still hold a file.
+      }
+    });
+    await writeClient(client, dir.path);
+    final program = File(p.join(dir.path, 'bin', 'read.dart'));
+    await program.create(recursive: true);
+    await program.writeAsString(r'''
+import 'dart:convert';
+
+import 'package:types_client/types_client.dart';
+
+void main(List<String> args) {
+  final report = Report.fromJson(jsonDecode(args.single));
+  print(jsonEncode(report.toJson()));
+}
+''');
+    Future<String> dart(List<String> args) async {
+      final result = await Process.run(
+        Platform.resolvedExecutable,
+        args,
+        workingDirectory: dir.path,
+      );
+      expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
+      return '${result.stdout}';
+    }
+
+    await dart(['pub', 'get']);
+    await dart(['analyze', '--fatal-infos']);
+    final json = {
+      'scores': [1, null, 3],
+      'grid': [
+        [null, 2],
+        <int>[],
+      ],
+      'days': [null, '2026-12-28T00:00:00.000Z'],
+      'tags': [
+        null,
+        {'name': 'a'},
+      ],
+      'parent': {
+        'scores': [null],
+        'grid': <Object?>[],
+        'days': null,
+        'tags': <Object?>[],
+        'parent': null,
+        'owner': null,
+        'first_name': 'P',
+        'firstName': null,
+        'to_json': '',
+        'to_string': null,
+        'hash_code': null,
+        'runtime_type': null,
+      },
+      'owner': {'any': 'thing'},
+      'first_name': 'A',
+      'firstName': 'B',
+      'to_json': 'c',
+      'to_string': 'd',
+      'hash_code': 'e',
+      'runtime_type': 'f',
+    };
+    final out = await dart(['run', 'bin/read.dart', jsonEncode(json)]);
+    expect(jsonDecode(const LineSplitter().convert(out).last), json);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+}

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:daravel/daravel.dart';
@@ -284,6 +285,15 @@ const Set<String> _reserved = {
   'yield',
 };
 
+/// Members of a generated model that a field must not shadow.
+const Set<String> _modelMembers = {
+  'hashCode',
+  'noSuchMethod',
+  'runtimeType',
+  'toJson',
+  'toString',
+};
+
 /// Members of the generated client class that operations must not shadow.
 const Set<String> _clientMembers = {
   'baseUri',
@@ -357,6 +367,17 @@ final class _Type {
 
   String typeName({required bool nullable}) =>
       nullable && !name.endsWith('?') ? '$name?' : name;
+
+  /// This type where a `null` may stand in its place: an element of a list,
+  /// or a whole answer.
+  _Type get orNull => name.endsWith('?')
+      ? this
+      : _Type(
+          '$name?',
+          (json) => decode(json, nullable: true),
+          _encode == null ? null : (value, _) => encode(value, nullable: true),
+          binary: binary,
+        );
 }
 
 const _Type _object = _Type('Object?', _same, null);
@@ -364,8 +385,13 @@ const _Type _object = _Type('Object?', _same, null);
 String _same(String json) => json;
 
 final class _Field {
-  _Field(this.key, this.type, {required this.required, required this.nullable})
-    : name = _camel(key);
+  _Field(
+    this.key,
+    this.type, {
+    required this.required,
+    required this.nullable,
+    String? name,
+  }) : name = name ?? _camel(key);
 
   final String key;
   final String name;
@@ -400,7 +426,13 @@ final class _Generator {
   final StringBuffer _inputs = StringBuffer();
   final Map<String, StringBuffer> _groups = <String, StringBuffer>{};
   final StringBuffer _root = StringBuffer();
-  final Set<String> _modelNames = <String>{};
+
+  /// The generated models: what each was made of ([_shapeOf]), by name.
+  final Map<String, String> _modelShapes = <String, String>{};
+
+  /// The schemas that `.returns(name: ...)` registers for `$ref`, by the name
+  /// of their model.
+  final Map<String, Map<String, Object?>> _components = {};
   final Set<String> _methodNames = <String>{};
   final List<String> _notes = <String>[];
   var _operations = 0;
@@ -410,6 +442,14 @@ final class _Generator {
   String get _clientClass => _pascal(packageName);
 
   GeneratedClient run(Iterable<RouteEntry> routes) {
+    for (final route in routes) {
+      if (route.declaredResponse case RouteResponse(
+        :final name?,
+        :final schema,
+      )) {
+        _components[_pascal(name)] ??= schema;
+      }
+    }
     for (final route in routes) {
       if ((route.routeName ?? '').startsWith('daravel.') || route.isFallback) {
         continue;
@@ -433,7 +473,7 @@ final class _Generator {
     return GeneratedClient(
       files,
       operations: _operations,
-      models: _modelNames.length,
+      models: _modelShapes.length,
       inputs: _inputCount,
       notes: _notes,
     );
@@ -694,7 +734,9 @@ final class _Generator {
     if (response.isFile) {
       return ('ApiFile', 'json');
     }
-    final model = _modelFor(response.schema, response.name ?? '${base}Item');
+    final schema = response.schema;
+    final named = _modelFor(schema, response.name ?? '${base}Item');
+    final model = _nullableType(schema) ? named.orNull : named;
     final item = model.decode('e', nullable: false);
     final itemFn = item == 'e' ? '(e) => e' : '(e) => $item';
     final data = "jsonObject(json)['data']";
@@ -742,11 +784,10 @@ final class _Generator {
     final ref = schema[r'$ref'];
     if (ref is String && ref.startsWith('#/components/schemas/')) {
       final model = _pascal(ref.split('/').last);
-      return _Type(
-        model,
-        (json) => '$model.fromJson($json)',
-        (value, nullable) => nullable ? '$value?.toJson()' : '$value.toJson()',
-      );
+      final component = _components[model];
+      return component == null
+          ? _object
+          : _typeOf(component, model, models: models);
     }
     final type = _primaryType(schema);
     final format = schema['format'];
@@ -766,9 +807,12 @@ final class _Generator {
         return const _Type('String', _asString, null);
       case 'array':
         final items = schema['items'];
-        final item = items is Map<String, Object?>
+        final element = items is Map<String, Object?>
             ? _typeOf(items, '${name}Item', models: models)
             : _object;
+        final item = items is Map<String, Object?> && _nullableType(items)
+            ? element.orNull
+            : element;
         final decodeItem = item.decode('e', nullable: false);
         final encodeItem = item.encode('e', nullable: false);
         return _Type(
@@ -787,8 +831,10 @@ final class _Generator {
           // A `title` names the model, so one schema reused in several
           // responses (`UserResource.schema`) is one class.
           final title = schema['title'];
-          final model = _pascal(title is String ? title : name);
-          _emitModel(model, schema);
+          final model = _emitModel(
+            _pascal(title is String ? title : name),
+            schema,
+          );
           return _Type(
             model,
             (json) => '$model.fromJson($json)',
@@ -852,6 +898,23 @@ final class _Generator {
       return const <_Field>[];
     }
     final required = (schema['required'] as List<Object?>?) ?? const [];
+    final members = {
+      ..._modelMembers,
+      if (!models) ...{'rules', 'validate'},
+      if (!models &&
+          properties.values.any((p) => p is Map && p['format'] == 'binary'))
+        'files',
+    };
+    final taken = {...members};
+    String unique(String key) {
+      final name = _camel(key);
+      var free = members.contains(name) ? '${name}Value' : name;
+      for (var i = 2; !taken.add(free); i++) {
+        free = '$name$i';
+      }
+      return free;
+    }
+
     return [
       for (final MapEntry(:key, :value) in properties.entries)
         if (value is Map<String, Object?>)
@@ -860,13 +923,63 @@ final class _Generator {
             _typeOf(value, '$owner${_pascal('$key')}', models: models),
             required: required.contains(key),
             nullable: !required.contains(key) || _nullableType(value),
+            name: unique('$key'),
           ),
     ];
   }
 
-  void _emitModel(String name, Map<String, Object?> schema) {
-    if (!_modelNames.add(name)) {
-      return;
+  /// What of [schema] decides the class made of it: the names and types,
+  /// whatever their order and however they are described.
+  static Object? _shapeOf(Object? schema) {
+    if (schema is List) {
+      return [for (final variant in schema) _shapeOf(variant)];
+    }
+    if (schema is! Map) {
+      return schema;
+    }
+    final properties = schema['properties'];
+    final required = schema['required'];
+    final type = schema['type'];
+    return {
+      for (final key in const [r'$ref', 'title', 'format', 'nullable'])
+        key: ?schema[key],
+      if (type != null)
+        'type': type is List ? ([for (final t in type) '$t']..sort()) : type,
+      for (final key in const ['items', 'oneOf', 'anyOf'])
+        if (schema[key] case final value?) key: _shapeOf(value),
+      if (properties is Map)
+        'properties': {
+          for (final key in [for (final key in properties.keys) '$key']..sort())
+            key: _shapeOf(properties[key]),
+        },
+      if (required is List)
+        'required': [for (final r in required) '$r']..sort(),
+    };
+  }
+
+  /// Writes the class [name] for the object [schema], unless there is one
+  /// already, and returns its name: another one when [name] is that of an
+  /// object with other fields.
+  String _emitModel(String name, Map<String, Object?> schema) {
+    final shape = jsonEncode(
+      _shapeOf({
+        'properties': schema['properties'],
+        'required': schema['required'],
+      }),
+    );
+    final wanted = name;
+    for (var i = 2; _modelShapes[name] != null; i++) {
+      if (_modelShapes[name] == shape) {
+        return name;
+      }
+      name = '$wanted$i';
+    }
+    _modelShapes[name] = shape;
+    if (name != wanted) {
+      _notes.add(
+        '$name: another object is called $wanted too, with other fields; give '
+        'each a `title` of its own',
+      );
     }
     final fields = _fields(schema, name, models: true);
     final out = StringBuffer();
@@ -908,6 +1021,7 @@ final class _Generator {
     }
     out.write('      };\n}\n\n');
     _models.write(out);
+    return name;
   }
 
   // -------------------------------------------------------------------------
@@ -935,6 +1049,7 @@ final class _Generator {
                 const _Type('String', _asString, null),
                 required: field.required,
                 nullable: field.nullable,
+                name: field.name,
               )
             : field,
     ];

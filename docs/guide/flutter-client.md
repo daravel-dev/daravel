@@ -42,8 +42,9 @@ the start:
 | `.returns(schema, name: 'User')` | a `User` model with `fromJson` and `toJson`; date-time strings are `DateTime` |
 | `shape: .paginated` / `.simplePaginated` / `.cursorPaginated` | `ApiPage<User>`, `SimplePage<User>`, `CursorPage<User>` and a `page` or `cursor` parameter |
 | `shape: .collection` | `List<User>` |
-| `'title': 'User'` in a schema | the model's name: a schema reused inside other responses (the `user` of a token response) is the same `User` class |
-| `oneOf: [User, {'type': 'null'}]` (or `anyOf`), `'type': ['object', 'null']` | a nullable `User?` field |
+| `'title': 'User'` in a schema | the model's name: a schema reused inside other responses (the `user` of a token response) is the same `User` class; another object with that title and other fields is `User2`, and a note says so |
+| `oneOf: [User, {'type': 'null'}]` (or `anyOf`), `'type': ['object', 'null']` | a nullable `User?` field; as the `items` of a list `List<User?>`, as a whole answer `Future<User?>` |
+| `{r'$ref': '#/components/schemas/User'}` | the model that `.returns(..., name: 'User')` registers; `Object?` when no route does |
 | `.returns(const {}, status: 204)` | `Future<void>` |
 | `.returnsFile(contentType: ...)` | `Future<ApiFile>`: the bytes, the `Content-Disposition` file name (`filename*` first) and the content type |
 | `file` rules | `http.MultipartFile` parameters, sent as `multipart/form-data` |

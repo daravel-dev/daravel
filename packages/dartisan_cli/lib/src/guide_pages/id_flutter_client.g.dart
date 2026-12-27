@@ -48,8 +48,9 @@ bertipe sejak awal:
 | `.returns(schema, name: 'User')` | model `User` dengan `fromJson` dan `toJson`; string date-time menjadi `DateTime` |
 | `shape: .paginated` / `.simplePaginated` / `.cursorPaginated` | `ApiPage<User>`, `SimplePage<User>`, `CursorPage<User>` dan parameter `page` atau `cursor` |
 | `shape: .collection` | `List<User>` |
-| `'title': 'User'` di sebuah schema | nama model: schema yang dipakai ulang di respons lain (`user` di respons token) adalah kelas `User` yang sama |
-| `oneOf: [User, {'type': 'null'}]` (atau `anyOf`), `'type': ['object', 'null']` | field `User?` yang nullable |
+| `'title': 'User'` di sebuah schema | nama model: schema yang dipakai ulang di respons lain (`user` di respons token) adalah kelas `User` yang sama; objek lain dengan judul itu dan field yang berbeda menjadi `User2`, dan sebuah catatan menyebutkannya |
+| `oneOf: [User, {'type': 'null'}]` (atau `anyOf`), `'type': ['object', 'null']` | field `User?` yang nullable; sebagai `items` sebuah list `List<User?>`, sebagai seluruh jawaban `Future<User?>` |
+| `{r'$ref': '#/components/schemas/User'}` | model yang didaftarkan `.returns(..., name: 'User')`; `Object?` bila tidak ada route yang mendaftarkannya |
 | `.returns(const {}, status: 204)` | `Future<void>` |
 | `.returnsFile(contentType: ...)` | `Future<ApiFile>`: byte, nama file dari `Content-Disposition` (`filename*` didahulukan), dan content type |
 | rule `file` | parameter `http.MultipartFile`, dikirim sebagai `multipart/form-data` |
