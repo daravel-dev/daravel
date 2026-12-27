@@ -8,5 +8,5 @@ import '../bootstrap/app.dart';
 /// (or `dartisan serve --embed-worker=horizon`) Horizon's supervisors run in
 /// the same process.
 Future<void> main(List<String> args) async {
-  exitCode = await Application.serveWith(createApp);
+  exitCode = await Application.serveWith(createApp, arguments: args);
 }

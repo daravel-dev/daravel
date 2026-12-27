@@ -9,5 +9,5 @@ import '../bootstrap/app.dart';
 /// `/mcp/public` (stateless, no authentication) and `/mcp` (a personal
 /// access token).
 Future<void> main(List<String> args) async {
-  exitCode = await Application.serveWith(createApp);
+  exitCode = await Application.serveWith(createApp, arguments: args);
 }

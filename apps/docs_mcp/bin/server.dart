@@ -10,5 +10,8 @@ import '../bootstrap/app.dart';
 /// otherwise.
 Future<void> main(List<String> args) async {
   final defaults = await missingDefaults();
-  exitCode = await Application.serveWith(() => createApp(env: defaults));
+  exitCode = await Application.serveWith(
+    () => createApp(env: defaults),
+    arguments: args,
+  );
 }

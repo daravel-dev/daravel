@@ -3068,6 +3068,10 @@ final class Application {
   /// the choice to let each worker set it ([HandlerConcurrency.auto]); both
   /// at once are an [ArgumentError] too, and so are bounds that cannot hold.
   ///
+  /// [arguments] are those of the program (`main(List<String> args)` of
+  /// `bin/server.dart`). There are none: with any, nothing is served, a
+  /// message says where the settings come from, and the exit code is 64.
+  ///
   /// Before it serves, it checks that `CACHE_STORE`, `CACHE_LIMITER` and
   /// `QUEUE_UNIQUE_LOCK_STORE` are shared where several instances serve:
   /// with [processes] above 1, a `memory` or `process` store is a
@@ -3099,7 +3103,19 @@ final class Application {
     ScheduleCommandRunner? commandRunner,
     int? processes,
     List<String> childArguments = const <String>[],
+    List<String> arguments = const <String>[],
   }) async {
+    if (arguments.isNotEmpty) {
+      // Without what follows a `=`, which may be a secret.
+      final given = arguments.map((a) => a.split('=').first).join(' ');
+      _writeToStderr(
+        'The server takes no arguments, but was given: $given. Its settings '
+        'come from the environment and .env (APP_HOST, APP_PORT, '
+        'APP_ISOLATES, APP_PROCESSES, SERVER_EMBED_QUEUE, ...); the flags '
+        'are those of `dartisan serve`.',
+      );
+      return 64;
+    }
     // Before anything starts: the processes of APP_PROCESSES are handed the
     // argument as HTTP_MAX_CONCURRENCY, and each would refuse it only after
     // its boot, at every restart.

@@ -1363,6 +1363,7 @@ ctor Logger.fromConfig factory
 ctor Logger.fromConfig(0) required LoggingConfig
 ctor Logger.fromConfig(basePath:) required String
 ctor Logger.fromConfig(minimumLevel:) optional LogLevel?
+ctor Logger.fromConfig(warnOfMissing:) optional bool = true
 ctor Logger.new generative
 ctor Logger.new(channel:) optional String = 'default'
 ctor Logger.new(err:) optional StringSink?
@@ -4986,6 +4987,7 @@ member Application.serveBroadcastingOnly(debug:) optional bool = false
 member Application.serveBroadcastingOnly(path:) optional String = ''
 member Application.serveWith static method -> Future<int>
 member Application.serveWith(0) required Application Function()
+member Application.serveWith(arguments:) optional List<String> = const <String>[]
 member Application.serveWith(childArguments:) optional List<String> = const <String>[]
 member Application.serveWith(commandRunner:) optional Future<int> Function(String, List<String>)?
 member Application.serveWith(concurrency:) optional HandlerConcurrency?

@@ -100,6 +100,12 @@ hooks: SQLite is downloaded (hash-verified) and placed in `bundle/lib/`.
 Copy the whole `bundle/` directory to the server and start `bin/server`.
 (`dart compile exe` cannot be used: it refuses packages with build hooks.)
 
+`bin/server` takes no arguments; its settings come from the environment and
+`.env` (`APP_PORT`, `APP_ISOLATES`, …). Since 1.35.0 the `bin/server.dart` of a
+new project hands what it is given to `serveWith(createApp, arguments: args)`,
+which then says so and ends with exit code 64. Without `arguments:` a
+`--port=8080` is ignored.
+
 The bundle holds the executables and their libraries, not the files the
 server reads from disk. `--include` copies those in at the same relative
 path:

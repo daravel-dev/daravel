@@ -96,7 +96,7 @@ dart run bin/dartisan.dart env:encrypt --env=production
 ---
 
 ## 2. Kompilasi Native Bundle
-<!-- sha256:eb0f267009a7 -->
+<!-- sha256:6fbe74bcb2e0 -->
 
 Daravel menyediakan perkakas build terintegrasi melalui CLI `dartisan build`:
 
@@ -110,6 +110,12 @@ menjalankan build hook: SQLite diunduh (hash-nya diverifikasi) dan diletakkan
 di `bundle/lib/`. Salin seluruh direktori `bundle/` ke server lalu jalankan
 `bin/server`. (`dart compile exe` tidak bisa dipakai karena menolak paket yang
 punya build hook.)
+
+`bin/server` tidak menerima argumen; pengaturannya datang dari environment dan
+`.env` (`APP_PORT`, `APP_ISOLATES`, …). Sejak 1.35.0 `bin/server.dart` dari
+proyek baru meneruskan argumennya ke `serveWith(createApp, arguments: args)`,
+yang lalu mengatakannya dan berakhir dengan exit code 64. Tanpa `arguments:`,
+`--port=8080` diabaikan.
 
 Bundle berisi executable dan library-nya, bukan file yang dibaca server dari
 disk. `--include` menyalin file itu ke bundle di path relatif yang sama:

@@ -1399,6 +1399,20 @@ final class Score extends Model {
     });
   });
 
+  test('bin/server.dart hands on its arguments, as that of the starter', () {
+    final main = RegExp(r'Future<void> main[^}]*\}');
+    final starter = File(
+      p.join('..', '..', 'apps', 'daravel_starter', 'bin', 'server.dart'),
+    ).readAsStringSync().replaceAll('\r\n', '\n');
+    final template = newProjectFiles(
+      package: 'shop',
+      appName: 'Shop',
+      source: const PubHostedSource(),
+    )['bin/server.dart']!;
+    expect(main.stringMatch(template), contains('arguments: args'));
+    expect(main.stringMatch(template), main.stringMatch(starter));
+  });
+
   group('framework sources', () {
     test('pub.dev source writes a plain pubspec without overrides', () {
       final pubspec = newProjectFiles(
