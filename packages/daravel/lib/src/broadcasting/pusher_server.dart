@@ -1871,7 +1871,8 @@ final class _Connection {
 
   /// A client event (`client-*`, Echo's `whisper`): to the channel's other
   /// connections. As Pusher Channels requires, only on private and
-  /// presence channels this connection has joined.
+  /// presence channels this connection has joined, and on a presence channel
+  /// with the `user_id` it joined with, as Reverb sends it too.
   Future<void> _whisper(String event, Map<String, Object?> payload) async {
     final channel = payload['channel'];
     // Not on encrypted channels: the server cannot read them, so Pusher
@@ -1893,6 +1894,7 @@ final class _Connection {
       'event': event,
       'channel': channel,
       'data': payload['data'],
+      'user_id': ?_selves[channel],
     }, id);
   }
 

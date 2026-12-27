@@ -668,6 +668,42 @@ void main() {
     await b.close();
   });
 
+  test('a client event on a presence channel says who sent it', () async {
+    Future<_Client> join(String token) async {
+      final client = await connect();
+      final (_, body) = await authorize(
+        client.socketId,
+        'presence-chat.1',
+        token: token,
+      );
+      await client.subscribe(
+        'presence-chat.1',
+        auth: body['auth']! as String,
+        channelData: body['channel_data']! as String,
+      );
+      return client;
+    }
+
+    final teo = await join('user-1');
+    final ana = await join('user-2');
+    expect((await teo.next())['event'], 'pusher_internal:member_added');
+    ana.send({
+      'event': 'client-typing',
+      'channel': 'presence-chat.1',
+      'data': {'typing': true},
+      // Not the sender's to say.
+      'user_id': '1',
+    });
+    expect(await teo.next(), {
+      'event': 'client-typing',
+      'channel': 'presence-chat.1',
+      'data': {'typing': true},
+      'user_id': '2',
+    });
+    await teo.close();
+    await ana.close();
+  });
+
   test('socket_id leaves the sender out (toOthers)', () async {
     final a = await connect();
     final b = await connect();

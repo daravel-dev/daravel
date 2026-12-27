@@ -590,6 +590,8 @@ client stays on the server its WebSocket reached.
 
 Client events (`client-*`, Echo's `whisper`) are forwarded only on private
 and presence channels the sender has joined, as Pusher Channels requires.
+On a presence channel the others also get the `user_id` the sender joined
+with, which it cannot choose itself (`metadata.user_id` in pusher-js).
 One whose `data` nests more than 32 levels deep, or holds a number JSON
 cannot write (`1e999`), is refused with `pusher:error` `4200`; the
 connection stays open.
