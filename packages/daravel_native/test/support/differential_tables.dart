@@ -75,8 +75,9 @@ final class Sent {
   late final bool asksForWebSocket = values('upgrade')
       .any((value) => value.toLowerCase().contains('websocket'));
 
-  /// What is odd in the chunks, up to where nobody can read on.
-  late final Set<Odd> chunks = isChunked ? _readChunks() : const {};
+  /// Whether a line of the chunks has another form than RFC 9112, 7.1, or
+  /// more than 1 KiB, or a size over 7fffffff: neither engine reads on.
+  late final bool hasBrokenChunk = isChunked && _readChunks();
 
   /// Whether a body is announced.
   late final bool hasBody =
@@ -85,8 +86,7 @@ final class Sent {
   /// What stands behind the body, or empty when that cannot be said.
   late final String behind = () {
     if (isChunked) {
-      chunks;
-      return _end < 0 ? '' : body.substring(_end);
+      return hasBrokenChunk || _end < 0 ? '' : body.substring(_end);
     }
     final value = values('content-length').firstOrNull?.trim() ?? '0';
     final length = RegExp(r'^\d{1,16}$').hasMatch(value)
@@ -103,59 +103,31 @@ final class Sent {
 
   int _end = -1;
 
-  Set<Odd> _readChunks() {
-    final odd = <Odd>{};
+  /// Finds the [_end] of the chunks. Whether one is broken before it; false
+  /// for chunks that end in the middle of one.
+  bool _readChunks() {
     var at = 0;
-    final line = RegExp(r'([0-9A-Fa-f]*)([^\n]*)\n');
-    while (true) {
+    final line = RegExp('([0-9A-Fa-f]+)(?:;[\t -~\x80-\xff]*)?\r\n');
+    while (body.contains('\n', at)) {
       final match = line.matchAsPrefix(body, at);
-      if (match == null) return odd;
-      final digits = match[1]!;
-      var rest = match[2]!;
-      if (rest.endsWith('\r')) {
-        rest = rest.substring(0, rest.length - 1);
-      } else {
-        odd.add(Odd.bareLf);
-      }
-      if (rest.contains('\r')) return odd..add(Odd.broken);
-      if (digits.isEmpty) odd.add(Odd.noSize);
-      if (rest.isNotEmpty && !rest.startsWith(';')) {
-        return odd..add(Odd.broken);
-      }
-      if (rest.contains(_control)) odd.add(Odd.control);
-      if (digits.length + rest.length > 1000) odd.add(Odd.longLine);
-      final size = BigInt.parse('0$digits', radix: 16);
-      at = match.end;
+      if (match == null || match[0]!.length > 1024 + 2) return true;
+      final size = BigInt.parse(match[1]!, radix: 16);
       // dart:io looks at the size before a digit: 7ffffff and one more.
-      if (size > BigInt.from(0x7fffffff)) return odd..add(Odd.largeSize);
+      if (size > BigInt.from(0x7fffffff)) return true;
+      at = match.end + size.toInt();
+      if (size > BigInt.zero && at >= body.length) return false;
+      // A trailer too, or a last line that never comes, with a second
+      // request behind.
+      if (!body.startsWith('\r\n', at)) return true;
+      at += 2;
       if (size == BigInt.zero) {
-        final end = RegExp(r'\r*\n').matchAsPrefix(body, at);
-        if (end == null) {
-          // A trailer, or a last line that never comes, with a second
-          // request behind.
-          return odd..add(Odd.broken);
-        }
-        if (end[0] == '\n') odd.add(Odd.bareLf);
-        if (end[0]!.length > 2) odd.add(Odd.manyCrs);
-        _end = end.end;
-        return odd;
-      }
-      at += size.toInt();
-      if (at >= body.length) return odd;
-      if (body.startsWith('\r\n', at)) {
-        at += 2;
-      } else if (body.startsWith('\n', at)) {
-        odd.add(Odd.bareLf);
-        at++;
-      } else {
-        return odd..add(Odd.broken);
+        _end = at;
+        return false;
       }
     }
+    return false;
   }
 }
-
-/// What can be odd in a chunked body.
-enum Odd { bareLf, manyCrs, noSize, control, longLine, largeSize, broken }
 
 /// Why a difference is there.
 final class Reason {
@@ -221,11 +193,11 @@ final List<Reason> intended = [
       Kind.refusesMore =>
         d.coreAnswer?.status == 400 &&
             d.io?.body == '(not read)' &&
-            sent.chunks.isNotEmpty,
+            sent.hasBrokenChunk,
       Kind.answer =>
         (d.ioAnswer?.isCutOff ?? true) &&
             (d.coreAnswer?.closes ?? false) &&
-            sent.chunks.contains(Odd.broken),
+            sent.hasBrokenChunk,
       _ => false,
     },
   ),
@@ -301,21 +273,6 @@ final List<Reason> intended = [
     'chunks on HTTP/1.0',
     'RFC 9112, 6.1: such a request is to be treated as faulty framing.',
     (sent, d) => _refuses(d) && sent.isHttp10 && sent.isChunked,
-  ),
-  Reason(
-    'chunk lines of another form',
-    'A bare LF, CRs before the last LF, no digit for a size of zero, a '
-        'control byte in an extension, a line of more than 1 KiB: RFC 9112, '
-        '7.1 has none of them, and dart:io takes them all.',
-    (sent, d) =>
-        _refuses(d) &&
-        const {
-          Odd.bareLf,
-          Odd.manyCrs,
-          Odd.noSize,
-          Odd.control,
-          Odd.longLine,
-        }.any(sent.chunks.contains),
   ),
   Reason(
     'close wins',

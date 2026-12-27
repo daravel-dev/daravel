@@ -459,6 +459,35 @@ void main() {
     });
   }
 
+  /// Chunk lines of another form than RFC 9112 §7.1 has, all of which dart:io
+  /// takes.
+  final oddChunks = {
+    'a size that LF alone ends': '5\nhello\r\n0\r\n\r\n',
+    'an extension that LF alone ends': '5;a\nhello\r\n0\r\n\r\n',
+    'data that LF alone ends': '5\r\nhello\n0\r\n\r\n',
+    'a last chunk that LF alone ends': '5\r\nhello\r\n0\n\r\n',
+    'an end of LF alone': '5\r\nhello\r\n0\r\n\n',
+    'an end with a second CR': '5\r\nhello\r\n0\r\n\r\r\n',
+    'no size': '5\r\nhello\r\n\r\n\r\n',
+    'no size but an extension': '5\r\nhello\r\n;a\r\n\r\n',
+    'a control byte in an extension': '5;a\x00\r\nhello\r\n0\r\n\r\n',
+    'a size of more than 1 KiB': '${'0' * 1024}5\r\nhello\r\n0\r\n\r\n',
+    'an extension of more than 1 KiB': '5;${'a' * 1024}\r\nhello\r\n0\r\n\r\n',
+  };
+  for (final MapEntry(key: label, value: body) in oddChunks.entries) {
+    test('a chunked body with $label ends its connection: nothing after it is '
+        'served', () async {
+      final engine = await serve();
+      final (text, closed) = await exchange(
+        engine,
+        latin1.encode('${post}Transfer-Encoding: chunked\r\n\r\n$body$follow'),
+      );
+      expect(statuses(text), isNot(contains('200')), reason: text);
+      expect(closed, isTrue);
+      expect(followed, 0);
+    });
+  }
+
   group('RequestFraming', () {
     /// What [framing] hands on of [stream], cut into chunks at [cuts].
     String handOn(String stream, List<int> cuts, {int? maxHeaders}) {
@@ -526,6 +555,65 @@ void main() {
         '${post}Transfer-Encoding: chunked\r\nContent-Length: 15\r\n'
         '$marker\r\n0\r\n\r\n',
       );
+    });
+
+    test('a chunk line of another form: what dart:io fails on is handed on in '
+        'place of the byte that makes it one, and nothing after', () {
+      const chunkedPost = '${post}Transfer-Encoding: chunked\r\n\r\n';
+      final random = Random(9112);
+      String bodyOf(int chunks) => [
+        for (var n = 0; n <= chunks; n++)
+          () {
+            final data = 'abc\r\n;0' * random.nextInt(3);
+            final size = n == chunks ? 0 : data.length + 1;
+            return [
+              if (random.nextInt(30) > 0)
+                '${'0' * random.nextInt(3)}${size.toRadixString(16)}',
+              if (random.nextInt(4) == 0)
+                ';a="\xe9 ${'b' * random.nextInt(9)}"',
+              if (random.nextInt(60) == 0) ';\x07',
+              if (random.nextInt(30) > 0) '\r',
+              '\n',
+              if (n < chunks) 'x$data',
+              if (random.nextInt(30) > 0) '\r',
+              if (n == chunks && random.nextInt(20) == 0) '\r',
+              '\n',
+            ].join();
+          }(),
+      ].join();
+      var odd = 0;
+      for (var round = 0; round < 5000; round++) {
+        final body = bodyOf(random.nextInt(4));
+        final stream = '$chunkedPost$body$follow';
+        final at = _oddChunkByte(body);
+        final expected = at < 0
+            ? stream
+            : '$chunkedPost${body.substring(0, at)}\r\x00';
+        odd += at < 0 ? 0 : 1;
+        expect(
+          handOn(stream, [random.nextInt(stream.length + 1)]),
+          expected,
+          reason: jsonEncode(body),
+        );
+        expect(
+          handOn(stream, [for (var i = 1; i < stream.length; i++) i]),
+          expected,
+          reason: 'a byte at a time: ${jsonEncode(body)}',
+        );
+      }
+      // Bodies of both kinds, many of each.
+      expect(odd, inInclusiveRange(1000, 4000));
+      for (final body in oddChunks.values) {
+        expect(
+          handOn('$chunkedPost$body$follow', const []),
+          '$chunkedPost${body.substring(0, _oddChunkByte(body))}\r\x00',
+        );
+      }
+      // The longest line there may be.
+      for (final line in ['${'0' * 1023}5', '5;${'a' * 1022}']) {
+        final stream = '$chunkedPost$line\r\nhello\r\n0\r\n\r\n$follow';
+        expect(handOn(stream, const []), stream);
+      }
     });
 
     test('plain framing: handed on unchanged', () {
@@ -844,4 +932,38 @@ void main() {
       );
     });
   });
+}
+
+/// Where [body], chunks as of a request, leaves the form of RFC 9112 §7.1
+/// with lines of 1 KiB at most, or -1.
+int _oddChunkByte(String body) {
+  /// Where the CRLF at [at] is none, or -1.
+  int oddEnd(int at) => body.startsWith('\r\n', at)
+      ? -1
+      : at + (body.startsWith('\r', at) ? 1 : 0);
+
+  final line = RegExp(r'([\da-fA-F]*)(?:;[\t -~\x80-\xff]*)?');
+  var at = 0;
+  while (true) {
+    final read = line.matchAsPrefix(body, at)!;
+    if (read[1]!.isEmpty) {
+      return at;
+    }
+    if (read[0]!.length > 1024) {
+      return at + 1024;
+    }
+    final size = int.parse(
+      read[1]!.substring(max(read[1]!.length - 8, 0)),
+      radix: 16,
+    );
+    for (final end in [read.end, read.end + 2 + size]) {
+      if (oddEnd(end) case final odd when odd >= 0) {
+        return odd;
+      }
+    }
+    if (size == 0) {
+      return -1;
+    }
+    at = read.end + 2 + size + 2;
+  }
 }

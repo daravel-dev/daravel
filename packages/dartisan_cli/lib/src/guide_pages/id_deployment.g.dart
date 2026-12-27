@@ -1719,9 +1719,8 @@ menghitung sendiri. Yang sengaja berbeda:
 
 - **Lebih banyak request ditolak.** `400` dan koneksinya ditutup, sedangkan
   `dart:io` melayaninya: tidak ada field `Host` di HTTP/1.1; field yang
-  dilanjutkan di baris berikutnya; baris di head, atau di potongan (chunk)
-  sebuah body, yang hanya diakhiri LF; karakter kontrol di ekstensi chunk,
-  atau baris ukuran chunk di atas 1 KB; target berupa URL utuh
+  dilanjutkan di baris berikutnya; baris di head yang hanya diakhiri LF;
+  target berupa URL utuh
   (`GET http://a/ HTTP/1.1`) yang host atau port-nya bukan yang di `Host`,
   yang memuat nama user, atau yang skemanya bukan `http` dan `https`; daftar di
   `Transfer-Encoding` dengan elemen kosong; chunk di HTTP/1.0. Dua pembaca bisa

@@ -1611,14 +1611,13 @@ isolate for itself. What it does otherwise, on purpose:
 
 - **It refuses more requests.** `400`, and the connection closes, where
   `dart:io` serves the request: no `Host` field on HTTP/1.1; a field continued
-  on the next line; a line of the head, or of the chunks of a body, that ends
-  with LF alone; a control character in a chunk's extension, or a chunk size
-  line over 1 KB; a target that is a whole URL (`GET http://a/ HTTP/1.1`) of
-  another host or port than `Host` names, with a user in it, or of another
-  scheme than `http` and `https`; a list in `Transfer-Encoding` with an empty
-  element; chunks on HTTP/1.0. Two readers of such a request can disagree on
-  what it says, which is how a request is smuggled past a proxy. A health check
-  that speaks HTTP/1.1 has to send `Host`.
+  on the next line; a line of the head that ends with LF alone; a target that
+  is a whole URL (`GET http://a/ HTTP/1.1`) of another host or port than `Host`
+  names, with a user in it, or of another scheme than `http` and `https`; a
+  list in `Transfer-Encoding` with an empty element; chunks on HTTP/1.0. Two
+  readers of such a request can disagree on what it says, which is how a
+  request is smuggled past a proxy. A health check that speaks HTTP/1.1 has to
+  send `Host`.
 - **What it refuses itself does not reach the application**: such a `400`, the
   `408` for a head that does not arrive within `HTTP_REQUEST_TIMEOUT`, and the
   `431` for a head far over the limits have no log line and are not counted.

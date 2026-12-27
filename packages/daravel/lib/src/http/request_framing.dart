@@ -25,6 +25,12 @@ import 'stop_census.dart';
 /// nothing after it is: the engine answers it 400 and closes the connection
 /// ([isRefused]).
 ///
+/// A line of the chunks of a body that has not the form of RFC 9112 §7.1, or
+/// more than 1 KiB, ends the connection too, as on the native core: `dart:io`
+/// takes one that a LF alone ends, one without a size, any byte in an
+/// extension and any number of CRs at the end. In place of the byte that makes
+/// the line so, `dart:io` gets what it fails on.
+///
 /// What `dart:io` refuses itself (a transfer coding that does not end in
 /// `chunked`, a `Content-Length` that is not digits or comes twice, a
 /// trailer, a CR without its LF, a byte that a method, a header name or a
@@ -189,6 +195,15 @@ final class RequestFraming {
 
   // The body being skipped: what is left of it, or of its current chunk.
   int _remaining = 0;
+
+  /// How long the line with the size of a chunk is so far, and the most it
+  /// may be. Its extensions count for no limit on a body.
+  int _chunkLine = 0;
+  static const int _chunkLineLimit = 1024;
+
+  /// Whether a line of the chunks has not the form of RFC 9112 §7.1, for the
+  /// byte it failed on, though `dart:io` takes it.
+  bool _isOddLine = false;
 
   /// How many requests were read to their end, body included.
   int _whole = 0;
@@ -486,17 +501,30 @@ final class RequestFraming {
               _mode = _Mode.chunkDataEnd;
             }
           }
+        case _Mode.chunkStart:
+          final byte = chunk[i++];
+          final digit = _hexDigit(byte);
+          if (digit >= 0) {
+            _chunkLine = 1;
+            _remaining = digit;
+            _mode = _Mode.chunkSize;
+          } else {
+            _mode = _Mode.failed;
+            _isOddLine = byte == _cr || byte == _lf || byte == _semicolon;
+          }
         case _Mode.chunkSize:
           final byte = chunk[i++];
+          _chunkLine++;
           if (byte == _cr) {
             _mode = _Mode.chunkSizeEnd;
-          } else if (byte == _lf) {
-            _chunkSizeRead();
           } else if (byte == _semicolon) {
             _mode = _Mode.chunkExtension;
           } else {
             final digit = _hexDigit(byte);
-            if (digit < 0 || _remaining > _chunkSizeLimit >> 4) {
+            if (byte == _lf || digit >= 0 && _chunkLine > _chunkLineLimit) {
+              _mode = _Mode.failed;
+              _isOddLine = true;
+            } else if (digit < 0 || _remaining > _chunkSizeLimit >> 4) {
               _mode = _Mode.failed; // dart:io fails on it
             } else {
               _remaining = _remaining * 16 + digit;
@@ -504,35 +532,40 @@ final class RequestFraming {
           }
         case _Mode.chunkExtension:
           final byte = chunk[i++];
+          _chunkLine++;
           if (byte == _cr) {
             _mode = _Mode.chunkSizeEnd;
-          } else if (byte == _lf) {
-            _chunkSizeRead();
+          } else if (byte < 0x20 && byte != _ht ||
+              byte == 0x7F ||
+              _chunkLine > _chunkLineLimit) {
+            _mode = _Mode.failed;
+            _isOddLine = true;
           }
         case _Mode.chunkSizeEnd:
-          if (chunk[i++] == _lf) {
-            _chunkSizeRead();
-          } else {
+          if (chunk[i++] != _lf) {
             _mode = _Mode.failed;
+          } else {
+            _mode = _remaining > 0 ? _Mode.chunkData : _Mode.lastChunkEnd;
           }
-        case _Mode.chunkDataEnd:
+        case _Mode.chunkDataEnd || _Mode.lastChunkEnd:
           final byte = chunk[i++];
-          if (byte == _lf) {
-            _mode = _Mode.chunkSize;
-          } else if (byte == _cr) {
-            _mode = _Mode.chunkDataEndLf;
+          if (byte == _cr) {
+            _mode = _mode == _Mode.chunkDataEnd
+                ? _Mode.chunkDataEndLf
+                : _Mode.lastChunkEndLf;
           } else {
             _mode = _Mode.failed;
+            _isOddLine = byte == _lf;
           }
         case _Mode.chunkDataEndLf:
-          _mode = chunk[i++] == _lf ? _Mode.chunkSize : _Mode.failed;
-        case _Mode.lastChunkEnd:
-          // dart:io takes any number of CRs before the LF here.
+          _mode = chunk[i++] == _lf ? _Mode.chunkStart : _Mode.failed;
+        case _Mode.lastChunkEndLf:
           final byte = chunk[i++];
           if (byte == _lf) {
             _nextHead();
-          } else if (byte != _cr) {
+          } else {
             _mode = _Mode.failed;
+            _isOddLine = byte == _cr;
           }
         case _Mode.refused:
           // The head that ended just before i is refused: the marker goes
@@ -712,6 +745,10 @@ final class RequestFraming {
     if (_tooManyAt != null) {
       _mode = _Mode.refused;
       return _refuse(chunk, held, -1, end);
+    }
+    if (_isOddLine) {
+      // Wherever that byte is, dart:io fails on a CR with no LF after it.
+      return Uint8List.fromList([...?_handOn(chunk, held, end - 1), _cr, 0]);
     }
     final bytes = _handOn(chunk, held, end);
     return bytes == null || !_isNoName
@@ -955,8 +992,7 @@ final class RequestFraming {
 
     if (_transfer) {
       _resetHead();
-      _remaining = 0;
-      _mode = _Mode.chunkSize;
+      _mode = _Mode.chunkStart;
       return;
     }
     if (_lengths > 1) {
@@ -975,10 +1011,6 @@ final class RequestFraming {
       _remaining = length;
       _mode = _Mode.body;
     }
-  }
-
-  void _chunkSizeRead() {
-    _mode = _remaining > 0 ? _Mode.chunkData : _Mode.lastChunkEnd;
   }
 
   void _nextHead() {
@@ -1193,6 +1225,7 @@ enum _Mode {
   foldOrEnd,
   headEnding,
   body,
+  chunkStart,
   chunkSize,
   chunkExtension,
   chunkSizeEnd,
@@ -1200,6 +1233,7 @@ enum _Mode {
   chunkDataEnd,
   chunkDataEndLf,
   lastChunkEnd,
+  lastChunkEndLf,
 
   /// A head was refused: nothing more is handed on.
   refused,
