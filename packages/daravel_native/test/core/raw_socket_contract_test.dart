@@ -644,10 +644,13 @@ void contract(
       final (socket, heard, _) = await left(isPaused: false);
       socket.writeEventsEnabled = true;
       await heard.until(() => heard.said.where((w) => w == 'write').length > 1);
-      // The first may still find room in the system.
-      socket.write([1]);
-      await settle();
-      socket.write([1]);
+      // The first may still find room in the system, and on Windows the
+      // second one of dart:io does when the peer had read all before it left.
+      for (var i = 0; i < (isDartIoOnWindows ? 20 : 2); i++) {
+        if (heard.said.contains('error')) break;
+        socket.write([1]);
+        await settle();
+      }
       await heard.says('done');
       expect(heard.once.skip(1), ['error', 'closed', 'done']);
     });
