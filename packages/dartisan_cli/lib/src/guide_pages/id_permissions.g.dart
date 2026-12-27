@@ -83,7 +83,10 @@ Seperti di Spatie, role atau permission harus ada sebelum diberikan:
 `PermissionDoesNotExist` untuk nama yang tidak ada barisnya.
 `hasPermissionTo` juga melempar `PermissionDoesNotExist` untuk permission
 yang tidak mungkin dimiliki siapa pun (salah ketik), sedangkan
-`checkPermissionTo` menjawab `false`. `Role.create` menolak duplikat
+`checkPermissionTo` menjawab `false`. `hasDirectPermission` dan
+`role.hasPermissionTo` menjawab `false` untuk nama seperti itu, sedangkan
+Spatie melempar exception. `givePermissionTo` juga menerima id
+(`givePermissionTo(3)`). `Role.create` menolak duplikat
 (`RoleAlreadyExists`), dan role dari guard lain tidak bisa diberikan
 (`GuardDoesNotMatch`); pesannya sama dengan pesan Spatie.
 

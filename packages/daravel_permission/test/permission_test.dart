@@ -283,6 +283,40 @@ void permissionTests({String? databaseUrl}) {
     });
   });
 
+  test('a permission is given by its id too', () async {
+    final app = await migrated();
+    await app.run(() async {
+      final edit = await Permission.create('posts.edit');
+      final publish = await Permission.create('posts.publish');
+      final other = await Permission.create('posts.edit', guard: 'admin');
+      final writer = await Role.create('writer');
+      await writer.givePermissionTo([edit.id, 'posts.publish']);
+      expect(await writer.permissionNames(), ['posts.edit', 'posts.publish']);
+      await writer.syncPermissions(publish.id);
+      expect(await writer.permissionNames(), ['posts.publish']);
+      final ana = await user('Ana');
+      await ana.givePermissionTo(edit.id);
+      expect(await ana.hasDirectPermission('posts.edit'), isTrue);
+      await ana.revokePermissionTo([edit.id]);
+      expect(await ana.hasDirectPermission('posts.edit'), isFalse);
+      for (final id in [other.id, 99]) {
+        await expectLater(
+          ana.givePermissionTo(id),
+          throwsA(
+            isA<PermissionDoesNotExist>().having(
+              (e) => e.message,
+              'message',
+              'There is no [permission] with ID `$id` for guard `web`.',
+            ),
+          ),
+        );
+      }
+      // Unlike in Spatie, a name that no permission has is no error here.
+      expect(await ana.hasDirectPermission('ghost'), isFalse);
+      expect(await writer.hasPermissionTo('ghost'), isFalse);
+    });
+  });
+
   test('assigning and syncing twice leaves one row each', () async {
     final app = await migrated();
     await app.run(() async {

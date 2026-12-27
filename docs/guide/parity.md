@@ -186,7 +186,8 @@ Laravel 12.x on the left, Daravel 1.x on the right. Every Daravel symbol below i
 | `$user->hasPermissionTo('posts.edit')` | `await user.hasPermissionTo('posts.edit')` | **async**; Throws PermissionDoesNotExist for unknown names, as Spatie. |
 | `$user->syncRoles(['editor'])` | `await user.syncRoles(['editor'])` | **async** |
 | `Role::create(['name' => 'writer'])` | `await Role.create('writer')` | **async** |
-| `$role->givePermissionTo('posts.edit')` | `await role.givePermissionTo('posts.edit')` | **async** |
+| `$role->givePermissionTo('posts.edit')` | `await role.givePermissionTo('posts.edit')` | **async**; Names, ids or models. |
+| `Permission::findById(3)` | `await Permission.findById(3)` | **async** |
 | `Route::middleware('role:admin\|editor')` | `.middleware(['role:admin\|editor'])` | Also permission: and role_or_permission:, with Spatie's 403 messages. |
 | `php artisan permission:show` | `dartisan permission:show` |  |
 | `app(PermissionRegistrar::class)->forgetCachedPermissions()` | `await PermissionRegistrar.current.forgetCachedPermissions()` | **async** |

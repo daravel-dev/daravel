@@ -77,7 +77,9 @@ As in Spatie, a role or a permission exists before it is given:
 `assignRole` throws `RoleDoesNotExist` and `givePermissionTo`
 `PermissionDoesNotExist` for a name no row has. `hasPermissionTo` throws
 `PermissionDoesNotExist` too, for a permission nobody could have (a typo),
-and `checkPermissionTo` answers `false` instead. `Role.create` refuses a
+and `checkPermissionTo` answers `false` instead. `hasDirectPermission` and
+`role.hasPermissionTo` answer `false` for such a name, where Spatie throws.
+`givePermissionTo` takes ids too (`givePermissionTo(3)`). `Role.create` refuses a
 duplicate (`RoleAlreadyExists`), and a role of another guard cannot be
 given (`GuardDoesNotMatch`); the messages are Spatie's.
 

@@ -259,7 +259,8 @@ base mixin HasRoles on Model {
   // ---------------------------------------------------------------------
   // Direct permissions.
 
-  /// Gives [permissions] to the user directly.
+  /// Gives [permissions] (names, ids, [Permission]s, or a list of them) to
+  /// the user directly.
   /// With `PERMISSION_TEAMS` on, in the current team, which must be set.
   Future<void> givePermissionTo(Object permissions) async {
     final team = _changeTeam();
@@ -419,7 +420,8 @@ base mixin HasRoles on Model {
     return true;
   }
 
-  /// Whether [permission] was given to this model itself, not via a role.
+  /// Whether [permission] was given to this model itself, not via a role;
+  /// false for a name that no permission has, where Spatie throws.
   Future<bool> hasDirectPermission(String permission) async =>
       (await _inTeam(
         DB

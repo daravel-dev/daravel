@@ -178,7 +178,8 @@ sections:
       - { php: "$user->hasPermissionTo('posts.edit')", dart: "await user.hasPermissionTo('posts.edit')", symbol: HasRoles.hasPermissionTo, async: true, note: "Throws PermissionDoesNotExist for unknown names, as Spatie." }
       - { php: "$user->syncRoles(['editor'])", dart: "await user.syncRoles(['editor'])", symbol: HasRoles.syncRoles, async: true }
       - { php: "Role::create(['name' => 'writer'])", dart: "await Role.create('writer')", symbol: Role.create, async: true }
-      - { php: "$role->givePermissionTo('posts.edit')", dart: "await role.givePermissionTo('posts.edit')", symbol: Role.givePermissionTo, async: true }
+      - { php: "$role->givePermissionTo('posts.edit')", dart: "await role.givePermissionTo('posts.edit')", symbol: Role.givePermissionTo, async: true, note: "Names, ids or models." }
+      - { php: "Permission::findById(3)", dart: "await Permission.findById(3)", symbol: Permission.findById, async: true }
       - { php: "Route::middleware('role:admin|editor')", dart: ".middleware(['role:admin|editor'])", symbol: RoleMiddleware, note: "Also permission: and role_or_permission:, with Spatie's 403 messages." }
       - { php: "php artisan permission:show", dart: "dartisan permission:show", symbol: PermissionShowCommand }
       - { php: "app(PermissionRegistrar::class)->forgetCachedPermissions()", dart: "await PermissionRegistrar.current.forgetCachedPermissions()", symbol: PermissionRegistrar.forgetCachedPermissions, async: true }
