@@ -73,6 +73,13 @@ void main() {
     expect((RuleParser.parse('url:ftp').single as UrlRule).protocols, ['ftp']);
   });
 
+  test('url is a rule of a plan, with schemes and without', () {
+    for (final dsl in ['url', 'required|url|max:255', 'url:https']) {
+      RuleParser.parse(dsl);
+      expect(RuleParser.keptForPlan(dsl), isNotNull, reason: dsl);
+    }
+  });
+
   test('a rule that is kept has nothing in it that can be changed', () {
     final source = [
       for (final name in ['rules', 'rule'])

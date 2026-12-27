@@ -136,6 +136,7 @@ abstract final class RuleParser {
 
   static const Set<String> _looking = {
     'in', 'not_in', 'array', 'map', 'object', 'starts_with', 'ends_with', //
+    'url',
   };
   static const int _mostKept = 512;
   static const int _longestKept = 512;
