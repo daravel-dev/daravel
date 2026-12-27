@@ -51,58 +51,64 @@ void main() {
     expect(failed, greaterThan(cases ~/ 20));
   });
 
-  test('a map that an exclude rule has emptied counts as an empty one from '
-      'then on', () async {
-    final validator = Validator(
-      {
-        'items': [
+  // The values are read anew once something is left out for the first time.
+  // Only what is left out after that is followed, so each of these two runs
+  // with an exclusion before the values are read, and without.
+  for (final (first, moment) in [(true, 'after'), (false, 'before')]) {
+    test('a map that an exclude rule has emptied counts as an empty one from '
+        'then on, emptied $moment the values are read', () async {
+      final validator = Validator(
+        {
+          'gone': 1,
+          'items': [
+            {'a': 1},
+          ],
+          'before': <Object?>[],
+          'after': <Object?>[],
+        },
+        {
+          if (first) 'gone': 'exclude',
+          'before': 'in_array:items.*',
+          'items.*.a': 'exclude',
+          'after': 'in_array:items.*',
+        },
+      );
+      expect((await validator.run()).keys, ['before']);
+    });
+
+    test('a map that an exclude rule has emptied is a duplicate of another '
+        'one and not of itself, emptied $moment the values are read', () async {
+      Future<Iterable<String>> failing(List<Map<String, int>> items) async =>
+          (await Validator(
+            {
+              'gone': 1,
+              'others': ['x', 'y'],
+              'items': items,
+            },
+            {
+              'gone': 'exclude',
+              // `others` has its `distinct` here, before the maps are empty.
+              if (first) 'others.*': 'required',
+              'items.*.a': 'exclude',
+              '*.*': 'distinct',
+            },
+          ).run()).keys;
+
+      expect(
+        await failing([
           {'a': 1},
-        ],
-        'before': <Object?>[],
-        'after': <Object?>[],
-      },
-      {
-        'before': 'in_array:items.*',
-        'items.*.a': 'exclude',
-        'after': 'in_array:items.*',
-      },
-    );
-    expect((await validator.run()).keys, ['before']);
-  });
-
-  test('a map that an exclude rule has emptied is no duplicate of itself, '
-      'counted before or not', () async {
-    Future<Iterable<String>> failing(List<Map<String, int>> items) async =>
-        (await Validator(
-          {
-            'gone': 1,
-            'others': ['x', 'y'],
-            'items': items,
-          },
-          {
-            // `others` is asked between the exclusions: it counts what is
-            // there before the maps are empty.
-            'gone': 'exclude',
-            'others.*': 'required',
-            'items.*.a': 'exclude',
-            '*.*': 'distinct',
-          },
-        ).run()).keys;
-
-    expect(
-      await failing([
-        {'a': 1},
-      ]),
-      isEmpty,
-    );
-    expect(
-      await failing([
-        {'a': 1},
-        {'a': 2},
-      ]),
-      ['items.0', 'items.1'],
-    );
-  });
+        ]),
+        isEmpty,
+      );
+      expect(
+        await failing([
+          {'a': 1},
+          {'a': 2},
+        ]),
+        ['items.0', 'items.1'],
+      );
+    });
+  }
 
   test('a validation that runs in the middle of another one leaves the count '
       'of that one alone', () async {
@@ -154,7 +160,7 @@ void main() {
   });
 
   test(
-    'the memo of a run does not grow with the number of what is left out',
+    'the memo of a run has as many entries however much is left out',
     () async {
       Future<int> entries(int rows) async {
         var kept = 0;
@@ -211,8 +217,8 @@ void main() {
     expect(answers, ['distinct', 'distinct']);
   });
 
-  test('a rule that asks them about another input, with the memo of the run, '
-      'gets the answer for that input', () async {
+  test('a rule that asks distinct about another input, with the memo of the '
+      'run, gets the answer for that input', () async {
     final answers = <String?>[];
     final validator = Validator(
       {
