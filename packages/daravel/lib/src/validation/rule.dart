@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:meta/meta.dart';
 
 import '../foundation/container.dart';
 import '../foundation/locale.dart';
+import '../foundation/secret_hash.dart';
 import 'input_path.dart';
 
 /// The `validation.attributes` translation lines one validation run asked
@@ -54,7 +56,8 @@ final class BooleanFields {
   final Set<InputPath> paths;
 
   /// Their dotted names.
-  late final Set<String> names = {for (final path in paths) path.dotted};
+  late final Set<String> names = LinkedHashSet(hashCode: secretHash)
+    ..addAll([for (final path in paths) path.dotted]);
 }
 
 /// Everything a [Rule] needs to evaluate one attribute (BLUEPRINT_V2 §7.4.1).
@@ -77,6 +80,7 @@ final class ValidationContext {
   }) : _path = null,
        _rulePattern = null,
        booleanFields = null,
+       _maps = null,
        isArray = false,
        _dateFormats = const <InputPath, String>{};
 
@@ -91,6 +95,7 @@ final class ValidationContext {
     required this.value,
     required this.present,
     required this.data,
+    this._maps,
     this.container,
     this.locale = 'en',
     this.numeric = false,
@@ -290,6 +295,9 @@ final class ValidationContext {
   /// The complete input.
   final Map<String, Object?> data;
 
+  /// Those of the run, to follow a path through [data] with.
+  final InputMaps? _maps;
+
   /// Container for rules that need services (`unique`, `exists`).
   final Container? container;
 
@@ -308,17 +316,17 @@ final class ValidationContext {
   /// Looks up another attribute by dot path from the root; a `*` in [path]
   /// is [resolve]d first.
   Object? root(String path) =>
-      _resolved(PathPattern.parse(path)).lookup(data).value;
+      _resolved(PathPattern.parse(path)).lookup(data, _maps).value;
 
   /// Whether another attribute's key exists, by dot path from the root
   /// (Laravel's `Arr::has`); a `*` in [path] is [resolve]d first.
   bool has(String path) =>
-      _resolved(PathPattern.parse(path)).lookup(data).found;
+      _resolved(PathPattern.parse(path)).lookup(data, _maps).found;
 
   /// Looks up a sibling of the current attribute (`items.2.qty` from
   /// `items.2.id` when [key] is `qty`).
   Object? sibling(String key) =>
-      inputPath.parent.descend(InputPath.parse(key)).lookup(data).value;
+      inputPath.parent.descend(InputPath.parse(key)).lookup(data, _maps).value;
 
   /// What is at `<attribute>_confirmation`: the key of this attribute with
   /// `_confirmation` added, in the map or list that holds it. A key with a
@@ -330,7 +338,7 @@ final class ValidationContext {
     final key = path.segments.last.key;
     return path.parent
         .child(PathSegment('${key}_confirmation'))
-        .lookup(data)
+        .lookup(data, _maps)
         .value;
   }
 

@@ -2124,8 +2124,8 @@ final class DistinctRule extends Rule {
     final pattern = c.rulePattern;
     final leaves = _Leaves.of(c, ('distinct', c.pattern), () {
       final keys = KeyPattern.of(pattern, crossDots: false);
-      return (input) {
-        final leaves = _distinctLeaves(input, keys);
+      return (input, along) {
+        final leaves = _distinctLeaves(input, keys, along);
         return (keys: leaves.keys, values: leaves.values);
       };
     });
@@ -2167,9 +2167,12 @@ final class DistinctRule extends Rule {
   }
 }
 
+/// Reads an [input]: the whole one, or one that holds a value at the end of
+/// the segments [along] and nothing else.
 typedef _ReadLeaves =
     ({Iterable<InputPath> keys, Iterable<Object?> values}) Function(
       Map<String, Object?> input,
+      List<PathSegment> along,
     );
 
 /// The values of the input that a rule compares its own with, kept for a run
@@ -2220,8 +2223,8 @@ final class _Leaves {
     final gone => of(_there) - of(gone),
   };
 
-  void _add(Map<String, Object?> input) {
-    final read = _read(input);
+  void _add(Map<String, Object?> input, [List<PathSegment> along = const []]) {
+    final read = _read(input, along);
     keys.addAll(read.keys);
     read.values.forEach(_there.add);
   }
@@ -2232,11 +2235,11 @@ final class _Leaves {
       final (:path, :value, :gone) = changes[_seen++];
       final input = path.holding(value);
       if (gone) {
-        final read = _read(input);
+        final read = _read(input, path.segments);
         keys.removeAll(read.keys);
         read.values.forEach((_gone ??= PhpValueIndex(const [])).add);
       } else {
-        _add(input);
+        _add(input, path.segments);
       }
     }
   }
@@ -2252,9 +2255,14 @@ final class _Leaves {
 /// Nothing below the pattern's last part can match, nor below a key that does
 /// not match its own part, and the walk stops there: its depth follows the
 /// pattern, which the application writes, not the input.
+///
+/// Where [data] leads [along] these segments first, and nowhere else, the
+/// paths have them and not new ones: they know their hash code by now, and a
+/// key may be long.
 Map<InputPath, Object?> _distinctLeaves(
   Map<String, Object?> data,
   KeyPattern keys,
+  List<PathSegment> along,
 ) {
   final leaves = <InputPath, Object?>{};
   if (data.isEmpty) {
@@ -2273,7 +2281,8 @@ Map<InputPath, Object?> _distinctLeaves(
       if (!keys.matchesPart(stack.length, text)) {
         return;
       }
-      stack.add(PathSegment(text));
+      final depth = stack.length;
+      stack.add(depth < along.length ? along[depth] : PathSegment(text));
       final empty = switch (value) {
         Map<Object?, Object?>() => value.isEmpty,
         List<Object?>() => value.isEmpty,
@@ -4537,7 +4546,8 @@ final class InArrayRule extends Rule {
     // took time quadratic in its size.
     final leaves = _Leaves.of(c, ('in_array', other), () {
       final keys = KeyPattern(other, crossDots: true);
-      return (input) => (keys: const [], values: _leavesMatching(input, keys));
+      return (input, _) =>
+          (keys: const [], values: _leavesMatching(input, keys));
     });
     return leaves.count((index) => index.identical(c.value)) > 0 ? null : name;
   }

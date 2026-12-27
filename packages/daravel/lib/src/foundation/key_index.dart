@@ -60,7 +60,9 @@ final class KeyIndex {
   /// Looks for the place of a key, and gives it to one that [isNew]. One that
   /// came before is followed to the next free place: the map stops at the
   /// key, but which of those with its hash code that is cannot be told here.
-  void add(int hashCode, {required bool isNew}) {
+  ///
+  /// Returns how many taken places the key met.
+  int add(int hashCode, {required bool isNew}) {
     if (isNew && _keys++ == _places.length >> 1) {
       final old = _places;
       _places = Uint32List(old.length * 2);
@@ -72,10 +74,12 @@ final class KeyIndex {
       }
     }
     _read++;
+    final before = _taken;
     final free = _free(hashCode);
     if (isNew) {
       _places[free] = hashCode;
     }
+    return _taken - before;
   }
 
   @pragma('vm:prefer-inline')

@@ -205,6 +205,7 @@ final class Validator {
       _unnamed = const {};
       _input = _left = data;
       _own = const {};
+      _maps = InputMaps();
       _memo = {};
       final plan = _planned();
       final waiting = _next(plan);
@@ -406,7 +407,9 @@ final class Validator {
     for (final path in _excluded) {
       shape.leaveOut(
         path,
-        gap: path.length > 1 && path.parent.lookup(input).value is ListWithGaps,
+        gap:
+            path.length > 1 &&
+            path.parent.lookup(input, _maps).value is ListWithGaps,
       );
     }
     for (final MapEntry(:key, value: list) in resolved.entries) {
@@ -439,7 +442,8 @@ final class Validator {
   /// Laravel's `Validator::parseData` makes it with placeholders, for every
   /// lookup of the attribute and its place in [validated]. Its error key
   /// is the keys joined with dots, as Laravel writes them back.
-  List<InputPath> _attributes(PathPattern pattern) => pattern.expand(_input);
+  List<InputPath> _attributes(PathPattern pattern) =>
+      pattern.expand(_input, _maps);
 
   /// [data] without the excluded attributes, as Laravel's `removeAttribute`:
   /// a later rule sees them as missing. [data] itself stays as given.
@@ -450,6 +454,9 @@ final class Validator {
   /// a field would be copied for each of them otherwise.
   late Map<String, Object?> _left = data;
   Set<Object> _own = const {};
+
+  // To follow a path through [_input]: one per run.
+  InputMaps _maps = InputMaps();
 
   // ValidationContext.memo, one per run.
   Map<Object, Object?> _memo = const {};
@@ -544,9 +551,9 @@ final class Validator {
     final attribute = path.dotted;
     _longNames += _beyondShort(attribute.length);
     final ForEachItem item = (
-      value: path.lookup(_input).value,
+      value: path.lookup(_input, _maps).value,
       attribute: attribute,
-      parent: path.length == 1 ? null : path.parent.lookup(_input).value,
+      parent: path.length == 1 ? null : path.parent.lookup(_input, _maps).value,
       input: data,
     );
     final own = <Rule>[];
@@ -625,18 +632,18 @@ final class Validator {
 
   void _exclude(InputPath path) {
     _excluded = _with(_excluded, path);
-    if (!_left.containsKey(path.segments.first.key)) {
+    if (!_maps.of(_left).containsKey(path.segments.first.key)) {
       return;
     }
     if (_own.isEmpty) {
       _own = Set.identity();
     }
-    final was = path.lookup(_left);
+    final was = path.lookup(_left, _maps);
     _left = _without(_left, path, 0) as Map<String, Object?>;
     // An object of its own each time: a rule keeps what it has worked out for
     // an input under that input ([ValidationContext.memo]).
-    _input = MapView(_left);
-    ((_memo[LeftOut] ??= LeftOut()) as LeftOut).note(path, was, _input);
+    _input = _maps.view(_left);
+    ((_memo[LeftOut] ??= LeftOut()) as LeftOut).note(path, was, _input, _maps);
   }
 
   /// Copies [source] along [path] from its segment [at] on, so nothing the
@@ -646,7 +653,7 @@ final class Validator {
     final segment = path.segments[at];
     final last = at == path.length - 1;
     if (source is Map<String, Object?> && source.containsKey(segment.key)) {
-      final own = _own.contains(source) ? source : {...source};
+      final own = _own.contains(source) ? source : _maps.copy(source);
       _own.add(own);
       if (last) {
         own.remove(segment.key);
@@ -688,7 +695,7 @@ final class Validator {
   /// of them gives one.
   FutureOr<void> _validateAttribute(_Planned planned) {
     final _Planned(:path, rules: ruleList) = planned;
-    final (found: present, :value) = path.lookup(_input);
+    final (found: present, :value) = path.lookup(_input, _maps);
     var nullable = false;
     var sometimes = false;
     var bail = false;
@@ -738,6 +745,7 @@ final class Validator {
     value: value,
     present: present,
     data: _input,
+    maps: _maps,
     container: container,
     locale: locale,
     numeric: numeric,

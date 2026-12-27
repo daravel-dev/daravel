@@ -1,3 +1,6 @@
+import 'dart:collection';
+
+import '../foundation/secret_hash.dart';
 import 'input_path.dart';
 
 /// The rule keys as a tree, and what they name of an input
@@ -45,9 +48,7 @@ final class ValidatedShape {
       if (order < node.firstBelow) {
         node.firstBelow = order;
       }
-      node = part == null
-          ? node.any ??= _Node()
-          : (node.keys ??= {})[part] ??= _Node();
+      node = part == null ? node.any ??= _Node() : node.at(part);
     }
     node.parent |= parent;
     if (order < node.order) {
@@ -61,7 +62,7 @@ final class ValidatedShape {
     var node = _root;
     for (final segment in path.segments) {
       node.gapsBelow |= gap;
-      node = (node.keys ??= {})[segment.key] ??= _Node();
+      node = node.at(segment.key);
     }
     node.leftOut = true;
   }
@@ -355,10 +356,16 @@ final class _Node {
   /// Whether a rule key below names something.
   bool namesBelow = false;
 
+  /// The nodes below. An exclude rule may leave out many keys of a map, and
+  /// the client writes those.
   Map<String, _Node>? keys;
 
   /// The node of a wildcard: any key but [keys] once folded.
   _Node? any;
+
+  /// The node of [key], made when there is none.
+  _Node at(String key) =>
+      (keys ??= LinkedHashMap(hashCode: secretHash))[key] ??= _Node();
 
   bool _folded = false;
 
@@ -386,7 +393,8 @@ final class _Node {
       ..partsBelow = a.partsBelow || b.partsBelow
       ..namesBelow = a.namesBelow || b.namesBelow;
     if (a.keys != null || b.keys != null) {
-      final keys = node.keys = {...?a.keys};
+      final keys = node.keys = LinkedHashMap(hashCode: secretHash)
+        ..addAll(a.keys ?? const {});
       b.keys?.forEach((key, next) {
         final own = keys[key];
         keys[key] = own == null ? next : _merged(own, next);
