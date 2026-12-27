@@ -587,7 +587,7 @@ proses tidak cukup membedakannya. Load balancer tidak perlu sticky session:
 client tetap di server yang dijangkau WebSocket-nya.
 
 ## Origin dan batas
-<!-- sha256:b8af4ce0bc4b -->
+<!-- sha256:170c4358716b -->
 
 | Variabel | Default | Kegunaan |
 | :-- | :-- | :-- |
@@ -613,7 +613,9 @@ Client event (`client-*`, `whisper` di Echo) hanya diteruskan di channel
 private dan presence yang sudah diikuti pengirimnya, seperti yang
 disyaratkan Pusher Channels. Di channel presence, yang lain juga menerima
 `user_id` yang dipakai pengirim saat bergabung, dan pengirim tidak bisa
-menentukannya sendiri (`metadata.user_id` di pusher-js). Client event yang
+menentukannya sendiri (`metadata.user_id` di pusher-js). Client event untuk
+channel yang belum diikuti pengirimnya ditolak dengan `pusher:error` `4009`,
+dan yang untuk channel publik dibuang. Client event yang
 `data`-nya bersarang lebih
 dari 32 tingkat, atau memuat angka yang tidak bisa ditulis JSON (`1e999`),
 ditolak dengan `pusher:error` `4200`; koneksinya tetap terbuka.

@@ -1872,16 +1872,24 @@ final class _Connection {
   /// A client event (`client-*`, Echo's `whisper`): to the channel's other
   /// connections. As Pusher Channels requires, only on private and
   /// presence channels this connection has joined, and on a presence channel
-  /// with the `user_id` it joined with, as Reverb sends it too.
+  /// with the `user_id` it joined with, as Reverb sends it too. A channel it
+  /// has not joined is an error 4009, also Reverb's.
   Future<void> _whisper(String event, Map<String, Object?> payload) async {
     final channel = payload['channel'];
     // Not on encrypted channels: the server cannot read them, so Pusher
     // does not relay their client events either.
-    if (channel is! String ||
-        // On its way still, when its client went away meanwhile: it may be
-        // refused.
-        !_joined.contains(channel) ||
-        channel.startsWith('private-encrypted-') ||
+    if (channel is! String) {
+      return;
+    }
+    // Also one on its way still, when its client went away meanwhile: it may
+    // be refused.
+    if (!_joined.contains(channel)) {
+      return _error(
+        4009,
+        'The client is not a member of the specified channel.',
+      );
+    }
+    if (channel.startsWith('private-encrypted-') ||
         !(channel.startsWith('private-') || channel.startsWith('presence-'))) {
       return;
     }

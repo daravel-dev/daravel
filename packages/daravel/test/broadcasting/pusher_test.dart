@@ -704,6 +704,26 @@ void main() {
     await ana.close();
   });
 
+  test('a client event on a channel that was not joined is a 4009', () async {
+    final client = await connect();
+    client.send({
+      'event': 'client-typing',
+      'channel': 'private-orders.7',
+      'data': {'who': 'a'},
+    });
+    expect(await client.next(), {
+      'event': 'pusher:error',
+      'data': jsonEncode({
+        'code': 4009,
+        'message': 'The client is not a member of the specified channel.',
+      }),
+    });
+    // The connection stays.
+    client.send({'event': 'pusher:ping', 'data': <String, Object?>{}});
+    expect(await client.next(), {'event': 'pusher:pong'});
+    await client.close();
+  });
+
   test('socket_id leaves the sender out (toOthers)', () async {
     final a = await connect();
     final b = await connect();
