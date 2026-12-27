@@ -708,13 +708,15 @@ if #ids < take then
 end
 return #ids''');
 
-  /// Goes on until the queue is empty, or until more are gone than there were
-  /// when it began: whoever pushes faster than this deletes would keep it
-  /// going for ever.
+  /// Goes on until the queue is empty, as Laravel's is after its one script.
+  /// Whoever pushes faster than this deletes would keep it going for ever:
+  /// it ends too when more are gone than there were and the queue has not
+  /// become shorter by that.
   @override
   Future<int> clear(String queue) async {
-    final before = await size(queue);
+    var before = await size(queue);
     var cleared = 0;
+    var since = 0; // Deleted since `before` was asked.
     while (true) {
       final round =
           (await client.eval(
@@ -729,8 +731,17 @@ return #ids''');
               ))!
               as int;
       cleared += round;
-      if (round < _clearRound || cleared > before) {
+      since += round;
+      if (round < _clearRound) {
         return cleared;
+      }
+      if (since > before) {
+        final left = await size(queue);
+        if (left >= before) {
+          return cleared;
+        }
+        before = left;
+        since = 0;
       }
     }
   }

@@ -61,6 +61,32 @@ void main() {
     expect(rounds, 3);
   });
 
+  test('a producer that is slower does not end it before the queue is '
+      'empty', () async {
+    final server = await FakeRedis.listen();
+    addTearDown(server.stop);
+    final client = RedisClient(RedisConnectionConfig.fromUrl(server.url));
+    addTearDown(client.close);
+    var waiting = 50000;
+    server.answer = (args, _) {
+      switch (args.first.toUpperCase()) {
+        case 'LLEN':
+          return ':$waiting';
+        case 'ZCARD':
+          return ':0';
+        case 'EVALSHA':
+          final round = min(waiting, 1000);
+          // A hundred are pushed while a thousand go.
+          waiting += (round == 1000 ? 100 : 0) - round;
+          return ':$round';
+      }
+      return null;
+    };
+
+    await RedisQueue(client).clear('default');
+    expect(waiting, 0);
+  });
+
   final url = Platform.environment['DARAVEL_TEST_REDIS'];
   for (final engine in RedisQueueEngine.values) {
     test(

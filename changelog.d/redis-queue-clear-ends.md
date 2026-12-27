@@ -1,3 +1,3 @@
 ### Fixed
 
-- `queue:clear` on Redis ends when a producer pushes faster than it deletes: it stops once more jobs are gone than there were when it began, and takes the reserved and delayed ones first. It went on for as long as every round found a thousand jobs.
+- `queue:clear` on Redis ends when a producer pushes faster than it deletes. It goes on until the queue is empty, and ends as well when more jobs are gone than there were and the queue has not become shorter; it takes the delayed and the reserved ones first. It went on for as long as every round found a thousand jobs.
