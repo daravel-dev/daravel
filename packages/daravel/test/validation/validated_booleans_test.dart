@@ -57,12 +57,25 @@ void main() {
     }
   });
 
-  test('the input of a request reads as (int) and (float) do', () async {
-    final request = post({'on': true, 'off': false});
-    expect(await request.integer('on'), 1);
-    expect(await request.float('on'), 1.0);
-    expect(await request.integer('off', 5), 0);
-    expect(await request.float('off', 5), 0.0);
-    expect(await request.integer('missing', 5), 5);
-  });
+  test(
+    'the input of a request reads as (int), (float) and (string) do',
+    () async {
+      final request = post({
+        'on': true,
+        'off': false,
+        'ten': 10.0,
+        'some': 0.1,
+      });
+      expect(await request.integer('on'), 1);
+      expect(await request.float('on'), 1.0);
+      expect(await request.integer('off', 5), 0);
+      expect(await request.float('off', 5), 0.0);
+      expect(await request.integer('missing', 5), 5);
+      expect(await request.string('on'), '1');
+      expect(await request.string('off', 'x'), '');
+      expect(await request.string('ten'), '10');
+      expect(await request.string('some'), '0.1');
+      expect(await request.string('missing', 'x'), 'x');
+    },
+  );
 }

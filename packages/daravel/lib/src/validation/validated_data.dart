@@ -1,4 +1,5 @@
 import '../http/uploaded_file.dart';
+import 'php_compare.dart';
 import 'rule.dart';
 import 'rules.dart';
 import 'typed_rules.dart';
@@ -187,15 +188,7 @@ extension type const ValidatedData(Map<String, Object?> _data)
   static num? _asNum(Object? value) =>
       value is bool ? (value ? 1 : 0) : NumericRule.asNum(value);
 
-  /// Any other number keeps all of its digits, where PHP writes 14.
-  static String _asText(Object? value) => switch (value) {
-    final String text => text,
-    true => '1',
-    false => '',
-    final double number when number.abs() < 1e15 && number % 1 == 0 =>
-      '${number.toInt()}',
-    _ => '$value',
-  };
+  static String _asText(Object? value) => phpTextOfInput(value) ?? '$value';
 
   T _require<T>(
     String path,

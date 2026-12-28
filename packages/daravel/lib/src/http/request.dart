@@ -1818,12 +1818,8 @@ final class Request {
     _ => false,
   };
 
-  static String _asString(Object? value, String fallback) => switch (value) {
-    final String value => value,
-    final num value => '$value',
-    final bool value => value ? '1' : '',
-    _ => fallback,
-  };
+  static String _asString(Object? value, String fallback) =>
+      value == null ? fallback : phpTextOfInput(value) ?? fallback;
 
   /// [value] as an integer, or null when it is not a finite number: `NaN`,
   /// an infinity and what overflows to one (`1e999`) have no integer, and

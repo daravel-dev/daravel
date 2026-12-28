@@ -4,4 +4,4 @@
 
 ### Upgrade notes
 
-- `string` and `maybeString` of the validated data write a boolean as PHP does, `'1'` for true and `''` for false, and a whole number without a point, `'10'` for a JSON `10.0`. They gave `'true'`, `'false'` and `'10.0'`: compare with `data.boolean('flag')` where you compared the text.
+- `string` and `maybeString` of the validated data write a boolean as PHP does, `'1'` for true and `''` for false, and a whole number without a point, `'10'` for a JSON `10.0`, as `request.string` does too now. They gave `'true'`, `'false'` and `'10.0'`: compare with `data.boolean('flag')` where you compared the text.
